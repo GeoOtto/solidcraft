@@ -310,10 +310,21 @@ pub struct OperationCreateParams {
     /// Plunge feed, mm/min; the preset's when left out.
     #[serde(default)]
     pub plunge_feed: Option<f64>,
+    /// The feed when not cutting, mm/min: a 2D adaptive's moves between cuts while the whole tool
+    /// is clear of the stock. Left out or 0: worked out from the cutting feed, three times it and
+    /// at most 5080.
+    #[serde(default)]
+    pub free_feed: Option<f64>,
     /// Coolant: off, flood, mist, through_tool, air or air_through_tool; the preset's when left out.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer (the path allows for the tool, no G41/G42), wear (G41/G42,
+    /// D holds the difference from the tool's size), inverse_wear, or control (G41/G42 on the
+    /// part's edge, D holds the tool's size). Computer when left out.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     /// What to cut, in the CAM model's form, for example
     /// `{"kind": "three_axis", "strategy": "face", "passes": {...}}`.
     #[schemars(with = "Value")]
@@ -348,9 +359,17 @@ pub struct OperationUpdateParams {
     pub cutting_feed: Option<f64>,
     #[serde(default)]
     pub plunge_feed: Option<f64>,
+    /// The feed when not cutting, mm/min; 0 works it out from the cutting feed again. Left out:
+    /// kept.
+    #[serde(default)]
+    pub free_feed: Option<f64>,
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub coolant: Option<Value>,
+    /// Cutter compensation: computer, wear, inverse_wear or control. Left out: kept.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub compensation: Option<Value>,
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub kind: Option<Value>,

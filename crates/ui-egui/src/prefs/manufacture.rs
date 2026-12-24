@@ -158,6 +158,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                         .backing_on_hover_text(tr!(app, "prefs.manufacture.heavy_bite_help"));
                     app.prefs_window.cam_defaults.edit.heavy_bite = u8::from(bite == 1);
                     crate::scenario::publish_target("prefs:cam_heavy_bite", response.rect);
+                    feed_row(ui, app, "prefs.manufacture.free_feed", "cam_free_feed", |d| &mut d.free_feed);
                     ui_kit::settings_row_help(
                         ui,
                         tr!(app, "prefs.manufacture.bore_finish_turns"),
@@ -232,7 +233,8 @@ fn folder_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
 
 /// A length kept in mm, shown and typed in the shop's unit.
 fn length_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field: fn(&mut ShopDefaults) -> &mut f64) {
-    let (suffix, k) = unit(app);
+    let (unit_name, k) = unit(app);
+    let suffix = unit_word(app, unit_name);
     let tip = help(app, label);
     let text = app.tr_by_id(label).to_string();
     ui_kit::settings_row_help(ui, &text, &tip, |ui| {
@@ -244,8 +246,18 @@ fn length_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
             *field(&mut app.prefs_window.cam_defaults.edit) = shown * k;
         }
         crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
-        ui_kit::text(ui, suffix, ui_kit::Text::Inline);
+        ui_kit::text(ui, &suffix, ui_kit::Text::Inline);
     });
+}
+
+/// A length unit's short name in the language, where the catalog has one (mm, in); the others
+/// show as written.
+fn unit_word(app: &SolveApp, unit_name: &str) -> String {
+    match unit_name {
+        "mm" => app.tr_by_id("unit.mm.short").to_string(),
+        "in" => app.tr_by_id("unit.inch.short").to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// A feed kept in mm/min, shown in in/min or mm/min.

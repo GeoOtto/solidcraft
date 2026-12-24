@@ -21,16 +21,20 @@ use cad_geom::det::DetMath;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::bore::BoreHole;
+use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::thread::ThreadHole;
-use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
+use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, MoveKind, Operation, OperationKind, Setup, Stock, Strategy, Tool, Toolpath, Wcs};
+use solidcraft_doc::manufacture::model::{
+    Finding, FindingKind, HeightFrom, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
+};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
@@ -48,18 +52,21 @@ const MEASURE: TypedContract<MeasureParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.operation.generate", "Generate Toolpath", crate::checked!("cam.operation.generate", generate))
+        .icon("cam_generate")
         .contract(&GENERATE)
         .output(output_schema_for::<GenerateResult>)
         .noundo()
         .read_only()
         .params("operation?: id; setup?: id (every operation not suppressed); exactly one → generated: [{operation, reused, stats}], failed: [{operation, error}] (a setup only)"),
     CommandSpec::new("cam.toolpath", "Toolpath", crate::checked!("cam.toolpath", toolpath))
+        .icon("cam_generate")
         .contract(&TOOLPATH)
         .output(output_schema_for::<ToolpathResult>)
         .noundo()
         .read_only()
         .params("operation: id; moves?: bool (true) → operation, stats {moves, cutting_length, rapid_length, holes, feed_time_s, z_min, z_max}, toolpath (refused until generated, or once what it was made from changed)"),
     CommandSpec::new("cam.geometry.measure", "Measure Machining Geometry", crate::checked!("cam.geometry.measure", measure))
+        .icon("measure")
         .contract(&MEASURE)
         .output(output_schema_for::<MeasureResult>)
         .noundo()
@@ -202,6 +209,17 @@ impl Frame {
         }
     }
 
+    /// Whether its axes are the design's own, wherever its origin is.
+    pub(crate) fn along_design_axes(&self) -> bool {
+        self.x[0] > 1.0 - 1e-12 && self.z[2] > 1.0 - 1e-12
+    }
+
+    /// A design point as read from this frame's zero: [`Frame::point_in`] with what is only
+    /// rounding taken as 0, so a point at zero never reads "-0.000".
+    pub(crate) fn seen_from_zero(&self, p: Vec3) -> [f64; 3] {
+        self.point_in([p.x, p.y, p.z]).map(|v| if v.abs() < 1e-9 { 0.0 } else { v })
+    }
+
     /// A design point in this frame's coordinates.
     pub(crate) fn point_in(&self, p: [f64; 3]) -> [f64; 3] {
         let d = sub(p, self.origin);
@@ -268,8 +286,10 @@ pub(crate) fn floor(frame: &Frame, b: &ModelBody, face: usize, reference: &str) 
 fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
     use solidcraft_math::prelude::*;
     let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
-    let Ok(plane) = frame.plane_at(frame.height(point) + CLOSED_IN_ABOVE) else { return false };
-    let Ok(section) = resolve::section_regions(&Solidcore, &b.body, &plane) else { return false };
+    let floor = frame.height(point);
+    let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+    let heights = [floor + up, floor + 3.0 * up, floor + 10.0 * up];
+    let Ok(section) = section_clear(frame, b, &heights) else { return false };
     let points: Vec<Vec2> = region.outer.segs.iter().map(|sg| sg.start()).collect();
     !points.is_empty()
         && section.iter().flat_map(|r| r.holes.iter()).any(|lp| {
@@ -277,6 +297,131 @@ fn closed_in(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> boo
             let inside = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
             points.iter().all(|p| matches!(Solidcore.region_place(&inside, *p), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
         })
+}
+
+/// Whether the part stands up beside the picked face `region` (of `face` of `b`), whatever sides
+/// are open: a floor to cut, not a top or an outline the stock round it is cleared from.
+fn walls_beside(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> bool {
+    let Some(FaceSurface::Plane { point, .. }) = solidcraft_kernel::face_surface(&b.body, face) else { return false };
+    let floor = frame.height(point);
+    let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+    let Ok(section) = section_clear(frame, b, &[floor + up, floor + 3.0 * up, floor + 10.0 * up]) else { return false };
+    let one = std::slice::from_ref(region);
+    solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, one, BESIDE)
+        .ok()
+        .and_then(|round| Solidcore.region_boolean(&round, &section, solidcraft_kernel_api::BoolOp::Intersect, 1e-6).ok())
+        .is_some_and(|met| !met.is_empty())
+}
+
+/// The height of the flat face `face` of `b`.
+fn height_of(frame: &Frame, b: &ModelBody, face: usize) -> Option<f64> {
+    match solidcraft_kernel::face_surface(&b.body, face)? {
+        FaceSurface::Plane { point, .. } => Some(frame.height(point)),
+        _ => None,
+    }
+}
+
+/// How far (mm) under the face `face` of `b` the bottom was set on purpose: measured from that very
+/// face, with an offset below it.
+fn cut_into(st: &ModelState, bodies: &[String], passes: &Passes, b: &ModelBody, face: usize) -> Option<f64> {
+    let bottom = &passes.height_refs.as_deref()?.bottom;
+    let HeightFrom::Face { face: from } = &bottom.from else { return None };
+    let (of, index) = locate(st, bodies, from, RefKind::Face).ok()?;
+    (bottom.offset < 0.0 && index == face && std::ptr::eq(of, b)).then_some(-bottom.offset)
+}
+
+/// What the picked floor `region` stands beside. A top too narrow for the tool inside its own
+/// outline is run off its sides, not left as "the tool doesn't fit"; from outside, a top is the
+/// part that stays.
+fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from_outside: bool, tool: &Tool) -> FloorSides {
+    if walls_beside(frame, b, face, region) {
+        return if closed_in(frame, b, face, region) { FloorSides::Closed } else { FloorSides::Open };
+    }
+    let fits = |r: &Region2| {
+        solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, std::slice::from_ref(r), -tool.diameter / 2.0).map_or(true, |c| !c.is_empty())
+    };
+    if from_outside || fits(region) { FloorSides::Outline } else { FloorSides::Open }
+}
+
+/// How close beside a floor (mm) [`walls_beside`] looks for the part's walls.
+const BESIDE: f64 = 0.01;
+
+/// A red finding for every picked floor of a pocket or adaptive that `made` leaves uncut, whatever
+/// the cause (George's SurfCAM bar, 2026-12-22: the floor was left whole, nothing said so, and the
+/// drills after it came down through it at rapid). A face the operation goes below as an outline
+/// from outside the stock (a top with no wall beside it) is meant to stay. A toolpath not made at
+/// all already says so in red.
+fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy, tool: &Tool, made: &Toolpath) -> Vec<Finding> {
+    let (faces, passes, from_outside) = match strategy {
+        Strategy::Pocket2d { faces, passes, .. } => (faces, passes, false),
+        Strategy::Adaptive2d { faces, passes, from_outside, .. } => (faces, passes, *from_outside),
+        _ => return Vec::new(),
+    };
+    if made.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
+        return Vec::new();
+    }
+    // A fixture or another part in the way is named where it stands: only a floor left whole is
+    // said again here.
+    let kept_off = made.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. } | FindingKind::PartBlocked { .. }));
+    let depth = passes.bottom + passes.axial_stock_to_leave;
+    // Read before the loop: with every pick a floor, From outside clears the picks themselves.
+    // One the bottom is below is read as the part that stays.
+    let over = |(b, face): (&ModelBody, usize)| {
+        let z = height_of(frame, b, face).filter(|z| solidcraft_cam_toolpath::floor_over(*z, solidcraft_cam_toolpath::lowest_cut(passes)))?;
+        (from_outside || cut_into(st, &setup.part_bodies, passes, b, face).is_none()).then_some(z)
+    };
+    let beside = |(b, face): (&ModelBody, usize), reference: &str| {
+        over((b, face)).is_none() && floor(frame, b, face, reference).is_ok_and(|regions| regions.iter().all(|r| walls_beside(frame, b, face, r)))
+    };
+    let outside =
+        from_outside && !faces.iter().filter_map(|f| Some((locate(st, &setup.part_bodies, f, RefKind::Face).ok()?, f))).all(|(at, f)| beside(at, f));
+    let mut out = Vec::new();
+    for reference in faces {
+        if names_edge(st, &setup.part_bodies, reference) {
+            let Ok(read) = cleared_loop(st, &setup.part_bodies, frame, Some(tool), reference, from_outside, depth) else { continue };
+            if read.sides == FloorSides::Outline {
+                continue;
+            }
+            for region in &read.regions {
+                let Some(left) = solidcraft_cam_toolpath::uncut::uncut(&Solidcore, region, &made.moves, tool.diameter / 2.0, depth) else { continue };
+                if !left.most && kept_off {
+                    continue;
+                }
+                let why = match left.most {
+                    true => "no pass at the bottom depth goes over the inside of this edge, so its stock is still there",
+                    false => "part of the inside of this edge is left: no pass at the bottom depth goes over it here",
+                };
+                let kind = FindingKind::PickLeftOut { pick: reference.clone(), why: why.to_string() };
+                out.push(Finding { at: [left.at.x, left.at.y, depth], kind });
+            }
+            continue;
+        }
+        // A pick that could not be read is already named in red.
+        let Ok((b, face)) = locate(st, &setup.part_bodies, reference, RefKind::Face) else { continue };
+        let over = over((b, face));
+        if outside && over.is_some() {
+            continue;
+        }
+        // A floor over the bottom is cut to itself.
+        let depth = over.map_or(depth, |z| z + passes.axial_stock_to_leave);
+        let Ok(regions) = floor(frame, b, face, reference) else { continue };
+        for region in &regions {
+            let Some(left) = solidcraft_cam_toolpath::uncut::uncut(&Solidcore, region, &made.moves, tool.diameter / 2.0, depth) else { continue };
+            if (!left.most && kept_off) || (outside && !walls_beside(frame, b, face, region)) {
+                continue;
+            }
+            let why = match (left.most, outside) {
+                (true, true) => {
+                    "From outside clears the stock around the top you picked, and this floor beside the part's walls was not reached: pick it in an operation of its own"
+                }
+                (true, false) => "no pass at the bottom depth goes over this floor, so its stock is still there",
+                (false, _) => "part of this floor is left: no pass at the bottom depth goes over it here",
+            };
+            let kind = FindingKind::PickLeftOut { pick: reference.clone(), why: why.to_string() };
+            out.push(Finding { at: [left.at.x, left.at.y, depth], kind });
+        }
+    }
+    out
 }
 
 /// How far above a floor (mm) [`closed_in`] reads the walls round it.
@@ -290,34 +435,208 @@ fn seg_reversed(s: &Seg2) -> Option<Seg2> {
     }
 }
 
+/// What a pocket or adaptive clears for a picked edge.
+struct ClearedLoop {
+    regions: Vec<Region2>,
+    /// The body the edge is on.
+    body: String,
+    sides: FloorSides,
+    /// The part stands further in over the opening than it does lower down.
+    narrower_above: bool,
+    /// The stretches of heights (from, to) over the loop where the part could not be read.
+    unread: Vec<(f64, f64)>,
+}
+
+/// The areas a pocket or adaptive clears inside the closed loop the picked edge `reference` runs
+/// along (a through opening's bottom edge, where there is no floor to pick; George's comparison
+/// parts, 2026-12-22): all of it but what the part itself stands in it, at any height the tool
+/// comes down through from the top to `depth`, the lowest the operation cuts (an opening smaller
+/// higher up, a boss, a ledge below a picked top edge). From outside, a loop round the part is the
+/// outline that stays, taken whole; one round an opening or a floor beside the part's walls is
+/// cleared as that floor is.
+fn cleared_loop(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    tool: Option<&Tool>,
+    reference: &str,
+    from_outside: bool,
+    depth: f64,
+) -> std::result::Result<ClearedLoop, String> {
+    let found = edge_loops(st, bodies, frame, &[reference.to_string()])?;
+    let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
+    let mut sides = FloorSides::Closed;
+    let mut area: Vec<Region2> = found.loops.iter().map(|(r, _, _)| r.clone()).collect();
+    let mut opening = found.loops.iter().any(|(_, hole, _)| *hole);
+    if !opening {
+        // The outline of a face turned up is a floor's or a top's, as if the face were picked;
+        // any other is the part's own.
+        let edges = b.body.edge_faces_and_points();
+        let up = edges.get(index).and_then(|(faces, _)| faces.iter().map(|f| *f as usize).find(|f| floor(frame, b, *f, reference).is_ok()));
+        if let (Some(face), Some(region)) = (up, area.first()) {
+            sides = tool.map_or(FloorSides::Outline, |t| floor_sides(frame, b, face, region, from_outside, t));
+            opening = sides != FloorSides::Outline;
+        }
+        if from_outside && !opening {
+            return Ok(ClearedLoop { regions: area, body: b.name.clone(), sides: FloorSides::Outline, narrower_above: false, unread: Vec::new() });
+        }
+    }
+    let z = found.heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let cut = |x: &[Region2], y: &[Region2], op| Solidcore.region_boolean(x, y, op, 1e-6).map_err(|e| format!("`{reference}`: {e}"));
+    let mut narrower_above = false;
+    let level = z.min(depth);
+    let (standing, unread) = standing_over(frame, b, level, tool.map_or(0.0, |t| t.corner_radius))?;
+    for (i, over) in standing.into_iter().enumerate() {
+        // A wall straight up from the loop leaves nothing between it and the section.
+        let part = cut(&area, &over.regions, solidcraft_kernel_api::BoolOp::Intersect)?;
+        if part.is_empty() {
+            continue;
+        }
+        // The sections go up: one that takes more than those under it narrows the opening.
+        narrower_above |= i > 0 && part.iter().any(wider_than_a_sliver);
+        area = cut(&area, &over.regions, solidcraft_kernel_api::BoolOp::Cut)?;
+        area.retain(wider_than_a_sliver);
+        if area.is_empty() {
+            return Err(if !opening {
+                format!("`{reference}` goes round the part itself, so there is nothing to clear inside it: pick an edge of the opening")
+            } else if over.top <= z + THIN_SLAB {
+                format!("`{reference}`: the bottom is below the floor inside this edge, so nothing was cut: raise the bottom to that floor")
+            } else {
+                format!("`{reference}`: the part covers this opening from above, so the tool can't reach it from this side")
+            });
+        }
+    }
+    // Said as heights over the picked edge, as a contour's are.
+    let unread = unread.into_iter().map(|(lo, hi)| (lo - level, hi - level)).collect();
+    Ok(ClearedLoop { regions: area, body: b.name.clone(), sides, narrower_above, unread })
+}
+
+/// Whether `region` is wider somewhere than what two readings of one wall can leave between them.
+fn wider_than_a_sliver(region: &Region2) -> bool {
+    solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, std::slice::from_ref(region), -BESIDE).map_or(true, |r| !r.is_empty())
+}
+
+/// Whether a reference a pocket was given is an edge: a loop to clear inside, not a floor.
+fn names_edge(st: &ModelState, bodies: &[String], reference: &str) -> bool {
+    locate(st, bodies, reference, RefKind::Face).is_err() && locate(st, bodies, reference, RefKind::Edge).is_ok()
+}
+
+/// What [`edge_loops`] read.
+#[derive(Default)]
+pub(crate) struct EdgeLoops {
+    /// The loops' regions, each with whether it is a hole's loop (turned round) and its height
+    /// (the flat face's, or the top of the modelled chamfer the edge is under).
+    pub(crate) loops: Vec<(Region2, bool, f64)>,
+    /// How wide the modelled chamfer each of `loops` stands under is across the top (mm, from
+    /// the wall), index for index; 0 for an edge of a flat face.
+    pub(crate) modelled: Vec<f64>,
+    /// The whole area of the flat face each of `loops` goes round, its holes left out of it, with
+    /// the face's body. `None` for a hole's loop, or one read off a section.
+    faces: Vec<Option<(String, Region2)>>,
+    /// The bodies they came from.
+    pub(crate) used: Vec<String>,
+    /// The height of the first edge, or of the top of the first modelled chamfer.
+    pub(crate) top: Option<f64>,
+    /// The height of each edge read.
+    heights: Vec<f64>,
+    /// Points along the picked edges, each with which of `loops` it is on.
+    picked_at: Vec<(usize, Vec2)>,
+    /// Edges whose loop could not be closed, said as findings (where, in words).
+    pub(crate) findings: Vec<Finding>,
+    /// Modelled chamfers the picks stand on: where, and the face's angle from the tool axis
+    /// (radians), to check against the tool.
+    pub(crate) chamfers: Vec<([f64; 3], f64)>,
+}
+
+/// The faces a picked outline stands inside, down to `bottom`: a pass round an island in a moat
+/// is kept out of the moat's far wall, which is the face round it, picked too (Verify Vera,
+/// 2026-12-23: nothing stands over the picks there, so nothing else kept it out).
+fn round_the_picks(found: &EdgeLoops, bottom: f64) -> Vec<OwnSection> {
+    let mut out = Vec::new();
+    for (i, ((_, _, top), face)) in found.loops.iter().zip(&found.faces).enumerate() {
+        let Some((name, face)) = face else { continue };
+        let holds = |r: &Region2| solidcraft_cam_toolpath::contour::stands_inside(&Solidcore, r, face).unwrap_or(false);
+        if top - bottom >= THIN_SLAB && found.loops.iter().enumerate().any(|(j, (r, _, _))| i != j && holds(r)) {
+            out.push(OwnSection { name: name.clone(), regions: vec![face.clone()], bottom, top: *top, over: None });
+        }
+    }
+    out
+}
+
+/// The note for an outside contour whose picked edge the tool never gets to, `reach` off it (the
+/// tool's radius and the stock left), because another picked outline touches it or stands closer
+/// than the tool: the two are cut round as one (Verify Vera, 2026-12-23: never silent). Once per
+/// operation, at the first such place.
+fn joined_outlines_note(found: &EdgeLoops, reach: f64) -> Option<Finding> {
+    use solidcraft_math::prelude::*;
+    let place = |region: &Region2, p: Vec2| Solidcore.region_place(region, p).ok();
+    let off = |region: &Region2, p: Vec2| region.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+    found.picked_at.iter().find_map(|(i, p)| {
+        let (region, _, z) = found.loops.get(*i)?;
+        let seg = region.outer.segs.iter().min_by(|a, b| a.distance_to(*p).total_cmp(&b.distance_to(*p)))?;
+        let t = seg.closest_param(*p);
+        let at = seg.point_at(t);
+        let along = seg.part(t, 1.0).start_tangent().normalized().or_else(|| seg.end_tangent().normalized())?;
+        // The area is on the left of its outline.
+        let centre = at + Vec2::new(along.y, -along.x) * reach;
+        let beside = found.loops.iter().enumerate().filter(|(j, _)| j != i).map(|(_, (other, _, _))| other).find(|other| {
+            // An outline round this one (a boss on a picked floor) is cut on its own.
+            place(other, at) != Some(RegionPlace::Inside) && (place(other, centre) == Some(RegionPlace::Inside) || off(other, centre) < reach - 1e-3)
+        })?;
+        let text = if off(beside, at) < 1e-3 {
+            "Two picked outlines touch, so they are cut round as one: the wall between them is not cut. Make one Contour for each"
+        } else {
+            "Two picked outlines stand closer together than the tool, so they are cut round as one: the wall between them is not cut"
+        };
+        Some(Finding { at: [at.x, at.y, *z], kind: FindingKind::note(text, &[]) })
+    })
+}
+
+/// A modelled chamfer along an edge: the chamfer face, its angle from the tool axis (radians),
+/// when the edge borders such a face and a wall along the tool axis.
+fn modelled_chamfer(b: &ModelBody, frame: &Frame, faces: &[u32]) -> Option<(usize, f64)> {
+    let along = |v: Vec3| dot(arr(v), frame.z);
+    let mut chamfer = None;
+    let mut wall = false;
+    for f in faces.iter().map(|f| *f as usize) {
+        match solidcraft_kernel::face_surface(&b.body, f) {
+            // A flat face tilted toward the spindle: its angle from the axis is asin(n . z).
+            Some(FaceSurface::Plane { normal, .. }) => {
+                let c = along(normal.vec());
+                if c.abs() <= 1e-9 {
+                    wall = true;
+                } else if c > 1e-9 && c < 1.0 - 1e-9 {
+                    chamfer = Some((f, c.clamp(-1.0, 1.0).det_asin()));
+                }
+            }
+            Some(FaceSurface::Cylinder { axis, .. }) if along(axis.vec()).abs() > 1.0 - 1e-9 => wall = true,
+            Some(FaceSurface::Cone { axis, half_angle, .. }) if along(axis.vec()).abs() > 1.0 - 1e-9 => chamfer = Some((f, half_angle)),
+            _ => {}
+        }
+    }
+    chamfer.filter(|_| wall)
+}
+
 /// The areas enclosed by the loops the picked `edges` run along. Each edge lies on a flat face at
 /// right angles to the tool axis (the floor, top or bottom it bounds); the loop of that face
-/// holding the edge is kept, a hole's loop turned round so it encloses the hole.
-/// The loops' regions, the bodies they came from and the height of the first edge.
-type EdgeLoops = (Vec<Region2>, Vec<String>, Option<f64>);
-
+/// holding the edge is kept, a hole's loop turned round so it encloses the hole. An edge along the
+/// bottom of a chamfer already modelled on the part (a tilted flat face or a cone round the tool
+/// axis, above a wall) stands for the sharp edge the chamfer replaced: its loop is the wall's
+/// outline, read from a section of the part at the edge's height, and the height is the chamfer
+/// face's top.
 pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edges: &[String]) -> std::result::Result<EdgeLoops, String> {
-    let mut level_z = None;
-    let mut picked: Vec<(String, usize, usize, usize)> = Vec::new();
-    let mut out = Vec::new();
-    let mut used = Vec::new();
+    let mut found = EdgeLoops::default();
+    let mut picked: Vec<(String, Option<usize>, u64, usize, usize)> = Vec::new();
     for reference in edges {
         let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
         let all = b.body.edge_faces_and_points();
-        let (faces, pts) = all.get(index).ok_or_else(|| format!("`{reference}`: the edge could not be read"))?;
+        let (faces, pts) =
+            all.get(index).ok_or_else(|| format!("`{reference}`: this edge couldn't be measured: pick another edge of the same face"))?;
         let (lo, hi) = span(pts.iter().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the edge has no points"))?;
         if hi - lo > 1e-6 {
             return Err(format!("`{reference}` is not level: a 2D contour follows edges at right angles to the tool axis"));
         }
-        let level = faces.iter().map(|f| *f as usize).find(|f| {
-            matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
-        });
-        let Some(face) = level else {
-            return Err(format!("`{reference}` borders no flat face at right angles to the tool axis"));
-        };
-        let plane = frame.plane_at((lo + hi) / 2.0)?;
-        level_z.get_or_insert((lo + hi) / 2.0);
-        let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+        let z = (lo + hi) / 2.0;
         let local: Vec<Vec2> = pts
             .iter()
             .map(|p| {
@@ -325,40 +644,105 @@ pub(crate) fn edge_loops(st: &ModelState, bodies: &[String], frame: &Frame, edge
                 Vec2::new(q[0], q[1])
             })
             .collect();
-        let mut hit = false;
-        for f in on.iter().filter(|f| f.face == face) {
-            for (ri, region) in f.regions.iter().enumerate() {
-                for (li, lp) in std::iter::once(&region.outer).chain(region.holes.iter()).enumerate() {
-                    // The area the loop encloses: a hole's loop turned round.
-                    let outer = if li == 0 {
-                        lp.clone()
-                    } else {
-                        match lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() {
-                            Some(segs) => Loop2 { segs },
-                            None => continue,
-                        }
-                    };
-                    let alone = Region2 { outer, holes: Vec::new() };
-                    // The kernel decides exactly whether each of the edge's points lies on this loop.
-                    let holds = local.iter().all(|p| matches!(Solidcore.region_place(&alone, *p), Ok(RegionPlace::Boundary)));
-                    if !holds {
-                        continue;
-                    }
-                    hit = true;
-                    let key = (b.name.clone(), face, ri, li);
-                    if !picked.contains(&key) {
-                        picked.push(key);
-                        out.push(alone);
+        let level = faces.iter().map(|f| *f as usize).find(|f| {
+            matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9)
+        });
+        // The loops to look in: the flat face's own outline, or for an edge under a modelled
+        // chamfer, the part's section at the edge's height (the wall's outline there), then a
+        // hair below it should the section through the edge itself not be read.
+        let (face, regions, loop_top, modelled): (Option<usize>, Vec<Region2>, f64, f64) = match level {
+            Some(face) => {
+                let plane = frame.plane_at(z)?;
+                let on = Solidcore.planar_faces_on(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+                (Some(face), on.into_iter().filter(|f| f.face == face).flat_map(|f| f.regions).collect(), z, 0.0)
+            }
+            None => {
+                let Some((chamfer, angle)) = modelled_chamfer(b, frame, faces) else {
+                    return Err(format!(
+                        "`{reference}` is not on a flat face square to the tool axis or along the bottom of a modelled chamfer: pick an edge of a flat face"
+                    ));
+                };
+                let mut regions = Vec::new();
+                for at in [z, z - 1e-3] {
+                    regions =
+                        frame.plane_at(at).ok().and_then(|plane| resolve::section_regions(&Solidcore, &b.body, &plane).ok()).unwrap_or_default();
+                    if regions.iter().any(|r| {
+                        std::iter::once(&r.outer)
+                            .chain(r.holes.iter())
+                            .any(|lp| edge_on_loop(&Region2 { outer: lp.clone(), holes: Vec::new() }, &local))
+                    }) {
+                        break;
                     }
                 }
+                let top = span(face_edge_points(&b.body, chamfer).into_iter().map(|p| frame.height(p))).map_or(z, |(_, top)| top);
+                found.top.get_or_insert(top);
+                let first = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
+                found.chamfers.push(([first[0], first[1], top], angle));
+                // Across the top: its height over the edge times the tangent of its angle from
+                // the tool axis (a 45° chamfer is as wide as it is tall).
+                let across = (top - z).max(0.0) * angle.det_tan();
+                (None, regions, top, if across.is_finite() { across } else { 0.0 })
+            }
+        };
+        found.top.get_or_insert(z);
+        let mut hit = false;
+        for (ri, region) in regions.iter().enumerate() {
+            for (li, lp) in std::iter::once(&region.outer).chain(region.holes.iter()).enumerate() {
+                // The area the loop encloses: a hole's loop turned round.
+                let outer = if li == 0 {
+                    lp.clone()
+                } else {
+                    match lp.segs.iter().rev().map(seg_reversed).collect::<Option<Vec<Seg2>>>() {
+                        Some(segs) => Loop2 { segs },
+                        None => continue,
+                    }
+                };
+                let alone = Region2 { outer, holes: Vec::new() };
+                // Each of the edge's points lies on this loop.
+                if !edge_on_loop(&alone, &local) {
+                    continue;
+                }
+                hit = true;
+                // One loop once, however many of its edges are picked.
+                let key = (b.name.clone(), face, if face.is_some() { 0 } else { z.to_bits() }, ri, li);
+                let which = picked.iter().position(|k| *k == key).unwrap_or(picked.len());
+                found.picked_at.extend(local.windows(2).flat_map(|w| [0.25, 0.5, 0.75].map(|t| (which, w[0] + (w[1] - w[0]) * t))));
+                if which < picked.len() {
+                    continue;
+                }
+                picked.push(key);
+                found.faces.push((li == 0 && face.is_some()).then(|| (b.name.clone(), region.clone())));
+                found.loops.push((alone, li > 0, loop_top));
+                found.modelled.push(modelled);
             }
         }
         if !hit {
-            return Err(format!("`{reference}`: no closed outline of lines and arcs runs through the edge"));
+            // Said where it is, and the rest of the picks still cut (George's rule: a toolpath
+            // with warnings, never a refusal).
+            let at = pts.first().map(|p| frame.point_in(arr(*p))).unwrap_or([0.0; 3]);
+            found.findings.push(Finding {
+                at,
+                kind: FindingKind::note("A picked edge was left out: the edges don't join into a closed loop (spline edges can't be used here yet): pick the edges round a flat face", &[]),
+            });
+            continue;
         }
-        used.push(b.name.clone());
+        found.used.push(b.name.clone());
+        found.heights.push(z);
     }
-    Ok((out, used, level_z))
+    // Every pick left out leaves nothing to cut: said once, in shop words.
+    if found.loops.is_empty() && !edges.is_empty() {
+        return Err("the edges don't join into a closed loop (spline edges can't be used here yet): pick the edges round a flat face".into());
+    }
+    Ok(found)
+}
+
+/// Whether every point of an edge (in the loop's plane) lies on `alone`'s outline: exactly, as the
+/// kernel decides, or within the plane tolerance, since points read back from a body carry
+/// rounding noise (about 1e-13 mm on George's plate) that can read as just inside or outside.
+fn edge_on_loop(alone: &Region2, points: &[Vec2]) -> bool {
+    points
+        .iter()
+        .all(|p| matches!(Solidcore.region_place(alone, *p), Ok(RegionPlace::Boundary)) || resolve::near_loop(&alone.outer, *p, resolve::ON_PLANE))
 }
 
 /// A straight, level edge as a line in `frame`'s XY plane, from its end points (vertices of the
@@ -552,6 +936,72 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
     }
 }
 
+/// How far (mm) from a face square to the tool axis a section of `b` must lie for the kernel to
+/// read it: twice the body's tolerance (its points that close are one point). The kernel refuses
+/// a plane within the tolerance of an edge's height as a section that does not close: the
+/// MD995101S plate came from a STEP whose stated uncertainty is 0.01 mm, so every section 0.001
+/// mm from its top or bottom was refused (its probes and its inside contour, 2026-12-22; a
+/// look-alike plate written with that uncertainty is refused at 0.001 and 0.003, read at 0.01).
+fn section_clearance(b: &ModelBody) -> f64 {
+    let t = b.body.tolerance();
+    if t.is_finite() && t > 0.0 { 2.0 * t } else { 0.0 }
+}
+
+/// How far apart (mm) the ends of `b`'s section curves `z` up `frame` may be and still be joined,
+/// tried in turn while the section doesn't close. An edge that climbs slowly over a floor, a
+/// fillet's running out up a flat side wall, is only as true as it was made, and a plane crossing
+/// it at a slant finds the two faces' ends further apart than that: such a part, modelled here,
+/// was refused at 8 of 10 heights and read at 1e-4 (George's comparison part 8, 2026-12-23).
+///
+/// Past 1e-4, never over the body's own tolerance. Never over half the way to a flat face either:
+/// the kernel takes a flat face that near the plane for the section, so a floor would be read as
+/// part standing over it.
+fn section_joins(frame: &Frame, b: &ModelBody, z: f64) -> impl Iterator<Item = f64> {
+    let flat = (0..b.body.face_count()).filter_map(|f| match solidcraft_kernel::face_surface(&b.body, f) {
+        Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-6 => Some((frame.height(point) - z).abs()),
+        _ => None,
+    });
+    let most = (flat.fold(f64::INFINITY, f64::min) / 2.0).min(b.body.tolerance().max(1e-4));
+    [1e-4, 1e-3, 1e-2].into_iter().filter(move |join| *join <= most)
+}
+
+/// `b`'s section at the first of `heights` the kernel reads: a later height is a retry further
+/// from the face below it. The first refusal is kept for when none reads.
+fn section_clear(frame: &Frame, b: &ModelBody, heights: &[f64]) -> std::result::Result<Vec<Region2>, String> {
+    let mut first = None;
+    for &z in heights {
+        let read = frame.plane_at(z).map_err(|e| e.to_string()).and_then(|plane| {
+            resolve::section_regions(&Solidcore, &b.body, &plane).or_else(|e| {
+                let joined = |join| resolve::section_regions_joined(&Solidcore, &b.body, &plane, join).ok();
+                section_joins(frame, b, z).find_map(joined).ok_or_else(|| e.to_string())
+            })
+        });
+        match read {
+            Ok(regions) => return Ok(regions),
+            Err(e) => {
+                first.get_or_insert((z, e));
+            }
+        }
+    }
+    // The height and the frame go to the log, so a refusal on a part that can't leave the shop can
+    // be found from it (the MD995101S plate, 2026-12-22); the panel says it in shop words.
+    if let Some((z, e)) = first {
+        let tried: Vec<String> = heights.iter().map(|z| format!("{z:.6}")).collect();
+        log::warn!(
+            "body {:?}: {e} (section {z:.9} mm up the work frame, origin {:?}, X {:?}, Z {:?}; tried {})",
+            b.name,
+            frame.origin,
+            frame.x,
+            frame.z,
+            tried.join(", ")
+        );
+    }
+    Err(format!("the shape of {} could not be read at one height", b.name))
+}
+
+/// Two levels of a body's prisms closer than this (mm) are one level; see `prisms`.
+const THIN_SLAB: f64 = 1e-4;
+
 /// A body as a stack of prisms in `frame`, each a **superset** of the body over its slab's
 /// heights, so a move clear of the prisms is clear of the body. The slabs are cut at every height
 /// a flat face lies at (square to the tool axis) and at the top and bottom of every sloped face's
@@ -562,7 +1012,29 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
 /// tool axis, whose trace lies on the end sections' edges) or a sloped face (inside its box).
 /// Exact for a body of flat and upright faces (what 2.5D machines); a draft, a fillet or a dome
 /// is taken at its box, larger than it is, never smaller.
-fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
+///
+/// A slab the kernel can't section at any height (an edge a hair off level runs through it, where
+/// a fillet dies out in a wall: George's bar, 2026-12-23) is taken as all that stands over it: the
+/// slab above it, the flat faces between the two and the sloped faces' boxes. The same line,
+/// followed up, leaves the body through one of those. A tool coming down into the slab has to
+/// pass what stands over it anyway; one going in sideways under an overhang is kept out of more
+/// than the body there, which is the safe side.
+///
+/// The slabs that end at `floor` or below it (a height in `frame`) are left out: each costs two
+/// sections of the body, and a tool that stays above `floor` never meets those.
+fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
+    prisms_read(frame, b, kind, floor, |heights| section_clear(frame, b, heights))
+}
+
+/// [`prisms`] with `b`'s section at the first of some heights that can be read as `section`
+/// gives it ([`section_clear`]).
+fn prisms_read(
+    frame: &Frame,
+    b: &ModelBody,
+    kind: ObstacleKind,
+    floor: f64,
+    section: impl Fn(&[f64]) -> std::result::Result<Vec<Region2>, String> + Sync,
+) -> std::result::Result<Vec<Obstacle>, String> {
     let all = b.body.edge_faces_and_points();
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
@@ -572,6 +1044,199 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     // Faces that are neither flat (a level) nor upright (a wall the end sections already hold):
     // each one's box in the frame, as a rectangle over its heights.
     let mut sloped: Vec<(f64, f64, Region2)> = Vec::new();
+    let mut flat: Vec<(f64, usize)> = Vec::new();
+    for face in 0..b.body.face_count() {
+        match solidcraft_kernel::face_surface(&b.body, face) {
+            Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
+                levels.push(frame.height(point));
+                if dot(arr(normal.vec()), frame.z) > 0.0 {
+                    flat.push((frame.height(point), face));
+                }
+                continue;
+            }
+            Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() < 1e-9 => continue,
+            Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9 => continue,
+            _ => {}
+        }
+        let Some(bx) = boxes.get(face) else { return Err(format!("body {:?}: face {face} has no box", b.name)) };
+        let (min, max) = box_in(frame, bx);
+        let (z0, z1) = (min[2].max(lo), max[2].min(hi));
+        levels.extend([z0, z1]);
+        sloped.push((z0, z1, rectangle(min, max)));
+    }
+    levels.retain(|z| z.is_finite());
+    levels.sort_by(f64::total_cmp);
+    // Levels closer than THIN_SLAB are one level (a face box read a hair loose, a STEP's noise):
+    // a slab that thin would put its end sections within `resolve::ON_PLANE` of a flat face, which
+    // the kernel then takes whole beside the side faces' own section curves and refuses as a
+    // section that does not close (the MD995101S plate's probes and inside contours, 2026-12-22).
+    // The highest level is kept, so the stack still reaches the body's top.
+    let mut kept: Vec<f64> = Vec::with_capacity(levels.len());
+    for z in levels {
+        match kept.last_mut() {
+            Some(last) if z - *last < THIN_SLAB => {
+                if z >= hi {
+                    *last = z;
+                }
+            }
+            _ => kept.push(z),
+        }
+    }
+    let levels = kept;
+    let clear = section_clearance(b);
+    let slabs: Vec<[f64; 2]> = levels.windows(2).map(|w| [w[0], w[1]]).filter(|[_, top]| *top > floor).collect();
+    // Each slab's two ends, and its regions: none where no height in it reads. Each slab on its own,
+    // so they are read on every core.
+    let read = solidcraft_cam_par::map(slabs.len(), |i| {
+        let &[bottom, top] = slabs.get(i)?;
+        // Just inside each end, so a flat face at the level is not cut edge-on: a quarter of a thin
+        // slab (at least THIN_SLAB / 4, far past `resolve::ON_PLANE`), 0.001 mm otherwise, or the
+        // body's section clearance when that is more (a STEP's tolerance, see
+        // `section_clearance`).
+        let inset = ((top - bottom) * 0.25).min(1e-3_f64.max(clear));
+        let mut regions = Vec::new();
+        // An end the kernel refuses (a plane a hair from an edge, see `section_clear`) is read
+        // at the slab's middle instead, else a quarter or three quarters up: any height inside
+        // the slab holds all of it but the sloped faces (in their boxes, added below), since a
+        // vertical line between two heights inside a slab leaves the body only through a sloped
+        // face (no flat face lies inside a slab, and an upright face runs along the line).
+        let mut refused = false;
+        for z in [bottom + inset, top - inset] {
+            match section(&[z]) {
+                Ok(r) => regions.extend(r),
+                Err(_) => refused = true,
+            }
+        }
+        if refused {
+            let span = top - bottom;
+            let inside = [bottom + span * 0.5, bottom + span * 0.25, bottom + span * 0.75];
+            match section(&inside) {
+                Ok(r) => regions.extend(r),
+                Err(_) => return Some((bottom, top, None)),
+            }
+        }
+        regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
+        Some((bottom, top, Some(regions)))
+    });
+    // From the top down, so the slab over an unread one is known; nothing stands over the top one.
+    let mut out: Vec<Obstacle> = Vec::new();
+    let mut over: Vec<Region2> = Vec::new();
+    for (bottom, top, regions) in read.into_iter().flatten().rev() {
+        let regions = match regions {
+            Some(regions) => regions,
+            None => {
+                let mut all = std::mem::take(&mut over);
+                for (z, face) in flat.iter().filter(|(z, _)| (z - top).abs() <= THIN_SLAB) {
+                    let read = resolve::floor_regions(&Solidcore, &b.body, &frame.plane_at(*z)?, Some(&[*face])).unwrap_or_default();
+                    match boxes.get(*face) {
+                        _ if !read.is_empty() => all.extend(read),
+                        Some(bx) => {
+                            let (min, max) = box_in(frame, bx);
+                            all.push(rectangle(min, max));
+                        }
+                        None => return Err(format!("body {:?}: face {face} has no box", b.name)),
+                    }
+                }
+                all.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top + THIN_SLAB && *z1 > bottom - THIN_SLAB).map(|(_, _, r)| r.clone()));
+                all
+            }
+        };
+        over.clone_from(&regions);
+        if !regions.is_empty() {
+            out.push(Obstacle { kind, name: b.name.clone(), regions, bottom, top });
+        }
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// The lowest and highest corner in `frame` of a box in the world.
+fn box_in(frame: &Frame, bx: &cad_geom::Aabb3) -> ([f64; 3], [f64; 3]) {
+    let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for c in 0..8 {
+        let corner = [
+            if c & 1 == 0 { bx.min.x } else { bx.max.x },
+            if c & 2 == 0 { bx.min.y } else { bx.max.y },
+            if c & 4 == 0 { bx.min.z } else { bx.max.z },
+        ];
+        let p = frame.point_in(corner);
+        for k in 0..3 {
+            min[k] = min[k].min(p[k]);
+            max[k] = max[k].max(p[k]);
+        }
+    }
+    (min, max)
+}
+
+/// The rectangle over the X and Y of two corners.
+fn rectangle(min: [f64; 3], max: [f64; 3]) -> Region2 {
+    let outer = Loop2::polygon(&[Vec2::new(min[0], min[1]), Vec2::new(max[0], min[1]), Vec2::new(max[0], max[1]), Vec2::new(min[0], max[1])]);
+    Region2 { outer, holes: Vec::new() }
+}
+
+/// The setup's part bodies that `picked` (the bodies an operation's picks are on) leaves out, as
+/// prisms in `frame`, for a 2.5D strategy to keep its tool out of (George's comparison part 3,
+/// 2026-12-22: a contour round a plate ran through the corner bodies beside it). A body that
+/// can't be read is a red finding, never a refusal. The stock's own body and a fixture's are not
+/// parts. A face with nothing picked cuts no body of its own: in a setup of several it keeps out
+/// of each one standing above its bottom. None for a strategy that cuts nothing itself or is made
+/// elsewhere, or with nothing picked.
+fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strategy, picked: &[String]) -> (Vec<Obstacle>, Vec<Finding>) {
+    let (mut parts, mut findings) = (Vec::new(), Vec::new());
+    let reads = match strategy {
+        Strategy::Face { .. } => setup.part_bodies.len() > 1,
+        Strategy::Contour2d { .. }
+        | Strategy::Slot { .. }
+        | Strategy::Chamfer2d { .. }
+        | Strategy::Pocket2d { .. }
+        | Strategy::Adaptive2d { .. }
+        | Strategy::Drill { .. }
+        | Strategy::ThreadMill { .. }
+        | Strategy::Bore { .. }
+        | Strategy::Trace { .. } => !picked.is_empty(),
+        _ => false,
+    };
+    if !reads {
+        return (parts, findings);
+    }
+    let mut seen: Vec<&String> = Vec::new();
+    for name in &setup.part_bodies {
+        let stock = matches!(&setup.stock, Stock::Body { body } if body == name);
+        if picked.contains(name) || stock || setup.fixture_bodies.contains(name) || seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(b) = st.body(name) else { continue };
+        let read = if b.body.is_mesh() { Err("it is a mesh".to_string()) } else { prisms(frame, b, ObstacleKind::Part, f64::NEG_INFINITY) };
+        match read {
+            Ok(p) => parts.extend(p),
+            Err(e) => findings.push(Finding {
+                at: [0.0; 3],
+                kind: FindingKind::PartNotKept {
+                    body: name.clone(),
+                    why: format!("{name}, another part body in this setup, could not be read ({e}), so the tool was not kept out of it"),
+                },
+            }),
+        }
+    }
+    (parts, findings)
+}
+
+/// How many heights a sloped or curved stretch of a picked body is read at between two of its
+/// levels, for [`standing_over`].
+const CURVED_READS: u32 = 8;
+
+/// `b` where it stands over `level` (a contour's or chamfer's picked edges), as the sections the
+/// operation keeps its cutter out of: an upright stretch once, exact over all its heights; a stretch with a sloped
+/// or curved face at single heights, exact at each, close together over `level` where the
+/// cutter's corner is (`corner`, its radius) and at a sideways cylinder's widest. Never more than
+/// the body, so no good cut is lost.
+fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::result::Result<Standing, String> {
+    let all = b.body.edge_faces_and_points();
+    let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
+    let edges = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p))));
+    let mut levels: Vec<f64> = edges.map(|(lo, hi)| vec![lo, hi]).unwrap_or_default();
+    let mut sloped: Vec<(f64, f64)> = Vec::new();
     for face in 0..b.body.face_count() {
         match solidcraft_kernel::face_surface(&b.body, face) {
             Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
@@ -580,46 +1245,212 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
             }
             Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), frame.z).abs() < 1e-9 => continue,
             Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), frame.z).abs() > 1.0 - 1e-9 => continue,
+            Some(FaceSurface::Cylinder { axis, origin, .. }) if dot(arr(axis.vec()), frame.z).abs() < 1e-9 => {
+                levels.push(frame.height(origin));
+            }
             _ => {}
         }
         let Some(bx) = boxes.get(face) else { return Err(format!("body {:?}: face {face} has no box", b.name)) };
-        let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for c in 0..8 {
+        let heights = (0..8).map(|c| {
             let corner = [
                 if c & 1 == 0 { bx.min.x } else { bx.max.x },
                 if c & 2 == 0 { bx.min.y } else { bx.max.y },
                 if c & 4 == 0 { bx.min.z } else { bx.max.z },
             ];
-            let p = frame.point_in(corner);
-            for k in 0..3 {
-                min[k] = min[k].min(p[k]);
-                max[k] = max[k].max(p[k]);
-            }
+            frame.point_in(corner)[2]
+        });
+        if let Some((lo, hi)) = span(heights) {
+            levels.extend([lo, hi]);
+            sloped.push((lo, hi));
         }
-        let (z0, z1) = (min[2].max(lo), max[2].min(hi));
-        levels.extend([z0, z1]);
-        let rect = Loop2::polygon(&[Vec2::new(min[0], min[1]), Vec2::new(max[0], min[1]), Vec2::new(max[0], max[1]), Vec2::new(min[0], max[1])]);
-        sloped.push((z0, z1, Region2 { outer: rect, holes: Vec::new() }));
     }
-    levels.retain(|z| z.is_finite());
+    let top = edges.map_or(level, |(_, hi)| hi);
+    let top = sloped.iter().map(|(_, hi)| *hi).fold(top, f64::max);
+    levels.retain(|z| z.is_finite() && *z > level + THIN_SLAB && *z <= top);
+    levels.push(level);
     levels.sort_by(f64::total_cmp);
-    levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-    let mut out = Vec::new();
+    levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
+    let clear = section_clearance(b);
+    let (mut out, mut unread) = (Vec::new(), Vec::new());
     for w in levels.windows(2) {
         let [bottom, top] = [w[0], w[1]];
-        // Just inside each end, so a flat face at the level is not cut edge-on.
-        let inset = ((top - bottom) * 1e-3).min(1e-3);
-        let mut regions = Vec::new();
-        for z in [bottom + inset, top - inset] {
-            let plane = frame.plane_at(z)?;
-            regions.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
+        let height = top - bottom;
+        if !sloped.iter().any(|(lo, hi)| *lo < top - THIN_SLAB && *hi > bottom + THIN_SLAB) {
+            let regions = section_clear(frame, b, &[bottom + height * 0.5, bottom + height * 0.25, bottom + height * 0.75])?;
+            if !regions.is_empty() {
+                out.push(OwnSection { name: b.name.clone(), regions, bottom, top, over: None });
+            }
+            continue;
         }
-        regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
-        if !regions.is_empty() {
-            out.push(Obstacle { kind, name: b.name.clone(), regions, bottom, top });
+        let inset = (height * 0.25).min(1e-3_f64.max(clear));
+        let mut up: Vec<f64> = (0..=CURVED_READS).map(|k| height * f64::from(k) / f64::from(CURVED_READS)).collect();
+        // The cutter's corner runs from the picked edges up, whatever slabs that crosses.
+        up.extend(corner_heights(corner).into_iter().map(|h| level + h - bottom).filter(|h| *h > 0.0 && *h < height));
+        let mut heights: Vec<f64> = up.into_iter().map(|h| bottom + h.clamp(inset, height - inset)).collect();
+        heights.sort_by(f64::total_cmp);
+        heights.dedup();
+        let (reads, missed) = read_close(&heights, |z| section_clear(frame, b, &[z]))?;
+        unread.extend(missed);
+        out.extend(reads.into_iter().filter(|(_, regions)| !regions.is_empty()).map(|(z, regions)| OwnSection {
+            name: b.name.clone(),
+            regions,
+            bottom: z,
+            top: z,
+            over: None,
+        }));
+    }
+    Ok((out, unread))
+}
+
+/// The sections [`standing_over`] read, and the stretches of heights (from, to) it could not.
+type Standing = (Vec<OwnSection>, Vec<(f64, f64)>);
+
+/// The red line for the tallest of `unread`, the stretches of heights (mm over `what`) `name` could
+/// not be read at.
+fn not_read_over(name: &str, what: &str, unread: &[(f64, f64)]) -> Option<Finding> {
+    let (lo, hi) = unread.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
+    let (from, to) = (lo.max(0.0) / MM_PER_INCH, hi / MM_PER_INCH);
+    let why = format!(
+        "{name} could not be read from {from:.4} in to {to:.4} in over {what}, so the tool was not kept out of it there: a fillet may be nicked"
+    );
+    Some(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } })
+}
+
+/// How close (mm, .0002 in) a read is brought to a height the kernel refuses.
+const READ_CLOSE: f64 = 0.005;
+/// The tallest stretch (mm, .001 in) left unread without a word: two reads that close on either
+/// side leave nothing a cutter would show.
+const UNREAD_SAID: f64 = 0.0254;
+/// Heights in a red line are read by the shop, in inches.
+const MM_PER_INCH: f64 = 25.4;
+
+/// `read` at each of `heights` (rising), and closer and closer to every height it refuses beside
+/// one it doesn't, so little is left unseen. With them, the stretches over [`UNREAD_SAID`] tall
+/// still unread. An error only when no height reads.
+///
+/// A section further up can't stand in for a refused one: a fillet is widest at the floor. The
+/// first height over the floor that read was .011 in up a .079 in fillet, and the cutter went
+/// .0036 in into it below that (George's comparison part 8, 2026-12-23).
+#[allow(clippy::type_complexity)] // the reads and the gaps, taken apart where it is called
+fn read_close<T>(
+    heights: &[f64],
+    read: impl Fn(f64) -> std::result::Result<T, String>,
+) -> std::result::Result<(Vec<(f64, T)>, Vec<(f64, f64)>), String> {
+    let mut refused = None;
+    let mut good: Vec<(f64, T)> = Vec::new();
+    let mut gaps: Vec<(f64, f64)> = Vec::new();
+    // The run of refused heights being walked: its lowest and highest, and the read under it.
+    let mut run: Option<(f64, f64)> = None;
+    let mut last: Option<f64> = None;
+    // Halves from a height that read (`from`) towards a refused one (`to`): the last that read.
+    let close = |mut from: f64, mut to: f64, more: &mut Vec<(f64, T)>| {
+        while (from - to).abs() > READ_CLOSE {
+            let mid = (from + to) / 2.0;
+            match read(mid) {
+                Ok(t) => {
+                    more.push((mid, t));
+                    from = mid;
+                }
+                Err(_) => to = mid,
+            }
+        }
+        from
+    };
+    for &z in heights {
+        match read(z) {
+            Err(e) => {
+                refused.get_or_insert(e);
+                run = Some(run.map_or((z, z), |(lo, _)| (lo, z)));
+            }
+            Ok(t) => {
+                if let Some((lo, hi)) = run.take() {
+                    let under = last.map_or(lo, |l| close(l, lo, &mut good));
+                    gaps.push((under, close(z, hi, &mut good)));
+                }
+                good.push((z, t));
+                last = Some(z);
+            }
         }
     }
-    Ok(out)
+    match (run, last, refused) {
+        (Some((lo, hi)), Some(l), _) => gaps.push((close(l, lo, &mut good), hi)),
+        (_, None, Some(e)) => return Err(e),
+        _ => {}
+    }
+    gaps.retain(|(lo, hi)| hi - lo > UNREAD_SAID);
+    good.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok((good, gaps))
+}
+
+/// The lowest of the picked edges' `heights`, when they are not all at one height.
+fn lowest_of_several(heights: &[f64]) -> Option<f64> {
+    span(heights.iter().copied()).filter(|(lo, hi)| hi - lo >= THIN_SLAB).map(|(lo, _)| lo)
+}
+
+/// The most a section may stand over a chamfer's edges (mm) and be taken as the face they bound,
+/// however loose the body: .004 in.
+const CHAMFER_TOUCH_MOST: f64 = 0.1;
+
+/// The bodies a contour's or chamfer's edges were picked on (`picked`) where they stand over each
+/// of `levels`, the heights of those edges: following a floor's whole outline can lead through the
+/// part (George's comparison parts 8 and 10, 2026-12-22). A body that can't be read is a red
+/// finding, never a refusal.
+///
+/// A contour takes every pick to one depth, so it is kept out of all that stands over the lowest
+/// of them (Verify Vera, 2026-12-23: over the highest, the pass round a lower pick ran through the
+/// part beside it); a chamfer (`each`) cuts each pick at its own height, kept out of what stands
+/// over that one.
+fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], levels: &[f64], each: bool) -> (Vec<OwnSection>, Vec<Finding>) {
+    let (mut own, mut findings) = (Vec::new(), Vec::new());
+    let mut levels = levels.to_vec();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
+    if !each {
+        levels.truncate(1);
+    }
+    let read = |b: &ModelBody, z: f64, corner: f64| -> std::result::Result<Standing, String> {
+        let (mut sections, unread) = standing_over(frame, b, z, corner)?;
+        // A sloped face's box is grown by the body's tolerance, so a countersink's reaches over
+        // the flat top it opens in, and a section read there is the whole top face, all round the
+        // very edges a chamfer follows (George's comparison part 4, 2026-12-23: every chamfer on
+        // that face was left out). What a chamfer's edges bound is no wall over them. Vera's rule
+        // keeps contours as they are, and the cap has a looser body block in red as before.
+        if each {
+            let touch = solidcraft_cam_toolpath::fixtures::PART_TOUCH.max(section_clearance(b).min(CHAMFER_TOUCH_MOST));
+            sections.retain(|s| s.top > z + touch);
+        }
+        let sections = sections.into_iter().map(|s| OwnSection { over: each.then_some(z), ..s }).collect();
+        // Said as heights over the picked edges, which the shop can find on the part.
+        Ok((sections, unread.into_iter().map(|(lo, hi)| (lo - z, hi - z)).collect()))
+    };
+    let ball = tool.kind == solidcraft_doc::manufacture::model::ToolKind::BallEndMill;
+    let corner = if ball { tool.diameter / 2.0 } else { tool.corner_radius };
+    let mut seen: Vec<&String> = Vec::new();
+    for name in picked {
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
+        let Some(b) = st.body(name) else { continue };
+        match levels.iter().map(|z| read(b, *z, corner)).collect::<std::result::Result<Vec<_>, _>>() {
+            Ok(read) => {
+                let mut unread: Vec<(f64, f64)> = Vec::new();
+                for (sections, missed) in read {
+                    own.extend(sections);
+                    unread.extend(missed);
+                }
+                findings.extend(not_read_over(name, "the picked edges", &unread));
+            }
+            Err(e) => findings.push(Finding {
+                at: [0.0; 3],
+                kind: FindingKind::PartNotKept {
+                    body: name.clone(),
+                    why: format!("{name} could not be read over the picked edges ({e}), so the tool was not kept out of it there"),
+                },
+            }),
+        }
+    }
+    (own, findings)
 }
 
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
@@ -632,56 +1463,217 @@ fn geometry(
     setup: &Setup,
     frame: &Frame,
     strategy: &Strategy,
+    tool: Option<&Tool>,
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let bodies = &setup.part_bodies;
     let mut used = Vec::new();
     let mut left = Vec::new();
     // Findings about picks that were read (not left out), added after the readers.
     let mut read_notes: Vec<Finding> = Vec::new();
+    // Notes with a place of their own, kept where they are.
+    let mut placed: Vec<Finding> = Vec::new();
     let mut g = Geometry::default();
     // The readers name the pick by its stored reference; the shop reads "this pick" (the view
     // shows which).
-    let mut leave_out = |reference: &str, why: String| {
+    let said = |reference: &str, why: &str| {
         let why = why.replace(&format!("`{reference}`"), "this pick");
-        let why = match why.strip_prefix("this pick") {
+        match why.strip_prefix("this pick") {
             Some(rest) => format!("This pick{rest}"),
             None => why,
-        };
+        }
+    };
+    let mut leave_out = |reference: &str, why: String| {
+        let why = said(reference, &why);
         left.push(Finding { at: [0.0; 3], kind: FindingKind::PickLeftOut { pick: reference.to_string(), why } });
     };
     match strategy {
         Strategy::Face { .. } => {}
-        Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
+        Strategy::Pocket2d { faces, passes, .. } | Strategy::Adaptive2d { faces, passes, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
+            let depth = passes.bottom + passes.axial_stock_to_leave;
+            let mut stays = false;
+            let mut edges_left: Vec<String> = Vec::new();
             for reference in faces {
+                if names_edge(st, bodies, reference) {
+                    match cleared_loop(st, bodies, frame, tool, reference, from_outside, depth) {
+                        Ok(read) => {
+                            if read.narrower_above {
+                                let at = read
+                                    .regions
+                                    .first()
+                                    .and_then(|r| r.outer.segs.first())
+                                    .map_or([0.0; 3], |sg| [sg.start().x, sg.start().y, depth]);
+                                let text = "The opening is wider below than the tool can reach from above: only what it reaches is cut";
+                                read_notes.push(Finding { at, kind: FindingKind::note(text, &[]) });
+                            }
+                            read_notes.extend(not_read_over(&read.body, "the bottom of the cut", &read.unread));
+                            g.floors.extend(read.regions.iter().map(|_| read.sides));
+                            g.floor_heights.extend(read.regions.iter().map(|_| None));
+                            g.regions.extend(read.regions);
+                            used.push(read.body);
+                        }
+                        Err(why) => {
+                            edges_left.push(said(reference, &why));
+                            leave_out(reference, why);
+                        }
+                    }
+                    continue;
+                }
                 match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| Ok((floor(frame, b, i, reference)?, b, i))) {
                     Ok((regions, b, i)) => {
-                        // From outside reads the picks as the part that stays: a floor closed in
-                        // by the part's own walls (a counterbore's) is no part outline, and the
-                        // stock all round it would be cleared (Iggy 2026-12-16, Bill's face 31).
-                        if from_outside && regions.iter().any(|r| closed_in(frame, b, i, r)) {
-                            read_notes.push(Finding {
-                                at: [0.0; 3],
-                                kind: FindingKind::note(
-                                    "From outside clears the stock around what you picked: the picks are read as the part that stays, and this floor is closed in by the part's walls",
-                                    &[],
-                                ),
-                            });
+                        // A floor beside the part's walls is cut itself, never read as the part
+                        // that stays (George's SurfCAM bar, 2026-12-22, and Bill's face 31), off
+                        // the sides it is open on.
+                        let z = height_of(frame, b, i);
+                        let over = z.is_some_and(|z| solidcraft_cam_toolpath::floor_over(z, solidcraft_cam_toolpath::lowest_cut(passes)));
+                        // One the bottom goes below is no floor to cut: from outside it is the part
+                        // that stays (SurfCAM row 215, 2026-12-24: the middle opening was cleared
+                        // and the outside left).
+                        let sides = |r: &Region2| match tool {
+                            Some(t) if !(over && from_outside) => floor_sides(frame, b, i, r, from_outside, t),
+                            _ => FloorSides::Outline,
+                        };
+                        let into = cut_into(st, bodies, passes, b, i).filter(|_| over && !from_outside);
+                        if let Some(under) = into {
+                            let why = format!(
+                                "The bottom is set {:.4} in below the floor you picked, so the cut goes into that floor",
+                                under / MM_PER_INCH
+                            );
+                            read_notes.push(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: b.name.clone(), why } });
                         }
+                        stays |= from_outside && over && regions.iter().any(|r| walls_beside(frame, b, i, r));
+                        g.floor_heights.extend(regions.iter().map(|_| z.filter(|_| into.is_none())));
+                        g.floors.extend(regions.iter().map(sides));
                         g.regions.extend(regions);
                         used.push(b.name.clone());
                     }
                     Err(why) => leave_out(reference, why),
                 }
             }
+            // With nothing picked, From outside clears the stock round the part: not what a loop
+            // that could not be cleared asked for.
+            if from_outside && edges_left.len() == faces.len() && !edges_left.is_empty() {
+                return Err(edges_left.swap_remove(0));
+            }
+            if stays {
+                let text = "The bottom is below the floor you picked, so From outside clears the stock around the part and leaves that floor. To cut the floor, set the bottom to it";
+                read_notes.push(Finding { at: [0.0; 3], kind: FindingKind::note(text, &[]) });
+            }
+            // A floor opening in another picked one is cleared with it, where the two go to one
+            // height.
+            let mut i = 0;
+            while i < g.regions.len() {
+                let cut = |j: usize| g.floors.get(j).is_some_and(|f| *f != FloorSides::Outline);
+                let ends = |j: usize| g.floor_heights.get(j).copied().flatten().map_or(passes.bottom, |z| z.max(passes.bottom));
+                let within = |j: usize| {
+                    j != i
+                        && cut(j)
+                        && !solidcraft_cam_toolpath::floor_over(ends(j), ends(i))
+                        && lies_in(&g.regions[i], &g.regions[j])
+                        && !(j > i && lies_in(&g.regions[j], &g.regions[i]))
+                };
+                // The part's outline named by two of its edges is one outline.
+                let again = |j: usize| !cut(j) && lies_in(&g.regions[i], &g.regions[j]) && lies_in(&g.regions[j], &g.regions[i]);
+                if (cut(i) && (0..g.regions.len()).any(within)) || (!cut(i) && (0..i).any(again)) {
+                    g.regions.remove(i);
+                    g.floors.remove(i);
+                    g.floor_heights.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+            if from_outside && g.floors.contains(&FloorSides::Closed) && !g.floors.contains(&FloorSides::Outline) {
+                read_notes.push(Finding {
+                    at: [0.0; 3],
+                    kind: FindingKind::note(
+                        "This floor is closed in by the part's walls, so the tool goes down into it instead of coming in from outside the stock",
+                        &[],
+                    ),
+                });
+            }
+            // From outside also keeps off the whole part, not only the picks: below a picked top
+            // face the part can reach further out (Paul's 2-10865 look-alike, 2026-12-19: the
+            // floor under a slot across the top was cleared 0.95 mm into the part). Each part
+            // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
+            // its levels reach.
+            // A floor with open sides is run off them up to the same prisms.
+            let open = g.floors.contains(&FloorSides::Open);
+            if (from_outside || open) && !faces.is_empty() {
+                let instead = match open {
+                    true => "so its open sides were cut as walls",
+                    false => "so only the picked faces were kept off when clearing from outside",
+                };
+                // A body that can't be read is named red and the rest is cut (Verify Vera on
+                // #539): Simulate does not re-check the part for our own cuts.
+                let not_kept = |name: &str, why: String| Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } };
+                for name in bodies {
+                    let Some(b) = st.body(name) else { continue };
+                    if b.body.is_mesh() {
+                        read_notes.push(not_kept(name, format!("{name} is a mesh, {instead}")));
+                        continue;
+                    }
+                    match prisms(frame, b, ObstacleKind::Part, f64::NEG_INFINITY) {
+                        Ok(p) => g.obstacles.extend(p),
+                        Err(e) => read_notes.push(not_kept(name, format!("{name}'s shape could not be read ({e}), {instead}"))),
+                    }
+                }
+                // Nothing to say where the part stands: no floor is run off its open sides.
+                if read_notes.iter().any(|f| matches!(f.kind, FindingKind::PartNotKept { .. })) {
+                    for f in g.floors.iter_mut().filter(|f| **f == FloorSides::Open) {
+                        *f = FloorSides::Closed;
+                    }
+                }
+            }
         }
         Strategy::Contour2d { edges, .. } | Strategy::Chamfer2d { edges, .. } => {
             if !edges.is_empty() {
-                let (regions, from, z) = edge_loops(st, bodies, frame, edges)?;
-                g.regions = regions;
+                let found = edge_loops(st, bodies, frame, edges)?;
+                let chamfer = matches!(strategy, Strategy::Chamfer2d { .. });
+                let mut round = Vec::new();
+                if let (Strategy::Contour2d { side: Side::Outside, passes, .. }, Some(tool)) = (strategy, tool) {
+                    placed.extend(joined_outlines_note(&found, tool.diameter / 2.0 + passes.radial_stock_to_leave));
+                    round = round_the_picks(&found, passes.bottom);
+                }
+                // The picked bodies themselves, where they stand over the picked edges: over the
+                // lowest of a contour's, over each height a chamfer cuts at.
+                if let Some(tool) = tool.filter(|_| !matches!(strategy, Strategy::Contour2d { side: Side::On, .. })) {
+                    let levels: Vec<f64> = if chamfer { found.loops.iter().map(|(_, _, z)| *z).collect() } else { found.heights.clone() };
+                    let (own, not_kept) = own_part(st, frame, tool, &found.used, &levels, chamfer);
+                    g.own_part = own;
+                    g.own_part.extend(round);
+                    g.lowest_pick = lowest_of_several(&levels);
+                    read_notes.extend(not_kept);
+                }
+                // A chamfer cuts a picked hole's loop from inside (an opening: material outside
+                // it); a contour follows every loop as an area, its side chosen by the operation.
+                // Each loop keeps its own height: a chamfer cuts every pick at the height of the
+                // face its edges are on (a modelled chamfer's top), so picks at several heights
+                // are each cut at theirs (George, 2026-12-07). Each loop also carries the width of
+                // the chamfer modelled on it, which the operation's width is cut past (George,
+                // 2026-12-22, like Fusion).
+                let modelled = found.modelled.iter().copied().chain(std::iter::repeat(0.0));
+                for ((region, hole, z), width) in found.loops.into_iter().zip(modelled) {
+                    if chamfer && hole {
+                        g.openings.push(region);
+                        g.opening_tops.push(z);
+                        g.opening_chamfers.push(width);
+                    } else {
+                        g.regions.push(region);
+                        if chamfer {
+                            g.region_tops.push(z);
+                            g.region_chamfers.push(width);
+                        }
+                    }
+                }
                 // A chamfer is cut at the height of the face its edges are on.
-                g.top = z;
-                used.extend(from);
+                g.top = found.top;
+                used.extend(found.used);
+                read_notes.extend(found.findings);
+                // The modelled chamfers the picks stand on, which the strategy checks against
+                // its tool's angle.
+                if chamfer {
+                    g.modelled_chamfers = found.chamfers;
+                }
             }
         }
         Strategy::Slot { edges, .. } => {
@@ -732,14 +1724,10 @@ fn geometry(
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
-                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => {
-                                Err(why)
-                            }
+                            Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => Err(why),
                             Ok(w) => Ok((None, Some(w), b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
-                            Err(other) => {
-                                Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why })
-                            }
+                            Err(other) => Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why }),
                         },
                         Err(why) => Err(why),
                     }
@@ -801,13 +1789,24 @@ fn geometry(
             // Every move of every cycle is checked against the part and the setup's fixture
             // bodies. Fixtures from the fixture library are not read here yet: the simulation
             // checks them on the program.
+            // Only what stands above the lowest the tip goes: the rest is never met. A cycle off
+            // the stock is checked against the stock, not the part, and planned later.
+            let floor = if p.from_stock {
+                None
+            } else {
+                let bands = tool.and_then(|t| solidcraft_cam_toolpath::probe::tool_bands(t).ok());
+                bands.and_then(|bands| solidcraft_cam_toolpath::probe::lowest_tip(&Solidcore, p, &g.probe_targets, &bands))
+            };
+            let floor = floor.unwrap_or(f64::NEG_INFINITY);
             for (names, kind) in [(bodies, ObstacleKind::Part), (&setup.fixture_bodies, ObstacleKind::Fixture)] {
                 for name in names {
                     let Some(b) = st.body(name) else { continue };
                     if b.body.is_mesh() {
                         return Err(format!("body {name:?} is a mesh, which has no exact faces to check a probe against"));
                     }
-                    g.obstacles.extend(prisms(frame, b, kind)?);
+                    if !(p.from_stock && kind == ObstacleKind::Part) {
+                        g.obstacles.extend(prisms(frame, b, kind, floor)?);
+                    }
                     used.push(b.name.clone());
                 }
             }
@@ -833,6 +1832,7 @@ fn geometry(
             f.at = at;
         }
     }
+    left.extend(placed);
     Ok((g, used, left))
 }
 
@@ -879,8 +1879,10 @@ fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std:
     if on.is_empty() {
         return Err(format!("`{reference}`: the wall's top and bottom edges could not be read"));
     }
-    let plane = frame.plane_at((lo + hi) / 2.0)?;
-    let section = Solidcore.plane_section_regions(&b.body, &plane, resolve::ON_PLANE).map_err(|e| format!("`{reference}`: {e}"))?;
+    // Read at the wall's middle; where another face of the part lies at that very height (a step
+    // half way down the slot) the kernel refuses it, so at a quarter and three quarters then.
+    let at = |share: f64| lo + (hi - lo) * share;
+    let section = section_clear(frame, b, &[at(0.5), at(0.25), at(0.75)]).map_err(|e| format!("`{reference}`: {e}"))?;
     for region in &section {
         if on
             .iter()
@@ -897,6 +1899,16 @@ fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std:
         }
     }
     Err(format!("`{reference}`: no closed loop of walls runs through it"))
+}
+
+/// Whether `region` lies in `other`: a lower floor picked beside the one it opens in, which already
+/// clears it.
+fn lies_in(region: &Region2, other: &Region2) -> bool {
+    use solidcraft_math::prelude::*;
+    !region.outer.segs.is_empty()
+        && region.outer.segs.iter().all(|s| {
+            [s.start(), s.mid()].iter().all(|p| matches!(Solidcore.region_place(other, *p), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
+        })
 }
 
 /// Whether two wall loops are the same loop (the same sides, from wherever each starts).
@@ -1179,12 +2191,104 @@ fn level_edge(frame: &Frame, b: &ModelBody, index: usize, reference: &str) -> st
 pub struct DisplayPath {
     /// A rapid (drawn dashed) rather than a move at feed.
     pub rapid: bool,
+    /// What its moves do, for their colour: a path holds moves of one role.
+    pub role: ShownRole,
     /// The feed of its moves, mm/min (0 for a rapid): a path holds moves at one feed.
     pub feed: f64,
     pub points: Vec<Vec3>,
     /// For each point, the index in the toolpath's moves of the move drawing the piece that ends
     /// there (the first point: the first piece's), so a click on a piece names its move.
     pub moves: Vec<usize>,
+}
+
+/// What a drawn move does, each drawn in its own colour (George, 2026-12-11: "everything should
+/// have its own color", only cutting blue).
+///
+/// Read from each move's `shown_role` (cam-model, Theo): what the strategy tagged it, else worked
+/// out from the move (straight down the tool axis a plunge, up a retract, else a cut). The
+/// view's colour key lists them in [`ShownRole::ALL`] order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShownRole {
+    Cut,
+    Rapid,
+    Link,
+    LeadIn,
+    LeadOut,
+    Ramp,
+    Plunge,
+    Retract,
+    Cycle,
+    Probe,
+}
+
+impl ShownRole {
+    /// Every role, in the order the colour key lists them.
+    pub const ALL: [ShownRole; 10] = [
+        ShownRole::Cut,
+        ShownRole::Rapid,
+        ShownRole::Link,
+        ShownRole::LeadIn,
+        ShownRole::LeadOut,
+        ShownRole::Ramp,
+        ShownRole::Plunge,
+        ShownRole::Retract,
+        ShownRole::Cycle,
+        ShownRole::Probe,
+    ];
+
+    /// Its place in [`ShownRole::ALL`].
+    pub fn index(self) -> usize {
+        ShownRole::ALL.iter().position(|r| *r == self).unwrap_or(0)
+    }
+}
+
+/// The role of the drawn piece of move `m` that starts at `a` (toolpath coordinates), from the
+/// move's own [`Move::shown_role`](solidcraft_doc::manufacture::model::Move::shown_role) (what the
+/// strategy tagged, else worked out from the move); `rapid` when the drawing made it a rapid (a
+/// cycle's moves to and from its R plane are, and stay the cycle's colour).
+fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64; 3]) -> ShownRole {
+    use solidcraft_doc::manufacture::model::ShownMove;
+    match m.shown_role(a) {
+        ShownMove::Drill => ShownRole::Cycle,
+        ShownMove::Probe => ShownRole::Probe,
+        _ if rapid => ShownRole::Rapid,
+        ShownMove::Rapid => ShownRole::Rapid,
+        ShownMove::Link => ShownRole::Link,
+        ShownMove::LeadIn => ShownRole::LeadIn,
+        ShownMove::LeadOut => ShownRole::LeadOut,
+        ShownMove::Ramp => ShownRole::Ramp,
+        ShownMove::Plunge => ShownRole::Plunge,
+        ShownMove::Retract => ShownRole::Retract,
+        ShownMove::Cut | ShownMove::None => ShownRole::Cut,
+    }
+}
+
+/// `p` cut where the role of its pieces changes: each part holds one role, sharing its end point
+/// with the next.
+fn split_by_role(t: &Toolpath, p: solidcraft_cam_toolpath::figures::Polyline) -> Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> {
+    let role_of = |k: usize| {
+        let i = p.moves.get(k).copied().unwrap_or(0);
+        match (t.moves.get(i), p.points.get(k.wrapping_sub(1))) {
+            (Some(m), Some(a)) => piece_role(m, p.rapid, *a),
+            _ => if p.rapid { ShownRole::Rapid } else { ShownRole::Cut },
+        }
+    };
+    let mut out: Vec<(ShownRole, Vec<[f64; 3]>, Vec<usize>)> = Vec::new();
+    for k in 1..p.points.len() {
+        let role = role_of(k);
+        match out.last_mut() {
+            Some((r, pts, moves)) if *r == role => {
+                pts.push(p.points[k]);
+                moves.push(p.moves.get(k).copied().unwrap_or(0));
+            }
+            _ => out.push((
+                role,
+                vec![p.points[k - 1], p.points[k]],
+                vec![p.moves.get(k - 1).copied().unwrap_or(0), p.moves.get(k).copied().unwrap_or(0)],
+            )),
+        }
+    }
+    out
 }
 
 /// A generated toolpath that is current, for the viewport.
@@ -1231,6 +2335,14 @@ struct Entry {
     paths: Arc<Vec<DisplayPath>>,
     axis: Option<(Vec3, Vec3)>,
     findings: Arc<Vec<ShownFinding>>,
+    /// Made for an open form's unsaved values (a draft), not for the saved operation.
+    draft: bool,
+}
+
+/// Whether `s` is a draft's scratch session: its revision counted down from `u64::MAX` by
+/// [`begin_generate_draft`] ([`DRAFT_REVISION`]), far above any design's.
+fn is_draft(s: &Session) -> bool {
+    s.doc_revision() > u64::MAX / 2
 }
 
 /// Toolpaths kept, for every open design together; the oldest go first.
@@ -1247,7 +2359,11 @@ fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
 
 /// What an operation's toolpath depends on, besides the bodies' shapes.
 fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
-    let mfg = &s.doc.manufacture;
+    key_in(s, &s.doc.manufacture, op_id)
+}
+
+/// [`key_of`] in the program `mfg` (the design's, or one with an open form's draft in it).
+fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option<(u64, String)> {
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
@@ -1262,6 +2378,8 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // The machine's fastest feed caps an adaptive's feed when not cutting.
+    machine_feed(s, setup).map(f64::to_bits).hash(&mut h);
     // What it reads of earlier operations (an inside bore, their drilling cycles): every earlier
     // operation and its tool, more than it reads, never less.
     if reads_earlier(setup, oi) {
@@ -1276,6 +2394,12 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
         solidcraft_doc::manufacture_locked::key(&l.moves).and_then(|k| s.doc.plugin_data.get(&k)).map(|b| b.len()).hash(&mut h);
     }
     super::manufacture_scribe::curve_key(s, &op).hash(&mut h);
+    // A tool break check reads the tool of the operation before it.
+    if is_break_check(&op) {
+        let before = tool_before(mfg, setup, oi);
+        before.hash(&mut h);
+        serde_json::to_string(&before.and_then(|t| mfg.tool(t))).ok()?.hash(&mut h);
+    }
     // The library fixtures it keeps out of: the folder, the library file and the model files as
     // they are now (the setup and the operation's frame are hashed above; the design's fixture
     // bodies are among the bodies read).
@@ -1293,6 +2417,82 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
         serde_json::to_string(&original.and_then(|o| mfg.tool(&o.tool))).ok()?.hash(&mut h);
     }
     Some((h.finish(), setup.id.clone()))
+}
+
+/// The fastest the setup's machine feeds, mm/min, when the program says which it is.
+fn machine_feed(s: &Session, setup: &Setup) -> Option<f64> {
+    let id = setup.machine.as_deref()?;
+    let machine = s.doc.manufacture.machines.iter().find(|m| m.id == id)?;
+    Some(machine.max_feed).filter(|f| f.is_finite() && *f > 0.0)
+}
+
+/// `op` with its feed when not cutting no faster than its machine goes, so the toolpath's time is
+/// what the machine takes, and the note saying so when a typed one was cut down.
+fn within_machine_feed(s: &Session, setup: &Setup, op: &Operation, tool: Option<&Tool>) -> Option<(Operation, Option<Finding>)> {
+    if !matches!(
+        &op.kind,
+        OperationKind::ThreeAxis(Strategy::Adaptive2d { .. }) | OperationKind::Positional { strategy: Strategy::Adaptive2d { .. }, .. }
+    ) {
+        return None;
+    }
+    let most = machine_feed(s, setup)?;
+    let asked = solidcraft_cam_toolpath::Feeds::of(op, tool?).ok()?.link;
+    if asked <= most {
+        return None;
+    }
+    let note = op
+        .free_feed
+        .map(|typed| Finding { at: [0.0; 3], kind: FindingKind::Note { text: FREE_FEED_CAPPED_NOTE.into(), lengths: vec![typed, most] } });
+    Some((Operation { free_feed: Some(most), ..op.clone() }, note))
+}
+
+/// Said when a typed feed when not cutting is faster than the setup's machine.
+pub(crate) const FREE_FEED_CAPPED_NOTE: &str = "The feed when not cutting is {} a minute, faster than this machine goes: {} a minute is used";
+
+/// Whether `op` is a Manual NC tool break check.
+fn is_break_check(op: &Operation) -> bool {
+    use solidcraft_doc::manufacture::model::ManualAction;
+    matches!(
+        &op.kind,
+        OperationKind::ThreeAxis(Strategy::ManualNc(m)) | OperationKind::Positional { strategy: Strategy::ManualNc(m), .. }
+            if matches!(m.action, ManualAction::BreakCheck { .. })
+    )
+}
+
+/// The tool of the nearest operation before operation `oi` in `setup` that runs and has a tool:
+/// the one a tool break check with no tool of its own checks (plan "Manual NC finish"). Probe
+/// operations are passed over: a probe is never sent to the tool setter (Vera on #604).
+pub(crate) fn tool_before<'a>(mfg: &solidcraft_doc::manufacture::Manufacture, setup: &'a Setup, oi: usize) -> Option<&'a str> {
+    setup
+        .operations
+        .iter()
+        .take(oi)
+        .rev()
+        .filter(|o| !o.suppressed && !solidcraft_doc::manufacture::is_manual_nc(o) && !o.tool.is_empty() && !is_probe_op(mfg, o))
+        .map(|o| o.tool.as_str())
+        .next()
+}
+
+/// Whether `op` probes: a probe operation, or any operation whose tool is a probe.
+fn is_probe_op(mfg: &solidcraft_doc::manufacture::Manufacture, op: &Operation) -> bool {
+    matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
+        || mfg.tool(&op.tool).is_some_and(|t| t.kind == solidcraft_doc::manufacture::model::ToolKind::Probe)
+}
+
+/// A tool break check naming a tool the program doesn't have: a finding, so Post leaves the entry
+/// out with it (George's go-through rule).
+fn break_check_tool_known(mfg: &solidcraft_doc::manufacture::Manufacture, tp: &mut Toolpath) {
+    use solidcraft_doc::manufacture::model::ManualAction;
+    let missing = tp.moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Manual { action: ManualAction::BreakCheck { tool: Some(t), .. } } if mfg.tool(t).is_none() => Some(t.clone()),
+        _ => None,
+    });
+    if let Some(t) = missing {
+        tp.findings.push(Finding {
+            at: [0.0; 3],
+            kind: FindingKind::NotMade { why: format!("The tool break check's tool {t:?} is not in the program"), lengths: Vec::new() },
+        });
+    }
 }
 
 /// Hash of operation `op_id`'s hand edits.
@@ -1316,6 +2516,11 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
         e.checked = Some(s.doc_revision());
+        // Current for the design's own operation (OK saved the draft's values): it is that
+        // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
+        if !is_draft(s) {
+            e.draft = false;
+        }
     }
     ok
 }
@@ -1329,6 +2534,23 @@ fn strategy_current(s: &Session, st: Option<&ModelState>, e: &Entry) -> bool {
 pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>> {
     let st = s.world_state().ok()?;
     cached(s, &st, op_id).map(|(t, _)| t)
+}
+
+/// The toolpath of `op_id` as made or kept, before the findings asked afresh at each hand-out. The
+/// same one is given until it is made again, so work kept by toolpath is found again. Stops
+/// ([`STOPPED`]) once `stop` is set.
+pub(super) fn toolpath_as_made(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<Arc<Toolpath>, String> {
+    made_toolpath(s, st, op_id, stop).map(|(t, _, _)| t)
+}
+
+/// [`toolpath_as_made`] when there is a current one; none is made.
+pub(super) fn kept_toolpath(s: &Session, st: &ModelState, op_id: &str) -> Option<Arc<Toolpath>> {
+    cached(s, st, op_id).map(|(t, _)| t)
 }
 
 /// What a setup's toolpaths are now, as one number, for work that follows them (Simulate run in
@@ -1393,8 +2615,27 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
 /// The toolpath of operation `op_id`, made now or taken from the session's toolpaths when nothing
 /// it depends on changed (`true`). An error says why it could not be made, in the person's words.
 pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
-    let (toolpath, stats, reused) = made_toolpath(s, st, op_id)?;
-    Ok((with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_zero_finding(s, op_id, toolpath))), stats, reused))
+    toolpath_with(s, st, op_id, None)
+}
+
+/// A generate's error when its stop was set: the operation is simply not made yet (never kept,
+/// never a finding).
+pub(super) const STOPPED: &str = "stopped";
+
+pub(super) fn stopped(stop: Option<&AtomicBool>) -> bool {
+    stop.is_some_and(|f| f.load(Ordering::Relaxed))
+}
+
+/// [`toolpath_of`], stopping ([`STOPPED`]) once `stop` is set.
+pub(super) fn toolpath_with(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+    let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
+    let toolpath = with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_zero_finding(s, op_id, toolpath)));
+    Ok((super::manufacture_import_compare::with_stock_check(s, st, op_id, toolpath, stop)?, stats, reused))
 }
 
 /// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
@@ -1472,11 +2713,19 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
 /// [`toolpath_of`] before the setup's zero is looked at. Every operation gives a toolpath
 /// (George, 2026-12-08: "the programmer takes all responsibility"): one the strategy can't make
 /// is an empty toolpath carrying a [`FindingKind::NotMade`] that says why, kept like any
-/// other until what it depends on changes. Only an operation that isn't in the program is an
-/// error.
-fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
+/// other until what it depends on changes. Only an operation that isn't in the program, or a
+/// stop, is an error.
+fn made_toolpath(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     if let Some((t, stats)) = cached(s, st, op_id) {
         return Ok((t, stats, true));
+    }
+    if stopped(stop) {
+        return Err(STOPPED.into());
     }
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
@@ -1492,9 +2741,13 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
     let frame = Frame::of_operation(&setup.wcs, op);
     let made = match (tool, &frame) {
         (None, _) if !manual => Err(format!("its tool {:?} is not in the program", op.tool)),
-        (_, Ok(frame)) => strategy_toolpath(s, st, setup, op, tool, frame),
+        (_, Ok(frame)) => strategy_toolpath(s, st, setup, op, tool, frame, stop),
         (_, Err(why)) => Err(why.clone()),
     };
+    // A stop is never kept, nor turned into a finding.
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
     let (raw, mut used, bodies_read) = match made {
         Ok(made) => made,
         Err(why) => (Arc::new(not_generated(op, why)), Vec::new(), None),
@@ -1543,6 +2796,14 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
         let raw = raw.clone();
+        let draft = is_draft(s);
+        // Full: drafts of operations the design doesn't have (a new operation's form cancelled)
+        // go before any toolpath of the design's. A draft's own session holds its draft, so only
+        // the design's tells.
+        if kept.len() >= MAX_KEPT && !draft {
+            let mfg = &s.doc.manufacture;
+            kept.retain(|e| !(e.session == s.uid && e.draft && mfg.find_operation(&e.operation).is_none()));
+        }
         if kept.len() >= MAX_KEPT {
             let extra = kept.len() + 1 - MAX_KEPT;
             kept.drain(..extra);
@@ -1562,6 +2823,7 @@ fn made_toolpath(s: &Session, st: &ModelState, op_id: &str) -> std::result::Resu
             paths,
             axis,
             findings,
+            draft,
         });
     }
     Ok((toolpath, stats, false))
@@ -1577,6 +2839,7 @@ fn strategy_toolpath(
     op: &Operation,
     tool: Option<&Tool>,
     frame: &Frame,
+    stop: Option<&AtomicBool>,
 ) -> std::result::Result<(Arc<Toolpath>, Vec<String>, Option<Vec<(String, Body)>>), String> {
     // An adaptive level's separate pockets (2D adaptive, and each level of 3D adaptive) are
     // planned on the kernel's threads at once. Told once; later calls do nothing.
@@ -1606,16 +2869,32 @@ fn strategy_toolpath(
     match kept_raw {
         Some((raw, bodies)) => Ok((raw, Vec::new(), Some(bodies))),
         None => {
+            let capped = within_machine_feed(s, setup, op, tool);
+            let op = capped.as_ref().map_or(op, |(o, _)| o);
             // A pick that can't be read is left out and named; the rest is cut.
-            let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy)?;
+            let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, tool)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }
+            let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
+            used.extend(others.iter().map(|o| o.name.clone()));
+            geometry.other_parts = others;
+            // A named thread gives the sizes the operation leaves blank.
+            let (named, named_notes) = super::manufacture_thread_name::sized(op);
+            let op = &named;
             let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
                 // A stop, dwell, comment or typed lines: nothing cut (plan "Manual NC").
-                Strategy::ManualNc(_) => solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?,
+                // A tool break check takes the tool of the operation before it (plan "Manual NC
+                // finish").
+                Strategy::ManualNc(_) => {
+                    let mut tp = solidcraft_doc::manufacture::model::ManualNc::toolpath(op)?;
+                    let before = setup.operations.iter().position(|o| o.id == op.id).and_then(|oi| tool_before(&s.doc.manufacture, setup, oi));
+                    solidcraft_doc::manufacture::model::ManualNc::with_tool_before(&mut tp, before);
+                    break_check_tool_known(&s.doc.manufacture, &mut tp);
+                    tp
+                }
                 // Contract only so far (plan "Dovetail pre-op OP 40"): nothing cut yet, said so.
                 Strategy::DovetailFlanks { .. } => not_generated(op, "dovetail flanks are not made yet".into()),
                 // So has scribing: imported curves followed on the part's exact faces.
@@ -1629,20 +2908,30 @@ fn strategy_toolpath(
                 },
                 // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
                 // operation's avoid distances; a fixture it ignores is a note instead.
-                _ => match fixtures_of(s, st, setup, op) {
-                    Some((fixtures, notes, bodies)) => {
-                        used.extend(bodies);
-                        let stop = solidcraft_cam_toolpath::Stop::NEVER;
-                        let mut t =
-                            solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
-                                .map_err(|e| e.to_string())?;
-                        t.findings.extend(notes);
-                        t
+                _ => {
+                    let stop = stop.map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
+                    match fixtures_of(s, st, setup, op) {
+                        Some((fixtures, notes, bodies)) => {
+                            used.extend(bodies);
+                            let mut t =
+                                solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
+                                    .map_err(|e| e.to_string())?;
+                            t.findings.extend(notes);
+                            t
+                        }
+                        None => {
+                            solidcraft_cam_toolpath::generate_until(&Solidcore, setup, op, need_tool()?, &geometry, stop).map_err(|e| e.to_string())?
+                        }
                     }
-                    None => solidcraft_cam_toolpath::generate(&Solidcore, setup, op, need_tool()?, &geometry).map_err(|e| e.to_string())?,
-                },
+                }
             };
+            if let Some(tool) = tool {
+                raw.findings.extend(floors_not_cut(st, setup, frame, strategy, tool, &raw));
+            }
             raw.findings.extend(left);
+            raw.findings.extend(capped.as_ref().and_then(|(_, note)| note.clone()));
+            raw.findings.extend(not_kept);
+            raw.findings.extend(named_notes);
             Ok((Arc::new(raw), used, None))
         }
     }
@@ -1695,6 +2984,7 @@ fn not_generated(op: &Operation, why: String) -> Toolpath {
         work_plane,
         moves: Vec::new(),
         findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotMade { why, lengths: Vec::new() } }],
+        control_profile: None,
     }
 }
 
@@ -1734,6 +3024,72 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
     }
 }
 
+/// The material a 2D chamfer operation is asked to take off the part, in its toolpath's frame,
+/// read as the strategy reads it (the same regions, openings and top): each picked loop at its
+/// own height (`region_tops`/`opening_tops`), `width` across the top face and, down the wall,
+/// `width / tan(half the tool's tip angle)` for a pointed tool (45°, `width` down, for a 90°
+/// one) or `width` for a chamfer cut in steps; an edge round is the corner outside a `width`
+/// radius (Theo, 2026-12-22). The part check
+/// measures the chamfer against the part less this, so the chamfer asked for is no gouge (the
+/// coordinator, 2026-12-22, MD995101S). `None` for any other operation; `Some(Err)` says why a
+/// chamfer's could not be read (the part is then checked as modelled, as before).
+pub(crate) fn asked_chamfer(
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+) -> Option<std::result::Result<solidcraft_cam_sim::EdgeChamfer, String>> {
+    use solidcraft_cam_sim::EdgeChamfer;
+    let (strategy, plane) = match &op.kind {
+        OperationKind::ThreeAxis(s) => (s, None),
+        OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
+        OperationKind::MultiAxis(_) => return None,
+    };
+    let Strategy::Chamfer2d { width, profile, past_model, .. } = strategy else { return None };
+    Some((|| {
+        // Down the wall per unit across: a pointed tool's chamfer runs at its own angle, one cut in
+        // steps at 45°.
+        let down = match tool.tip_angle {
+            Some(tip) => {
+                let half = tip / 2.0;
+                if !(half.is_finite() && half > 1e-3 && half < std::f64::consts::FRAC_PI_2 - 1e-3) {
+                    return Err(format!("its tool's tip angle {:.1}° is not one a chamfer can be cut with", tip.to_degrees()));
+                }
+                1.0 / half.det_tan()
+            }
+            None => 1.0,
+        };
+        let frame = Frame::of_operation(&setup.wcs, op)?;
+        let (g, _, _) = geometry(st, setup, &frame, strategy, Some(tool))?;
+        let top = match g.top {
+            Some(z) => z,
+            None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
+        };
+        // The whole chamfer from the sharp edge a modelled one replaced, by the strategy's own
+        // rule (an operation saved before Width meant past the model is its Width alone).
+        let picks = g.regions.iter().enumerate().map(|(i, r)| (r, false, g.region_tops.get(i), g.region_chamfers.get(i)));
+        let picks = picks.chain(g.openings.iter().enumerate().map(|(i, r)| (r, true, g.opening_tops.get(i), g.opening_chamfers.get(i))));
+        let mut all: Option<EdgeChamfer> = None;
+        for (r, opening, z, modelled) in picks {
+            let z = z.copied().filter(|z| z.is_finite()).unwrap_or(top);
+            let modelled = modelled.copied().filter(|m| m.is_finite()).unwrap_or(0.0);
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, modelled, *past_model);
+            let (regions, openings) = if opening { (&[][..], std::slice::from_ref(r)) } else { (std::slice::from_ref(r), &[][..]) };
+            let c = if profile.is_chamfer() {
+                EdgeChamfer::new(regions, openings, z, whole, whole * down)
+            } else {
+                EdgeChamfer::rounded(regions, openings, z, whole)
+            };
+            let c = c.map_err(|e| e.to_string())?;
+            all = Some(match all {
+                Some(a) => a.join(c).map_err(|e| e.to_string())?,
+                None => c,
+            });
+        }
+        all.ok_or_else(|| "no edge was read".to_string())
+    })())
+}
+
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
 /// The frame a toolpath's moves are in, in design coordinates: its work plane, else the WCS.
 pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
@@ -1746,9 +3102,7 @@ pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
 /// The first move's end and the tool axis there, in design coordinates.
 fn tool_axis(wcs: &Frame, t: &Toolpath) -> Option<(Vec3, Vec3)> {
     let frame = toolpath_frame(wcs, t);
-    let m = t.moves.iter().find(|m| {
-        !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Section { .. } | solidcraft_doc::manufacture::model::MoveKind::Manual { .. })
-    })?;
+    let m = t.moves.iter().find(|m| !m.kind.is_marker() && !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Manual { .. }))?;
     let at = frame.point_out(m.to);
     let axis = unit(frame.dir_out(m.axis))?;
     Some((Vec3::new(at[0], at[1], at[2]), Vec3::new(axis[0], axis[1], axis[2])))
@@ -1770,12 +3124,16 @@ fn display_paths(wcs: &Frame, t: &Toolpath) -> Vec<DisplayPath> {
     let frame = toolpath_frame(wcs, t);
     solidcraft_cam_toolpath::figures::polylines(t, MAX_DRAWN_POINTS)
         .into_iter()
-        .map(|p| DisplayPath {
-            rapid: p.rapid,
-            feed: p.feed,
-            moves: p.moves,
-            points: p
-                .points
+        .flat_map(|p| {
+            let (rapid, feed) = (p.rapid, p.feed);
+            split_by_role(t, p).into_iter().map(move |(role, points, moves)| (rapid, feed, role, points, moves))
+        })
+        .map(|(rapid, feed, role, points, moves)| DisplayPath {
+            rapid,
+            role,
+            feed,
+            moves,
+            points: points
                 .into_iter()
                 .map(|q| {
                     let d = frame.point_out(q);
@@ -1792,6 +3150,21 @@ pub fn wcs_to_design(s: &Session, setup: &str, p: [f64; 3]) -> Option<Vec3> {
     let su = s.doc.manufacture.setup(setup)?;
     let d = Frame::of_wcs(&su.wcs).ok()?.point_out(p);
     Some(Vec3::new(d[0], d[1], d[2]))
+}
+
+/// The name and WCS of the setup `operation` is in. `None` for an unknown operation or a WCS that
+/// is not a frame.
+pub(crate) fn operation_setup_frame(s: &Session, operation: &str) -> Option<(String, Frame)> {
+    let (setup, _) = s.doc.manufacture.find_operation(operation)?;
+    let su = s.doc.manufacture.setups.get(setup)?;
+    Some((su.name.clone(), Frame::of_wcs(&su.wcs).ok()?))
+}
+
+/// The setup `operation` is in, by name, and a design point from its zero (its WCS), as X, Y and
+/// Z. `None` as [`operation_setup_frame`] gives it.
+pub fn design_to_operation_setup(s: &Session, operation: &str, p: Vec3) -> Option<(String, [f64; 3])> {
+    let (name, frame) = operation_setup_frame(s, operation)?;
+    Some((name, frame.seen_from_zero(p)))
 }
 
 /// Where a design ray (`origin`, `direction`, as the viewport's pick ray gives it) meets the plane
@@ -1817,36 +3190,338 @@ fn edits_on(s: &Session, op_id: &str) -> usize {
     s.doc.manufacture.find_operation(op_id).map_or(0, |(si, oi)| s.doc.manufacture.setups[si].operations[oi].edits.iter().filter(|e| e.on).count())
 }
 
-fn generate(s: &mut Session, p: &Value) -> Result<Value> {
+/// What one generate made, and the operations a stop left unmade.
+struct Made {
+    generated: Vec<Generated>,
+    failed: Vec<GenerateFailure>,
+    stopped: Vec<String>,
+}
+
+/// How one operation of a generate came out.
+enum Outcome {
+    Made(Generated),
+    Failed(GenerateFailure),
+    Stopped,
+}
+
+/// What stops the operations of a generate: nothing, one flag for them all, or one each.
+#[derive(Clone, Copy)]
+enum Flags<'a> {
+    None,
+    All(&'a AtomicBool),
+    Each(&'a [AtomicBool]),
+}
+
+impl<'a> Flags<'a> {
+    fn of(self, i: usize) -> Option<&'a AtomicBool> {
+        match self {
+            Flags::None => None,
+            Flags::All(f) => Some(f),
+            Flags::Each(fs) => fs.get(i),
+        }
+    }
+}
+
+/// Makes `ops` (taking those still current from the session's toolpaths) side by side on the
+/// machine's cores, leaving one for the window, each stopping once its flag in `flags` is set,
+/// and tells `progress` when each is done (its index in `ops`, and 1.0), made or not. An inside
+/// bore reads the earlier drilling toolpaths it starts from ([`bore_starts`]), and makes or takes
+/// them itself through [`toolpath_of`] (never whatever happens to be made at that moment), and its
+/// key covers them ([`reads_earlier`]); no other strategy here reads another operation's toolpath.
+/// So each toolpath is the one made alone, and the answer lists them in `ops` order: it is the
+/// same on any number of cores.
+fn make_all(s: &Session, st: &ModelState, ops: &[String], flags: Flags<'_>, progress: &(dyn Fn(usize, f64) + Sync)) -> Made {
+    let one = |i: &usize| -> Outcome {
+        let i = *i;
+        let Some(op) = ops.get(i) else { return Outcome::Stopped };
+        let stop = flags.of(i);
+        if stopped(stop) {
+            return Outcome::Stopped;
+        }
+        let out = match toolpath_with(s, st, op, stop) {
+            Ok((t, stats, reused)) => {
+                Outcome::Made(Generated { operation: op.clone(), edits: edits_on(s, op), reused, stats, findings: t.findings.clone() })
+            }
+            Err(_) if stopped(stop) => return Outcome::Stopped,
+            Err(error) => Outcome::Failed(GenerateFailure { operation: op.clone(), error }),
+        };
+        progress(i, 1.0);
+        out
+    };
+    let all: Vec<usize> = (0..ops.len()).collect();
+    // One core is left for the window, so the view keeps drawing while toolpaths are made.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let lanes = cores.saturating_sub(1).clamp(1, all.len().max(1));
+    let done = solidcraft_kernel::map_on_threads(&all, lanes, one);
+    let mut made = Made { generated: Vec::new(), failed: Vec::new(), stopped: Vec::new() };
+    for (op, out) in ops.iter().zip(done) {
+        match out {
+            Some(Outcome::Made(g)) => made.generated.push(g),
+            Some(Outcome::Failed(f)) => made.failed.push(f),
+            Some(Outcome::Stopped) => made.stopped.push(op.clone()),
+            None => made.failed.push(GenerateFailure { operation: op.clone(), error: "the toolpath could not be made".into() }),
+        }
+    }
+    made
+}
+
+/// The operations a generate asks for: one, or every operation of a setup that is not suppressed.
+fn operations_asked(s: &Session, r: &GenerateParams) -> Result<Vec<String>> {
     const CMD: &str = "cam.operation.generate";
-    let r: GenerateParams = crate::schema::read(CMD, p)?;
-    let st = s.world_state()?;
-    match (r.operation, r.setup) {
+    match (&r.operation, &r.setup) {
         (Some(op), None) => {
-            let name = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone());
-            let Some(name) = name else { return Err(bad(CMD, format!("no operation {op:?}"))) };
-            let (t, stats, reused) = toolpath_of(s, &st, &op).map_err(|e| bad(CMD, format!("operation {name:?}: {e}")))?;
-            Ok(
-                json!({ "generated": [Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() }], "failed": [] }),
-            )
+            if s.doc.manufacture.find_operation(op).is_none() {
+                return Err(bad(CMD, format!("no operation {op:?}")));
+            }
+            Ok(vec![op.clone()])
         }
         (None, Some(setup)) => {
-            let su = s.doc.manufacture.setup(&setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
-            let ops: Vec<String> = su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone()).collect();
-            let mut generated = Vec::new();
-            let mut failed = Vec::new();
-            for op in ops {
-                match toolpath_of(s, &st, &op) {
-                    Ok((t, stats, reused)) => {
-                        generated.push(Generated { edits: edits_on(s, &op), operation: op, reused, stats, findings: t.findings.clone() })
-                    }
-                    Err(error) => failed.push(GenerateFailure { operation: op, error }),
-                }
-            }
-            Ok(json!({ "generated": generated, "failed": failed }))
+            let su = s.doc.manufacture.setup(setup).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
+            Ok(su.operations.iter().filter(|o| !o.suppressed).map(|o| o.id.clone()).collect())
         }
         _ => Err(bad(CMD, "give exactly one of `operation` and `setup`")),
     }
+}
+
+/// The command's answer from what was made: a single operation that failed fails it.
+fn answer(s: &Session, r: &GenerateParams, made: Made) -> Result<Value> {
+    const CMD: &str = "cam.operation.generate";
+    if let Some(op) = &r.operation
+        && let Some(f) = made.failed.iter().find(|f| f.operation == *op)
+    {
+        let name = s.doc.manufacture.find_operation(op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()).unwrap_or_default();
+        return Err(bad(CMD, format!("operation {name:?}: {}", f.error)));
+    }
+    Ok(json!({ "generated": made.generated, "failed": made.failed }))
+}
+
+fn generate(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.operation.generate";
+    let r: GenerateParams = crate::schema::read(CMD, p)?;
+    let ops = operations_asked(s, &r)?;
+    let st = s.world_state()?;
+    // Run for a control request off the window's thread, its Cancel (`control.cancel`, the chip's
+    // Stop) stops the work between pieces, as the window's own Stop does (P-4142: a 37 minute
+    // generate could not be stopped).
+    let watch = solidcraft_doc::progress::current();
+    let flags = watch.as_deref().map_or(Flags::None, |p| Flags::All(p.cancelled_flag()));
+    let made = make_all(s, &st, &ops, flags, &|_, _| {});
+    // Stopped, it says so and names what it did not make: never a plain answer with some left out
+    // (Verify Vera on the P-4142 fix). What it made is kept all the same.
+    if !made.stopped.is_empty() {
+        return Err(bad(CMD, format!("stopped: {}", stopped_note(s, &made.stopped))));
+    }
+    answer(s, &r, made)
+}
+
+/// What a stopped `cam.operation.generate` says of the operations `stopped` it left: "the
+/// toolpaths made before the stop are kept; not generated: Face, Pocket" (by their names).
+pub fn stopped_note(s: &Session, stopped: &[String]) -> String {
+    let names: Vec<String> = stopped
+        .iter()
+        .map(|op| s.doc.manufacture.find_operation(op).map_or_else(|| op.clone(), |(si, oi)| s.doc.manufacture.setups[si].operations[oi].name.clone()))
+        .collect();
+    format!("{STOPPED_KEPT}{}", names.join(", "))
+}
+
+/// Where [`stopped_note`] names the operations left, for a reply that passes it on.
+pub const STOPPED_KEPT: &str = "the toolpaths made before the stop are kept; not generated: ";
+
+/// `cam.operation.generate` made off the window's thread, from a copy of the session: the
+/// toolpaths it makes join the session's own (the copy shares its design and revision), so the
+/// window shows them once [`GenerateJob::run`] returns.
+pub struct GenerateJob {
+    session: Session,
+    state: Arc<ModelState>,
+    params: GenerateParams,
+    operations: Vec<String>,
+}
+
+/// What a [`GenerateJob`] made.
+pub struct GenerateDone {
+    /// The command's answer (or its refusal), as `cam.operation.generate` gives it.
+    pub answer: Result<Value>,
+    /// The operations a stop left unmade (none failed: they are simply not made yet).
+    pub stopped: Vec<String>,
+}
+
+/// Starts `cam.operation.generate` with `params` for a worker thread: refused at once, like the
+/// command, when it asks for no operation.
+pub fn begin_generate(s: &Session, params: &Value) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let r: GenerateParams = crate::schema::read(CMD, params)?;
+    let operations = operations_asked(s, &r)?;
+    let state = s.world_state()?;
+    Ok(GenerateJob { session: s.scratch(), state, params: r, operations })
+}
+
+impl GenerateJob {
+    /// The operations it makes, in the order it lists them.
+    pub fn operations(&self) -> &[String] {
+        &self.operations
+    }
+
+    /// Makes them, on any thread, side by side; stops (between pieces of work) once `stop` is
+    /// set, and tells `progress` when each operation is done (its index in
+    /// [`Self::operations`], and 1.0). `progress` is called from several threads at once.
+    pub fn run(self, stop: &AtomicBool, progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
+        let made = make_all(&self.session, &self.state, &self.operations, Flags::All(stop), progress);
+        let stopped = made.stopped.clone();
+        GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
+    }
+
+    /// [`Self::run`] with a stop for each operation (index as in [`Self::operations`]): one
+    /// deleted or changed while it is being made is stopped alone, the others go on. An index
+    /// past `stops` is never stopped.
+    pub fn run_each(self, stops: &[AtomicBool], progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
+        let made = make_all(&self.session, &self.state, &self.operations, Flags::Each(stops), progress);
+        let stopped = made.stopped.clone();
+        GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
+    }
+}
+
+/// The operations whose toolpath was generated in this session but is out of date now (something
+/// it depends on changed), not suppressed, in program order: what live toolpath updates make
+/// again after an edit. An operation never generated is left for Generate.
+pub fn out_of_date_operations(s: &Session) -> Vec<String> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let mut made_once = false;
+        let mut now = false;
+        for e in kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id) {
+            made_once = true;
+            if current(s, st.as_deref(), e) {
+                now = true;
+                break;
+            }
+        }
+        if made_once && !now {
+            out.push(op.id.clone());
+        }
+    }
+    out
+}
+
+/// The last toolpath made for each operation that has one but none current now (something it
+/// depends on changed), not suppressed, in program order: drawn faded, as out of date, while its
+/// new one is made (George, 2026-12-08: the old path marked out of date). A draft made for an
+/// open form's unsaved values is never one: it was not the saved operation's.
+pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let mut last: Option<(usize, u64)> = None;
+        let mut now = false;
+        for i in 0..kept.len() {
+            let Some(e) = kept.get_mut(i) else { continue };
+            if e.session != s.uid || e.operation != op.id {
+                continue;
+            }
+            if current(s, st.as_deref(), e) {
+                now = true;
+                break;
+            }
+            if !e.draft && last.is_none_or(|(_, made)| made < e.made) {
+                last = Some((i, e.made));
+            }
+        }
+        if now {
+            continue;
+        }
+        if let Some(e) = last.and_then(|(l, _)| kept.get(l)) {
+            out.push(ShownToolpath {
+                operation: e.operation.clone(),
+                setup: e.setup.clone(),
+                paths: e.paths.clone(),
+                axis: e.axis,
+                findings: e.findings.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// The operations live toolpath updates make: every live operation whose toolpath is not
+/// current, those never generated in this session included. A design opened from a file keeps no
+/// toolpaths, so they are generated as soon as it is open, as Fusion shows a saved job's
+/// toolpaths (George, 2026-12-10: the 102936 job opened with none drawn and its Simulate waited
+/// on making them).
+pub fn operations_without_toolpath(s: &Session) -> Vec<String> {
+    let st = s.world_state().ok();
+    let mut kept = store();
+    let mut out = Vec::new();
+    for op in s.doc.manufacture.setups.iter().flat_map(|su| su.operations.iter().filter(|o| !o.suppressed)) {
+        let now = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op.id).any(|e| current(s, st.as_deref(), e));
+        if !now {
+            out.push(op.id.clone());
+        }
+    }
+    out
+}
+
+/// [`begin_generate`] for the operations `ops` (ids, in program order), as live toolpath updates
+/// make them: an operation no longer in the program is left out. Refused when none is left.
+pub fn begin_generate_operations(s: &Session, ops: &[String]) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let operations: Vec<String> = ops.iter().filter(|o| s.doc.manufacture.find_operation(o).is_some()).cloned().collect();
+    if operations.is_empty() {
+        return Err(bad(CMD, "no operation to generate"));
+    }
+    let state = s.world_state()?;
+    let params = GenerateParams { operation: None, setup: None };
+    Ok(GenerateJob { session: s.scratch(), state, params, operations })
+}
+
+/// The program with an open form's unsaved operation in it: in place of the saved operation of
+/// that id in `setup`, or added at the end of `setup` when it is new. `None` when the setup is gone.
+fn with_draft(mfg: &solidcraft_doc::manufacture::Manufacture, setup: &str, draft: &Operation) -> Option<solidcraft_doc::manufacture::Manufacture> {
+    let mut mfg = mfg.clone();
+    let su = mfg.setups.iter_mut().find(|su| su.id == setup)?;
+    match su.operations.iter_mut().find(|o| o.id == draft.id) {
+        Some(o) => *o = draft.clone(),
+        None => su.operations.push(draft.clone()),
+    }
+    Some(mfg)
+}
+
+/// Generation numbers for drafts' session copies, counted down from the top so they never match
+/// a design's revision: a draft's toolpath is never taken as current for the saved operation by
+/// the revision alone, only by its key.
+static DRAFT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// Generate for an open operation form, before it is saved (George, 2026-12-09: "it should
+/// generate while you have the operation open. Not when saved."): the toolpath of `draft` (the
+/// form's operation as it stands, in `setup`) made off the window's thread like
+/// [`begin_generate`]. The design is never touched; the toolpath joins the session's toolpaths
+/// under the draft's key, so it shows through [`shown_draft`], and once OK saves the same values
+/// it is the operation's current toolpath without being made again.
+pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Result<GenerateJob> {
+    const CMD: &str = "cam.operation.generate";
+    let mfg = with_draft(&s.doc.manufacture, setup, draft).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;
+    let state = s.world_state()?;
+    let mut session = s.scratch();
+    Arc::make_mut(&mut session.doc).manufacture = Arc::new(mfg);
+    // Counted down from the top: [`is_draft`] tells a draft's session by it.
+    session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
+    let params = GenerateParams { operation: Some(draft.id.clone()), setup: None };
+    Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()] })
+}
+
+/// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
+/// the design: what the view draws for that operation while its form is open.
+pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownToolpath> {
+    let mfg = with_draft(&s.doc.manufacture, setup, draft)?;
+    let (key, setup_id) = key_in(s, &mfg, &draft.id)?;
+    let st = s.world_state().ok()?;
+    let kept = store();
+    let e = kept
+        .iter()
+        .rev()
+        .find(|e| e.session == s.uid && e.operation == draft.id && e.key == key && e.setup == setup_id && bodies_unchanged(&st, &e.bodies))?;
+    Some(ShownToolpath { operation: e.operation.clone(), setup: e.setup.clone(), paths: e.paths.clone(), axis: e.axis, findings: e.findings.clone() })
 }
 
 fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1861,6 +3536,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     // The findings asked afresh at every hand-out (a moved zero, an original that is also on) are
     // never kept with the toolpath, so they are added here as in `toolpath_of`.
     let t = with_original_finding(s, &r.operation, with_angle_order_finding(s, &r.operation, with_zero_finding(s, &r.operation, t)));
+    let t = super::manufacture_import_compare::with_stock_check_as_kept(s, &st, &r.operation, t);
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)
         && let Some(m) = value.get_mut("moves")

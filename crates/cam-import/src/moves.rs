@@ -112,8 +112,14 @@ pub(crate) fn convert(raw: &[u8], k: f64, lift: f64, multi_axis: bool) -> Result
                 };
                 (MoveKind::Cycle { cycle, depth, retract }, cutting(feed)?)
             }
-            // Probing cycles are ours to write (a Probe operation), never an imported list's.
-            MoveKind::TextEngrave { .. } | MoveKind::Section { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {
+            // Probing cycles are ours to write (a Probe operation), never an imported list's; an
+            // imported list is the tool's own path, so it carries no cutter compensation span.
+            MoveKind::TextEngrave { .. }
+            | MoveKind::Section { .. }
+            | MoveKind::ProbeMove
+            | MoveKind::Probe { .. }
+            | MoveKind::Manual { .. }
+            | MoveKind::Compensation { .. } => {
                 return Err(format!("move {n} is not a rapid, line, arc or drilling cycle"));
             }
         };

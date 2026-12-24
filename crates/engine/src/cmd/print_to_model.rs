@@ -15,7 +15,7 @@ use solidcraft_doc::notes::{MAX_NOTE_CHARS, Note};
 use solidcraft_kernel::api::record::Vec3;
 
 use super::CommandSpec;
-use super::print_features::{Cand, Matched, feature_list};
+use super::print_features::{Cand, Listed, Matched, feature_list};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeaturesParams, PrintLeftOff, PrintNote, PrintToModel};
 use crate::schema::{TypedContract, output_schema_for};
@@ -43,7 +43,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to
 pub(crate) const NOT_OKD: &str = "(not OK'd)";
 
 fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
-    let (list, sizes) = feature_list(s, p, CMD)?;
+    let Listed { list, sizes, units_from, ordinates } = feature_list(s, p, CMD)?;
     let key = PrintKey::of(&list);
 
     // The print's record: the same part, revision and file contents as one put on before. The
@@ -264,6 +264,12 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             rows.push(PrintRow { number, note: Some(id), size, text: printed, why: Some(why), pointed, ..PrintRow::default() });
         }
     }
+    // A row kept from a reading in the other unit says so: its numbers stay in that unit.
+    let before = found.map_or(list.units, |i| s.doc.manufacture.prints[i].units.unwrap_or(PrintUnits::Inches));
+    for row in rows.iter_mut().filter(|r| r.accepted || r.left_off) {
+        let own = row.listed_units.unwrap_or(before);
+        row.listed_units = (own != list.units).then_some(own);
+    }
     // Where each new row sits on the print, and whether it was read off a scan.
     for row in rows.iter_mut().filter(|r| !(r.accepted || r.left_off)) {
         if let Some(f) = list.features.iter().find(|f| f.number == row.number) {
@@ -277,7 +283,19 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
     // The same print's views laid over the part stay where they are.
     let laid = found.map(|i| s.doc.manufacture.prints[i].laid.clone()).unwrap_or_default();
-    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units: Some(list.units), laid };
+    let record = PrintRecord {
+        part: key.part,
+        revision: key.revision,
+        file: key.file,
+        sha256,
+        plane,
+        views,
+        rows,
+        units: Some(list.units),
+        units_from,
+        ordinates,
+        laid,
+    };
     let prints = &mut super::manufacture::manufacture(s).prints;
     match found {
         Some(i) => prints[i] = record,

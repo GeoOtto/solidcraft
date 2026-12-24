@@ -119,6 +119,23 @@ fn a_manual_nc_entry_is_made_without_a_tool() {
     }
 }
 
+/// Made without a tool, a Manual NC entry is still edited, renamed and turned off like any other.
+#[test]
+fn a_manual_nc_entry_is_edited_without_a_tool() {
+    let mut s = session_with_part();
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "flip part"});
+    let op = run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}))["operation"].as_str().unwrap().to_string();
+    let other = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "stop", "text": "check the bore"});
+    run(&mut s, "cam.operation.update", json!({"operation": op, "kind": other, "name": "Look at it"}));
+    run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
+    let made = &program(&mut s)["setups"][0]["operations"][0];
+    assert_eq!((&made["name"], &made["kind"]["text"], &made["suppressed"]), (&json!("Look at it"), &json!("check the bore"), &json!(true)));
+    let before = s.doc.manufacture.clone();
+    assert!(s.execute("cam.operation.update", &json!({"operation": op, "kind": face()})).is_err());
+    assert_eq!(s.doc.manufacture, before);
+}
+
 #[test]
 fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
     let mut s = session_with_part();
@@ -155,6 +172,13 @@ fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
     let p = program(&mut s);
     assert_eq!(p["setups"][0]["operations"][0]["suppressed"], json!(true));
     assert_eq!(p["setups"][0]["operations"][0]["cutting_feed"], json!(1500.0));
+
+    // Cutter compensation: Computer unless asked for, kept by an update that doesn't name it.
+    assert_eq!(p["setups"][0]["operations"][0]["compensation"], json!("computer"));
+    run(&mut s, "cam.operation.update", json!({"operation": a, "compensation": "wear"}));
+    run(&mut s, "cam.operation.update", json!({"operation": a, "cutting_feed": 1400.0}));
+    assert_eq!(program(&mut s)["setups"][0]["operations"][0]["compensation"], json!("wear"));
+    assert!(s.execute("cam.operation.update", &json!({"operation": a, "compensation": "g41"})).is_err());
 
     // A tool in use can't be removed; once its operations are gone it can.
     assert!(s.execute("cam.tool.remove", &json!({"tool": "em10"})).is_err());
@@ -916,4 +940,28 @@ fn a_setups_work_offset_place_is_typed_carried_by_a_zero_move_and_cleared() {
     assert_eq!(place(&mut s)["at"], json!([1.0, 2.0, 3.0]));
     run(&mut s, "cam.setup.update", json!({"setup": id, "offset_place": {"at": null}}));
     assert_eq!(place(&mut s), Value::Null);
+}
+
+#[test]
+fn a_chamfer_made_by_a_command_means_width_past_the_model_unless_it_says_otherwise() {
+    // Verify Vera on #661: a scripted or MCP 2D chamfer that leaves `past_model` out cuts its
+    // Width past a modelled chamfer, as the form's does; only a file saved before 2026-12-22
+    // reads it false. One that says false keeps it, in either orientation.
+    let three = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": ["e"], "width": 0.5, "tip_offset": 0.5});
+    let tilted = json!({"kind": "positional", "strategy": {"strategy": "chamfer2d", "edges": ["e"], "width": 0.5, "tip_offset": 0.5}});
+    use super::{OperationKind, command_kind, model, read_kind};
+    let past = |k: &OperationKind| match k {
+        OperationKind::ThreeAxis(model::Strategy::Chamfer2d { past_model, .. }) => Some(*past_model),
+        _ => None,
+    };
+    assert_eq!(past(&read_kind("t", &three).unwrap()), Some(true));
+    assert_eq!(command_kind(&tilted)["strategy"]["past_model"], json!(true), "a tilted one too");
+    let mut said = three.clone();
+    said["past_model"] = json!(false);
+    assert_eq!(past(&read_kind("t", &said).unwrap()), Some(false));
+    // As a file reads it: false.
+    assert_eq!(past(&serde_json::from_value::<OperationKind>(three).unwrap()), Some(false));
+    // Other strategies are passed through untouched.
+    let face = json!({"kind": "three_axis", "strategy": "slot", "edges": [], "passes": null});
+    assert_eq!(command_kind(&face), face);
 }

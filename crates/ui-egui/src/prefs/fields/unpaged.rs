@@ -50,6 +50,9 @@ macro_rules! unpaged_preferences {
             /// folder or a share such as K:); empty: none chosen. The setup form's Fixture section
             /// reads it, and its Choose button sets it.
             cam_fixture_library: String = String::new();
+            /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
+            /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
+            cam_jobs_folder: String = String::new();
             /// The shop's CAM library folder: the tool libraries and `materials.json` (a local folder
             /// or a share such as K:); empty: none chosen. The setup form's Material row lists its
             /// materials, and its Choose button sets it.
@@ -101,6 +104,11 @@ macro_rules! unpaged_preferences {
             /// discards them.
             #[serde(deserialize_with = "places_that_read")]
             library_places: Vec<solidcraft_engine::io::library::PlaceRow> = Vec::new();
+            /// Measure opens with its Dual units box ticked: sizes in inches and millimetres. A mode of
+            /// Measure, set by the box itself and kept for the next time, across restarts too; no
+            /// Preferences page shows or resets it. On by default in the shop's build (George,
+            /// 2026-12-23), off otherwise.
+            measure_dual_units: bool = crate::fork_options::MEASURE_DUAL_UNITS;
             /// My Library: the folder new libraries are saved to, listed right after the built-in library.
             /// Empty where there is no data folder (the browser): then there is no My Library.
             my_library_folder: String = solidcraft_engine::recovery::data_dir().map(|d| d.join("libraries").to_string_lossy().into_owned()).unwrap_or_default();
@@ -158,6 +166,12 @@ macro_rules! unpaged_preferences {
             send_formats: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
             /// Send to Slicer: the last slicer used (an installed slicer's id or a program path).
             send_slicer: String = String::new();
+            /// Read with the shop's build starting in inches and pounds. Missing (false) only in
+            /// preferences saved before that, which carry `mm` and `kg` whether they were chosen or not:
+            /// [`migrate`] switches them once in the shop's build and sets this, so another unit chosen
+            /// from then on stays.
+            #[serde(default)]
+            shop_units_migrated: bool = true;
             /// A shape's shortcut (C, R, ...) starts the tool the menu lists it next to (#22247). A mode of
             /// the shape tools, set in the Sketch Palette's Feature Options while one runs and kept; no
             /// Preferences page shows or resets it. Off (the default): the key starts the family's tool

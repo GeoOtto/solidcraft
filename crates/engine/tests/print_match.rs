@@ -78,7 +78,7 @@ fn a_prints_callouts_find_the_sizes_they_call_out() {
     assert_eq!(row(&reply, 5)["status"], "unmatched");
     assert_eq!(row(&reply, 6)["status"], "not_a_size");
     assert_eq!(row(&reply, 7)["status"], "not_a_size");
-    assert_eq!(row(&reply, 8)["status"], "not_matched_yet");
+    assert_eq!(row(&reply, 8)["status"], "unmatched", "the block has no chamfer");
 
     let r = row(&reply, 9);
     assert_eq!(r["status"], "matched", "{r}");
@@ -323,7 +323,9 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
 
     assert_eq!(rows[3]["kind"], "note");
     assert_eq!(rows[4]["status"], "unmatched");
-    assert_eq!(reply["unmatched"], 1);
+    // The 1/8" chamfer callout is a chamfer now, and the block has none.
+    assert_eq!(rows[7]["status"], "unmatched", "{}", rows[7]);
+    assert_eq!(reply["unmatched"], 2);
     assert!(reply["needs_review"].as_u64().is_some_and(|n| n >= 1), "{reply}");
     let warnings = list["warnings"].as_array().unwrap();
     assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.starts_with("page 2 "))), "{list}");
@@ -394,6 +396,9 @@ fn a_length_to_where_a_taper_starts_is_measured_from_its_round_edge() {
     let r = row(&reply, 1);
     assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("edge_distance")), "{r}");
     assert!((r["candidates"][0]["size"].as_f64().unwrap() - 95.0).abs() < 1e-6, "{r}");
+    // It says where it starts: the taper's round edge, on the axis at its level.
+    let at = r["candidates"][0]["at"].as_array().unwrap_or_else(|| panic!("{r}"));
+    assert!(at.iter().any(|p| (p[2].as_f64().unwrap_or(0.0) - 95.0).abs() < 1e-6), "{r}");
     let r = row(&reply, 2);
     assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("distance")), "{r}");
 }
@@ -1106,8 +1111,12 @@ fn a_prints_views_are_laid_on_the_sides_of_the_part_they_show() {
     assert!(s.doc.manufacture.prints[0].laid.is_empty());
 }
 
+/// The app keeps one print read ahead: the tests reading ahead take turns.
+static READING_AHEAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn a_print_pdf_is_read_in_the_app_and_put_on_the_model_in_one_step() {
+    let _alone = READING_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = drilled_block();
     let folder = tempfile::tempdir().unwrap();
     // "2X Ø.394 THRU" (Ø is WinAnsi 0xD8) and "2.362" in the drawing area.
@@ -1330,8 +1339,10 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
         "callouts": [
             {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
             // The holes 10 mm (.394 in) and 25 mm (.984 in) from the left face (rows F1 and F2).
-            {"number": 2, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
-            {"number": 3, "page": 1, "kind": "dimension", "value": 0.984, "places": 3, "lines": [".984"]},
+            // They count from the 0 printed in line with them.
+            ordinate(2, ".000", 100.0, 50.0),
+            ordinate(3, ".394", 112.0, 50.0),
+            ordinate(4, ".984", 125.0, 50.0),
         ],
         "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
         "part": {"number": "2-99997", "revision": "A"},
@@ -1480,6 +1491,125 @@ fn read_print_finds_the_parts_approved_print_by_itself() {
     let none = find(&mut s, json!({"part": "NO-SUCH-PART", "customers_folder": customers}));
     assert!(none["path"].is_null() && none["why"].as_str().unwrap().contains("NO-SUCH-PART"), "{none}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The revision's print is taken when it is listed twice (the same folder reached two ways), two
+/// different prints of it are said to be two, and a folder that doesn't answer is named, never
+/// passed over as "no print" (a print there was "not found", then found a minute later, 2026-12-24).
+#[test]
+fn a_print_is_not_called_missing_when_it_is_there_twice_or_a_folder_does_not_answer() {
+    let root = tempfile::tempdir().unwrap();
+    let prints = |customer: &str| {
+        let folder = root.path().join(customer).join("2-77777").join("Approved_Prints");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    };
+    let (one, two) = (prints("A_CUSTOMER").join("2-77777_Rev_B.pdf"), prints("B_CUSTOMER").join("2-77777_Rev_B.pdf"));
+    let write = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::write(path, bytes).unwrap();
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(when).unwrap();
+    };
+    write(&one, b"%PDF-1.4");
+    write(&two, b"%PDF-1.4");
+    let mut s = Session::default();
+    let ask = json!({"part": "2-77777", "revision": "B", "customers_folder": root.path().to_string_lossy()});
+    let same = run(&mut s, "print.find", ask.clone());
+    assert!(same["path"].as_str().is_some_and(|p| p.ends_with("2-77777_Rev_B.pdf")) && same["how"] == "revision", "{same}");
+
+    write(&two, b"%PDF-1.4 another print");
+    let both = run(&mut s, "print.find", ask.clone());
+    assert!(both["path"].is_null() && both["why"].as_str().unwrap().contains("2 prints for revision B"), "{both}");
+    assert_eq!(both["choices"].as_array().unwrap().len(), 2, "{both}");
+
+    // A folder that can't be asked (here a link that goes round to itself).
+    #[cfg(unix)]
+    {
+        for customer in ["A_CUSTOMER", "B_CUSTOMER"] {
+            let approved = root.path().join(customer).join("2-77777").join("Approved_Prints");
+            std::fs::remove_dir_all(&approved).unwrap();
+            if customer == "A_CUSTOMER" {
+                std::os::unix::fs::symlink(&approved, &approved).unwrap();
+            }
+        }
+        let silent = run(&mut s, "print.find", ask);
+        let why = silent["why"].as_str().unwrap();
+        assert!(silent["path"].is_null() && why.contains("didn't answer") && why.contains("A_CUSTOMER"), "{silent}");
+        assert_eq!(silent["unread"].as_array().unwrap().len(), 1, "{silent}");
+
+        // No revision asked for: the only print seen is read, and a newer one may be missed.
+        write(&prints("B_CUSTOMER").join("2-77777_Rev_B.pdf"), b"%PDF-1.4");
+        let ask = json!({"part": "2-77777", "customers_folder": root.path().to_string_lossy()});
+        let seen = run(&mut s, "print.find", ask.clone());
+        let why = seen["why"].as_str().unwrap_or_default();
+        assert!(seen["path"].as_str().is_some_and(|p| p.ends_with("2-77777_Rev_B.pdf")), "{seen}");
+        assert!(why.contains("a newer print may be there: press Read print again"), "{seen}");
+        assert_eq!((seen["how"].as_str(), seen["revision"].as_str()), (Some("only"), Some("B")), "{seen}");
+
+        // A folder this login may not open: asking again is no help (root opens every folder).
+        use std::os::unix::fs::PermissionsExt;
+        let part = root.path().join("A_CUSTOMER").join("2-77777");
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&part).is_err() {
+            let closed = run(&mut s, "print.find", ask);
+            let why = closed["why"].as_str().unwrap_or_default();
+            assert!(why.contains("can't be opened with this Windows login") && !why.contains("press Read print"), "{closed}");
+        }
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// While a print is found and read the window can say which step it is on, and Stop ends it; the
+/// match made beside the window is the one `print.read` takes, until the design changes.
+#[test]
+fn print_work_says_its_step_and_stops() {
+    use solidcraft_engine::cmd::print_progress::{PRINT_STOPPED, PrintProgress, PrintStep};
+
+    let _alone = READING_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let folder = tempfile::tempdir().unwrap();
+    for customer in 0..20 {
+        std::fs::create_dir_all(folder.path().join(format!("CUSTOMER_{customer:02}"))).unwrap();
+    }
+    let input = solidcraft_engine::cmd::PrintFindInput {
+        part: Some("2-99997".into()),
+        customers_folder: Some(folder.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let finding = PrintProgress::new(PrintStep::Finding { done: 0, total: 0 });
+    let found = finding.run(|| solidcraft_engine::cmd::print_find_ahead(&input)).unwrap();
+    assert!(found.path.is_none() && found.unread.is_empty(), "{found:?}");
+    assert!(matches!(finding.step(), PrintStep::Finding { total: 20, .. }), "{:?}", finding.step());
+    finding.stop();
+    assert_eq!(finding.run(|| solidcraft_engine::cmd::print_find_ahead(&input)).unwrap_err(), PRINT_STOPPED);
+
+    let mut s = drilled_block();
+    let print = folder.path().join("2-99997_Rev_C.pdf");
+    std::fs::write(&print, synthetic_print(&[(300.0, 400.0, ".394"), (600.0, 300.0, "2.362")])).unwrap();
+    let path = print.to_string_lossy().into_owned();
+    let last_match = |step| matches!(step, PrintStep::Matching { done, total } if done == total && total > 0);
+    let reading = PrintProgress::new(PrintStep::Opening);
+    reading.run(|| solidcraft_engine::cmd::print_read_ahead_for(s.scratch(), &path, None, None)).unwrap();
+    assert!(last_match(reading.step()), "{:?}", reading.step());
+    // Put on the model with the match made ahead: nothing is measured or matched again.
+    let placing = PrintProgress::new(PrintStep::Laying);
+    let ahead = placing.run(|| run(&mut s, "print.read", json!({"path": path})));
+    assert_eq!(placing.step(), PrintStep::Laying, "matched again");
+    run(&mut s, "edit.undo", json!({}));
+    let plain = run(&mut s, "print.read", json!({"path": path}));
+    assert_eq!((&ahead["callouts_read"], &ahead["notes"]), (&plain["callouts_read"], &plain["notes"]));
+    run(&mut s, "edit.undo", json!({}));
+
+    // The design changed since: matched again on what is there now.
+    reading.run(|| solidcraft_engine::cmd::print_read_ahead_for(s.scratch(), &path, None, None)).unwrap();
+    let body = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "solid.move", json!({"bodies": [body], "translate": [5, 0, 0]}));
+    placing.run(|| run(&mut s, "print.read", json!({"path": path})));
+    assert!(last_match(placing.step()), "{:?}", placing.step());
+
+    // Stop: nothing comes of it.
+    reading.stop();
+    let copy = s.scratch();
+    assert_eq!(reading.run(|| solidcraft_engine::cmd::print_read_ahead_for(copy, &path, None, None)).unwrap_err(), PRINT_STOPPED);
 }
 
 /// The feature list saved from the model for ProShop's inspection rows (cam-plan "Feature list
@@ -1673,6 +1803,70 @@ fn the_size_that_reads_as_written_is_the_match() {
     assert_eq!(r["status"], "several", "{r}");
 }
 
+/// A row whose limits leave out a tolerance the print gives says so and waits for a person.
+#[test]
+fn a_printed_tolerance_left_out_of_the_limits_is_said() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    let callouts = json!([
+        {"number": 1, "page": 1, "kind": "dimension", "value": 1.575, "places": 3, "tolerances_left": ["+.005"], "lines": ["1.575 +.005"]},
+        {"number": 2, "page": 1, "kind": "dimension", "value": 2.362, "places": 3, "lines": ["2.362"]},
+    ]);
+    let reply = run(&mut s, "print.match", json!({"units": "in", "callouts": callouts}));
+    let said =
+        |r: &Value| r["notes"].as_array().is_some_and(|n| n.iter().any(|n| n.as_str().is_some_and(|n| n.starts_with("the print also gives +.005"))));
+    assert!(row(&reply, 1)["status"] == "matched" && said(row(&reply, 1)), "{reply}");
+    assert!(row(&reply, 2)["status"] == "matched" && !said(row(&reply, 2)), "{reply}");
+    let list = run(&mut s, "print.features", json!({"callouts": callouts, "part": {"number": "2-99999"}, "print": {"file": "x.pdf"}, "units": "in"}));
+    let status = |i: usize| list["list"]["features"][i]["status"].clone();
+    assert_eq!((status(0), status(1)), (json!("needs_review"), json!("confirmed")), "{list}");
+}
+
+/// Two sets of tapped holes modelled at one size, told apart by their count: each callout says
+/// only what holds of its own set, not what is wrong with the other (George's 102936-1007-0010).
+#[test]
+fn a_callouts_notes_are_about_the_holes_it_matched() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 40, "height": 20}));
+    let mut hole = |x: f64, y: f64, depth: f64| {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": 2.4585, "height": depth, "base": [x, y, 20.0 - depth], "axis": [0, 0, 1], "operation": "cut"}),
+        );
+    };
+    for x in [10.0, 40.0, 70.0] {
+        hole(x, 10.0, 20.0);
+    }
+    for x in [20.0, 60.0] {
+        hole(x, 30.0, 12.0);
+    }
+    let reply = run(
+        &mut s,
+        "print.match",
+        json!({"units": "mm", "callouts": [
+            {"number": 1, "kind": "thread", "thread": "M6x1", "thru": true, "count": 3},
+            {"number": 2, "kind": "thread", "thread": "M6x1", "depth": 12.0, "count": 2},
+            {"number": 3, "kind": "thread", "thread": "M6x1", "depth": 15.0, "count": 2},
+        ]}),
+    );
+    let about_holes = |r: &Value| {
+        let notes = r["notes"].as_array().unwrap().iter().filter_map(Value::as_str);
+        notes.filter(|n| n.contains("calls out") || n.contains("THRU") || n.contains("depth")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    for (number, count) in [(1, 3), (2, 2)] {
+        let r = row(&reply, number);
+        assert_eq!(r["status"], "matched", "{r}");
+        assert_eq!(r["candidates"][0]["count"], count, "{r}");
+        assert!(about_holes(r).is_empty(), "{r}");
+    }
+    // What is wrong with the set it did match is still said.
+    let r = row(&reply, 3);
+    assert_eq!((&r["status"], &r["candidates"][0]["count"]), (&json!("matched"), &json!(2)), "{r}");
+    let said = about_holes(r);
+    assert!(said.len() == 1 && said[0].starts_with("depth on the print 15"), "{r}");
+}
+
 /// A row a person kept as an OK'd note is listed with no model value and no in/out verdict (Vera:
 /// it is a note, not a measured size), taken from the model now, not the copy kept at reading.
 #[test]
@@ -1829,4 +2023,231 @@ fn a_long_print_lays_no_more_views_than_are_kept() {
     assert_eq!(s.doc.canvases.len(), canvases + most);
     let off = run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
     assert_eq!((off["removed"].as_u64(), s.doc.canvases.len()), (Some(most as u64), canvases));
+}
+
+/// A print that never says its unit is read in the one the model's sizes fit (George's metric
+/// finger, 2026-12-23: read in inches, every callout was "not found on the model").
+#[test]
+fn a_print_that_does_not_say_its_unit_is_read_in_the_one_the_model_fits() {
+    let mut s = drilled_block();
+    let metric = |stated: &[&str]| {
+        json!([
+            {"number": 1, "kind": "hole", "count": 2, "value": 10.0, "places": 1, "diameter_sign": true, "thru": true},
+            {"number": 2, "kind": "dimension", "value": 60.0, "places": 1},
+            {"number": 3, "kind": "dimension", "value": 40.0, "places": 1},
+            {"number": 4, "kind": "radius", "value": 3.0, "places": 1},
+            {"number": 5, "kind": "note", "lines": stated},
+        ])
+    };
+    let reply = run(&mut s, "print.match", json!({"callouts": metric(&["LH FINGER"])}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("mm"), &json!("model")), "{reply}");
+    for n in 1..=3 {
+        assert_eq!(row(&reply, n)["status"], "matched", "{reply}");
+    }
+    // What the print says itself is never overruled.
+    let reply = run(&mut s, "print.match", json!({"callouts": metric(&["ALL DIMENSIONS IN INCHES"])}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("note")), "{reply}");
+    // The words George's print has, and no others.
+    let reply = run(&mut s, "print.match", json!({"callouts": [{"number": 1, "kind": "note", "lines": ["METRIC LIMITS"]}]}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("mm"), &json!("note")), "{reply}");
+    // One or two sizes can fit by chance: still inches.
+    let few = json!([{"number": 1, "kind": "dimension", "value": 60.0, "places": 1}, {"number": 2, "kind": "dimension", "value": 40.0, "places": 1}]);
+    let reply = run(&mut s, "print.match", json!({"callouts": few}));
+    assert_eq!((&reply["units"], &reply["units_from"]), (&json!("in"), &json!("default")), "{reply}");
+}
+
+#[test]
+fn a_row_accepted_in_the_other_unit_keeps_its_size_in_the_saved_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99994_Rev_A.pdf");
+    // The deviations stacked beside the size, as a CAD print writes them.
+    let sizes = [(300.0, 500.0, "1.575"), (327.0, 505.0, "+.005"), (327.0, 495.0, "-.002"), (600.0, 300.0, "2.362")];
+    std::fs::write(&print, synthetic_print(&sizes)).unwrap();
+    let path = print.to_string_lossy().into_owned();
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    let plane = run(&mut s, "print.read", json!({"path": path, "units": "in"}))["plane"].clone();
+    let find = |s: &mut Session, text: &str| {
+        let rows = run(s, "print.rows", json!({}))["prints"][0]["rows"].clone();
+        rows.as_array().unwrap().iter().find(|r| r["text"].as_str().unwrap().contains(text)).unwrap().clone()
+    };
+    let number = find(&mut s, "1.575")["number"].as_u64().unwrap();
+    let taken = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number}]}));
+    assert_eq!(find(&mut s, "1.575")["state"], "accepted", "{taken}");
+    let list = |s: &mut Session| {
+        let saved = run(s, "print.features.save", json!({"plane": plane, "folder": folder.path().to_string_lossy(), "overwrite": true}));
+        solidcraft_cam_sheet::features::from_json(&std::fs::read_to_string(saved["path"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    let near = |a: Option<f64>, b: f64| (a.unwrap() - b).abs() < 1e-6;
+
+    let again = run(&mut s, "print.read", json!({"path": path, "units": "mm"}));
+    assert_eq!(again["plane"], plane, "the same print");
+    let kept = find(&mut s, "1.575");
+    assert_eq!((&kept["state"], &kept["read_in"]), (&json!("accepted"), &json!("in")));
+    let metric = list(&mut s);
+    assert_eq!(metric.units, solidcraft_cam_sheet::features::PrintUnits::Millimetres);
+    let f = metric.features.iter().find(|f| u64::from(f.number) == number).unwrap();
+    // 1.575 in is 40.005 mm, +.005 is 0.127 mm and -.002 is -0.0508 mm, on the block's 40 mm.
+    assert!(near(f.nominal, 40.005) && near(f.upper, 0.127) && near(f.lower, -0.0508) && near(f.model_value, 40.0) && f.places == Some(3), "{f:?}");
+    assert!(metric.warnings.iter().any(|w| w.starts_with(&format!("F{number}: read in inches"))), "{:?}", metric.warnings);
+
+    // Back in inches it is the print's own again.
+    run(&mut s, "print.read", json!({"path": path, "units": "in"}));
+    assert!(find(&mut s, "1.575")["read_in"].is_null());
+    let inch = list(&mut s);
+    let f = inch.features.iter().find(|f| u64::from(f.number) == number).unwrap();
+    assert!(near(f.nominal, 1.575) && near(f.model_value, 40.0 / 25.4), "{f:?}");
+}
+
+/// A chamfer callout is matched to the model's chamfer faces by leg and angle: a flat chamfer on
+/// a block's edge and a cone on a pin's end; an angle that does not agree is no match.
+#[test]
+fn chamfers_are_matched_by_leg_and_angle() {
+    let chamfer = |n: u64, leg: f64, deg: f64| json!({"number": n, "page": 1, "kind": "chamfer", "value": leg, "places": 1, "degrees": deg, "lines": [format!("{leg:.1} X {deg}\u{00B0}")]});
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20]], "distance": 2}));
+    let reply = run(&mut s, "print.match", json!({"callouts": [chamfer(1, 2.0, 45.0), chamfer(2, 2.0, 30.0), chamfer(3, 2.5, 45.0)], "units": "mm"}));
+    assert!(reply["measured"]["chamfers"].as_u64().is_some_and(|n| n >= 1), "{reply}");
+    let r = row(&reply, 1);
+    assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("chamfer")), "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 2.0).abs() < 1e-6, "{r}");
+    assert!((r["candidates"][0]["degrees"].as_f64().unwrap() - 45.0).abs() < 1e-6, "{r}");
+    assert_eq!(row(&reply, 2)["status"], "unmatched", "{reply}");
+    assert_eq!(row(&reply, 3)["status"], "outside", "{reply}");
+
+    let mut s = Session::default();
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 50, "base": [0, 0, 0], "axis": [0, 0, 1]}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[10, 0, 50]], "distance": 1}));
+    let reply = run(&mut s, "print.match", json!({"callouts": [chamfer(1, 1.0, 45.0)], "units": "mm"}));
+    let r = row(&reply, 1);
+    assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("chamfer")), "{r}");
+    assert!((r["candidates"][0]["size"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{r}");
+}
+
+/// A dimension as `print-callouts` reads it, its text around `x`, `y` on page 1 (mm).
+fn ordinate(number: u32, text: &str, x: f64, y: f64) -> Value {
+    json!({"number": number, "page": 1, "kind": "dimension", "value": text.parse::<f64>().unwrap(), "places": 3, "lines": [text],
+        "box_mm": [[x - 2.0, y - 4.0], [x + 2.0, y + 4.0]]})
+}
+
+/// A print of the dimensions `dims`, `(text, x, y)` on the page, put on the model: its plane.
+fn put_ordinates(s: &mut Session, dims: &[(&str, f64, f64)]) -> u64 {
+    let mut callouts = vec![json!({"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block",
+        "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]})];
+    callouts.extend(dims.iter().zip(2..).map(|((text, x, y), n)| ordinate(n, text, *x, *y)));
+    let put = run(
+        s,
+        "print.to_model",
+        json!({"callouts": callouts, "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+            "part": {"number": "2-99996", "revision": "A"}, "print": {"file": "2-99996_Rev_A.pdf"}, "units": "in"}),
+    );
+    put["plane"].as_u64().unwrap()
+}
+
+/// "It moved random since the print has no zero" (George, 2026-12-23): two dimensions that share a
+/// face are no zero. Only a printed 0 with its row of dimensions gives one, on that row's axis
+/// alone; a row that fits both ends of the part gives none, never a guess. With none the part
+/// can't move.
+#[test]
+fn only_a_printed_zero_with_its_row_moves_the_part() {
+    // A 60 by 40 block 5 mm along X and 7 mm along Y, holes 10, 25 and 50 mm from its left face.
+    let block = || {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [5, 7, 0]}));
+        for x in [15.0, 30.0, 55.0] {
+            run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 20, "base": [x, 27, 0], "axis": [0, 0, 1], "operation": "cut"}));
+        }
+        s
+    };
+    let left_x = |s: &Session| s.world_state().unwrap().bodies[0].body.exact_bounds().unwrap().min.x;
+    let none: [(&str, &[(&str, f64, f64)]); 6] = [
+        ("no 0 on the print", &[(".394", 112.0, 50.0), (".984", 125.0, 50.0)]),
+        ("a 0 not in line with them", &[(".000", 100.0, 90.0), (".394", 112.0, 50.0), (".984", 125.0, 50.0)]),
+        ("one dimension from the 0", &[(".000", 100.0, 50.0), (".394", 112.0, 50.0), (".984", 125.0, 90.0)]),
+        ("values that don't grow away from the 0", &[(".000", 100.0, 50.0), (".984", 112.0, 50.0), (".394", 125.0, 50.0)]),
+        ("counted both ways from one face", &[(".394", 88.0, 50.0), (".000", 100.0, 50.0), (".984", 125.0, 50.0)]),
+        ("a row that fits from either end", &[(".000", 100.0, 50.0), (".394", 112.0, 50.0), ("1.969", 150.0, 50.0)]),
+    ];
+    for (why, dims) in none {
+        let mut s = block();
+        let plane = put_ordinates(&mut s, dims);
+        let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+        assert!(listed["prints"][0]["zero"].is_null(), "{why}: {listed}");
+        let refused = s.execute("print.zero_move", &json!({"plane": plane})).unwrap_err().to_string();
+        assert!(refused.contains("no zero found"), "{why}: {refused}");
+        assert!((left_x(&s) - 5.0).abs() < 1e-9, "{why}");
+    }
+    // A row, a column and a row counted to the left, each from its 0; only that axis moves.
+    let rows: [&[(&str, f64, f64)]; 3] = [
+        &[(".000", 100.0, 50.0), (".394", 112.0, 50.0), (".984", 125.0, 50.0)],
+        &[(".000", 40.0, 100.0), (".394", 40.0, 112.0), (".984", 40.0, 125.0)],
+        &[(".984", 75.0, 50.0), (".394", 88.0, 50.0), (".000", 100.0, 50.0)],
+    ];
+    for dims in rows {
+        let mut s = block();
+        let plane = put_ordinates(&mut s, dims);
+        let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
+        assert!((moved["moved_mm"][0].as_f64().unwrap() + 5.0).abs() < 1e-6, "{moved}");
+        assert!(moved["moved_mm"][1] == 0.0 && moved["moved_mm"][2] == 0.0, "{moved}");
+        assert!(left_x(&s).abs() < 1e-6);
+        run(&mut s, "edit.undo", json!({}));
+        assert!((left_x(&s) - 5.0).abs() < 1e-9, "one undo puts the part back");
+    }
+}
+
+/// The accepted dimensions measure the same after the part goes to the print's zero, also where a
+/// model edge has no name and is found again by its place alone: half a part's width along, another
+/// hole or side stands at the old place (George's .5625 dimension with limits .193/.183). A
+/// dimension that did end up outside its own limits is told, to be drawn as failing.
+#[test]
+fn dimensions_keep_their_ends_when_the_part_moves() {
+    let accepted = || {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 19.05, "width": 15.9, "height": 12.7, "corner": [-9.525, -7.95, 0]}));
+        for (x, y, r) in [(-4.7625, -4.775, 1.5), (4.7625, 4.05, 1.5), (0.0, 0.0, 1.0)] {
+            run(&mut s, "solid.cylinder", json!({"radius": r, "height": 12.7, "base": [x, y, 0], "axis": [0, 0, 1], "operation": "cut"}));
+        }
+        // Along: .188, .375, .563 and the width. Off center only up the page: a 0, .125 and .472.
+        let dims: [(&str, f64, f64); 6] = [
+            (".188", 112.0, 50.0),
+            (".563", 125.0, 50.0),
+            (".750", 140.0, 50.0),
+            (".000", 40.0, 100.0),
+            (".125", 40.0, 112.0),
+            (".472", 40.0, 125.0),
+        ];
+        let plane = put_ordinates(&mut s, &dims);
+        for number in 1..=5 {
+            let a = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number, "pick": 0}]}));
+            assert_eq!(a["accepted"].as_array().map(Vec::len), Some(1), "{a}");
+        }
+        for plane in &mut s.doc_mut().annotations.planes {
+            for link in &mut plane.sketch.links {
+                link.edge_name = None;
+                link.face_name = None;
+                link.curve_edges.clear();
+            }
+        }
+        (s, plane)
+    };
+    let read = |s: &Session| -> (Vec<f64>, usize) {
+        let now: Vec<_> = s.doc.annotations.planes.iter().map(|p| solidcraft_engine::annotation_plane_now(s, p)).collect();
+        let values = now.iter().flat_map(|n| &n.sketch.constraints).filter(|c| c.kind.is_dimension()).filter_map(|c| c.kind.value()).collect();
+        (values, now.iter().map(|n| n.outside.len()).sum())
+    };
+    let same = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+    let (mut s, plane) = accepted();
+    let body = s.world_state().unwrap().bodies[0].name.clone();
+    let (before, outside) = read(&s);
+    assert!(before.len() == 5 && outside == 0, "{before:?} {outside}");
+    // The part moved by hand leaves the nameless ends behind: told, not drawn as fine.
+    run(&mut s, "solid.move", json!({"bodies": [body], "translate": ["9.525 mm", "0 mm", "0 mm"]}));
+    assert!(read(&s).1 > 0, "{:?}", read(&s));
+    // The print's own move, up the page, carries them.
+    let (mut s, _) = accepted();
+    run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert!(same(&read(&s).0, &before) && read(&s).1 == 0, "{:?}", read(&s));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(same(&read(&s).0, &before) && read(&s).1 == 0, "{:?}", read(&s));
 }

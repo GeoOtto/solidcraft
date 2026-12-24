@@ -71,6 +71,22 @@ pub struct ManufactureWindow {
     pub error: Option<String>,
     /// Toolpaths drawn coloured by feed (off until ticked).
     pub feed_colours: bool,
+    /// A Generate being made off the window's thread, with its progress and Stop.
+    pub(crate) generating: Option<crate::manufacture_generate::Generating>,
+    /// How many operations the last Generate's Stop left unmade.
+    stopped: usize,
+    /// A Generate asked from a menu, started on the worker once none is being made.
+    pub(crate) queued_generate: Option<Value>,
+    /// The open operation form's toolpath, made while it is open.
+    pub(crate) live: crate::manufacture_live::Live,
+    /// Toolpaths made again after an edit to the design ("Live toolpath updates"; on unless
+    /// switched off).
+    pub live_on: bool,
+    /// When the saved operations were last made again live.
+    pub(crate) live_saved: crate::manufacture_live::Saved,
+    /// Whether the Generate in hand was started by a live update (stopped by the next edit, and
+    /// its Stop not counted as the machinist's).
+    pub(crate) live_generating: bool,
     /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
     pub also: Vec<String>,
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
@@ -112,10 +128,34 @@ pub fn open(app: &mut SolveApp) {
         form: None,
         error: None,
         feed_colours: false,
+        generating: None,
+        stopped: 0,
+        live: crate::manufacture_live::Live::default(),
+        live_on: true,
+        live_saved: crate::manufacture_live::Saved::default(),
+        live_generating: false,
         also: Vec::new(),
         drag: None,
         folded: Vec::new(),
+        queued_generate: None,
     });
+}
+
+/// Asks the MANUFACTURE window (opened when there is none for this design) to make `params`'
+/// Generate on its worker (with its progress and Stop), after any being made. `false` only when no
+/// window could be had: the caller then runs it itself.
+pub(crate) fn queue_generate(app: &mut SolveApp, params: &Value) -> bool {
+    // With no window for this design yet (another design's, or none), it is opened first: the
+    // generate is still made on its worker.
+    open(app);
+    let document = app.session.document_id.clone();
+    match app.manufacture.as_mut().filter(|w| w.document == document) {
+        Some(w) => {
+            w.queued_generate = Some(params.clone());
+            true
+        }
+        None => false,
+    }
 }
 
 /// A ribbon button: Program shows or hides the setups and operations panel, New Setup opens it on
@@ -374,6 +414,46 @@ fn operation_line(program: &Value, op: &Value) -> String {
     tr!("ui.cam.operation_line", name = text(&op["name"]), tool = &number).to_string()
 }
 
+/// The icon of an operation, by its strategy (a 3+2 operation's own strategy); one the program
+/// doesn't name shows the plain toolpath picture.
+pub(crate) fn operation_icon(op: &Value) -> &'static str {
+    let kind = &op["kind"];
+    let strategy = match &kind["strategy"] {
+        Value::Object(inner) => inner.get("strategy").and_then(Value::as_str),
+        other => other.as_str(),
+    };
+    strategy_icon(strategy.unwrap_or(""))
+}
+
+/// The icon of a strategy tag (`face`, `pocket2d`, ...).
+pub(crate) fn strategy_icon(tag: &str) -> &'static str {
+    match tag {
+        "face" => "cam_face",
+        "contour2d" => "cam_contour",
+        "pocket2d" => "cam_pocket",
+        "adaptive2d" => "cam_adaptive",
+        "slot" => "cam_slot",
+        "chamfer2d" => "cam_chamfer",
+        "drill" => "cam_drill",
+        "thread_mill" => "cam_thread_mill",
+        "bore" => "cam_bore",
+        "trace" => "cam_trace",
+        "adaptive3d" => "cam_adaptive_3d",
+        "parallel3d" => "cam_parallel",
+        "scallop3d" => "cam_scallop",
+        "pencil3d" => "cam_pencil",
+        "contour3d" => "cam_contour_3d",
+        "steep_shallow3d" => "cam_steep_shallow",
+        "engrave" => "cam_engrave",
+        "probe" => "cam_probe",
+        "scribe" => "cam_scribe",
+        "dovetail_flanks" => "cam_dovetail",
+        "locked" => "cam_locked",
+        "manual_nc" => "cam_manual_nc",
+        _ => "cam_generate",
+    }
+}
+
 /// Every operation of the program with the setup holding it.
 fn operations(program: &Value) -> impl Iterator<Item = (&Value, &Value)> {
     program["setups"].as_array().into_iter().flatten().flat_map(|s| s["operations"].as_array().into_iter().flatten().map(move |o| (s, o)))
@@ -583,12 +663,83 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             open(app);
         }
     }
+    // A design opened (or switched to) while the MANUFACTURE tab is up gets the workspace at once,
+    // so its toolpaths are generated on open as when the tab is entered (Bill 2026-12-19: a job
+    // opened with none drawn until Generate was pressed).
+    if app.ui.tab == TAB && app.manufacture.as_ref().is_some_and(|w| w.document != app.session.document_id) {
+        open(app);
+    }
     let Some(mut w) = app.manufacture.take() else { return };
     if w.document != app.session.document_id {
         app.manufacture = Some(w);
         return;
     }
+    // An operation deleted or changed while it is being made stops at once.
+    if let Some(job) = w.generating.as_mut() {
+        job.stop_changed(app);
+    }
+    if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
+        crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+        // A live update stopped by a newer edit is started again; nothing to report.
+        if std::mem::take(&mut w.live_generating) {
+            w.stopped = 0;
+        } else {
+            w.stopped = stopped.len();
+            w.error = result.err();
+        }
+    }
+    // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
+    // for the one being made.
+    if w.queued_generate.is_some()
+        && w.live_generating
+        && let Some(job) = &w.generating
+    {
+        job.stop();
+    }
+    if w.generating.is_none()
+        && let Some(params) = w.queued_generate.take()
+    {
+        apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)));
+    }
+    // The saved operations: after an edit (and the pause), those generated before that the edit
+    // made out of date are made again; a newer edit stops that work and starts it over. The
+    // operation whose form is open waits for its OK.
+    let revision = app.session.doc_revision();
+    if w.live_generating
+        && w.live_saved.changed_since_tried(revision)
+        && let Some(job) = &w.generating
+    {
+        job.stop();
+    }
+    if w.live_on && w.generating.is_none() && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time)) {
+        let open = match &w.form {
+            Some(Form::Operation(f)) => f.editing.clone(),
+            _ => None,
+        };
+        let ops: Vec<String> = solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&app.session)
+            .into_iter()
+            .filter(|o| open.as_deref() != Some(o.as_str()))
+            .collect();
+        if !ops.is_empty()
+            && let Some(job) = crate::manufacture_generate::start_operations(app, ctx, &ops)
+        {
+            w.generating = Some(job);
+            w.live_generating = true;
+        }
+    }
     let program = program(app);
+    // The open operation form's toolpath, made while it is open.
+    let draft = match (&w.form, w.live_on) {
+        (Some(Form::Operation(f)), true) => Some(f.draft(&app.session.doc, &program)),
+        _ => None,
+    };
+    match draft {
+        Some(draft) => {
+            let now = ctx.input(|i| i.time);
+            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.is_some());
+        }
+        None => w.live.clear(),
+    }
     // A pick the program no longer has (undone, deleted) is dropped.
     let known =
         |id: &str| program["setups"].as_array().into_iter().flatten().any(|s| s["id"] == id) || operations(&program).any(|(_, o)| o["id"] == id);
@@ -682,6 +833,21 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         match w.form.take() {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
             Some(Form::Operation(mut f)) => {
+                // How far the form's toolpath has got, or why it could not be made.
+                if let Some((line, bad)) = w.live.status() {
+                    let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
+                    ui.horizontal(|ui| {
+                        ui_kit::text(ui, &line, kind);
+                        // Stop beside it, as for Generate: a slow toolpath need not be waited for.
+                        if w.live.generating() {
+                            let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(true));
+                            crate::scenario::publish_target("cam:draft-stop", stop.rect);
+                            if stop.clicked() {
+                                w.live.stop();
+                            }
+                        }
+                    });
+                }
                 w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
             }
             Some(Form::SaveTemplate(mut f)) => {
@@ -743,10 +909,27 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
 /// Run a form's or the tree's command; on success the form closes and what it made is picked.
 fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>) {
     let Some((id, params)) = run else { return };
-    let result = app.run(id, params.clone());
-    if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
-        crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
-    }
+    // Generate is made off the window's thread (where a thread can start): its answer is taken
+    // up by `tick` in `show` once made. One at a time: Stop ends the one being made.
+    let result = if id == crate::manufacture_toolpath_view::GENERATE_COMMAND {
+        if w.generating.is_some() {
+            return;
+        }
+        w.stopped = 0;
+        match crate::manufacture_generate::start(app, ctx, params.clone()) {
+            crate::manufacture_generate::Started::Working(job) => {
+                w.generating = Some(job);
+                w.error = None;
+                return;
+            }
+            crate::manufacture_generate::Started::Done(result) => {
+                crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+                result
+            }
+        }
+    } else {
+        app.run(id, params)
+    };
     // Saving a form with nothing changed is a save: the form closes quietly (George, 2026-12-08).
     let result = match result {
         Err(e) if e.contains("nothing to change") => Ok(Value::Null),
@@ -767,7 +950,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
 }
 
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
-fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, indent: f32) -> egui::Response {
+fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool, dim: bool, indent: f32) -> egui::Response {
     let style = if picked {
         ui_kit::Text::SelectedNameCell
     } else if dim {
@@ -777,6 +960,12 @@ fn tree_row(ui: &mut egui::Ui, key: &str, label: &str, picked: bool, dim: bool, 
     };
     let response = ui.horizontal(|ui| {
         ui.add_space(indent);
+        // Each row starts with its picture, so a setup and each kind of operation read at a
+        // glance (George, 2026-12-16: icons help him a lot).
+        let size = ui_kit::row_height() * 0.8;
+        let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        let alpha = if dim { 0.45 } else { 1.0 };
+        crate::icons::paint_icon(ui.painter(), at, icon, alpha);
         ui_kit::text(ui, label, style)
     });
     let rect = response.response.rect.with_max_x(ui.max_rect().right());
@@ -951,7 +1140,7 @@ fn program_view(
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
-        let row = tree_row(ui, &id, &setup_line(program, s), picked, false, indent);
+        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent);
         // The arrow before a setup folds its operations away and back.
         let open = !w.folded.contains(&id);
         let at = egui::Rect::from_min_size(row.rect.left_top(), egui::vec2(indent, row.rect.height()));
@@ -991,7 +1180,7 @@ fn program_view(
             let oid = text(&op["id"]).to_string();
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
-            let row = tree_row(ui, &oid, &operation_line(program, op), picked, suppressed, indent * 2.0);
+            let row = tree_row(ui, &oid, operation_icon(op), &operation_line(program, op), picked, suppressed, indent * 2.0);
             drops.push((row.rect, (si, oi), (si, oi + 1)));
             if row.clicked() || row.secondary_clicked() {
                 // A right-click acts on the row it is on, alone, and shows that by picking it.
@@ -1015,6 +1204,17 @@ fn program_view(
             if let Some(a) = row_menu(&row, operation_menu(&oid, &id, suppressed, &ops)) {
                 asked = Some(a);
             }
+            // While Generate makes it, how far along.
+            if let Some(state) = w.generating.as_ref().and_then(|job| job.row(&oid)) {
+                let line = match state {
+                    Some(done) => tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string(),
+                    None => tr!("ui.cam.generate_waiting").to_string(),
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(indent * 2.0);
+                    ui_kit::text(ui, &line, ui_kit::Text::Note(&format!("cam_generating_{oid}")));
+                });
+            }
             // What the background check found in it, counted under the operation.
             let problems = crate::manufacture_actions::operation_problems(app, &oid);
             if problems > 0 {
@@ -1027,8 +1227,8 @@ fn program_view(
                     }
                 });
             }
-            // A toolpath's findings show as a badge under its operation.
-            if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
+            // A toolpath's findings show as a badge under its operation, once it is made.
+            if w.generating.as_ref().and_then(|job| job.row(&oid)).is_none() && crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 3.0);
                     if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
@@ -1066,6 +1266,27 @@ fn program_view(
         Some(a) => row_action(app, program, w, a, run),
         None => {}
     }
+    // The Generate being made: which operation, how far, and Stop beside it.
+    if let Some(job) = &w.generating {
+        let now = job.now();
+        let name = |op: &str| operations(program).find(|(_, o)| o["id"] == op).map_or(op.to_string(), |(_, o)| text(&o["name"]).to_string());
+        ui.horizontal_wrapped(|ui| {
+            let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
+            crate::scenario::publish_target("cam:generate-stop", stop.rect);
+            if stop.clicked() {
+                job.stop();
+            }
+            if job.stopping() {
+                // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
+                ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
+            } else if !now.working.is_empty() {
+                let line = crate::manufacture_generate::progress_text(&now, name);
+                ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
+            }
+        });
+    } else if w.stopped > 0 {
+        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    }
     // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
     // setup and nothing picked, on that one.
     let target = target_setup(w, &setups);
@@ -1083,6 +1304,8 @@ fn program_view(
             crate::manufacture_toolpath_view::set_shown(ui.ctx(), shown);
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
+        crate::manufacture_toolpath_view::colour_key(app, ui);
+        ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths"));
         let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {
             crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
@@ -1098,7 +1321,12 @@ fn program_view(
         }
         egui::ScrollArea::vertical().id_salt("cam_tools").max_height(ui_kit::row_height() * 6.0).show(ui, |ui| {
             for t in &tools {
-                ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                ui.horizontal(|ui| {
+                    let size = ui_kit::row_height() * 0.8;
+                    let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                    crate::icons::paint_icon(ui.painter(), at, "cam_tool", 1.0);
+                    ui_kit::text(ui, &tool_line(app, t), ui_kit::Text::Cell);
+                });
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -1336,7 +1564,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     );
     if let Some(id) = &f.editing
         && f.refit
-        && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "", true, false).clicked()
+        && ui_kit::icon_label_button(ui, tr!("cmd.cam.setup.refit_stock"), "cam_stock", true, false).clicked()
     {
         // Sizes the stock again around the part as it is now.
         *run = Some(("cam.setup.refit_stock", json!({ "setup": id })));

@@ -43,6 +43,46 @@ pub struct PrintRecord {
     /// The print's views laid over the model (`print.lay_views`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub laid: Vec<LaidView>,
+    /// How those units were told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_from: Option<UnitsFrom>,
+    /// The rows of ordinate dimensions read on the print, each counted from a printed 0. None: the
+    /// print has no zero (or was read before these were kept).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ordinates: Vec<PrintOrdinates>,
+}
+
+/// One row of ordinate dimensions: the balloons on either side of its printed 0, nearest first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintOrdinates {
+    /// Left of the 0 on the page, or below it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<u32>,
+    /// Right of the 0 on the page, or above it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<u32>,
+}
+
+/// Most rows of ordinate dimensions one print keeps.
+pub const MAX_ORDINATES: usize = 64;
+
+/// How a print's units were told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitsFrom {
+    /// A person said.
+    Given,
+    /// Its values carry the other unit in brackets.
+    Bracketed,
+    /// Its notes name the unit.
+    Note,
+    /// It doesn't say, and the model's sizes fit in mm.
+    Model,
+    /// It doesn't say: inches.
+    Default,
+    /// A word a newer build saved: as when nothing was kept.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One view of the print laid over the side of the model it shows, as a canvas: the piece of the
@@ -122,6 +162,10 @@ pub struct PrintRow {
     /// value are filled in when the list is saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed: Option<Box<Feature>>,
+    /// The units `listed` is in when they are not the record's: a row accepted or left off before
+    /// the print was read again in the other unit (Verify Vera, 2026-12-23).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_units: Option<PrintUnits>,
 }
 
 /// The op that checks a print row: a setup (a ProShop op) or final inspection.
@@ -268,6 +312,11 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
         p.laid.truncate(MAX_LAID);
         p.laid.retain(|v| v.area.iter().all(|a| (0.0..=1.0).contains(a)) && v.area[2] > v.area[0] && v.area[3] > v.area[1]);
         p.laid.iter_mut().for_each(|v| cut(&mut v.side, &mut changed));
+        p.ordinates.truncate(MAX_ORDINATES);
+        for line in &mut p.ordinates {
+            line.before.truncate(MAX_PRINT_ROWS);
+            line.after.truncate(MAX_PRINT_ROWS);
+        }
         for row in &mut p.rows {
             cut(&mut row.text, &mut changed);
             if let Some(why) = row.why.as_mut() {
@@ -380,6 +429,22 @@ mod tests {
     }
 
     #[test]
+    fn a_prints_ordinates_read_back_and_an_older_print_has_none() {
+        let ordinates = vec![PrintOrdinates { before: vec![4], after: vec![1, 2] }];
+        let mut prints = vec![PrintRecord { part: "P".into(), plane: 1, ordinates: ordinates.clone(), ..PrintRecord::default() }];
+        let text = serde_json::to_string(&prints[0]).expect("written");
+        assert_eq!(serde_json::from_str::<PrintRecord>(&text).expect("read"), prints[0]);
+        let older: PrintRecord = serde_json::from_str(r#"{"part":"P","plane":1}"#).expect("read");
+        assert!(older.ordinates.is_empty());
+        assert!(!serde_json::to_string(&older).expect("written").contains("ordinates"));
+        assert!(tidy_prints(&mut prints).is_empty());
+        assert_eq!(prints[0].ordinates, ordinates);
+        prints[0].ordinates = vec![PrintOrdinates { before: Vec::new(), after: vec![1; MAX_PRINT_ROWS + 1] }; MAX_ORDINATES + 1];
+        tidy_prints(&mut prints);
+        assert_eq!((prints[0].ordinates.len(), prints[0].ordinates[0].after.len()), (MAX_ORDINATES, MAX_PRINT_ROWS));
+    }
+
+    #[test]
     fn a_note_annotation_reads_back_and_a_newer_kind_still_opens() {
         let row = PrintRow { number: 3, accepted: true, annotation: Some(PrintAnnotation::Note { id: 9 }), ..PrintRow::default() };
         let text = serde_json::to_string(&row).expect("written");
@@ -397,9 +462,12 @@ mod tests {
         }))
         .expect("a feature");
         let row = PrintRow { number: 3, listed: Some(Box::new(listed.clone())), ..PrintRow::default() };
-        let record = PrintRecord { part: "P".into(), plane: 1, rows: vec![row], units: Some(PrintUnits::Inches), ..PrintRecord::default() };
+        let (units, units_from) = (Some(PrintUnits::Inches), Some(UnitsFrom::Default));
+        let record = PrintRecord { part: "P".into(), plane: 1, rows: vec![row], units, units_from, ..PrintRecord::default() };
         let text = serde_json::to_string(&record).expect("written");
-        assert!(text.contains(r#""units":"in""#), "{text}");
+        assert!(text.contains(r#""units":"in","units_from":"default""#), "{text}");
+        let newer: PrintRecord = serde_json::from_str(&text.replace("\"default\"", "\"guessed\"")).expect("a newer build's word opens");
+        assert_eq!(newer.units_from, Some(UnitsFrom::Unknown));
         let back: PrintRecord = serde_json::from_str(&text).expect("read");
         assert_eq!(back, record);
         let older: PrintRecord = serde_json::from_str(r#"{"part":"P","plane":1,"rows":[{"number":3}]}"#).expect("read");

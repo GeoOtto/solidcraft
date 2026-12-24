@@ -116,6 +116,7 @@ solidcraft-cam-import = { workspace = true }
 solidcraft-cam-kinematics = { workspace = true }
 # the shop's materials file the setup form's Material row lists (cam.materials)
 solidcraft-cam-library = { workspace = true }
+solidcraft-cam-par = { workspace = true }
 solidcraft-cam-part = { workspace = true }
 solidcraft-cam-sim = { workspace = true }
 solidcraft-math = { workspace = true }
@@ -148,6 +149,7 @@ serde_path_to_error = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
 web-time = { workspace = true }
+chrono = { workspace = true }
 
 [dev-dependencies]
 # CpuClock: a test that bounds how long work takes counts the thread's CPU time, which a busy

@@ -5,6 +5,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use solidcraft_cam_sheet::features::PrintUnits;
+use solidcraft_doc::manufacture_print::UnitsFrom;
 
 /// `print.features`: the callouts a print gave (as `solidcraft-cli print-callouts` reads them),
 /// matched to the model as `print.match` does, written as the numbered feature list.
@@ -211,10 +213,19 @@ pub struct PrintListed {
     /// the same file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// The units it was read in, `in` or `mm`, and how they were told: `given`, `bracketed`,
+    /// `note`, `model` or `default` (as `print.match`). Absent on a print read before they were kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub units: Option<PrintUnits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub units_from: Option<UnitsFrom>,
     pub rows: Vec<PrintRowListed>,
     /// How many rows "Accept all" would take now.
     pub confirmed: usize,
-    /// The print's zero, when two or more of its ordinate dimensions agree on one (on any axis).
+    /// The print's zero, when it prints a 0 and two or more of the dimensions counted from it agree
+    /// on one place on the part (on any axis).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zero: Option<PrintZeroListed>,
 }
@@ -264,6 +275,11 @@ pub struct PrintRowListed {
     pub number: u32,
     /// The callout as printed.
     pub text: String,
+    /// The unit it was read in, `in` or `mm`, when not the print's: accepted or left off before
+    /// the print was read again in the other unit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub read_in: Option<PrintUnits>,
     /// `waiting` (a note on the model), `accepted`, `left_off` (a person's choice) or
     /// `not_on_model` (with `why`).
     pub state: String,
@@ -473,8 +489,11 @@ pub struct PrintFound {
     pub folder: Option<String>,
     /// The prints a person picks from when none was settled on.
     pub choices: Vec<String>,
-    /// Why none was found, or why the job's revision was not taken.
+    /// Why none was found, why the job's revision was not taken, or that a newer print than the
+    /// one picked may be in a folder that wasn't seen.
     pub why: Option<String>,
+    /// The folders that didn't answer: a print in one of them would not have been seen.
+    pub unread: Vec<String>,
 }
 
 /// `print.features.save`: the print's feature list written as a file for ProShop.
