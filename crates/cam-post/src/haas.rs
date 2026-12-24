@@ -1388,6 +1388,9 @@ impl<'a> Haas<'a> {
         } else {
             self.w.comment(self.name(tp));
         }
+        if plan.helix {
+            self.w.comment(COMP_HELIX_FIRST_RUN);
+        }
         // Sections before the first move still set the smoothing level.
         let lead_finishing = tp.moves.iter().take(first).rev().find_map(|m| match &m.kind {
             MoveKind::Section { finishing, .. } => Some(*finishing),
@@ -1872,8 +1875,12 @@ impl<'a> Haas<'a> {
     ///   it is using computer").
     ///
     /// Each span: straight leads in the XY plane with no Z change, at least [`COMP_LEAD_MIN`]
-    /// long (Control: the tool radius more); inside, only XY lines and XY arcs at the lead-in's
-    /// Z, the tool axis up; not under TCPC; D1 to D200.
+    /// long (Control: the tool radius more); inside, only level XY lines and XY arcs, the tool
+    /// axis up; not under TCPC; D1 to D200. Under Wear and Inverse wear an arc may also change Z
+    /// (a bore's helix), so the lead-out may sit lower than the lead-in: Haas mill training manual
+    /// (Productivity, "Mill Programming 2026"), pp. 21-22, programs O60023 and O60024, `G41 D01` on
+    /// a straight and then `G03 X0.5 Y0 I0 J0.25 Z-0.5`, `G02 J-0.962 Z-1.0625`. Control's part
+    /// edge is proven level by level, so its arcs stay level.
     fn comp_plan<'t>(&self, tp: &'t Toolpath, tool: &Tool, comp: Compensation, frame: &Frame) -> Result<CompPlan<'t>, String> {
         let spans = solidcraft_cam_model::compensation_spans(&tp.moves)?;
         let radius = tool.diameter / 2.0;
@@ -1899,7 +1906,7 @@ impl<'a> Haas<'a> {
             _ => &tp.moves,
         };
         if spans.is_empty() {
-            return Ok(CompPlan { moves, lead_ins: Vec::new(), lead_outs: Vec::new(), skip: Vec::new() });
+            return Ok(CompPlan { moves, lead_ins: Vec::new(), lead_outs: Vec::new(), skip: Vec::new(), helix: false });
         }
         if matches!(frame, Frame::Tcpc { .. }) {
             return Err("cutter compensation is not posted with a tilting tool axis (TCPC)".into());
@@ -1914,13 +1921,13 @@ impl<'a> Haas<'a> {
         let up = Vec3::new(0.0, 0.0, 1.0);
         let mut lead_ins = Vec::new();
         let mut lead_outs = Vec::new();
+        let mut helix = false;
         for span in &spans {
             // The tip before the lead-in: the last move that went somewhere.
             let before = moves.iter().take(span.lead_in).rev().find(|m| !m.kind.is_marker()).map(|m| Vec3::from(m.to));
             let Some(mut at) = before else {
                 return Err(format!("move {}: compensation turns on before the tool has been anywhere", span.lead_in + 1));
             };
-            let z = at.z;
             for (i, m) in moves.iter().enumerate().take(span.lead_out + 1).skip(span.lead_in) {
                 if m.kind.is_marker() {
                     continue;
@@ -1930,8 +1937,16 @@ impl<'a> Haas<'a> {
                 if !same_dir(Vec3::from(m.axis), up) {
                     return Err(format!("move {n}: the tool axis tilts while compensation is on"));
                 }
-                if (to.z - z).abs() > 1.0e-6 {
-                    return Err(format!("move {n}: Z changes while compensation is on; each depth turns it on and off on its own leads"));
+                if (to.z - at.z).abs() > 1.0e-6 {
+                    if comp == Compensation::Control {
+                        return Err(format!("move {n}: Z changes while Control compensation is on; set the operation's compensation to Wear"));
+                    }
+                    if !matches!(m.kind, MoveKind::Arc { .. }) {
+                        return Err(format!(
+                            "move {n}: Z changes on a straight move while compensation is on; only an arc round the tool may go down"
+                        ));
+                    }
+                    helix = true;
                 }
                 match &m.kind {
                     MoveKind::Linear => {
@@ -1970,7 +1985,7 @@ impl<'a> Haas<'a> {
         }
         // Last, so a span's own rule (a lead too short, an arc too tight) is the reason given.
         let skip = if comp == Compensation::Control { check_profile_offset(&tp.moves, moves, &spans, radius)? } else { Vec::new() };
-        Ok(CompPlan { moves, lead_ins, lead_outs, skip })
+        Ok(CompPlan { moves, lead_ins, lead_outs, skip, helix })
     }
 
     // ----- probing (Renishaw Inspection Plus macros) ---------------------------------------------
@@ -2950,6 +2965,10 @@ pub(crate) const ANGLE_VAR: &str = "#520";
 /// How far (mm, 0.0005 in) a probe's setting may move under the measured angle before it warns.
 const TOUCH_OFF_LIMIT: f64 = 0.0127;
 
+/// Said before an operation that goes down a helix with compensation on: not proved at the shop's
+/// machines yet (Verify Vera, 2026-12-23).
+pub(crate) const COMP_HELIX_FIRST_RUN: &str = "CUTTER COMP ON A HELIX - SINGLE BLOCK THE FIRST RUN";
+
 /// The first-run check for a program that turns by a measured angle.
 /// The program comment before the first `G68` from an angle probe (Iggy, 2026-12-21: the first
 /// real-machine run single-blocks, said in the program).
@@ -3121,6 +3140,8 @@ struct CompPlan<'t> {
     lead_outs: Vec<usize>,
     /// Control: the profile's corner arcs, which are not posted (`check_profile_offset`).
     skip: Vec<usize>,
+    /// Whether an arc goes down with compensation on (a bore's helix).
+    helix: bool,
 }
 
 /// Whether the tool runs on the inside of an XY arc: the side it sits on is the side the arc

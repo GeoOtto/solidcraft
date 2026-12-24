@@ -1507,36 +1507,60 @@ fn made<K: Regions>(
             // keep-out ([`holes_clear_of`]).
             let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
             let passes = lifted.as_ref().unwrap_or(passes);
-            let cut = |holes: &[bore::BoreHole]| bore::bore(holes, &spec, passes, tool, &feeds, stop);
+            // The wall's ring of each round hole or boss. Control's part edge isn't worked out for
+            // a helix, so it is cut as Computer and named, as slots' and pockets' walls are.
+            let comp = match op.compensation {
+                Compensation::Wear | Compensation::InverseWear => comp::Comp::of(op.compensation, passes, tool.diameter / 2.0),
+                _ => None,
+            };
+            comp_placed = comp.is_some();
+            let cut = |holes: &[bore::BoreHole], comp: Option<bore::BoreComp<'_>>| bore::bore(holes, &spec, passes, tool, &feeds, comp, stop);
+            // The holes with room beside the fixtures for the cut but not for its compensation
+            // leads, which are longer: cut without them and named, never left out for them.
+            let mut without = Vec::new();
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::new(fx, tool, passes);
-                    let way = |h: &bore::BoreHole| Ok(HoleWay::of(&cut(std::slice::from_ref(h))?.0, h.at, passes.top));
-                    if *internal {
-                        holes_cut_among(kernel, &geometry.bores, way, &keep, &parts, &mut findings, stop)?
-                    } else {
-                        holes_clear_of(kernel, &geometry.bores, way, &keep, &mut findings, stop)?
+                    // Each hole's own way in, less the compensation leads of those in `without`.
+                    let clear = |holes: &[bore::BoreHole], without: &[bore::BoreHole], findings: &mut Vec<Finding>| {
+                        let way = |h: &bore::BoreHole| {
+                            let comp = comp.as_ref().filter(|_| !without.contains(h)).map(bore::BoreComp::all);
+                            Ok(HoleWay::of(&cut(std::slice::from_ref(h), comp)?.0, h.at, passes.top))
+                        };
+                        if *internal {
+                            holes_cut_among(kernel, holes, way, &keep, &parts, findings, stop)
+                        } else {
+                            holes_clear_of(kernel, holes, way, &keep, findings, stop)
+                        }
+                    };
+                    if comp.is_some() {
+                        // The fixtures one hole's tool runs into, cut with its leads or without.
+                        let hits = |h: &bore::BoreHole, without: &[bore::BoreHole]| -> Result<Vec<Finding>, ToolpathError> {
+                            let mut found = Vec::new();
+                            clear(std::slice::from_ref(h), without, &mut found)?;
+                            found.retain(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. } | FindingKind::DrillsIntoFixture { .. }));
+                            Ok(found)
+                        };
+                        for h in &geometry.bores {
+                            let with = hits(h, &[])?;
+                            if !with.is_empty() && with != hits(h, std::slice::from_ref(h))? {
+                                without.push(*h);
+                            }
+                        }
                     }
+                    clear(&geometry.bores, &without, &mut findings)?
                 }
                 None => geometry.bores.clone(),
             };
+            let comp = comp.as_ref().map(|comp| bore::BoreComp { comp, without: &without });
             // Every hole skipped for a fixture: the operation is still made, with no moves.
             let mut moves = if kept.is_empty() {
                 Vec::new()
             } else {
-                let (moves, found) = cut(&kept)?;
+                let (moves, found) = cut(&kept, comp)?;
                 findings.extend(found);
                 moves
             };
-            // A cone is short lines the control can't offset: cut as Computer, and said.
-            if op.compensation != solidcraft_cam_model::Compensation::Computer
-                && let Some(h) = kept.iter().find(|h| h.cone.is_some())
-            {
-                findings.push(Finding {
-                    at: [h.at.x, h.at.y, passes.top],
-                    kind: FindingKind::note("Cutter compensation at the control can't be used on a cone: it is cut with the computer's", &[]),
-                });
-            }
             if radial_passes.is_some()
                 && let Some(first) = geometry
                     .wall_loops
@@ -1592,6 +1616,12 @@ fn made<K: Regions>(
                     }
                 }
                 walls = kept;
+            }
+            // Only round holes and bosses are compensated.
+            if comp_placed && let Some(p) = walls.first().and_then(|((w, _), _)| w.outer.segs.first()) {
+                use solidcraft_math::prelude::*;
+                let p = p.start();
+                findings.push(comp::not_built([p.x, p.y, passes.top]));
             }
             // Those that go to one depth together, in the order their depths come up.
             let mut depths: Vec<(Option<f64>, Vec<Wall>)> = Vec::new();

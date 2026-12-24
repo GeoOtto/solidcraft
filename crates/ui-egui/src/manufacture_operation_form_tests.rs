@@ -1993,6 +1993,7 @@ fn cutter_comp_is_chosen_on_walls_and_read_back() {
     let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!(back.compensation, 1);
     assert_eq!(StrategyChoice::Chamfer.compensations().len(), 3, "a chamfer has no Control");
+    assert_eq!(StrategyChoice::Bore.compensations().len(), 3, "nor has a bore");
     back.switch_strategy(&app.session.doc, None, StrategyChoice::Face);
     assert_eq!(back.compensation(), solidcraft_engine::doc::manufacture::model::Compensation::Computer);
 }

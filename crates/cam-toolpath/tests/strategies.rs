@@ -5698,6 +5698,57 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
 }
 
 #[test]
+fn a_bore_takes_wear_comp_on_its_round_holes_and_names_control_and_the_pocket_walls() {
+    use solidcraft_cam_model::{CutDirection, comp_notes};
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let round = |x: f64| BoreHole {
+        at: Vec2::new(x, 20.0),
+        diameter: 40.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: true,
+        full: true,
+        cone: None,
+        bottom: None,
+    };
+    let s = Strategy::Bore {
+        holes: vec![],
+        internal: true,
+        passes: passes(0.0, -10.0, 10.0, 2.0),
+        pitch: None,
+        radial_passes: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: CutDirection::Climb,
+    };
+    let notes = |tp: &solidcraft_cam_model::Toolpath| {
+        tp.findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let geo = Geometry { bores: vec![round(30.0), round(90.0)], ..Default::default() };
+    for comp in [Compensation::Wear, Compensation::InverseWear] {
+        let tp = generate(&K, &setup(), &comp_op(s.clone(), comp), &tool(), &geo).unwrap();
+        assert_eq!(solidcraft_cam_model::compensation_spans(&tp.moves).unwrap().len(), 2, "one ring a hole");
+        assert!(notes(&tp).is_empty() && tp.control_profile.is_none(), "{:?}", tp.findings);
+    }
+    let plain = generate(&K, &setup(), &op(s.clone()), &tool(), &geo).unwrap();
+    let tp = generate(&K, &setup(), &comp_op(s.clone(), Compensation::Control), &tool(), &geo).unwrap();
+    assert_eq!(notes(&tp), [comp_notes::NOT_BUILT]);
+    assert_eq!(tp.moves, plain.moves);
+    // A pocket's walls beside the hole: the hole is compensated, the walls are not, and said so.
+    let geo = Geometry { bores: vec![round(30.0)], wall_loops: vec![region(rect(60.0, 0.0, 100.0, 40.0), vec![])], ..Default::default() };
+    let tp = generate(&K, &setup(), &comp_op(s, Compensation::Wear), &tool(), &geo).unwrap();
+    assert_eq!(solidcraft_cam_model::compensation_spans(&tp.moves).unwrap().len(), 1);
+    assert!(notes(&tp).contains(&comp_notes::NOT_BUILT.to_string()), "{:?}", tp.findings);
+}
+
+#[test]
 fn generate_traces_picked_curves() {
     let geo = Geometry { paths: vec![vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(30.0, 0.0) }]], ..Default::default() };
     let s = Strategy::Trace { curves: vec![], passes: passes(0.0, -1.0, 1.0, 1.0), axial_offset: 0.0, chamfer: None };
@@ -6479,7 +6530,7 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
         spring_pass: false,
         direction: CutDirection::Climb,
     };
-    let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let tp = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     for x in [30.0, 80.0] {
         assert!(tp.moves.iter().any(|m| m.to[2] < -9.9 && (m.to[0] - x).abs() < 10.0), "the hole at {x} is cut");
     }
@@ -6496,6 +6547,67 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
     for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid && (m.to[0] - 80.0).abs() > 10.0) {
         assert!(outside_box(m.to, clamp.1, clamp.2) >= keep || m.to[2] >= clamp.2[2], "{:?}", m.to);
     }
+    // With G41 its leads stay inside the hole, no nearer the clamp: both holes keep it, and the
+    // same is said.
+    let wear = generate_with(&K, &setup(), &comp_op(s, Compensation::Wear), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    assert_eq!(solidcraft_cam_model::compensation_spans(&wear.moves).unwrap().len(), 2, "{:?}", wear.findings);
+    assert_eq!(wear.findings.iter().filter(|f| f.kind.holds_post()).collect::<Vec<_>>(), named);
+}
+
+#[test]
+fn a_boss_by_a_jaw_with_no_room_for_comp_leads_is_cut_without_them_and_named() {
+    // Two 20 mm bosses, 10 deep, with the 10 mm mill: the ring's centre at 15, so Computer's moves
+    // reach a little past that. Wear's arc is over the tool's radius and its straight 2.54 more, so
+    // they reach past 22. A jaw whose keep-out starts between the two is clear of the cut alone.
+    use solidcraft_cam_model::{CutDirection, comp_notes};
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let boss = |x: f64| BoreHole {
+        at: Vec2::new(x, 20.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+        cone: None,
+        bottom: None,
+    };
+    let geo = Geometry { bores: vec![boss(30.0), boss(130.0)], ..Default::default() };
+    let s = Strategy::Bore {
+        holes: vec![],
+        internal: false,
+        passes: passes(0.0, -10.0, 10.0, 2.0),
+        pitch: None,
+        radial_passes: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: CutDirection::Climb,
+    };
+    let run = |comp, jaw: f64| {
+        let fx = Boxes(vec![("jaw", [130.0 + jaw, 0.0, -50.0], [190.0, 40.0, -2.0])], vec![]);
+        generate_with(&K, &setup(), &comp_op(s.clone(), comp), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap()
+    };
+    let blocked = |tp: &solidcraft_cam_model::Toolpath| tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }));
+    // The nearest the jaw may stand for Computer to cut the second boss, and for Wear to keep its
+    // leads there, to the millimetre.
+    let spans = |tp: &solidcraft_cam_model::Toolpath| solidcraft_cam_model::compensation_spans(&tp.moves).unwrap().len();
+    let near = (20..60).map(f64::from).find(|j| !blocked(&run(Compensation::Computer, *j))).unwrap();
+    let far = (20..60).map(f64::from).find(|j| spans(&run(Compensation::Wear, *j)) == 2).unwrap();
+    assert!(near < far, "{near} {far}");
+    let tp = run(Compensation::Wear, near);
+    let plain = run(Compensation::Computer, near);
+    assert!(!blocked(&tp), "{:?}", tp.findings);
+    assert_eq!(spans(&tp), 1, "the boss in the clear keeps its G41");
+    let at = |tp: &solidcraft_cam_model::Toolpath| tp.moves.iter().filter(|m| !m.kind.is_marker() && m.to[0] > 80.0).cloned().collect::<Vec<_>>();
+    assert!(at(&tp).iter().any(|m| (m.to[2] + 10.0).abs() < 1e-9), "the boss by the jaw is cut");
+    assert_eq!(at(&tp), at(&plain), "as Computer cuts it");
+    let named: Vec<[f64; 3]> =
+        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == comp_notes::NO_ROOM)).map(|f| f.at).collect();
+    assert_eq!(named, [[130.0, 20.0, 0.0]]);
+    // Nearer than Computer can cut: left out, and named once, as before.
+    let tp = run(Compensation::Wear, near - 1.0);
+    assert_eq!(tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. })).count(), 1);
+    assert!(at(&tp).is_empty());
 }
 
 #[test]

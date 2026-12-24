@@ -2501,6 +2501,111 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
     assert!(why(Compensation::Wear, tp(lone), &vf2()).contains("not on"));
 }
 
+/// A hole (or a boss) at X1 Y1 whose wall ring runs at 0.5 in, compensated: on along a level
+/// straight at Z0, two half turns down to Z-0.1, once round flat, off along a level straight at the
+/// bottom. Square leads inside, from the centre.
+fn comped_bore(inside: bool, climb: bool) -> Vec<Move> {
+    use solidcraft_cam_model::CompSide;
+    let far = if inside { 1.0 } else { 2.0 };
+    let ccw = inside == climb;
+    let round = |x: f64, z: f64, c: f64| arc(p(x, 1.0, z), p(1.0, 1.0, c), UP, ccw, 10.0);
+    vec![
+        rapid(p(far, 1.0, 1.0)),
+        rapid(p(far, 1.0, 0.1)),
+        line(p(far, 1.0, 0.0), 10.0),
+        mark(Some(if climb { CompSide::Left } else { CompSide::Right })),
+        line(p(1.5, 1.0, 0.0), 10.0),
+        round(0.5, -0.05, 0.0),
+        round(1.5, -0.1, -0.05),
+        round(0.5, -0.1, -0.1),
+        round(1.5, -0.1, -0.1),
+        mark(None),
+        line(p(far, 1.0, -0.1), 10.0),
+        rapid(p(far, 1.0, 1.0)),
+    ]
+}
+
+#[test]
+fn wear_comp_stays_on_down_a_bore_s_helix_and_goes_off_level_at_the_bottom() {
+    let post = |comp, inside, climb| {
+        post_comp(comp, path("Contour", "em", 5000.0, comped_bore(inside, climb)), &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"))
+    };
+    // Climb inside is counter-clockwise with the tool left of its way round: G41 and G03.
+    let text = post(Compensation::Wear, true, true);
+    assert_block(
+        &text,
+        &[
+            "G01 G41 D1 X1.5 Y1.",
+            "G03 X0.5 Z-0.05 I-0.5 J0.",
+            "G03 X1.5 Z-0.1 I0.5 J0.",
+            "G03 X0.5 I-0.5 J0.",
+            "G03 X1.5 I0.5 J0.",
+            "G01 G40 X1. Y1.",
+        ],
+    );
+    assert_eq!(text.matches("(CUTTER COMP ON A HELIX - SINGLE BLOCK THE FIRST RUN)").count(), 1, "{text}");
+    // Round a boss climb is clockwise, still on the left; conventional is the other side; Inverse
+    // wear writes the opposite code on the same path.
+    for (comp, inside, climb, code, way) in [
+        (Compensation::Wear, false, true, "G41", "G02"),
+        (Compensation::Wear, true, false, "G42", "G02"),
+        (Compensation::Wear, false, false, "G42", "G03"),
+        (Compensation::InverseWear, true, true, "G42", "G03"),
+        (Compensation::InverseWear, false, true, "G42", "G02"),
+    ] {
+        let text = post(comp, inside, climb);
+        assert_block(&text, &[&format!("G01 {code} D1 X1.5 Y1."), &format!("{way} X0.5 Z-0.05 I-0.5 J0.")]);
+        assert_eq!((text.matches("G41").count() + text.matches("G42").count(), text.matches("G01 G40").count()), (1, 1), "{text}");
+    }
+    // A level contour under comp says nothing about a helix.
+    let level = post_comp(Compensation::Wear, path("Contour", "em", 5000.0, square(0.25)), &vf2(), PostOptions::default()).unwrap_or_default();
+    assert!(!level.contains("HELIX"), "{level}");
+}
+
+#[test]
+fn compensation_goes_down_only_on_an_arc_and_never_under_control_or_on_a_lead() {
+    let why = |comp, moves: Vec<Move>, profile: Option<Vec<Move>>| {
+        let mut tp = path("Contour", "em", 5000.0, moves);
+        tp.control_profile = profile;
+        match post_comp(comp, tp, &vf2(), PostOptions::default()) {
+            Err(PostError::Toolpath(_, why)) => why,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+    // The lead-in slopes, the lead-out slopes, a straight between them slopes.
+    let mut on = comped_bore(true, true);
+    on[4].to = p(1.5, 1.0, -0.01);
+    assert!(why(Compensation::Wear, on, None).contains("move 5: Z changes on a straight"));
+    let mut off = comped_bore(true, true);
+    off[10].to = p(1.0, 1.0, 0.0);
+    assert!(why(Compensation::Wear, off, None).contains("move 11: Z changes on a straight"));
+    let mut between = square(0.25);
+    between[5].to = p(-0.25, 1.25, -0.2);
+    assert!(why(Compensation::InverseWear, between, None).contains("move 6: Z changes on a straight"));
+    // Control's part edge is proven level by level.
+    let helix = comped_bore(true, true);
+    assert!(why(Compensation::Control, helix.clone(), Some(helix)).contains("Control compensation"));
+}
+
+#[test]
+fn an_operation_cut_with_g41_in_some_holes_only_names_the_others() {
+    let mut tp = path("Contour", "em", 5000.0, comped_bore(true, true));
+    let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+    tp.findings.push(solidcraft_cam_model::Finding { at: p(3.0, 1.0, 0.0), kind });
+    let mut s = setup(54);
+    s.operations = vec![operation("Contour", Compensation::Wear)];
+    let said = |machine: &Machine, tp: &Toolpath| -> Vec<String> {
+        let paths = std::slice::from_ref(tp);
+        let (text, warnings) = run_warned(machine, &s, &tools(), paths, PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(text.contains("G41"));
+        warnings.into_iter().filter(|w| !w.left_out && w.text.contains("G41")).map(|w| w.text).collect()
+    };
+    assert_eq!(said(&vf2(), &tp), ["the one at X3. Y1. is cut without G41: changing the wear offset won't change its size"]);
+    // On a tilted plane the program's X and Y are not the finding's: no place is given.
+    tp.work_plane = Some((p(1.0, 0.0, -0.5), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
+    assert_eq!(said(&umc(), &tp), ["one of its holes or loops is cut without G41: changing the wear offset won't change its size"]);
+}
+
 #[test]
 fn wear_comp_on_a_3_plus_2_side_face_posts_g41_in_the_turned_frame() {
     // Under G254 the posted XY is machine-aligned with the tool axis on Z, so G41/G42 applies.
