@@ -1325,6 +1325,56 @@ fn a_slab_a_hair_thick_is_still_read_clear_of_its_flat_faces() {
     assert!(pad.regions.iter().all(|r| Solidcore.regions_overlap(&off, r, 1e-9) == Some(false)));
 }
 
+/// `b` as a STEP file whose stated uncertainty is `uncertainty` mm.
+fn step_stating(b: &Body, uncertainty: f64) -> String {
+    let text = solidcraft_kernel::step_export(&[b], "look-alike").unwrap();
+    let line = text.lines().find(|l| l.contains("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(")).unwrap().to_string();
+    let start = line.find("LENGTH_MEASURE(").unwrap() + "LENGTH_MEASURE(".len();
+    let end = start + line[start..].find(')').unwrap();
+    text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]))
+}
+
+/// A contour whose open sides can't be read is still made, and says so (Fusion comparison parts 7
+/// and 9, 2026-12-23: the whole operation was lost). A 20 x 20 floor at Z10, with ledges round it
+/// .005 above each of the three heights the read is tried at, in a part whose STEP states .01.
+#[test]
+fn a_contour_whose_open_sides_cannot_be_read_is_made_and_said() {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let mut b = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 40.0, 20.0)).unwrap();
+    for (out, from) in [(0.0, 10.0), (1.0, 10.025), (2.0, 10.065), (3.0, 10.205)] {
+        let hole = solidcraft_kernel::box_solid(Vec3::new(10.0 - out, 10.0 - out, from), Vec3::new(30.0 + out, 30.0 + out, 25.0)).unwrap();
+        b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
+    }
+    let path = std::env::temp_dir().join(format!("solidcraft-open-sides-{}.step", std::process::id()));
+    std::fs::write(&path, step_stating(&b, 0.01)).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let _ = std::fs::remove_file(&path);
+    let st = s.world_state().unwrap();
+    let part = &st.bodies[0];
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    assert!(section_clear(&frame, part, &[10.02, 10.06, 10.2]).unwrap_err().contains("does not close"));
+    let names = solidcraft_doc::naming::edge_names(part);
+    let on = |p: &solidcraft_kernel_api::Vec3| (p.y - 10.0).abs() < 1e-6 && (p.z - 10.0).abs() < 1e-6;
+    let edge = part.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the floor's front edge");
+    let edge = format_geometry_ref(&part.name, &names[edge]);
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"op_number": 10, "part_bodies": [part.name], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}),
+    )["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": passes(20.0, 10.0), "side": "inside"});
+    let op = add_op(&mut s, &setup, kind);
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+    assert_eq!(notes(&found, "an open side is cut as a wall"), 1, "{found:?}");
+    assert!(moves_of(&mut s, &op).iter().any(|m| m.to[2] < 10.0 + 1e-6 && matches!(m.kind, MoveKind::Linear)), "{found:?}");
+}
+
 /// A look-alike of the MD995101S plate (2026-12-22): 94 x 51 x 16, centered on X, R20 corners at
 /// the -X end, a Ø19 hole through at (-27, 0), every edge sharp, read back from a STEP whose
 /// stated uncertainty is `uncertainty` mm (the real one's is 0.01 mm: .0003937 in).
@@ -1334,12 +1384,7 @@ fn plate_from_step(uncertainty: f64) -> solidcraft_doc::ModelBody {
     let b = solidcraft_kernel::fillet(&b, &[Vec3::new(-47.0, 25.5, 8.0), Vec3::new(-47.0, -25.5, 8.0)], 20.0).unwrap();
     let hole = solidcraft_kernel::cylinder(Vec3::new(-27.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 9.5, 18.0).unwrap();
     let b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
-    let text = solidcraft_kernel::step_export(&[&b], "look-alike").unwrap();
-    let line = text.lines().find(|l| l.contains("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(")).unwrap().to_string();
-    let start = line.find("LENGTH_MEASURE(").unwrap() + "LENGTH_MEASURE(".len();
-    let end = start + line[start..].find(')').unwrap();
-    let text = text.replace(&line, &format!("{}{uncertainty:E}{}", &line[..start], &line[end..]));
-    let read = solidcraft_kernel::step_import(&text).unwrap();
+    let read = solidcraft_kernel::step_import(&step_stating(&b, uncertainty)).unwrap();
     solidcraft_doc::ModelBody::new("Part".into(), read.bodies[0].body.clone(), 0)
 }
 
