@@ -332,13 +332,8 @@ fn cut_into(st: &ModelState, bodies: &[String], passes: &Passes, b: &ModelBody, 
 
 /// What the picked floor `region` stands beside. A top too narrow for the tool inside its own
 /// outline is run off its sides, not left as "the tool doesn't fit"; from outside, a top is the
-/// part that stays, and so is a floor the operation goes below: a floor to cut has the bottom on
-/// it (SurfCAM row 215, 2026-12-24: the outside was left and the middle opening cleared).
-fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from_outside: bool, tool: &Tool, passes: &Passes) -> FloorSides {
-    if from_outside && height_of(frame, b, face).is_some_and(|z| solidcraft_cam_toolpath::floor_over(z, solidcraft_cam_toolpath::lowest_cut(passes)))
-    {
-        return FloorSides::Outline;
-    }
+/// part that stays.
+fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from_outside: bool, tool: &Tool) -> FloorSides {
     if walls_beside(frame, b, face, region) {
         return if closed_in(frame, b, face, region) { FloorSides::Closed } else { FloorSides::Open };
     }
@@ -383,7 +378,7 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
     let mut out = Vec::new();
     for reference in faces {
         if names_edge(st, &setup.part_bodies, reference) {
-            let Ok(read) = cleared_loop(st, &setup.part_bodies, frame, Some(tool), reference, from_outside, passes) else { continue };
+            let Ok(read) = cleared_loop(st, &setup.part_bodies, frame, Some(tool), reference, from_outside, depth) else { continue };
             if read.sides == FloorSides::Outline {
                 continue;
             }
@@ -466,9 +461,8 @@ fn cleared_loop(
     tool: Option<&Tool>,
     reference: &str,
     from_outside: bool,
-    passes: &Passes,
+    depth: f64,
 ) -> std::result::Result<ClearedLoop, String> {
-    let depth = passes.bottom + passes.axial_stock_to_leave;
     let found = edge_loops(st, bodies, frame, &[reference.to_string()])?;
     let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
     let mut sides = FloorSides::Closed;
@@ -480,7 +474,7 @@ fn cleared_loop(
         let edges = b.body.edge_faces_and_points();
         let up = edges.get(index).and_then(|(faces, _)| faces.iter().map(|f| *f as usize).find(|f| floor(frame, b, *f, reference).is_ok()));
         if let (Some(face), Some(region)) = (up, area.first()) {
-            sides = tool.map_or(FloorSides::Outline, |t| floor_sides(frame, b, face, region, from_outside, t, passes));
+            sides = tool.map_or(FloorSides::Outline, |t| floor_sides(frame, b, face, region, from_outside, t));
             opening = sides != FloorSides::Outline;
         }
         if from_outside && !opening {
@@ -1501,7 +1495,7 @@ fn geometry(
             let mut edges_left: Vec<String> = Vec::new();
             for reference in faces {
                 if names_edge(st, bodies, reference) {
-                    match cleared_loop(st, bodies, frame, tool, reference, from_outside, passes) {
+                    match cleared_loop(st, bodies, frame, tool, reference, from_outside, depth) {
                         Ok(read) => {
                             if read.narrower_above {
                                 let at = read
@@ -1530,9 +1524,15 @@ fn geometry(
                         // A floor beside the part's walls is cut itself, never read as the part
                         // that stays (George's SurfCAM bar, 2026-12-22, and Bill's face 31), off
                         // the sides it is open on.
-                        let sides = |r: &Region2| tool.map_or(FloorSides::Outline, |t| floor_sides(frame, b, i, r, from_outside, t, passes));
                         let z = height_of(frame, b, i);
                         let over = z.is_some_and(|z| solidcraft_cam_toolpath::floor_over(z, solidcraft_cam_toolpath::lowest_cut(passes)));
+                        // One the bottom goes below is no floor to cut: from outside it is the part
+                        // that stays (SurfCAM row 215, 2026-12-24: the middle opening was cleared
+                        // and the outside left).
+                        let sides = |r: &Region2| match tool {
+                            Some(t) if !(over && from_outside) => floor_sides(frame, b, i, r, from_outside, t),
+                            _ => FloorSides::Outline,
+                        };
                         let into = cut_into(st, bodies, passes, b, i).filter(|_| over && !from_outside);
                         if let Some(under) = into {
                             let why = format!(
