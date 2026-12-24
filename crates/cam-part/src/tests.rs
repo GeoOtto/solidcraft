@@ -1820,6 +1820,9 @@ fn no_column_of_a_body_stock_loses_material() {
             let g = Vec3::new(self.1, self.1, self.1);
             (a - g, b + g)
         }
+        fn closed_facets(&self) -> Option<Vec<solidcraft_cam_sim::ClosedFacets<'_>>> {
+            Some(self.0.closed_facets()?.into_iter().map(|b| solidcraft_cam_sim::ClosedFacets { proud: b.proud + self.1, ..b }).collect())
+        }
     }
     // Twice the facets' chord and the kernel's own tolerance, and a little for the walk.
     const SLACK: f64 = 0.05;
@@ -2361,4 +2364,63 @@ fn a_stop_ends_the_reading_of_a_stock_body() {
     // Its mesh is kept from the first read, so this one is stopped where its facets are joined.
     assert!(stop.within(read).is_err());
     assert_eq!(read().map_err(|(_, why)| why).unwrap(), whole);
+}
+
+/// Columns read straight off the facets are the ones the signed distance finds, cell for cell, to
+/// the hundredth of a cell it stops at: flat, turned over and tilted, grown by a hair and by most
+/// of a cell, for one body, two that share a face, and a ball of small facets.
+#[test]
+fn columns_off_the_facets_are_the_ones_the_distance_finds() {
+    use solidcraft_cam_sim::{ClosedFacets, DexelStock, ObstacleError};
+    struct Grown<'a> {
+        solid: &'a crate::FacetSolid,
+        by: f64,
+        off_facets: bool,
+    }
+    impl Obstacle for Grown<'_> {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            assert!(!self.off_facets, "a column was left to the distance at {p:?}, grown {}", self.by);
+            Ok(self.solid.signed_distance(p)? - self.by)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            self.solid.bounds()
+        }
+        fn closed_facets(&self) -> Option<Vec<ClosedFacets<'_>>> {
+            let grown = || self.solid.closed_facets().unwrap().into_iter().map(|b| ClosedFacets { proud: b.proud + self.by, ..b });
+            self.off_facets.then(|| grown().collect())
+        }
+    }
+    let two = || {
+        let at = |x: f64| box_solid(Vec3::new(x, 0.0, 0.0), Vec3::new(x + 30.0, 40.0, 25.0 + x / 3.0)).unwrap();
+        PartSolid::for_stock(vec![at(0.0), at(30.0)]).unwrap()
+    };
+    let ball = || PartSolid::for_stock(vec![solidcraft_kernel::build::sphere(Vec3::new(30.0, 30.0, 20.0), 20.0).unwrap()]).unwrap();
+    let solids: [&dyn Fn() -> PartSolid; 4] = [&plate_with_a_boss, &plate_with_a_round_notch, &two, &ball];
+    let middle = Vec3::new(57.0, 57.0, 12.0);
+    for (n, solid) in solids.into_iter().enumerate() {
+        let solid = crate::FacetSolid::for_stock(solid(), 0.01).unwrap();
+        // Last with the columns on every second whole mm: right along the walls, and through edges and corners.
+        let middle = [(middle, 61.3, 2.7); 7].into_iter().chain([(Vec3::ZERO, 81.0, 2.0); 3]);
+        let views = [(0.0_f64, 0.0), (0.0, 0.9), (22.0, 0.0), (22.0, 0.9), (90.0, 0.9), (180.0, 0.3), (113.0, 0.05), (0.0, 0.0), (0.0, 0.7), (180.0, 0.0)];
+        for ((tilt, by), (middle, half, cell)) in views.into_iter().zip(middle) {
+            let a = tilt.to_radians();
+            let turned = solidcraft_math::Rigid3::frame(Vec3::ZERO, Vec3::X, Vec3::new(0.0, a.cos(), a.sin())).unwrap();
+            let frame = solidcraft_math::Rigid3 { shift: middle, ..turned };
+            let read = |off_facets: bool| {
+                DexelStock::from_solid(&Grown { solid: &solid, by, off_facets }, &frame, [-half, -half, -90.0], [half, half, 90.0], cell, &|| false).unwrap().unwrap()
+            };
+            let (new, old) = (read(true), read(false));
+            let alone = solidcraft_cam_par::with_threads(1, || read(true));
+            let (nx, ny) = new.dims();
+            let near = 2.0 * new.cell() / 100.0;
+            for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+                let (a, b) = (new.column(i, j), old.column(i, j));
+                assert_eq!(a, alone.column(i, j), "another answer on one core");
+                let same = a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() <= near && (a.1 - b.1).abs() <= near);
+                // A column that only just meets the solid may be found by one and not the other.
+                let sliver = |c: &[(f64, f64)]| c.iter().map(|r| r.1 - r.0).sum::<f64>();
+                assert!(same || (sliver(a) - sliver(b)).abs() <= 2.0 * near, "solid {n}, tilt {tilt}, grown {by}, at {:?}: {a:?}, not {b:?}", new.center(i, j));
+            }
+        }
+    }
 }
