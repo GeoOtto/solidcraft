@@ -624,9 +624,12 @@ fn the_machines_spindle_in_the_stock_collides_on_feeds_and_rapids_wherever_it_re
         segments: vec![HolderSegment { height: 40.0, lower_diameter: 20.0, upper_diameter: 20.0 }],
     });
     let rings = [SpindleRing { from: 0.0, to: 50.0, radius: 40.0 }, SpindleRing { from: 50.0, to: 100.0, radius: 60.0 }];
-    let spindle = Cutter::spindle_over(&held, &rings).unwrap();
-    assert!(near(spindle.length(), 170.0, 1e-12));
-    let run = |moves: Vec<Move>, spindle: Option<&Cutter>| {
+    let shape = SpindleShape { rings: rings.to_vec(), boxes: Vec::new() };
+    let straight = path(vec![]);
+    let spindle = crate::head::Head::over(&held, &shape, &straight, &Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], Z)), ..path(vec![]) });
+    let spindle = spindle.unwrap();
+    assert!(near(spindle.round.length(), 170.0, 1e-12));
+    let run = |moves: Vec<Move>, spindle: Option<&crate::head::Head>| {
         let options = SimOptions::default();
         let r = crate::sim::simulate_asked(&path(moves), &held, &mut block(), &options, crate::sim::Erosion::default(), None, None, spindle);
         r.unwrap()
@@ -661,6 +664,61 @@ fn the_machines_spindle_in_the_stock_collides_on_feeds_and_rapids_wherever_it_re
     assert!(Cutter::spindle_over(&held, &[SpindleRing { from: 0.0, to: f64::NAN, radius: 40.0 }]).is_err());
 }
 
+/// A machine's head is a box, with more behind the spindle than in front of it (sizes made up): it is
+/// checked as it stands over the part, in a setup turned a quarter round or turned over too, and on
+/// a tilted plane only as the round that fits inside.
+#[test]
+fn a_square_head_is_checked_as_it_stands_over_the_part() {
+    let mut held = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 30.0, 10.0);
+    held.holder =
+        Some(Holder { description: "h".into(), product_id: None, segments: vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }] });
+    // From 10 over the spindle's face: 25 to the front, 30 to the left, 35 to the right, 90 to the back.
+    let head = SpindleBox { from: 10.0, to: 200.0, min: [-30.0, -25.0], max: [35.0, 90.0] };
+    let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 10.0, radius: 12.0 }], boxes: vec![head] };
+    assert_eq!(shape.round()[1], SpindleRing { from: 10.0, to: 200.0, radius: 25.0 });
+    assert!(near(shape.around()[1].radius, (35.0_f64 * 35.0 + 90.0 * 90.0).sqrt(), 1e-9));
+    // The block is 100 x 40 x 20; the head's underside is 50 over the tip.
+    let stock = || SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None };
+    let depth = |su: &Setup, at: [f64; 2], tip: f64, plane: Option<([f64; 3], [f64; 3], [f64; 3])>| {
+        let t = Toolpath { work_plane: plane, ..path(vec![rapid([at[0], at[1], 300.0]), line([at[0], at[1], tip])]) };
+        let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock());
+        let mut runs = vec![SetupRun { setup: su, operations: vec![OperationRun { toolpath: &t, tool: &held }] }];
+        if su.id == "op2" {
+            runs.insert(0, SetupRun { setup: &first, operations: Vec::new() });
+        }
+        let options = ProcessOptions { cell: Some(0.5), spindles: [(su.id.clone(), shape.clone())].into(), ..ProcessOptions::default() };
+        let done = process::run(&runs, &[], &options, &|| false).unwrap();
+        let report = done.setups.last().unwrap().operations[0].report.clone().unwrap();
+        let mut depths = report.events.iter().filter(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle })).map(|e| e.depth);
+        let deepest = depths.next();
+        assert!(depths.next().is_none(), "one line for the move");
+        deepest
+    };
+    let su = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock());
+    let met = |d: Option<f64>| d.is_some_and(|d| near(d, 5.0, 1e-9));
+    // The tip at -35 puts its underside at Z 15. In front of the block it hangs over it with its back.
+    assert!(met(depth(&su, [50.0, -88.0], -35.0, None)) && depth(&su, [50.0, -92.0], -35.0, None).is_none());
+    assert!(met(depth(&su, [50.0, 63.0], -35.0, None)) && depth(&su, [50.0, 67.0], -35.0, None).is_none());
+    assert!(met(depth(&su, [-33.0, 20.0], -35.0, None)) && depth(&su, [-37.0, 20.0], -35.0, None).is_none());
+    assert!(met(depth(&su, [128.0, 20.0], -35.0, None)) && depth(&su, [132.0, 20.0], -35.0, None).is_none());
+    // Its corner reaches past the round that fits inside.
+    assert!(met(depth(&su, [-33.0, 63.0], -35.0, None)));
+    assert!(depth(&su, [50.0, -88.0], -29.9, None).is_none(), "its underside just over the top");
+    // The part a quarter round on the table: the machine's X along the block's Y, its back towards -X.
+    let after = |x: [f64; 3], z: [f64; 3]| setup("op2", [0.0; 3], x, z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![] });
+    let turned = after([0.0, 1.0, 0.0], Z);
+    let (over, clear) = (depth(&turned, [20.0, -188.0], -35.0, None), depth(&turned, [20.0, -192.0], -35.0, None));
+    assert!(met(over) && clear.is_none(), "{over:?} {clear:?}");
+    assert!(met(depth(&turned, [68.0, -50.0], -35.0, None)) && depth(&turned, [72.0, -50.0], -35.0, None).is_none());
+    // Turned over: the block's underside is its top now, at Z 0, and it stands from Y -40 to 0.
+    let over_it = after([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+    assert!(met(depth(&over_it, [50.0, -128.0], -55.0, None)) && depth(&over_it, [50.0, -132.0], -55.0, None).is_none());
+    assert!(met(depth(&over_it, [50.0, 23.0], -55.0, None)) && depth(&over_it, [50.0, 27.0], -55.0, None).is_none());
+    // On a tilted plane only the round inside is certain.
+    let tilted = Some(([0.0; 3], [0.0, 1.0, 0.0], Z));
+    assert!(depth(&su, [20.0, -188.0], -35.0, tilted).is_none());
+}
+
 /// What the spindle runs into stays in the stock every later check reads: gone, the first hit would
 /// hide all after it (Verify Vera, 2026-12-24).
 #[test]
@@ -673,8 +731,8 @@ fn a_spindle_hit_changes_no_stock_an_operation_or_a_setup_hands_on() {
     let one = |toolpath| OperationRun { toolpath, tool: &cutting };
     let runs = [SetupRun { setup: &block, operations: vec![one(&a), one(&b)] }, SetupRun { setup: &next, operations: vec![one(&c)] }];
     let done = |spindle: bool| {
-        let ring = SpindleRing { from: 0.0, to: 100.0, radius: 20.0 };
-        let spindles = if spindle { [("op1".to_string(), vec![ring]), ("op2".to_string(), vec![ring])].into() } else { Default::default() };
+        let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }], boxes: Vec::new() };
+        let spindles = if spindle { [("op1".to_string(), shape.clone()), ("op2".to_string(), shape)].into() } else { Default::default() };
         process::run(&runs, &[], &ProcessOptions { cell: Some(0.5), spindles, ..ProcessOptions::default() }, &|| false).unwrap()
     };
     let (clear, hit) = (done(false), done(true));
@@ -691,7 +749,9 @@ fn a_spindle_hit_changes_no_stock_an_operation_or_a_setup_hands_on() {
     // Where the spindle's face stays over the top there is nothing to ask of it.
     let low = |z: f64| {
         let t = path(vec![rapid([-60.0, 0.0, 60.0]), rapid([-60.0, 0.0, z])]);
-        spindle_comes_below(&hit.setups[0].start, &block.wcs, &t, &cutting, &SimOptions::default()).unwrap()
+        let low = spindle_comes_below(&hit.setups[0].start, &block.wcs, &t, &cutting, &SimOptions::default()).unwrap();
+        assert!(low.square);
+        low.below
     };
     assert!(low(-20.0) && !low(-9.9));
 }
@@ -2740,7 +2800,8 @@ fn a_playback_takes_away_what_a_spindle_runs_into_and_tells_which_faces_it_left(
     let play_of = |runs: &[SetupRun<'_>], spindle: bool, keyframe_bytes: usize| {
         let mut process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
         if spindle {
-            process.spindles.insert("op1".into(), vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }]);
+            let rings = vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }];
+            process.spindles.insert("op1".into(), SpindleShape { rings, boxes: Vec::new() });
         }
         Playback::build(runs, &[], &PlaybackOptions { process, keyframe_bytes, ..PlaybackOptions::default() }, &|| false).unwrap().unwrap()
     };

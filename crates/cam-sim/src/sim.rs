@@ -9,6 +9,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::cutter::{Cutter, Piece, ToolPart};
+use crate::head::Head;
 use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
 use crate::stock::{DexelStock, Strip};
@@ -292,7 +293,7 @@ pub(crate) struct Asked<'a> {
 
 /// [`simulate_eroded_from`]; with `asked`, only the moves it names are checked, with the tool
 /// drawn in by its `inside` (the cuts are not). With `spindle`
-/// ([`Cutter::spindle_over`]), the machine's spindle is checked over the tool, on every move.
+/// ([`Head::over`]), the machine's spindle and head are checked over the tool, on every move.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn simulate_asked(
     toolpath: &Toolpath,
@@ -302,7 +303,7 @@ pub(crate) fn simulate_asked(
     erode: Erosion,
     origin: Option<&DexelStock>,
     asked: Option<Asked<'_>>,
-    spindle: Option<&Cutter>,
+    spindle: Option<&Head>,
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let erode_by = erode.total();
@@ -359,11 +360,8 @@ pub(crate) fn simulate_asked(
         })
         .collect();
     // The spindle is wide and high: left out whole where it never comes down to the stock's top.
-    let stock_top = stock.top();
-    let reaches = |c: &Cutter, s: &Span| {
-        !s.fixed_axis() || [s.from, s.to].into_iter().filter_map(|tip| c.lowest_z(tip, s.axis_from, |_| true)).any(|z| z < stock_top)
-    };
-    let spindle = spindle.filter(|c| spans.iter().any(|s| reaches(c, s)));
+    let stands = spindle.and_then(|_| stock.stands()).unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
+    let spindle = spindle.filter(|h| spans.iter().any(|s| h.reaches(s, stands)));
     // Each strip of the stock follows the whole toolpath over its own columns, the strips on
     // every core at once (`DexelStock::in_strips`): what a cut leaves in a column depends on that
     // column alone, and a pose's overlap is the deepest of its columns' and so of the strips'.
@@ -399,11 +397,18 @@ pub(crate) fn simulate_asked(
                 removed += strip.cut_span(c, span);
             }
             // The spindle reaches further out than the tool: it is asked of every strip.
-            if let Some(c) = spindle.filter(|c| reaches(c, span))
-                && let Some((i, depth)) = spindle_in(strip, c, span, n)
-            {
-                let hit = Hit { first: (k, i), depth, within: false, own: false, skin: false };
-                found.entry((span.move_index, span.rapid, SPINDLE)).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(hit);
+            if let Some(head) = spindle.filter(|h| h.reaches(span, stands)) {
+                // A move is said once, at its deepest: only what goes deeper yet is of interest.
+                let key = (span.move_index, span.rapid, SPINDLE);
+                let deeper = found.get(&key).map_or(0.0, |h| h.depth);
+                let hit = match head.sweeps(span) {
+                    Some(pieces) => pieces.iter().fold(None, |best: Option<(f64, f64)>, s| strip.met_by(s, best.map_or(deeper, |b| b.0)).or(best)),
+                    None => spindle_in(strip, &head.round, span, n).map(|(i, depth)| (depth, i as f64 / n.max(1) as f64)),
+                };
+                if let Some((depth, t)) = hit {
+                    let hit = Hit { first: (k, (t * n as f64).round() as usize), depth, within: false, own: false, skin: false };
+                    found.entry(key).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(hit);
+                }
             }
             if !near {
                 continue;

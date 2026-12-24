@@ -224,7 +224,7 @@ fn the_machines_spindle_in_a_fixture_is_said_as_the_spindle() {
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 30, "corner": [-30, 15, 0], "operation": "new", "body_name": "Clamp"}));
     run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
-    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    use solidcraft_doc::manufacture::model::{BodyRole, BodyShape, Holder, HolderSegment, Primitive};
     let segments = vec![HolderSegment { height: 10.0, lower_diameter: 12.0, upper_diameter: 12.0 }];
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
     let tool = s.doc.manufacture.tools[0].clone();
@@ -246,6 +246,22 @@ fn the_machines_spindle_in_a_fixture_is_said_as_the_spindle() {
     let hits = on_fixture(&s);
     assert!(hits.iter().any(|h| h.move_index == 1), "{hits:?}");
     assert!(hits.iter().all(|h| h.kind == EventKind::FixtureCollision { part: ToolPart::Spindle } && h.depth > 1.0), "{hits:?}");
+    // A square head, 30 out each way (sizes made up), 25 mm off the clamp's side: it runs over it. 40
+    // off, only a corner may, if the head is turned that way: said, not counted as a hit.
+    let square = BodyShape::Primitives { shapes: vec![Primitive::Box { min: [-30.0, -30.0, 0.0], max: [30.0, 30.0, 200.0] }] };
+    let models = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models;
+    models.retain(|b| b.role == BodyRole::SpindleNose);
+    models[0].shape = square;
+    let at = |x: f64| {
+        let moves = [80.0, low, 80.0].map(|z| mv(MoveKind::Rapid, [x, 20.0, z])).to_vec();
+        coarse(&s, &setup, &[(op.clone(), Arc::new(Toolpath { moves, ..(*through_the_plate(&op, 0.0)).clone() }))], &never)
+    };
+    let of_spindle = |c: &PartCheck| c.hits.iter().any(|h| h.kind == EventKind::FixtureCollision { part: ToolPart::Spindle });
+    let (over, corner, off) = (at(-55.0), at(-70.0), at(-80.0));
+    let said = |c: &PartCheck| c.partly.iter().any(|(_, why)| why.contains("corner"));
+    assert!(of_spindle(&over) && !said(&over), "{over:?}");
+    assert!(!of_spindle(&corner) && said(&corner), "{corner:?}");
+    assert!(!of_spindle(&off) && !said(&off), "{off:?}");
     // With no holder how low the spindle comes isn't known: said, not measured.
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].holder = None;
     let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);

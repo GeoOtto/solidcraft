@@ -15,6 +15,7 @@ use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::cutter::{Cutter, Sweep, ToolPart};
+use crate::head::{BlockSweep, Head};
 use crate::motion::Span;
 use crate::obstacle::Obstacle;
 
@@ -499,6 +500,24 @@ impl DexelStock {
             removed
         });
         removed.into_iter().sum::<f64>() * cell * cell
+    }
+
+    /// Takes out all the machine's head passes through on `spans`, for a picture; returns the
+    /// volume removed, mm³.
+    pub(crate) fn cut_by_head(&mut self, head: &Head, spans: &[Span]) -> f64 {
+        let cell = self.cell;
+        let (known, turned): (Vec<Span>, Vec<Span>) = spans.iter().partition(|s| head.sweeps(s).is_some());
+        let sweeps: Vec<BlockSweep<'_>> = known.iter().filter_map(|s| head.sweeps(s)).flatten().collect();
+        let taken = self.in_strips(|strip| sweeps.iter().map(|s| strip.cut_by(s)).sum::<f64>());
+        let round = head.round.as_struck(true).filter(|_| !turned.is_empty());
+        let rest = round.map_or(0.0, |c| self.cut_spans(&c, &turned, &|| false));
+        taken.into_iter().sum::<f64>() * cell * cell + rest
+    }
+
+    /// The heights its material stands between, or `None` when there is none.
+    pub(crate) fn stands(&self) -> Option<(f64, f64)> {
+        let ends = self.columns.iter().filter_map(|c| Some((c.first()?.0, c.last()?.1)));
+        ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
     /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.
@@ -1217,6 +1236,65 @@ impl Strip<'_> {
             }
         }
         true
+    }
+
+    /// Runs `f` on each column of the strip a piece of the machine's head passes over where the
+    /// piece may come more than `deeper` into material (`f` answers how deep it is by then), with
+    /// the heights the piece sweeps there, as the stock stands, and where on the move it is lowest.
+    fn under(&mut self, s: &BlockSweep<'_>, mut deeper: f64, mut f: impl FnMut(&mut Self, (usize, usize), (f64, f64), f64) -> f64) {
+        let (lo, hi) = s.bounds();
+        let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return };
+        let lowest = s.lowest();
+        let mut live = Vec::new();
+        let mut read = None;
+        for j in j0..=j1 {
+            let tile_row = (j - self.j0) / TILE;
+            if read != Some(tile_row) {
+                read = Some(tile_row);
+                // From below, a tile's top is no help.
+                let mut tops = self.tops.as_mut().filter(|_| s.up > 0.0);
+                Tops::live(&mut tops, self.columns, tile_row, (i0, i1), lowest + deeper, true, &mut live);
+            }
+            for i in live.iter().flat_map(|&(a, b)| a..=b) {
+                let Some(column) = self.column(i, j) else { continue };
+                let end = if s.up > 0.0 { column.last().map(|m| m.1) } else { column.first().map(|m| -m.0) };
+                if end.is_none_or(|end| end <= lowest + deeper) {
+                    continue;
+                }
+                let (x, y) = self.g.center(i, j);
+                let Some((low, high, t)) = s.column(x, y) else { continue };
+                let swept = if s.up > 0.0 { (low, high) } else { (-high, -low) };
+                deeper = f(self, (i, j), swept, t);
+            }
+        }
+    }
+
+    /// How deep a piece of the machine's head comes into the strip's material along a move (the
+    /// longest overlap of any of its columns, mm), and where on the move, from 0 to 1. `None` where
+    /// it is no deeper than `deeper`.
+    pub(crate) fn met_by(&mut self, s: &BlockSweep<'_>, deeper: f64) -> Option<(f64, f64)> {
+        let mut best = (deeper.max(1e-9), None);
+        self.under(s, best.0, |strip, (i, j), (z0, z1), t| {
+            for &(m0, m1) in strip.column(i, j).map_or(&[][..], |c| c) {
+                let depth = z1.min(m1) - z0.max(m0);
+                if depth > best.0 {
+                    best = (depth, Some(t));
+                }
+            }
+            best.0
+        });
+        best.1.map(|t| (best.0, t))
+    }
+
+    /// Takes all a piece of the machine's head passes through out of the strip; returns the length
+    /// removed, summed over its columns, mm.
+    fn cut_by(&mut self, s: &BlockSweep<'_>) -> f64 {
+        let mut removed = 0.0;
+        self.under(s, 0.0, |strip, (i, j), swept, _| {
+            removed += strip.subtract(i, j, &mut [swept]);
+            0.0
+        });
+        removed
     }
 
     /// How deep the pieces `part` accepts overlap the strip's material at a pose (the longest

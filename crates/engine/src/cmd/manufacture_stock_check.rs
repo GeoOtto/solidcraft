@@ -26,7 +26,7 @@ use solidcraft_geom::Vec2Geom;
 use solidcraft_math::Vec2;
 
 use cam_sim::process::conservative_erosion;
-use cam_sim::{Obstacle, OperationRun, SetupRun, SpindleRing};
+use cam_sim::{Obstacle, OperationRun, SetupRun, SpindleBox, SpindleRing, SpindleShape};
 
 use solidcraft_cam_sheet::SheetUnits;
 
@@ -88,10 +88,10 @@ fn of_spindle(e: &cam_sim::SimEvent) -> bool {
     matches!(e.kind, K::RapidIntoStock { part: Spindle } | K::StockCollision { part: Spindle })
 }
 
-/// A machine's spindle nose and head as rings over the spindle's face, and whether any of it is a
-/// stand-in nobody measured. `Err` says why its spindle can't be checked.
-pub(crate) fn spindle_of(machine: &Machine) -> Result<(Vec<SpindleRing>, bool), String> {
-    let mut rings = Vec::new();
+/// A machine's spindle nose and head over the spindle's face, and whether any of it is a stand-in
+/// nobody measured. `Err` says why its spindle can't be checked.
+pub(crate) fn spindle_of(machine: &Machine) -> Result<(SpindleShape, bool), String> {
+    let mut shape = SpindleShape::default();
     let mut guess = false;
     let unread = || format!("the {}'s spindle has a shape that is not read yet", machine.name);
     for b in machine.models.iter().filter(|b| matches!(b.role, BodyRole::SpindleNose | BodyRole::Head)) {
@@ -99,11 +99,14 @@ pub(crate) fn spindle_of(machine: &Machine) -> Result<(Vec<SpindleRing>, bool), 
         guess |= b.source.starts_with("Nominal");
         for s in shapes {
             let along = |axis: &[f64; 3]| axis[0].abs() + axis[1].abs() < 1e-9 && axis[2] > 0.0;
-            // As far as the shape reaches from the spindle's own axis, whichever way it turns.
+            // A shape that comes down over the holder starts at the spindle's face here. A round one
+            // to one side reaches as far as it does from the spindle's own axis.
             let ring = match s {
                 Primitive::Box { min, max } => {
-                    let (x, y) = (min[0].abs().max(max[0].abs()), min[1].abs().max(max[1].abs()));
-                    SpindleRing { from: min[2], to: max[2], radius: Vec2::new(x, y).len() }
+                    if max[2] > 0.0 {
+                        shape.boxes.push(SpindleBox { from: min[2].max(0.0), to: max[2], min: [min[0], min[1]], max: [max[0], max[1]] });
+                    }
+                    continue;
                 }
                 Primitive::Cylinder { base, axis, radius, height } if along(axis) => {
                     SpindleRing { from: base[2], to: base[2] + height, radius: radius + Vec2::new(base[0], base[1]).len() }
@@ -113,13 +116,12 @@ pub(crate) fn spindle_of(machine: &Machine) -> Result<(Vec<SpindleRing>, bool), 
                 }
                 _ => return Err(unread()),
             };
-            // A shape that comes down over the holder starts at the spindle's face here.
             if ring.to > 0.0 {
-                rings.push(SpindleRing { from: ring.from.max(0.0), ..ring });
+                shape.rings.push(SpindleRing { from: ring.from.max(0.0), ..ring });
             }
         }
     }
-    if rings.is_empty() { Err(format!("the {} has no spindle shape", machine.name)) } else { Ok((rings, guess)) }
+    if shape.rings.is_empty() && shape.boxes.is_empty() { Err(format!("the {} has no spindle shape", machine.name)) } else { Ok((shape, guess)) }
 }
 
 /// `tool` with the machine's spindle over it as one holder: what the fixtures are checked against.
@@ -140,7 +142,7 @@ pub(crate) fn with_spindle(tool: &Tool, rings: &[SpindleRing]) -> Tool {
 
 /// The spindles the stock is checked against, by setup: one for each setup whose machine has a
 /// spindle [`spindle_of`] reads.
-pub(crate) fn spindles(m: &Manufacture, setups: &[usize]) -> BTreeMap<String, Vec<SpindleRing>> {
+pub(crate) fn spindles(m: &Manufacture, setups: &[usize]) -> BTreeMap<String, SpindleShape> {
     let of = |k: &usize| {
         let su = m.setups.get(*k)?;
         let machine = m.machines.iter().find(|x| Some(x.id.as_str()) == su.machine.as_deref())?;
@@ -390,14 +392,25 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     };
     clock.lap("near hits looked at closer");
     // Only where the spindle comes down that far is there anything to say of it.
+    let mut turned: Vec<String> = Vec::new();
     let low: Vec<String> = match (made.last(), done) {
         (Some((_, ops)), Some(d)) => {
             let below = |t: &Toolpath, tool: &Tool| cam_sim::spindle_comes_below(&d.end, &setup.wcs, t, tool, &cam_sim::SimOptions::default());
-            ops.iter().filter(|(t, tool, _)| below(t, tool).unwrap_or(false)).map(|(_, _, op)| name_of(setup, op)).collect()
+            let mut low = Vec::new();
+            for (t, tool, op) in ops {
+                let at = below(t, tool).unwrap_or_default();
+                if at.below {
+                    low.push(name_of(setup, op));
+                    if !at.square {
+                        turned.push(name_of(setup, op));
+                    }
+                }
+            }
+            low
         }
         _ => Vec::new(),
     };
-    let guessed = spindle_said(m, setup, &low, &mut out);
+    let guessed = spindle_said(m, setup, &low, &turned, &mut out);
     for (op, _) in own {
         let name = name_of(setup, op);
         let Some(record) = done.and_then(|d| d.operations.iter().find(|o| o.operation == *op)) else {
@@ -519,9 +532,9 @@ pub(crate) fn no_holder(tool: &Tool) -> bool {
 }
 
 /// Says where the machine's spindle was not checked against the stock, and what its size rests on:
-/// nothing where it stays over the stock (`low` names the toolpaths in which it does not). Whether
-/// that size is a guess.
-fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], out: &mut StockCheck) -> bool {
+/// nothing where it stays over the stock (`low` names the toolpaths in which it does not, `turned`
+/// those of them on a tilted tool). Whether that size is a guess.
+fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String], out: &mut StockCheck) -> bool {
     let machine = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id));
     let fixtures = !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty();
     // A fixture may stand higher than the stock: a machine picked whose spindle can't be checked
@@ -544,13 +557,18 @@ fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], out: &mut StockC
             out.unchecked.push(format!("{why}, so it is not checked against the stock, and it comes lower than its top in {}", low.join(", ")));
             false
         }
-        Ok((_, guess)) => {
+        Ok((shape, guess)) => {
             if guess {
-                out.notes.push(format!(
-                    "the size of the {}'s spindle and head is a guess, not measured, and taken as round, as wide as its corners",
+                out.notes.push(format!("the size of the {}'s spindle and head is a guess, not measured", machine.name));
+            }
+            if !shape.boxes.is_empty() && !turned.is_empty() {
+                out.unchecked.push(format!(
+                    "the tool is tilted in {}, so of the {}'s head only the round that fits inside it is checked against the stock, not its corners",
+                    turned.join(", "),
                     machine.name
                 ));
             }
+            out.notes.push(format!("the {}'s coolant nozzles, and anything else hung beside its spindle, are not checked", machine.name));
             guess
         }
     }

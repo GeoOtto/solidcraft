@@ -259,11 +259,11 @@ impl Cutter {
     }
 
     /// What runs into the stock where nothing should cut, as one thing that cuts it, for a picture:
-    /// the tool above its flutes with the machine's `spindle` over it, and on a rapid (`whole`) the
-    /// flutes too. `None` when there is nothing there.
-    pub(crate) fn as_struck(&self, spindle: Option<&Cutter>, whole: bool) -> Option<Cutter> {
+    /// the tool above its flutes, and on a rapid (`whole`) the flutes too. `None` when there is
+    /// nothing there.
+    pub(crate) fn as_struck(&self, whole: bool) -> Option<Cutter> {
         let own = self.pieces.iter().filter(|(part, _)| whole || *part != ToolPart::Flutes);
-        let pieces: Vec<_> = own.chain(spindle.into_iter().flat_map(|c| &c.pieces)).map(|&(_, piece)| (ToolPart::Flutes, piece)).collect();
+        let pieces: Vec<_> = own.map(|&(_, piece)| (ToolPart::Flutes, piece)).collect();
         let length = pieces.iter().map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
         (!pieces.is_empty()).then(|| Cutter { tool: self.tool.clone(), pieces, flute_length: length, bottom: BottomOnce::default() })
     }

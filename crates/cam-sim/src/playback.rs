@@ -20,6 +20,7 @@ use std::sync::{Mutex, PoisonError, RwLock};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::cutter::Cutter;
+use crate::head::Head;
 use crate::motion::{Pose, Span, spans_through};
 use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
 use crate::stock::DexelStock;
@@ -69,6 +70,8 @@ pub struct PlayedOp {
     cutter: Cutter,
     /// What runs into the stock without cutting ([`Cutter::as_struck`]): on a feed, on a rapid.
     struck: [Option<Cutter>; 2],
+    /// The machine's spindle and head over the tool.
+    head: Option<Head>,
 }
 
 /// The stock at a moment of the playback.
@@ -100,6 +103,15 @@ impl Cut {
             u.cut_spans(&op.cutter, spans, &never);
         }
         let top = self.stock.top();
+        if let Some(head) = &op.head
+            && let Some(stands) = self.stock.stands()
+        {
+            let spans: Vec<Span> = spans.iter().filter(|s| head.reaches(s, stands)).map(|s| Span { rapid: false, ..*s }).collect();
+            let before = (self.untouched.is_none() && !spans.is_empty()).then(|| self.stock.clone());
+            if self.stock.cut_by_head(head, &spans) > STRUCK && before.is_some() {
+                self.untouched = before;
+            }
+        }
         for (struck, rapid) in op.struck.iter().zip([false, true]) {
             let Some(struck) = struck else { continue };
             // Only the moves that bring it down to the stock's top; as feeds, since a rapid cuts nothing.
@@ -270,7 +282,7 @@ impl Playback {
         if !before.complete || cancel() {
             return Ok(None);
         }
-        let rings = options.process.spindles.get(&played.setup.id);
+        let shape = options.process.spindles.get(&played.setup.id);
         let earlier_end = |id: &str| before.after_setup(id);
         let Some(start) = start_stock(played.setup, &earlier_end, bodies, &process, cancel)? else { return Ok(None) };
         let frame = start.frame;
@@ -297,11 +309,11 @@ impl Playback {
                 // With no holder nothing says how far over the tool the spindle starts, so it is
                 // not shown to cut (the stock check says it isn't checked).
                 let held = op.tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty());
-                let spindle = rings.filter(|_| held).map(|r| Cutter::spindle_over(op.tool, r)).transpose()?;
-                let struck = [false, true].map(|whole| cutter.as_struck(spindle.as_ref(), whole));
-                Ok((cutter, struck, spans, skipped))
+                let head = shape.filter(|_| held).map(|s| Head::over(op.tool, s, op.toolpath, &tp)).transpose()?;
+                let struck = [false, true].map(|whole| cutter.as_struck(whole));
+                Ok((cutter, struck, head, spans, skipped))
             });
-            let (cutter, struck, these, skipped) = match made {
+            let (cutter, struck, head, these, skipped) = match made {
                 Ok(x) => x,
                 Err(e) => {
                     notes.push(format!("{name}: left out of the playback ({e})"));
@@ -338,7 +350,7 @@ impl Playback {
             if replaced > 0 {
                 notes.push(format!("{name}: {replaced} feed moves have no usable feed and are played at the rapid rate"));
             }
-            ops.push(PlayedOp { operation: name.clone(), start: begins, end: now, first, last: all.len(), cutter, struck });
+            ops.push(PlayedOp { operation: name.clone(), start: begins, end: now, first, last: all.len(), cutter, struck, head });
         }
         stop(now);
         // Copies of the stock are kept evenly by span, as many as the memory is likely to allow,

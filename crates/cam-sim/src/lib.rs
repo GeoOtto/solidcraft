@@ -31,6 +31,7 @@
 
 pub mod cutter;
 pub mod facet_columns;
+mod head;
 pub mod kinematics;
 pub mod machine;
 pub mod motion;
@@ -47,6 +48,7 @@ pub mod time;
 mod tests;
 
 pub use cutter::{Cutter, Piece, SpindleRing, ToolPart};
+pub use head::{SpindleBox, SpindleLow, SpindleShape};
 pub use facet_columns::ClosedFacets;
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{MoveLeftOut, Pose, poses, spans_through};
