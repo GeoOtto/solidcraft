@@ -22,6 +22,10 @@ const CHAMFER_COS: f64 = 0.2588;
 /// The most faces a mouth's chamfer strip borders: its feature, the outside, its ends.
 const STRIP: usize = 6;
 
+/// The most faces a feature's own walls, floor and rounds come to: past it the hollow is the shape
+/// between the casting's ribs, linked up by its rounds, not something cut into it.
+const MOST: usize = 24;
+
 /// How two faces meet along an edge.
 #[derive(Clone, Copy, PartialEq)]
 enum Meets {
@@ -134,12 +138,17 @@ impl FeatureMap {
         out
     }
 
+    /// Whether `f` is of the casting's own shape: in a hollow of more faces than any feature has.
+    pub fn is_own_shape(&self, f: usize) -> bool {
+        self.hollow(f).len() > MOST
+    }
+
     /// The faces of the feature `start` is on, in order: its walls, floor and rounds, and whatever
     /// lies only in it (a deeper step, a hole that ends in it, what stands in it). Just `start`
-    /// where it is on no feature: an outside face, a boss, or a hollow that is most of the part.
+    /// where it is on no feature: an outside face, a boss, or a hollow that is the part's own shape.
     pub fn feature(&self, start: usize) -> Vec<usize> {
         let mut out = self.hollow(start);
-        if out.len() == 1 && self.round(start) != Round::Hollow {
+        if out.len() > MOST || (out.len() == 1 && self.round(start) != Round::Hollow) {
             return vec![start];
         }
         while let Some(more) = self.lies_in(&out) {
@@ -147,7 +156,20 @@ impl FeatureMap {
         }
         let mouth: Vec<usize> = self.around(&out).into_iter().filter(|c| self.breaks_the_mouth(*c, &out)).collect();
         out.extend(mouth);
-        if out.len() * 2 > self.beside.len() { vec![start] } else { out.into_iter().collect() }
+        out.into_iter().collect()
+    }
+
+    /// `feature` with every hole, pocket or notch that breaks into it, which can keep it from
+    /// closing; `None` where nothing does, or it comes to very many faces.
+    pub fn with_what_breaks_in(&self, feature: &[usize]) -> Option<Vec<usize>> {
+        let own: BTreeSet<usize> = feature.iter().copied().collect();
+        let mut out = own.clone();
+        for next in self.around(&own) {
+            if self.round(next) == Round::Hollow {
+                out.extend(self.feature(next));
+            }
+        }
+        (out.len() > own.len() && out.len() <= 2 * MOST).then(|| out.into_iter().collect())
     }
 
     /// The faces that border `of` and are not in it.

@@ -412,3 +412,53 @@ fn plugs_never_stop_short_of_the_hole() {
     // The slope runs from z 5 at x 0 to z 20 at x 15: highest over the hole at x 14.
     assert!((lo - 5.0).abs() < 1e-3 && (19.0..19.001).contains(&hi), "{lo} {hi}");
 }
+
+/// A bore with a hole drilled into it from the side can't be closed by itself: both go, exactly,
+/// and it is said.
+#[test]
+fn a_bore_closes_with_the_hole_that_opens_into_it() {
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "mm"}));
+    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 40, "corner": [0, 0, 0], "body_name": "Part"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 12, "height": 60, "base": [30, 30, -5], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 60, "base": [30, 30, 20], "axis": [1, 0, 0], "operation": "cut", "targets": ["Part"]}));
+    let copy = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part"]}))["bodies"][0].as_str().unwrap().to_string();
+    let bore = face(&s, &copy, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 12.0).abs() < 1e-6));
+    let done = run(&mut s, "cam.stock.fill_holes", json!({"faces": [bore]}));
+    assert!((volume(&s, &copy) * IN * IN * IN - 80.0 * 60.0 * 40.0).abs() < 1e-3, "{} {done}", volume(&s, &copy));
+    assert!(done["notes"][0].as_str().unwrap().contains("closed with it"), "{done}");
+}
+
+/// A pocket with many small pockets in its floor is one feature; a casting's ribs, whose rounds link
+/// more faces up than any feature has, are its own shape.
+#[test]
+fn a_full_pocket_is_one_feature_and_a_castings_ribs_are_none() {
+    use super::super::manufacture_casting_feature::FeatureMap;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 400, "width": 60, "height": 40, "corner": [0, 0, 0], "body_name": "Part"}));
+    let cut = |s: &mut Session, corner: [i32; 3], size: [i32; 3]| {
+        run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "cut", "targets": ["Part"]}))
+    };
+    let from = |s: &Session, z: f64| {
+        let st = s.model.state();
+        let b = &st.body("Part").unwrap().body;
+        let floor = (0..b.face_count())
+            .find(|f| matches!(face_surface(b, *f), Some(FaceSurface::Plane { point, normal }) if normal.z > 0.9 && (point.z - z).abs() < 1e-6));
+        FeatureMap::of(b).feature(floor.unwrap()).len()
+    };
+    cut(&mut s, [10, 10, 20], [380, 40, 20]);
+    assert_eq!(from(&s, 20.0), 5);
+    for i in 0..8 {
+        cut(&mut s, [15 + 20 * i, 20, 10], [10, 20, 10]);
+    }
+    assert_eq!(from(&s, 20.0), 45);
+    // Ribs from the pocket's side, all standing on its floor: one hollow of very many walls.
+    for i in 0..8 {
+        run(&mut s, "solid.box", json!({"length": 5, "width": 20, "height": 15, "corner": [200 + 20 * i, 10, 20], "operation": "join", "targets": ["Part"]}));
+    }
+    assert_eq!(from(&s, 20.0), 1);
+    let copy = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part"]}))["bodies"][0].as_str().unwrap().to_string();
+    let floor = face(&s, &copy, |f| matches!(f, FaceSurface::Plane { point, normal } if normal.z > 0.9 && (point.z - 20.0).abs() < 1e-6));
+    let said = s.execute("cam.stock.fill_holes", &json!({"faces": [floor]})).unwrap_err().to_string();
+    assert!(said.contains("own shape") && said.contains("pick its faces yourself"), "{said}");
+}

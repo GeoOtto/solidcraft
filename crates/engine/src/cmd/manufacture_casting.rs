@@ -51,6 +51,7 @@ const SAME_SIZE: f64 = 1e-3;
 const NO_MOVE: f64 = 1e-6;
 /// Why a hole or slot stays, in the shop's words.
 const NOT_CLOSED: &str = "the faces around it can't be extended over the opening. If another hole or slot breaks into it, remove that one first";
+const OWN_SHAPE: &str = "Nothing was changed: that face is part of the casting's own shape, not a hole, slot, pocket or notch. To take it out anyway, pick its faces yourself";
 /// The least the part stands out of the casting that is said, mm (half a thousandth of an inch).
 const SHORT: f64 = 0.0127;
 
@@ -406,6 +407,9 @@ fn plug(scratch: &mut Session, body: &str, b: &ModelBody, gone: &Gone) -> Option
 
 /// The hole, slot, pocket or notch that face `clicked` is on, whole; `None` when it is on none.
 fn feature_of(st: &ModelState, b: &ModelBody, map: &FeatureMap, clicked: usize) -> Option<Gone> {
+    if map.is_own_shape(clicked) {
+        return None;
+    }
     let feature = map.feature(clicked);
     // A pocket's rounded corner is no hole; a hole clicked on its floor, or on the chamfer at its
     // mouth, is one.
@@ -465,6 +469,8 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
                 sizes.extend(found.diameter.map(|d| 0.5 * d));
                 gone.push(found);
             }
+            // Taking a face off a web of ribs runs for minutes and closes nothing.
+            None if map.is_own_shape(p.index) => return Err(bad(CMD, OWN_SHAPE)),
             None => others.push(p.index),
         }
     }
@@ -485,9 +491,15 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
         gone.push(Gone { faces: others, diameter: None, axis: None });
     }
     // Clicked as points: a face keeps its place while others go, not always its name.
-    let points =
-        |g: &Gone| -> Vec<[f64; 3]> { g.faces.iter().filter_map(|f| face_of(&st, b, *f)).map(|p| [p.point.x, p.point.y, p.point.z]).collect() };
-    let sets: Vec<(Vec<[f64; 3]>, Option<f64>)> = gone.iter().map(|g| (points(g), g.diameter)).collect();
+    let at = |faces: &[usize]| -> Vec<[f64; 3]> { faces.iter().filter_map(|f| face_of(&st, b, *f)).map(|p| [p.point.x, p.point.y, p.point.z]).collect() };
+    let sets: Vec<(Vec<[f64; 3]>, Option<f64>)> = gone.iter().map(|g| (at(&g.faces), g.diameter)).collect();
+    // The feature with what breaks into it, then with what breaks into that.
+    let wider = |faces: &[usize]| -> Vec<Vec<usize>> {
+        let more = |f: &[usize]| map.as_ref().and_then(|m| m.with_what_breaks_in(f));
+        let first = more(faces);
+        let second = first.as_deref().and_then(more);
+        first.into_iter().chain(second).collect()
+    };
 
     let mut scratch = workbench(s, Some(&body), CMD)?;
     let before = feature_ids(&scratch);
@@ -502,6 +514,10 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
             for ((points, diameter), one) in sets.iter().zip(&gone) {
                 if sets.len() > 1 && scratch.execute("face.delete", &json!({"faces": points, "body": body})).is_ok() {
                     filled.push(*diameter);
+                } else if (diameter.is_some() || one.faces.len() > 1)
+                    && wider(&one.faces).iter().any(|w| scratch.execute("face.delete", &json!({"faces": at(w), "body": body})).is_ok()) {
+                    filled.push(*diameter);
+                    push_once(&mut left, "a hole or notch that opens into it was closed with it: look it over");
                 } else if scratch.execute("face.delete", &json!({"faces": points, "body": body, "grow": true})).is_ok() {
                     filled.push(*diameter);
                     push_once(&mut left, "faces beside the one you clicked had to go too, to close the gap: look it over");

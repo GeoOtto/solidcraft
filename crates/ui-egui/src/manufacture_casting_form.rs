@@ -61,6 +61,10 @@ pub struct CastingFields {
     pub copies: Vec<String>,
     pub tool: Option<Tool>,
     pub same_size: bool,
+    /// Faces are picked one by one, for a feature that can't be told apart.
+    pub by_hand: bool,
+    /// The faces picked so far, by name and as the view lights them.
+    pub picked: Vec<(String, Sel)>,
     pub moving: Option<Moving>,
     /// The face being moved, kept selected so it stays lit in the view.
     lit: Option<Sel>,
@@ -91,6 +95,9 @@ impl CastingFields {
         self.error = None;
         if !matches!(tool, Some(Tool::Face | Tool::From)) {
             self.moving = None;
+        }
+        if tool != Some(Tool::Fill) {
+            self.picked.clear();
         }
     }
 
@@ -289,6 +296,11 @@ pub(crate) fn take_click(app: &mut SolveApp, ctx: &egui::Context, f: &mut Castin
     };
     let Some(face) = face else { return };
     match tool {
+        // A second click on a face lets go of it.
+        Tool::Fill if f.by_hand => match f.picked.iter().position(|(name, _)| *name == face) {
+            Some(i) => drop(f.picked.remove(i)),
+            None => f.picked.extend(clicked.map(|c| (face, c))),
+        },
         Tool::Fill => {
             let units = length_input::unit(&app.session.doc).to_string();
             start(app, ctx, "cam.stock.fill_holes", json!({ "faces": [face], "same_size": f.same_size, "units": units }), Doing::Change);
@@ -309,6 +321,13 @@ pub(crate) fn take_click(app: &mut SolveApp, ctx: &egui::Context, f: &mut Castin
             }
         }
     }
+}
+
+/// Takes out the faces picked one by one, together, and closes the gap.
+fn remove_picked(app: &mut SolveApp, ctx: &egui::Context, f: &CastingFields) {
+    let faces: Vec<&str> = f.picked.iter().map(|(name, _)| name.as_str()).collect();
+    let units = length_input::unit(&app.session.doc).to_string();
+    start(app, ctx, "cam.stock.fill_holes", json!({ "faces": faces, "just_these": true, "units": units }), Doing::Change);
 }
 
 /// The feature under the pointer, worked out once for each face pointed at.
@@ -338,13 +357,26 @@ fn pointed_at(app: &SolveApp) -> Option<(&str, usize, Vec3)> {
     }
 }
 
-/// Does pointing at a face light its feature now? Cheap: the view asks it every frame.
-pub(crate) fn lights(app: &SolveApp) -> bool {
-    pointed_at(app).is_some()
+/// The faces picked one by one so far, and whether they are picked that way.
+fn by_hand(app: &SolveApp) -> Option<&[(String, Sel)]> {
+    let Form::Setup(f) = app.manufacture.as_ref()?.form.as_ref()? else { return None };
+    let casting = &f.stock.casting;
+    (casting.tool == Some(Tool::Fill) && casting.by_hand).then_some(casting.picked.as_slice())
 }
 
-/// Every face of the hole, slot, pocket or notch under the pointer: what a click would close.
+/// Does pointing at a face light its feature now, or are faces picked? Cheap: the view asks it
+/// every frame.
+pub(crate) fn lights(app: &SolveApp) -> bool {
+    pointed_at(app).is_some() || by_hand(app).is_some_and(|p| !p.is_empty())
+}
+
+/// Every face of the hole, slot, pocket or notch under the pointer: what a click would close. With
+/// faces picked one by one, those picked and the one under the pointer.
 pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
+    if let Some(picked) = by_hand(app) {
+        let under = pointed_at(app).map(|(body, index, point)| Sel::Face { body: body.to_string(), index, point });
+        return picked.iter().map(|(_, sel)| sel.clone()).chain(under).collect();
+    }
     let Some((body, face, point)) = pointed_at(app) else { return Vec::new() };
     let (document, revision) = (app.session.document_id.to_string(), app.session.doc_revision());
     POINTED.with(|kept| {
@@ -444,14 +476,29 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut CastingFields)
         });
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     } else if f.tool == Some(Tool::Fill) {
-        ui_kit::text(ui, tr!("ui.cam.casting_click_hole"), ui_kit::Text::Note("cam_casting_click"));
+        let click = if f.by_hand { tr!("ui.cam.casting_click_faces") } else { tr!("ui.cam.casting_click_hole") };
+        ui_kit::text(ui, click, ui_kit::Text::Note("cam_casting_click"));
     } else if f.tool == Some(Tool::Face) && f.moving.is_none() {
         ui_kit::text(ui, tr!("ui.cam.casting_click_face"), ui_kit::Text::Note("cam_casting_click"));
     } else if f.tool == Some(Tool::From) {
         ui_kit::text(ui, tr!("ui.cam.casting_click_from"), ui_kit::Text::Note("cam_casting_click"));
     }
     if f.tool == Some(Tool::Fill) {
-        ui_kit::checkbox(ui, tr!("ui.cam.casting_same_size"), &mut f.same_size).on_hover_text(tr!("ui.cam.casting_same_size_tip"));
+        if !f.by_hand {
+            ui_kit::checkbox(ui, tr!("ui.cam.casting_same_size"), &mut f.same_size).on_hover_text(tr!("ui.cam.casting_same_size_tip"));
+        }
+        if ui_kit::checkbox(ui, tr!("ui.cam.casting_by_hand"), &mut f.by_hand).on_hover_text(tr!("ui.cam.casting_by_hand_tip")).changed() {
+            f.picked.clear();
+        }
+        if f.by_hand {
+            let ready = !f.picked.is_empty() && !busy();
+            let count = f.picked.len().to_string();
+            let button = ui_kit::icon_label_action(ui, &tr!("ui.cam.casting_remove_picked", count = &count), Some("delete_face"), ready, true);
+            crate::scenario::publish_target("cam:casting:remove_picked", button.rect);
+            if button.on_hover_text(tr!("ui.cam.casting_remove_picked_tip")).clicked() {
+                remove_picked(app, &ctx, f);
+            }
+        }
     }
     if f.moving.is_some() {
         move_rows(app, ui, &ctx, f);
@@ -509,6 +556,7 @@ fn refresh(app: &SolveApp, f: &mut CastingFields) {
     let (short, unchecked) = short_of_part(&app.session, &f.copies);
     (f.short, f.unchecked) = (short, !unchecked.is_empty());
     // A face picked before the change may be gone or somewhere else.
+    f.picked.clear();
     if f.copies.is_empty() {
         f.arm(None);
     }
