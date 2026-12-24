@@ -35,6 +35,8 @@ pub(crate) struct State {
     pub(crate) names: Option<Value>,
     /// A design being opened for a part, and the job to set once it is in.
     pending: Option<(Receiver<Value>, Value)>,
+    /// The part being looked for beside the window, and where its answer comes.
+    search: Option<(String, Receiver<Result<Value, String>>)>,
 }
 
 /// The Open Job card.
@@ -57,6 +59,7 @@ pub(crate) fn start(app: &mut SolveApp, id: &str) -> bool {
             true
         }
         OPEN_JOB => {
+            app.manufacture_job.search = None;
             app.manufacture_job.open_job = Some(OpenJob { part: app.session.cam_job.part_number.clone().unwrap_or_default(), ..OpenJob::default() });
             true
         }
@@ -112,16 +115,50 @@ pub(crate) fn job_for(part: &str, answer: &Value) -> Value {
     job
 }
 
-/// Looks for the part, under `customer` when the person picked one of several.
+/// Looks for the part, under `customer` when the person picked one of several. It looks beside the
+/// window, so a slow or missing drive never holds the window up; [`found`] takes the answer.
 fn find(app: &mut SolveApp, part: &str, customer: Option<&str>) {
     let mut params = json!({ "part": part, "jobs_folder": app.preferences.cam_jobs_folder });
     if let Some(c) = customer {
         params["customer"] = json!(c);
     }
+    if let Some(card) = &mut app.manufacture_job.open_job {
+        card.error = None;
+        card.answer = None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let given = params.clone();
+        // The command reads folders only, nothing of the design, so an empty session runs it.
+        let spawned = std::thread::Builder::new().name("find job".into()).spawn(move || {
+            let mut session = solidcraft_engine::Session::default();
+            let _ = tx.send(session.execute(OPEN_JOB, &given).map_err(|e| e.to_string()));
+        });
+        if spawned.is_ok() {
+            app.manufacture_job.search = Some((part.to_string(), rx));
+            return;
+        }
+    }
+    let answer = app.run(OPEN_JOB, params);
+    found(app, part, answer);
+}
+
+/// Takes the running search's answer when it has come.
+fn poll_search(app: &mut SolveApp) {
+    let Some((part, rx)) = app.manufacture_job.search.take() else { return };
+    match rx.try_recv() {
+        Ok(answer) => found(app, &part, answer),
+        Err(std::sync::mpsc::TryRecvError::Empty) => app.manufacture_job.search = Some((part, rx)),
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => found(app, &part, Err(tr!("manufacture.job.search_failed").to_string())),
+    }
+}
+
+/// What the search answered: opens the one folder's file, or shows on the card what the person
+/// must settle.
+fn found(app: &mut SolveApp, part: &str, answer: Result<Value, String>) {
     let mut card = app.manufacture_job.open_job.clone().unwrap_or_default();
-    card.error = None;
-    card.answer = None;
-    match app.run(OPEN_JOB, params) {
+    match answer {
         Ok(v) if v["found"] == "one" => match file_to_open(&v, now_secs()) {
             Some((path, words)) => {
                 let job = job_for(part, &v);
@@ -139,6 +176,12 @@ fn find(app: &mut SolveApp, part: &str, customer: Option<&str>) {
         Err(e) => card.error = Some(e),
     }
     app.manufacture_job.open_job = Some(card);
+}
+
+/// Closes the Open Job card; a search still running is let go and opens nothing.
+fn close_open_job(app: &mut SolveApp) {
+    app.manufacture_job.open_job = None;
+    app.manufacture_job.search = None;
 }
 
 /// Sets the job once the design opened for it is in (on the window's design then).
@@ -164,6 +207,10 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         settle(app);
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
+    if app.manufacture_job.search.is_some() {
+        poll_search(app);
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
     open_job_card(app, ctx);
     names_card(app, ctx);
 }
@@ -173,15 +220,19 @@ fn open_job_card(app: &mut SolveApp, ctx: &egui::Context) {
     let mut folder = app.preferences.cam_jobs_folder.clone();
     let mut browse = false;
     let mut pick: Option<String> = None;
+    let searching = app.manufacture_job.search.is_some();
     let title = tr!("manufacture.job.open_title");
     let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_cam_open_job"), "open", title)
         .actions(tr!("manufacture.job.find"), tr!("ui.cancel"), None)
         .fields()
-        .show(ctx, !card.part.trim().is_empty() && !folder.trim().is_empty(), |ui| {
+        .show(ctx, !searching && !card.part.trim().is_empty() && !folder.trim().is_empty(), |ui| {
             ui_kit::text_row(ui, tr!("manufacture.job.part"), &mut card.part, tr!("manufacture.job.part_hint"));
             ui_kit::text_row(ui, tr!("manufacture.job.jobs_folder"), &mut folder, tr!("manufacture.job.jobs_folder_hint"));
             if app.services.pick_folder.is_some() && ui_kit::button(ui, tr!("manufacture.job.browse"), ui_kit::Button::Small).clicked() {
                 browse = true;
+            }
+            if searching {
+                ui_kit::status_line(ui, tr!("manufacture.job.searching"), ui_kit::StatusTone::Dim);
             }
             if let Some(e) = &card.error {
                 ui_kit::status_line(ui, e, ui_kit::StatusTone::Error);
@@ -220,8 +271,8 @@ fn open_job_card(app: &mut SolveApp, ctx: &egui::Context) {
     }
     match action {
         ui_kit::Action::Ok => find(app, &card.part, None),
-        ui_kit::Action::Cancel => app.manufacture_job.open_job = None,
-        ui_kit::Action::None if closed => app.manufacture_job.open_job = None,
+        ui_kit::Action::Cancel => close_open_job(app),
+        ui_kit::Action::None if closed => close_open_job(app),
         _ => {}
     }
 }
