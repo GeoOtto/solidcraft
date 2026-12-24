@@ -5653,8 +5653,7 @@ fn a_through_hole_over_a_parallel_is_drilled_and_says_how_far_into_it() {
     // Parallels 1/8 wide under a .5 in plate: one hole over the middle of one, one clear of both.
     let parallel = |y: f64| ("parallel", [-IN, (y - 0.0625) * IN, -1.5 * IN], [4.0 * IN, (y + 0.0625) * IN, -0.5 * IN]);
     let fx = Boxes(vec![parallel(0.25), parallel(1.75)], vec![]);
-    let hole =
-        |y: f64| Hole { at: v(IN, y * IN), top: 0.0, depth: 0.5 * IN, diameter: Some(0.1875 * IN), open_depth: drill::OPEN_ALL, standing: None };
+    let hole = |y: f64| Hole { at: v(IN, y * IN), top: 0.0, depth: 0.5 * IN, diameter: Some(0.1875 * IN), open_depth: 25.0, standing: None };
     let mut t = tool();
     t.kind = ToolKind::Drill;
     t.tip_angle = Some(118.0_f64.to_radians());
@@ -5701,14 +5700,8 @@ fn holes_close_inside_the_jaws_of_a_vise_are_drilled_and_say_nothing() {
         across("parallel", [0.875, 1.0], [-1.5, -0.5]),
     ];
     let holes = [(0.5, 0.125), (1.0, 0.875), (1.5, 0.125)];
-    let hole = |(x, y): (f64, f64)| Hole {
-        at: v(x * IN, y * IN),
-        top: 0.0,
-        depth: 0.5 * IN,
-        diameter: Some(0.1875 * IN),
-        open_depth: drill::OPEN_ALL,
-        standing: None,
-    };
+    let hole =
+        |(x, y): (f64, f64)| Hole { at: v(x * IN, y * IN), top: 0.0, depth: 0.5 * IN, diameter: Some(0.1875 * IN), open_depth: 25.0, standing: None };
     let mut t = tool();
     t.kind = ToolKind::Drill;
     t.tip_angle = Some(118.0_f64.to_radians());
@@ -5919,7 +5912,7 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         direction: CutDirection::Climb,
     };
     let bores = Geometry {
-        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None }],
+        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true }],
         ..Default::default()
     };
     let thread = Strategy::ThreadMill {
@@ -6453,7 +6446,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
 fn a_through_hole_is_drilled_down_to_another_part_body_it_rests_on() {
     // Two plates one on the other: the top one's through holes stop on the lower one.
     let geo = Geometry {
-        holes: vec![Hole { at: v(50.0, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: drill::OPEN_ALL, standing: None }],
+        holes: vec![Hole { at: v(50.0, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 25.0, standing: None }],
         other_parts: vec![other_part("Lower", [0.0, 0.0, -20.0], [100.0, 50.0, -10.0])],
         ..Default::default()
     };
