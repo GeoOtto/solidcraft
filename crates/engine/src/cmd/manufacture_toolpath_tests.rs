@@ -5187,6 +5187,74 @@ fn a_counterbore_bored_with_its_through_hole_keeps_its_floor_until_a_bottom_is_t
     }
 }
 
+/// The lines a bore says of a typed bottom that takes a pick into the part, with how deep.
+fn goes_deeper(s: &Session, op: &str) -> Vec<f64> {
+    let setup = s.doc.manufacture.setups.iter().find(|x| x.operations.iter().any(|o| o.id == op)).unwrap().clone();
+    let o = setup.operations.iter().find(|o| o.id == op).unwrap();
+    let tool = s.doc.manufacture.tool(&o.tool).unwrap().clone();
+    let st = s.world_state().unwrap();
+    let frame = Frame::of_wcs(&setup.wcs).unwrap();
+    let (_, _, findings) = geometry(&st, &setup, &frame, strategy_of(o).unwrap(), &tool).unwrap();
+    let deep = findings.into_iter().filter_map(|f| match f.kind {
+        FindingKind::Note { text, lengths } if text.contains("deeper than this pick's own bottom") => lengths.first().copied(),
+        _ => None,
+    });
+    deep.map(|mm| (mm * 1e6).round() / 1e6).collect()
+}
+
+/// A bottom typed for the deep holes takes a counterbore picked with them through its floor (.75
+/// too deep on the shop PC, 2026-12-24): the toolpath says so when it is made, in the open form
+/// too. Through holes run past their foot in air, and picks left to their own bottoms, say nothing.
+#[test]
+fn a_typed_bottom_past_a_counterbores_floor_is_said_when_the_toolpath_is_made() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    let mut says = |holes: Value, bottom: f64, left: f64, own: bool| {
+        let mut p = passes(IN, bottom * IN);
+        p["axial_stock_to_leave"] = json!(left * IN);
+        let p = if own { each_to_its_own(p) } else { p };
+        let op = add_op_with(&mut s, &setup, "mill", json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "passes": p}));
+        let deep = goes_deeper(&s, &op);
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+        deep.into_iter().map(|mm| (mm / IN * 1e4).round() / 1e4).collect::<Vec<_>>()
+    };
+    let both = json!([bore, hole]);
+    assert_eq!(says(both.clone(), 0.0, 0.0, false), [0.704]);
+    assert_eq!(says(both.clone(), -0.05, 0.01, false), [0.744], "the stock left on the floor counts, the hole runs out in air");
+    assert_eq!(says(both, 0.0, 0.0, true), [0.0; 0]);
+    assert_eq!(says(json!([hole]), -0.05, 0.0, false), [0.0; 0]);
+    assert_eq!(says(json!([bore]), 0.704, 0.0, false), [0.0; 0]);
+    assert_eq!(says(json!([bore]), 0.7037, 0.0, false), [0.0; 0], "rounded");
+}
+
+/// The same for the walls of an open slot, a pocket and round a boss.
+#[test]
+fn a_typed_bottom_past_a_slots_pockets_or_bosses_floor_is_said_too() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 14, "width": 13, "height": 6, "corner": [44, -1, 15], "operation": "cut", "targets": ["Part"]}));
+    let side = |s: &Session, nx: f64, at: f64| {
+        face_named(s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx > 0.99 && (point.x - at).abs() < 1e-9))
+    };
+    let (slot, pocket) = ([side(&s, 1.0, 44.0), side(&s, -1.0, 58.0)], side(&s, 1.0, 10.0));
+    let says = |s: &mut Session, holes: Value, internal: bool, [top, bottom]: [f64; 2]| {
+        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "internal": internal, "passes": passes(top, bottom)});
+        let op = add_op_with(s, &setup, "T1", kind);
+        goes_deeper(s, &op)
+    };
+    assert_eq!(says(&mut s, json!(slot), true, [20.0, 12.0]), [3.0], "one slot, two of its walls picked");
+    assert_eq!(says(&mut s, json!([pocket]), true, [20.0, 12.0]), [3.0]);
+    assert_eq!(says(&mut s, json!([slot[0], pocket]), true, [20.0, 15.0]), [0.0; 0]);
+    // A boss 6 high standing on the plate's top at 20.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 5, "height": 6, "base": [50, 30, 20], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]}),
+    );
+    let boss = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 5.0).abs() < 1e-6));
+    assert_eq!(says(&mut s, json!([boss]), false, [26.0, 18.0]), [2.0]);
+    assert_eq!(says(&mut s, json!([boss]), false, [26.0, 20.0]), [0.0; 0]);
+}
+
 /// An open slot 5 deep picked with a hole 10 deep: the slot keeps its floor.
 #[test]
 fn a_slot_bored_with_a_deeper_hole_keeps_its_floor() {
@@ -5982,8 +6050,8 @@ fn a_countersink_in_two_half_faces_is_bored_once_and_apart_from_its_hole() {
     let read = |s: &Session, named: &[String]| {
         let st = s.world_state().unwrap();
         let su = &s.doc.manufacture.setups[0];
-        let strategy: Strategy =
-            serde_json::from_value(json!({"strategy": "bore", "holes": named, "internal": true, "passes": passes(IN, 0.0)})).unwrap();
+        let own = each_to_its_own(passes(IN, 0.0));
+        let strategy: Strategy = serde_json::from_value(json!({"strategy": "bore", "holes": named, "internal": true, "passes": own})).unwrap();
         let (g, _, left) = geometry(&st, su, &Frame::of_wcs(&su.wcs).unwrap(), &strategy, &tool).unwrap();
         assert!(left.is_empty() && g.wall_loops.is_empty(), "{named:?}: {left:?}");
         assert!(g.bores.iter().all(|b| b.full), "{named:?}: {:?}", g.bores);
