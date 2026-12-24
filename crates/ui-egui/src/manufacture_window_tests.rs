@@ -1017,7 +1017,7 @@ fn a_generate_that_ends_with_warnings_moves_no_row() {
     let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
     let quiet = |h: &Harness| all_made(h) && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none());
     // Its bottom on a face the part does not have: made at the height it had, and said.
-    let setups = &mut std::sync::Arc::make_mut(&mut h.app.session.doc.manufacture).setups;
+    let setups = &mut std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups;
     let kind = &mut setups[0].operations[0].kind;
     let mut edited = serde_json::to_value(&*kind).unwrap();
     let at_height = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
@@ -1030,18 +1030,19 @@ fn a_generate_that_ends_with_warnings_moves_no_row() {
     assert!((count - own).abs() < 1.0, "in the toolpath's own row: {count}, {own}");
     assert_eq!(at(&mut h, format!("cam:{second}")), Some(row), "nothing moved");
 
-    // One that cuts nothing says why under its row, also while it is made again.
-    let to = |h: &mut Harness, bottom: f64| {
-        let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+    // One that cuts nothing says why under its row, also while it is made again: its stepover is
+    // wider than the tool.
+    let to = |h: &mut Harness, stepover: f64| {
+        let passes = json!({"top": 21.0, "bottom": 20.5, "stepdown": 0.5, "stepover": stepover, "radial_stock_to_leave": 0.0,
             "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
         let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
         h.app.run("cam.operation.update", json!({"operation": first, "kind": kind})).unwrap();
     };
-    to(&mut h, 22.0);
+    to(&mut h, 15.0);
     wait_for(&mut h, "the empty toolpath", &quiet);
     let under = at(&mut h, format!("cam:{second}")).unwrap();
     assert!(under > row, "why it cuts nothing is under it: {under}, {row}");
-    to(&mut h, 23.0);
+    to(&mut h, 16.0);
     assert!(!all_made(&h));
     for _ in 0..200 {
         assert_eq!(at(&mut h, format!("cam:{second}")), Some(under));
@@ -1050,7 +1051,7 @@ fn a_generate_that_ends_with_warnings_moves_no_row() {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    to(&mut h, 20.5);
+    to(&mut h, 7.0);
     wait_for(&mut h, "the toolpath again", &quiet);
     assert_eq!(at(&mut h, format!("cam:{second}")), Some(row), "it cuts again, and the line is gone");
 }
