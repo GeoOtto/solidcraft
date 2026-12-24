@@ -2733,7 +2733,7 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
     assert!(g.holes[1].open_depth >= 3.0, "{:?}", g.holes[1]);
     assert_eq!(g.holes[2].open_depth, 0.0, "{:?}", g.holes[2]);
     // A 118° Ø6.8 drill's point (2.04) past each floor: only the countersunk hole goes unnamed.
-    let found = drill::through_findings(&g.holes, point, 0.0, true);
+    let found = drill::through_findings(&g.holes, point, 0.0);
     let at: Vec<[f64; 2]> = found.iter().map(|f| [f.at[0], f.at[1]]).collect();
     assert_eq!(at, vec![[45.0, 20.0], [20.0, 12.0]], "{found:?}");
     assert!(found.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("blind hole"))), "{found:?}");

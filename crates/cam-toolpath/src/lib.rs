@@ -291,12 +291,6 @@ impl<'a> Stop<'a> {
     }
 }
 
-/// Whether the setup models anything under or around the stock (design fixture bodies or
-/// library workholding).
-fn has_workholding(setup: &Setup) -> bool {
-    !setup.fixture_bodies.is_empty() || !setup.workholding.is_empty()
-}
-
 /// The Z of the stock's top in the toolpath's frame: from the stock's own shape, or, for stock
 /// carried from another setup (or given as a body), from the in-process stock `remaining`.
 fn stock_top_of(stock: &Stock, plane: Option<&face::WorkPlane>, remaining: Option<&dyn remaining::Remaining>) -> Result<f64, ToolpathError> {
@@ -1019,13 +1013,16 @@ fn made<K: Regions>(
             // Material standing over a hole lifts its R plane; the rapids between stay over it.
             let clearance = deep.iter().map(|h| h.r_plane(above)).fold(clearance, f64::max);
             findings.extend(drill::standing_findings(&deep));
-            findings.extend(drill::through_findings(&reached, extra, stock_bottom, has_workholding(setup)));
+            findings.extend(drill::through_findings(&reached, extra, stock_bottom));
             let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, above, feeds.plunge);
             match fixtures {
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    let kept = holes_clear_of(kernel, &deep, |h| h.at, |one| drill(one, clearance), &keep, &mut findings, stop)?;
+                    let way = |h: &drill::Hole| {
+                        Ok(Some(HoleWay { at: h.at, reach: MIN_HOLE_REACH, start: h.r_plane(above), top: h.top, bottom: h.top - h.depth }))
+                    };
+                    let kept = holes_cut_among(kernel, &deep, way, &keep, &parts, &mut findings, stop)?;
                     if kept.is_empty() && (all_left_out || !deep.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
                 None if all_left_out => Vec::new(),
@@ -1363,7 +1360,12 @@ fn made<K: Regions>(
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    holes_clear_of(kernel, &geometry.threads, |h| h.at, |one| mill(one).map(|(m, _)| m), &keep, &mut findings, stop)?
+                    let way = |h: &thread::ThreadHole| Ok(HoleWay::of(&mill(std::slice::from_ref(h))?.0, h.at, h.top));
+                    if *internal {
+                        holes_cut_among(kernel, &geometry.threads, way, &keep, &parts, &mut findings, stop)?
+                    } else {
+                        holes_clear_of(kernel, &geometry.threads, way, &keep, &mut findings, stop)?
+                    }
                 }
                 None => geometry.threads.clone(),
             };
@@ -1393,16 +1395,21 @@ fn made<K: Regions>(
                 climb,
                 ae_limit: preset_stepover(op, tool),
             };
-            // Among fixtures: the heights raised over them, and each hole cut only when every
-            // tool centre of its own moves stays out of the keep-out at its deepest point, as
-            // drilled and thread-milled holes are ([`holes_clear_of`]).
+            // Among fixtures: the heights raised over them, and holes cut as drilled ones are
+            // ([`holes_cut_among`]); a boss only when every tool centre round it stays out of the
+            // keep-out ([`holes_clear_of`]).
             let lifted = fixtures.map(|fx| fixtures::KeepOut::lift(fx, passes));
             let passes = lifted.as_ref().unwrap_or(passes);
             let cut = |holes: &[bore::BoreHole]| bore::bore(holes, &spec, passes, tool, &feeds, stop);
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::new(fx, tool, passes);
-                    holes_clear_of(kernel, &geometry.bores, |h| h.at, |one| cut(one).map(|(m, _)| m), &keep, &mut findings, stop)?
+                    let way = |h: &bore::BoreHole| Ok(HoleWay::of(&cut(std::slice::from_ref(h))?.0, h.at, passes.top));
+                    if *internal {
+                        holes_cut_among(kernel, &geometry.bores, way, &keep, &parts, &mut findings, stop)?
+                    } else {
+                        holes_clear_of(kernel, &geometry.bores, way, &keep, &mut findings, stop)?
+                    }
                 }
                 None => geometry.bores.clone(),
             };
@@ -1648,60 +1655,164 @@ enum Around<'a> {
     },
 }
 
-/// The holes of a drilling or thread-milling operation clear of the fixtures (cam-plan "Plan -
-/// Fixture keep-out", holes): each hole's own moves (`one`) are made alone, and the hole is kept
-/// only when the disc round its centre holding every tool centre of those moves (orbit and lead
-/// arcs included) stays out of `K` at its deepest point, which covers every height from the
-/// links down. A blocked hole is skipped whole, never cut partway, with one
-/// [`FindingKind::FixtureBlocked`] finding at its centre at that depth.
-fn holes_clear_of<K: Regions, H: Clone>(
-    kernel: &K,
-    holes: &[H],
-    centre: impl Fn(&H) -> Vec2,
-    one: impl Fn(&[H]) -> Result<Vec<Move>, ToolpathError>,
-    keep: &fixtures::KeepOut<'_>,
-    findings: &mut Vec<Finding>,
-    stop: Stop,
-) -> Result<Vec<H>, ToolpathError> {
-    use solidcraft_math::prelude::*;
-    let mut kept = Vec::with_capacity(holes.len());
-    for h in holes {
-        stop.check()?;
-        let c = centre(h);
-        let moves = one(std::slice::from_ref(h))?;
-        let mut reach: f64 = 0.0;
-        let mut bottom = f64::INFINITY;
-        for m in &moves {
+/// How the tool goes into one hole, or round one boss.
+#[derive(Clone, Copy, Debug)]
+struct HoleWay {
+    at: Vec2,
+    /// The radius round `at` that holds every tool center (orbits and lead arcs included).
+    reach: f64,
+    /// Where the tool comes down to before it cuts: over the hole, or in it where it rapids
+    /// further down (a thread mill, down the middle of a drilled hole).
+    start: f64,
+    /// The hole's top, and the deepest the tool's tip goes.
+    top: f64,
+    bottom: f64,
+}
+
+impl HoleWay {
+    /// Read off the `moves` that cut the one at `at`; `None` when they cut nothing.
+    fn of(moves: &[Move], at: Vec2, top: f64) -> Option<Self> {
+        use solidcraft_math::prelude::*;
+        let (mut reach, mut start, mut bottom) = (MIN_HOLE_REACH, f64::INFINITY, f64::INFINITY);
+        for m in moves {
             let to = Vec2::new(m.to[0], m.to[1]);
             match &m.kind {
                 MoveKind::Section { .. } | MoveKind::Compensation { .. } => continue,
-                // Every point of an arc lies within its radius of its centre.
+                // Every point of an arc lies within its radius of its center.
                 MoveKind::Arc { center, .. } => {
                     let o = Vec2::new(center[0], center[1]);
-                    reach = reach.max(o.dist(c) + to.dist(o));
+                    reach = reach.max(o.dist(at) + to.dist(o));
                 }
                 MoveKind::Cycle { depth, .. } => bottom = bottom.min(m.to[2] - depth),
                 _ => {}
             }
-            reach = reach.max(to.dist(c));
+            reach = reach.max(to.dist(at));
             bottom = bottom.min(m.to[2]);
+            if m.to[2] >= top || m.kind == MoveKind::Rapid {
+                start = start.min(m.to[2]);
+            }
         }
-        if !bottom.is_finite() {
-            kept.push(h.clone());
-            continue;
-        }
-        let disc = [Region2 { outer: Loop2::circle(c, reach.max(MIN_HOLE_REACH)), holes: Vec::new() }];
-        match keep.blocking(kernel, &disc, bottom)? {
-            Some(fixture) => findings.push(Finding { at: [c.x, c.y, bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } }),
+        bottom.is_finite().then_some(Self { at, reach, start: if start.is_finite() { start } else { top.max(bottom) }, top, bottom })
+    }
+
+    fn disc(&self) -> [Region2; 1] {
+        [Region2 { outer: Loop2::circle(self.at, self.reach), holes: Vec::new() }]
+    }
+}
+
+/// The bosses of a boring or thread-milling operation clear of the fixtures (cam-plan "Plan -
+/// Fixture keep-out", holes): one is kept only when the disc holding every tool center of its own
+/// moves ([`HoleWay`]) stays out of `K` at its deepest point, which covers every height from the
+/// links down. A blocked one is skipped whole, never cut partway, with one
+/// [`FindingKind::FixtureBlocked`] finding at its center at that depth.
+fn holes_clear_of<K: Regions, H: Clone>(
+    kernel: &K,
+    holes: &[H],
+    way: impl Fn(&H) -> Result<Option<HoleWay>, ToolpathError>,
+    keep: &fixtures::KeepOut<'_>,
+    findings: &mut Vec<Finding>,
+    stop: Stop,
+) -> Result<Vec<H>, ToolpathError> {
+    let mut kept = Vec::with_capacity(holes.len());
+    for h in holes {
+        stop.check()?;
+        let blocked = match way(h)? {
+            Some(w) => keep.blocking(kernel, &w.disc(), w.bottom)?.map(|fixture| (fixture, w)),
+            None => None,
+        };
+        match blocked {
+            Some((fixture, w)) => {
+                findings.push(Finding { at: [w.at.x, w.at.y, w.bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
+            }
             None => kept.push(h.clone()),
         }
     }
     Ok(kept)
 }
 
-/// The radius of the disc a hole's tool centres are checked in when they all lie on its axis
-/// (a drill): a point, made a region (mm).
-const MIN_HOLE_REACH: f64 = 0.01;
+/// The holes of a drilling, boring or thread-milling operation cut among fixtures. In a hole the
+/// tool has nowhere else to go, so one it can start is cut to its bottom (George, 2026-12-24:
+/// through holes over the parallels and close inside the jaws were left out, and with every hole
+/// so the operation made nothing):
+/// - the tool goes into a fixture as it feeds down: in red, how far
+///   ([`FindingKind::DrillsIntoFixture`]).
+/// - over the hole's top the tool or its holder comes closer than the distance kept off: one note
+///   for all such holes. Inside the part a jaw beside the hole or a parallel right under it is not
+///   in the way, and nothing is said.
+///
+/// Left out is only a hole the tool can't come down to: it would touch a fixture on the rapid way
+/// to [`HoleWay::start`], a clamp on top. And, as every strategy keeps out of them, one that would
+/// go into another part body (`parts`).
+fn holes_cut_among<K: Regions, H: Clone>(
+    kernel: &K,
+    holes: &[H],
+    way: impl Fn(&H) -> Result<Option<HoleWay>, ToolpathError>,
+    keep: &fixtures::KeepOut<'_>,
+    parts: &[&str],
+    findings: &mut Vec<Finding>,
+    stop: Stop,
+) -> Result<Vec<H>, ToolpathError> {
+    let touching = keep.touching();
+    let mut close: Vec<(String, [f64; 3])> = Vec::new();
+    let mut kept = Vec::with_capacity(holes.len());
+    for h in holes {
+        stop.check()?;
+        let Some(w) = way(h)? else {
+            kept.push(h.clone());
+            continue;
+        };
+        // A fixture is read up to `FIXTURE_SECTION_TOL` larger than it is: a tip that stops on it,
+        // at rapid too, goes nowhere into it.
+        let (bottom, disc) = (w.bottom, w.disc());
+        let start = w.start.max(bottom + 2.0 * fixtures::FIXTURE_SECTION_TOL);
+        let at = |z: f64| [w.at.x, w.at.y, z];
+        let Some(mut hit) = touching.blocking(kernel, &disc, bottom)? else {
+            kept.push(h.clone());
+            if let Some(near) = keep.near_over(kernel, w.at, w.reach, bottom, w.top)? {
+                close.push((near, at(w.top)));
+            }
+            continue;
+        };
+        let mut on_top = touching.blocking(kernel, &disc, start)?;
+        if on_top.is_none() && !parts.is_empty() {
+            on_top = touching.blocking_among(kernel, &disc, bottom + 2.0 * fixtures::FIXTURE_SECTION_TOL, Some(parts))?;
+        }
+        if let Some(name) = on_top {
+            let fixture = touching.piece(name, w.at, w.reach, start);
+            findings.push(Finding { at: at(start), kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
+            continue;
+        }
+        kept.push(h.clone());
+        // Where it first touches on the way down: clear at `clear`, touching at `into`.
+        let (mut clear, mut into) = (start, bottom);
+        while clear - into > fixtures::FIXTURE_SECTION_TOL / 4.0 {
+            stop.check()?;
+            let middle = 0.5 * (clear + into);
+            match touching.blocking(kernel, &disc, middle)? {
+                Some(first) => (into, hit) = (middle, first),
+                None => clear = middle,
+            }
+        }
+        if into - bottom > fixtures::FIXTURE_SECTION_TOL {
+            let fixture = touching.piece(hit, w.at, w.reach, into);
+            findings.push(Finding { at: at(into), kind: FindingKind::DrillsIntoFixture { fixture, depth: into - bottom } });
+        } else if let Some(near) = keep.near_over(kernel, w.at, w.reach, bottom, w.top)? {
+            close.push((near, at(w.top)));
+        }
+    }
+    if let Some((name, at)) = close.first() {
+        let name = name.replace(['{', '}'], "");
+        let text = match close.len() {
+            1 => format!("The tool comes closer to {name} than the {{}} kept off fixtures, and does not touch it"),
+            n => format!("At {n} holes the tool comes closer to {name} than the {{}} kept off fixtures, without touching it"),
+        };
+        findings.push(Finding { at: *at, kind: FindingKind::note(text, &[keep.kept_off()]) });
+    }
+    Ok(kept)
+}
+
+/// The least radius of the disc a hole's tool centers are checked in (mm).
+const MIN_HOLE_REACH: f64 = fixtures::HOLE_CENTRE;
 
 /// Area clearing among fixtures. The retract and clearance heights are raised over the tallest
 /// fixture ([`fixtures::KeepOut::lift`]). Where no fixture reaches the tool centres at any level,
