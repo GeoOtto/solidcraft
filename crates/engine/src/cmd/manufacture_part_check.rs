@@ -603,12 +603,14 @@ fn check_inner(
         let began = web_time::Instant::now();
         let asked = solidcraft_cam_part::exact_asked();
         let sides = solidcraft_cam_part::sides_told();
+        let turned = solidcraft_cam_part::sides_turned();
         let _ = solidcraft_cam_part::take_not_cleared();
         let exact = || {
             let now = solidcraft_cam_part::exact_asked();
             let told = solidcraft_cam_part::sides_told().saturating_sub(sides);
+            let turned = solidcraft_cam_part::sides_turned().saturating_sub(turned);
             format!(
-                "the exact part asked {} times, {:.1} s over every core, {told} points told in or out",
+                "the exact part asked {} times, {:.1} s over every core, {told} points told in or out, {turned} of them wrong at first",
                 now.0.saturating_sub(asked.0),
                 now.1 - asked.1
             )

@@ -10,7 +10,7 @@ use solidcraft_kernel::FaceSurface;
 
 use solidcraft_cam_sim::PartCheckOptions;
 
-use super::{PartCheck, check_with, hearing, part_gouges};
+use super::{FACET_SHARE, FacetSolid, Obstacle, PartCheck, PartSolid, check_with, hearing, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
 use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, face_named, floor_face, hole_face, mv, passes, plate, run};
 
@@ -963,4 +963,45 @@ fn a_stop_is_heard_while_the_bodies_are_read() {
     let cancel = || asked.replace(asked.get() + 1) > 2;
     assert!(hearing(&cancel, read), "stopped by the third look, {:.1} s", began.elapsed().as_secs_f64());
     assert_eq!(hearing(&|| false, || 7), 7);
+}
+
+/// The signed distance of the points in the file `POINTS` (a line of x, y, z in mm each, in the
+/// model's own coordinates) from the bodies of the STEP file `MODEL`: from the exact part as the
+/// kernel first tells their sides, and as the check asks it. Nothing of a customer's part is in
+/// here: both files stay where they are. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "reads files named by hand, prints only"]
+fn print_the_sides_of_points_of_a_model() {
+    let (Ok(model), Ok(points)) = (std::env::var("MODEL"), std::env::var("POINTS")) else {
+        println!("set MODEL to a STEP file and POINTS to a list of x, y, z");
+        return;
+    };
+    let points: Vec<solidcraft_math::Vec3> = std::fs::read_to_string(points)
+        .unwrap()
+        .lines()
+        .filter_map(|l| {
+            let n: Vec<f64> = l.split([',', ' ', '\t']).filter_map(|w| w.parse().ok()).collect();
+            (n.len() == 3).then(|| solidcraft_math::Vec3::new(n[0], n[1], n[2]))
+        })
+        .collect();
+    let mut s = crate::Session::default();
+    run(&mut s, "file.insert_step", json!({"path": model, "flatten": true, "link": false}));
+    let st = s.world_state().unwrap();
+    let solid = || PartSolid::new(st.bodies.iter().map(|b| b.body.clone()).collect()).unwrap();
+    let base = PartCheckOptions::default();
+    let began = std::time::Instant::now();
+    let part = match FacetSolid::from_part(solid(), base.tolerance * FACET_SHARE, base.tolerance) {
+        Ok(part) => part,
+        Err((_, why)) => panic!("no facets: {why}"),
+    };
+    println!("read in {:.1} s, {} bare face(s), {} points", began.elapsed().as_secs_f64(), part.bare_faces(), points.len());
+    let time = |of: &dyn Obstacle| {
+        let began = std::time::Instant::now();
+        (of.signed_distances(&points).unwrap(), began.elapsed().as_secs_f64())
+    };
+    let (first, asked) = (time(&solid()), time(part.exact()));
+    println!("first answers {:.2} s, as asked now {:.2} s, {} turned", first.1, asked.1, solidcraft_cam_part::sides_turned());
+    for ((p, was), now) in points.iter().zip(first.0).zip(asked.0) {
+        println!("{:.6} {:.6} {:.6}: {was:.4} then, {now:.4} now, one by one {:.4}", p.x, p.y, p.z, part.exact().signed_distance(*p).unwrap());
+    }
 }

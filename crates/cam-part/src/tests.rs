@@ -1606,6 +1606,8 @@ fn a_part_with_a_face_left_bare_measures_as_with_all_its_facets() {
         for face in 0..body.face_count() {
             let part = crate::FacetSolid::with_bare_faces(solid(), chord, gate, &[face]).unwrap_or_else(|e| panic!("{name} face {face}: {e}"));
             assert_eq!(part.bare_faces(), 1);
+            // Only a body with a bare face has the kernel's word on a side held against another.
+            assert!(part.exact().members.iter().all(|m| m.doubtful) && !whole.exact().members.iter().any(|m| m.doubtful));
             let (mut asked, mut told) = (0, 0);
             for k in 0..600 {
                 // Anywhere round the part, and hard against its surface.
