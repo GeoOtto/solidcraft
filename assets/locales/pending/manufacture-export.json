@@ -1,0 +1,74 @@
+{
+  "en": {
+    "cmd.cam.job.open": "Open Fusion Export",
+    "help.cam.job.open": "Opens a job exported from Fusion as a new design: its model, setups and toolpaths. Pick the export's folder. The design you have open and the export itself stay as they are.",
+    "manufacture.export.editable": "Can be edited",
+    "manufacture.export.failed": "The export didn't open",
+    "manufacture.export.left_out": "Left out",
+    "manufacture.export.locked": "Locked",
+    "manufacture.export.locked_hint": "These show, simulate and post as they are, but can't be edited.",
+    "manufacture.export.notes": "Check these",
+    "manufacture.export.ok": "OK",
+    "manufacture.export.title": "Opened from Fusion"
+  },
+  "ar": {
+    "cmd.cam.job.open": "فتح تصدير Fusion",
+    "help.cam.job.open": "يفتح مهمة مصدّرة من Fusion كتصميم جديد: النموذج والإعدادات ومسارات الأداة. اختر مجلد التصدير. يبقى التصميم المفتوح لديك والتصدير نفسه كما هما.",
+    "manufacture.export.editable": "يمكن تحريرها",
+    "manufacture.export.failed": "لم يُفتح التصدير",
+    "manufacture.export.left_out": "لم تُستورد",
+    "manufacture.export.locked": "مقفلة",
+    "manufacture.export.locked_hint": "تُعرض هذه وتُحاكى وتُصدَّر كبرنامج كما هي، لكن لا يمكن تحريرها.",
+    "manufacture.export.notes": "تحقق من هذه",
+    "manufacture.export.ok": "موافق",
+    "manufacture.export.title": "تم الفتح من Fusion"
+  },
+  "he": {
+    "cmd.cam.job.open": "פתיחת ייצוא מ-Fusion",
+    "help.cam.job.open": "פותח עבודה שיוצאה מ-Fusion כעיצוב חדש: המודל, ההצבות ומסלולי הכלי. בחר את תיקיית הייצוא. העיצוב הפתוח והייצוא עצמו נשארים כפי שהם.",
+    "manufacture.export.editable": "ניתנים לעריכה",
+    "manufacture.export.failed": "הייצוא לא נפתח",
+    "manufacture.export.left_out": "הושארו בחוץ",
+    "manufacture.export.locked": "נעולים",
+    "manufacture.export.locked_hint": "אלה מוצגים, מדומים ומופקים כתוכנית כפי שהם, אך לא ניתן לערוך אותם.",
+    "manufacture.export.notes": "בדוק את אלה",
+    "manufacture.export.ok": "אישור",
+    "manufacture.export.title": "נפתח מ-Fusion"
+  },
+  "ja": {
+    "cmd.cam.job.open": "Fusion の書き出しを開く",
+    "help.cam.job.open": "Fusion から書き出したジョブを新しいデザインとして開きます。モデル、段取り、ツールパスが入ります。書き出しのフォルダーを選んでください。開いているデザインと書き出し自体は変わりません。",
+    "manufacture.export.editable": "編集できるもの",
+    "manufacture.export.failed": "書き出しを開けませんでした",
+    "manufacture.export.left_out": "取り込まなかったもの",
+    "manufacture.export.locked": "ロック",
+    "manufacture.export.locked_hint": "これらはそのまま表示、シミュレーション、ポストできますが、編集はできません。",
+    "manufacture.export.notes": "確認してください",
+    "manufacture.export.ok": "OK",
+    "manufacture.export.title": "Fusion から開きました"
+  },
+  "vi": {
+    "cmd.cam.job.open": "Mở bản xuất từ Fusion",
+    "help.cam.job.open": "Mở công việc xuất từ Fusion thành một thiết kế mới: mô hình, các lần gá và đường chạy dao. Chọn thư mục của bản xuất. Thiết kế đang mở và chính bản xuất được giữ nguyên.",
+    "manufacture.export.editable": "Có thể sửa",
+    "manufacture.export.failed": "Không mở được bản xuất",
+    "manufacture.export.left_out": "Bị bỏ lại",
+    "manufacture.export.locked": "Bị khóa",
+    "manufacture.export.locked_hint": "Các đường này được hiển thị, mô phỏng và xuất chương trình nguyên trạng, nhưng không sửa được.",
+    "manufacture.export.notes": "Cần kiểm tra",
+    "manufacture.export.ok": "OK",
+    "manufacture.export.title": "Đã mở từ Fusion"
+  },
+  "zh": {
+    "cmd.cam.job.open": "打开 Fusion 导出",
+    "help.cam.job.open": "将从 Fusion 导出的作业作为新设计打开：模型、装夹和刀具路径。请选择导出的文件夹。当前打开的设计和导出本身都保持不变。",
+    "manufacture.export.editable": "可编辑",
+    "manufacture.export.failed": "未能打开导出",
+    "manufacture.export.left_out": "未导入",
+    "manufacture.export.locked": "已锁定",
+    "manufacture.export.locked_hint": "这些刀具路径按原样显示、仿真和后处理，但不能编辑。",
+    "manufacture.export.notes": "请检查",
+    "manufacture.export.ok": "确定",
+    "manufacture.export.title": "已从 Fusion 打开"
+  }
+}
