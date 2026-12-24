@@ -19,6 +19,9 @@
 //! - Each has its tag number, in the colour its tag has in the list. The callout under the pointer
 //!   lights its line in the list and a click jumps to it; the line under the pointer, or open,
 //!   outlines its callout. One the model is outside of is outlined red.
+//! - With "Along the tool" on, only what a tool standing as the picked setup's or toolpath's does
+//!   can make shows: sizes and places looking down it, and depths along it (George, 2026-12-24:
+//!   "an option to show dimensions in line with this tool axis").
 //! - A callout with no place on the part says so on its line ([`on_part`]).
 //!
 //! Where everything stands is worked out when the design changes, not every frame.
@@ -97,6 +100,12 @@ struct Place {
 }
 
 impl OnView {
+    /// Toward whoever reads it.
+    fn out(&self) -> Vec3 {
+        let [bl, br, _, tl] = self.corners.map(Vec3::from);
+        (br - bl).cross(tl - bl)
+    }
+
     /// Whether the section on show takes the middle of it away, and its picture with it.
     fn cut_away(&self, by: Vec3, cuts: &[SectionPlane]) -> bool {
         let [from, _, to, _] = self.corners.map(Vec3::from);
@@ -127,6 +136,63 @@ struct Known {
     annotations: HashSet<u64>,
     /// For each laid view not shown whole, the strips of its picture that are ([`picture_texts`]).
     texts: HashMap<u64, Arc<Vec<[f64; 5]>>>,
+}
+
+/// How nearly along the tool counts as along it: about 0.1 degree, as the cosine.
+const ALONG: f64 = 0.999_998;
+
+/// Which way the tool stands, from its tip to the spindle, for the picked toolpath (its own tilt
+/// when it has one), else the picked setup, else the only setup; none with nothing to go by.
+pub(crate) fn tool_axis(app: &SolveApp) -> Option<Vec3> {
+    use crate::manufacture_window::Pick;
+    let setups = &app.session.doc.manufacture.setups;
+    let pick = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id)).and_then(|w| w.pick.as_ref());
+    let (setup, op) = match pick {
+        Some(Pick::Setup(id)) => (setups.iter().find(|s| s.id == *id)?, None),
+        Some(Pick::Operation(id)) => setups.iter().find_map(|s| Some((s, Some(s.operations.iter().find(|o| o.id == *id)?))))?,
+        None => (setups.first().filter(|_| setups.len() == 1)?, None),
+    };
+    let up = Vec3::from(setup.wcs.z_axis).normalized()?;
+    match op.map(|o| &o.kind) {
+        Some(solidcraft_engine::doc::manufacture::model::OperationKind::Positional { z_axis, .. }) => {
+            let right = Vec3::from(setup.wcs.x_axis).normalized()?;
+            let [x, y, z] = *z_axis;
+            (right * x + up.cross(right) * y + up * z).normalized()
+        }
+        _ => Some(up),
+    }
+}
+
+/// The tool's axis while only what is in line with it shows.
+fn only_along(app: &SolveApp) -> Option<Vec3> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return tool_axis(app).filter(|_| crate::manufacture_print_on_part::along_tool());
+    #[cfg(target_arch = "wasm32")]
+    return None;
+}
+
+/// Whether a laid view, not a section, whose front looks along `out` is hidden for not looking down the tool.
+pub(crate) fn off_the_tool(app: &SolveApp, canvas: u64, out: Vec3) -> bool {
+    let Some(axis) = only_along(app) else { return false };
+    let laid = |v: &&solidcraft_engine::doc::manufacture_print::LaidView| v.canvas == canvas;
+    let view = app.session.doc.manufacture.prints.iter().flat_map(|r| &r.laid).find(laid);
+    view.is_some_and(|v| !solidcraft_engine::cmd::print_view_is_section(v)) && !down_the_tool(out, axis)
+}
+
+/// Whether something that faces `out` is looked at straight down the tool.
+fn down_the_tool(out: Vec3, axis: Vec3) -> bool {
+    out.normalized().is_some_and(|n| n.dot(axis) >= ALONG)
+}
+
+impl Place {
+    /// Whether a tool standing along `axis` makes what this measures: it is read looking down the
+    /// tool, or it measures along it.
+    fn in_line(&self, axis: Vec3) -> bool {
+        let out = Vec3::from(self.right).cross(Vec3::from(self.up));
+        let depth = |[tip, from]: &[[f64; 3]; 2]| (Vec3::from(*tip) - Vec3::from(*from)).normalized().is_some_and(|d| d.dot(axis).abs() >= ALONG);
+        // A depth has an arrow at each end; one arrow alone is a leader to something.
+        down_the_tool(out, axis) || (self.arrows.len() >= 2 && self.arrows.iter().all(depth))
+    }
 }
 
 /// A callout as drawn last: the view tile, whose it is and its corners on screen.
@@ -359,14 +425,17 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     }
     let ink = print_look::ink(&app.preferences);
     let cuts = crate::viewport::section_planes(app);
+    let axis = only_along(app);
     let mut drawn: Vec<(usize, [Pos2; 4])> = Vec::new();
     with_known(app, |k| {
         for (i, dim) in k.dims.iter().enumerate() {
             if !dim.on_faces.is_empty() {
-                drawn.extend(dim.on_faces.iter().filter_map(|p| on_face(app, painter, proj, dim, p, &cuts, ink)).map(|q| (i, q)));
+                let shown = dim.on_faces.iter().filter(|p| axis.is_none_or(|a| p.in_line(a)));
+                drawn.extend(shown.filter_map(|p| on_face(app, painter, proj, dim, p, &cuts, ink)).map(|q| (i, q)));
                 continue;
             }
             let own = match (&dim.on_view, &dim.annotation) {
+                (Some(v), _) if off_the_tool(app, v.canvas, v.out()) => None,
                 (Some(v), _) => on_view(app, painter, proj, dim, v, &cuts, ink),
                 (None, Some(PrintAnnotation::Dimension { plane, constraint })) => {
                     values.iter().find(|(_, p, id, _)| p == plane && id == constraint).map(|(.., q)| *q)
@@ -694,3 +763,29 @@ fn holds(q: &[Pos2], p: Pos2) -> bool {
 #[cfg(test)]
 #[path = "manufacture_print_dims_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(right: [f64; 3], up: [f64; 3], arrows: Vec<[[f64; 3]; 2]>) -> Place {
+        Place { right, up, middle: [0.0; 3], wide: 1.0, high: 1.0, lines: Vec::new(), arrows, seen: Vec::new() }
+    }
+
+    #[test]
+    fn along_the_tool_keeps_what_is_read_down_it_and_depths_along_it() {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let (x, y, up, down) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+        let across = vec![[[0.0; 3], x], [[5.0, 0.0, 0.0], x]];
+        let deep = vec![[[0.0; 3], up], [[0.0, 0.0, 5.0], up]];
+        // Read from above, whatever it measures; from below, the tool isn't there.
+        assert!(place(x, y, across.clone()).in_line(z));
+        assert!(!place([-1.0, 0.0, 0.0], y, across.clone()).in_line(z));
+        // From the side: a depth, not a width, nor a leader that happens to point down.
+        assert!(place(x, up, deep.clone()).in_line(z));
+        assert!(!place(x, up, across).in_line(z));
+        assert!(!place(x, up, vec![[[0.0; 3], down]]).in_line(z));
+        // The same part tipped on its side turns it round.
+        assert!(!place(x, y, deep).in_line(Vec3::new(1.0, 0.0, 0.0)));
+    }
+}

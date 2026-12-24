@@ -320,6 +320,9 @@ pub fn gpu_images(app: &SolveApp) -> Vec<GpuImage> {
             if words_only && (br - bl).cross(tl - bl).dot(app.cam.back()) <= 0.0 {
                 return Vec::new();
             }
+            if c.id.number().is_some_and(|id| crate::manufacture_print_dims::off_the_tool(app, id, (br - bl).cross(tl - bl))) {
+                return Vec::new();
+            }
             let Some((version, size, rgba)) = pixels(app, c) else { return Vec::new() };
             let region = placed_cover(corners, &region);
             let corners = corners.map(|p| [p.x as f32, p.y as f32, p.z as f32]);
