@@ -1,8 +1,11 @@
 //! Holding tabs on the 2D Contour form: off until ticked, then how many, how wide, how tall, and
-//! whether the tool ramps over them. Tabs saved at picked places keep their places.
+//! whether the tool ramps over them. They are spaced evenly, or stand where the part is clicked.
 
-use crate::manufacture_operation_form::tip;
+use crate::SolveApp;
+use crate::manufacture_operation_form::{OperationForm, PickInto, StrategyChoice, action, tip};
 use crate::{length_input, ui_kit};
+use solidcraft_engine::Sel;
+use solidcraft_engine::cmd::manufacture_plane::plane_to_design;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::{MAX_TABS, TabPlacement, Tabs};
 use solidcraft_ui_text::tr;
@@ -17,7 +20,7 @@ pub struct TabRows {
     pub width: String,
     pub height: String,
     pub ramp: bool,
-    /// Tabs saved at picked places: these, not a number of them.
+    /// Picked places, in design coordinates: a tab at each, not a number of them. Never empty.
     picked: Option<Vec<[f64; 3]>>,
 }
 
@@ -79,19 +82,64 @@ impl TabRows {
     }
 }
 
-/// The Tabs box and, once ticked, its rows, two to a line.
-pub(crate) fn draw(ui: &mut egui::Ui, rows: &mut TabRows) {
-    tip(ui, tr!("ui.cam_op_tip_tabs"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tabs"), &mut rows.on));
-    if !rows.on {
+/// A click on the part puts a tab there; one within a tab's width of a place already picked,
+/// seen along the tool, takes that one out. With the last gone the tabs are spaced evenly again.
+pub(crate) fn pick(app: &SolveApp, form: &mut OperationForm) {
+    let at = |p| plane_to_design(&app.session, &form.setup, form.plane(), p).map(|v| [v.x, v.y, v.z]);
+    let (Some(zero), Some(up)) = (at([0.0; 3]), at([0.0, 0.0, 1.0])) else { return };
+    let apart = |a: &[f64; 3], b: &[f64; 3]| {
+        let d: [f64; 3] = std::array::from_fn(|i| a[i] - b[i]);
+        let along: f64 = (0..3).map(|i| d[i] * (up[i] - zero[i])).sum();
+        (d.iter().map(|x| x * x).sum::<f64>() - along * along).max(0.0).sqrt()
+    };
+    let width = form.eval(&app.session.doc, &form.contour_tabs.width, solidcraft_engine::doc::expr::Kind::Length).unwrap_or(0.0);
+    let mut places = form.contour_tabs.picked.take().unwrap_or_default();
+    for item in &app.session.selection {
+        let (Sel::Face { point, .. } | Sel::Edge { point, .. }) = item else { continue };
+        let nearest = places.iter().enumerate().map(|(i, p)| (i, apart(p, point))).min_by(|a, b| a.1.total_cmp(&b.1));
+        match nearest.filter(|(_, d)| *d <= width) {
+            Some((i, _)) => {
+                places.remove(i);
+            }
+            None => places.push(*point),
+        }
+    }
+    places.truncate(MAX_TABS as usize);
+    form.contour_tabs.picked = (!places.is_empty()).then_some(places);
+}
+
+/// The picked places in the view, a dot and a number on each, while the form is open.
+pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
+    let Some(crate::manufacture_window::Form::Operation(form)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { return };
+    if form.strategy != StrategyChoice::Contour || !form.contour_tabs.on {
+        return;
+    }
+    let colour = solidcraft_theme::Tokens::get().accent;
+    for (i, p) in form.contour_tabs.picked.iter().flatten().enumerate() {
+        let Some(at) = proj.to_screen(solidcraft_kernel::Vec3::new(p[0], p[1], p[2])) else { continue };
+        painter.circle_filled(at, 4.5, colour);
+        let beside = at + egui::vec2(10.0, 0.0);
+        crate::manufacture_height_view::halo_text(painter, beside, egui::Align2::LEFT_CENTER, (i + 1).to_string(), colour);
+    }
+}
+
+/// The Tabs box and, once ticked, its rows, two to a line, and the way to pick their places.
+pub(crate) fn draw(ui: &mut egui::Ui, form: &mut OperationForm) {
+    tip(ui, tr!("ui.cam_op_tip_tabs"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tabs"), &mut form.contour_tabs.on));
+    let picking = form.pick_into == PickInto::Tabs;
+    if !form.contour_tabs.on {
+        if picking {
+            form.pick_into = PickInto::Geometry;
+        }
         return;
     }
     crate::manufacture_page::pair(
         ui,
-        rows,
+        &mut form.contour_tabs,
         |ui, rows| {
             match &rows.picked {
-                Some(points) => tip(ui, tr!("ui.cam_op_tip_tabs_picked"), |ui| {
-                    ui_kit::value_row(ui, tr!("ui.cam_op_tab_count"), &tr!("ui.cam_op_tabs_picked", count = &points.len().to_string()));
+                Some(places) => tip(ui, tr!("ui.cam_op_tip_tabs_picked"), |ui| {
+                    ui_kit::value_row(ui, tr!("ui.cam_op_tab_count"), &tr!("ui.cam_op_tabs_picked", count = &places.len().to_string()));
                 }),
                 None => tip(ui, tr!("ui.cam_op_tip_tab_count"), |ui| {
                     ui_kit::text_row(ui, tr!("ui.cam_op_tab_count"), &mut rows.count, "");
@@ -104,4 +152,17 @@ pub(crate) fn draw(ui: &mut egui::Ui, rows: &mut TabRows) {
             tip(ui, tr!("ui.cam_op_tip_tab_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tab_ramp"), &mut rows.ramp));
         },
     );
+    if picking {
+        ui_kit::status_line(ui, tr!("ui.cam_op_tabs_picking"), ui_kit::StatusTone::Dim);
+        if action(ui, "cam_op_tabs_done", tr!("ui.cam_op_pick_done"), tr!("ui.cam_op_tip_tabs_done")) {
+            form.pick_into = PickInto::Geometry;
+        }
+        return;
+    }
+    if action(ui, "cam_op_tabs_pick", tr!("ui.cam_op_tabs_pick"), tr!("ui.cam_op_tip_tabs_pick")) {
+        form.pick_into = PickInto::Tabs;
+    }
+    if form.contour_tabs.picked.is_some() && action(ui, "cam_op_tabs_even", tr!("ui.cam_op_tabs_even"), tr!("ui.cam_op_tip_tabs_even")) {
+        form.contour_tabs.picked = None;
+    }
 }

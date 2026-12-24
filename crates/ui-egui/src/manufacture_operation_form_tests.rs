@@ -2183,6 +2183,36 @@ fn contour_tabs_are_off_until_ticked_and_read_back() {
     assert!(!OperationForm::edit(&app.session.doc, &p, &op).unwrap().contour_tabs.on);
 }
 
+/// Clicks put the tabs where they land, leave the edges to cut alone, and take a tab out again; a
+/// click at another height over a place is that place. With the last out they are even again.
+#[test]
+fn contour_tabs_stand_where_the_part_is_clicked() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let cut = form.geometry.clone();
+    assert_eq!(cut.len(), 4);
+    form.contour_tabs.on = true;
+    form.pick_into = PickInto::Tabs;
+    let click = |app: &mut SolveApp, form: &mut OperationForm, at: [f64; 3]| {
+        run(app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": 0, "point": at}]}));
+        live_pick(app, form, false);
+        assert!(app.session.selection.is_empty());
+        assert_eq!(form.pick_into, PickInto::Tabs, "until Done");
+        let tabs = form.contour_tabs.tabs(|text| form.eval(&app.session.doc, text, solidcraft_engine::doc::expr::Kind::Length));
+        serde_json::to_value(tabs.unwrap()).unwrap()["placement"].clone()
+    };
+    let at = |points: Value| json!({"kind": "at", "points": points});
+    assert_eq!(click(&mut app, &mut form, [5.0, 0.0, 10.0]), at(json!([[5.0, 0.0, 10.0]])));
+    assert_eq!(click(&mut app, &mut form, [20.0, 0.0, 10.0]), at(json!([[5.0, 0.0, 10.0], [20.0, 0.0, 10.0]])));
+    // Inside the first tab's .25 in, and lower down the wall.
+    assert_eq!(click(&mut app, &mut form, [8.0, 0.0, 1.0]), at(json!([[20.0, 0.0, 10.0]])));
+    assert_eq!(click(&mut app, &mut form, [20.0, 0.0, 10.0]), json!({"kind": "even", "count": 4}));
+    assert_eq!(form.geometry, cut);
+}
+
 /// Cutter comp at the control (G41/G42): Computer until chosen, saved and read back, and dropped
 /// when the operation turns into one that can't place it.
 #[test]

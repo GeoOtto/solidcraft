@@ -4096,7 +4096,7 @@ pub(crate) fn show(
     refresh_finish_after(app, Some(ui.ctx()), form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
-    if matches!(form.pick_into, PickInto::Height(_)) {
+    if matches!(form.pick_into, PickInto::Height(_) | PickInto::Tabs) {
         crate::manufacture_toolpath_view::hide_while_picking(ui.ctx());
     }
     if form.choosing != Choosing::No {
@@ -4245,6 +4245,8 @@ pub enum PickInto {
     /// One click on a face or edge sets this height, then back to the geometry. The toolpaths
     /// are hidden meanwhile, so they don't take the click (George, 2026-12-09).
     Height(HeightPick),
+    /// Where a contour's holding tabs stand, until Done. The toolpaths are hidden meanwhile.
+    Tabs,
 }
 
 /// The kind of geometry a click picks now.
@@ -4287,6 +4289,7 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             form.pick_into = PickInto::Geometry;
             pick_height(app, form, which);
         }
+        PickInto::Tabs => crate::manufacture_contour_tabs::pick(app, form),
         PickInto::Geometry if form.strategy.geometry() == Geometry::None => return,
         // The view's own click takes these (`manufacture_probe_pick::view`): the part under the
         // stock is not what was meant.
@@ -5824,7 +5827,7 @@ pub(crate) fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::
 }
 
 /// A button on a row of its own, which says on hover what it does (George, 2026-12-05).
-fn action(ui: &mut egui::Ui, key: &str, label: &str, help: &str) -> bool {
+pub(crate) fn action(ui: &mut egui::Ui, key: &str, label: &str, help: &str) -> bool {
     tip(ui, help, |ui| ui_kit::action_row(ui, key, label))
 }
 
@@ -6052,6 +6055,8 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         // Where the next click goes, when that is not here.
         let elsewhere = if matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
             Some(tr!("ui.cam_op_pick_geometry_back"))
+        } else if form.pick_into == PickInto::Tabs {
+            Some(tr!("ui.cam_op_tabs_picking"))
         } else if form.pick_into != PickInto::Geometry {
             Some(tr!("ui.cam_op_pick_elsewhere"))
         } else {
@@ -6078,7 +6083,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         let takes_faces = (form.pick_into != PickInto::Geometry && !matches!(form.pick_into, PickInto::BlendCurve(_)))
             || walls
             || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
-        if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
+        if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_) | PickInto::Tabs) {
             let colours = colours_of(app, form);
             if !colours.is_empty() {
                 if let Some(c) = draw_colours(ui, &colours, form.colour) {
@@ -6507,7 +6512,7 @@ fn draw_contour_passes(doc: &Document, ui: &mut egui::Ui, form: &mut OperationFo
             }
         },
     );
-    crate::manufacture_contour_tabs::draw(ui, &mut form.contour_tabs);
+    crate::manufacture_contour_tabs::draw(ui, form);
 }
 
 /// Whether the tool orientation rows sit on the form: when the setup's machine has a rotary axis,

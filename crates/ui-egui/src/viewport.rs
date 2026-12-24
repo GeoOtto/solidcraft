@@ -13716,6 +13716,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_engrave_view::show(app, ui, &painter, &proj);
     crate::manufacture_saw_cut_view::show(app, ui, &painter, &proj);
     crate::manufacture_height_view::show(app, ui, &painter, &proj);
+    crate::manufacture_contour_tabs::paint(app, &painter, &proj);
     crate::manufacture_table_view::show(app, ui, &painter, &proj);
     crate::manufacture_fixture_build::show(app, ui, &painter, &proj);
     crate::frame_watch::step(app, "Manufacture overlays");
