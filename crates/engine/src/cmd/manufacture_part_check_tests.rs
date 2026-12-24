@@ -126,6 +126,36 @@ fn a_cut_through_the_part_is_a_gouge_placed_in_the_design() {
 }
 
 #[test]
+fn a_sharp_cutter_in_a_corner_radius_says_the_two_radii_and_a_cut_too_deep_does_not() {
+    // SurfCAM row 18: a sharp end mill along a wall whose foot has a corner radius, here of 1 mm.
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 10, "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 60, "width": 10, "height": 10, "corner": [0, 30, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "solid.fillet", json!({"edges": [[30, 30, 10]], "radius": 1.0, "body": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(20.0, 10.0)}));
+    let radius = s.doc.manufacture.tools[0].diameter / 2.0;
+    let mut along = |z: f64| {
+        let y = 30.0 - radius;
+        let mut t = (*through_the_plate(&op, 0.0)).clone();
+        t.moves = vec![mv(MoveKind::Rapid, [-10.0, y, 40.0]), mv(MoveKind::Rapid, [-10.0, y, z]), mv(MoveKind::Linear, [70.0, y, z])];
+        let options = PartCheckOptions { pose_step: 2.0, ..PartCheckOptions::default() };
+        let check = check_with(&s, &setup, &[(op.clone(), Arc::new(t))], &never, &options).unwrap();
+        let gouges: Vec<_> = check.hits.into_iter().filter(|h| h.kind == EventKind::Gouge).collect();
+        assert_eq!(gouges.len(), 1, "{gouges:?}");
+        (gouges[0].depth, gouges[0].corners)
+    };
+    let (depth, corners) = along(10.0);
+    assert!((depth - (2.0_f64.sqrt() - 1.0)).abs() < 0.02, "{depth}");
+    let (part, tool) = corners.expect("the corner radius is why");
+    assert!((part - 1.0).abs() < 1e-6 && tool == 0.0, "{part} {tool}");
+    assert_eq!(along(9.0).1, None, "into the floor as well: that is not the corner radius");
+}
+
+#[test]
 fn a_check_asked_again_answers_as_before_and_what_changed_is_checked_again() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);

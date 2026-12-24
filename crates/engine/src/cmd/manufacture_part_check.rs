@@ -11,7 +11,7 @@ use std::sync::Arc;
 use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores, check_part_with_cuts};
 use solidcraft_doc::manufacture::model::{
-    MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath,
+    MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel_api::Vec3;
 
