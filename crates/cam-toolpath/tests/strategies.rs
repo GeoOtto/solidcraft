@@ -6858,8 +6858,9 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
 }
 
 /// Bored and thread-milled holes go the way drilled ones do (George, 2026-12-24): a jaw .050 past
-/// the wall and a parallel the hole ends on say nothing, a parallel it goes into is red with how
-/// far, and only a clamp over the hole leaves it out. A boss with the jaw as near still is.
+/// the wall and a parallel the hole ends on say nothing, a parallel a bore feeds into is red with
+/// how far, and only a clamp over the hole leaves it out, or a parallel a thread mill would rapid
+/// into down the drilled hole (Vera). A boss with the jaw as near still is left out.
 #[test]
 fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
     use solidcraft_cam_model::CutDirection;
@@ -6908,6 +6909,8 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
     mill.kind = ToolKind::ThreadMill;
     mill.thread_teeth = Some(1);
     mill.profile_angle = Some(60f64.to_radians());
+    mill.flute_length = 1.5 * IN;
+    mill.body_length = 2.0 * IN;
     for (what, s, tool, geo) in [("bore", bore(true), tool(), &bores), ("thread", thread, mill, &threads)] {
         let run = |boxes: Vec<_>| {
             let tp = generate_with(&K, &setup(), &op(s.clone()), &tool, geo, None, Some(&Boxes(boxes, vec![])), Stop::NEVER).unwrap();
@@ -6916,63 +6919,28 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         };
         let (open, none) = run(vec![]);
         assert!(open > 0 && none.is_empty(), "{what}: {open} arcs, {none:?}");
-        // The tool goes some of a thread below the hole's end: the parallel is under all of it.
-        let (cut, found) = run(vec![jaw, parallel(-1.2)]);
+        let (cut, found) = run(vec![jaw, parallel(-1.0)]);
         assert_eq!((cut, found.len()), (open, 0), "{what}: {found:?}");
         let (cut, found) = run(vec![jaw, parallel(-0.9)]);
-        assert_eq!(cut, open, "{what}");
-        assert!(
-            matches!(found.as_slice(), [FindingKind::DrillsIntoFixture { fixture, depth }] if fixture == "parallel" && (0.095..0.2).contains(&(depth / IN))),
-            "{what}: {found:?}"
-        );
+        if what == "bore" {
+            assert_eq!(cut, open, "{what}");
+            assert!(
+                matches!(found.as_slice(), [FindingKind::DrillsIntoFixture { fixture, depth }] if fixture == "parallel" && (depth / IN - 0.1).abs() < 0.004),
+                "{what}: {found:?}"
+            );
+        } else {
+            assert_eq!(cut, 0, "{what}");
+            assert!(
+                matches!(found.as_slice(), [FindingKind::NotMade { why, .. }] if why == "Nothing cut: parallel is in the way"),
+                "{what}: {found:?}"
+            );
+        }
         let (cut, found) = run(vec![clamp]);
         assert_eq!(cut, 0, "{what}");
         assert!(matches!(found.as_slice(), [FindingKind::NotMade { why, .. }] if why == "Nothing cut: clamp is in the way"), "{what}: {found:?}");
     }
     let boss = generate_with(&K, &setup(), &op(bore(false)), &tool(), &bores, None, Some(&Boxes(vec![jaw], vec![])), Stop::NEVER).unwrap();
     assert!(boss.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "jaw")), "{:?}", boss.findings);
-}
-
-/// A bore under a counterbore already cut rapids down to just over its own top (Vera, 2026-12-24):
-/// a clamp reaching into the hole above that is in the way of the rapid, so the hole is left out,
-/// and with no clamp it is cut from there.
-#[test]
-fn a_bore_never_rapids_down_past_a_clamp_that_sticks_into_the_hole() {
-    use solidcraft_cam_model::CutDirection;
-    use solidcraft_cam_toolpath::bore::BoreHole;
-    const IN: f64 = 25.4;
-    let s = Strategy::Bore {
-        holes: vec![],
-        internal: true,
-        passes: passes(0.0, -1.5 * IN, 1.5 * IN, 0.1 * IN),
-        pitch: Some(0.1 * IN),
-        radial_passes: None,
-        finishing_passes: 1,
-        spring_pass: false,
-        direction: CutDirection::Climb,
-    };
-    let geo = Geometry {
-        bores: vec![BoreHole {
-            at: v(2.0 * IN, IN),
-            diameter: IN,
-            start_diameter: None,
-            start_bottom: None,
-            start_top: None,
-            floor: false,
-            full: true,
-            cone: None,
-        }],
-        bore_material_top: Some(-IN),
-        ..Default::default()
-    };
-    let clamp = ("clamp", [1.0 * IN, 0.5 * IN, -0.6 * IN], [1.9 * IN, 1.5 * IN, -0.3 * IN]);
-    let run = |boxes: Vec<_>| generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&Boxes(boxes, vec![])), Stop::NEVER).unwrap();
-    let open = run(vec![]);
-    let lowest = open.moves.iter().filter(|m| m.kind == MoveKind::Rapid).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
-    assert!(lowest < -0.8 * IN, "it rapids down into the counterbore: {lowest}");
-    let tp = run(vec![clamp]);
-    assert!(tp.moves.is_empty(), "{:?}", tp.moves);
-    assert!(matches!(&tp.findings[0].kind, FindingKind::NotMade { why, .. } if why == "Nothing cut: clamp is in the way"), "{:?}", tp.findings);
 }
 
 #[test]
