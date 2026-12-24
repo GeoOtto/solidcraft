@@ -55,9 +55,9 @@ fn jobs_folder() -> tempfile::TempDir {
     touch(&part.join("TP-1000_3D_Model_Rev_B.step"), 3600);
     fs::create_dir_all(part.join("G-Code")).unwrap();
     fs::create_dir_all(root.join("ACME").join("TP-100")).unwrap();
-    fs::create_dir_all(root.join("BETA").join("2-12783-04")).unwrap();
-    fs::create_dir_all(root.join("GAMMA").join("2-12783-04 A")).unwrap();
-    fs::create_dir_all(root.join("GAMMA").join("2-12783-04")).unwrap();
+    fs::create_dir_all(root.join("BETA").join("9-99999-04")).unwrap();
+    fs::create_dir_all(root.join("GAMMA").join("9-99999-04 A")).unwrap();
+    fs::create_dir_all(root.join("GAMMA").join("9-99999-04")).unwrap();
     dir
 }
 
@@ -84,12 +84,12 @@ fn open_job_lists_equal_matches_and_a_customer_picks_one() {
     let jobs = jobs_folder();
     let root = jobs.path().to_string_lossy().into_owned();
     let mut s = Session::default();
-    let v = run(&mut s, "cam.job.find_part", json!({"part": "2-12783-04", "jobs_folder": root}));
+    let v = run(&mut s, "cam.job.find_part", json!({"part": "9-99999-04", "jobs_folder": root}));
     assert_eq!(v["found"], "several");
     assert_eq!(v["folders"].as_array().unwrap().len(), 2);
-    let v = run(&mut s, "cam.job.find_part", json!({"part": "2-12783-04", "jobs_folder": root, "customer": "gamma"}));
+    let v = run(&mut s, "cam.job.find_part", json!({"part": "9-99999-04", "jobs_folder": root, "customer": "gamma"}));
     assert_eq!(v["found"], "one");
-    assert_eq!(v["folders"][0]["folder"], "2-12783-04");
+    assert_eq!(v["folders"][0]["folder"], "9-99999-04");
     let v = run(&mut s, "cam.job.find_part", json!({"part": "NOPE-1", "jobs_folder": root}));
     assert_eq!(v["found"], "none");
 }
