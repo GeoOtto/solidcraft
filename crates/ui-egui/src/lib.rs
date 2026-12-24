@@ -5089,6 +5089,7 @@ impl SolveApp {
             v.extend(d.highlighted(&self.session));
         }
         v.extend(manufacture_inspect::highlighted(self));
+        v.extend(manufacture_casting_form::highlighted(self));
         v.extend(manufacture_print_rows::highlighted(self));
         v.extend(agent_chat::hovered_chip(self).iter().cloned());
         v.extend(agent_chat::model_changes_targets(self));

@@ -306,3 +306,66 @@ fn the_part_itself_is_never_changed() {
     }
     assert!(*before == *s.doc, "a refused change leaves the design as it was");
 }
+
+/// A 6 x 4 x 2 in block with an open slot, 1 x 0.5 in, across its top; a blind pocket, 1 x 1 x
+/// 0.4 in, with 0.2 in corners; and a 1 in bore, 1.5 in deep, with a 0.05 in chamfer; copied for
+/// the stock.
+fn featured() -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    let at = |x: f64, y: f64, z: f64| [x * IN, y * IN, z * IN];
+    run(&mut s, "solid.box", json!({"length": "6 in", "width": "4 in", "height": "2 in", "corner": [0, 0, 0], "body_name": "Part"}));
+    let cut = |s: &mut Session, l: &str, w: &str, h: &str, corner: [f64; 3]| {
+        run(s, "solid.box", json!({"length": l, "width": w, "height": h, "corner": corner, "operation": "cut", "targets": ["Part"]}));
+    };
+    cut(&mut s, "1 in", "5 in", "0.5 in", at(4.0, -0.5, 1.5));
+    cut(&mut s, "1 in", "1 in", "0.4 in", at(0.5, 0.5, 1.6));
+    let corners: Vec<[f64; 3]> = [(0.5, 0.5), (1.5, 0.5), (0.5, 1.5), (1.5, 1.5)].iter().map(|(x, y)| at(*x, *y, 1.8)).collect();
+    run(&mut s, "solid.fillet", json!({"edges": corners, "radius": "0.2 in"}));
+    let bore = json!({"radius": "0.5 in", "height": "1.5 in", "base": at(2.7, 2.5, 0.5), "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]});
+    run(&mut s, "solid.cylinder", bore);
+    run(&mut s, "solid.chamfer", json!({"edges": [at(3.2, 2.5, 2.0)], "distance": "0.05 in"}));
+    let made = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part"]}));
+    let copy = made["bodies"][0].as_str().unwrap().to_string();
+    (s, copy)
+}
+
+/// Every way of clicking one feature takes the same faces and leaves the copy with `added` cubic
+/// inches more.
+fn closes(clicks: &[&dyn Fn(FaceSurface) -> bool], added: f64, name: &str) {
+    for (i, click) in clicks.iter().enumerate() {
+        let (mut s, copy) = featured();
+        let before = volume(&s, &copy);
+        let on = face(&s, &copy, click);
+        let done = s.execute("cam.stock.fill_holes", &json!({"faces": [on]})).unwrap_or_else(|e| panic!("click {i}: {e}"));
+        assert_eq!(done["name"], json!(name), "click {i}: {done}");
+        close(volume(&s, &copy), before + added);
+    }
+}
+
+#[test]
+fn any_face_of_a_slot_closes_the_whole_slot() {
+    closes(&[&flat(2, 1.5), &flat(0, 4.0), &flat(0, 5.0)], 1.0 * 4.0 * 0.5, "Removed a feature");
+}
+
+#[test]
+fn any_face_of_a_pocket_closes_it_with_its_round_corners() {
+    let area = 1.0 - (4.0 - PI) * 0.04;
+    closes(&[&flat(2, 1.6), &flat(0, 0.5), &round(0.2)], area * 0.4, "Removed a feature");
+}
+
+#[test]
+fn a_bore_closes_from_its_wall_its_floor_and_its_chamfer() {
+    let chamfer = |f: FaceSurface| matches!(f, FaceSurface::Cone { .. });
+    // The chamfer's ring: the cone's frustum less the bore through it.
+    let ring = PI * 0.05 / 3.0 * (0.55 * 0.55 + 0.55 * 0.5 + 0.25) - PI * 0.25 * 0.05;
+    closes(&[&round(0.5), &flat(2, 0.5), &chamfer], PI * 0.25 * 1.5 + ring, "Filled 1.000 in hole");
+}
+
+#[test]
+fn an_outside_face_is_no_feature_and_the_refusal_is_in_shop_words() {
+    let (mut s, copy) = featured();
+    let end = face(&s, &copy, flat(0, 0.0));
+    let said = s.execute("cam.stock.fill_holes", &json!({"faces": [end]})).unwrap_err().to_string();
+    assert!(said.contains("Nothing was changed") && !said.contains("timeline") && !said.contains("SMLib"), "{said}");
+}

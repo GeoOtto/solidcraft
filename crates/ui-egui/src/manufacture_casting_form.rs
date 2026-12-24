@@ -11,22 +11,25 @@ use std::cell::RefCell;
 
 use serde_json::{Value, json};
 use solidcraft_engine::Sel;
-use solidcraft_engine::cmd::manufacture_casting::{casting_changes, short_of_part};
+use solidcraft_engine::cmd::manufacture_casting::{casting_changes, feature_faces, feature_map, short_of_part};
+use solidcraft_engine::cmd::manufacture_casting_feature::FeatureMap;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::kernel::query::Query;
 use solidcraft_engine::kernel::{FaceSurface, face_surface};
 use solidcraft_engine::schema::manufacture_casting::{CastingChange, ShortFace};
+use solidcraft_kernel::api::record::Vec3;
 
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_operation_form::format_geometry_ref;
 use crate::manufacture_window::{Form, shop_error};
 use crate::ui_kit;
+use crate::viewport::Hit;
 
 /// What the next click in the view does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
-    /// Fills the hole clicked.
+    /// Closes the hole, slot, pocket or notch clicked.
     Fill,
     /// Picks the face, hole or boss to move.
     Face,
@@ -306,6 +309,60 @@ pub(crate) fn take_click(app: &mut SolveApp, ctx: &egui::Context, f: &mut Castin
             }
         }
     }
+}
+
+/// The feature under the pointer, worked out once for each face pointed at.
+struct Pointed {
+    document: String,
+    revision: u64,
+    body: String,
+    map: FeatureMap,
+    face: usize,
+    faces: Vec<usize>,
+}
+
+thread_local! {
+    static POINTED: RefCell<Option<Pointed>> = const { RefCell::new(None) };
+}
+
+/// The face of a copy under the pointer while "Remove a Feature" is on.
+fn pointed_at(app: &SolveApp) -> Option<(&str, usize, Vec3)> {
+    let Form::Setup(f) = app.manufacture.as_ref()?.form.as_ref()? else { return None };
+    let casting = &f.stock.casting;
+    if casting.tool != Some(Tool::Fill) || busy() {
+        return None;
+    }
+    match app.viewport.hover.as_ref()? {
+        Hit::Face { body, index, point, .. } if casting.copies.contains(body) => Some((body, *index, *point)),
+        _ => None,
+    }
+}
+
+/// Does pointing at a face light its feature now? Cheap: the view asks it every frame.
+pub(crate) fn lights(app: &SolveApp) -> bool {
+    pointed_at(app).is_some()
+}
+
+/// Every face of the hole, slot, pocket or notch under the pointer: what a click would close.
+pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
+    let Some((body, face, point)) = pointed_at(app) else { return Vec::new() };
+    let (document, revision) = (app.session.document_id.to_string(), app.session.doc_revision());
+    POINTED.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let same = |k: &&mut Pointed| k.document == document && k.revision == revision && k.body == body;
+        if let Some(k) = kept.as_mut().filter(same) {
+            if k.face != face {
+                (k.face, k.faces) = (face, feature_faces(&app.session, &k.map, body, face));
+            }
+        } else if let Some(map) = feature_map(&app.session, body) {
+            let faces = feature_faces(&app.session, &map, body, face);
+            *kept = Some(Pointed { document, revision, body: body.to_string(), map, face, faces });
+        } else {
+            *kept = None;
+        }
+        let faces = kept.as_ref().map(|k| k.faces.clone()).unwrap_or_default();
+        faces.into_iter().map(|index| Sel::Face { body: body.to_string(), index, point }).collect()
+    })
 }
 
 /// Lights the face being moved, and nothing once there is none.
