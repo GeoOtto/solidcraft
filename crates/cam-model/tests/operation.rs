@@ -324,7 +324,10 @@ fn a_contours_first_tabs_go_by_the_plate_and_its_outline() {
     assert_eq!(of(0.25, 10.0), (4, 0.04));
     assert_eq!(of(0.0, 0.0), (4, 0.04));
     assert_eq!(of(f64::NAN, f64::INFINITY), (4, 0.04));
-    assert_eq!(of(2.0, 1e6), (MAX_TABS, 0.2));
+    // Never over .125, however thick the block: they are cleaned off by hand.
+    assert_eq!(of(1.25, 48.0), (8, 0.125));
+    assert_eq!(of(4.0, 48.0), (8, 0.125));
+    assert_eq!(of(2.0, 1e6), (MAX_TABS, 0.125));
 }
 
 #[test]
