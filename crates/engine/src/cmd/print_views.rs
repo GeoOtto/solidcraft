@@ -265,19 +265,8 @@ fn on_faces(
     row: &solidcraft_doc::manufacture_print::PrintRow,
     corners: [[f64; 3]; 4],
 ) -> Vec<PrintFacePlace> {
-    let Some(sheet) = super::print_faces::Sheet::of(corners) else { return Vec::new() };
-    let mut places = super::print_faces::places(st, rims, row, sheet);
     let off = s.doc.canvases.iter().find(|c| c.id.number() == Some(canvas)).and_then(|c| stands_off(&c.plane)).unwrap_or(0.0);
-    if off > 0.0 {
-        for p in &mut places {
-            let by = cad_values::Vec3::from(p.right).cross(cad_values::Vec3::from(p.up)) * off;
-            let moved = |at: &mut [f64; 3]| *at = (cad_values::Vec3::from(*at) + by).into();
-            moved(&mut p.middle);
-            p.lines.iter_mut().flatten().for_each(moved);
-            p.arrows.iter_mut().flatten().for_each(moved);
-        }
-    }
-    places
+    super::print_faces::places(st, rims, row, corners, off.max(0.0))
 }
 
 #[cfg(target_arch = "wasm32")]

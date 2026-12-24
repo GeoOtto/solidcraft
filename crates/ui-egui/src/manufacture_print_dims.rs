@@ -33,6 +33,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use cad_geom::callout_place::{self, Sheet};
 use cad_geom::flat_text::{self, TagSizes};
 use cad_values::{Loop2, Vec2, Vec3};
 use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
@@ -139,8 +140,7 @@ struct Place {
 impl OnView {
     /// Toward whoever reads it.
     fn out(&self) -> Vec3 {
-        let [bl, br, _, tl] = self.corners.map(Vec3::from);
-        (br - bl).cross(tl - bl)
+        callout_place::front(self.corners.map(Vec3::from))
     }
 
     /// Whether the section on show takes the middle of it away, and its picture with it.
@@ -190,15 +190,12 @@ pub(crate) fn tool_axis(app: &SolveApp) -> Option<Vec3> {
         Some(Pick::Operation(id)) => setups.iter().find_map(|s| Some((s, Some(s.operations.iter().find(|o| o.id == *id)?))))?,
         None => (setups.first().filter(|_| setups.len() == 1)?, None),
     };
-    let up = Vec3::from(setup.wcs.z_axis).normalized()?;
-    match op.map(|o| &o.kind) {
-        Some(solidcraft_engine::doc::manufacture::model::OperationKind::Positional { z_axis, .. }) => {
-            let right = Vec3::from(setup.wcs.x_axis).normalized()?;
-            let [x, y, z] = *z_axis;
-            (right * x + up.cross(right) * y + up * z).normalized()
-        }
-        _ => Some(up),
-    }
+    let (right, up) = (Vec3::from(setup.wcs.x_axis), Vec3::from(setup.wcs.z_axis));
+    let own = match op.map(|o| &o.kind) {
+        Some(solidcraft_engine::doc::manufacture::model::OperationKind::Positional { z_axis, .. }) => *z_axis,
+        _ => [0.0, 0.0, 1.0],
+    };
+    callout_place::direction_in(right, up, own)
 }
 
 /// The tool's axis while only what is in line with it shows.
@@ -217,22 +214,21 @@ pub(crate) fn off_the_tool(app: &SolveApp, canvas: u64, out: Vec3) -> bool {
     let Some(axis) = only_along(app) else { return false };
     let laid = |v: &&solidcraft_engine::doc::manufacture_print::LaidView| v.canvas == canvas;
     let view = app.session.doc.manufacture.prints.iter().flat_map(|r| &r.laid).find(laid);
-    view.is_some_and(|v| !solidcraft_engine::cmd::print_view_is_section(v)) && !down_the_tool(out, axis)
-}
-
-/// Whether something that faces `out` is looked at straight down the tool.
-fn down_the_tool(out: Vec3, axis: Vec3) -> bool {
-    out.normalized().is_some_and(|n| n.dot(axis) >= ALONG)
+    view.is_some_and(|v| !solidcraft_engine::cmd::print_view_is_section(v)) && !callout_place::faces_along(out, axis)
 }
 
 impl Place {
+    /// How it lies on the face it is for.
+    fn sheet(&self) -> Sheet {
+        Sheet { right: self.right.into(), up: self.up.into(), middle: self.middle.into(), wide: self.wide, high: self.high }
+    }
+
     /// Whether a tool standing along `axis` makes what this measures: it is read looking down the
     /// tool, or it measures along it.
     fn in_line(&self, axis: Vec3) -> bool {
-        let out = Vec3::from(self.right).cross(Vec3::from(self.up));
-        let depth = |[tip, from]: &[[f64; 3]; 2]| (Vec3::from(*tip) - Vec3::from(*from)).normalized().is_some_and(|d| d.dot(axis).abs() >= ALONG);
+        let arrows: Vec<[Vec3; 2]> = self.arrows.iter().map(|a| a.map(Vec3::from)).collect();
         // A depth has an arrow at each end; one arrow alone is a leader to something.
-        down_the_tool(out, axis) || (self.arrows.len() >= 2 && self.arrows.iter().all(depth))
+        callout_place::faces_along(self.sheet().toward(), axis) || (arrows.len() >= 2 && callout_place::arrows_along(&arrows, axis))
     }
 }
 
@@ -621,33 +617,23 @@ fn on_view(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, v: &
 /// [`on_view`] gives them. None from behind, too small to read, or with what it measures out of sight.
 fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_place: usize, sight: &mut Sight, ink: Color32) -> Option<[Pos2; 4]> {
     let (view, p) = (dim.on_view.as_ref()?, dim.on_faces.get(at_place)?);
-    let toward = Vec3::from(p.right).cross(Vec3::from(p.up));
+    let sheet = p.sheet();
+    // Off its own face, as far as the slider being dragged takes the view off the part.
     #[cfg(not(target_arch = "wasm32"))]
-    let by = {
-        // Off its own face, as far as the slider being dragged takes the view off the part.
-        let [bl, br, _, tl] = view.corners.map(Vec3::from);
-        let out = (br - bl).cross(tl - bl).normalized().unwrap_or(toward);
-        toward * crate::manufacture_print_on_part::slid_by(app, view.canvas).dot(out)
-    };
+    let by = callout_place::slid_along(sheet.toward(), view.out(), crate::manufacture_print_on_part::slid_by(app, view.canvas));
     #[cfg(target_arch = "wasm32")]
     let by = Vec3::ZERO;
     let at = |c: Vec3| proj.to_screen(c + by);
-    // As the callout reads: along its text, and down to its next line.
-    let (right, up) = (Vec3::from(p.right), Vec3::from(p.up));
-    let (along, down, long, high) = if view.upright { (up, right, p.high, p.wide) } else { (right, -up, p.wide, p.high) };
-    let middle = Vec3::from(p.middle);
-    let corner = |a: f64, d: f64| at(middle + along * (long * 0.5 * a) + down * (high * 0.5 * d));
-    let [mut start, mut end, mut below_end, mut below] = [corner(-1.0, -1.0)?, corner(1.0, -1.0)?, corner(1.0, 1.0)?, corner(-1.0, 1.0)?];
-    let square_on = [
-        corner_of(at, middle, right, up, p, -1.0, -1.0)?,
-        corner_of(at, middle, right, up, p, 1.0, -1.0)?,
-        corner_of(at, middle, right, up, p, 1.0, 1.0)?,
-    ];
-    if !toward_us(&square_on) {
+    let on_screen = |[a, b, c, d]: [Vec3; 4]| Some([at(a)?, at(b)?, at(c)?, at(d)?]);
+    if !toward_us(&on_screen(sheet.corners())?) {
         return None;
     }
-    let line_high = (below - start).length() / view.lines;
-    if line_high.min((end - start).length()) < LEAST_TEXT || !sight.shows(proj, dim.key, at_place, p) {
+    // As the callout reads: bottom left, bottom right, top right, top left.
+    let read = on_screen(sheet.read(view.upright))?;
+    let [below, _, end, start] = read;
+    let (wide, high) = ((end - start).length(), (below - start).length());
+    let line_high = high / view.lines;
+    if line_high.min(wide) < LEAST_TEXT || !sight.shows(proj, dim.key, at_place, p) {
         return None;
     }
     // Its words, filling the box they had on the print, its size in the other unit under them.
@@ -655,53 +641,41 @@ fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_p
     let whole = painter.layout_no_wrap(dim.text.clone(), font.clone(), ink);
     let lines = view.lines.max(1.0);
     let galley = if lines > 1.0 { painter.layout(dim.text.clone(), font.clone(), ink, whole.size().x / lines * 1.25) } else { whole };
-    let box_size = vec2((end - start).length(), (below - start).length());
-    let scale = (box_size.y / galley.size().y.max(1.0) * 1.15).min(box_size.x / galley.size().x.max(1.0) * 1.1);
-    let (r, d) = ((end - start).normalized() * scale, (below - start).normalized() * scale);
-    let (r, d) = print_look::readable(r, d);
-    let centre = start + (below_end - start) * 0.5;
+    let scale = (high / galley.size().y.max(1.0) * 1.15).min(wide / galley.size().x.max(1.0) * 1.1);
+    let read = plain(&read);
+    let (right, down) = flat_text::box_steps(read, read[0]);
+    let (right, down) = flat_text::readable(right * f64::from(scale), down * f64::from(scale));
+    let (r, d) = (seen(right).to_vec2(), seen(down).to_vec2());
+    let centre = start + (seen(read[1]) - start) * 0.5;
     print_look::text(painter, &galley, centre, r, d, ink, 1.0);
-    let mut reach = galley.size().x;
+    let (mut reach, mut foot) = (galley.size().x, 0.0);
     if let Some(other) = &dim.other {
         let galley_other = painter.layout_no_wrap(other.clone(), font, ink);
         let under = (galley.size().y + galley_other.size().y) * 0.5;
         print_look::text(painter, &galley_other, centre + d * under, r, d, ink, 1.0);
         reach = reach.max(galley_other.size().x);
-        let foot = d * galley_other.size().y;
-        if d.dot(below - start) > 0.0 { (below, below_end) = (below + foot, below_end + foot) } else { (start, end) = (start + foot, end + foot) }
+        foot = galley_other.size().y * scale;
     }
-    // Out to the ends of its longest line, which may be wider than its box on the print.
-    let more = (end - start).normalized() * ((reach * scale - box_size.x) * 0.5).max(0.0);
-    (start, below, end, below_end) = (start - more, below - more, end + more, below_end + more);
-    let taken = [below, below_end, end, start];
+    let taken = flat_text::grown(read, f64::from(reach * scale), down, f64::from(foot));
     let width = (line_high * 0.09).clamp(0.9, 1.6);
     for l in &p.lines {
-        let points: Vec<Pos2> = l.iter().filter_map(|c| at(Vec3::from(*c))).collect();
+        let points: Vec<Vec2> = l.iter().filter_map(|c| at(Vec3::from(*c))).map(plain_point).collect();
         if points.len() == l.len() {
             // Never through its words: the size in the other unit is not on the print.
-            for piece in points.windows(2).flat_map(|w| flat_text::outside_box([plain_point(w[0]), plain_point(w[1])], plain(&taken))) {
+            for piece in points.windows(2).flat_map(|w| flat_text::outside_box([w[0], w[1]], taken)) {
                 print_look::line(painter, piece.map(seen).to_vec(), width, ink, 1.0);
             }
         }
     }
-    for [tip, from] in &p.arrows {
-        // As long as a letter is high, in its face.
-        let (tip, from) = (Vec3::from(*tip), Vec3::from(*from));
-        let size = if view.upright { p.wide } else { p.high } / f64::from(view.lines);
-        let Some(back) = (from - tip).normalized() else { continue };
-        let foot = tip + back * size.min(tip.dist(from));
-        let half = toward.cross(back) * (size * 0.18);
-        if let (Some(a), Some(b), Some(c)) = (at(tip), at(foot + half), at(foot - half)) {
+    // An arrow is as long as a letter is high, in its face.
+    let letter = if view.upright { p.wide } else { p.high } / f64::from(view.lines);
+    for arrow in &p.arrows {
+        let Some([a, b, c]) = sheet.arrow(arrow.map(Vec3::from), letter) else { continue };
+        if let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) {
             painter.add(egui::Shape::convex_polygon(vec![a, b, c], ink, Stroke::NONE));
         }
     }
-    let (r, d) = ((end - start).normalized() * 2.0, (below - start).normalized() * 2.0);
-    Some([below - r + d, below_end + r + d, end + r - d, start - r - d])
-}
-
-/// A corner of a place's box on screen, as its view reads.
-fn corner_of(at: impl Fn(Vec3) -> Option<Pos2>, middle: Vec3, right: Vec3, up: Vec3, p: &Place, a: f64, b: f64) -> Option<Pos2> {
-    at(middle + right * (p.wide * 0.5 * a) + up * (p.high * 0.5 * b))
+    Some(flat_text::padded(taken, 0.0, 2.0).map(seen))
 }
 
 /// What can be seen in one view tile, kept until something that decides it changes: a mouse moving
@@ -763,7 +737,7 @@ impl Sight {
     fn shows_place(&mut self, proj: &Proj, end: (Key, u32, bool), at: Vec3, way: Vec3) -> bool {
         let Self { cuts, bodies, places, .. } = self;
         *places.entry(end).or_insert_with(|| {
-            let faces_us = proj.to_screen(at).is_some_and(|q| proj.ray(q).1.dot(way) < -1e-3);
+            let faces_us = proj.to_screen(at).is_some_and(|q| callout_place::seen_from_front(way, proj.ray(q).1));
             faces_us && cuts.iter().all(|s| s.keeps(at, 1e-6)) && crate::view_pick::in_sight(bodies, proj, at, cuts)
         })
     }
@@ -904,7 +878,7 @@ fn place_tags<'a>(
     for (dim, d) in first.into_iter().chain(rest) {
         for n in &d.numbered {
             for (far, at, way) in [(false, Some(n.at), n.out), (true, n.far, -n.out)] {
-                let Some(at) = at.filter(|_| axis.is_none_or(|a| down_the_tool(way, a))) else { continue };
+                let Some(at) = at.filter(|_| axis.is_none_or(|a| callout_place::faces_along(way, a))) else { continue };
                 let Some(point) = proj.to_screen(at) else { continue };
                 let size = vec2(radius * 0.72 * n.label.chars().count() as f32 + 5.0, radius * 1.6);
                 let off = vec2(PLACE_OFF + size.x * 0.5 - TAGS.gap as f32, PLACE_OFF);

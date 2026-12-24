@@ -64,6 +64,26 @@ pub fn padded([a, b, end, start]: [Vec2; 4], foot: f64, room: f64) -> [Vec2; 4] 
     ]
 }
 
+/// The box `q` with room for what is written in it: `reach` along its text, about its middle, when
+/// that is longer than the box, and `foot` more past the side a step `down` goes toward.
+pub fn grown(q: [Vec2; 4], reach: f64, down: Vec2, foot: f64) -> [Vec2; 4] {
+    let (right, own_down) = box_steps(q, q[0]);
+    let more = right * ((reach - (q[2] - q[3]).length()) * 0.5).max(0.0);
+    let foot = along(down) * foot;
+    let (below, above) = if down.dot(own_down) > 0.0 {
+        (foot, Vec2::ZERO)
+    } else {
+        (Vec2::ZERO, foot)
+    };
+    let [a, b, end, start] = q;
+    [
+        a + below - more,
+        b + below + more,
+        end + above + more,
+        start + above - more,
+    ]
+}
+
 /// How big the round tags before callouts are, and the room they keep.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TagSizes {
@@ -215,6 +235,22 @@ mod tests {
         assert_eq!(
             outside_box([v(5.0, 5.0), v(10.0, 5.0)], q),
             Vec::<[Vec2; 2]>::new()
+        );
+    }
+
+    #[test]
+    fn a_box_grows_to_its_words_either_way_up() {
+        let q = [v(0.0, 10.0), v(40.0, 10.0), v(40.0, 0.0), v(0.0, 0.0)];
+        let down = grown(q, 50.0, v(0.0, 3.0), 6.0);
+        assert_eq!(
+            down,
+            [v(-5.0, 16.0), v(45.0, 16.0), v(45.0, 0.0), v(-5.0, 0.0)]
+        );
+        // Words turned to read upright have their foot over the box's own top; short ones leave it.
+        let up = grown(q, 30.0, v(0.0, -3.0), 6.0);
+        assert_eq!(
+            up,
+            [v(0.0, 10.0), v(40.0, 10.0), v(40.0, -6.0), v(0.0, -6.0)]
         );
     }
 
