@@ -8,7 +8,6 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::manufacture_plane::plane_to_design;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::{MAX_TABS, TabPlacement, Tabs};
-use solidcraft_ui_text::tr;
 
 const INCH: f64 = 25.4;
 
@@ -96,12 +95,13 @@ pub(crate) fn pick(app: &SolveApp, form: &mut OperationForm) {
     let mut places = form.contour_tabs.picked.take().unwrap_or_default();
     for item in &app.session.selection {
         let (Sel::Face { point, .. } | Sel::Edge { point, .. }) = item else { continue };
-        let nearest = places.iter().enumerate().map(|(i, p)| (i, apart(p, point))).min_by(|a, b| a.1.total_cmp(&b.1));
+        let point: [f64; 3] = (*point).into();
+        let nearest = places.iter().enumerate().map(|(i, p)| (i, apart(p, &point))).min_by(|a, b| a.1.total_cmp(&b.1));
         match nearest.filter(|(_, d)| *d <= width / 2.0) {
             Some((i, _)) => {
                 places.remove(i);
             }
-            None => places.push(*point),
+            None => places.push(point),
         }
     }
     places.truncate(MAX_TABS as usize);
