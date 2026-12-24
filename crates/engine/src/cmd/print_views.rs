@@ -7,7 +7,8 @@
 //! landed over the model.
 //!
 //! The views are pictures for a person: nothing here changes the model, a row or a tolerance. The
-//! PDF is only read. A section, a detail at its own scale, a 3D picture and a scanned page have no
+//! PDF is only read. A section is laid on a cut through the part where the print's cutting line is,
+//! and showing it cuts the part there (a saved section of the same name). A detail at its own scale, a 3D picture and a scanned page have no
 //! side of the part to lie on; they stay on the sheet and the reply says so.
 
 use serde_json::Value;
@@ -136,6 +137,8 @@ fn edit_views(s: &mut Session, p: &Value) -> Result<Value> {
     let mut views = 0;
     if request.remove == Some(true) {
         let before = s.doc.canvases.len();
+        let gone: Vec<String> = section_names(s, &laid, &wanted);
+        super::section::drop_cuts(s, &gone);
         s.doc_mut().canvases.retain(|c| !wanted(c.id.number()));
         let removed = before - s.doc.canvases.len();
         super::manufacture::manufacture(s).prints[index].laid.retain(|v| !wanted(Some(v.canvas)));
@@ -153,7 +156,39 @@ fn edit_views(s: &mut Session, p: &Value) -> Result<Value> {
         }
         views += 1;
     }
+    if let Some(on) = request.visible {
+        show_cuts(s, &laid, &wanted, on);
+    }
     reply(PrintViewsEdited { views, removed: 0 })
+}
+
+/// Whether a laid view is a section of the print, lying on a cut through the part.
+pub fn is_section(v: &LaidView) -> bool {
+    v.side.starts_with("section ")
+}
+
+/// The names of the print's sections among the `wanted` views: a section's cut is saved under its
+/// canvas's name.
+fn section_names(s: &Session, laid: &[LaidView], wanted: &dyn Fn(Option<u64>) -> bool) -> Vec<String> {
+    let sections = laid.iter().filter(|v| is_section(v) && wanted(Some(v.canvas)));
+    sections.filter_map(|v| s.doc.canvases.iter().find(|c| c.id.number() == Some(v.canvas))).map(|c| c.name.clone()).collect()
+}
+
+/// Cut the part where a print's section shown is, or stop cutting it there. One section is cut at a
+/// time, so the last one shown hides the others.
+fn show_cuts(s: &mut Session, laid: &[LaidView], wanted: &dyn Fn(Option<u64>) -> bool, on: bool) {
+    let names = section_names(s, laid, wanted);
+    let Some(last) = names.last() else { return };
+    if !on {
+        super::section::stop_cuts(s, &names);
+        return;
+    }
+    super::section::show_cut(s, last);
+    let others: Vec<u64> = s.doc.manufacture.prints.iter().flat_map(|r| &r.laid).filter(|v| is_section(v)).map(|v| v.canvas).collect();
+    let last = last.clone();
+    for c in s.doc_mut().canvases.iter_mut().filter(|c| c.name != last && c.id.number().is_some_and(|id| others.contains(&id))) {
+        c.visible = false;
+    }
 }
 
 fn laid_rows(s: &mut Session, p: &Value) -> Result<Value> {
@@ -212,8 +247,11 @@ mod desktop {
     use solidcraft_doc::ModelState;
     use solidcraft_doc::canvas::Canvas;
     use solidcraft_io::print_cut::{Cut, cut_view};
+    use solidcraft_io::print_lines::PageLines;
     use solidcraft_io::print_lines::read_page_lines;
-    use solidcraft_io::print_views::{FoundView, ModelView, Side, find_views, stated_scales, toward_reader};
+    use solidcraft_io::print_read::TextSpan;
+    use solidcraft_io::print_views::sections::{CuttingLine, cutting_lines, place_section, share_again};
+    use solidcraft_io::print_views::{FoundView, Left, ModelView, Side, look_for_views, stated_scales, toward_reader};
     use solidcraft_kernel::hlr::{self, Visibility};
 
     use super::*;
@@ -228,6 +266,15 @@ mod desktop {
     /// How far off the part's outermost face a view lies when it is "right on" it, as a share of the
     /// part's size, so the picture is not half in the face.
     const LIFT: f64 = 5e-4;
+    /// Longest the part's hidden lines are worked out.
+    const HLR_TIME: std::time::Duration = std::time::Duration::from_secs(20);
+
+    /// Longest the part is cut to find where a page's sections are.
+    const SECTION_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+    /// How much a cut looking the way the print's arrows do is favored over one looking back, as a
+    /// share of its lines; and each less likely line, less.
+    const ARROWS_FAVOR: f64 = 0.05;
+    const LATER_LINE: f64 = 0.004;
 
     /// What laying a print's views needs, taken from the session so the slow part can run on a
     /// worker thread.
@@ -249,8 +296,11 @@ mod desktop {
         cut: Cut,
         /// The page's size, mm.
         sheet: [f64; 2],
-        /// The model's outermost point toward the view's reader, along its axis, mm.
+        /// The model's outermost point toward the view's reader (the cut, for a section), along its
+        /// axis, mm.
         reach: f64,
+        /// For a section, its title (`SECTION B-B`), and the cut along the same axis, mm.
+        section: Option<(String, f64)>,
     }
 
     struct Made {
@@ -337,7 +387,11 @@ mod desktop {
                 continue;
             }
             let stated = stated_scales(&page.spans);
-            let found = find_views(&lines, &page.spans, &models, &stated);
+            let looked = look_for_views(&lines, &page.spans, &models);
+            let outside = looked.views;
+            let (found, sections) = if outside.is_empty() { (outside, Vec::new()) } else { with_sections(&bodies, &lines, &page.spans, outside) };
+            let on_part = |l: &&Left| matches!(l, Left::Named(t) if sections.iter().any(|c| c.title == *t));
+            out.left.extend(looked.left.iter().filter(|l| !on_part(l)).map(|l| left_line(n, l, [lines.width_mm, lines.height_mm])));
             if found.is_empty() {
                 out.left.push(format!("page {n}: no view of the outside of this part was found"));
                 continue;
@@ -368,14 +422,121 @@ mod desktop {
             let picture = page_picture(&bytes, n)?;
             for (k, view) in found.iter().enumerate().take(room) {
                 let cut = cut_view(&picture, &lines, &page.spans, &found, k).map_err(|e| e.to_string())?;
-                let Some(reach) = reach(&bodies, toward_reader(view.axes)) else {
+                // The sections come after the outside views.
+                let section = k.checked_sub(found.len() - sections.len()).and_then(|k| sections.get(k));
+                let Some(reach) = reach(&bodies, toward_reader(view.axes), section.map(|c| c.at)) else {
                     out.left.push(format!("page {n}: the size of the part could not be measured"));
                     continue;
                 };
-                out.ready.push(Ready { page: n, view: view.clone(), cut, sheet: [lines.width_mm, lines.height_mm], reach });
+                let section = section.map(|c| (c.title.clone(), c.at));
+                out.ready.push(Ready { page: n, view: view.clone(), cut, sheet: [lines.width_mm, lines.height_mm], reach, section });
             }
         }
         Ok(out)
+    }
+
+    /// A section of the print and where the part is cut for it.
+    struct PartCut {
+        title: String,
+        /// Along its axis toward the reader, mm.
+        at: f64,
+    }
+
+    /// `views` with the print's sections after them: the part cut at each cutting line the sheet
+    /// draws, looking both ways, and the cut the print's section shows taken.
+    fn with_sections(
+        bodies: &[&solidcraft_kernel::Body],
+        lines: &PageLines,
+        spans: &[TextSpan],
+        mut views: Vec<FoundView>,
+    ) -> (Vec<FoundView>, Vec<PartCut>) {
+        let started = std::time::Instant::now();
+        let outside = views.len();
+        let mut sections = Vec::new();
+        for line in cutting_lines(lines, spans, &views[..outside]) {
+            if started.elapsed() > SECTION_TIME {
+                break;
+            }
+            let (mut cuts, mut places): (Vec<(ModelView, f64)>, Vec<f64>) = (Vec::new(), Vec::new());
+            for (level, looks, favor) in tries(bodies, &line) {
+                let toward = -looks * line.axis;
+                let Some(side) = Side::ALL.into_iter().find(|s| toward_reader(s.axes()) == toward) else { continue };
+                if let Some(cut) = cut_view_lines(bodies, line.axis, level, side) {
+                    cuts.push((cut, favor));
+                    places.push(level * f64::from(toward.signum()));
+                }
+            }
+            if let Some((k, found)) = place_section(lines, spans, line.titled, &cuts, &views)
+                && let Some(at) = places.get(k)
+            {
+                views.push(found);
+                sections.push(PartCut { title: line.title, at: *at });
+            }
+        }
+        if !sections.is_empty() {
+            share_again(lines, spans, &mut views);
+        }
+        (views, sections)
+    }
+
+    /// The cuts to try for a cutting line: where along its axis, which way it looks, and how much
+    /// each is favored. A place the sheet puts within its drawing's give of a hole's or a round's
+    /// center line, or the part's middle, is that: a section is cut through one.
+    fn tries(bodies: &[&solidcraft_kernel::Body], line: &CuttingLine) -> Vec<(f64, i8, f64)> {
+        let mut centers: Vec<f64> = Vec::new();
+        for b in bodies {
+            if let Ok(bx) = b.exact_bounds() {
+                centers.push(f64::midpoint(along(bx.min, line.axis), along(bx.max, line.axis)));
+            }
+            for face in 0..b.face_count().min(MAX_EDGES) {
+                if let Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, .. }) = solidcraft_kernel::face_surface(b, face)
+                    && along(*axis, line.axis).abs() < 1e-9
+                {
+                    centers.push(along(origin, line.axis));
+                }
+            }
+        }
+        let mut out: Vec<(f64, i8, f64)> = Vec::new();
+        for (k, level) in line.levels.iter().enumerate() {
+            let near =
+                centers.iter().copied().filter(|c| (c - level).abs() <= line.give).min_by(|a, b| (a - level).abs().total_cmp(&(b - level).abs()));
+            let level = near.unwrap_or(*level);
+            for looks in [1, -1] {
+                if !out.iter().any(|(l, w, _)| (l - level).abs() < 1e-6 && *w == looks) {
+                    let arrows = if line.looks == Some(looks) { ARROWS_FAVOR } else { 0.0 };
+                    out.push((level, looks, arrows - LATER_LINE * k as f64));
+                }
+            }
+        }
+        out
+    }
+
+    /// The part cut square to `axis` at `level`, as seen from `side`.
+    fn cut_view_lines(bodies: &[&solidcraft_kernel::Body], axis: i8, level: f64, side: Side) -> Option<ModelView> {
+        // The side a plane's normal points to is kept: the one looked at.
+        let [x, y] = side.axes().map(direction);
+        let plane = Plane { origin: direction(axis) * level, x: y, y: x };
+        let kept: Vec<solidcraft_kernel::Body> = bodies.iter().filter_map(|b| solidcraft_kernel::half_space(b, &plane, true).ok()?.0).collect();
+        if kept.is_empty() {
+            return None;
+        }
+        model_views_of(&kept.iter().collect::<Vec<_>>(), &[side]).pop()
+    }
+
+    /// Why a drawing stays on the sheet, in a line.
+    fn left_line(page: u32, left: &Left, [width, height]: [f64; 2]) -> String {
+        match left {
+            Left::Named(title) => format!("page {page}: {title} stays on the sheet"),
+            Left::Unlike { area: [x0, y0, x1, y1], nearest } => {
+                let third = |v: f64, of: f64, words: [&'static str; 3]| words[((v / of * 3.0) as usize).min(2)];
+                let place = [
+                    third(f64::midpoint(*y0, *y1), height, ["bottom", "middle", "top"]),
+                    third(f64::midpoint(*x0, *x1), width, ["left", "center", "right"]),
+                ];
+                let near = nearest.map_or_else(String::new, |(side, fit)| format!(", nearest {} at {:.0}% of its lines", side.word(), fit * 100.0));
+                format!("page {page}: the drawing at the {} {} matches no side of the part{near}", place[0], place[1])
+            }
+        }
     }
 
     /// The page drawn at full size, a few seconds waited for the print view's own drawings.
@@ -404,8 +565,9 @@ mod desktop {
         <[f64; 3]>::from(p).get(usize::from(axis.unsigned_abs()).wrapping_sub(1)).map_or(0.0, |v| v * f64::from(axis.signum()))
     }
 
-    /// The bodies' outermost point along a signed axis, on their exact box, with the lift.
-    fn reach(bodies: &[&solidcraft_kernel::Body], axis: i8) -> Option<f64> {
+    /// The bodies' outermost point along a signed axis, on their exact box (or the cut `at`), with
+    /// the lift.
+    fn reach(bodies: &[&solidcraft_kernel::Body], axis: i8, at: Option<f64>) -> Option<f64> {
         let mut furthest = f64::NEG_INFINITY;
         let mut size = 0.0f64;
         for b in bodies {
@@ -415,18 +577,35 @@ mod desktop {
                 size = size.max(along(bx.max, k) - along(bx.min, k));
             }
         }
+        let furthest = at.unwrap_or(furthest);
         furthest.is_finite().then_some(furthest + (size * LIFT).clamp(0.02, 0.5))
     }
 
-    /// The bodies' visible lines from each of the six sides, from their exact curves. A body with a
-    /// freeform face gives its edges instead, seen or not: a print draws the unseen ones dashed.
+    /// The bodies' visible lines from each of the six sides, from their exact curves. Matched by
+    /// every edge, hidden ones and all, a casting's views came out too unlike the print to find.
     fn model_views(bodies: &[&solidcraft_kernel::Body]) -> Vec<ModelView> {
-        let opts = hlr::Options { tangent_edges: false, freeform: false, threads: 1, ..hlr::Options::default() };
-        let never = || false;
+        model_views_of(bodies, &Side::ALL)
+    }
+
+    /// The same from `sides`. Bodies that can't be seen through within [`HLR_TIME`] give their edges.
+    fn model_views_of(bodies: &[&solidcraft_kernel::Body], sides: &[Side]) -> Vec<ModelView> {
+        let started = std::time::Instant::now();
+        let views = hidden_line_views(bodies, sides, &|| started.elapsed() > HLR_TIME);
+        let views = if views.iter().all(Option::is_some) { views } else { hidden_line_views(bodies, sides, &|| true) };
+        views.into_iter().flatten().collect()
+    }
+
+    /// [`model_views_of`], a side `None` when `late` stopped it or it could not be seen through.
+    /// Late from the start, every body gives its edges.
+    fn hidden_line_views(bodies: &[&solidcraft_kernel::Body], sides: &[Side], late: &(dyn Fn() -> bool + Sync)) -> Vec<Option<ModelView>> {
+        // A body's freeform faces are read, so its other edges are drawn and its soft ones are not;
+        // but they are not looked through: that takes minutes, and what only they hide counts as seen.
+        let read = hlr::Options { tangent_edges: false, freeform: true, threads: 1, ..hlr::Options::default() };
+        let opts = hlr::Options { freeform: false, ..read };
         let mut defs = Vec::new();
         let mut loose: Vec<&solidcraft_kernel::Body> = Vec::new();
         for b in bodies {
-            match hlr::prepare_body_unless_freeform(b, &opts, &never) {
+            match hlr::prepare_body_unless_freeform(b, &read, late) {
                 Ok(Some(def)) => defs.push(def),
                 _ => loose.push(b),
             }
@@ -438,9 +617,8 @@ mod desktop {
             let [right, up] = side.axes();
             let mut out = ModelView { side, lines: Vec::new(), curves: Vec::new(), circles: Vec::new() };
             let view = hlr::View { x: direction(right), y: direction(up), d: direction(-toward_reader([right, up])) };
-            if !defs.is_empty()
-                && let Ok(drawing) = hlr::hidden_lines(&defs, &scene, &view, &opts, &never)
-            {
+            if !defs.is_empty() {
+                let drawing = hlr::hidden_lines(&defs, &scene, &view, &opts, late).ok()?;
                 for line in &drawing.lines {
                     let mut run: Vec<Seg2> = Vec::new();
                     for piece in line.pieces.iter().filter(|p| p.visibility != Visibility::Hidden && !p.covered) {
@@ -456,10 +634,10 @@ mod desktop {
                     _ => out.curves.push(flat),
                 }
             }
-            out
+            Some(out)
         };
         std::thread::scope(|scope| {
-            let runs: Vec<_> = Side::ALL.into_iter().map(|side| scope.spawn(move || one(side))).collect();
+            let runs: Vec<_> = sides.iter().copied().map(|side| scope.spawn(move || one(side))).collect();
             runs.into_iter().filter_map(|r| r.join().ok()).collect()
         })
     }
@@ -519,17 +697,23 @@ mod desktop {
             return Err(bad(LAY, if why.is_empty() { "no view of this part was found on the print".to_owned() } else { why }));
         }
         let before = s.doc.canvases.len();
+        let was = s.doc.manufacture.prints[index].laid.clone();
+        let gone = section_names(s, &was, &|_| true);
+        super::super::section::drop_cuts(s, &gone);
         s.doc_mut().canvases.retain(|c| !c.id.number().is_some_and(|id| old.contains(&id)));
         let replaced = before - s.doc.canvases.len();
         let (mut laid, mut views): (Vec<LaidView>, Vec<PrintLaidView>) = (Vec::new(), Vec::new());
         for r in &made.ready {
             let v = &r.view;
-            // A side another page already shows is laid but off, so two pictures don't lie on one face.
-            let shown = views.iter().all(|w| w.side != v.side.word().to_lowercase());
+            let word = r.section.as_ref().map_or_else(|| v.side.word().to_owned(), |(title, _)| section_word(title));
+            let side = word.to_lowercase();
+            // A side another page already shows is laid but off, so two pictures don't lie on one
+            // face; so is a section, inside the part until it is cut there.
+            let shown = r.section.is_none() && views.iter().all(|w| w.side != side);
             let [x0, y0, x1, y1] = r.cut.rect;
             let plane = Plane { origin: direction(toward_reader(v.axes)) * r.reach, x: direction(v.axes[0]), y: direction(v.axes[1]) };
             let center = Vec2::from([((x0 + x1) / 2.0 - v.origin[0]) / v.scale, ((y0 + y1) / 2.0 - v.origin[1]) / v.scale]);
-            let name = name_for(s, v.side, r.page, made.ready.iter().any(|o| o.page != r.page));
+            let name = name_for(s, &word, r.page, made.ready.iter().any(|o| o.page != r.page));
             let doc = s.doc_mut();
             let id = doc.new_object_id()?;
             let canvas = id.number().ok_or_else(|| bad(LAY, "the view got no id"))?;
@@ -554,8 +738,11 @@ mod desktop {
             });
             let [w, h] = r.sheet;
             let share = |a: f64, of: f64| (a / of).clamp(0.0, 1.0);
-            let side = v.side.word().to_lowercase();
             laid.push(LaidView { canvas, side: side.clone(), page: r.page, area: [share(x0, w), share(h - y1, h), share(x1, w), share(h - y0, h)] });
+            if let Some((_, at)) = &r.section {
+                let toward = direction(toward_reader(v.axes));
+                super::super::section::keep_cut(s, &name, toward * *at, toward);
+            }
             views.push(PrintLaidView { canvas, name, side, page: r.page, scale: v.scale, fit: v.fit, shown });
         }
         super::super::manufacture::manufacture(s).prints[index].laid = laid;
@@ -585,9 +772,14 @@ mod desktop {
         r.revision.as_ref().map_or_else(|| r.part.clone(), |rev| format!("{} Rev {rev}", r.part))
     }
 
+    /// `SECTION B-B` as a view's name: `Section B-B`.
+    fn section_word(title: &str) -> String {
+        title.strip_prefix("SECTION").map_or_else(|| title.to_owned(), |letters| format!("Section{letters}"))
+    }
+
     /// `Print: Top`, with the page when the views are on several, and a number when the name is taken.
-    fn name_for(s: &Session, side: Side, page: u32, pages: bool) -> String {
-        let base = if pages { format!("Print: {} (page {page})", side.word()) } else { format!("Print: {}", side.word()) };
+    fn name_for(s: &Session, side: &str, page: u32, pages: bool) -> String {
+        let base = if pages { format!("Print: {side} (page {page})") } else { format!("Print: {side}") };
         let taken = |name: &str| s.doc.canvases.iter().any(|c| c.name == name);
         (1u32..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|n| !taken(n)).unwrap_or(base)
     }

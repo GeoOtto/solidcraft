@@ -535,6 +535,39 @@ fn keep(s: &mut Session, name: String, planes: Vec<SavedSectionPlane>) {
     }
 }
 
+/// Keep a cut through the part under `name`, hiding what lies on the side `normal` points to
+/// (`print.lay_views`). A design that already keeps all it can goes without.
+pub(super) fn keep_cut(s: &mut Session, name: &str, origin: Vec3, normal: Vec3) {
+    if room_for(s, name, "print.lay_views").is_ok() {
+        keep(s, name.to_owned(), vec![SavedSectionPlane { id: 1, origin, normal, hidden: false, slice: None }]);
+    }
+}
+
+/// Show the saved section `name` in place of the one on show, when there is one.
+pub(super) fn show_cut(s: &mut Session, name: &str) {
+    if let Some(state) = s.doc.saved_sections.iter().find(|x| x.name == name).and_then(|x| state_of(x).ok()) {
+        s.set_section_state(state);
+    }
+}
+
+/// Take the section on show away when it is one of the saved ones `names`.
+pub(super) fn stop_cuts(s: &mut Session, names: &[String]) {
+    let shown =
+        s.doc.saved_sections.iter().filter(|x| names.contains(&x.name)).filter_map(|x| state_of(x).ok()).any(|x| same_planes(&x.planes, &s.section));
+    if shown {
+        s.set_section_state(crate::SectionState { hatch: s.section_hatch, ..Default::default() });
+    }
+}
+
+/// [`stop_cuts`], and forget them.
+pub(super) fn drop_cuts(s: &mut Session, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    stop_cuts(s, names);
+    s.doc_mut().saved_sections.retain(|x| !names.contains(&x.name));
+}
+
 /// Show a saved section in place of the one on show.
 fn show(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "inspect.section.show";
