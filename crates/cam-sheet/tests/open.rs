@@ -57,15 +57,15 @@ fn pf(customer: &str, folder: &str) -> PartFolder {
 #[test]
 fn part_folders_by_the_filers_rule() {
     let listing = vec![
-        pf("ACME", "2-12783-04"),
-        pf("ACME", "2-12783-04 A"),
+        pf("ACME", "9-99999-04"),
+        pf("ACME", "9-99999-04 A"),
         pf("TP Co", "TP-1000 (ProShop Import)"),
         pf("TP Co", "TP-100"),
         pf("Beta", "X-1"),
         pf("Gamma", "x-1"),
     ];
-    assert_eq!(find_part_folder("2-12783-04", &listing), Ok(FolderMatch::One(pf("ACME", "2-12783-04"))));
-    assert_eq!(find_part_folder("2-12783-04 a", &listing), Ok(FolderMatch::One(pf("ACME", "2-12783-04 A"))));
+    assert_eq!(find_part_folder("9-99999-04", &listing), Ok(FolderMatch::One(pf("ACME", "9-99999-04"))));
+    assert_eq!(find_part_folder("9-99999-04 a", &listing), Ok(FolderMatch::One(pf("ACME", "9-99999-04 A"))));
     assert_eq!(find_part_folder("TP-1000", &listing), Ok(FolderMatch::One(pf("TP Co", "TP-1000 (ProShop Import)"))));
     assert_eq!(find_part_folder("TP-100", &listing), Ok(FolderMatch::One(pf("TP Co", "TP-100"))));
     // The same part under two customers: both listed, nothing guessed.
@@ -104,14 +104,14 @@ fn setups(names: &[&str]) -> Vec<SetupNow> {
 #[test]
 fn name_setups_from_the_jobs_ops() {
     // A dovetail op on the saw (no machine) still gets a setup, first; then the CNC ops.
-    let j = job(Some("7501-201.a"), &[50, 60], &["OP40=DT on saw", "OP30=Saw cut"]);
+    let j = job(Some("1234-501.a"), &[50, 60], &["OP40=DT on saw", "OP30=Saw cut"]);
     let p = propose_setup_names(&j, &setups(&["Setup1", "Setup2", "Setup3", "Setup4"]));
     assert_eq!(
         p.renames,
         vec![
-            Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "7501-201.a_OP40-1A".into(), op: 40 },
-            Rename { setup_id: "s1".into(), from: "Setup2".into(), to: "7501-201.a_OP50-1A".into(), op: 50 },
-            Rename { setup_id: "s2".into(), from: "Setup3".into(), to: "7501-201.a_OP60-1A".into(), op: 60 },
+            Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "1234-501.a_OP40-1A".into(), op: 40 },
+            Rename { setup_id: "s1".into(), from: "Setup2".into(), to: "1234-501.a_OP50-1A".into(), op: 50 },
+            Rename { setup_id: "s2".into(), from: "Setup3".into(), to: "1234-501.a_OP60-1A".into(), op: 60 },
         ]
     );
     assert_eq!(p.left_alone, vec![("Setup4".to_string(), "no op left for it on the Work Order".to_string())]);

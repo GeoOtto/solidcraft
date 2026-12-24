@@ -211,11 +211,11 @@ fn posting_files_the_program_by_the_shop_standard_in_the_ops_folder_and_the_shee
 fn a_setups_named_ending_is_kept() {
     let (mut s, setup, _) = session_with_setup("OP50-2B finish");
     with_machine(&mut s, &setup);
-    let gcode = scratch("ending").join("7501-201.a").join("G-Code");
+    let gcode = scratch("ending").join("1234-501.a").join("G-Code");
     std::fs::create_dir_all(&gcode).unwrap();
     run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
-    let program = gcode.join("OP50").join("7501-201.a_OP50-2B.nc");
+    let program = gcode.join("OP50").join("1234-501.a_OP50-2B.nc");
     assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
     assert!(std::fs::read_to_string(&program).unwrap().contains("O05002"));
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
@@ -786,27 +786,30 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
 #[test]
 fn rapids_down_over_cut_floor_are_said_clear_by_simulate_and_post() {
     // SurfCAM row 18 (2026-12-23): a contour in several depths is entered at rapid down to just
-    // over the depth before, which the stock check must find empty.
+    // over the depth before, which the stock check must find empty. With a lead it doesn't lift: it
+    // goes round and down between depths, and that is clear too.
     use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
-    let (mut s, setup) = plate();
-    let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
-    let mut p = passes(20.0, 15.0);
-    (p["stepdown"], p["lead_radius"]) = (json!(1.0), json!(2.0));
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
-    with_machine(&mut s, &setup);
-    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
-    let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
-    let moves: Vec<Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
-    let low = moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 20.0).count();
-    assert!(low >= 3, "{low} rapids down below the top of the stock");
-    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
-    let issues = r["issues"].as_array().unwrap();
-    assert!(!issues.iter().any(|i| i["kind"] == "rapid_into_stock" || i["message"].as_str().is_some_and(|m| m.contains("may touch"))), "{r}");
-    let dir = scratch("rapids_down");
-    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("OP10.nc").to_string_lossy()}));
-    let said = posted["alerts"].to_string();
-    assert!(!said.contains("may touch") && !said.contains("rapid"), "{said}");
-    let _ = std::fs::remove_dir_all(&dir);
+    for (lead, left_on, lifts) in [(0.0, 0.3, true), (2.0, 0.0, false)] {
+        let (mut s, setup) = plate();
+        let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+        let mut p = passes(20.0, 15.0);
+        (p["stepdown"], p["lead_radius"], p["radial_stock_to_leave"]) = (json!(1.0), json!(lead), json!(left_on));
+        let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
+        with_machine(&mut s, &setup);
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+        let moves: Vec<Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
+        let low = moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 20.0).count();
+        assert_eq!(low >= 3, lifts, "lead {lead}: {low} rapids down below the top of the stock");
+        let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+        let issues = r["issues"].as_array().unwrap();
+        assert!(!issues.iter().any(|i| i["kind"] == "rapid_into_stock" || i["message"].as_str().is_some_and(|m| m.contains("may touch"))), "{r}");
+        let dir = scratch("rapids_down");
+        let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("OP10.nc").to_string_lossy()}));
+        let said = posted["alerts"].to_string();
+        assert!(!said.contains("may touch") && !said.contains("rapid"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
