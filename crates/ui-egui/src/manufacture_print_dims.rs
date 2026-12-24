@@ -512,24 +512,6 @@ fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, p: &
     if line_high.min((end - start).length()) < LEAST_TEXT || !in_sight(app, proj, p, cuts) {
         return None;
     }
-    let width = (line_high * 0.09).clamp(0.9, 1.6);
-    for l in &p.lines {
-        let points: Vec<Pos2> = l.iter().filter_map(|c| at(Vec3::from(*c))).collect();
-        if points.len() == l.len() {
-            print_look::line(painter, points, width, ink, 1.0);
-        }
-    }
-    for [tip, from] in &p.arrows {
-        // As long as a letter is high, in its face.
-        let (tip, from) = (Vec3::from(*tip), Vec3::from(*from));
-        let size = if view.upright { p.wide } else { p.high } / f64::from(view.lines);
-        let Some(back) = (from - tip).normalized() else { continue };
-        let foot = tip + back * size.min(tip.dist(from));
-        let half = toward.cross(back) * (size * 0.18);
-        if let (Some(a), Some(b), Some(c)) = (at(tip), at(foot + half), at(foot - half)) {
-            painter.add(egui::Shape::convex_polygon(vec![a, b, c], ink, Stroke::NONE));
-        }
-    }
     // Its words, filling the box they had on the print, its size in the other unit under them.
     let font = FontId::proportional(type_size(line_high));
     let whole = painter.layout_no_wrap(dim.text.clone(), font.clone(), ink);
@@ -547,6 +529,28 @@ fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, p: &
         print_look::text(painter, &galley_other, centre + d * under, r, d, ink, 1.0);
         let foot = d * galley_other.size().y;
         if d.dot(below - start) > 0.0 { (below, below_end) = (below + foot, below_end + foot) } else { (start, end) = (start + foot, end + foot) }
+    }
+    let taken = [below, below_end, end, start];
+    let width = (line_high * 0.09).clamp(0.9, 1.6);
+    for l in &p.lines {
+        let points: Vec<Pos2> = l.iter().filter_map(|c| at(Vec3::from(*c))).collect();
+        if points.len() == l.len() {
+            // Never through its words: the size in the other unit is not on the print.
+            for piece in points.windows(2).flat_map(|w| clear_of([w[0], w[1]], &taken)) {
+                print_look::line(painter, piece.to_vec(), width, ink, 1.0);
+            }
+        }
+    }
+    for [tip, from] in &p.arrows {
+        // As long as a letter is high, in its face.
+        let (tip, from) = (Vec3::from(*tip), Vec3::from(*from));
+        let size = if view.upright { p.wide } else { p.high } / f64::from(view.lines);
+        let Some(back) = (from - tip).normalized() else { continue };
+        let foot = tip + back * size.min(tip.dist(from));
+        let half = toward.cross(back) * (size * 0.18);
+        if let (Some(a), Some(b), Some(c)) = (at(tip), at(foot + half), at(foot - half)) {
+            painter.add(egui::Shape::convex_polygon(vec![a, b, c], ink, Stroke::NONE));
+        }
     }
     let (r, d) = ((end - start).normalized() * 2.0, (below - start).normalized() * 2.0);
     Some([below - r + d, below_end + r + d, end + r - d, start - r - d])
@@ -632,6 +636,30 @@ fn tag_places(callouts: &[[Pos2; 4]]) -> Vec<(Pos2, f32)> {
         places.push((at, radius));
     }
     places
+}
+
+/// The parts of a line on the screen outside the box `q`.
+fn clear_of([a, b]: [Pos2; 2], q: &[Pos2; 4]) -> Vec<[Pos2; 2]> {
+    let turn = |u: egui::Vec2, v: egui::Vec2| u.x * v.y - u.y * v.x;
+    let round = turn(q[1] - q[0], q[2] - q[0]).signum();
+    let (mut from, mut to) = (0.0_f32, 1.0_f32);
+    for k in 0..4 {
+        let (p, side) = (q[k], q[(k + 1) % 4] - q[k]);
+        // How far in from this side each end is.
+        let (start, end) = (turn(side, a - p) * round, turn(side, b - p) * round);
+        if start < 0.0 && end < 0.0 {
+            return vec![[a, b]];
+        }
+        if (start < 0.0) != (end < 0.0) {
+            let t = start / (start - end);
+            if start < 0.0 { from = from.max(t) } else { to = to.min(t) }
+        }
+    }
+    if from >= to {
+        return vec![[a, b]];
+    }
+    let at = |t: f32| a + (b - a) * t;
+    [(0.0, from), (to, 1.0)].into_iter().filter(|(s, e)| e > s).map(|(s, e)| [at(s), at(e)]).collect()
 }
 
 /// The box round a tag, for the pointer.

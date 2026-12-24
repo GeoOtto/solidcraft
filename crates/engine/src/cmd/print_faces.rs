@@ -363,7 +363,11 @@ fn best_span<'a>(sheet: &Sheet, spans: &'a [Span]) -> Option<&'a Span> {
     let scored: Vec<(&Span, (f64, f64, f64))> = spans.iter().filter_map(|s| Some((s, score(s)?))).collect();
     let (best, (least, lo, hi)) = scored.iter().min_by(|a, b| a.1.0.total_cmp(&b.1.0))?;
     let letter = sheet.wide.min(sheet.high);
-    let elsewhere = |s: &Span, l: f64, h: f64| !parallel(s.along, best.along) || (l - lo).abs() > SAME_MM || (h - hi).abs() > SAME_MM;
+    let elsewhere = |s: &Span, l: f64, h: f64| {
+        // The same two ends told the other way round are the same place.
+        let (l, h) = if s.along.dot(best.along) < 0.0 { (-h, -l) } else { (l, h) };
+        !parallel(s.along, best.along) || (l - lo).abs() > SAME_MM || (h - hi).abs() > SAME_MM
+    };
     let unsure = scored.iter().any(|(s, (other, l, h))| elsewhere(s, *l, *h) && *other < least * 1.25 + letter * 0.5);
     (!unsure).then_some(*best)
 }

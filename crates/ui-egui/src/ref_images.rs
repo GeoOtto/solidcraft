@@ -314,6 +314,12 @@ pub fn gpu_images(app: &SolveApp) -> Vec<GpuImage> {
         .into_iter()
         .filter(|(c, _, _)| c.opacity > 0.0)
         .flat_map(|(c, corners, region)| {
+            // A print's leftover words read backward from behind.
+            let [bl, br, _, tl] = corners;
+            let words_only = c.id.number().is_some_and(|id| crate::manufacture_print_dims::picture_texts(app, id).is_some());
+            if words_only && (br - bl).cross(tl - bl).dot(app.cam.back()) <= 0.0 {
+                return Vec::new();
+            }
             let Some((version, size, rgba)) = pixels(app, c) else { return Vec::new() };
             let region = placed_cover(corners, &region);
             let corners = corners.map(|p| [p.x as f32, p.y as f32, p.z as f32]);
