@@ -9107,6 +9107,16 @@ fn link_cuts(tp: &Toolpath, stock: [f64; 4], r: f64) -> LinkCuts {
     out
 }
 
+/// Every arc starts and ends on one circle: a move written from the wrong place breaks it.
+fn arcs_stand(tp: &Toolpath) {
+    for w in tp.moves.windows(2) {
+        if let MoveKind::Arc { center, .. } = &w[1].kind {
+            let [a, b] = [w[0].to, w[1].to].map(|p| v(p[0], p[1]).dist(v(center[0], center[1])));
+            assert!((a - b).abs() < 1e-6, "an arc from {:?} to {:?} about {center:?}: {a} and {b}", w[0].to, w[1].to);
+        }
+    }
+}
+
 /// A link back to a pass's start never runs along metal still to cut. Along the back wall of a part
 /// the way back took the last pass the wrong way round and the pass after it cut air (Toolpath
 /// Theo, 2026-12-23: 58.6 of 60 mm in one link, 188 of 214 mm on the longer part). Off the floor
@@ -9123,6 +9133,7 @@ fn adaptive_2d_links_do_not_cut_the_pass_they_go_back_for() {
         let part = Geometry { regions: vec![region(rect(0.0, 0.0, len, 40.0), vec![])], ..Default::default() };
         let s = Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: load, from_outside: true, heavy_bite: Default::default(), rest: false };
         let tp = generate(&K, &su, &op(s), &tool(), &part).unwrap();
+        arcs_stand(&tp);
         let got = link_cuts(&tp, stock, r);
         let say = format!("{len} long, {over} over, load {load}: {:.1} of {:.1} mm of links cut, {:.1} at once, {:.1} of passes in air", got.cutting, got.links, got.longest, got.air);
         println!("{say}");
@@ -9148,6 +9159,7 @@ fn adaptive_links_round_a_boss_run_over_cut_floor() {
             rest: false,
         };
         let tp = generate(&K, &setup(), &op(s), &tool(), &floor).unwrap();
+        arcs_stand(&tp);
         let got = link_cuts(&tp, [0.0, 0.0, 100.0, 80.0], r);
         let lifts = tp.moves.windows(2).filter(|w| w[1].to[2] > 0.0 && w[0].to[2] < -0.5).count();
         println!("boss, load {load}: {:.1} of {:.1} mm of links cut, {:.1} at once, {lifts} lifts", got.cutting, got.links, got.longest);
