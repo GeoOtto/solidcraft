@@ -236,6 +236,9 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
     let plane = print.and_then(|p| p["plane"].as_u64());
     tools(app, ui, plane, busy, &mut out.ask);
     work(ui, &mut out.ask);
+    if let Some((_, unsure)) = &card.unsure {
+        ui_kit::text(ui, unsure, ui_kit::Text::Error("print_rows_unsure"));
+    }
     if !card.choices.is_empty() {
         ui_kit::text(ui, &tr!("ui.print_rows.choices", why = card.choices_why.as_str()), ui_kit::Text::Note("print_rows_choices"));
         for (n, path) in card.choices.iter().enumerate() {
