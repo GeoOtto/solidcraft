@@ -595,6 +595,38 @@ fn a_flat_wall_held_as_a_spline_is_a_wall() {
     assert!(sides.iter().filter(|f| flat_wall(&body, **f, lean)).count() < sides.len(), "a leaning axis");
 }
 
+/// A body's edges are read once however many holes ask for them (a Drill form on a plate with 100
+/// holes held the window a quarter second: every edge read again for each hole), and again once
+/// the part has changed.
+#[test]
+fn a_parts_edges_are_read_once_and_again_once_it_changes() {
+    let mut s = Session::default();
+    run(&mut s, "component.create", json!({"name": "Plate", "grounded": false}));
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "body_name": "Part"}));
+    let block = s.doc.features.last().unwrap().id;
+    run(&mut s, "component.activate", json!({"component": "root"}));
+    let read = |s: &Session| {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let points = b.edge_points();
+        assert_eq!(*points, b.body.edge_faces_and_points());
+        assert!(std::sync::Arc::ptr_eq(&points, &b.edge_points()));
+        points
+    };
+    let before = read(&s);
+    assert!(std::sync::Arc::ptr_eq(&before, &read(&s)), "kept from one look to the next");
+    run(&mut s, "timeline.edit", json!({"feature": block, "set": {"height": 24}}));
+    let after = read(&s);
+    assert_eq!(after.len(), before.len());
+    let top = |all: &[(Vec<u32>, Vec<Vec3>)]| all.iter().flat_map(|(_, p)| p).map(|p| p.z).fold(f64::MIN, f64::max);
+    assert!((top(&before) - 10.0).abs() < 1e-9 && (top(&after) - 24.0).abs() < 1e-9);
+    // Moved by a Move feature, then with its component: read where it stands each time.
+    run(&mut s, "solid.move", json!({"bodies": ["Part"], "translate": [0, 0, 5]}));
+    assert!((top(&read(&s)) - 29.0).abs() < 1e-9);
+    run(&mut s, "occurrence.move", json!({"occurrence": "Plate:1", "translate": [0, 0, 100]}));
+    assert!((top(&read(&s)) - 129.0).abs() < 1e-9);
+}
+
 /// A straight piece for [`walk_chain`]: from `a` to `b`.
 fn piece(a: [f64; 3], b: [f64; 3]) -> Option<ChainEnds> {
     Some(ChainEnds { at: [a, b], out: [sub(b, a), sub(a, b)], side: None })
