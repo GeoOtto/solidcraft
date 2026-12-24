@@ -92,6 +92,7 @@ fn hand_path(op: &str) -> Toolpath {
             mv(MoveKind::Linear, [0.0, 0.0, 0.0], 600.0),
             mv(MoveKind::Linear, [30.0, 0.0, 0.0], 600.0),
         ],
+        control_profile: None,
     }
 }
 
@@ -369,27 +370,26 @@ fn a_setup_whose_stock_cannot_be_made_is_said_in_red_and_posted() {
 
 #[test]
 fn an_operation_the_post_leaves_out_is_said_first_in_red_and_the_rest_is_posted() {
-    use solidcraft_doc::manufacture::model::Compensation;
     let (mut s, setup, op) = session_with_setup("OP20");
     with_machine(&mut s, &setup);
-    // A second face, compensated at the control: the Haas post has no G41/G42 yet, so it is left
-    // out with a comment where it would have been (#314), and the first face is posted.
+    // A second face with no spindle speed: no correct code, so it is left out with a comment
+    // where it would have been (#314), and the first face is posted.
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     let su = m.setups.iter_mut().find(|x| x.id == setup).unwrap();
-    let mut comp = su.operations.iter().find(|o| o.id == op).unwrap().clone();
-    comp.id = "comp".into();
-    comp.name = "Control comp face".into();
-    comp.compensation = Compensation::Control;
-    su.operations.push(comp);
+    let mut stopped = su.operations.iter().find(|o| o.id == op).unwrap().clone();
+    stopped.id = "stopped".into();
+    stopped.name = "No speed face".into();
+    stopped.spindle_rpm = 0.0;
+    su.operations.push(stopped);
     let dir = scratch("post-left-out");
     let path = dir.join("a.nc");
     let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
     let alerts: Vec<&str> = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    assert!(alerts.first().is_some_and(|a| a.starts_with("Control comp face is left out of the program: cutter compensation")), "{r}");
+    assert!(alerts.first().is_some_and(|a| a.starts_with("No speed face is left out of the program: ")), "{r}");
     let program = std::fs::read_to_string(&path).unwrap();
     assert!(program.contains("O02001") && program.contains("LEFT OUT"), "{program}");
     let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap();
-    assert!(sheet.contains("WARNING: Control comp face is left out of the program"), "the sheet says it: {sheet}");
+    assert!(sheet.contains("WARNING: No speed face is left out of the program"), "the sheet says it: {sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -921,7 +921,6 @@ fn a_hand_loaded_tools_program_is_tried_and_proven_with_the_first() {
 /// Verify Vera on #719: with every operation left out nothing takes the place of what is there, so nothing is moved.
 #[test]
 fn a_post_that_cuts_nothing_archives_nothing() {
-    use solidcraft_doc::manufacture::model::Compensation;
     let (mut s, setup, _) = session_with_setup("OP50-1A");
     with_machine(&mut s, &setup);
     let gcode = job_folder(&mut s, "nothing-posted");
@@ -931,11 +930,13 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     // Posted as Program while B is being tried: said in red.
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
     assert!(says(&r, "alerts", "tries for revision B are still in the folder"), "{r}");
-    // Control comp the operation can't have leaves it out of the program.
-    let compensation = |s: &mut Session, to| {
-        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].compensation = to;
+    // A length offset the control doesn't have leaves the operation out of the program.
+    let length_offset = |s: &mut Session, to| {
+        for t in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools {
+            t.length_offset = to;
+        }
     };
-    compensation(&mut s, Compensation::Control);
+    length_offset(&mut s, 999);
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     // A program of nothing but LEFT OUT comments is not filed as the proven one.
     assert_eq!(r["programs"], json!([]), "{r}");
@@ -943,7 +944,7 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     let there = files_in(&op);
     assert_eq!(there, ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc", "Setup sheet"]);
     // The same with an operation whose toolpath can't be made.
-    compensation(&mut s, Compensation::Computer);
+    length_offset(&mut s, 1);
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].tool = "gone".into();
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     assert_eq!(r["programs"], json!([]), "{r}");
@@ -962,6 +963,7 @@ fn operations_the_post_refused_count_with_those_a_program_left_out() {
         work_plane: None,
         moves: Vec::new(),
         findings: Vec::new(),
+        control_profile: None,
     };
     let both = [toolpath("a"), toolpath("b")];
     let program = cam_post::Program {
@@ -978,10 +980,9 @@ fn operations_the_post_refused_count_with_those_a_program_left_out() {
 }
 
 /// Verify Vera on #719: one operation the post refuses (tilted, on a vertical) and one the program
-/// leaves out (control comp it can't have) cut nothing between them, so nothing is moved or written.
+/// leaves out (a length offset the control lacks) cut nothing between them, so nothing is moved or written.
 #[test]
 fn a_refused_operation_and_one_left_out_leave_the_folder_as_it_is() {
-    use solidcraft_doc::manufacture::model::Compensation;
     let (mut s, setup, _) = session_with_setup("OP50-1A");
     with_machine(&mut s, &setup);
     let gcode = job_folder(&mut s, "refused-and-left-out");
@@ -1002,7 +1003,9 @@ fn a_refused_operation_and_one_left_out_leave_the_folder_as_it_is() {
     assert_eq!(there, ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc", "Setup sheet"]);
     let texts = || ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc"].map(|f| std::fs::read(op.join(f)).unwrap());
     let before = texts();
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].compensation = Compensation::Control;
+    for t in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools {
+        t.length_offset = 999;
+    }
     for post_as in ["program", "proven"] {
         let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": post_as}));
         assert_eq!(r["programs"], json!([]), "{r}");
@@ -1658,6 +1661,7 @@ fn simulate_says_plainly_what_a_manual_nc_entry_does_instead_of_simulating_it() 
             feed: 0.0,
         }],
         findings: Vec::new(),
+        control_profile: None,
     };
     assert_eq!(manual_note(&entry(ManualAction::Comment { text: "x".into() })), None);
     assert!(manual_note(&entry(ManualAction::OptionalStop)).is_some_and(|n| n.contains("stops")));
