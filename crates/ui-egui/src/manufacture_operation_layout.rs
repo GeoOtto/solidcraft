@@ -11,7 +11,7 @@ use solidcraft_engine::doc::manufacture::model::ToolKind;
 
 use crate::length_input;
 use crate::manufacture_cut_figure::{self as figure, Cut, CutDim, Scene};
-use crate::manufacture_operation_form::{OperationForm, StrategyChoice, eval_feed, mm_per_min, shown_rpm, tip, trim_number};
+use crate::manufacture_operation_form::{OperationForm, SpeedBox, StrategyChoice, tip, trim_number};
 use crate::manufacture_page as page;
 pub(crate) use crate::manufacture_page::{pair, picture_choice, section, section_with_tip, watch};
 use crate::manufacture_shop_feeds::ShopField;
@@ -230,7 +230,7 @@ fn shown_chip(load: f64) -> String {
 
 fn linked(form: &OperationForm, doc: &Document, size: ToolSize) -> Linked {
     let rpm = form.typed_rpm(doc);
-    let feed = eval_feed(doc, form.feed_text()).ok().filter(|v| v.is_finite() && *v > 0.0);
+    let feed = form.feed_value(doc).filter(|v| v.is_finite() && *v > 0.0);
     relink(Linked { rpm, feed, ..Linked::default() }, Edited::Feed, size.diameter, size.flutes)
 }
 
@@ -253,7 +253,7 @@ pub(crate) fn link_speeds(doc: &Document, form: &mut OperationForm) {
     {
         // With no speed to work from yet, the typed chip load waits for one.
         if let Some(feed) = feed_for(load, form.typed_rpm(doc), size) {
-            form.set_feed_text(mm_per_min(doc, feed));
+            form.put_feed(doc, feed);
         }
         form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
     }
@@ -284,7 +284,7 @@ fn take_surface(doc: &Document, form: &mut OperationForm, size: ToolSize) {
     let Some(speed) = number(doc, &form.links.surface, ValueKind::Unitless) else { return };
     let v = relink(Linked { surface_speed: Some(speed * surf), ..Linked::default() }, Edited::SurfaceSpeed, size.diameter, size.flutes);
     if let Some(rpm) = v.rpm {
-        form.spindle_rpm = shown_rpm(rpm);
+        form.put_speed(doc, SpeedBox::Rpm, rpm);
         // The box being typed in keeps its words.
         form.links.surface_for = Some((form.spindle_rpm.clone(), size));
     }
@@ -295,7 +295,7 @@ fn take_chip(doc: &Document, form: &mut OperationForm, size: ToolSize) {
     let Some(load) = number(doc, &form.links.chip, ValueKind::Length) else { return };
     form.links.held = Some(load);
     if let Some(feed) = feed_for(load, form.typed_rpm(doc), size) {
-        form.set_feed_text(mm_per_min(doc, feed));
+        form.put_feed(doc, feed);
     }
     form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
 }

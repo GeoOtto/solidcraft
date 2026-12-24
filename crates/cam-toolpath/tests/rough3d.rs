@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{Coolant, FindingKind, MoveKind, Tool, ToolKind};
 use solidcraft_cam_surface::{Frame, Part3d, Stack, Stop, verify::verify};
+use solidcraft_cam_toolpath::Stop as KeepStop;
 use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
@@ -91,7 +92,7 @@ fn sides(x: f64, y: f64) -> Region2 {
 }
 
 fn feeds() -> Feeds {
-    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 , both_ways: false}
+    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5, both_ways: false }
 }
 
 fn settings() -> Rough3d {
@@ -1515,7 +1516,7 @@ fn a_low_hop_goes_over_a_fixture_the_passes_are_not_kept_off() {
     ];
     let low = |unread: bool, jaws: Vec<([f64; 3], [f64; 3])>| {
         let f = Ignoring { ignored: Jaws(jaws), unread };
-        let got = solidcraft_cam_toolpath::keep_clear::raise_low_hops(&K, &f, &tool, moves.clone(), 15.0).unwrap();
+        let got = solidcraft_cam_toolpath::keep_clear::raise_low_hops(&K, &f, &tool, moves.clone(), 15.0, KeepStop::NEVER).unwrap();
         // Same cuts, and what is taken up is no link to be fed.
         assert_eq!(got.iter().filter(|m| m.role == MoveRole::Plunge).count(), 3);
         let across = |w: &&[Move]| (w[0].to[0] - w[1].to[0]).hypot(w[0].to[1] - w[1].to[1]) > 1e-9;
@@ -1600,6 +1601,33 @@ fn an_open_level_keeps_the_avoid_distance_off_the_vise_jaws() {
 }
 
 #[test]
+fn keeping_a_long_finish_off_the_vise_ends_soon_after_stop() {
+    // George, 2026-12-24: "Stop still doesn't work." A finish at a small cusp is a great many
+    // short moves, each looked at against the vise after the passes are made.
+    use solidcraft_cam_model::{Move, MoveRole};
+    let jaws = Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 10.0]), ([-45.0, 25.0, -20.0], [45.0, 40.0, 10.0])]);
+    let tool = flat_tool(10.0);
+    let moves: Vec<Move> =
+        (0..400_000).map(|i| Move::linear([f64::from(i % 800) * 0.1 - 40.0, f64::from(i / 800) * 0.1 - 25.0, 5.0], 1000.0, MoveRole::Cut)).collect();
+    let flag = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let stop = KeepStop::on(&flag);
+        let (tool, jaws) = (&tool, &jaws);
+        let work = s.spawn(move || {
+            let made = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, jaws, tool, moves, 15.0, 2.0, 300.0, stop);
+            (made.map(|(m, _)| m.len()), std::time::Instant::now())
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        flag.store(true, Ordering::Relaxed);
+        let pressed = std::time::Instant::now();
+        let (made, ended) = work.join().unwrap();
+        let wait = ended.saturating_duration_since(pressed);
+        assert!(matches!(made, Err(solidcraft_cam_toolpath::ToolpathError::Cancelled)), "{made:?}");
+        assert!(wait.as_secs_f64() < 1.0, "ended {wait:?} after Stop");
+    });
+}
+
+#[test]
 fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_them() {
     // One pass across the jaws at z 5 (under their top 10 plus the axial avoid), fed down at its
     // start and up off its end, then one over them at z 15. The low pass keeps only the stretch at
@@ -1617,7 +1645,7 @@ fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_the
         Move::linear([5.0, 30.0, 15.0], 300.0, MoveRole::Plunge),
         Move::linear([5.0, -30.0, 15.0], 1000.0, MoveRole::Cut),
     ];
-    let (kept, findings) = match solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, moves, 15.0, 2.0, 300.0) {
+    let (kept, findings) = match solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, moves, 15.0, 2.0, 300.0, KeepStop::NEVER) {
         Ok(g) => g,
         Err(e) => panic!("{e}"),
     };
@@ -1658,7 +1686,7 @@ fn a_finishing_pass_is_cut_where_it_comes_near_the_vise_jaws_and_linked_over_the
         Move::rapid([0.0, -60.0, 8.0]),
         Move::linear([0.0, -60.0, 5.0], 300.0, MoveRole::Plunge),
     ];
-    let (kept, findings) = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, hop, 15.0, 2.0, 300.0).unwrap();
+    let (kept, findings) = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&K, &jaws, &tool, hop, 15.0, 2.0, 300.0, KeepStop::NEVER).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     for w in kept.windows(2) {
         let (a, b) = (w[0].to, w[1].to);

@@ -198,8 +198,10 @@ pub struct JawSet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
     /// How far each jaw's grip face in this set stands back from the jaw face the slide's opening
-    /// is measured at, mm (0 and up): gripper lips cut into the jaws. The lips close on the stock,
-    /// so the jaw faces stand this far inside it. `None`: the set grips at the jaw faces.
+    /// is measured at, mm: gripper lips cut into the jaws. The lips close on the stock, so the jaw
+    /// faces stand this far inside it. Below 0, the set's grip faces stand forward of the jaw faces
+    /// (stepped soft jaws thicker than the plain plates), so the jaw faces stand clear of the
+    /// stock. `None`: the set grips at the jaw faces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grip_inset: Option<f64>,
 }
@@ -295,8 +297,8 @@ pub struct FixtureConfig {
 /// Soft jaws cut to the part they hold. mm.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JawCut {
-    /// How far the stock's side goes into each jaw past its face, 0 and up: the jaw faces stand
-    /// this far inside the stock (as [`JawSet::grip_inset`], which it takes the place of).
+    /// How far the stock's side goes into each jaw past its grip face, 0 and up; a jaw set's own
+    /// [`JawSet::grip_inset`] counts beside it.
     pub into: f64,
     /// Room left all round the part, 0 and up. 0 is an exact cut.
     #[serde(default)]
@@ -467,7 +469,7 @@ pub struct FixtureUse {
 }
 
 /// Where a fixture holding the stock is joined to it: `point` of the jaws lines up with `to`, along
-/// the jaws and in height. Across them the jaws still close on the stock's sides.
+/// the jaws and in height. Across them the jaws close on the stock's sides unless `across` says where.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StockJoint {
     pub point: JawPoint,
@@ -486,6 +488,11 @@ pub struct StockJoint {
     /// as without one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_grip: bool,
+    /// Where the vise stands across its jaws too, mm from `to` away from the fixed jaw: the face the
+    /// fixed jaw grips with, or the middle line between self-centering jaws. `None`: the jaws close
+    /// on the stock's sides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across: Option<f64>,
 }
 
 /// A point on a vise's jaws to join by.
@@ -582,6 +589,11 @@ pub enum StockAxis {
 pub enum SetupFinding {
     /// The stock sits `grip` mm in the jaws, less than the fixture's `min`.
     GripTooShallow { fixture: String, grip: f64, min: f64 },
+    /// The grip asked for (`grip` mm) is more than the jaws are high (`max`): the stock is held as
+    /// deep as they go, its bottom on their floor (George, 2026-12-23).
+    GripTooDeep { fixture: String, grip: f64, max: f64 },
+    /// The parallels stand `by` mm above the jaws' top: the stock on them is not gripped.
+    ParallelsAboveJaws { fixture: String, by: f64 },
     /// The opening needed is more than the jaws' listed most opening: a warning only, the jaws are
     /// still drawn and checked open to what the stock needs.
     OpeningOutOfRange { fixture: String, needed: f64, max: f64 },
@@ -636,6 +648,12 @@ pub enum SetupFinding {
     /// `fixture` is joined to the part `by` mm off the spot it stands on on `on`, which another
     /// fixture places.
     JointOffStation { fixture: String, on: String, by: f64 },
+    /// The jaw tops of `fixture` stand `by` mm above the top of the stock it holds.
+    JawsAboveStock { fixture: String, by: f64 },
+    /// The jaw tops of `fixture` stand `by` mm above the finished part's top, under the stock's.
+    JawsAbovePart { fixture: String, by: f64 },
+    /// The stock sits `by` mm above the bed of `fixture` with no parallels given to carry it.
+    StockAboveBed { fixture: String, by: f64 },
     /// The setup's template sets its zero on fixtures' named places, and it could not (`why`: a
     /// place the library's fixture no longer has, or fixtures that could not be placed): the setup
     /// was made with the default zero, which nobody has set for this job. Cleared once the zero is
@@ -672,6 +690,19 @@ pub enum SetupFinding {
     /// The soft jaws of `fixture` cut to the part: `what` a person should know. Worked out each
     /// time the jaws are cut, never stored.
     SoftJaws { fixture: String, what: SoftJawNote },
+    /// The part reaches `by` mm past the setup's stock: a typed size smaller than the part, or one
+    /// the part has outgrown. Worked out each time, never stored.
+    PartPastStock { by: f64 },
+    /// The stock is an amount added to the part, but it is not that size now: `has` and `wants` are
+    /// its sizes (mm; length, width and height, or diameter and length), and `why` says what keeps
+    /// it from the new size (the fixtures can't hold it, a feature of the part failed); empty where
+    /// nothing does, in a design whose part changed before stock followed it. Worked out each
+    /// time, never stored.
+    StockBehind { has: Vec<f64>, wants: Vec<f64>, why: String },
+    /// The stock had fallen behind the part before this build opened the design, and went from
+    /// size `from` to `to` (as in `StockBehind`) with the first change to the part. A note, not
+    /// red; saving the setup again takes it off.
+    StockCaughtUp { from: Vec<f64>, to: Vec<f64> },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -687,6 +718,10 @@ pub enum JointMiss {
     Above { by: f64 },
     /// The stock's bottom would be `by` mm under the floor of the jaws.
     UnderFloor { by: f64 },
+    /// Across the jaws, the stock is `by` mm clear of the fixed jaw or wholly past it.
+    OffJaw { by: f64 },
+    /// Across the jaws, a jaw stands `by` mm inside solid stock.
+    InStock { by: f64 },
 }
 
 impl SetupFinding {
@@ -695,11 +730,13 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
             SetupFinding::GripTooShallow { .. }
+            | SetupFinding::GripTooDeep { .. }
+            | SetupFinding::ParallelsAboveJaws { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }
             | SetupFinding::ModelMissing { .. }
@@ -715,8 +752,12 @@ impl SetupFinding {
             | SetupFinding::JointMisses { .. }
             | SetupFinding::JointLost { .. }
             | SetupFinding::JointOffStation { .. }
+            | SetupFinding::JawsAboveStock { .. }
+            | SetupFinding::JawsAbovePart { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
             | SetupFinding::ZeroNotFromTemplate { .. }
+            | SetupFinding::PartPastStock { .. }
+            | SetupFinding::StockBehind { .. }
             | SetupFinding::Other => true,
         }
     }

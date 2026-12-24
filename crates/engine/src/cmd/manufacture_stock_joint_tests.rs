@@ -28,6 +28,8 @@ fn job() -> Session {
     let mut su = s.doc.manufacture.setups[0].clone();
     su.wcs.origin = [0.0; 3];
     su.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    // Typed, so it stays that size when the part changes.
+    su.stock_rule = None;
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
     s
 }
@@ -81,7 +83,7 @@ fn a_joined_vise_goes_with_the_part_and_the_stock() {
     let hash = write_vise(dir.path());
     let mut s = job();
     let on = |s: &mut Session, t: JointTarget| {
-        let joint = StockJoint { point: JawPoint::default(), to: t.to, at: t.at, near: Some(t.near), offset: [0.0; 2], keep_grip: t.keep_grip };
+        let joint = StockJoint { point: JawPoint::default(), to: t.to, at: t.at, near: Some(t.near), offset: [0.0; 2], keep_grip: t.keep_grip, across: None };
         let u = FixtureUse {
             id: String::new(),
             def: vise(&hash),
@@ -142,7 +144,7 @@ fn jaws_joined_past_the_stock_are_said_in_the_form_and_the_vise_is_still_drawn()
     let hash = write_vise(dir.path());
     let s = job();
     let to = ZeroPick::Stock { geometry: ZeroGeometry::Point { name: "+x-y+z".into() } };
-    let joint = StockJoint { point: JawPoint::default(), to, at: [0.0; 3], near: None, offset: [500.0, 0.0], keep_grip: true };
+    let joint = StockJoint { point: JawPoint::default(), to, at: [0.0; 3], near: None, offset: [500.0, 0.0], keep_grip: true, across: None };
     let u =
         FixtureUse { id: String::new(), def: vise(&hash), config: plain(), at: None, offset: None, idle: false, group: None, joined: Some(joint) };
     let made = super::super::manufacture_pick::preview(&s, &json!({"setup": setup(&s).id, "workholding": [u]})).unwrap();
@@ -179,7 +181,7 @@ fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
     let def = vise_with_places(dir.path());
     let mut s = job();
     let t = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap();
-    let joined = Some(StockJoint { point: JawPoint::default(), to: t.to, at: t.at, near: Some(t.near), offset: [0.0; 2], keep_grip: false });
+    let joined = Some(StockJoint { point: JawPoint::default(), to: t.to, at: t.at, near: Some(t.near), offset: [0.0; 2], keep_grip: false, across: None });
     let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
     let id = setup(&s).id.clone();
     run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
@@ -232,6 +234,7 @@ fn two_vises_hold_one_part_each_at_its_own_corner() {
             near: None,
             offset: [along, 0.0],
             keep_grip: true,
+            across: None,
         }),
     };
     run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [on("left", "-x-y+z", 100.0), on("right", "+x-y+z", -100.0)]}));
@@ -252,7 +255,7 @@ fn a_new_setups_zero_on_a_vise_joined_from_another_zero_is_the_vises_own() {
     let def = vise_with_places(dir.path());
     let mut s = job();
     let to = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap().to;
-    let joined = Some(StockJoint { point: JawPoint::default(), to, at: [-300.0, 70.0, 25.0], near: None, offset: [0.0; 2], keep_grip: false });
+    let joined = Some(StockJoint { point: JawPoint::default(), to, at: [-300.0, 70.0, 25.0], near: None, offset: [0.0; 2], keep_grip: false, across: None });
     let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
     let front = json!({"on": "stock", "geometry": {"kind": "face", "name": "-y"}});
     let picks = json!([on_vise("center"), front, on_vise("bed")]);
@@ -270,7 +273,7 @@ fn a_hole_joint_keeps_its_height_when_the_place_sent_is_from_another_zero() {
     // The hole's wall, 15 mm down.
     let t = click(&s, [27.0, 25.0, 0.0], [35.0, 25.0, -15.0]).unwrap().unwrap();
     let joined =
-        Some(StockJoint { point: JawPoint::default(), to: t.to, at: [7.0, 8.0, 900.0], near: Some(t.near), offset: [0.0; 2], keep_grip: false });
+        Some(StockJoint { point: JawPoint::default(), to: t.to, at: [7.0, 8.0, 900.0], near: Some(t.near), offset: [0.0; 2], keep_grip: false, across: None });
     let dir = folder();
     let def = vise(&write_vise(dir.path()));
     let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
@@ -287,7 +290,7 @@ fn jaws_past_a_body_stock_are_said_with_the_setups_warnings() {
     let def = vise(&write_vise(dir.path()));
     let mut s = job();
     let to = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap();
-    let joined = Some(StockJoint { point: JawPoint::default(), to: to.to, at: to.at, near: Some(to.near), offset: [900.0, 0.0], keep_grip: true });
+    let joined = Some(StockJoint { point: JawPoint::default(), to: to.to, at: to.at, near: Some(to.near), offset: [900.0, 0.0], keep_grip: true, across: None });
     let mut su = setup(&s).clone();
     su.stock = Stock::Body { body: "Part".into(), also: vec![] };
     su.workholding = vec![FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined }];
@@ -296,6 +299,31 @@ fn jaws_past_a_body_stock_are_said_with_the_setups_warnings() {
     assert!(now.findings.iter().any(|f| matches!(f, SetupFinding::JointMisses { miss: JointMiss::PastEnd { .. }, .. })), "{:?}", now.findings);
     let lines = crate::cmd::manufacture_output::setup_lines(&now, solidcraft_cam_sheet::DisplayUnits::Inches);
     assert!(lines.iter().any(|l| l.contains("Vise")), "{lines:?}");
+}
+
+/// Jaws that stand above the stock, and stock off the bed with nothing under it, are said with the
+/// setup's warnings by the vise's name.
+#[test]
+fn jaw_and_stock_heights_are_said_with_the_setups_warnings() {
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    let mut su = setup(&job()).clone();
+    let Stock::Box { min, max, .. } = &su.stock else { panic!("a box") };
+    let tall = max[2] - min[2];
+    let lines = |grip: f64, su: &mut Setup| {
+        let mut config = plain();
+        config.grip = Some(grip);
+        su.workholding =
+            vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None }];
+        let now = crate::cmd::manufacture_stock_holding::with_heights(&job(), su.clone());
+        crate::cmd::manufacture_output::setup_lines(&now, solidcraft_cam_sheet::DisplayUnits::Inches)
+    };
+    let high = lines(tall + 2.54, &mut su);
+    assert!(high.iter().any(|l| l.contains("Vise") && l.contains("0.1000\" above the top of the stock")), "{high:?}");
+    let low = lines(2.54, &mut su);
+    assert!(!low.iter().any(|l| l.contains("above the top")), "{low:?}");
+    let found = crate::cmd::manufacture_stock_holding::with_heights(&job(), su).findings;
+    assert!(found.iter().any(|f| matches!(f, SetupFinding::StockAboveBed { .. })), "{found:?}");
 }
 
 /// The jaws' top joined to a point it can't reach with the stock still over the vise's bed: the
@@ -319,4 +347,33 @@ fn a_join_that_would_push_the_stock_into_the_bed_keeps_the_grips_height() {
     assert!(keeps(false, corner("+x+y+z", high)), "the stock's top");
     assert!(keeps(false, corner("-x-y-z", low)), "nothing in the jaws");
     assert!(!keeps(true, corner("-x-y-z", low)), "the stock on the bed");
+}
+
+/// Clearance and retract go over a joined vise where it stands now, not where it stood when the
+/// setup was saved (Felix, 2026-12-24): its bed on the part's top corner, and the part made taller.
+#[test]
+fn clearance_goes_over_a_joined_vise_where_the_part_took_it() {
+    use crate::cmd::manufacture_clear_top::clear_heights;
+    use crate::schema::manufacture_toolpath::StandsHighest;
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    let mut s = job();
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    let to = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap();
+    let point = JawPoint { end: 0, floor: true };
+    let joined = Some(StockJoint { point, to: to.to, at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: false, across: None });
+    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
+    let id = setup(&s).id.clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
+    let top = |s: &Session| {
+        let c = clear_heights(s, &id, None, None, &[], None).unwrap();
+        assert!(c.unread.is_empty(), "{:?}", c.unread);
+        let highest = c.clearance.unwrap();
+        assert_eq!(highest.by, StandsHighest::Fixture);
+        highest.top
+    };
+    let before = top(&s);
+    let block = s.doc.features[0].id;
+    run(&mut s, "timeline.edit", json!({"feature": block, "set": {"height": 24}}));
+    assert!((top(&s) - before - 4.0).abs() < 1e-6, "{} then {}", before, top(&s));
 }

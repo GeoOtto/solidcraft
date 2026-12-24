@@ -200,7 +200,7 @@ fn jaws_on(u: &FixtureUse, stock: &Stock, b: &StockBox, placement: &Placement) -
     let beside = x_at + half <= x_lo || x_at - half >= x_hi;
     let (y_lo, y_hi) = extent(b, y);
     let y_at = y.dot(at.shift);
-    let inset = u.config.cut.map(|c| c.into).or(set.and_then(|s| s.grip_inset)).unwrap_or(0.0);
+    let inset = crate::place::inset_of(u, set);
     let centering = u.def.slide.is_some_and(|s| s.centering);
     // The two faces that touch the stock, along Y. Without a slide, or with the jaws flipped past
     // closed, the opening says nothing: they are where the stock is.
@@ -233,7 +233,7 @@ fn jaws_on(u: &FixtureUse, stock: &Stock, b: &StockBox, placement: &Placement) -
         frame: frame_of(&Rigid3 { x, y, z: Vec3::Z, shift: origin }),
         rise: 0.0,
         width,
-        between: (width - 2.0 * inset).max(0.0),
+        between: (width - 2.0 * crate::place::inside_of(u, set)).max(0.0),
         jaw_width: seat.jaw_width,
         grip,
         to_bed: seat.jaw_height,
@@ -318,6 +318,23 @@ impl StockHolding {
             (by > JAW_TOP_TOL).then(|| JawsAbove { fixture: h.fixture.clone(), over, by })
         };
         self.holds.iter().filter_map(|h| above(h, JawsOver::Stock, stock_top).or_else(|| above(h, JawsOver::Part, part_top?))).collect()
+    }
+
+    /// What to say on the sheet of how high the jaws and the stock stand: the jaws above what they
+    /// hold ([`Self::jaws_above`]), and stock held off the bed with no parallels under it in
+    /// `workholding`. Jaws cut to the part, gripper lips and dovetail jaws carry it themselves.
+    #[must_use]
+    pub fn height_findings(&self, workholding: &[FixtureUse], stock_top: f64, part_top: Option<f64>) -> Vec<SetupFinding> {
+        let above = self.jaws_above(stock_top, part_top).into_iter().map(|JawsAbove { fixture, over, by }| match over {
+            JawsOver::Stock => SetupFinding::JawsAboveStock { fixture, by },
+            JawsOver::Part => SetupFinding::JawsAbovePart { fixture, by },
+        });
+        let on_parallels = |id: &str| workholding.iter().any(|u| u.use_id() == id && u.config.parallels.is_some());
+        let off_bed = self.holds.iter().filter(|h| h.grips.is_plain() && !h.cut_to_part && !on_parallels(&h.fixture)).filter_map(|h| {
+            let by = h.to_bed - h.grip;
+            (by > JAW_TOP_TOL).then(|| SetupFinding::StockAboveBed { fixture: h.fixture.clone(), by })
+        });
+        above.chain(off_bed).collect()
     }
 
     /// Every vise stands square to the tool: no answer below makes sense seen at an angle.

@@ -121,6 +121,8 @@ pub(crate) struct ViewScenes {
     scene_world: Option<drag_layer::SceneWorld>,
     moving_slot: SceneSlot,
     moving_key: u64,
+    /// The playback's scenes ([`crate::manufacture_playback_view::layer`]).
+    pub(crate) play: crate::manufacture_playback_view::scene::PlayScenes,
     body_tris: std::sync::Mutex<std::collections::HashMap<String, crate::gpu::BlockTris>>,
     body_lines: std::sync::Mutex<std::collections::HashMap<String, (u64, std::ops::Range<u32>)>>,
     edge_placements:
@@ -185,6 +187,7 @@ impl ViewScenes {
         std::mem::swap(&mut self.scene_world, &mut vp.scene_world);
         std::mem::swap(&mut self.moving_slot, &mut vp.moving_slot);
         std::mem::swap(&mut self.moving_key, &mut vp.moving_key);
+        std::mem::swap(&mut self.play, &mut vp.play);
         std::mem::swap(&mut self.body_tris, &mut vp.body_tris);
         std::mem::swap(&mut self.body_lines, &mut vp.body_lines);
         std::mem::swap(&mut self.edge_placements, &mut vp.edge_placements);
@@ -440,6 +443,8 @@ pub struct ViewportState {
     scene_world: Option<drag_layer::SceneWorld>,
     moving_slot: SceneSlot,
     moving_key: u64,
+    /// The playback's scenes ([`crate::manufacture_playback_view::layer`]).
+    pub(crate) play: crate::manufacture_playback_view::scene::PlayScenes,
     /// Each shown body the model builds on the CPU: the block of the model scene that holds its
     /// triangles, and the body's index and vertex ranges in it (for whole-body highlights).
     body_tris: std::sync::Mutex<std::collections::HashMap<String, crate::gpu::BlockTris>>,
@@ -2197,7 +2202,8 @@ fn view_settled(app: &mut SolveApp, ctx: &egui::Context, view_proj: [[f32; 4]; 4
     if still < SS_SETTLE {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(SS_SETTLE - still + 0.01));
     }
-    still >= SS_SETTLE
+    // A playback's moving tool draws the view again at every frame, as a moving camera does.
+    still >= SS_SETTLE && !crate::manufacture_playback_view::moving(ctx)
 }
 
 /// How long the view holds still before adaptive supersampling and ambient occlusion draw it at
@@ -11879,6 +11885,7 @@ impl ViewportState {
         self.sketch_key = 0;
         self.hl_key = 0;
         self.lod_patch = None;
+        self.play = Default::default();
         self.sketch_hold.coarse = None;
         self.sketch_hold.stale = false;
         self.drag = None;
@@ -12333,6 +12340,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         let (clip, clip_hatch) = section_clip(app);
         let mut images = crate::ref_images::gpu_images(app);
         images.extend(crate::plugin_screens::gpu_images(app));
+        let play = crate::manufacture_playback_view::layer(app, ui.ctx());
         let frame = Frame {
             selection_all: app.session.all_bodies_selected(),
             hover_body: app.viewport.hover_body.clone(),
@@ -12396,6 +12404,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             moving,
             motions: joint_motions::motions(app),
             ground: joint_motions::ground(app),
+            play,
         };
         match app.viewport.scene_slot() {
             // A tile is its own paint callback: it does not go through the blur's source.
@@ -13690,6 +13699,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     crate::joint_handles::show(app, ui, &painter, &proj);
     paint_lost_sources(app, &painter, &proj);
+    crate::frame_watch::step(app, "view up to the Manufacture overlays");
     crate::manufacture_fixture_view::show(app, ui, &painter);
     crate::manufacture_fixture_library::view(app, ui, &painter, &proj);
     crate::manufacture_stock_view::paint(app, &painter, &proj);
@@ -13707,6 +13717,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_height_view::show(app, ui, &painter, &proj);
     crate::manufacture_table_view::show(app, ui, &painter, &proj);
     crate::manufacture_fixture_build::show(app, ui, &painter, &proj);
+    crate::frame_watch::step(app, "Manufacture overlays");
     overlays(app, &painter, &proj);
     crate::browser::dims_overlay(app, &painter, &proj);
     paint_device_pivot(app, &painter, &proj);
@@ -21018,6 +21029,7 @@ mod tests {
                     moving: None,
                     motions: Default::default(),
                     ground: None,
+                    play: None,
                 };
                 let t0 = std::time::Instant::now();
                 let mut encoder = device.create_command_encoder(&Default::default());

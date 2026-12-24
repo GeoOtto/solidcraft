@@ -17,14 +17,14 @@
     "ui.cam.finding.corner_engagement": "Sharp inside corner: the cutter engages {angle}° here, over the limit, and cuts it anyway.",
     "ui.cam.finding.engagement_over_limit": "Engagement {angle}° is over the {limit}° limit along {length}, cut anyway.",
     "ui.cam.finding.engagement_wider_along": "Cuts {wider}% wider than the typed load along {length}, {worst}% at the worst spot. The feed is slowed there.",
-    "ui.cam.finding.fixture_blocked": "Fixture {fixture} is in the way: {length} of cutting is left out here.",
+    "ui.cam.finding.fixture_blocked": "{fixture} is in the way: {length} is not cut here. Move it, or make Clearance to fixtures smaller.",
     "ui.cam.finding.fixture_unchecked": "Fixture {fixture} was not checked ({reason}): this toolpath may reach it.",
-    "ui.cam.finding.holder_limited": "The holder or shank kept the tool up here: up to {lift} is left above the surface.",
-    "ui.cam.finding.no_entry": "No room for the entry helix (Ø{diameter}): this area is left uncut.",
+    "ui.cam.finding.holder_limited": "Up to {lift} is left here: the holder or shank would touch. Stick the tool out further.",
+    "ui.cam.finding.no_entry": "Not cut: no room to helix in here (it needs a {diameter} hole). Drill a start hole, or use a smaller tool.",
     "ui.cam.finding.other": "The toolpath reported a problem here.",
     "ui.cam.finding.rest_skipped": "Rest roughing: {operation} could not be made, so what it cuts is not counted. This toolpath may cut air.",
-    "ui.cam.finding.too_narrow": "Too narrow for this tool (it needs {needs}): this edge is left uncut.",
-    "ui.cam.finding.unreached": "The floor here could not be reached: it is left uncut.",
+    "ui.cam.finding.too_narrow": "Not cut: too narrow here for this tool, which needs {needs}. Use a smaller tool.",
+    "ui.cam.finding.unreached": "Not cut: the tool can't get to the floor here. Use a smaller tool.",
     "ui.cam.findings_count": "Warnings: {count}",
     "ui.cam.generate": "Generate",
     "ui.cam.generate_lost": "Generating stopped before it finished: generate again.",
@@ -50,6 +50,7 @@
     "ui.cam.move.retract": "Retract",
     "ui.cam.post_waits_generate": "Wait for the toolpaths being generated to finish.",
     "ui.cam.show_toolpaths": "Hidden: click to show while selected",
+    "ui.cam.still_ending": "Stopped. The computer is still finishing the step it was on: {time}",
     "ui.cam.stop_generate": "Stop",
     "ui.cam.toolpath_failed": "Toolpath not made: {error}"
   },
@@ -104,6 +105,7 @@
     "ui.cam.move.retract": "سحب",
     "ui.cam.post_waits_generate": "انتظر حتى ينتهي توليد مسارات الأداة.",
     "ui.cam.show_toolpaths": "إظهار مسارات الأداة",
+    "ui.cam.still_ending": "توقف. لا يزال الكمبيوتر ينهي الخطوة التي كان يعمل عليها: {time}",
     "ui.cam.stop_generate": "إيقاف",
     "ui.cam.toolpath_failed": "لم يُنشأ مسار الأداة: {error}"
   },
@@ -158,6 +160,7 @@
     "ui.cam.move.retract": "Rückzug",
     "ui.cam.post_waits_generate": "Warte, bis die Werkzeugwege fertig erzeugt sind.",
     "ui.cam.show_toolpaths": "Werkzeugwege einblenden",
+    "ui.cam.still_ending": "Angehalten. Der Computer beendet noch den laufenden Schritt: {time}",
     "ui.cam.stop_generate": "Stopp",
     "ui.cam.toolpath_failed": "Werkzeugweg nicht erzeugt: {error}"
   },
@@ -212,6 +215,7 @@
     "ui.cam.move.retract": "נסיגה",
     "ui.cam.post_waits_generate": "המתן לסיום יצירת מסלולי הכלי.",
     "ui.cam.show_toolpaths": "הצגת מסלולי כלי",
+    "ui.cam.still_ending": "נעצר. המחשב עדיין מסיים את השלב שבו היה: {time}",
     "ui.cam.stop_generate": "עצור",
     "ui.cam.toolpath_failed": "מסלול הכלי לא נוצר: {error}"
   },
@@ -266,6 +270,7 @@
     "ui.cam.move.retract": "退避",
     "ui.cam.post_waits_generate": "ツールパスの生成が終わるまでお待ちください。",
     "ui.cam.show_toolpaths": "ツールパスを表示",
+    "ui.cam.still_ending": "停止しました。コンピューターは処理中のステップをまだ終えています: {time}",
     "ui.cam.stop_generate": "停止",
     "ui.cam.toolpath_failed": "ツールパスを作成できません: {error}"
   },
@@ -320,6 +325,7 @@
     "ui.cam.move.retract": "후퇴",
     "ui.cam.post_waits_generate": "공구 경로 생성이 끝날 때까지 기다리세요.",
     "ui.cam.show_toolpaths": "공구 경로 표시",
+    "ui.cam.still_ending": "중지됨. 컴퓨터가 진행 중이던 단계를 아직 마치는 중입니다: {time}",
     "ui.cam.stop_generate": "중지",
     "ui.cam.toolpath_failed": "공구 경로를 만들지 못했습니다: {error}"
   },
@@ -374,6 +380,7 @@
     "ui.cam.move.retract": "Rút dao",
     "ui.cam.post_waits_generate": "Chờ tạo xong các đường chạy dao.",
     "ui.cam.show_toolpaths": "Hiện đường chạy dao",
+    "ui.cam.still_ending": "Đã dừng. Máy tính vẫn đang hoàn tất bước đang làm: {time}",
     "ui.cam.stop_generate": "Dừng",
     "ui.cam.toolpath_failed": "Chưa tạo được đường chạy dao: {error}"
   },
@@ -428,6 +435,7 @@
     "ui.cam.move.retract": "退刀",
     "ui.cam.post_waits_generate": "请等待刀具路径生成完成。",
     "ui.cam.show_toolpaths": "显示刀具路径",
+    "ui.cam.still_ending": "已停止。计算机仍在完成当时的步骤：{time}",
     "ui.cam.stop_generate": "停止",
     "ui.cam.toolpath_failed": "未生成刀具路径：{error}"
   }

@@ -188,6 +188,10 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        // Measured to the nearest face of the part, which in a thin floor or beside a wall is not
+        // the one the tool came in by: a plunge .750 in through a floor stood .250 from one, and
+        // was said as .250 deep (SurfCAM row 215).
+        K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. } => format!("at least {} deep", length_words(e.depth, units)),
         _ => format!("{} deep", length_words(e.depth, units)),
     };
     let into = match kind {
@@ -676,6 +680,11 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     m.setup(id)
         .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
         .map(|x| super::manufacture_stock_joint::with_misses(s, x))
+        .map(|x| super::manufacture_stock_holding::with_heights(s, x))
+        .map(|mut x| {
+            x.findings.extend(super::manufacture_stock_follow::stock_finding(s, &x));
+            x
+        })
         .ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
@@ -765,6 +774,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
+                FindingKind::LeftUncut { why, lengths } => format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units))),
                 // Work the toolpath left undone, in the words the setup sheet uses (Paul's 2-10865
                 // look-alike, 2026-12-19: a probe's left-out cycle read "a finding this version
                 // does not know").
@@ -797,6 +807,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     length_in(*flutes, units)
                 ),
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
+                FindingKind::DrillsIntoFixture { fixture, depth } => {
+                    format!("{op}: the tool goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
+                }
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
@@ -1328,7 +1341,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // responsibility for what gets sent out"): what once held it is said in red at the top.
     let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
-    // is written, since the person asked it to stop.
+    // is written, since the person asked it to stop. Said first, then asked ([`OutputStep::Writing`]).
+    (w.progress)(OutputStep::Writing);
     if (w.cancel)() {
         unchecked.push("stopped before the program was written".into());
         let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
@@ -1539,7 +1553,7 @@ impl OutputJob {
     }
 
     pub fn run(mut self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
-        let cancel = || stop.load(std::sync::atomic::Ordering::Relaxed);
+        let cancel = || stop.load(std::sync::atomic::Ordering::SeqCst);
         let w = Watch { cancel: &cancel, progress };
         if self.command == "cam.post" { post_with(&mut self.session, &self.params, &w) } else { simulate_with(&mut self.session, &self.params, &w) }
     }
@@ -1555,6 +1569,10 @@ pub enum OutputStep {
     /// Checking operation `operation` (named), the `done + 1`th of `of`, against the part and
     /// fixtures.
     Part { done: usize, of: usize, operation: String },
+    /// Writing the program and its sheet. Said just before a stop is asked for the last time: one
+    /// asked for before this was said writes nothing, so a window that hasn't heard it may say so
+    /// without waiting for the answer.
+    Writing,
 }
 
 /// How a run is asked to stop and told what is happening.

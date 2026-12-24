@@ -1197,8 +1197,6 @@ mod tests {
         }
     }
 
-    /// Sides a hair apart, a shared corner, regions that touch at one place and a loop the wrong
-    /// way round are left to the kernel.
     /// Sides a few millionths of a millimetre long came of corners that miss each other by a hair:
     /// the kernel refuses an outline with one, and 3D Adaptive then cut the level in passes half as
     /// wide (2026-12-23).
@@ -1229,6 +1227,8 @@ mod tests {
         }
     }
 
+    /// Sides a hair apart, a shared corner, regions that touch at one place and a loop the wrong
+    /// way round are left to the kernel.
     #[test]
     fn what_cannot_be_combined_surely_is_none() {
         let plate = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Region2 { outer: rect(x0, y0, x1, y1), holes: vec![] }];

@@ -670,6 +670,8 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
             call(other);
         }
         SetupFinding::GripTooShallow { fixture, .. }
+        | SetupFinding::GripTooDeep { fixture, .. }
+        | SetupFinding::ParallelsAboveJaws { fixture, .. }
         | SetupFinding::OpeningOutOfRange { fixture, .. }
         | SetupFinding::TenonDoesNotFit { fixture, .. }
         | SetupFinding::ModelMissing { fixture, .. }
@@ -682,6 +684,9 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::ParallelsLeftOut { fixture }
         | SetupFinding::JointMisses { fixture, .. }
         | SetupFinding::JointLost { fixture, .. }
+        | SetupFinding::JawsAboveStock { fixture, .. }
+        | SetupFinding::JawsAbovePart { fixture, .. }
+        | SetupFinding::StockAboveBed { fixture, .. }
         | SetupFinding::OffsetDiffersFromFixture { fixture, .. }
         | SetupFinding::SoftJaws { fixture, .. } => call(fixture),
         // These name fixtures the setup does not hold, or none.
@@ -693,6 +698,9 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::OperationsNotFollowed { .. }
         | SetupFinding::ZeroFollowed { .. }
         | SetupFinding::OffsetPlaceDropped { .. }
+        | SetupFinding::PartPastStock { .. }
+        | SetupFinding::StockBehind { .. }
+        | SetupFinding::StockCaughtUp { .. }
         | SetupFinding::Other => {}
     }
     out
@@ -706,6 +714,21 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::GripTooShallow { fixture, grip, min } => (
             "grip_too_shallow",
             format!("{fixture}: the stock sits only {} in the jaws (at least {})", length(*grip, units, true), length(*min, units, true)),
+        ),
+        SetupFinding::GripTooDeep { fixture, grip, max } => (
+            "grip_too_deep",
+            format!(
+                "{fixture}: the grip asked for is {}, but the jaws are only {} high: the stock is held that deep",
+                length(*grip, units, true),
+                length(*max, units, true)
+            ),
+        ),
+        SetupFinding::ParallelsAboveJaws { fixture, by } if *by < 0.001 => {
+            ("parallels_above_jaws", format!("{fixture}: the parallels are as high as the jaws, so nothing grips the stock"))
+        }
+        SetupFinding::ParallelsAboveJaws { fixture, by } => (
+            "parallels_above_jaws",
+            format!("{fixture}: the parallels stand {} above the jaws, so nothing grips the stock", length(*by, units, true)),
         ),
         SetupFinding::OpeningOutOfRange { fixture, needed, max } => (
             "opening_out_of_range",
@@ -763,10 +786,22 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             match miss {
                 JointMiss::PastEnd { by } => format!("{fixture}: joined past the end of the stock, its jaws are {} clear of it", length(*by, units, true)),
                 JointMiss::Above { by } => format!("{fixture}: joined too low, the stock is {} above its jaws", length(*by, units, true)),
+                JointMiss::OffJaw { by } => format!("{fixture}: joined off the stock, a jaw is {} from it", length(*by, units, true)),
+                JointMiss::InStock { by } => format!("{fixture}: joined too far across, a jaw is {} inside the stock", length(*by, units, true)),
                 JointMiss::UnderFloor { by } => {
                     format!("{fixture}: joined too high, the stock would go {} into the floor of the vise", length(*by, units, true))
                 }
             },
+        ),
+        SetupFinding::JawsAboveStock { fixture, by } => {
+            ("jaws_above_stock", format!("{fixture}: its jaws stand {} above the top of the stock", length(*by, units, true)))
+        }
+        SetupFinding::JawsAbovePart { fixture, by } => {
+            ("jaws_above_part", format!("{fixture}: its jaws stand {} above the top of the finished part", length(*by, units, true)))
+        }
+        SetupFinding::StockAboveBed { fixture, by } => (
+            "stock_above_bed",
+            format!("{fixture}: the stock sits {} above the vise bed: put parallels that high under it", length(*by, units, true)),
         ),
         SetupFinding::JointLost { fixture, why } => {
             ("joint_lost", format!("{fixture}: what it is joined to can't be found ({why}), so it is where it last was: join it again"))
@@ -800,6 +835,16 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             ("operations_not_followed", format!("{} toolpath(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
         SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
+        SetupFinding::PartPastStock { by } => {
+            ("part_past_stock", format!("The part sticks out of the stock by {}: check the stock's size", length(*by, units, true)))
+        }
+        SetupFinding::StockBehind { has, wants, why } => {
+            let why = if why.is_empty() { "update the stock".to_string() } else { why.clone() };
+            ("stock_behind", format!("The stock is {}, the part now wants {}: {why}", size(has, units), size(wants, units)))
+        }
+        SetupFinding::StockCaughtUp { from, to } => {
+            ("stock_caught_up", format!("Stock sized again to the part: {} to {}", size(from, units), size(to, units)))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -966,6 +1011,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::LeftUncut { why, lengths } => {
+            ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
         FindingKind::ProbeEmptyFixture => {
             ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())
         }
@@ -991,6 +1039,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ),
         ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
+        FindingKind::DrillsIntoFixture { fixture, depth } => (
+            "drills_into_fixture",
+            format!("The tool goes {} into {fixture} {place}: stop it higher or move the fixture", length(*depth, units, true)),
+        ),
+        FindingKind::FixtureBlocked { fixture, length: run } if *run <= 0.0 => {
+            ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place}"))
+        }
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
         }
@@ -1080,6 +1135,11 @@ fn length(mm: f64, units: SheetUnits, unit: bool) -> String {
         return "?".to_string();
     }
     if unit { units.write(|u| length_one(mm, u, true)) } else { length_one(mm, units.first, false) }
+}
+
+/// Sizes as the shop writes them: `4.5" x 2.25" x 1"`.
+fn size(mm: &[f64], units: SheetUnits) -> String {
+    mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
 }
 
 fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {

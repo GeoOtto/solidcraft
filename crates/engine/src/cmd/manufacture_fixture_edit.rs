@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+pub use solidcraft_cam_fixture::edit::seat_centered;
 use solidcraft_cam_fixture::edit::{self, FlatFace, HoleAxis};
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
 use solidcraft_doc::manufacture::model::{FixtureDef, FixtureKind, FixtureLibrary};

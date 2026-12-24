@@ -8,12 +8,14 @@
 use std::path::Path;
 
 use solidcraft_cam_fixture::holding::{HoldNote, StockHolding, stock_holding as holding_of};
-use solidcraft_cam_fixture::{StockBox, place};
-use solidcraft_doc::manufacture::model::{FixtureUse, PartRole, Setup};
+use solidcraft_cam_fixture::{StockBox, place, stock_bounds};
+use solidcraft_doc::manufacture::model::{FixtureUse, PartRole, Setup, Stock};
 use solidcraft_math::{Rigid3, Vec3};
 
+use super::manufacture::{part_bounds, stock_box};
 use super::manufacture_fixture_keepout::{SAME_FRAME, box_of};
 use super::manufacture_fixture_solids::{FixtureSolids, solids_where};
+use crate::Session;
 
 /// What holds the stock of `setup`, in the frame `wcs_to_frame` leads to. The arguments are
 /// [`super::manufacture_fixture_keepout::fixture_keepout`]'s. Only the models of the fixtures
@@ -52,6 +54,23 @@ pub fn stock_holding(
     let v = |c: [f64; 4]| Vec3::new(c[0], c[1], c[2]);
     let [x, y, z, shift] = *wcs_to_frame;
     out.in_frame(&Rigid3 { x: v(x), y: v(y), z: v(z), shift: v(shift) })
+}
+
+/// `setup` with how high its jaws and stock stand said in its findings, for Post and the sheet: by
+/// the library's jaw heights, as the setup form warns while it is made.
+pub(crate) fn with_heights(s: &Session, mut setup: Setup) -> Setup {
+    if setup.workholding.is_empty() {
+        return setup;
+    }
+    let boxed = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.placement", s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
+    };
+    let (Ok(placed), Ok((_, top))) = (place(&setup.workholding, &setup.stock, boxed), stock_bounds(&setup.stock, boxed)) else { return setup };
+    let part = part_bounds("cam.setup.placement", s, &setup.wcs, &setup.part_bodies).ok().map(|(_, max)| max[2]);
+    let held = holding_of(&setup.workholding, &setup.stock, boxed, &placed);
+    setup.findings.extend(held.height_findings(&setup.workholding, top[2], part));
+    setup
 }
 
 /// The highest point of `u`'s jaws in the setup's WCS, from their models: the bodies the library

@@ -3060,6 +3060,27 @@ fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work(
     }
 }
 
+/// Two checks of one toolpath cut in pieces of other sizes find the same hits at the same places. A
+/// piece that starts inside a move does not know how deep the piece before found it, and once a hit
+/// is known a pose is not measured when it goes no more than a quarter of the tolerance past it: so
+/// the depth of a move that gouges, and its clearance with it, may differ by that much and the
+/// search's resolution, and how many cells were searched by any number. Nothing else may.
+fn same_findings(a: &PartReport, b: &PartReport, options: &PartCheckOptions, what: &str) {
+    let within = |x: f64, y: f64| (x - y).abs() <= options.tolerance / 4.0 + options.resolution;
+    assert_eq!(a.events.len(), b.events.len(), "{what}");
+    for (x, y) in a.events.iter().zip(&b.events) {
+        assert!(within(x.depth, y.depth), "{what}: {x:?} against {y:?}");
+        assert_eq!(SimEvent { depth: 0.0, ..x.clone() }, SimEvent { depth: 0.0, ..y.clone() }, "{what}");
+    }
+    assert_eq!(a.min_clearance.len(), b.min_clearance.len(), "{what}");
+    for (m, (x, y)) in a.min_clearance.iter().zip(&b.min_clearance).enumerate() {
+        let gouges = b.events.iter().any(|e| e.move_index == m && e.kind == EventKind::Gouge);
+        let same = if let (true, Some(x), Some(y)) = (gouges, x, y) { within(*x, *y) } else { x == y };
+        assert!(same, "{what}: move {m}, {x:?} against {y:?}");
+    }
+    assert_eq!((a.truncated, a.cancelled, &a.left_out), (b.truncated, b.cancelled, &b.left_out), "{what}");
+}
+
 #[test]
 fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     use solidcraft_cam_par::with_threads;
@@ -3088,18 +3109,21 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
         let one = check_part(&t, &ball, Some(&part), Some(&jaw), &opts).unwrap();
         assert!(one.events.len() >= 5 && !one.cancelled, "{one:?}");
         assert_eq!(one.truncated, max_events == 5);
-        for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
-            let r = with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap();
-            // (How many looks it took goes by where the pieces end, as a stretch cleared at once
-            // ends there too, never by how many cores had them.)
-            let again =
-                with_threads(cores + 1, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap();
-            assert_eq!(again, r, "pieces of {per_piece} poses on {cores} cores and one more");
-            let r = PartReport { cells_searched: one.cells_searched, ..r };
-            assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
+        for cores in [1, 2, 3, 4, 7] {
+            let r = with_threads(cores, || check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false)).unwrap();
+            assert_eq!(r, one, "{cores} cores, at most {max_events} events");
         }
-        let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
-        assert_eq!(PartReport { cells_searched: one.cells_searched, ..r }, one);
+        for (cores, per_piece) in [(2, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
+            let run = |cores: usize| {
+                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap()
+            };
+            let r = run(cores);
+            assert_eq!(r, run(1), "pieces of {per_piece} poses on {cores} cores and one");
+            // (Past the cap which are listed goes by depth, so by a hair of it.)
+            if max_events == 1000 {
+                same_findings(&r, &one, &opts, &format!("pieces of {per_piece} poses"));
+            }
+        }
     }
     // Stopped before it starts: nothing is checked and it says so.
     let r = check_part_on_cores(&t, &ball, Some(&part), None, &PartCheckOptions::default(), &|| true).unwrap();
@@ -5225,6 +5249,39 @@ fn a_column_through_a_boss_and_the_plate_under_it_is_one_run() {
             assert!(col[0].0.abs() < 0.05 && (col[runs - 1].1 - 36.0).abs() < 0.05, "{col:?}");
         }
     }
+}
+
+/// George, 2026-12-24: reading a casting as the stock was 7 s of a 12 s Flow finish. A column is
+/// read from its middle out: where the ball and the block really are, in a few looks each.
+#[test]
+fn a_solid_s_columns_are_read_right_in_a_few_looks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Dome(BoxSolid, AtomicUsize);
+    impl Obstacle for Dome {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            // The block with a ball of radius 300 on it for its top.
+            Ok(self.0.signed_distance(p)?.max((p - Vec3::new(75.0, 50.0, -250.0)).len() - 300.0))
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            (self.0.min, self.0.max)
+        }
+    }
+    let solid = Dome(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(150.0, 100.0, 60.0) }, AtomicUsize::new(0));
+    let frame = Rigid3::frame(Vec3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let s = DexelStock::from_solid(&solid, &frame, [-1.0, -1.0, -1.0], [151.0, 101.0, 61.0], 1.0, &|| false).unwrap().unwrap();
+    let (nx, ny) = s.dims();
+    for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+        let ((x, y), col) = (s.center(i, j), s.column(i, j));
+        if !(x > 0.0 && x < 150.0 && y > 0.0 && y < 100.0) {
+            assert!(col.is_empty(), "({x}, {y}): {col:?}");
+            continue;
+        }
+        let top = (300.0_f64 * 300.0 - (x - 75.0) * (x - 75.0) - (y - 50.0) * (y - 50.0)).sqrt() - 250.0;
+        assert!(col.len() == 1 && col[0].0.abs() <= 0.02 && (col[0].1 - top).abs() <= 0.02, "({x}, {y}): {col:?}, not 0 to {top}");
+    }
+    let looks = solid.1.load(Ordering::Relaxed) as f64 / (nx * ny) as f64;
+    assert!(looks < 15.0, "{looks} looks a column");
 }
 
 /// The length of `picture`'s lines, and of the ones that stand upright.

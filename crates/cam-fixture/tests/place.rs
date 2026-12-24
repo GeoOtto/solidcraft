@@ -506,7 +506,6 @@ fn parallels_that_cannot_be_are_refused() {
     let mut both = with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0);
     both.grip = Some(20.0);
     for c in [
-        with_parallels(QuarterTurn::R0, 40.0, 3.0, 5.0),
         with_parallels(QuarterTurn::R0, 0.0, 3.0, 5.0),
         with_parallels(QuarterTurn::R0, 20.0, -3.0, 5.0),
         with_parallels(QuarterTurn::R0, 20.0, 3.0, f64::NAN),
@@ -521,6 +520,23 @@ fn parallels_that_cannot_be_are_refused() {
     assert!(solidcraft_cam_fixture::check_fixture(&v).is_err());
     v.configs[0].grip = None;
     assert!(solidcraft_cam_fixture::check_fixture(&v).is_ok());
+}
+
+/// George, 2026-12-23: a grip deeper than the jaws draws the vise at the deepest it can hold, and
+/// says so; parallels as high as the jaws or higher lift the stock off them, and say so.
+#[test]
+fn a_grip_or_parallels_the_jaws_have_no_room_for_are_placed_and_said() {
+    let full = place(&[uses(vise(), config(QuarterTurn::R0, None))], &stock(), None).unwrap();
+    let deep = place(&[uses(vise(), config(QuarterTurn::R0, Some(41.5)))], &stock(), None).unwrap();
+    assert_eq!((&deep.bodies, deep.fixtures[0].grip), (&full.bodies, Some(40.0)));
+    assert_eq!(deep.findings, vec![SetupFinding::GripTooDeep { fixture: "vise".into(), grip: 41.5, max: 40.0 }]);
+    let at_most = place(&[uses(vise(), config(QuarterTurn::R0, Some(40.0)))], &stock(), None).unwrap();
+    assert!(at_most.findings.is_empty(), "{:?}", at_most.findings);
+    for (high, by) in [(40.0, 0.0), (45.0, 5.0)] {
+        let p = place(&[uses(vise(), with_parallels(QuarterTurn::R0, high, 3.0, 5.0))], &stock(), None).unwrap();
+        assert_eq!(p.findings, vec![SetupFinding::ParallelsAboveJaws { fixture: "vise".into(), by }]);
+        assert!((p.parallels[0].max[2] - solidcraft_cam_fixture::stock_bounds(&stock(), None).unwrap().0[2]).abs() < EPS, "under the stock");
+    }
 }
 
 #[test]
@@ -810,8 +826,29 @@ fn gripper_lips_set_back_from_the_jaw_faces_close_on_the_stock() {
     // The plain jaws keep the least grip: 5 mm is less than 10.
     let plain = place(&[uses(lipped(false), config(QuarterTurn::R0, Some(5.0)))], &stock(), None).unwrap();
     assert!(plain.findings.iter().any(|f| matches!(f, SetupFinding::GripTooShallow { .. })), "{:?}", plain.findings);
-    // A set-back below 0, or not a number, is refused in the library.
-    for bad in [-1.0, f64::NAN] {
+    // Stepped soft jaws whose grip faces stand 3.7 mm forward of the plain jaw faces (George's
+    // V562M, 2026-12-20): the jaws open 7.4 mm wider than the stock, still centered on it.
+    let mut soft = lipped(true);
+    if let Some(g) = soft.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
+        g.grip_inset = Some(-3.7);
+    }
+    assert!(solidcraft_cam_fixture::check_fixture(&soft).is_ok());
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    let r = place(&[uses(soft, c)], &stock(), None).unwrap();
+    assert!((r.fixtures[0].opening.unwrap() - 67.4).abs() < EPS);
+    assert_frame(&r.fixtures[0].frame, [40.0, 30.0, -75.0], X);
+    assert_frame(body(&r, "GripFixed"), [40.0, 30.0 - 8.7, -75.0], X);
+    let mut far = lipped(true);
+    if let Some(g) = far.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
+        g.grip_inset = Some(-80.0);
+    }
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    let w = place(&[uses(far, c)], &stock(), None).unwrap();
+    assert!(w.findings.iter().any(|f| matches!(f, SetupFinding::OpeningOutOfRange { .. })), "{:?}", w.findings);
+    // A set-back that is not a number, or past any jaw, is refused in the library.
+    for bad in [f64::NAN, 1.0e9] {
         let mut v = lipped(false);
         if let Some(g) = v.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
             g.grip_inset = Some(bad);
@@ -1230,7 +1267,7 @@ fn vises_that_stand_on_each_other_are_refused_by_name() {
 
 fn joined(end: i8, floor: bool, at: [f64; 3], offset: [f64; 2]) -> StockJoint {
     let to = ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name: "+z".into(), at } };
-    StockJoint { point: JawPoint { end, floor }, to, at, near: None, offset, keep_grip: false }
+    StockJoint { point: JawPoint { end, floor }, to, at, near: None, offset, keep_grip: false, across: None }
 }
 
 /// A vise with jaws 100 mm wide.
@@ -1334,4 +1371,77 @@ fn a_ray_says_how_far_along_the_jaws_it_passes() {
     assert!((along_line(line, [35.0, 9.0, 100.0], [0.0, 0.0, -2.0]).unwrap() - 25.0).abs() < 1e-9);
     assert!((along_line(line, [150.0, 5.0, 100.0], [-1.0, 0.0, -1.0]).unwrap() - 40.0).abs() < 1e-9);
     assert_eq!(along_line(line, [0.0, 0.0, 9.0], [1.0, 0.0, 0.0]), None, "along the line itself");
+}
+
+/// Soft jaws standing 15 mm forward of the plain jaws (the shop's 5OL1540CM blanks) touch the
+/// stock with their own faces, and cut to the part go in from there.
+#[test]
+fn soft_jaws_standing_forward_are_cut_from_their_own_faces() {
+    let mut v = vise();
+    v.jaw_sets[0].grip_inset = Some(-15.0);
+    let mut c = FixtureConfig { jaw_set: Some("soft".into()), ..config(QuarterTurn::R0, None) };
+    let opening = |c: &FixtureConfig| place(&[uses(v.clone(), c.clone())], &stock(), None).unwrap().fixtures[0].opening.unwrap();
+    assert!((opening(&c) - 90.0).abs() < EPS, "60 wide stock and 15 a side");
+    c.cut = Some(solidcraft_cam_model::JawCut { into: 5.0, clearance: 0.0, to: None });
+    assert!((opening(&c) - 80.0).abs() < EPS, "5 further in on each side");
+    // The jaws meet when what stands inside the stock takes up its width: their set-back faces
+    // and the cut together, and never less for faces standing forward.
+    let meet = |inset: f64, into: f64| {
+        let mut v = vise();
+        v.jaw_sets[0].grip_inset = Some(inset);
+        let cut = Some(solidcraft_cam_model::JawCut { into, clearance: 0.0, to: None });
+        let p = place(&[uses(v, FixtureConfig { cut, ..c.clone() })], &stock(), None).unwrap();
+        p.findings.iter().any(|f| matches!(f, SetupFinding::SoftJaws { what: solidcraft_cam_model::SoftJawNote::TooFarIn { .. }, .. }))
+    };
+    assert!(!meet(10.0, 15.0) && meet(10.0, 25.0) && meet(-15.0, 35.0));
+}
+
+#[test]
+fn a_joint_can_say_where_the_vise_stands_across_its_jaws_too() {
+    // The stock's sides across the jaws are Y 0 and 60, the fixed jaw's at 60 (its slide runs -Y).
+    let at = |def: FixtureDef, y: f64, across: f64, opening: Opening, stock: &Stock| {
+        let mut config = config(QuarterTurn::R0, None);
+        config.opening = opening;
+        let joined = Some(StockJoint { keep_grip: true, across: Some(across), ..joined(0, false, [200.0, y, 0.0], [0.0; 2]) });
+        let u = FixtureUse { joined, ..uses(def, config) };
+        let p = place(&[u], stock, None).unwrap();
+        let misses = p.findings.iter().filter_map(|f| if let SetupFinding::JointMisses { miss, .. } = f { Some(*miss) } else { None }).collect::<Vec<_>>();
+        (p.fixtures[0].frame.origin[1], p.fixtures[0].opening.unwrap(), misses)
+    };
+    let auto = place(&[uses(wide_vise(), config(QuarterTurn::R0, None))], &long_stock(), None).unwrap().fixtures[0].clone();
+    let (was, width) = (auto.frame.origin[1], auto.opening.unwrap());
+    let sigma = vise().slide.unwrap().axis[1].signum();
+    let fixed = if sigma > 0.0 { 0.0 } else { 60.0 };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    // On the fixed jaw's own side: just as it is placed by itself.
+    let (y, open, misses) = at(wide_vise(), fixed, 0.0, Opening::ToStock, &long_stock());
+    assert!(near(y, was) && near(open, width) && misses.is_empty(), "{y} {open} {misses:?}");
+    // 10 mm further from the fixed jaw: the vise moves that way, and its jaw is inside a box.
+    let (y, open, misses) = at(wide_vise(), fixed, 10.0, Opening::ToStock, &long_stock());
+    assert!(near(y, was + 10.0 * sigma) && near(open, width - 10.0), "{y} {open}");
+    assert!(matches!(misses[..], [JointMiss::InStock { by }] if near(by, 10.0)), "{misses:?}");
+    // Back off it, and wholly past it: drawn, and said.
+    let (_, _, misses) = at(wide_vise(), fixed, -5.0, Opening::ToStock, &long_stock());
+    assert!(matches!(misses[..], [JointMiss::OffJaw { by }] if near(by, 5.0)), "{misses:?}");
+    let (_, open, misses) = at(wide_vise(), fixed, 80.0, Opening::ToStock, &long_stock());
+    assert!(near(open, width) && matches!(misses[..], [JointMiss::OffJaw { by }] if near(by, 20.0)), "{open} {misses:?}");
+    // A casting narrower where the jaws are: the opening typed for it is taken as it is.
+    let body = Stock::Body { body: "Casting".into(), also: vec![] };
+    let sized = |across: f64, def: FixtureDef| {
+        let mut config = config(QuarterTurn::R0, None);
+        config.opening = Opening::Value { mm: 20.0 };
+        let j = StockJoint { keep_grip: true, across: Some(across), ..joined(0, false, [200.0, fixed, 0.0], [0.0; 2]) };
+        place(&[FixtureUse { joined: Some(j), ..uses(def, config) }], &body, Some(([0.0, 0.0, -30.0], [400.0, 60.0, 0.0]))).unwrap()
+    };
+    let p = sized(15.0, wide_vise());
+    assert!(p.findings.is_empty() && near(p.fixtures[0].opening.unwrap(), 20.0), "{:?}", p.findings);
+    assert!(near(p.fixtures[0].frame.origin[1], was + 15.0 * sigma));
+    // A self-centering vise: its middle goes there, the jaws close until the far side stops them.
+    let mut centering = wide_vise();
+    centering.slide.as_mut().unwrap().centering = true;
+    let (_, open, misses) = at(centering.clone(), 30.0, 0.0, Opening::ToStock, &long_stock());
+    assert!(near(open, width) && misses.is_empty(), "{open} {misses:?}");
+    let (_, open, misses) = at(centering.clone(), 30.0, 4.0, Opening::ToStock, &long_stock());
+    assert!(near(open, width + 8.0) && matches!(misses[..], [JointMiss::OffJaw { by }] if near(by, 8.0)), "{open} {misses:?}");
+    assert!(sized(25.0, centering).findings.is_empty());
 }

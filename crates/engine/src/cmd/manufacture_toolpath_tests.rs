@@ -204,6 +204,82 @@ fn a_picked_floor_open_on_two_sides_is_cut_off_both() {
 }
 
 #[test]
+fn two_picked_floors_at_two_heights_are_each_cut_to_their_own() {
+    // The bottom is one height for every pick: the higher floor was cut out down to it.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 12, "corner": [35, 10, 8], "operation": "cut", "targets": ["Part"]}));
+    let up = |z: f64| move |f: &FaceSurface| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - z).abs() < 1e-9);
+    let picks = [face_named(&s, up(15.0)), face_named(&s, up(8.0))];
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": picks, "passes": passes(20.0, 8.0)}));
+    let found = findings_of(&mut s, &op);
+    assert_eq!(
+        found.iter().map(|(kind, _)| kind.as_str()).filter(|k| ["left_uncut", "pick_left_out", "not_made"].contains(k)).count(),
+        1,
+        "{found:?}"
+    );
+    let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    let at =
+        |z: f64| cuts.iter().filter(|m| (m.to[2] - z).abs() < 1e-9).map(|m| m.to[0]).fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+    let (low, high) = (at(8.0), at(15.0));
+    // The two are 25 apart; the deep one is passed at 15 on no level of its own.
+    assert!((low.0 - high.0 - 25.0).abs() < 1e-3 && (low.1 - high.1 - 25.0).abs() < 1e-3, "{low:?} {high:?}");
+}
+
+#[test]
+fn a_picked_floor_over_the_bottom_is_never_cut_below() {
+    // SurfCAM row 215 (2026-12-24): the floor in the middle of the part picked for a 2D Adaptive
+    // from outside, the bottom below it. That cleared the middle opening to the bottom, .75 in
+    // under the finished floor, and left the outside. Such a floor is the part that stays: the
+    // same cut as with the part's top picked. Cleared from inside, it stops at the floor, in red.
+    let closed = plate();
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    for (mut s, setup) in [closed, (s, setup)] {
+        let up = |z: f64| move |f: &FaceSurface| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - z).abs() < 1e-9);
+        let (floor, top) = (face_named(&s, up(15.0)), face_named(&s, up(20.0)));
+        let mut cut = |strategy: &str, face: &str, bottom: f64, outside: bool| -> (Vec<Finding>, Vec<Move>) {
+            let mut kind = json!({"kind": "three_axis", "strategy": strategy, "faces": [face], "passes": passes(20.0, bottom)});
+            if strategy == "adaptive2d" {
+                kind["optimal_load"] = json!(1.0);
+                kind["from_outside"] = json!(outside);
+            }
+            let op = add_op(&mut s, &setup, kind);
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let found = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+            (found, moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect())
+        };
+        let low = |cuts: &[Move]| cuts.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+        let (found, round_floor) = cut("adaptive2d", &floor, 5.0, true);
+        let (_, round_top) = cut("adaptive2d", &top, 5.0, true);
+        assert!(!round_floor.is_empty() && low(&round_floor) == 5.0, "the outside is cut to the bottom");
+        // Nowhere over the part, but for what the top picked cuts as well.
+        let spread = |cuts: &[Move], axis: usize| cuts.iter().map(|m| m.to[axis]).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let inner: Vec<_> = (0..2).map(|a| spread(&round_top, a)).map(|(a, b)| (a + 14.0, b - 14.0)).collect();
+        let over = |cuts: &[Move]| cuts.iter().filter(|m| m.to[2] < 20.0 && (0..2).all(|a| m.to[a] > inner[a].0 && m.to[a] < inner[a].1)).count();
+        assert_eq!((over(&round_top), over(&round_floor)), (0, 0));
+        let red: Vec<_> = found.iter().filter(|f| matches!(f.kind, FindingKind::PickLeftOut { .. } | FindingKind::LeftUncut { .. })).collect();
+        assert!(red.is_empty(), "{red:?}");
+        let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("leaves that floor"));
+        assert_eq!(found.iter().filter(|f| said(f)).count(), 1, "{found:?}");
+        // From inside: to the floor and no deeper, however deep the bottom.
+        for strategy in ["adaptive2d", "pocket2d"] {
+            let (at_floor, on) = cut(strategy, &floor, 15.0, false);
+            let (below, deep) = cut(strategy, &floor, 5.0, false);
+            assert_eq!((low(&on), low(&deep)), (15.0, 15.0), "{strategy}");
+            assert_eq!(on.len(), deep.len(), "{strategy}: the same cut");
+            let held = |found: &[Finding]| {
+                found.iter().filter(|f| matches!(&f.kind, FindingKind::LeftUncut { lengths, .. } if *lengths == [5.0, 15.0])).count()
+            };
+            assert_eq!((held(&at_floor), held(&below)), (0, 1), "{strategy}: {below:?}");
+        }
+    }
+}
+
+#[test]
 fn a_picked_floor_is_cleared_straight_across_its_holes_and_round_its_boss() {
     // The 13.75 round SurfCAM part (2026-12-23): a 2D Pocket picked by its floor kept every hole
     // in that floor as a wall, so a post of stock stood over each one, not drilled yet, and
@@ -499,6 +575,64 @@ fn adaptive_from_outside_names_a_mesh_part_body_it_cannot_keep_off_in_red() {
 }
 
 #[test]
+fn a_floor_is_cut_into_only_where_the_bottom_is_set_from_it() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let absolute = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    // Each way to say how deep, and how low it cuts, with the red lines it gives.
+    let mut cut = |bottom: f64, stock: f64, from: Option<f64>| -> (f64, usize, usize) {
+        let mut p = passes(20.0, bottom);
+        p["axial_stock_to_leave"] = json!(stock);
+        if let Some(offset) = from {
+            let bottom = json!({"from": {"kind": "face", "face": floor}, "offset": offset});
+            p["height_refs"] = json!({"top": absolute(20.0), "bottom": bottom, "clearance": absolute(35.0), "retract": absolute(25.0)});
+        }
+        let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}));
+        let found = findings_of(&mut s, &op);
+        let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+        let count = |k: &str| found.iter().filter(|(kind, _)| kind == k).count();
+        assert!(count("pick_left_out") + count("not_made") == 0, "{found:?}");
+        (low, count("left_uncut"), count("part_not_kept"))
+    };
+    assert_eq!(cut(14.75, 0.0, None), (15.0, 1, 0), "typed below it: stops at the floor");
+    assert_eq!(cut(14.75, 0.0, Some(-0.25)), (14.75, 0, 1), "set below that very floor: cut, and said");
+    // With stock left on the floor, what counts is where the cut ends.
+    assert_eq!(cut(15.0, 0.5, None), (15.5, 0, 0));
+    assert_eq!(cut(14.5, 0.5, None), (15.0, 0, 0));
+    assert_eq!(cut(14.0, 0.5, None), (15.5, 1, 0));
+
+    // On a tilted plane the floor and the bottom are both heights in that plane.
+    run(&mut s, "solid.box", json!({"length": 20, "width": 5, "height": 12, "corner": [20, 0, 2], "operation": "cut", "targets": ["Part"]}));
+    let side = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.y < -0.99 && (point.y - 5.0).abs() < 1e-9));
+    let op = add_op(&mut s, &setup, positional(json!({"strategy": "pocket2d", "faces": [side], "passes": passes(0.0, -8.0)})));
+    let found = findings_of(&mut s, &op);
+    assert_eq!(found.iter().filter(|(kind, _)| kind == "left_uncut").count(), 1, "{found:?}");
+    assert_eq!(moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), -5.0);
+}
+
+#[test]
+fn from_outside_each_picked_floor_is_judged_by_its_own_height() {
+    // A step on the part's side at the bottom, and the middle pocket's floor over it: the step is
+    // cleared with the outside, the middle floor stays.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 15, "width": 50, "height": 15, "corner": [50, -5, 5], "operation": "cut", "targets": ["Part"]}));
+    let step = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 5.0).abs() < 1e-9));
+    let middle = floor_face(&s);
+    for faces in [[&step, &middle], [&middle, &step]] {
+        let kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": faces, "optimal_load": 1.0, "from_outside": true, "passes": passes(20.0, 5.0)});
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        assert!(!found.iter().any(|(k, _)| ["pick_left_out", "left_uncut", "not_made"].contains(&k.as_str())), "{found:?}");
+        let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+        let within = |x: (f64, f64), y: (f64, f64)| {
+            cuts.iter().filter(|m| m.to[2] < 20.0 && m.to[0] > x.0 && m.to[0] < x.1 && m.to[1] > y.0 && m.to[1] < y.1).count()
+        };
+        assert!(within((53.0, 60.0), (5.0, 35.0)) > 0, "the step is cut");
+        assert_eq!(within((1.0, 49.0), (1.0, 39.0)), 0, "nothing over the part");
+    }
+}
+
+#[test]
 fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_changes() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
@@ -649,6 +783,24 @@ fn a_tool_that_does_not_fit_the_picks_is_told_before_generate_and_by_it() {
         let refused = g["generated"][0]["findings"].to_string().contains("does not fit anywhere in the picked area");
         assert_eq!(refused, !fits, "{tool}: {g}");
     }
+}
+
+/// Whole loops picked with Open chain on are told the same as with it off: a hole on its inside,
+/// where the 10 mm tool doesn't go in, and the outline round the part, where nothing is too narrow.
+#[test]
+fn a_whole_loop_is_told_a_tool_too_big_with_open_chain_on_too() {
+    let (mut s, setup) = block_with_openings(&[]);
+    run(&mut s, "solid.cylinder", json!({"radius": 4, "height": 30, "base": [38, 25, -2], "operation": "cut", "targets": ["Part"]}));
+    let hole = edge_where(&s, |p| p.z.abs() < 1e-6 && ((p.x - 38.0).hypot(p.y - 25.0) - 4.0).abs() < 1e-6);
+    let round = level_edge_at(&s, 0.0, 0.0);
+    let said = |edges: &[&String], side: &str, open: bool| {
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(25.4, 0.0), "side": side, "open_chain": open});
+        picks_fit(&s, &setup, None, "T1", &serde_json::from_value(kind).unwrap())
+    };
+    let closed = said(&[&hole], "inside", false).unwrap();
+    assert!(closed.shut.is_some_and(|(n, wide)| n == 1 && (wide - 8.0).abs() < 0.01), "{closed:?}");
+    assert_eq!(said(&[&hole], "outside", true), Some(closed));
+    assert!(said(&[&round], "outside", true).is_none_or(|f| f.shut.is_none()), "one side of the outline is an open run");
 }
 
 /// One click on a bore's round edge clears the bore (Fusion comparison part 3's center roughing,
@@ -891,6 +1043,25 @@ fn one_operations_stop_stops_it_alone() {
     let made = done.answer.unwrap();
     assert_eq!(made["generated"][0]["operation"], json!(b), "{made}");
     assert!(shown_toolpaths(&s).iter().all(|t| t.operation != a));
+}
+
+/// A stopped worker minutes from hearing its stop doesn't hold up the next Generate of the same
+/// toolpath (George, 2026-12-24), and its end frees only what it still holds itself.
+#[test]
+fn a_toolpath_let_go_of_can_be_made_by_the_next() {
+    const UID: u64 = u64::MAX - 7;
+    let ops = ["one".to_string()];
+    let (deaf, other) = (Making::start(UID, "one").unwrap(), Making::start(UID, "two").unwrap());
+    assert!(Making::start(UID, "one").is_none(), "made once at a time");
+    let_go_of(UID - 1, &ops);
+    assert!(Making::start(UID, "one").is_none(), "another design's");
+    let_go_of(UID, &ops);
+    let next = Making::start(UID, "one").expect("free");
+    assert!(Making::start(UID, "two").is_none(), "not let go of");
+    drop(deaf);
+    assert!(Making::start(UID, "one").is_none(), "the next one's own");
+    drop((next, other));
+    assert!(Making::start(UID, "one").is_some());
 }
 
 #[test]
@@ -2028,6 +2199,7 @@ fn the_rest_roughing_after_an_operation_depends_on_it_and_is_made_with_it() {
 
 #[test]
 fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_after_its_sources() {
+    use crate::cmd::manufacture_generate_order::{Standing, waits_for};
     let (mut s, setup) = boss();
     let first = add_op(&mut s, &setup, boss_rough(false));
     let other = add_op(&mut s, &setup, boss_rough(false));
@@ -2041,25 +2213,58 @@ fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_aft
     let alone = add_op(&mut s, third["setup"].as_str().unwrap(), boss_rough(false));
     let ops = [first.clone(), other.clone(), rest.clone(), later.clone(), alone.clone()];
     let mfg = &s.doc.manufacture;
-    assert_eq!(waves(mfg, &ops), [vec![0, 1, 4], vec![2], vec![3]]);
+    // Each starts once those it reads are made: the third setup's never waits, and the rest starts
+    // while it still runs (George, 2026-12-24: a Drill waited for a toolpath it doesn't read).
+    let ready = |order: &Order, done: &[usize], running: &[usize]| {
+        let mut now = Standing::new(5);
+        for &i in done.iter().chain(running) {
+            now.started[i] = true;
+        }
+        for &i in done {
+            now.done[i] = true;
+        }
+        order.ready(&now)
+    };
+    let order = Order::of(mfg, &ops, None);
+    assert_eq!(ready(&order, &[], &[]), [0, 1, 4]);
+    assert!(ready(&order, &[0], &[1, 4]).is_empty(), "the rest reads both before it");
+    assert_eq!(ready(&order, &[0, 1], &[4]), [2]);
+    assert_eq!(ready(&order, &[0, 1, 2], &[4]), [3]);
+    // What a row says it waits for: what it reads and is not made yet, else nothing.
+    assert_eq!(waits_for(&s, &rest, &ops[1..]), Some(other.clone()));
+    assert_eq!(waits_for(&s, &later, &ops[4..]), None);
+    assert_eq!(waits_for(&s, &alone, &ops), None);
     // Asked in another order, still after what each reads; and alone, nothing to wait for.
     let backwards: Vec<String> = ops.iter().rev().cloned().collect();
-    assert_eq!(waves(mfg, &backwards), [vec![0, 3, 4], vec![2], vec![1]]);
-    assert_eq!(waves(mfg, std::slice::from_ref(&later)), [vec![0]]);
-    assert!(waves(mfg, &[]).is_empty());
-    // One asked for first is made before the others, after what it reads; every one is still made
-    // once, and one that isn't asked for changes nothing.
-    let first = waves_first(mfg, &ops, Some(&ops[4]));
-    assert_eq!(first[0], [4]);
-    let last = waves_first(mfg, &ops, Some(&ops[3]));
-    let place = |w: &[Vec<usize>], i: usize| w.iter().position(|v| v.contains(&i)).unwrap();
-    assert!(place(&last, 2) < place(&last, 3), "after what it reads: {last:?}");
-    for w in [&first, &last] {
-        let mut all: Vec<usize> = w.iter().flatten().copied().collect();
-        all.sort_unstable();
-        assert_eq!(all, [0, 1, 2, 3, 4], "{w:?}");
+    assert_eq!(ready(&Order::of(mfg, &backwards, None), &[], &[]), [0, 3, 4]);
+    // One asked for first is made before the others start, after what it reads; one that isn't
+    // asked for changes nothing.
+    let first = Order::of(mfg, &ops, Some(&ops[4]));
+    assert_eq!((ready(&first, &[], &[]), ready(&first, &[], &[4])), (vec![4], vec![]));
+    assert_eq!(ready(&first, &[4], &[]), [0, 1]);
+    assert_eq!(ready(&Order::of(mfg, &ops, Some(&ops[3])), &[], &[]), [0, 1]);
+    assert_eq!(ready(&Order::of(mfg, &ops, Some("gone")), &[], &[]), [0, 1, 4]);
+    // Run on any number of cores: each made once, after what it reads, never more cores in use than
+    // there are, and one that panics keeps none of the others waiting.
+    for (cores, panics) in [(1, None), (2, None), (7, None), (1, Some(1)), (4, Some(0))] {
+        let made = std::sync::Mutex::new(Vec::new());
+        let used = std::sync::atomic::AtomicUsize::new(0);
+        order.run(cores, &|i, share| {
+            assert!(used.fetch_add(share, Ordering::SeqCst) + share <= cores, "{cores} cores");
+            std::thread::sleep(std::time::Duration::from_millis(if i == 4 { 20 } else { 2 }));
+            made.lock().unwrap().push(i);
+            used.fetch_sub(share, Ordering::SeqCst);
+            assert!(panics != Some(i), "one that fails badly");
+        });
+        let made = made.into_inner().unwrap();
+        let at = |i: usize| made.iter().position(|m| *m == i).unwrap();
+        assert_eq!(made.len(), 5, "{made:?}");
+        assert!(at(2) > at(0).max(at(1)) && at(3) > at(2), "{cores} cores: {made:?}");
+        if cores == 7 {
+            assert!(at(3) < at(4), "the long one kept nobody waiting: {made:?}");
+        }
     }
-    assert_eq!(waves_first(mfg, &ops, Some("gone")), waves(mfg, &ops));
+    Order::of(mfg, &[], None).run(4, &|_, _| panic!("nothing to make"));
     // A bore waits for the operations before it in its setup, inside or round a boss: it comes down
     // from the stock they leave over it.
     let (mut s, setup) = plate();
@@ -2081,7 +2286,12 @@ fn operations_that_read_none_of_one_another_are_made_side_by_side_and_a_rest_aft
     };
     let inside = bore(&mut s, true);
     let outside = bore(&mut s, false);
-    assert_eq!(waves(&s.doc.manufacture, &[drill, inside, outside]), [vec![0], vec![1], vec![2]]);
+    let order = Order::of(&s.doc.manufacture, &[drill, inside, outside], None);
+    let mut now = Standing::new(3);
+    for i in 0..3 {
+        assert_eq!(order.ready(&now), [i]);
+        (now.started[i], now.done[i]) = (true, true);
+    }
 }
 
 #[test]
@@ -3191,7 +3401,7 @@ fn a_hole_into_a_countersink_below_reads_its_opening_and_a_cross_bore_under_a_po
     assert_eq!(g.holes[1].open_depth, 25.0, "{:?}", g.holes[1]);
     assert_eq!(g.holes[2].open_depth, 0.0, "{:?}", g.holes[2]);
     // A 118° Ø6.8 drill's point (2.04) past each floor: only the countersunk hole goes unnamed.
-    let found = drill::through_findings(&g.holes, point, 0.0, true);
+    let found = drill::through_findings(&g.holes, point, 0.0);
     let at: Vec<[f64; 2]> = found.iter().map(|f| [f.at[0], f.at[1]]).collect();
     assert_eq!(at, vec![[45.0, 20.0], [20.0, 12.0]], "{found:?}");
     assert!(found.iter().all(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("blind hole"))), "{found:?}");

@@ -169,8 +169,11 @@ impl FinishAfterJob {
         let mut tabs_left = false;
         let passes = match strategy_of(&op.kind)? {
             Strategy::Pocket2d { faces, passes, rest: false } => {
-                let read = floor_picks(&self.st, bodies, &frame, tool, faces, false, passes.bottom + passes.axial_stock_to_leave);
-                if !read.left_out.is_empty() {
+                let read = floor_picks(&self.st, bodies, &frame, tool, faces, false, passes);
+                // A floor over the bottom is cut to its own height, not to this one.
+                let over =
+                    read.heights.iter().flatten().any(|z| solidcraft_cam_toolpath::floor_over(*z, solidcraft_cam_toolpath::lowest_cut(passes)));
+                if !read.left_out.is_empty() || over {
                     return None;
                 }
                 for (r, sides) in read.regions.iter().zip(&read.floors) {

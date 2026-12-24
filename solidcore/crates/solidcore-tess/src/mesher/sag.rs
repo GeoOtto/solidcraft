@@ -96,8 +96,10 @@ pub(crate) fn refine(s: &super::poles::Face, tol: f64, poles: &Poles, fixed: &[V
         split_side(tris, &mut sides, edge, vertex);
     }
     let mut queue: Vec<u32> = (0..tris.len() as u32).rev().collect();
+    let mut looked = 0_usize;
     while let Some(ti) = queue.pop() {
-        if uv.len() >= limit {
+        looked += 1;
+        if uv.len() >= limit || (looked.is_multiple_of(crate::par::LOOK_EVERY) && crate::par::stopped()) {
             return Refinement { capped: true, pos, displaced };
         }
         let Some(&t) = tris.get(ti as usize) else { continue };

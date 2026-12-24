@@ -506,6 +506,7 @@ fn comparison_frame(scene: GpuScene, cam: &Camera, width: u32, height: u32, key:
         moving: None,
         motions: Default::default(),
         ground: None,
+        play: None,
         occlusion: false,
         coarse_lod_px: None,
         edge_px: crate::view::EDGE_PX,

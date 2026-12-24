@@ -13,6 +13,8 @@ use solidcraft_doc::manufacture_print::PrintCrop;
 
 use super::CommandSpec;
 #[cfg(not(target_arch = "wasm32"))]
+use super::print_progress::{self, PRINT_STOPPED, PrintStep};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::EngineError;
 use crate::params::bad;
 use crate::schema::print_features::{PrintRead, PrintReadParams};
@@ -93,17 +95,43 @@ fn stamps(path: &str, scan_spans: Option<&str>) -> Stamps {
 /// same bytes. The error is the one `print.read` would give.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_ahead(path: &str, scan_spans: Option<&str>) -> std::result::Result<(), String> {
+    keep_reading(path, scan_spans).map(|_| ())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn keep_reading(path: &str, scan_spans: Option<&str>) -> std::result::Result<std::sync::Arc<Reading>, String> {
     // An older reading never outlives a read that fails (Vera on #585).
     if let Ok(mut last) = READ_AHEAD.lock() {
         *last = None;
     }
+    print_progress::step(PrintStep::Opening);
     let stamped = stamps(path, scan_spans);
     let (bytes, spans) = read_files(path, scan_spans)?;
-    let reading = parse(&bytes, spans.as_ref())?;
+    let reading = std::sync::Arc::new(parse(&bytes, spans.as_ref())?);
     if let Ok(mut last) = READ_AHEAD.lock() {
-        *last = Some((path.to_owned(), scan_spans.map(str::to_owned), stamped, std::sync::Arc::new(reading)));
+        *last = Some((path.to_owned(), scan_spans.map(str::to_owned), stamped, std::sync::Arc::clone(&reading)));
     }
-    Ok(())
+    Ok(reading)
+}
+
+/// [`read_ahead`], then what it says matched to the model on `copy`, a scratch copy of the
+/// session: `print.read` of the same print in the same unit right after takes both, so only the
+/// notes are put on while the window waits.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_ahead_for(mut copy: Session, path: &str, scan_spans: Option<&str>, units: Option<&str>) -> std::result::Result<(), String> {
+    let reading = keep_reading(path, scan_spans)?;
+    if print_progress::stopped() {
+        return Err(PRINT_STOPPED.to_owned());
+    }
+    let mut request = json!({"path": path});
+    if let Some(units) = units {
+        request["units"] = json!(units);
+    }
+    let request: PrintReadParams = serde_json::from_value(request).map_err(|e| e.to_string())?;
+    let (params, ..) = place_params(&reading, request);
+    // A match that fails here fails the same way in `print.read`, which says why.
+    let _ = super::print_features::match_ahead(&mut copy, &params);
+    if print_progress::stopped() { Err(PRINT_STOPPED.to_owned()) } else { Ok(()) }
 }
 
 /// The print's bytes and, when given, its spans file's text with its name, both capped.
@@ -142,10 +170,22 @@ pub(super) fn sha256(bytes: &[u8]) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn parse(bytes: &[u8], spans_file: Option<&(String, String)>) -> std::result::Result<Reading, String> {
     use solidcraft_io::print_callouts::print_callouts;
-    use solidcraft_io::print_read::{page_pictures, read_print_text};
+    use solidcraft_io::print_read::{page_pictures, read_print_text_with};
     use solidcraft_io::print_scan::{parse_scan_spans, scan_page};
 
-    let mut text = read_print_text(bytes).map_err(|e| format!("the print could not be read: {e}"))?;
+    // The pages are read on a thread of their own, so the progress goes along by hand.
+    let progress = print_progress::current();
+    let page = |page: usize, of: usize| {
+        progress.as_ref().is_none_or(|p| {
+            p.set(PrintStep::Page { page, of });
+            !p.stopped()
+        })
+    };
+    let read = read_print_text_with(bytes, &page);
+    if print_progress::stopped() {
+        return Err(PRINT_STOPPED.to_owned());
+    }
+    let mut text = read.map_err(|e| format!("the print could not be read: {e}"))?;
     let mut scanned: Vec<Scanned> = Vec::new();
     if let Some((file, raw)) = spans_file {
         let spans = parse_scan_spans(raw).map_err(|e| format!("{file}: {e}"))?;
@@ -201,16 +241,43 @@ fn parse(bytes: &[u8], spans_file: Option<&(String, String)>) -> std::result::Re
     })
 }
 
+/// What `print.to_model` is asked for a reading, and the print's file name, part and revision.
+#[cfg(not(target_arch = "wasm32"))]
+fn place_params(reading: &Reading, request: PrintReadParams) -> (Value, String, String, Option<String>) {
+    let file = std::path::Path::new(&request.path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| request.path.clone());
+    let (number, revision) = part_from_file(&file);
+    let number = request.part.unwrap_or(number);
+    let revision = request.revision.or(revision);
+    let sha = reading.sha.clone();
+    let pages: Vec<Value> = reading
+        .pages
+        .iter()
+        .map(|(number, width, height)| json!({"number": number, "width_mm": width, "height_mm": height, "scan": reading.scan_pages.contains(number)}))
+        .collect();
+    let mut params = json!({
+        "callouts": reading.callouts,
+        "pages": pages,
+        "part": {"number": number, "revision": revision, "name": request.name},
+        "print": {"file": file, "sha256": sha},
+    });
+    if let Some(units) = request.units {
+        params["units"] = json!(units);
+    }
+    if let Some(bodies) = request.bodies {
+        params["bodies"] = json!(bodies);
+    }
+    (params, file, number, revision)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
     use solidcraft_io::print_crop::crop_rect;
 
-    let path = std::path::Path::new(&request.path);
     // The reading done ahead on a worker, when it is of these very files: the same length and
     // modified time take it without reading the files again here (a 50 MB scan would pause the
     // window); else the files are read, and their SHA-256 must match, or they are read now.
-    let ahead = READ_AHEAD.lock().ok().and_then(|mut last| last.take());
-    let ahead = ahead.filter(|(p, sp, _, _)| *p == request.path && *sp == request.scan_spans);
+    let of_these = |ahead: &mut Ahead| ahead.0 == request.path && ahead.1 == request.scan_spans;
+    let ahead = READ_AHEAD.lock().ok().and_then(|mut last| last.take_if(of_these));
     let reading = match ahead {
         Some((_, _, stamped, reading))
             if stamped.0.is_some()
@@ -231,30 +298,9 @@ fn read_and_place(s: &mut Session, request: PrintReadParams) -> Result<Value> {
             }
         }
     };
-    let (scan_pages, scanned, callouts) = (&reading.scan_pages, &reading.scanned, &reading.callouts);
-    let callouts_read = callouts.len();
-    let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| request.path.clone());
-    let (number, revision) = part_from_file(&file);
-    let number = request.part.unwrap_or(number);
-    let revision = request.revision.or(revision);
-    let sha = reading.sha.clone();
-    let pages: Vec<Value> = reading
-        .pages
-        .iter()
-        .map(|(number, width, height)| json!({"number": number, "width_mm": width, "height_mm": height, "scan": scan_pages.contains(number)}))
-        .collect();
-    let mut params = json!({
-        "callouts": callouts,
-        "pages": pages,
-        "part": {"number": number, "revision": revision, "name": request.name},
-        "print": {"file": file, "sha256": sha},
-    });
-    if let Some(units) = request.units {
-        params["units"] = json!(units);
-    }
-    if let Some(bodies) = request.bodies {
-        params["bodies"] = json!(bodies);
-    }
+    let (params, file, number, revision) = place_params(&reading, request);
+    let (scan_pages, scanned) = (&reading.scan_pages, &reading.scanned);
+    let callouts_read = reading.callouts.len();
     let placed = s.execute("print.to_model", &params)?;
 
     // Each scan row's crop of the picture it was read off: which picture and which pixels, so
