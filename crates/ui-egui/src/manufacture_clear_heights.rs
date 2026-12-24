@@ -1,0 +1,173 @@
+//! The clearance and retract an operation's form fills in: above the part, the stock and the
+//! fixtures by themselves (George, 2026-12-23: as much as possible is set by the stock, the tool
+//! and the fixture). The engine says what stands highest (`clear_heights`), beside the window,
+//! since it reads the fixture library on the shared drive and the stock the toolpaths before it
+//! leave. A height the person typed stays, and one below what stands there says so.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use solidcraft_engine::cmd::manufacture_clear_top::{ClearAsk, begin_clear_heights};
+use solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made;
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::schema::manufacture_toolpath::{ClearHeights, Highest, StandsHighest, StockRead};
+
+use crate::{SolveApp, length_input};
+
+/// Heights this close (mm) are the same: less than the boxes show.
+const SAME: f64 = 2e-3;
+
+/// How long the form's toolpath waits for its heights before it is made with the ones it has.
+const WAIT_FOR_HEIGHTS: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What an answer was asked for: asked again when one of these changes.
+#[derive(Clone, Debug, PartialEq)]
+struct Asked {
+    ask: ClearAsk,
+    design: u64,
+    folder: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct Waiting {
+    asked: Asked,
+    /// [`toolpaths_made`] as it was asked.
+    made: u64,
+    since: web_time::Instant,
+    slot: Arc<OnceLock<Option<ClearHeights>>>,
+    _stop: Arc<StopWhenDropped>,
+}
+
+/// Stops the thread once no form waits for it: another question, or the form closed.
+#[derive(Debug)]
+struct StopWhenDropped(Arc<AtomicBool>);
+
+impl Drop for StopWhenDropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The last answer and what it was asked for, and the question being asked now.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Held {
+    asked: Option<Asked>,
+    made: u64,
+    answer: Option<ClearHeights>,
+    waiting: Option<Waiting>,
+    /// The form's toolpath is made, or being made, from the heights as they are.
+    pub(crate) in_use: bool,
+}
+
+impl Held {
+    pub(crate) fn answer(&self) -> Option<&ClearHeights> {
+        self.answer.as_ref()
+    }
+
+    /// How much longer the form's toolpath should wait for the heights being read: made before they
+    /// are in, it would be made a second time.
+    pub(crate) fn wait(&self) -> Option<std::time::Duration> {
+        let left = WAIT_FOR_HEIGHTS.checked_sub(self.waiting.as_ref()?.since.elapsed())?;
+        (!left.is_zero()).then_some(left)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_answer(&mut self, answer: ClearHeights) {
+        self.answer = Some(answer);
+    }
+
+    /// Ask for `ask` once each time what it depends on changes. With `ctx` a thread works it out
+    /// and wakes the form; without it (and in the browser) the answer is there at once. Returns
+    /// whether a new answer came in. The last answer of the same setup stays until then.
+    pub(crate) fn read_once(&mut self, app: &SolveApp, ctx: Option<&egui::Context>, ask: ClearAsk) -> bool {
+        let asked = Asked { ask, design: app.session.doc_revision(), folder: app.session.cam_fixture_folder.clone() };
+        let mut came = false;
+        if let Some(w) = self.waiting.take() {
+            if let Some(answer) = w.slot.get().filter(|_| w.asked == asked) {
+                came = true;
+                (self.asked, self.made, self.answer) = (Some(w.asked), w.made, answer.clone());
+            } else if w.asked == asked {
+                self.waiting = Some(w);
+                return false;
+            }
+        }
+        let same_frame = |a: &Asked| a.ask.setup == asked.ask.setup && a.ask.work_plane == asked.ask.work_plane;
+        if !self.asked.as_ref().is_some_and(same_frame) {
+            self.answer = None;
+        }
+        // The stock left is known once the toolpaths before it are made. It is never over the raw
+        // stock, so it only brings the retract down: no reason to make a good toolpath again. It is
+        // asked when something else in the form changes.
+        let made = toolpaths_made();
+        let for_now = !self.in_use && self.answer.as_ref().is_some_and(|a| a.stock == StockRead::RawForNow) && self.made != made;
+        if self.asked.as_ref() == Some(&asked) && !for_now {
+            return came;
+        }
+        let job = begin_clear_heights(&app.session, &asked.ask);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ctx) = ctx {
+            let stop = Arc::new(AtomicBool::new(false));
+            let set = Arc::clone(&stop);
+            if let Some(slot) = crate::manufacture_shop_feeds::beside(ctx, move || job.run(&set).ok()) {
+                self.waiting = Some(Waiting { asked, made, since: web_time::Instant::now(), slot, _stop: Arc::new(StopWhenDropped(stop)) });
+            } else {
+                // As many as may run are out: asked again shortly.
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            return came;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
+        let answer = job.run(&AtomicBool::new(false)).ok();
+        (self.asked, self.made, self.answer) = (Some(asked), made, answer);
+        true
+    }
+}
+
+/// The height `above` over what stands highest, never lower than the toolpath itself keeps over
+/// the fixtures.
+pub(crate) fn height(over: &Highest, above: f64) -> f64 {
+    (over.top + above).max(over.at_least.unwrap_or(f64::NEG_INFINITY))
+}
+
+/// What `h` is, in words that end "above ..." and "below ...".
+fn thing(h: &Highest) -> String {
+    match h.by {
+        StandsHighest::Part => tr!("ui.cam_op_stands_part").to_string(),
+        StandsHighest::Stock => tr!("ui.cam_op_stands_stock").to_string(),
+        StandsHighest::Fixture => h.fixture_name.clone().or_else(|| h.fixture.clone()).unwrap_or_else(|| tr!("ui.cam_op_stands_fixture").to_string()),
+    }
+}
+
+/// `tip` and what the box's height was set by, for its hover.
+pub(crate) fn hover(tip: &str, over: Option<&Highest>, retract_of: Option<&ClearHeights>) -> String {
+    let mut lines = vec![tip.to_string()];
+    if let Some(h) = over {
+        lines.push(match (h.by, retract_of.map(|c| c.stock)) {
+            (StandsHighest::Stock, Some(StockRead::Left)) => tr!("ui.cam_op_above_stock_left").to_string(),
+            (StandsHighest::Stock, Some(StockRead::RawForNow)) => tr!("ui.cam_op_above_stock_for_now").to_string(),
+            _ => tr!("ui.cam_op_above", thing = &thing(h)).to_string(),
+        });
+    }
+    if let Some(h) = retract_of.and_then(|c| c.ignored.as_ref()) {
+        lines.push(tr!("ui.cam_op_above_ignored", thing = &thing(h)).to_string());
+    }
+    lines.join("\n")
+}
+
+/// The warning under a height of `at` that is not over what stands there.
+pub(crate) fn below(doc: &Document, at: f64, over: &Highest) -> Option<String> {
+    let short = over.top - at;
+    (short > SAME).then(|| tr!("ui.cam_op_height_below", thing = &thing(over), by = &length_input::shown(doc, short)).to_string())
+}
+
+/// The line for what the heights leave out, and why (its hover).
+pub(crate) fn unread(c: &ClearHeights) -> Option<(String, String)> {
+    if c.unread.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = c.unread.iter().map(|u| if u.name == "stock" { tr!("ui.cam_op_stands_stock") } else { u.name.as_str() }).collect();
+    names.dedup();
+    let why: Vec<String> = c.unread.iter().map(|u| format!("{}: {}", u.name, u.why)).collect();
+    Some((tr!("ui.cam_op_heights_unread", names = &names.join(", ")).to_string(), why.join("\n")))
+}

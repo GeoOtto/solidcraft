@@ -19,7 +19,7 @@ fn parts(text: &str) -> (String, String, Option<u32>, String, Option<(char, u32)
 
 #[test]
 fn names_in_the_standard() {
-    assert_eq!(parts("7501-201.a_OP50-2B"), ("7501-201.a".into(), "50".into(), Some(2), "B".into(), None));
+    assert_eq!(parts("1234-501.a_OP50-2B"), ("1234-501.a".into(), "50".into(), Some(2), "B".into(), None));
     assert_eq!(parts("00STD-4800-0004_OP50-1A"), ("00STD-4800-0004".into(), "50".into(), Some(1), "A".into(), None));
     assert_eq!(parts("x_OP50-1AR3"), ("x".into(), "50".into(), Some(1), "A".into(), Some(('R', 3))));
     // A trailing number makes the letter before it the try's: revision D, rough try 2.
@@ -57,7 +57,7 @@ fn warnings_for_tries_and_missing_pieces() {
     let p = parse_program_name("OP50A");
     assert!(p.warnings.iter().any(|w| w.contains("no part number")));
     assert!(p.warnings.iter().any(|w| w.contains("no stage")));
-    assert!(parse_program_name("7501-201.a_OP50-2B").warnings.is_empty());
+    assert!(parse_program_name("1234-501.a_OP50-2B").warnings.is_empty());
 }
 
 /// O + op x 100 + stage, five digits; no stage is 1.
@@ -69,7 +69,7 @@ fn program_numbers_by_georges_rule() {
     assert_eq!(o_number("110", Some(1)).map(o_word), Ok("O11001".into()));
     assert_eq!(o_number("50", None).map(o_word), Ok("O05001".into()));
     // A fixture uses its own op: FX50_OP10-1A.
-    let fx = name("7501-201.a-FX50_OP10-1A");
+    let fx = name("1234-501.a-FX50_OP10-1A");
     assert_eq!(o_number(&fx.op, fx.stage).map(o_word), Ok("O01001".into()));
     // Flagged, never cut short (ProShop issue #14).
     assert!(o_number("1000", Some(1)).expect_err("too big").contains("set it by hand"));
@@ -105,18 +105,18 @@ fn a_jobs_programs_never_share_a_number() {
 
 #[test]
 fn fixture_programs() {
-    assert!(is_fixture_program("7501-201.a-FX50_OP10-1A"));
-    assert!(is_fixture_program("7501-201.a-FX50.2_OP10-1A"));
+    assert!(is_fixture_program("1234-501.a-FX50_OP10-1A"));
+    assert!(is_fixture_program("1234-501.a-FX50.2_OP10-1A"));
     assert!(is_fixture_program("FX-0123_OP10A"));
     assert!(is_fixture_program("vise Fixture plate OP10"));
-    assert!(!is_fixture_program("7501-201.a_OP50-2B"));
+    assert!(!is_fixture_program("1234-501.a_OP50-2B"));
     assert!(!is_fixture_program("FXA-200_OP50-1A"), "FX inside a word is not the mark");
     assert!(!is_fixture_program("x_OP50-1A FX"), "a mark after the op is not the fixture's");
 }
 
 #[test]
 fn safe_file_stems() {
-    assert_eq!(file_stem("7501-201.a_OP50-2B"), Some("7501-201.a_OP50-2B".into()));
+    assert_eq!(file_stem("1234-501.a_OP50-2B"), Some("1234-501.a_OP50-2B".into()));
     assert_eq!(file_stem("zz M7/a#1_OP50-1A"), Some("zz M7-a#1_OP50-1A".into()));
     assert_eq!(file_stem("..\\x:OP50."), Some("..-x-OP50".into()));
     assert_eq!(file_stem("CON"), Some("program CON".into()));
@@ -205,7 +205,7 @@ fn hostile_names_never_panic() {
 
 #[test]
 fn a_program_and_its_sheet_side_by_side() {
-    assert_eq!(program_files("7501-201.a_OP50-2B", "nc"), Some(("7501-201.a_OP50-2B.nc".into(), "7501-201.a_OP50-2B.sheet.json".into())));
+    assert_eq!(program_files("1234-501.a_OP50-2B", "nc"), Some(("1234-501.a_OP50-2B.nc".into(), "1234-501.a_OP50-2B.sheet.json".into())));
     assert_eq!(program_files("x_OP50-1A", ".eia"), Some(("x_OP50-1A.eia".into(), "x_OP50-1A.sheet.json".into())));
     assert_eq!(program_files("x_OP50-1A", "../"), None);
     assert_eq!(program_files("..", "nc"), None);

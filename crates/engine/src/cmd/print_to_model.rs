@@ -281,6 +281,8 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     }
     rows.sort_by_key(|r| r.number);
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
+    // The same print's views laid over the part stay where they are.
+    let laid = found.map(|i| s.doc.manufacture.prints[i].laid.clone()).unwrap_or_default();
     let record = PrintRecord {
         part: key.part,
         revision: key.revision,
@@ -292,6 +294,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         units: Some(list.units),
         units_from,
         ordinates,
+        laid,
     };
     let prints = &mut super::manufacture::manufacture(s).prints;
     match found {
