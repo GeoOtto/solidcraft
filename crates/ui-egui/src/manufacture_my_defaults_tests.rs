@@ -375,6 +375,7 @@ fn the_heights_are_kept_over_the_top() {
         stock: solidcraft_engine::schema::manufacture_toolpath::StockRead::RawForNow,
         ignored: None,
         unread: vec![],
+        guessed: vec![],
     });
     follow(doc, &mut form, &mine);
     assert!(form.take_clear(doc, false));
