@@ -1133,12 +1133,12 @@ pub const MAX_TABS: u32 = 100;
 
 impl Tabs {
     /// The tabs a contour starts with, for a part `plate` thick and an outline `outline` long (mm):
-    /// 10% of the plate tall and one about every 6 in, .250 in wide, ramped over. Never fewer or
-    /// smaller than 4 of .250 x .040 in (George, 2026-12-06), which is also what a length that is
-    /// no number gives.
+    /// 10% of the plate tall and one about every 6 in, .250 in wide, ramped over. Never over .125 in
+    /// tall (they are cleaned off by hand), and never fewer or smaller than 4 of .250 x .040 in
+    /// (George, 2026-12-06), which is also what a length that is no number gives.
     pub fn starting(plate: f64, outline: f64) -> Tabs {
         const IN: f64 = 25.4;
-        let height = if plate.is_finite() { (plate * 0.1).max(0.04 * IN) } else { 0.04 * IN };
+        let height = if plate.is_finite() { (plate * 0.1).clamp(0.04 * IN, 0.125 * IN) } else { 0.04 * IN };
         let along = if outline.is_finite() { (outline / (6.0 * IN)).round().clamp(4.0, f64::from(MAX_TABS)) } else { 4.0 };
         Tabs { placement: TabPlacement::Even { count: along as u32 }, width: 0.25 * IN, height, ramp: true }
     }

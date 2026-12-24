@@ -4262,7 +4262,7 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
         inside.radial_stock = "0 mm".into();
         inside.geometry = rim.clone();
         refresh_tool_fit(&app, None, &mut inside);
-        assert_eq!(said(&inside), [line.clone()], "{choice:?}");
+        assert_eq!(said(&inside), std::slice::from_ref(&line), "{choice:?}");
     }
     // Round the block from outside its corners stand out: nothing to say.
     form.side = 0;
