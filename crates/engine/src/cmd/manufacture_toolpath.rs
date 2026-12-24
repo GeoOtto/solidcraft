@@ -1809,6 +1809,8 @@ fn geometry(
             let lower = |a: Option<f64>, b: Option<f64>| a.zip(b).map(|(a, b)| a.min(b));
             // Walls on the part's outside, by the outline they are on: an open slot's.
             let mut outside: Vec<(Loop2, String, Vec<OutsidePick>)> = Vec::new();
+            // How far the bottom typed for all goes past each bore's and each loop's own.
+            let (mut bores_past, mut loops_past): (Vec<Option<Past>>, Vec<Option<Past>>) = Default::default();
             for reference in holes {
                 let mut past = None;
                 let found = locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
@@ -1840,8 +1842,11 @@ fn geometry(
                         if let Some(h) = h {
                             let same =
                                 |o: &&mut BoreHole| o.full == h.full && same_cone(o, &h) && same_round((o.at, [o.diameter]), (h.at, [h.diameter]));
-                            match g.bores.iter_mut().find(same) {
-                                Some(o) => {
+                            // A cone is cut to its own foot whatever the bottom says.
+                            let past = past.take().filter(|_| h.cone.is_none());
+                            match g.bores.iter_mut().enumerate().find(|(_, o)| same(o)) {
+                                Some((k, o)) => {
+                                    keep_deepest(&mut bores_past, k, past);
                                     // The lower one's floor is what is under them both.
                                     if h.bottom.zip(o.bottom).is_some_and(|(new, old)| new < old) {
                                         o.floor = h.floor;
@@ -1849,8 +1854,7 @@ fn geometry(
                                     o.bottom = lower(o.bottom, h.bottom);
                                 }
                                 None => {
-                                    // A cone is cut to its own foot whatever the bottom says.
-                                    read_notes.extend(past.take().filter(|_| h.cone.is_none()));
+                                    keep_deepest(&mut bores_past, g.bores.len(), past);
                                     g.bores.push(h);
                                 }
                             }
@@ -1859,24 +1863,23 @@ fn geometry(
                             // Two walls of one loop bore it once.
                             Some(Walls::Closed(w)) => match g.wall_loops.iter().position(|o| same_loop(o, &w)) {
                                 Some(k) => {
+                                    keep_deepest(&mut loops_past, k, past);
                                     if let Some(z) = g.wall_bottoms.get_mut(k) {
                                         *z = lower(*z, ends);
                                     }
                                 }
                                 None => {
-                                    read_notes.extend(past);
+                                    keep_deepest(&mut loops_past, g.wall_loops.len(), past);
                                     g.wall_loops.push(w);
                                     g.wall_bottoms.push(ends);
                                 }
                             },
                             Some(Walls::Outside(outline, on)) => {
                                 let at = outside.iter().position(|(o, b, _)| *b == body && same_outline(o, &outline));
+                                let pick = OutsidePick { reference: reference.clone(), on, foot: ends, past };
                                 match at {
-                                    Some(k) => outside[k].2.push((reference.clone(), on, ends)),
-                                    None => {
-                                        read_notes.extend(past);
-                                        outside.push((outline, body.clone(), vec![(reference.clone(), on, ends)]));
-                                    }
+                                    Some(k) => outside[k].2.push(pick),
+                                    None => outside.push((outline, body.clone(), vec![pick])),
                                 }
                             }
                             None => {}
@@ -1886,10 +1889,12 @@ fn geometry(
                     Err(why) => leave_out(reference, why),
                 }
             }
+            read_notes.extend(bores_past.into_iter().chain(loops_past).flatten().map(|p| p.said));
             // The picked walls on each outline, run by run: each run an open slot.
             for (outline, _, picks) in &outside {
-                let (slots, unread) = open_slots(outline, picks);
+                let (slots, past, unread) = open_slots(outline, picks);
                 g.open_slots.extend(slots);
+                read_notes.extend(past);
                 for (reference, why) in unread {
                     leave_out(&reference, why);
                 }
@@ -2055,9 +2060,36 @@ fn same_outline(a: &Loop2, b: &Loop2) -> bool {
     same_loop(&Region2 { outer: a.clone(), holes: Vec::new() }, &Region2 { outer: b.clone(), holes: Vec::new() })
 }
 
-/// A picked wall on the part's outside: its reference, its points on the outline, and where it ends
-/// when each wall is bored to its own foot.
-type OutsidePick = (String, Vec<Vec2>, Option<f64>);
+/// A picked wall on the part's outside.
+struct OutsidePick {
+    reference: String,
+    /// Its points on the outline.
+    on: Vec<Vec2>,
+    /// Where it ends, when each wall is bored to its own foot.
+    foot: Option<f64>,
+    past: Option<Past>,
+}
+
+/// A wall the typed bottom takes past its own foot, into the part ([`bored_into_the_part`]).
+#[derive(Clone)]
+struct Past {
+    deeper: f64,
+    said: Finding,
+}
+
+/// The one that goes deeper past its own foot.
+fn deeper_past(a: Past, b: Past) -> Past {
+    if b.deeper > a.deeper { b } else { a }
+}
+
+/// Keeps `past` for the `k`th bore or loop where it is the deepest of its walls': they can end at
+/// two levels, and either can be picked first.
+fn keep_deepest(all: &mut Vec<Option<Past>>, k: usize, past: Option<Past>) {
+    if all.len() <= k {
+        all.resize_with(k + 1, || None);
+    }
+    all[k] = all[k].take().into_iter().chain(past).reduce(deeper_past);
+}
 
 /// The least area (mm²) a run of picked outside walls and its mouth close round for the run to
 /// be an open slot.
@@ -2067,21 +2099,22 @@ const NOTCH_AREA: f64 = 1e-6;
 /// that picked walls cover (both ends of a side on one pick's points), its mouth from the run's
 /// last end back to its first, the way out square to the mouth away from the slot. A pick on no
 /// run, or walls all the way round the outline (no mouth), is left out with why; so is a
-/// run that is no notch into the metal (a boss's sides: "bore it outside").
-fn open_slots(outline: &Loop2, picks: &[OutsidePick]) -> (Vec<solidcraft_cam_toolpath::bore::OpenSlot>, Vec<(String, String)>) {
+/// run that is no notch into the metal (a boss's sides: "bore it outside"). Beside the slots, what
+/// to say of each that the typed bottom takes into the part.
+fn open_slots(outline: &Loop2, picks: &[OutsidePick]) -> (Vec<solidcraft_cam_toolpath::bore::OpenSlot>, Vec<Finding>, Vec<(String, String)>) {
     use solidcraft_math::prelude::*;
     let near = |p: Vec2, on: &[Vec2]| on.iter().any(|q| q.dist(p) <= 1e-6);
     let segs = &outline.segs;
     let n = segs.len();
-    let by: Vec<Option<usize>> = segs.iter().map(|sg| picks.iter().position(|(_, on, _)| near(sg.start(), on) && near(sg.end(), on))).collect();
+    let by: Vec<Option<usize>> = segs.iter().map(|sg| picks.iter().position(|p| near(sg.start(), &p.on) && near(sg.end(), &p.on))).collect();
     let mut unread: Vec<(String, String)> = Vec::new();
-    for (k, (reference, ..)) in picks.iter().enumerate() {
+    for (k, OutsidePick { reference, .. }) in picks.iter().enumerate() {
         if !by.contains(&Some(k)) {
             unread.push((reference.clone(), format!("`{reference}`: its sides on the part's outline could not be read")));
         }
     }
     if n == 0 || by.iter().all(|b| b.is_some()) {
-        for (reference, ..) in picks {
+        for OutsidePick { reference, .. } in picks {
             if !unread.iter().any(|(r, _)| r == reference) {
                 unread.push((
                     reference.clone(),
@@ -2089,13 +2122,13 @@ fn open_slots(outline: &Loop2, picks: &[OutsidePick]) -> (Vec<solidcraft_cam_too
                 ));
             }
         }
-        return (Vec::new(), unread);
+        return (Vec::new(), Vec::new(), unread);
     }
     // Runs, starting after a side no pick covers.
-    let Some(gap) = by.iter().position(|b| b.is_none()) else { return (Vec::new(), unread) };
+    let Some(gap) = by.iter().position(|b| b.is_none()) else { return (Vec::new(), Vec::new(), unread) };
     // Which way the outline runs: metal on its left when counter-clockwise.
     let turn = if outline.signed_area() >= 0.0 { 1.0 } else { -1.0 };
-    let mut slots = Vec::new();
+    let (mut slots, mut said) = (Vec::new(), Vec::new());
     let mut run: Vec<Seg2> = Vec::new();
     let mut whose: Vec<usize> = Vec::new();
     for k in 1..=n {
@@ -2119,12 +2152,15 @@ fn open_slots(outline: &Loop2, picks: &[OutsidePick]) -> (Vec<solidcraft_cam_too
             match Vec2::new(-m.y, m.x).normalized().map(|out| out * turn) {
                 Some(out) if notch < -NOTCH_AREA => {
                     // As deep as the deepest of its picked walls.
-                    let bottom = whose.iter().filter_map(|p| picks.get(*p)?.2).reduce(f64::min);
-                    slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0, bottom })
+                    let bottom = whose.iter().filter_map(|p| picks.get(*p)?.foot).reduce(f64::min);
+                    slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0, bottom });
+                    // One line a slot, for the wall of it that goes deepest past its foot.
+                    let past = whose.iter().filter_map(|p| picks.get(*p)?.past.clone()).reduce(deeper_past);
+                    said.extend(past.map(|p| p.said));
                 }
                 _ => {
                     for p in &whose {
-                        if let Some((reference, ..)) = picks.get(*p) {
+                        if let Some(OutsidePick { reference, .. }) = picks.get(*p) {
                             unread.push((reference.clone(), format!("`{reference}` is a boss: bore it outside")));
                         }
                     }
@@ -2134,7 +2170,7 @@ fn open_slots(outline: &Loop2, picks: &[OutsidePick]) -> (Vec<solidcraft_cam_too
         run.clear();
         whose.clear();
     }
-    (slots, unread)
+    (slots, said, unread)
 }
 
 /// How far under a hole's foot its floor is looked for (mm).
@@ -2191,10 +2227,10 @@ const OFF_THE_WALL: f64 = 0.05;
 /// running past a through hole's foot says nothing, and where the part can't be read there (the
 /// part check still looks).
 ///
-/// Read exactly against the body beside the wall's lowest points, level by level down: just off the
-/// wall and on in to the end of the tool's corner, each only where the tool goes. A floor's fillet the
-/// tool's own corner fits is not cut into.
-fn bored_into_the_part(frame: &Frame, b: &ModelBody, face: usize, bottom: f64, tool: &Tool) -> Option<Finding> {
+/// Read exactly against the body beside the wall's lowest points, straight down from them: just off
+/// the wall and on in to the end of the tool's corner, each only where the tool goes. A floor's
+/// fillet the tool's own corner fits is not cut into.
+fn bored_into_the_part(frame: &Frame, b: &ModelBody, face: usize, bottom: f64, tool: &Tool) -> Option<Past> {
     let wall: Vec<(usize, Vec3)> = super::manufacture_plane::whole_round_faces(b, &[face])
         .into_iter()
         .flat_map(|f| face_edge_points(&b.body, f).into_iter().map(move |p| (f, p)))
@@ -2222,22 +2258,30 @@ fn bored_into_the_part(frame: &Frame, b: &ModelBody, face: usize, bottom: f64, t
     beside.dedup();
     let up = |x: f64| corner - (corner * corner - (corner - x).max(0.0).powi(2)).max(0.0).sqrt();
     // Under the body it is air without asking: most through holes end there at once.
-    let deepest = foot - lowest_of(frame, b);
-    let steps = (deeper / OPEN_STEP).ceil().clamp(1.0, f64::from(OPEN_STEPS)) as u32;
+    if foot - lowest_of(frame, b) <= OFF_THE_WALL {
+        return None;
+    }
+    let down = [0, 1, 2].map(|i| -frame.z[i]);
     let into = |(f, p): &(usize, [f64; 3])| -> bool {
         let Ok(Some(n)) = b.body.face_normal_at(*f, Vec3::new(p[0], p[1], p[2])) else { return false };
         let n = arr(n);
         beside.iter().any(|x| {
+            // From just under the foot straight down as far as the tool goes there.
             let reach = deeper - up(*x) - OFF_THE_WALL;
-            (1..=steps).map(|k| f64::from(k) * reach / f64::from(steps)).filter(|d| *d > 0.0 && *d < deepest).any(|d| {
-                let q = [0, 1, 2].map(|i| p[i] + n[i] * x - frame.z[i] * d);
-                matches!(b.body.classify_point(Vec3 { x: q[0], y: q[1], z: q[2] }), Ok(solidcraft_kernel::PointClass::Inside))
-            })
+            let from = [0, 1, 2].map(|i| p[i] + n[i] * x + down[i] * OFF_THE_WALL);
+            reach > 0.0
+                && match b.body.classify_point(Vec3 { x: from[0], y: from[1], z: from[2] }) {
+                    Ok(solidcraft_kernel::PointClass::Inside) => true,
+                    Ok(solidcraft_kernel::PointClass::Outside) => {
+                        b.body.face_hits_by_ray(from, down).is_ok_and(|hits| hits.iter().any(|hit| hit.distance + OFF_THE_WALL < reach))
+                    }
+                    _ => false,
+                }
         })
     };
     let at = frame.point_in(places.iter().find(|p| into(p))?.1);
     let text = "Goes {} deeper than this pick's own bottom, into the part: the Bottom typed is for every pick. Clear the Bottom box and each stops at its own.";
-    Some(Finding { at: [at[0], at[1], foot], kind: FindingKind::note(text, &[deeper]) })
+    Some(Past { deeper, said: Finding { at: [at[0], at[1], foot], kind: FindingKind::note(text, &[deeper]) } })
 }
 
 /// Whether the round wall `face` about `at` is a hole's (its metal outside it), and whether it
