@@ -610,11 +610,16 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::ImportCompareCoarse { cell } => {
                     format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
                 }
+                FindingKind::LeftUncut { why, lengths } => format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units))),
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
                 FindingKind::AngleProbeNotFirst { before } => {
                     format!("{op} measures the part's angle, but {before} runs before it, on the part before its angle is corrected")
+                }
+                FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
+                FindingKind::PartBlocked { body, length } => {
+                    format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };
