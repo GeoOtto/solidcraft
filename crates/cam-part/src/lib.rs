@@ -34,7 +34,7 @@ use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::bound::{Need, SurfaceBound, box_gap};
 pub use crate::facets::{FacetSolid, Took};
@@ -466,15 +466,16 @@ impl PartSolid {
     /// its sets of copies (`copies_for`) are out, a further call shares the members' own bodies and waits for
     /// the kernel (each copy holds the whole part, so their number is kept to a few).
     fn lease(&self) -> Result<Lease<'_>, ObstacleError> {
+        let began = web_time::Instant::now();
         if self.primary_busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-            return Ok(Lease { part: self, spare: None, owns_primary: true });
+            return Ok(Lease { part: self, spare: None, owns_primary: true, began });
         }
         let kept = self.spares.lock().map_err(|_| ObstacleError::Failed("the part's spare bodies were lost".into()))?.pop();
         if let Some(spare) = kept {
-            return Ok(Lease { part: self, spare: Some(spare), owns_primary: false });
+            return Ok(Lease { part: self, spare: Some(spare), owns_primary: false, began });
         }
         if self.copies.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < self.copies_kept).then_some(n + 1)).is_err() {
-            return Ok(Lease { part: self, spare: None, owns_primary: false });
+            return Ok(Lease { part: self, spare: None, owns_primary: false, began });
         }
         let spare = self
             .members
@@ -482,7 +483,7 @@ impl PartSolid {
             .map(|m| Body::from_record((*m.body.shared_record()).clone()))
             .collect::<Result<Vec<Body>, _>>()
             .map_err(|e| failed("a copy of the body", e))?;
-        Ok(Lease { part: self, spare: Some(spare), owns_primary: false })
+        Ok(Lease { part: self, spare: Some(spare), owns_primary: false, began })
     }
 
     /// [`Obstacle::signed_distances`] on this thread, with one lease of the bodies.
@@ -699,6 +700,18 @@ struct Lease<'a> {
     spare: Option<Vec<Body>>,
     /// Whether this lease holds the members' own bodies for itself (and frees them at its end).
     owns_primary: bool,
+    began: web_time::Instant,
+}
+
+/// How many calls have measured with an exact part, and the time in them, ns ([`exact_asked`]).
+static ASKED: (AtomicU64, AtomicU64) = (AtomicU64::new(0), AtomicU64::new(0));
+
+/// How many times the exact bodies of any part have been asked since the app started, and the
+/// seconds spent there, every core's added up: for a log line, as a slow check is nearly always
+/// one that the facets leave to the exact part.
+#[must_use]
+pub fn exact_asked() -> (u64, f64) {
+    (ASKED.0.load(Ordering::Relaxed), ASKED.1.load(Ordering::Relaxed) as f64 * 1e-9)
 }
 
 /// How many sets of copies of the bodies a part makes at most: with its own bodies, that many
@@ -733,6 +746,8 @@ impl Lease<'_> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
+        ASKED.0.fetch_add(1, Ordering::Relaxed);
+        ASKED.1.fetch_add(u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
         if let Some(s) = self.spare.take() {
             if let Ok(mut kept) = self.part.spares.lock() {
                 kept.push(s);

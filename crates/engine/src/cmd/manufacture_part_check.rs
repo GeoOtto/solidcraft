@@ -587,6 +587,21 @@ fn check_inner(
             ..base.clone()
         };
         let began = web_time::Instant::now();
+        let asked = solidcraft_cam_part::exact_asked();
+        let exact = || {
+            let now = solidcraft_cam_part::exact_asked();
+            format!("the exact part asked {} times, {:.1} s over every core", now.0.saturating_sub(asked.0), now.1 - asked.1)
+        };
+        // A long check says where it is, so one that is given up on can still be read.
+        let said = std::cell::Cell::new(0.0);
+        let cancel = &|| {
+            let secs = began.elapsed().as_secs_f64();
+            if secs - said.get() >= STILL_CHECKING {
+                said.set(secs);
+                log::info!("part check: {}: still going after {secs:.0} s, {}", op.name, exact());
+            }
+            cancel()
+        };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
         let held = fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync));
         let answer = match threaded {
@@ -598,11 +613,12 @@ fn check_inner(
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {
             log::info!(
-                "part check: {}: {:.1} s, {} moves, {} cells searched, {} events, tolerance {} mm{}{}",
+                "part check: {}: {:.1} s, {} moves, {} cells searched, {}, {} events, tolerance {} mm{}{}",
                 op.name,
                 began.elapsed().as_secs_f64(),
                 t.moves.len(),
                 r.cells_searched,
+                exact(),
                 r.events.len(),
                 options.tolerance,
                 if trusted { ", made against the part (flutes on feeds not checked)" } else { "" },
@@ -686,6 +702,9 @@ fn check_inner(
     }
     Ok(out)
 }
+
+/// How often a part check still going says so in the log, seconds.
+const STILL_CHECKING: f64 = 30.0;
 
 /// How often `cancel` is asked while the bodies are read ([`hearing`]).
 #[cfg(not(target_arch = "wasm32"))]
