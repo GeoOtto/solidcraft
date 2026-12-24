@@ -430,9 +430,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
             tr!("ui.cam.finding.drills_into_fixture", fixture = fixture, depth = &length(*depth)).to_string()
         }
         // No length: a hole or a piece of floor.
-        FindingKind::FixtureBlocked { fixture, length } if *length <= 0.0 => {
-            tr!("ui.cam.finding.fixture_in_the_way", fixture = fixture).to_string()
-        }
+        FindingKind::FixtureBlocked { fixture, length } if *length <= 0.0 => tr!("ui.cam.finding.fixture_in_the_way", fixture = fixture).to_string(),
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
         }

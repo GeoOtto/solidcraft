@@ -5326,19 +5326,14 @@ fn a_through_hole_over_a_parallel_is_drilled_and_says_how_far_into_it() {
     // Parallels 1/8 wide under a .5 in plate: one hole over the middle of one, one clear of both.
     let parallel = |y: f64| ("parallel", [-IN, (y - 0.0625) * IN, -1.5 * IN], [4.0 * IN, (y + 0.0625) * IN, -0.5 * IN]);
     let fx = Boxes(vec![parallel(0.25), parallel(1.75)], vec![]);
-    let hole = |y: f64| Hole { at: v(IN, y * IN), top: 0.0, depth: 0.5 * IN, diameter: Some(0.1875 * IN), open_depth: drill::OPEN_ALL, standing: None };
+    let hole =
+        |y: f64| Hole { at: v(IN, y * IN), top: 0.0, depth: 0.5 * IN, diameter: Some(0.1875 * IN), open_depth: drill::OPEN_ALL, standing: None };
     let mut t = tool();
     t.kind = ToolKind::Drill;
     t.tip_angle = Some(118.0_f64.to_radians());
     (t.diameter, t.shaft_diameter, t.flute_length, t.body_length) = (0.1875 * IN, 0.1875 * IN, 2.0 * IN, 2.5 * IN);
     let run = |holes: Vec<Hole>, break_through: f64| {
-        let s = Strategy::Drill {
-            holes: vec![],
-            cycle: DrillCycle::Drill { dwell_s: 0.0 },
-            chamfer: None,
-            tip_through: false,
-            break_through,
-        };
+        let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through };
         let geo = Geometry { holes, ..Default::default() };
         generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap()
     };
@@ -5348,7 +5343,9 @@ fn a_through_hole_over_a_parallel_is_drilled_and_says_how_far_into_it() {
     let into = |tp: &Toolpath| -> Vec<f64> {
         tp.findings.iter().filter_map(|f| if let FindingKind::DrillsIntoFixture { depth, .. } = f.kind { Some(depth / IN) } else { None }).collect()
     };
-    let close = |tp: &Toolpath| tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("kept off fixtures"))).count();
+    let close = |tp: &Toolpath| {
+        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("kept off fixtures"))).count()
+    };
     // To the plate's bottom, resting on the parallel: nothing to say.
     let rests = run(vec![hole(0.25), hole(1.0), hole(1.75)], 0.0);
     assert_eq!(cycles(&rests), [0.5; 3]);
@@ -5395,13 +5392,7 @@ fn holes_close_inside_the_jaws_of_a_vise_are_drilled_and_say_nothing() {
         segments: vec![solidcraft_cam_model::HolderSegment { height: 3.0 * IN, lower_diameter: 1.5 * IN, upper_diameter: 1.5 * IN }],
     });
     let run = |fixtures: Vec<(&'static str, [f64; 3], [f64; 3])>, break_through: f64| {
-        let s = Strategy::Drill {
-            holes: vec![],
-            cycle: DrillCycle::Drill { dwell_s: 0.0 },
-            chamfer: None,
-            tip_through: false,
-            break_through,
-        };
+        let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through };
         let geo = Geometry { holes: holes.map(hole).to_vec(), ..Default::default() };
         let fx = Boxes(fixtures, vec![]);
         generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap()
@@ -5423,9 +5414,9 @@ fn holes_close_inside_the_jaws_of_a_vise_are_drilled_and_say_nothing() {
     let found = about(&through);
     assert_eq!(found.len(), 3, "{found:?}");
     assert!(
-        found.iter().all(
-            |k| matches!(k, FindingKind::DrillsIntoFixture { fixture, depth } if fixture == "parallel" && (depth / IN - 0.1).abs() < 0.004)
-        ),
+        found
+            .iter()
+            .all(|k| matches!(k, FindingKind::DrillsIntoFixture { fixture, depth } if fixture == "parallel" && (depth / IN - 0.1).abs() < 0.004)),
         "{found:?}"
     );
     // A clamp standing .050 off the drill over the part is still named, once, and the hole drilled.

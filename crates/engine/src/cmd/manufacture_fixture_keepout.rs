@@ -140,7 +140,9 @@ pub fn fixture_keepout(
                     continue;
                 }
                 match box_of(&s.solid, wcs_to_frame) {
-                    Ok((min, max)) => out.boxes.push(KeepoutBox { fixture: s.fixture.clone(), piece: piece_of(setup, &s.fixture, Some(&s.body)), min, max }),
+                    Ok((min, max)) => {
+                        out.boxes.push(KeepoutBox { fixture: s.fixture.clone(), piece: piece_of(setup, &s.fixture, Some(&s.body)), min, max })
+                    }
                     Err(e) => {
                         // A fixture is checked whole or not at all.
                         out.boxes.retain(|b| b.fixture != s.fixture);
