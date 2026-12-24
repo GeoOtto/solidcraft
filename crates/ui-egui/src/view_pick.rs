@@ -307,7 +307,7 @@ pub(crate) fn brush_face(
 pub(crate) struct InTheWay {
     mesh: std::sync::Arc<Mesh>,
     place: solidcraft_engine::doc::Mat,
-    index: Option<std::sync::Arc<crate::pick_index::MeshIndex>>,
+    index: Option<std::sync::Arc<solidcraft_engine::geom::MeshIndex>>,
 }
 
 /// The same bodies in the same places, both searched or not.
