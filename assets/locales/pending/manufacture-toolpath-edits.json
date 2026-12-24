@@ -1,6 +1,6 @@
 {
   "en": {
-    "cmd.cam.toolpath.edit.add": "Add Toolpath Edit",
+    "cmd.cam.toolpath.edit.add": "Edit Toolpath",
     "cmd.cam.toolpath.edit.delete": "Delete Toolpath Edit",
     "cmd.cam.toolpath.edit.move": "Move Toolpath Edit",
     "cmd.cam.toolpath.edit.update": "Change Toolpath Edit",
@@ -36,7 +36,7 @@
     "ui.cam.pick.z": "Z {z}"
   },
   "ar": {
-    "cmd.cam.toolpath.edit.add": "إضافة تعديل لمسار الأداة",
+    "cmd.cam.toolpath.edit.add": "تعديل مسار الأداة",
     "cmd.cam.toolpath.edit.delete": "حذف تعديل مسار الأداة",
     "cmd.cam.toolpath.edit.move": "نقل تعديل مسار الأداة",
     "cmd.cam.toolpath.edit.update": "تغيير تعديل مسار الأداة",
@@ -72,7 +72,7 @@
     "ui.cam.pick.z": "Z {z}"
   },
   "de": {
-    "cmd.cam.toolpath.edit.add": "Werkzeugweg-Bearbeitung hinzufügen",
+    "cmd.cam.toolpath.edit.add": "Werkzeugweg bearbeiten",
     "cmd.cam.toolpath.edit.delete": "Werkzeugweg-Bearbeitung löschen",
     "cmd.cam.toolpath.edit.move": "Werkzeugweg-Bearbeitung verschieben",
     "cmd.cam.toolpath.edit.update": "Werkzeugweg-Bearbeitung ändern",
@@ -108,7 +108,7 @@
     "ui.cam.pick.z": "Z {z}"
   },
   "he": {
-    "cmd.cam.toolpath.edit.add": "הוספת עריכה למסלול כלי",
+    "cmd.cam.toolpath.edit.add": "עריכת מסלול כלי",
     "cmd.cam.toolpath.edit.delete": "מחיקת עריכה של מסלול כלי",
     "cmd.cam.toolpath.edit.move": "הזזת עריכה של מסלול כלי",
     "cmd.cam.toolpath.edit.update": "שינוי עריכה של מסלול כלי",
@@ -144,7 +144,7 @@
     "ui.cam.pick.z": "Z {z}"
   },
   "ja": {
-    "cmd.cam.toolpath.edit.add": "ツールパス編集を追加",
+    "cmd.cam.toolpath.edit.add": "ツールパスを編集",
     "cmd.cam.toolpath.edit.delete": "ツールパス編集を削除",
     "cmd.cam.toolpath.edit.move": "ツールパス編集を移動",
     "cmd.cam.toolpath.edit.update": "ツールパス編集を変更",
@@ -180,7 +180,7 @@
     "ui.cam.pick.z": "Z {z}"
   },
   "ko": {
-    "cmd.cam.toolpath.edit.add": "공구 경로 편집 추가",
+    "cmd.cam.toolpath.edit.add": "공구 경로 편집",
     "cmd.cam.toolpath.edit.delete": "공구 경로 편집 삭제",
     "cmd.cam.toolpath.edit.move": "공구 경로 편집 이동",
     "cmd.cam.toolpath.edit.update": "공구 경로 편집 변경",
@@ -216,7 +216,7 @@
     "ui.cam.pick.z": "Z {z}"
   },
   "vi": {
-    "cmd.cam.toolpath.edit.add": "Thêm chỉnh sửa đường chạy dao",
+    "cmd.cam.toolpath.edit.add": "Sửa đường chạy dao",
     "cmd.cam.toolpath.edit.delete": "Xoá chỉnh sửa đường chạy dao",
     "cmd.cam.toolpath.edit.move": "Di chuyển chỉnh sửa đường chạy dao",
     "cmd.cam.toolpath.edit.update": "Thay đổi chỉnh sửa đường chạy dao",
@@ -252,7 +252,7 @@
     "ui.cam.pick.z": "Z {z}"
   },
   "zh": {
-    "cmd.cam.toolpath.edit.add": "添加刀路编辑",
+    "cmd.cam.toolpath.edit.add": "编辑刀具路径",
     "cmd.cam.toolpath.edit.delete": "删除刀路编辑",
     "cmd.cam.toolpath.edit.move": "移动刀路编辑",
     "cmd.cam.toolpath.edit.update": "更改刀路编辑",

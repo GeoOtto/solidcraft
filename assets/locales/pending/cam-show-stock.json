@@ -1,7 +1,7 @@
 {
   "en": {
-    "help.cam.show_stock": "Shows the material left, see-through over the part. Click an operation to see the stock after that operation. Click a setup, or nothing, to see it after the last operation. It is worked out from the toolpaths, so it follows your edits.",
-    "ui.cam.show_stock": "Show stock as cut",
+    "help.cam.show_stock": "Shows the in-process stock: the material left, see-through over the part. Click an operation to see it after that operation. Click a setup, or nothing, to see it after the last operation. It is worked out from the toolpaths, so it follows your edits.",
+    "ui.cam.show_stock": "In-process stock",
     "ui.cam.stock_crashed": "the calculation stopped unexpectedly",
     "ui.cam.stock_failed": "The stock can't be shown: {why}",
     "ui.cam.stock_working": "Working out the stock…"
