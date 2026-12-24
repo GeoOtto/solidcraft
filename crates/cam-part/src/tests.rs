@@ -2348,3 +2348,17 @@ fn a_plunge_through_a_floor_reads_the_nearest_face_and_never_more_than_it_went_i
         assert!(gouge.depth > 12.4 && gouge.depth < 12.51, "{gouge:?}");
     }
 }
+
+/// A stock body's facets hear the kernel's stop, in the mesher and in putting them together: they
+/// are refused, never fewer facets than the body has.
+#[test]
+fn a_stop_ends_the_reading_of_a_stock_body() {
+    let ball = solidcraft_kernel::build::sphere(Vec3::ZERO, 20.0).unwrap();
+    let read = || crate::FacetSolid::for_stock(PartSolid::for_stock(vec![ball.clone()]).unwrap(), 0.01).map(|f| f.triangles());
+    let stop = solidcraft_kernel::Stop::new();
+    let whole = stop.within(read).map_err(|(_, why)| why).unwrap();
+    stop.stop();
+    // Its mesh is kept from the first read, so this one is stopped where its facets are joined.
+    assert!(stop.within(read).is_err());
+    assert_eq!(read().map_err(|(_, why)| why).unwrap(), whole);
+}

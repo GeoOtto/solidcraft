@@ -540,7 +540,11 @@ fn subtract(col: &mut Column, cut: &mut [(f64, f64)]) -> f64 {
         && (*c0 <= *a) != (*c1 >= *b)
     {
         let before = *b - *a;
-        if *c0 <= *a { *a = *c1 } else { *b = *c0 }
+        if *c0 <= *a {
+            *a = *c1
+        } else {
+            *b = *c0
+        }
         return (before - (*b - *a)).max(0.0);
     }
     cut.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1176,12 +1180,17 @@ fn uncovered(iv: (f64, f64), cover: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
 /// The most steps one column may take when a solid is sampled into a stock.
 const MAX_COLUMN_STEPS: usize = 100_000;
 
-/// The solid's material up one column at `at`, between the heights `span` of the stock's frame:
-/// the signed distance stepped, never by less than `eps`. `None` once `stop` is set.
+/// The material of `solid` along Z at `at`, over `span`, or `None` once `stop` is set.
 ///
-/// Where a boss stands on a plate the walk can land on the face they share (distance 0, not
-/// inside) and leave the material for one step: runs no more than two steps apart are one, so
-/// the column is not split there. It only ever adds material.
+/// The signed distance changes no faster than the point moves, so a point `d` from the surface
+/// proves the column `d` to either side of it: the span is taken from its middle, and what that
+/// leaves on either side the same way, until no more than `eps` is left. A tall solid column
+/// takes a handful of looks, where a walk up it starts again from `eps` past each surface. What is
+/// left holds the surface, and is material where it touches some.
+///
+/// Where a boss stands on a plate a look can land on the face they share (distance 0, not
+/// inside): runs no more than two `eps` apart are one, so the column is not split there. It only
+/// ever adds material.
 fn solid_column(
     solid: &dyn Obstacle,
     to_solid: &Rigid3,
@@ -1190,17 +1199,30 @@ fn solid_column(
     eps: f64,
     stop: &AtomicBool,
 ) -> Result<Option<Vec<(f64, f64)>>, SimError> {
-    let sd = |z: f64| solid.signed_distance(to_solid.point(Vec3::new(at[0], at[1], z)));
-    let (mut z, end) = span;
     let mut col: Vec<(f64, f64)> = Vec::new();
-    let add = |col: &mut Vec<(f64, f64)>, a: f64, b: f64| match col.last_mut() {
+    let mut add = |a: f64, b: f64| match col.last_mut() {
         Some(last) if a - last.1 <= 2.0 * eps => last.1 = b,
         _ => col.push((a, b)),
     };
-    let mut d = sd(z)?;
-    let mut start = (d < 0.0).then_some(z);
+    // Where the proved column ends so far, and whether it ended in material.
+    let (mut done, mut inside) = (span.0, false);
+    // What is still to look at, the lowest last; `Some` for a proved stretch and its side.
+    let mut left: Vec<(f64, f64, Option<bool>)> = vec![(span.0, span.1, None)];
     let mut steps = 0usize;
-    while z < end {
+    while let Some((a, b, side)) = left.pop() {
+        if let Some(material) = side {
+            // The gap below it, up to `eps` wide, holds the surface.
+            if material {
+                add(done, b);
+            } else if inside {
+                add(done, a);
+            }
+            (done, inside) = (b, material);
+            continue;
+        }
+        if b - a <= eps {
+            continue;
+        }
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
@@ -1208,24 +1230,17 @@ fn solid_column(
         if steps > MAX_COLUMN_STEPS {
             return Err(SimError::TooMuchWork(format!("over {MAX_COLUMN_STEPS} steps in one column of the solid: use a larger cell")));
         }
+        let z = a.midpoint(b);
+        let d = solid.signed_distance(to_solid.point(Vec3::new(at[0], at[1], z)))?;
         if !d.is_finite() {
             return Err(SimError::Obstacle(crate::ObstacleError::Failed(format!("signed distance {d}"))));
         }
-        z = (z + d.abs().max(eps)).min(end);
-        d = sd(z)?;
-        match (start, d < 0.0) {
-            (None, true) => start = Some(z),
-            (Some(a), false) => {
-                add(&mut col, a, z);
-                start = None;
-            }
-            _ => {}
-        }
+        let reach = d.abs().max(0.5 * eps);
+        let (lo, hi) = ((z - reach).max(a), (z + reach).min(b));
+        left.extend([(hi, b, None), (lo, hi, Some(d < 0.0)), (a, lo, None)]);
     }
-    if let Some(a) = start
-        && end > a
-    {
-        add(&mut col, a, end);
+    if inside && span.1 > done {
+        add(done, span.1);
     }
     Ok(Some(col))
 }
