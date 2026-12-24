@@ -44,7 +44,8 @@ pub fn clear_heights(
     let stopped = || stop.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
     let mfg = &s.doc.manufacture;
     let si = mfg.setups.iter().position(|x| x.id == setup_id).ok_or_else(|| format!("no setup {setup_id:?}"))?;
-    let setup = &mfg.setups[si];
+    // A joined vise is where its point is now, as the toolpath and the part check have it.
+    let setup = &*super::manufacture_stock_joint::follow(s, &mfg.setups[si]);
     let oi = match before {
         Some(id) => setup.operations.iter().position(|o| o.id == id).ok_or_else(|| format!("no operation {id:?} in this setup"))?,
         None => setup.operations.len(),
