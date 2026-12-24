@@ -662,8 +662,10 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::ScribeLineLeftOut { line, why } => tr!("ui.cam.finding.scribe_line_left_out", line = line, why = why).to_string(),
         // The strategy's own sentence (cam-model `FindingKind::Note`).
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, write),
-        // The strategy's own sentence for an operation that cut nothing.
-        FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write),
+        // The strategy's own sentence for an operation that cut nothing, or not all of it.
+        FindingKind::NotMade { why, lengths } | FindingKind::LeftUncut { why, lengths } => {
+            solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write)
+        }
         FindingKind::ProbeEmptyFixture => tr!("ui.cam.finding.probe_empty_fixture").to_string(),
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
