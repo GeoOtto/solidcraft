@@ -360,6 +360,9 @@ pub(crate) fn stay_down_within<K: Regions>(
         });
         return Ok(true);
     };
+    if !split.allows(Vec2::new(at[0], at[1]), &points)? {
+        return Ok(false);
+    }
     for q in points {
         link_to(kernel, path, split, q, z)?;
     }
@@ -375,6 +378,26 @@ pub(crate) struct SweptSplit<'a> {
     pub gap: f64,
     pub fast: f64,
     pub cut: f64,
+    /// What the link takes of the stock off that floor; `None` where all of it is cut.
+    pub bite: Option<crate::bite::Bite<'a>>,
+}
+
+impl SweptSplit<'_> {
+    /// Whether the straight links from `a` through `points` may run: see
+    /// [`crate::bite::Bite::steps_in`].
+    pub(crate) fn allows(&self, a: Vec2, points: &[Vec2]) -> Result<bool, ToolpathError> {
+        let Some(bite) = &self.bite else { return Ok(true) };
+        let mut from = a;
+        let way: Vec<Seg2> = points
+            .iter()
+            .map(|&q| {
+                let s = Seg2::Line { a: from, b: q };
+                from = q;
+                s
+            })
+            .collect();
+        bite.steps_in(&way)
+    }
 }
 
 /// A straight link from where `path` is to `to` at `z`: at the cutting feed off the wall it
@@ -389,6 +412,15 @@ pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit
         }
         None => None,
     };
+    // Into the pass it takes its bite as a pass does: slower where that is more than the load.
+    let rest = path.pos().map(|at| {
+        let a = Vec2::new(at[0], at[1]);
+        [Seg2::Line { a: clear.map_or(a, |(a, _, e)| a.lerp(to, e)), b: to }]
+    });
+    let slowed = match (&split.bite, &rest) {
+        (Some(bite), Some(rest)) if clear.is_none_or(|(_, _, e)| e < 1.0) => bite.slowed(rest)?,
+        _ => Vec::new(),
+    };
     path.tagged(solidcraft_cam_model::MoveRole::Link, |p| {
         if let Some((a, s, e)) = clear {
             if s > 0.0 {
@@ -400,7 +432,10 @@ pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit
             }
             p.line(v3(a.lerp(to, e), z), split.fast);
         }
-        p.line(v3(to, z), split.cut);
+        match &rest {
+            Some(rest) if !slowed.is_empty() => p.segs_at_slowed(rest, z, &slowed),
+            _ => p.line(v3(to, z), split.cut),
+        }
     });
     Ok(())
 }

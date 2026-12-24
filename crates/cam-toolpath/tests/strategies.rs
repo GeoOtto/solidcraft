@@ -1516,6 +1516,8 @@ fn the_free_feed_is_typed_or_worked_out_and_waits_for_the_holder() {
         let o = Operation { free_feed: free, ..op(s.clone()) };
         let tp = generate(&K, &setup(), &o, tool, &geo).unwrap();
         let mut feeds: Vec<f64> = tp.moves.iter().filter(|m| m.role == solidcraft_cam_model::MoveRole::Link).map(|m| m.feed).collect();
+        // A step into a pass that bites more than the load is slowed below the cut, as the pass is.
+        feeds.retain(|f| *f >= 1000.0 || Some(*f) == free);
         feeds.sort_by(f64::total_cmp);
         feeds.dedup();
         feeds
@@ -2791,13 +2793,11 @@ fn adaptive_slows_the_feed_only_where_the_bite_goes_over_the_limit() {
         for (from, m) in &cuts {
             let len = Vec2::new(from[0], from[1]).dist(Vec2::new(m.to[0], m.to[1]));
             // Links over cut floor run at the link feed (George 2026-12-22), never slowed; their
-            // step into the next pass at the cutting feed.
+            // step into the next pass at the cutting feed, or slower where that bites more than
+            // the load.
             if m.role == solidcraft_cam_model::MoveRole::Link {
-                assert!(
-                    (m.feed - solidcraft_cam_model::worked_out_free_feed(f.cutting)).abs() < 1e-9 || (m.feed - f.cutting).abs() < 1e-9,
-                    "{}",
-                    m.feed
-                );
+                let slowed = m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= f.cutting + 1e-9;
+                assert!((m.feed - solidcraft_cam_model::worked_out_free_feed(f.cutting)).abs() < 1e-9 || slowed, "{}", m.feed);
                 continue;
             }
             assert!(m.feed >= adaptive::SLOW_MIN * f.cutting - 1e-9 && m.feed <= adaptive::FEED_UP_MAX * f.cutting + 1e-9, "{}", m.feed);
@@ -5016,4 +5016,142 @@ fn a_post_left_standing_is_named_at_its_spot() {
     let after = adaptive::findings(&K, &floor, &plan, 5.0, 8.0, -3.0, Stop::NEVER).unwrap();
     assert!(after.iter().any(|f| f.kind == FindingKind::Unreached && f.at == [20.0, 10.0, -3.0]), "{after:?}");
     assert!(after.iter().any(|f| f.at == [30.0, 12.0, -3.0] && f.kind == FindingKind::note(adaptive::POST_UNMEASURED_NOTE, &[])), "{after:?}");
+}
+
+/// What the links between a level's passes take of the stock: the links' whole length at depth, how
+/// much of it cuts more than a sliver, the longest such stretch in one go, and how much of the
+/// passes meets nothing (mm).
+struct LinkCuts {
+    links: f64,
+    cutting: f64,
+    longest: f64,
+    air: f64,
+}
+
+/// [`LinkCuts`] of a path with a tool of radius `r`, every move cutting a grid of `stock`
+/// `[x0, y0, x1, y1]` in the order written.
+fn link_cuts(tp: &Toolpath, stock: [f64; 4], r: f64) -> LinkCuts {
+    const CELL: f64 = 0.2;
+    let (nx, ny) = (((stock[2] - stock[0]) / CELL) as usize, ((stock[3] - stock[1]) / CELL) as usize);
+    let mut left: std::collections::BTreeMap<i64, Vec<bool>> = Default::default();
+    let mut out = LinkCuts { links: 0.0, cutting: 0.0, longest: 0.0, air: 0.0 };
+    let mut run = 0.0;
+    for w in tp.moves.windows(2) {
+        let (a, m) = (w[0].to, &w[1]);
+        if matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) || m.to[2] > -0.01 || (a[2] - m.to[2]).abs() > 1e-6 {
+            run = 0.0;
+            continue;
+        }
+        let grid = left.entry((m.to[2] * 1000.0).round() as i64).or_insert_with(|| vec![true; nx * ny]);
+        let len = move_length(a, m);
+        let n = (len / 0.4).ceil().max(1.0) as usize;
+        for k in 1..=n {
+            let t = k as f64 / n as f64;
+            let p = match &m.kind {
+                MoveKind::Arc { center, ccw, .. } => {
+                    let from = v(a[0] - center[0], a[1] - center[1]);
+                    let mut sweep = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]) - from.y.det_atan2(from.x);
+                    if *ccw && sweep <= 1e-9 {
+                        sweep += TAU;
+                    } else if !*ccw && sweep >= -1e-9 {
+                        sweep -= TAU;
+                    }
+                    let at = from.y.det_atan2(from.x) + sweep * t;
+                    v(center[0] + from.length() * at.det_cos(), center[1] + from.length() * at.det_sin())
+                }
+                _ => v(a[0] + (m.to[0] - a[0]) * t, a[1] + (m.to[1] - a[1]) * t),
+            };
+            let cell = |x: f64, lo: f64, most: usize| (((x - lo) / CELL).max(0.0) as usize).min(most);
+            let mut cut = 0;
+            for j in cell(p.y - r, stock[1], ny)..cell(p.y + r + CELL, stock[1], ny) {
+                for i in cell(p.x - r, stock[0], nx)..cell(p.x + r + CELL, stock[0], nx) {
+                    let q = v(stock[0] + (i as f64 + 0.5) * CELL, stock[1] + (j as f64 + 0.5) * CELL);
+                    if q.dist(p) < r && std::mem::take(&mut grid[j * nx + i]) {
+                        cut += 1;
+                    }
+                }
+            }
+            let step = len / n as f64;
+            let wide = cut as f64 * CELL * CELL / step.max(1e-6);
+            if m.role == solidcraft_cam_model::MoveRole::Link {
+                out.links += step;
+                run = if wide > 0.2 * r { run + step } else { 0.0 };
+                out.cutting += if wide > 0.2 * r { step } else { 0.0 };
+                out.longest = out.longest.max(run);
+            } else {
+                run = 0.0;
+                out.air += if wide < 0.01 * r { step } else { 0.0 };
+            }
+        }
+    }
+    out
+}
+
+/// Every arc starts and ends on one circle: a move written from the wrong place breaks it.
+fn arcs_stand(tp: &Toolpath) {
+    for w in tp.moves.windows(2) {
+        if let MoveKind::Arc { center, .. } = &w[1].kind {
+            let [a, b] = [w[0].to, w[1].to].map(|p| v(p[0], p[1]).dist(v(center[0], center[1])));
+            assert!((a - b).abs() < 1e-6, "an arc from {:?} to {:?} about {center:?}: {a} and {b}", w[0].to, w[1].to);
+        }
+    }
+}
+
+/// A link back to a pass's start never runs along metal still to cut. Along the back wall of a part
+/// the way back took the last pass the wrong way round and the pass after it cut air (Toolpath
+/// Theo, 2026-12-23: 58.6 of 60 mm in one link, 188 of 214 mm on the longer part). Off the floor
+/// cut before it, a link is a step into its pass, no longer than the tool is wide.
+#[test]
+fn adaptive_2d_links_do_not_cut_the_pass_they_go_back_for() {
+    let r = 5.0;
+    for (len, over, load) in [(60.0, 10.0, 4.0), (60.0, 17.0, 4.0), (200.0, 17.0, 7.5)] {
+        let mut p = passes(0.0, -1.25, 1.25, 4.0);
+        p.clearance_height = 25.0;
+        let stock = [-0.5, -0.5, len + 0.5, 40.0 + over];
+        let mut su = setup();
+        su.stock = Stock::Box { min: [stock[0], stock[1], -20.0], max: [stock[2], stock[3], 0.0], tenon: None };
+        let part = Geometry { regions: vec![region(rect(0.0, 0.0, len, 40.0), vec![])], ..Default::default() };
+        let s =
+            Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: load, from_outside: true, heavy_bite: Default::default(), rest: false };
+        let tp = generate(&K, &su, &op(s), &tool(), &part).unwrap();
+        arcs_stand(&tp);
+        let got = link_cuts(&tp, stock, r);
+        let say = format!(
+            "{len} long, {over} over, load {load}: {:.1} of {:.1} mm of links cut, {:.1} at once, {:.1} of passes in air",
+            got.cutting, got.links, got.longest, got.air
+        );
+        assert!(got.longest <= 2.0 * r && got.cutting <= 3.0 * r, "{say}");
+        // The finish ring goes round the part once more, over floor the passes cut.
+        let ring = 2.0 * (len + 40.0) + TAU * r;
+        assert!(got.air < 0.4 * len + 40.0 + ring, "{say}");
+    }
+}
+
+/// Round a boss the passes make full rings (George 2026-12-16), and the links that close them run
+/// over floor cut already.
+#[test]
+fn adaptive_links_round_a_boss_run_over_cut_floor() {
+    let r = 5.0;
+    let boss = v(50.0, 40.0);
+    let floor = Geometry { regions: vec![region(rect(0.0, 0.0, 100.0, 80.0), vec![circle(boss, 14.0)])], ..Default::default() };
+    for load in [2.0, 4.0] {
+        let s = Strategy::Adaptive2d {
+            faces: vec![],
+            passes: passes(0.0, -2.0, 2.0, 4.0),
+            optimal_load: load,
+            from_outside: false,
+            heavy_bite: Default::default(),
+            rest: false,
+        };
+        let tp = generate(&K, &setup(), &op(s), &tool(), &floor).unwrap();
+        arcs_stand(&tp);
+        let got = link_cuts(&tp, [0.0, 0.0, 100.0, 80.0], r);
+        assert!(
+            got.longest <= 2.0 * r && got.cutting <= 0.1 * got.links.max(20.0 * r),
+            "load {load}: {:.1} of {:.1} mm, {:.1} at once",
+            got.cutting,
+            got.links,
+            got.longest
+        );
+    }
 }

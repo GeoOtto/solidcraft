@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+mod bite;
 mod blend;
 pub mod bore;
 mod build;
@@ -43,6 +44,7 @@ mod geom2;
 mod grow;
 pub mod link;
 pub mod offset;
+mod place;
 pub mod pocket;
 pub mod probe;
 pub mod remaining;
