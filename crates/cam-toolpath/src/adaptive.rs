@@ -41,7 +41,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
-use crate::engagement::{engagement, side_cut_angle, uncut_area_near};
+use crate::engagement::{engagement, side_cut_angle, uncut_area, uncut_area_near};
 use crate::geom2::{TOL, arc_meets_seg, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
 use crate::pocket::{link_inside, stay_down_within};
