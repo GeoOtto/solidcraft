@@ -72,6 +72,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("work_order?; part?; rev?; op?; sheet_folder? (each left out is cleared; checked like the command line's job options) → job; title"),
     CommandSpec::new("cam.short_part.set", "Short Part Name", crate::checked!("cam.short_part.set", short_part_set))
+        .icon("cam_program")
         .contract(&SHORT_PART)
         .output(output_schema_for::<ShortPart>)
         .params("name?: 1 to 8 characters, for a control that can't take a long program name (left out: the end of the part number) → name"),
@@ -635,6 +636,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     length_in(*flutes, units)
                 ),
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
+                FindingKind::DrillsIntoFixture { fixture, depth } => {
+                    format!("{op}: the drill goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
+                }
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }

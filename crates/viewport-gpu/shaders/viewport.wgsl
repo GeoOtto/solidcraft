@@ -1532,8 +1532,9 @@ fn vs_img(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) a:
 @fragment
 fn fs_img(i: IOut) -> @location(0) vec4<f32> {
     let c = textureSample(img_t, img_s, i.uv);
-    if (clipped(i.wp)) { discard; }
-    return out_color(vec4<f32>(c.rgb, c.a * i.a));
+    // A negative opacity marks an image the section planes don't cut (`GpuImage::uncut`).
+    if (i.a > 0.0 && clipped(i.wp)) { discard; }
+    return out_color(vec4<f32>(c.rgb, c.a * abs(i.a)));
 }
 
 /// The model's edges' depth alone (`line_depth`): where an edge covers the whole pixel, cut by a
