@@ -1869,7 +1869,15 @@ fn piece_plan_rounding<K: Regions>(
     let mut pos = centre + Vec2::new(helix, 0.0);
     let mut fronts: Vec<Front> = Vec::new();
     let start_arc: Vec<Seg2> = match &seed {
-        Some(s) => s.iter().flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()).collect(),
+        // The air's edges inside the piece alone: those along the piece's own edge don't move, so
+        // no front grows from them (their round corners made the first pass round George's part 9
+        // half as wide as it could be, one round too many, 2026-12-24).
+        Some(s) => {
+            let walls: Vec<&Seg2> = piece.loops().flat_map(|lp| lp.segs.iter()).collect();
+            // Only an arc can narrow the front ([`front_width`]).
+            let moves = |s: &Seg2| !matches!(s, Seg2::Arc { .. }) || walls.iter().all(|w| w.distance_to(s.mid()) > ON_WALL);
+            s.iter().flat_map(|g| g.loops()).flat_map(|lp| lp.segs.iter().copied()).filter(moves).collect()
+        }
         None => vec![Seg2::Arc { center: centre, radius: helix, start: 0.0, sweep: std::f64::consts::TAU }],
     };
     let width_from = |fronts: &[Front]| {
@@ -3372,6 +3380,10 @@ fn ridge_left<K: Regions>(kernel: &K, p: &Piece, r: f64, corner: f64, ae: f64, s
     }
     Ok(None)
 }
+
+/// An edge of the air this near the piece's own edge lies on it, mm (a boolean's edges come back
+/// moved by far less).
+const ON_WALL: f64 = 1e-3;
 
 /// The width of the front that grows from the tool-centre path `from`: `ae`, or less where an
 /// arc of it turns counter-clockwise (climb milling: material outside the arc, wrapping the tool,
@@ -6025,6 +6037,26 @@ mod tests {
         }
         assert_eq!(thin_wall(7.5, 5.0), 1.25);
         assert_eq!(thin_wall(10.0, 5.0), 0.0);
+    }
+
+    /// The first pass in from the outside takes the whole width of cut however the area's own corners
+    /// are rounded: no stock is there. A corner of 5 made it a third as wide.
+    #[test]
+    fn the_first_pass_from_outside_is_a_whole_width_whatever_the_areas_corners() {
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let (r, ae) = (10.0, 2.0);
+        let square = |half: f64| vec![Region2 { outer: rect(-half, -half, half, half), holes: vec![] }];
+        let stock = offset_regions_until(&kernel, &square(40.0), r, Stop::NEVER).unwrap();
+        for corner in [0.0, 5.0, 12.0] {
+            // The area the tool's center may be in: 60 to each side.
+            let centres = if corner > 0.0 { offset_regions_until(&kernel, &square(60.0 - corner), corner, Stop::NEVER).unwrap() } else { square(60.0) };
+            let air = kernel.region_boolean(&centres, &stock, BoolOp::Cut, BOOLEAN_TOLERANCE).unwrap();
+            let cutter = Cutter { radius: r, centre_cutting: None, corner: 0.0 };
+            let radii = helix_radii(None, cutter, true);
+            let made = plan_centres(&kernel, centres, cutter, ae, &radii, FrontStyle::Sharp, true, Stop::NEVER, &|_| {}, None, Some(&air));
+            let first = made.unwrap().pieces.remove(0).fronts.remove(0);
+            assert!((first.width - ae).abs() < 1e-9, "corner {corner}: the first pass is {} wide", first.width);
+        }
     }
 
     /// Where the fronts close in on the middle of a plain top, a flat end cuts the floor its centre
