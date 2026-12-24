@@ -1384,6 +1384,16 @@ fn soft_jaws_standing_forward_are_cut_from_their_own_faces() {
     assert!((opening(&c) - 90.0).abs() < EPS, "60 wide stock and 15 a side");
     c.cut = Some(solidcraft_cam_model::JawCut { into: 5.0, clearance: 0.0, to: None });
     assert!((opening(&c) - 80.0).abs() < EPS, "5 further in on each side");
+    // The jaws meet when what stands inside the stock takes up its width: their set-back faces
+    // and the cut together, and never less for faces standing forward.
+    let meet = |inset: f64, into: f64| {
+        let mut v = vise();
+        v.jaw_sets[0].grip_inset = Some(inset);
+        let cut = Some(solidcraft_cam_model::JawCut { into, clearance: 0.0, to: None });
+        let p = place(&[uses(v, FixtureConfig { cut, ..c.clone() })], &stock(), None).unwrap();
+        p.findings.iter().any(|f| matches!(f, SetupFinding::SoftJaws { what: solidcraft_cam_model::SoftJawNote::TooFarIn { .. }, .. }))
+    };
+    assert!(!meet(10.0, 15.0) && meet(10.0, 25.0) && meet(-15.0, 35.0));
 }
 
 #[test]
