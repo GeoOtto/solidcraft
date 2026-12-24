@@ -213,7 +213,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Setups go with their part (George's rules: nothing in a setup is locked, nothing refuses).
     // A setup is carried when one of its part bodies moves: all its part bodies, its picked
-    // stock body and its design fixture bodies move too, the rest of it is carried by
+    // stock bodies and its design fixture bodies move too, the rest of it is carried by
     // `Setup::carry_with_part`, and its toolpaths go out of date (the setup is in their key). A
     // setup on another part stays exactly as it is, and so does a body it shares with a carried
     // one (both are named). Vera on #593.
@@ -225,11 +225,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             setup.part_bodies.clone()
         };
-        let stock = match &setup.stock {
-            solidcraft_doc::manufacture::model::Stock::Body { body } => Some(body.clone()),
-            _ => None,
-        };
-        (part, setup.fixture_bodies.iter().cloned().chain(stock).collect())
+        (part, setup.fixture_bodies.iter().cloned().chain(setup.stock.bodies()).collect())
     };
     let voting = bodies.clone();
     let carried: Vec<bool> = s.doc.manufacture.setups.iter().map(|x| named_by(x).0.iter().any(|b| voting.contains(b))).collect();
