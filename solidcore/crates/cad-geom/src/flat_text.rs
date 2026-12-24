@@ -85,7 +85,7 @@ pub fn tags_before(callouts: &[[Vec2; 4]], sizes: TagSizes) -> Vec<(Vec2, f64)> 
         // Text seen at a slant leans over the place before it: its side is cleared, not its middle.
         let run = along(*end - *start);
         let slant = run.cross(along(side)).abs().max(LEAST_SLANT);
-        let mut at = *start + side * 0.5 - run * ((radius + sizes.gap * 0.5) / slant);
+        let mut at = *start + side * 0.5 - run * ((radius + sizes.gap) / slant);
         for _ in 0..=places.len() {
             let Some((other, r)) = places.iter().find(|(o, r)| (*o - at).length() < radius + r)
             else {
@@ -170,6 +170,27 @@ mod tests {
                 "{r:?} {d:?} reads upside down: {right:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_tag_before_leaning_text_keeps_its_room_to_the_boxs_own_side() {
+        // Lines run along x, and lean half way over: the side is at 45 degrees to the text.
+        let q = [
+            v(80.0, 120.0),
+            v(140.0, 120.0),
+            v(160.0, 100.0),
+            v(100.0, 100.0),
+        ];
+        let sizes = TagSizes {
+            radius: 9.0,
+            gap: 2.0,
+            apart: 1.0,
+        };
+        let (at, radius) = tags_before(&[q], sizes)[0];
+        assert_eq!((at.y, radius), (110.0, 9.0));
+        // From the side's line, x + y = 200, the ring's middle is its radius and the gap away.
+        let off = (200.0 - at.x - at.y) / 2.0_f64.sqrt();
+        assert!((off - 11.0).abs() < 1e-9, "{at:?}");
     }
 
     #[test]
