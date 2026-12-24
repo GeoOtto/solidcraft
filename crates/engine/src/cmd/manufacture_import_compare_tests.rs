@@ -146,8 +146,7 @@ fn on_a_coarse_grid_a_floor_cut_low_beside_a_hole_reads_its_full_depth() {
 /// The stock before the operation: the 40 x 20 x 10 blank with everything at X 20 and below
 /// already cut down to Z 2 by an earlier operation.
 fn stepped() -> AirMap {
-    AirMap::sample([-10.0, -10.0], [50.0, 30.0], 0.25, 5.0 + ImportedFrom::COMPARE_TOLERANCE, |x, _| Ok(Some(if x <= 20.0 { 2.0 } else { 10.0 })))
-        .unwrap()
+    AirMap::sample([-10.0, -10.0], [50.0, 30.0], 0.25, ImportedFrom::COMPARE_TOLERANCE, |x, _| Ok(Some(if x <= 20.0 { 2.0 } else { 10.0 }))).unwrap()
 }
 
 #[test]
@@ -183,14 +182,77 @@ fn a_lead_half_a_millimetre_into_the_stock_left_before_it_is_red_by_that_much() 
 }
 
 #[test]
-fn a_lead_in_air_beside_the_stock_still_counts_within_the_tool_radius_of_it() {
-    // At X 12 the lead's own columns (X 7 to 17) are within a tool radius of the stock at Z 10
-    // past X 20, so they are not air.
+fn a_lead_in_air_beside_the_stock_is_a_note_however_near_the_tool_comes() {
+    // At X 12 the lead's own columns are X 7 to 17: nearer than the tool's radius to the stock at
+    // Z 10 past X 20, but not in it. What the tool sweeps is in the columns already, so growing the
+    // stock by its radius too counted it twice (Verify Vera, 2026-12-24).
     let original = path(plunge(30.0, 10.0, 5.0).to_vec());
     let rebuilt = path([plunge(12.0, 10.0, 4.0), plunge(30.0, 10.0, 5.0)].concat());
     let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, Some(&stepped())).unwrap();
-    assert!(c.deeper > ImportedFrom::COMPARE_TOLERANCE, "{c:?}");
+    assert_eq!((c.deeper, c.leaves), (0.0, 0.0), "{c:?}");
+    assert!(c.in_air.as_ref().is_some_and(|a| a.hi[0] > 16.9 && a.hi[0] < 17.1), "{c:?}");
+    assert!(findings(&c).iter().all(|f| !f.kind.holds_post()));
+}
+
+#[test]
+fn a_lead_that_goes_into_the_stock_beside_it_is_red_by_the_smaller_of_its_depth_and_how_far_across() {
+    // The original's lead stops at the step (X 10 to 20), the rebuilt one goes 1 mm into the stock
+    // past it, 6 mm below its top.
+    let original = path([plunge(15.0, 10.0, 4.0), plunge(30.0, 10.0, 5.0)].concat());
+    let rebuilt = path([plunge(16.0, 10.0, 4.0), plunge(30.0, 10.0, 5.0)].concat());
+    let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, Some(&stepped())).unwrap();
+    assert!((c.deeper - 1.0).abs() <= 2.0 * c.cell && c.deeper_at_least, "{c:?}");
+    // With no lead of the original's near it, the whole 6 mm.
+    let alone = path(plunge(30.0, 10.0, 5.0).to_vec());
+    let c = compare(&stock(), &tool(), &tool(), &rebuilt, &alone, Some(&stepped())).unwrap();
+    assert!((c.deeper - 6.0).abs() <= 1e-9, "{c:?}");
     assert!(findings(&c).iter().any(|f| matches!(f.kind, FindingKind::ImportCutsDeeper { .. })));
+}
+
+/// A facing of the 40 x 20 blank a millimetre deep, along X and off both its ends, its last pass
+/// at Y `last`.
+fn facing(last: f64) -> Toolpath {
+    let pass = |y: f64| {
+        [
+            mv(MoveKind::Rapid, [-6.0, y, 15.0]),
+            mv(MoveKind::Linear, [-6.0, y, 9.0]),
+            mv(MoveKind::Linear, [46.0, y, 9.0]),
+            mv(MoveKind::Rapid, [46.0, y, 15.0]),
+        ]
+    };
+    path([0.0, 8.0, 13.0, last].into_iter().flat_map(pass).collect())
+}
+
+/// The blank with nothing before the operation: no stock at all past its sides.
+fn blank(toolpaths: [&Toolpath; 2]) -> AirMap {
+    let (lo, hi) = area(&tool(), &tool(), toolpaths[0], toolpaths[1]).unwrap();
+    let top = |x: f64, y: f64| Ok(((0.0..=40.0).contains(&x) && (0.0..=20.0).contains(&y)).then_some(10.0));
+    AirMap::sample(lo, hi, 0.25, ImportedFrom::COMPARE_TOLERANCE, top).unwrap()
+}
+
+/// A rebuilt facing read "1.0 mm deeper" where both cleared the whole top and only ran out past the
+/// stock by different amounts (proshop-project #40).
+#[test]
+fn a_facing_that_runs_further_or_less_far_past_the_stock_still_matches() {
+    let original = facing(18.0);
+    for last in [16.0, 20.0] {
+        let rebuilt = facing(last);
+        let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, Some(&blank([&rebuilt, &original]))).unwrap();
+        assert_eq!((c.deeper, c.leaves), (0.0, 0.0), "last pass at Y {last}: {c:?}");
+        assert!(c.cell <= ImportedFrom::COMPARE_TOLERANCE, "{c:?}");
+        // Said all the same: the stock may really be bigger than typed.
+        assert!(c.in_air.as_ref().is_some_and(|a| (a.most - 1.0).abs() <= 1e-9 && a.lo[1] > 20.0), "{c:?}");
+        assert!(findings(&c).iter().all(|f| !f.kind.holds_post()));
+    }
+}
+
+#[test]
+fn a_facing_that_stops_short_and_leaves_a_strip_on_the_stock_is_red() {
+    let (original, rebuilt) = (facing(18.0), facing(13.0));
+    let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, Some(&blank([&rebuilt, &original]))).unwrap();
+    assert!((c.leaves - 1.0).abs() <= 1e-9 && c.deeper == 0.0, "{c:?}");
+    assert!(c.leaves_at.is_some_and(|p| p[1] > 18.0 && p[1] < 21.0), "{c:?}");
+    assert!(findings(&c).iter().any(|f| matches!(f.kind, FindingKind::ImportLeavesMore { .. })));
 }
 
 #[test]
