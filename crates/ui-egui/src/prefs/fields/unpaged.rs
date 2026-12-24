@@ -52,6 +52,9 @@ macro_rules! unpaged_preferences {
             cam_fixture_library: String = String::new();
             /// The Manufacture panel's Live toolpath updates, as last set there.
             cam_live_toolpaths: bool = true;
+            /// Which toolpath lines the simulation draws, as last picked under its controls: 0 all, 1 the
+            /// tail just behind the tool, 2 none ([`crate::manufacture_playback_view::Lines`]).
+            cam_play_lines: u8 = 0;
             /// The jobs folder File > Open Job... looks in for a part's folder: a folder per customer,
             /// and in each a folder per part (on the shop's PCs, its jobs drive). Empty: not set yet.
             cam_jobs_folder: String = String::new();

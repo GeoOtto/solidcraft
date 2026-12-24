@@ -9,15 +9,17 @@
 //! the [`Player`] and asking it for a stock are slow, so the window does both on a thread of
 //! its own; the pose and the tool's outline are cheap.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_sim::machine::{MachineAt, machine_at, nominal_offset, tool_lengths};
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
 use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
-use solidcraft_doc::manufacture::model::{Machine, Vec3};
+use solidcraft_doc::manufacture::model::{Machine, Toolpath, Vec3};
 use solidcraft_math::Rigid3;
 
 use super::manufacture_stock_view::{STOPPED, ShownStock, Toolpaths, gather, shown};
+use super::manufacture_toolpath::{ShownRole, piece_role};
 use crate::Session;
 
 /// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
@@ -65,6 +67,18 @@ pub struct ToolOutline {
     pub flutes: Vec<[f64; 2]>,
     pub shank: Vec<[f64; 2]>,
     pub holder: Vec<[f64; 2]>,
+}
+
+/// Moves of one kind just behind the tool ([`Player::tail`]), in design coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TailPiece {
+    /// The kind they are drawn as, the same as the whole toolpath draws them.
+    pub role: ShownRole,
+    /// Drawn dashed.
+    pub rapid: bool,
+    /// mm/min; 0 for a rapid.
+    pub feed: f64,
+    pub points: Vec<Vec3>,
 }
 
 /// Getting a setup ready to play, on any thread.
@@ -160,10 +174,20 @@ impl PlaybackJob {
                 .collect();
             let skipped = skipped(mfg.setups.get(si).map_or(&[], |x| &x.operations[..]), &ops);
             let machine = mfg.setups.get(si).and_then(|setup| played_machine(mfg, setup, &ops, &mut notes));
-            return Ok(Player { playback, ops, skipped, notes, cell: used, machine });
+            let roles = runs.last().map_or(&[][..], |r| &r.operations).iter().map(|o| (o.toolpath.operation.clone(), roles_of(o.toolpath))).collect();
+            return Ok(Player { playback, ops, skipped, notes, cell: used, machine, roles });
         }
         Err("the stock has too much detail to play".into())
     }
+}
+
+/// What each move of each played toolpath is for, by the operation's id.
+type Roles = HashMap<String, Vec<ShownRole>>;
+
+/// What each move of `t` is for, as the drawn toolpath has it.
+fn roles_of(t: &Toolpath) -> Vec<ShownRole> {
+    let from = t.moves.first().into_iter().chain(&t.moves);
+    t.moves.iter().zip(from).map(|(m, before)| piece_role(m, false, before.to)).collect()
 }
 
 /// What it takes to draw the setup's machine moving: the machine, the setup's WCS in the design,
@@ -254,6 +278,7 @@ pub struct Player {
     notes: Vec<String>,
     cell: f64,
     machine: Option<PlayedMachine>,
+    roles: Roles,
 }
 
 impl Player {
@@ -301,6 +326,29 @@ impl Player {
     #[must_use]
     pub fn pose(&self, t: f64) -> Option<PlayedPose> {
         self.playback.pose_at(t)
+    }
+
+    /// The toolpath just behind the tool at `t`, oldest first, ending at the tip: `seconds` of the
+    /// clock, but at least `least` and at most `most` mm of travel, and only of the operation being
+    /// run. Cheap.
+    #[must_use]
+    pub fn tail(&self, t: f64, seconds: f64, least: f64, most: f64) -> Vec<TailPiece> {
+        let spans = self.playback.tail_at(t, seconds, least, most);
+        let roles = self.operation(t).and_then(|o| self.roles.get(&o.id));
+        let mut out: Vec<TailPiece> = Vec::new();
+        for s in &spans {
+            let role = match roles.and_then(|r| r.get(s.move_index)) {
+                // A cycle's moves to and from its R plane stay the cycle's.
+                Some(r) if !s.rapid || matches!(r, ShownRole::Cycle | ShownRole::Probe) => *r,
+                None if !s.rapid => ShownRole::Cut,
+                _ => ShownRole::Rapid,
+            };
+            match out.last_mut() {
+                Some(p) if (p.role, p.rapid, p.feed) == (role, s.rapid, s.feed) => p.points.push(s.to.into()),
+                _ => out.push(TailPiece { role, rapid: s.rapid, feed: s.feed, points: vec![s.from.into(), s.to.into()] }),
+            }
+        }
+        out
     }
 
     /// The operation being run at `t`.

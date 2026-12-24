@@ -2437,9 +2437,9 @@ fn a_height_picked_on_the_model_hides_the_toolpaths_meanwhile() {
     assert!((mm(doc, &form.top) - mm(doc, &form.bottom) - 20.0).abs() < 1e-6, "{} to {}: the 20 mm block", form.top, form.bottom);
 
     let ctx = egui::Context::default();
-    assert!(crate::manufacture_toolpath_view::drawn(&ctx));
+    assert!(crate::manufacture_toolpath_view::drawn(&app, &ctx));
     crate::manufacture_toolpath_view::hide_while_picking(&ctx);
-    assert!(!crate::manufacture_toolpath_view::drawn(&ctx), "hidden while the pick waits");
+    assert!(!crate::manufacture_toolpath_view::drawn(&app, &ctx), "hidden while the pick waits");
     assert!(crate::manufacture_toolpath_view::shown(&ctx), "the window's show choice is left as it was");
 }
 

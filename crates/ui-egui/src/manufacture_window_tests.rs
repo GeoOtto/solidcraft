@@ -754,12 +754,9 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the
-/// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10:
-/// the playback sat on "Getting the simulation ready" for good). Ported from Gus's
-/// cam-preview-sim-fix2, where the toolpaths come from live generation.
-#[test]
-fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
+/// A job just opened in the Manufacture tab, two facing operations with no toolpaths yet, and its
+/// setup.
+pub(crate) fn two_faces() -> (Harness, String) {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
@@ -785,24 +782,36 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
             )
             .unwrap();
     }
+    (h, setup)
+}
+
+/// Draws frames until `done`, a minute at most.
+pub(crate) fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
+    for _ in 0..1200 {
+        h.frames(1);
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{what}: never, playback {}", crate::manufacture_playback_view::phase(&h.ctx));
+}
+
+/// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the
+/// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10:
+/// the playback sat on "Getting the simulation ready" for good). Ported from Gus's
+/// cam-preview-sim-fix2, where the toolpaths come from live generation.
+#[test]
+fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
+    let (mut h, setup) = two_faces();
     let params = json!({ "setup": setup });
     let made = h.app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params.clone());
     assert!(made.is_ok(), "{made:?}");
     crate::manufacture_toolpath_view::note_generate(&h.ctx, &params, &made);
-    let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
-        for _ in 0..1200 {
-            h.frames(1);
-            if done(h) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        panic!("{what}: never, playback {}", crate::manufacture_playback_view::phase(&h.ctx));
-    };
     h.frames(2);
     h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
-    wait(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
-    wait(&mut h, "the check done", &|h| {
+    wait_for(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    wait_for(&mut h, "the check done", &|h| {
         let c = &h.app.manufacture_actions.check;
         c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
     });

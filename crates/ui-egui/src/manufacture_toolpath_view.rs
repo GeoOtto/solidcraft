@@ -55,10 +55,10 @@ pub(crate) fn shown(ctx: &egui::Context) -> bool {
     !ctx.data(|d| d.get_temp::<bool>(hidden_id()).unwrap_or(false))
 }
 
-/// Whether the toolpaths are drawn (and take clicks) this frame: shown, and no form waiting
-/// for a click on the model.
-pub(crate) fn drawn(ctx: &egui::Context) -> bool {
-    shown(ctx) && !picking_on_model(ctx)
+/// Whether the toolpaths are drawn (and take clicks) this frame: shown, no form waiting for a
+/// click on the model, and no playback drawing its own lines in their place.
+pub(crate) fn drawn(app: &SolveApp, ctx: &egui::Context) -> bool {
+    shown(ctx) && !picking_on_model(ctx) && !crate::manufacture_playback_view::in_place_of_toolpaths(app, ctx)
 }
 
 fn picking_id() -> egui::Id {
@@ -260,7 +260,7 @@ pub(crate) fn roles_in(toolpaths: &[ShownToolpath]) -> Vec<ShownRole> {
 /// The colour key under the window's Toolpaths section: a short line in each colour, named, for
 /// the kinds of move drawn now. Nothing while no toolpath is drawn.
 pub(crate) fn colour_key(app: &SolveApp, ui: &mut egui::Ui) {
-    if !drawn(ui.ctx()) {
+    if !drawn(app, ui.ctx()) {
         return;
     }
     // The out-of-date ones too: they are still drawn, faded, while the new ones are made.
@@ -328,11 +328,21 @@ thread_local! {
     static SCENE_PLAN: std::cell::RefCell<Option<ScenePlan>> = const { std::cell::RefCell::new(None) };
 }
 
+/// The colours the drawn moves have now, by role and feed: what [`add_to_scene`] gives them.
+pub(crate) fn colours_now(app: &SolveApp) -> impl Fn(ShownRole, f64) -> Color32 {
+    let by_feed = if feed_colours(app) { feed_range(&shown_toolpaths(&app.session)) } else { None };
+    let t = Tokens::get();
+    move |role, feed| match by_feed {
+        Some(range) if role == ShownRole::Cut => feed_colour(&t, feed_place(feed, range)),
+        _ => role_colour(&t, role),
+    }
+}
+
 /// Works out what the toolpaths look like this frame for the model scene ([`add_to_scene`]);
 /// call it before the model scene's key is taken. Cheap: the paths are shared, not copied.
 pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
     use std::hash::{Hash, Hasher};
-    let on = drawn(ctx);
+    let on = drawn(app, ctx);
     let toolpaths = if on { drawn_toolpaths(app) } else { Vec::new() };
     // Out of date first, under the current ones.
     let mut plan: Vec<_> = if on { out_of_date(app) } else { Vec::new() }.into_iter().map(|tp| (tp.paths, OUT_OF_DATE, None)).collect();
@@ -400,7 +410,7 @@ fn move_colour(t: &Tokens, path: &DisplayPath, look: Look, by_feed: FeedRange) -
 /// Draws the current toolpaths of the open design: with a graphics card, only what the model scene
 /// does not ([`add_to_scene`]).
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
-    if !drawn(painter.ctx()) {
+    if !drawn(app, painter.ctx()) {
         return;
     }
     let toolpaths = drawn_toolpaths(app);
@@ -661,7 +671,7 @@ fn draw_axis(painter: &egui::Painter, proj: &Proj, at: solidcraft_kernel::api::V
 }
 
 /// A rapid's dash and the gap after it, points.
-const RAPID_DASH: [f32; 2] = [6.0, 4.0];
+pub(crate) const RAPID_DASH: [f32; 2] = [6.0, 4.0];
 
 fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, stroke: Stroke) {
     // A point behind the eye breaks the line there.

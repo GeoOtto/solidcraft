@@ -53,6 +53,18 @@ fn a_played_pocket_starts_uncut_ends_as_the_stock_view_shows_and_moves_the_tool(
     let ToolOutline { flutes, shank, .. } = player.tool(0.0).unwrap();
     assert!(flutes.len() >= 2 && flutes[0][0] == 0.0 && flutes.iter().all(|p| (p[1] - 5.0).abs() < 1e-9), "{flutes:?}");
     assert!(shank.first().is_some_and(|p| p[0] >= flutes[flutes.len() - 1][0] - 1e-9), "{flutes:?} {shank:?}");
+    // The tail ends at the tool, is no longer than asked, and is drawn as the toolpath is.
+    let at = player.duration() * 0.6;
+    let tail = player.tail(at, 0.0, 20.0, 20.0);
+    let tip = player.pose(at).unwrap().pose.tip;
+    let apart = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+    assert!(apart(*tail.last().unwrap().points.last().unwrap(), tip.into()) < 1e-9);
+    let long: f64 = tail.iter().flat_map(|p| p.points.windows(2)).map(|w| apart(w[0], w[1])).sum();
+    assert!((long - 20.0).abs() < 1e-6, "{long}");
+    let drawn = crate::cmd::manufacture_toolpath::shown_toolpaths(&s);
+    let shown: Vec<_> = drawn[0].paths.iter().map(|p| p.role).collect();
+    let whole = player.tail(player.duration(), 1e9, 0.0, 1e9);
+    assert!(whole.iter().all(|p| shown.contains(&p.role)) && shown.iter().all(|r| whole.iter().any(|p| p.role == *r)), "{shown:?}");
     // A time that is no number is the start.
     assert_eq!(player.pose(f64::NAN), player.pose(0.0));
     // Stepping by move walks from the start to the end and back, never leaving the playback.

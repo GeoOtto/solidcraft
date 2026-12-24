@@ -2275,6 +2275,39 @@ fn a_playback_finds_the_tool_and_cuts_only_as_far_as_it_has_come() {
 }
 
 #[test]
+fn the_tail_is_the_stretch_just_behind_the_tool() {
+    let (p, _) = two_slots(64 << 20);
+    let length = |tail: &[crate::motion::Span]| tail.iter().map(crate::motion::Span::length).sum::<f64>();
+    let joined = |t: f64, tail: &[crate::motion::Span]| {
+        assert!(tail.windows(2).all(|w| (w[0].to - w[1].from).len() < 1e-9), "{tail:?}");
+        assert!((tail.last().unwrap().to - p.pose_at(t).unwrap().pose.tip).len() < 1e-9, "it ends at the tool");
+    };
+    // Half way along slot a's feed, 60 mm in at 1000 mm/min: a second is 16.67 mm.
+    let second = p.tail_at(3.75, 1.0, 0.0, 1e3);
+    joined(3.75, &second);
+    assert!(second.len() == 1 && near(length(&second), 1000.0 / 60.0, 1e-9) && near(second[0].to.x, 50.0, 1e-9), "{second:?}");
+    // At least so long, and at most.
+    assert!(near(length(&p.tail_at(3.75, 1.0, 30.0, 1e3)), 30.0, 1e-9));
+    assert!(near(length(&p.tail_at(3.75, 1.0, 0.0, 5.0)), 5.0, 1e-9));
+    // Longer than the cut so far: back over the rapid before it too, to the toolpath's start.
+    let whole = p.tail_at(3.75, 1e6, 0.0, 1e6);
+    joined(3.75, &whole);
+    assert!(whole.len() > 1 && whole[0].rapid && !whole[whole.len() - 1].rapid, "{whole:?}");
+    // In the second slot nothing of the first one is left.
+    let b = p.operations()[1].start;
+    assert!(near(length(&p.tail_at(b, 1.0, 10.0, 1e3)), 0.0, 1e-9), "just changed tools");
+    let first = p.tail_at(p.duration(), 1e6, 0.0, 1e6);
+    joined(p.duration(), &first);
+    assert!((first[0].from - p.pose_at(b).unwrap().pose.tip).len() < 1e-9, "{first:?}");
+    // Any time and any length is taken.
+    for t in [f64::NAN, -3.0, 0.0, 1e99] {
+        for want in [f64::NAN, -1.0, 0.0, f64::INFINITY] {
+            assert!(p.tail_at(t, want, want, want).iter().all(|s| s.from.x.is_finite() && s.to.x.is_finite()), "{t} {want}");
+        }
+    }
+}
+
+#[test]
 fn a_playback_gives_the_same_stock_whatever_copies_it_keeps() {
     // With no room for copies only the uncut stock is kept, and every answer is cut from the
     // start; with room, from the nearest copy. Both must agree at any time.
