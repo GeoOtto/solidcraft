@@ -34,6 +34,7 @@ pub const DOCUMENTED: &[&str] = &[
     "cam.operation.drill",
     "cam.operation.engrave",
     "cam.operation.face",
+    "cam.operation.manual_nc",
     "cam.operation.pocket",
     "cam.operation.slot",
     "cam.program",
