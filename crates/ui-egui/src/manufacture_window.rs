@@ -2385,6 +2385,10 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
     if matches!(f.place.pick?, PickFor::Part | PickFor::Stock) {
         return None;
     }
+    // A press there takes the vise's handle, not what is behind it.
+    if f.workholding.build.sliding.is_some() || f.workholding.build.on_handle {
+        return None;
+    }
     let item = match app.viewport.hover.as_ref()? {
         crate::viewport::Hit::Face { body, index, point, .. } => solidcraft_engine::Sel::Face { body: body.clone(), index: *index, point: *point },
         crate::viewport::Hit::Edge { body, index, point, .. } => solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point },

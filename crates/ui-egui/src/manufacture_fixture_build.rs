@@ -53,6 +53,8 @@ pub struct Build {
     pub joining: Option<crate::manufacture_stock_joint::Joining>,
     /// A vise being slid along the part in the view.
     pub sliding: Option<crate::manufacture_vise_slide::Sliding>,
+    /// The pointer is on the handle that slides a vise.
+    pub on_handle: bool,
     /// The vises that can be slid, worked out once per preview.
     pub slides: Option<crate::manufacture_vise_slide::Slides>,
     /// Where the bottom piece stands on the machine's table.
