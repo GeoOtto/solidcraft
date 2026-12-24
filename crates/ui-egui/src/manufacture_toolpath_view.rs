@@ -417,6 +417,8 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
         }
+        FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
+        FindingKind::PartBlocked { body, length: by } => tr!("ui.cam.finding.part_blocked", body = body, length = &length(*by)).to_string(),
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
         FindingKind::HeightUnresolved { height, why } => tr!("ui.cam.finding.height_unresolved", height = height, why = why).to_string(),
         // One sentence quoting the text as cut, shared with the setup sheet (cam-model).

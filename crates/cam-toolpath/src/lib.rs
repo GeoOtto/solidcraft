@@ -36,6 +36,7 @@ pub mod contour;
 mod dilate;
 pub mod drill;
 pub mod engagement;
+pub mod entry;
 mod error;
 pub mod face;
 pub mod figures;
@@ -44,6 +45,7 @@ mod geom2;
 mod grow;
 pub mod link;
 pub mod offset;
+mod open_floor;
 mod place;
 pub mod pocket;
 pub mod probe;
@@ -55,17 +57,20 @@ mod tabs;
 pub mod thread;
 pub mod trace;
 mod trim;
+pub mod uncut;
+mod weld;
 
 pub use cad_values::{Loop2, Region2, Seg2, Vec2};
 pub use drill::Hole;
 pub use error::ToolpathError;
+pub use open_floor::FloorSides;
 pub use thread::ThreadHole;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, Tool, Toolpath,
-    worked_out_free_feed,
+    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
+    Toolpath, worked_out_free_feed,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -76,6 +81,10 @@ pub struct Geometry {
     /// by the chosen edges for a contour, the area to face for a face (empty = the stock's
     /// outline).
     pub regions: Vec<Region2>,
+    /// For a pocket or a 2D adaptive: what each of `regions` stands beside, index for index
+    /// (missing = [`FloorSides::Outline`]). An open one is cleared off its open sides, up to the
+    /// part's walls, which `obstacles` holds.
+    pub floors: Vec<FloorSides>,
     /// Holes for a drill operation.
     pub holes: Vec<Hole>,
     /// Open chains of lines and arcs, each end to end: a slot's centreline.
@@ -119,6 +128,16 @@ pub struct Geometry {
     /// Slots whose walls open onto the stock's edge: bored round the walls and out through the
     /// mouth, entered from beside the stock ([`bore::OpenSlot`]).
     pub open_slots: Vec<bore::OpenSlot>,
+    /// The setup's part bodies the picks are not on, as prisms: every 2.5D strategy keeps its
+    /// tool out of them as it does out of the fixtures, cuts the rest, and names each one it
+    /// left cutting out for ([`FindingKind::PartBlocked`]).
+    pub other_parts: Vec<probe::Obstacle>,
+    /// For a 2D contour or chamfer of picked edges: the picked bodies themselves where they stand over
+    /// those edges, so a pass never runs through them ([`fixtures::OwnSection`]).
+    pub own_part: Vec<fixtures::OwnSection>,
+    /// For a 2D contour of edges picked at several heights: the lowest, over which `own_part`
+    /// stands. Said where that leaves cutting out.
+    pub lowest_pick: Option<f64>,
 }
 
 /// Feeds, speeds and coolant for one operation: the operation's own, or its tool preset's.
@@ -247,6 +266,17 @@ impl<'a> Stop<'a> {
     }
 }
 
+/// The Z of the stock's top in the toolpath's frame: from the stock's own shape, or, for stock
+/// carried from another setup (or given as a body), from the in-process stock `remaining`.
+fn stock_top_of(stock: &Stock, plane: Option<&face::WorkPlane>, remaining: Option<&dyn remaining::Remaining>) -> Result<f64, ToolpathError> {
+    match (stock, remaining) {
+        (Stock::FromSetup { .. } | Stock::Body { .. }, Some(rem)) => {
+            rem.top().ok_or(ToolpathError::Unsupported("heights from stock that holds no material"))
+        }
+        _ => face::stock_top(stock, plane),
+    }
+}
+
 /// [`generate_until`] that never stops early.
 pub fn generate<K: Regions>(kernel: &K, setup: &Setup, op: &Operation, tool: &Tool, geometry: &Geometry) -> Result<Toolpath, ToolpathError> {
     generate_until(kernel, setup, op, tool, geometry, Stop::NEVER)
@@ -289,9 +319,22 @@ pub fn generate_with<K: Regions>(
     fixtures: Option<&dyn fixtures::Fixtures>,
     stop: Stop,
 ) -> Result<Toolpath, ToolpathError> {
-    match made(kernel, setup, op, tool, geometry, remaining, fixtures, stop) {
+    // Outlines from another CAD's file may not quite close: they are closed before anything reads
+    // them (George's bar, 2026-12-23).
+    let closed = weld::geometry(geometry);
+    let geometry = closed.as_ref().unwrap_or(geometry);
+    let made = made(kernel, setup, op, tool, geometry, remaining, fixtures, stop);
+    // The stop also ends a boolean part way, which then answers as one that failed.
+    stop.check()?;
+    match made {
         Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
-        Err(e) => Ok(not_made(op, tool, geometry, &e)),
+        Err(e) => {
+            // The kernel's own words are for whoever mends it, never for the panel.
+            if let ToolpathError::Kernel(why) = &e {
+                log::warn!("{}: no toolpath made: {why}", op.name);
+            }
+            Ok(not_made(op, tool, geometry, &e))
+        }
         Ok(t) => Ok(t),
     }
 }
@@ -340,7 +383,7 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
             note(format!("No toolpath made: tool {number} has a {degrees}° profile; the default thread depth is for 60°, so give the depth"), &[])
         }
         ToolpathError::TooManyPasses => note("No toolpath made: it would take too many passes; check the stepdown and stepover".into(), &[]),
-        ToolpathError::Kernel(why) => note(format!("No toolpath made: a step of the geometry could not be worked out ({why})"), &[]),
+        ToolpathError::Kernel(_) => note("No toolpath made: the tool's path along the picked shape could not be worked out".into(), &[]),
         ToolpathError::Probe(why) => note(format!("No probe cycles made: {why}"), &[]),
         ToolpathError::Remaining(why) => note(format!("No toolpath made: the stock left by the operations before could not be read ({why})"), &[]),
         ToolpathError::Fixtures(why) => note(format!("No toolpath made: the setup's fixtures could not be read ({why})"), &[]),
@@ -474,6 +517,34 @@ fn made<K: Regions>(
             | Strategy::Bore { .. }
             | Strategy::Trace { .. }
     );
+    // Beside the fixtures, the setup's other part bodies.
+    let workholding = fixtures;
+    // Picks that are all floors beside the part's walls are cleared themselves, from their open
+    // sides: read as the part that stays, they were left whole (George's SurfCAM bar, 2026-12-22).
+    let all_floors =
+        !geometry.regions.is_empty() && (0..geometry.regions.len()).all(|i| geometry.floors.get(i).is_some_and(|f| *f != FloorSides::Outline));
+    let clears_round_the_part = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. })
+        && !all_floors
+        && face::stock_outline(&setup.stock, work_plane.as_ref()).is_ok();
+    let other_parts: &[probe::Obstacle] = if keeps_out && !clears_round_the_part { &geometry.other_parts } else { &[] };
+    let stock = match strategy {
+        Strategy::Face { passes }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. }
+        | Strategy::Bore { passes, .. }
+        | Strategy::Trace { passes, .. } => passes.radial_stock_to_leave,
+        _ => 0.0,
+    };
+    let own: &[fixtures::OwnSection] = match strategy {
+        Strategy::Contour2d { side: Side::Inside | Side::Outside, .. } | Strategy::Chamfer2d { .. } => &geometry.own_part,
+        _ => &[],
+    };
+    let surroundings = fixtures::Surroundings { fixtures: workholding, parts: other_parts, own, stock, not_kept: Default::default() };
+    let alone = workholding.is_none() && other_parts.is_empty() && own.is_empty();
+    let fixtures: Option<&dyn fixtures::Fixtures> = if alone { None } else { Some(&surroundings) };
+    let parts: Vec<&str> = other_parts.iter().map(|o| o.name.as_str()).chain(own.iter().map(|o| o.name.as_str())).collect();
     let moves = match strategy {
         Strategy::Face { passes } => {
             let area = if geometry.regions.is_empty() {
@@ -521,17 +592,12 @@ fn made<K: Regions>(
                 let outermost =
                     passes.radial_stock_to_leave + f64::from(*finish_passes) * finish_stepover + f64::from(stepovers - 1) * passes.stepover;
                 let z = passes.bottom + passes.axial_stock_to_leave;
-                findings.extend(contour::stock_past_outermost(
-                    kernel,
-                    &geometry.regions,
-                    cutter,
-                    *side,
-                    outline,
-                    outermost,
-                    passes.stepover,
-                    z,
-                    stop,
-                )?);
+                // Only a note about the stock: one that can't be worked out loses no toolpath.
+                match contour::stock_past_outermost(kernel, &geometry.regions, cutter, *side, outline, outermost, passes.stepover, z, stop) {
+                    Ok(left) => findings.extend(left),
+                    Err(ToolpathError::Kernel(why)) => log::warn!("{}: stock past the roughing passes not checked: {why}", op.name),
+                    Err(e) => return Err(e),
+                }
             }
             moves
         }
@@ -540,20 +606,24 @@ fn made<K: Regions>(
         Strategy::Pocket2d { rest: true, .. } | Strategy::Adaptive2d { rest: true, .. } if remaining.is_none() => {
             return Err(ToolpathError::Unsupported("rest machining (needs the stock the operations before left)"));
         }
-        Strategy::Pocket2d { passes, rest, .. } if fixtures.is_some() => {
-            let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
+        Strategy::Pocket2d { passes, rest, .. } => {
+            let off = floors_run_off(kernel, geometry, setup, work_plane.as_ref(), cutter, passes, None)?;
+            let regions = off.regions.as_slice();
             let rem = if *rest { remaining } else { None };
-            let (moves, found) = clear_around(kernel, &geometry.regions, cutter, passes, &feeds, Around::Pocket, rem, fx, tool, stop)?;
+            let (moves, found) = match fixtures {
+                Some(fx) => clear_around(kernel, regions, cutter, passes, &feeds, Around::Pocket, rem, fx, tool, stop)?,
+                None => match rem {
+                    Some(rem) => rest::pocket_rest(kernel, regions, cutter, passes, &feeds, rem, stop)?,
+                    None => (pocket::pocket(kernel, regions, cutter, passes, &feeds, stop)?, Vec::new()),
+                },
+            };
             findings = found;
+            findings.extend(off.note);
+            if off.ran_off && workholding.is_none() {
+                findings.extend(open_sides_unchecked(&moves, RUNS_OUT_PAST));
+            }
             moves
         }
-        Strategy::Pocket2d { passes, rest: true, .. } => {
-            let rem = remaining.ok_or(ToolpathError::Unsupported("rest machining (needs the stock the operations before left)"))?;
-            let (moves, found) = rest::pocket_rest(kernel, &geometry.regions, cutter, passes, &feeds, rem, stop)?;
-            findings = found;
-            moves
-        }
-        Strategy::Pocket2d { passes, .. } => pocket::pocket(kernel, &geometry.regions, cutter, passes, &feeds, stop)?,
         Strategy::Drill { cycle, chamfer, .. } => {
             // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
             let chamfered;
@@ -704,7 +774,7 @@ fn made<K: Regions>(
             // George, 2026-12-09: "2d as well"): the picks are the part, and what is cleared is
             // the stock round it, past its edge by the run-out, entered straight down in the air
             // beside the stock. The stock is read as a box (round stock by its box, a superset).
-            let outside = match from_outside {
+            let outside = match *from_outside && !all_floors {
                 true => face::stock_outline(&setup.stock, work_plane.as_ref()).ok(),
                 false => None,
             };
@@ -721,8 +791,25 @@ fn made<K: Regions>(
                     // air the levels are entered from.
                     let reach = beside.reach(passes.bottom).max(cutter.radius);
                     let grown = offset::offset_regions(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT)?;
-                    // The part whole: a pocket inside it is not this operation's.
-                    let part: Vec<Region2> = geometry.regions.iter().map(|g| Region2 { outer: g.outer.clone(), holes: Vec::new() }).collect();
+                    // The part whole: a pocket inside it is not this operation's. The picks, and
+                    // every slab of the part's own prisms that the levels reach (from the
+                    // bottom up: the tool's column stands over each level), so a part reaching
+                    // out further below a picked face is kept too.
+                    let mut part: Vec<Region2> = geometry
+                        .regions
+                        .iter()
+                        .enumerate()
+                        // A floor picked beside a top is stock to clear, not part to keep.
+                        .filter(|(i, _)| geometry.floors.get(*i).is_none_or(|f| *f == FloorSides::Outline))
+                        .map(|(_, g)| Region2 { outer: g.outer.clone(), holes: Vec::new() })
+                        .collect();
+                    part.extend(
+                        geometry
+                            .obstacles
+                            .iter()
+                            .filter(|o| o.kind == probe::ObstacleKind::Part && o.top > passes.bottom + geom2::TOL)
+                            .flat_map(|o| o.regions.iter().map(|r| Region2 { outer: r.outer.clone(), holes: Vec::new() })),
+                    );
                     let floor = match part.is_empty() {
                         true => grown,
                         false => kernel
@@ -741,32 +828,64 @@ fn made<K: Regions>(
                     // No vise or fixture to check the open sides against: entered from outside
                     // anyway, with one red warning (George's card, 2026-12-09: "Yes, with a red
                     // warning"), as 3D adaptive says it.
-                    if fixtures.is_none()
-                        && let Some(m) = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid))
-                    {
-                        found.push(Finding {
-                            at: m.to,
-                            kind: FindingKind::FixtureUnchecked {
-                                fixture: fixtures::NO_WORKHOLDING.to_string(),
-                                reason: "it comes down beside the stock to cut in from the side, and those entries were not checked against a vise or fixture: make sure those sides are clear".to_string(),
-                            },
-                        });
+                    if fixtures.is_none() {
+                        found.extend(open_sides_unchecked(&moves, CAME_IN_BESIDE));
                     }
                     (moves, found)
                 }
                 None => {
-                    let (moves, mut found) = match (*rest, remaining) {
-                        (rest, rem) if fixtures.is_some() => {
+                    let off = floors_run_off(kernel, geometry, setup, work_plane.as_ref(), cutter, passes, Some(tool))?;
+                    let regions = off.regions.as_slice();
+                    // Run off its open sides past stock of a known size: entered straight down in
+                    // the air there, as from outside.
+                    let stock = off.outline.filter(|_| off.ran_off).map(|o| vec![rect_region(o)]);
+                    let beside = match &stock {
+                        Some(stock) => Some(rest::Beside {
+                            outline: stock,
+                            top: face::stock_top(&setup.stock, work_plane.as_ref())?,
+                            column: fixtures::Column::of(tool),
+                        }),
+                        None => None,
+                    };
+                    let (moves, mut found) = match (*rest, remaining, &beside) {
+                        (rest, rem, Some(beside)) => {
+                            let rem = if rest { rem } else { None };
+                            match fixtures {
+                                Some(fx) => {
+                                    let lifted = fixtures::KeepOut::lift(fx, passes);
+                                    let mut keep = fixtures::KeepOut::new(fx, tool, passes);
+                                    rest::adaptive_levels(
+                                        kernel,
+                                        regions,
+                                        cutter,
+                                        &lifted,
+                                        load,
+                                        &feeds,
+                                        style,
+                                        rem,
+                                        Some(&mut keep),
+                                        Some(beside),
+                                        stop,
+                                    )?
+                                }
+                                None => rest::adaptive_levels(kernel, regions, cutter, passes, load, &feeds, style, rem, None, Some(beside), stop)?,
+                            }
+                        }
+                        (rest, rem, None) if fixtures.is_some() => {
                             let fx = fixtures.ok_or(ToolpathError::Unsupported("fixtures"))?;
                             let how = Around::Adaptive { ae: load, style };
-                            clear_around(kernel, &geometry.regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
+                            clear_around(kernel, regions, cutter, passes, &feeds, how, if rest { rem } else { None }, fx, tool, stop)?
                         }
-                        (true, Some(rem)) => rest::adaptive_rest(kernel, &geometry.regions, cutter, passes, load, &feeds, style, rem, stop)?,
-                        _ => adaptive::adaptive_with(kernel, &geometry.regions, cutter, passes, load, &feeds, style, stop)?,
+                        (true, Some(rem), None) => rest::adaptive_rest(kernel, regions, cutter, passes, load, &feeds, style, rem, stop)?,
+                        _ => adaptive::adaptive_with(kernel, regions, cutter, passes, load, &feeds, style, stop)?,
                     };
+                    found.extend(off.note);
+                    if off.ran_off && workholding.is_none() {
+                        found.extend(open_sides_unchecked(&moves, CAME_IN_BESIDE));
+                    }
                     // Stock given as a body (or carried from a setup) has no box to enter beside
                     // yet: entered by helix, and said so (George's rule: a toolpath, never a refusal).
-                    if *from_outside {
+                    if *from_outside && !all_floors {
                         let at = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. })).map_or([0.0, 0.0, passes.top], |m| m.to);
                         found.push(Finding {
                             at,
@@ -909,10 +1028,15 @@ fn made<K: Regions>(
                 let keep = fixtures::KeepOut::new(fx, tool, passes);
                 let mut kept = Vec::new();
                 use solidcraft_math::prelude::*;
-                // The tool stays inside the walls (and the open slot's run-out): the loop is kept
-                // when no fixture's keep-out reaches inside them at the bottom.
+                // The tool's centre stays its radius and the stock left inside the walls (and the
+                // open slot's run-out): the loop is kept when no keep-out reaches the centres at
+                // the bottom. The walls themselves would leave out a loop whose neighbour only
+                // stands behind the wall (Verify Vera, 2026-12-22). No room for a centre at all is
+                // the strategy's to name.
+                let inset = r + passes.radial_stock_to_leave;
                 for (w, out) in walls {
-                    match keep.blocking(kernel, std::slice::from_ref(&w), passes.bottom)? {
+                    let centres = offset::offset_regions(kernel, std::slice::from_ref(&w), -inset)?;
+                    match keep.blocking(kernel, &centres, passes.bottom)? {
                         Some(fixture) => {
                             let at = w.outer.segs.first().map(|s| s.start()).unwrap_or_default();
                             findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
@@ -968,6 +1092,22 @@ fn made<K: Regions>(
             return Err(ToolpathError::Unsupported("3D strategies here (cam-surface makes them)"));
         }
     };
+    // Descents feed only the last bit over floor this operation has cut (SurfCAM row 18).
+    let stock_top = stock_top_of(&setup.stock, work_plane.as_ref(), remaining).ok();
+    let moves = match strategy {
+        Strategy::Face { passes }
+        | Strategy::Contour2d { passes, .. }
+        | Strategy::Slot { passes, .. }
+        | Strategy::Pocket2d { passes, .. }
+        | Strategy::Adaptive2d { passes, .. } => {
+            let outline = face::stock_outline(&setup.stock, work_plane.as_ref()).ok();
+            match entry::ClearEntry::of(tool, stock_top, passes.top, passes.radial_stock_to_leave, outline) {
+                Some(e) => entry::rapids_down(&moves, &e, stop)?,
+                None => moves,
+            }
+        }
+        _ => moves,
+    };
     // Named where the operation starts cutting (a fixture that can't be sectioned has no place
     // of its own); a checked fixture a strategy doesn't keep out of yet, at the fixture.
     let mut fixture_findings = Vec::new();
@@ -975,9 +1115,10 @@ fn made<K: Regions>(
         let at =
             moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
         fixture_findings.extend(fixtures::unchecked_findings(fx, at));
+        fixture_findings.extend(surroundings.not_kept_findings(at));
         if !keeps_out {
             fixture_findings.extend(fixtures::not_checked_by(fx, strategy_words(strategy), at));
-        } else if !fixtures::Column::of(tool).holder && !moves.is_empty() {
+        } else if workholding.is_some() && !fixtures::Column::of(tool).holder && !moves.is_empty() {
             let text = "The tool has no holder: only its flutes and shank were kept out of the fixtures";
             fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
         }
@@ -989,8 +1130,31 @@ fn made<K: Regions>(
         coolant: feeds.coolant,
         work_plane,
         moves,
-        findings: fixture_findings.into_iter().chain(findings).collect(),
+        findings: said_over(geometry, strategy, fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, &parts)).collect()),
     })
+}
+
+/// `findings`, with what to do where a contour of edges at several heights is kept out of the
+/// picked part itself.
+fn said_over(geometry: &Geometry, strategy: &Strategy, mut findings: Vec<Finding>) -> Vec<Finding> {
+    let own = |body: &str| geometry.own_part.iter().any(|o| o.name == body);
+    let blocked = |f: &&Finding| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if own(body));
+    if let (Strategy::Contour2d { .. }, Some(z), Some(at)) = (strategy, geometry.lowest_pick, findings.iter().find(blocked).map(|f| f.at)) {
+        let text = "The edges are picked at different heights, so nothing is cut into the part above the lowest one, at Z {}. To cut what is left out, make one Contour for each height";
+        findings.push(Finding { at, kind: FindingKind::note(text, &[z]) });
+    }
+    findings
+}
+
+/// `f` as it is said: cutting left out for one of `parts` (part bodies of the setup, by name)
+/// names the body as a part, in red, not as a fixture.
+fn in_the_way_of(f: Finding, parts: &[&str]) -> Finding {
+    match f.kind {
+        FindingKind::FixtureBlocked { fixture, length } if parts.contains(&fixture.as_str()) => {
+            Finding { at: f.at, kind: FindingKind::PartBlocked { body: fixture, length } }
+        }
+        kind => Finding { at: f.at, kind },
+    }
 }
 
 /// How [`clear_around`] clears each level.
@@ -1146,7 +1310,10 @@ fn face_around<K: Regions>(
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
     findings.push(Finding {
         at: [x0, y0, passes.top],
-        kind: FindingKind::note("Faced in rings round the fixtures instead of rows: a fixture stands where the rows would run", &[]),
+        kind: FindingKind::note(
+            "Faced in rings round what stands in the way instead of rows: a fixture or another part body is where the rows would run",
+            &[],
+        ),
     });
     // The rings start inside the stock, so each level goes in by a ramp, helix or plunge: a face
     // mill that can't do that needs a pocketing tool here (Bench Ben, #209).
@@ -1155,6 +1322,75 @@ fn face_around<K: Regions>(
         findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
     }
     Ok((moves, findings))
+}
+
+/// Why [`open_sides_unchecked`] warns: entered beside the stock, or run out past it.
+const CAME_IN_BESIDE: &str = "it comes down beside the stock to cut in from the side, and those entries were not checked against a vise or fixture: make sure those sides are clear";
+const RUNS_OUT_PAST: &str = "it runs off this floor's open sides, and the part of the cut past the stock was not checked against a vise or fixture: make sure those sides are clear";
+
+/// The red warning for a toolpath that comes in beside the stock, or runs out past it, with no
+/// vise or fixture in the setup to check that against (George's card, 2026-12-09: "Yes, with a
+/// red warning"): at its first feed move.
+fn open_sides_unchecked(moves: &[Move], reason: &str) -> Option<Finding> {
+    let m = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid))?;
+    Some(Finding { at: m.to, kind: FindingKind::FixtureUnchecked { fixture: fixtures::NO_WORKHOLDING.to_string(), reason: reason.to_string() } })
+}
+
+/// The areas a pocket or adaptive clears for its picks ([`floors_run_off`]).
+struct FloorsRunOff {
+    regions: Vec<Region2>,
+    ran_off: bool,
+    /// The stock's outline, when its size is known.
+    outline: Option<face::Rect>,
+    note: Option<Finding>,
+}
+
+/// The picked floors, the open ones run off their open sides ([`open_floor::run_off`]) far
+/// enough for the tool to leave the stock where the floor runs out to the part's edge. `beside`:
+/// the tool, when it comes down in the air there.
+fn floors_run_off<K: Regions>(
+    kernel: &K,
+    geometry: &Geometry,
+    setup: &Setup,
+    work_plane: Option<&face::WorkPlane>,
+    cutter: Cutter,
+    passes: &Passes,
+    beside: Option<&Tool>,
+) -> Result<FloorsRunOff, ToolpathError> {
+    let outline = face::stock_outline(&setup.stock, work_plane).ok();
+    let as_picked = |note| FloorsRunOff { regions: geometry.regions.clone(), ran_off: false, outline, note };
+    if !geometry.floors.contains(&FloorSides::Open) {
+        return Ok(as_picked(None));
+    }
+    // What stands over the depth being cut (the tool's column passes through every height above
+    // it), and the whole part for how far the stock stands past it.
+    let part = |above: f64| -> Vec<Region2> {
+        let kept = geometry.obstacles.iter().filter(|o| o.kind == probe::ObstacleKind::Part && o.top > above + geom2::TOL);
+        kept.flat_map(|o| o.regions.iter().cloned()).collect()
+    };
+    let standing = part(passes.bottom);
+    let whole = part(f64::NEG_INFINITY);
+    let leave = passes.radial_stock_to_leave.max(0.0);
+    let mut out = 2.0 * cutter.radius + leave + face::RUN_OUT;
+    if let (Some(tool), Some(_)) = (beside, outline) {
+        let column = fixtures::Column::of(tool);
+        let stock = rest::Beside { outline: &[], top: face::stock_top(&setup.stock, work_plane)?, column };
+        out = out.max(cutter.radius + stock.reach(passes.bottom) + leave + face::RUN_OUT);
+    }
+    let past = outline.map_or(0.0, |o| open_floor::stock_past(o, &whole));
+    let within = match outline {
+        Some(o) => Some(offset::offset_regions(kernel, &[rect_region(o)], out)?),
+        None => None,
+    };
+    match open_floor::run_off(kernel, &geometry.regions, &geometry.floors, &standing, past + out, within.as_deref()) {
+        Ok((regions, ran_off)) => Ok(FloorsRunOff { regions, ran_off, outline, note: None }),
+        // Cut as picked, and said: a toolpath, never a refusal.
+        Err(e) => {
+            let at = geometry.regions.iter().find_map(|r| r.outer.segs.first()).map(solidcraft_math::Seg2Geom::start).unwrap_or_default();
+            let text = format!("The open sides of this floor could not be worked out ({e}), so they are cut as walls");
+            Ok(as_picked(Some(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::note(&text, &[]) })))
+        }
+    }
 }
 
 /// A rectangle (low and high corners) as a region.

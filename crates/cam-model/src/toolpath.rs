@@ -132,6 +132,11 @@ pub enum FindingKind {
     /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
     /// red (Verify Vera on #283): Post holds it.
     PickLeftOut { pick: String, why: String },
+    /// The operation was cut without keeping off the part body `body`: its shape could not be
+    /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
+    /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
+    /// origin. Red: nothing else would catch it (Verify Vera on #539).
+    PartNotKept { body: String, why: String },
     /// A 2D chamfer saved before its Width meant the extra cut past a chamfer already modelled
     /// in the part (George, 2026-12-22): it is cut as it was, `width` (mm) from the sharp edge,
     /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
@@ -143,6 +148,11 @@ pub enum FindingKind {
     /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
     /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
     FixtureBlocked { fixture: String, length: f64 },
+    /// Cutting near `at` was left out because the tool would cut into `body`, another part body
+    /// of the setup than the ones the operation's picks are on (George's comparison part 3,
+    /// 2026-12-22: a contour round a plate ran through the corner bodies beside it). `length` is
+    /// the path left out at feed (mm), or 0 for a skipped hole or a floor piece. Red.
+    PartBlocked { body: String, length: f64 },
     /// The setup's fixture `fixture` (its `FixtureUse::use_id`) could not be checked (`reason`: its model is missing, has
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
@@ -278,6 +288,8 @@ impl FindingKind {
             | Self::PickLeftOut { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
+            | Self::PartNotKept { .. }
+            | Self::PartBlocked { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

@@ -396,7 +396,7 @@ fn tidy_loop(lp: &Loop2, tiny: f64) -> Option<(Loop2, f64)> {
 
 /// Where the whole lines or circles `a` and `b` lie on meet (none for parallel lines, circles
 /// apart, or a kind that is neither).
-fn curves_meet(a: &Seg2, b: &Seg2) -> Vec<Vec2> {
+pub(crate) fn curves_meet(a: &Seg2, b: &Seg2) -> Vec<Vec2> {
     // A line as a point and a unit direction; a circle as its centre and radius.
     let line = |s: &Seg2| match *s {
         Seg2::Line { a, b } => (b - a).normalized().map(|d| (a, d)),
@@ -449,7 +449,7 @@ fn wrapped(a: f64) -> f64 {
 }
 
 /// `s` ending at `x` (a point of its line or circle near its end) instead of where it ends.
-fn ending_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
+pub(crate) fn ending_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
     match *s {
         Seg2::Line { a, .. } => (x.dist(a) > JOINT).then_some(Seg2::Line { a, b: x }),
         Seg2::Arc { center, radius, start, sweep } => {
@@ -466,7 +466,7 @@ fn ending_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
 }
 
 /// `s` starting at `x` (a point of its line or circle near its start) instead of where it starts.
-fn starting_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
+pub(crate) fn starting_at(s: &Seg2, x: Vec2) -> Option<Seg2> {
     match *s {
         Seg2::Line { b, .. } => (x.dist(b) > JOINT).then_some(Seg2::Line { a: x, b }),
         Seg2::Arc { center, radius, start, sweep } => {
@@ -641,7 +641,7 @@ fn notch_cut_holds(grown: &Loop2, left_out: &[Seg2], gone: &[Seg2], d: f64) -> b
 
 /// `s` moved `d` to its right: a line along its normal, an arc to the radius `d` further from its
 /// centre when it turns left (counter-clockwise) and nearer when it turns right.
-fn moved_right(s: &Seg2, d: f64) -> Option<Seg2> {
+pub(crate) fn moved_right(s: &Seg2, d: f64) -> Option<Seg2> {
     match *s {
         Seg2::Line { a, b } => {
             let n = -(b - a).normalized()?.perp() * d;
@@ -764,7 +764,7 @@ mod tests {
                 for d in [0.3, 1.0, 4.957] {
                     let Some(g) = grow_exactly(shape, d) else { continue };
                     quick += 1;
-                    let b = crate::offset::offset_regions(&k, shape, d).expect("grown by booleans");
+                    let b = crate::offset::offset_by_booleans(&k, shape, d, crate::Stop::NEVER).expect("grown by booleans");
                     assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "{} vs {}", area(&g), area(&b));
                     let off = k.region_boolean(&g, &b, BoolOp::Cut, 1e-6).expect("difference");
                     assert!(area(&off) <= 1e-9 * area(&b));
@@ -836,7 +836,7 @@ mod tests {
         assert!(front.outer.signed_area() > 0.0);
         for d in [0.6, 1.0, 1.1257, 1.27] {
             let g = grow_exactly(std::slice::from_ref(&front), d).unwrap_or_else(|| panic!("grows across the seam at {d}"));
-            let b = crate::offset::offset_regions(&k, std::slice::from_ref(&front), d).expect("grown by booleans");
+            let b = crate::offset::offset_by_booleans(&k, std::slice::from_ref(&front), d, crate::Stop::NEVER).expect("grown by booleans");
             assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "{d}: {} vs {}", area(&g), area(&b));
             for (x, y) in [(&g, &b), (&b, &g)] {
                 let off = solidcraft_kernel_api::regions::Regions::region_boolean(&k, x, y, BoolOp::Cut, 1e-6).expect("difference");
@@ -913,7 +913,7 @@ mod tests {
             shapes += 1;
             let d = 0.2 + next() * 1.6;
             let Some(g) = grow_exactly(&union, d) else { continue };
-            let Ok(b) = crate::offset::offset_regions(&k, &union, d) else { continue };
+            let Ok(b) = crate::offset::offset_by_booleans(&k, &union, d, crate::Stop::NEVER) else { continue };
             checked += 1;
             assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "shape {shapes} d {d}: {} vs {}", area(&g), area(&b));
             for (x, y) in [(&g, &b), (&b, &g)] {
@@ -956,7 +956,7 @@ mod tests {
         for d in [0.8, 1.2, 1.5, 2.0, 3.0] {
             let g = grow_exactly(std::slice::from_ref(&c), d).unwrap_or_else(|| panic!("grows at {d}"));
             assert_eq!((g.len(), g[0].holes.len()), (1, usize::from(d > 1.0)), "{d}");
-            let b = crate::offset::offset_regions(&k, std::slice::from_ref(&c), d).expect("grown by booleans");
+            let b = crate::offset::offset_by_booleans(&k, std::slice::from_ref(&c), d, crate::Stop::NEVER).expect("grown by booleans");
             assert!((area(&g) - area(&b)).abs() <= 1e-9 * area(&b), "{d}: {} vs {}", area(&g), area(&b));
             for (x, y) in [(&g, &b), (&b, &g)] {
                 let off = k.region_boolean(x, y, BoolOp::Cut, 1e-6).expect("difference");
@@ -1033,7 +1033,7 @@ mod tests {
             // booleans' region; where the kernel cannot read the shape, every point of the grown
             // boundary is exactly `d` from the shape.
             if let Some(exact) = grow_exactly(one, d) {
-                match crate::offset::offset_regions(&solidcraft_kernel::backend::Solidcore, one, d) {
+                match crate::offset::offset_by_booleans(&solidcraft_kernel::backend::Solidcore, one, d, crate::Stop::NEVER) {
                     Ok(b) => assert!((area(&exact) - area(&b)).abs() <= 1e-9 * area(&b), "{} vs {}", area(&exact), area(&b)),
                     Err(_) => {
                         let from_shape = |p: Vec2| shape.outer.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
@@ -1068,7 +1068,7 @@ mod tests {
             outer: Loop2::polygon(&[v(0.0, 0.0), v(50.0, 0.0), v(50.0, 20.0), v(20.0, 20.0), v(20.0, 50.0), v(0.0, 50.0)]),
             holes: Vec::new(),
         };
-        let whole = crate::offset::offset_regions(&k, std::slice::from_ref(&l), d).expect("grown by booleans");
+        let whole = crate::offset::offset_by_booleans(&k, std::slice::from_ref(&l), d, crate::Stop::NEVER).expect("grown by booleans");
         let g = grow_tidied(std::slice::from_ref(&first), d).expect("tidied, it grows");
         let lost = k.region_boolean(std::slice::from_ref(&l), &g, BoolOp::Cut, 1e-6).expect("difference");
         assert!(area(&lost) <= 1e-9 * area(&whole));
