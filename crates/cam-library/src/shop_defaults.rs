@@ -74,6 +74,9 @@ pub struct ShopDefaults {
     /// A new operation's lead-in and lead-out arc radius as a share of its tool's diameter (a
     /// quarter, as the forms always did).
     pub lead_radius_of_diameter: f64,
+    /// A new 2D adaptive's feed when not cutting, mm/min; 0: worked out from its cutting feed
+    /// (three times it, at most 200 in/min).
+    pub free_feed: f64,
 }
 
 impl Default for ShopDefaults {
@@ -103,6 +106,7 @@ impl Default for ShopDefaults {
             tenon_height: 0.080 * 25.4,
             parallels_height: 0.0,
             lead_radius_of_diameter: 0.25,
+            free_feed: 0.0,
         }
     }
 }
@@ -164,6 +168,7 @@ impl ShopDefaults {
         check("tenon_height", self.tenon_height, 0.0, true, MAX_LENGTH);
         check("parallels_height", self.parallels_height, 0.0, false, MAX_LENGTH);
         check("lead_radius_of_diameter", self.lead_radius_of_diameter, 0.05, false, 1.0);
+        check("free_feed", self.free_feed, 0.0, false, MAX_FEED);
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
         }
@@ -222,7 +227,8 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         stock_round_to,
         tenon_height,
         parallels_height,
-        lead_radius_of_diameter
+        lead_radius_of_diameter,
+        free_feed
     );
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
@@ -275,7 +281,8 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         stock_round_to,
         tenon_height,
         parallels_height,
-        lead_radius_of_diameter
+        lead_radius_of_diameter,
+        free_feed
     );
 }
 
