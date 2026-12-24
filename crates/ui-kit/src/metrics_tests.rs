@@ -52,6 +52,39 @@ fn a_growing_form_widens_past_the_cap_and_publishes_the_card_extra() {
     assert!((extra - (label.width() - t.form_label_width * 1.6)).abs() < 0.01, "the card grows only past the cap: {extra}");
 }
 
+/// Rows measured under a key say the width they need, the same at any width, and at that width
+/// neither a label nor a check box name is cut short.
+#[test]
+fn measured_rows_say_the_width_that_shows_every_name_in_full() {
+    let ctx = crate::test_support::context();
+    let t = Tokens::get();
+    let key = egui::Id::unique("measured-rows");
+    let long = "Feed height (R plane) of the hole";
+    let mut needs = Vec::new();
+    let mut need = None;
+    for width in [120.0, 600.0, 0.0] {
+        let width = if width > 0.0 { width } else { need.unwrap() };
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                scope(ui, |ui| {
+                    ui.set_max_width(width);
+                    with_rows_measured(ui, key, |ui| {
+                        row(ui, long, |ui| field(ui, &mut String::new()));
+                        checkbox(ui, "Tip through the bottom", &mut false);
+                    });
+                    need = rows_need(ui, key);
+                });
+            });
+            output.textures_delta.clear();
+        }
+        needs.push(need.unwrap());
+    }
+    assert!(needs.iter().all(|n| *n == needs[0]), "it does not go by the width given: {needs:?}");
+    let text = ctx.fonts_mut(|f| f.layout_no_wrap(long.to_owned(), egui::FontId::proportional(t.font_label), t.dialog_label)).size().x;
+    let label = registry::rect_of(&format!("dialog:label:{long}")).unwrap();
+    assert!(label.width() >= text, "{label:?} for {text}");
+}
+
 #[test]
 fn file_tiles_are_fixed_height_bounded_and_disabled_actions_stay_inert() {
     let ctx = crate::test_support::context();
