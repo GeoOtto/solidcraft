@@ -224,7 +224,8 @@ pub struct PrintListed {
     pub rows: Vec<PrintRowListed>,
     /// How many rows "Accept all" would take now.
     pub confirmed: usize,
-    /// The print's zero, when two or more of its ordinate dimensions agree on one (on any axis).
+    /// The print's zero, when it prints a 0 and two or more of the dimensions counted from it agree
+    /// on one place on the part (on any axis).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zero: Option<PrintZeroListed>,
 }
