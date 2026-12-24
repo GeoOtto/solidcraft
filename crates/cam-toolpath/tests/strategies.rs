@@ -173,8 +173,6 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
             chamfer: None,
             tip_through: false,
             break_through: 0.0,
-            to_stock_bottom: false,
-            feed_height: None,
         })
     };
     let said = |o: &Operation| not_made(generate(&K, &setup(), o, &tool(), &Geometry::default()));

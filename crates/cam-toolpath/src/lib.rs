@@ -500,7 +500,7 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
 
 /// Whether the operation names faces, edges, holes or curves to cut.
 fn has_picks(op: &Operation) -> bool {
-    let Some(strategy) = op.kind.strategy() else { return false };
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = &op.kind else { return false };
     match strategy {
         Strategy::Contour2d { edges: picks, .. }
         | Strategy::Slot { edges: picks, .. }
