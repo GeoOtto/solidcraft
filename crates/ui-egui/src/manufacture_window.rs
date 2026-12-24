@@ -95,7 +95,7 @@ pub struct ManufactureWindow {
     /// Whether `form` was opened since it was last drawn: it then starts at its top.
     opened: bool,
     /// How many operations the last Generate's Stop left unmade.
-    stopped: usize,
+    pub(crate) stopped: usize,
     /// The design's revision when Stop was last pressed on a toolpath being made: nothing is
     /// made by itself until the design changes or a Generate is asked for (a toolpath started
     /// again 26 s after George's Stop, 2026-12-23).

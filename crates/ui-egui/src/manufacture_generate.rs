@@ -826,6 +826,10 @@ mod tests {
         let other = "elsewhere".to_string();
         let (_tx, rx) = mpsc::channel::<GenerateDone>();
         let mut job = Generating {
+            work: Work::new("a test\'s".into()),
+            session: 0,
+            pressed: Default::default(),
+            just_pressed: Default::default(),
             params: json!({"operation": op}),
             operations: vec![op.clone(), other.clone()],
             stop: Arc::new(AtomicBool::new(false)),
@@ -852,6 +856,10 @@ mod tests {
         // Deleted: the same.
         let (_tx2, rx2) = mpsc::channel::<GenerateDone>();
         let mut job = Generating {
+            work: Work::new("a test\'s".into()),
+            session: 0,
+            pressed: Default::default(),
+            just_pressed: Default::default(),
             params: json!({"operation": op}),
             operations: vec![op.clone(), other.clone()],
             stop: Arc::new(AtomicBool::new(false)),
@@ -876,6 +884,10 @@ mod tests {
         let (tx, rx) = mpsc::channel::<GenerateDone>();
         drop(tx);
         let job = Generating {
+            work: Work::new("a test\'s".into()),
+            session: 0,
+            pressed: Default::default(),
+            just_pressed: Default::default(),
             params: json!({"setup": "s"}),
             operations: vec!["a".into()],
             stop: Arc::new(AtomicBool::new(false)),
