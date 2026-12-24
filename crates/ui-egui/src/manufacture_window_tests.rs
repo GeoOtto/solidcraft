@@ -1876,12 +1876,13 @@ fn a_setup_whose_stock_is_off_has_a_mark_that_opens_the_list() {
     let feature = json!(h.app.session.doc.features.last().unwrap().id);
     let params = json!({"part_bodies": ["Part"], "stock_fixed": {"size": [12.5, 4.5, 1.25], "top": 0.05}});
     let setup = h.app.run("cam.setup.create", params).unwrap()["setup"].as_str().unwrap().to_string();
+    let next = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 0.125}})).unwrap();
     h.app.ui.tab = TAB.into();
-    let (mark, below) = (format!("cam:setup-mark:{setup}"), "cam:simulate");
+    let (mark, below) = (format!("cam:setup-mark:{setup}"), format!("cam:{}", next["setup"].as_str().unwrap()));
     let drawn = |h: &mut Harness| {
         clear_handles();
         h.frames(2);
-        (handle_at(&mark), handle_at(below))
+        (handle_at(&mark), handle_at(&below).expect("the next setup's row"))
     };
     let (none, was) = drawn(&mut h);
     assert_eq!(none, None, "nothing is off yet");
