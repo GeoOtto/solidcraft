@@ -71,7 +71,12 @@ fn measure_faces(s: &mut Session, p: &Value) -> Result<Value> {
     let kept = row.size.as_ref().filter(|z| z.nominal.is_some());
     let mut size = asked_for(listed, scale);
     if let Some(z) = kept {
-        (size.nominal, size.upper, size.lower) = (z.nominal, z.upper, z.lower);
+        size.nominal = z.nominal;
+        // A row saved with a value and no limits keeps the ones just worked out: with none, any two
+        // faces would match.
+        if z.upper.is_some() || z.lower.is_some() {
+            (size.upper, size.lower) = (z.upper, z.lower);
+        }
     }
     (size.count, size.by_hand) = (row.count_said.unwrap_or(listed.count).max(1), true);
 
@@ -104,7 +109,8 @@ fn measure_faces(s: &mut Session, p: &Value) -> Result<Value> {
     size.candidates = vec![candidate.clone()];
     let (how, also) = {
         let st = s.world_state()?;
-        (how(&st, &candidate).map(str::to_owned), also_fits(&st, &candidate, &size))
+        let (how, also) = ways(&st, &candidate, &size);
+        (how.map(str::to_owned), also)
     };
     let reply = PrintMeasuredFaces {
         number: row.number,
@@ -207,25 +213,23 @@ fn readings(st: &ModelState, c: &PrintCandidate) -> Vec<(&'static str, f64)> {
     }
 }
 
-/// Which way a distance between two round faces was measured; none where they all give one size.
-pub(super) fn how(st: &ModelState, c: &PrintCandidate) -> Option<&'static str> {
+/// Which way a distance between two round faces was measured (none where they all give one size),
+/// and another way to read the same faces whose size is inside the row's limits too, nearest first.
+pub(super) fn ways(st: &ModelState, c: &PrintCandidate, size: &PrintSize) -> (Option<&'static str>, Option<PrintAlsoFits>) {
     let all = readings(st, c);
     let same = |v: f64| (v - c.size).abs() <= SAME_MM;
     if all.iter().all(|(_, v)| same(*v)) {
-        return None;
+        return (None, None);
     }
-    all.into_iter().find(|(how, v)| *how != "leg" && same(*v)).map(|(how, _)| how)
-}
-
-/// Another way to read the same faces whose size is inside the row's limits too, nearest first.
-pub(super) fn also_fits(st: &ModelState, c: &PrintCandidate, size: &PrintSize) -> Option<PrintAlsoFits> {
+    let how = all.iter().find(|(how, v)| *how != "leg" && same(*v)).map(|(how, _)| *how);
     let inside = |v: f64| limits_hold(&PrintCandidate { size: v, ..PrintCandidate::default() }, size) == Some(true);
     if !inside(c.size) {
-        return None;
+        return (how, None);
     }
     let off = |v: f64| size.nominal.map_or(0.0, |n| (v - n).abs());
-    let others = readings(st, c).into_iter().filter(|(_, v)| (v - c.size).abs() > SAME_MM && inside(*v));
-    others.min_by(|(_, a), (_, b)| off(*a).total_cmp(&off(*b))).map(|(how, v)| PrintAlsoFits { how: how.into(), model_mm: v })
+    let others = all.iter().filter(|(_, v)| !same(*v) && inside(*v));
+    let also = others.min_by(|(_, a), (_, b)| off(*a).total_cmp(&off(*b)));
+    (how, also.map(|(how, v)| PrintAlsoFits { how: (*how).into(), model_mm: *v }))
 }
 
 fn arr(v: Vec3) -> [f64; 3] {

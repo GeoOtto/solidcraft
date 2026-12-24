@@ -2,6 +2,7 @@
 //! their counts, distances between flat faces, rounds, and the limits each callout carries.
 
 use serde_json::{Value, json};
+use solidcraft_doc::manufacture_print::PrintSize;
 use solidcraft_engine::Session;
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
@@ -2892,6 +2893,23 @@ fn a_dim_with_no_tolerance_is_not_matched_on_the_wrong_faces() {
     assert!(refused["left"][0]["why"].as_str().unwrap().contains("outside the tolerance typed"), "{refused}");
     let done = accept(&mut s, 0.05, false);
     assert!(done["accepted"][0]["kept_as_note"].is_null() && done["accepted"][0]["tolerance_from"] == "typed", "{done}");
+}
+
+/// A design saved with a row's value and no limits: faces of another size are still outside, not
+/// matched because nothing says otherwise (Verify Vera, 2026-12-24).
+#[test]
+fn a_row_saved_with_no_limits_is_checked_against_its_printed_value() {
+    let dim = |n: u64, v: f64| json!({"number": n, "page": 1, "kind": "dimension", "value": v, "places": 1, "deviations": [0.1, -0.1], "lines": [format!("{v:.1}")]});
+    let (mut s, plane, [left, right, ..]) = two_holes(json!([dim(1, 60.0), dim(2, 95.0)]), "mm");
+    for row in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints[0].rows {
+        // As an older version kept them.
+        let nominal = row.listed.as_ref().and_then(|f| f.nominal);
+        row.size = Some(PrintSize { kind: "linear".into(), nominal, status: "unmatched".into(), ..PrintSize::default() });
+    }
+    let right_size = measured(&mut s, plane, 1, &[left, right]);
+    assert_eq!(right_size["status"], "matched", "{right_size}");
+    let wrong = measured(&mut s, plane, 2, &[left, right]);
+    assert_eq!(wrong["status"], "outside", "{wrong}");
 }
 
 /// Two holes can be measured straight or along an axis: the row says which, and when both are
