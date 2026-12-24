@@ -1767,7 +1767,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
         None => setup.operations.push(op),
     }
     let st = s.world_state().ok()?;
-    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy).ok()?;
+    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, Some(tool)).ok()?;
     let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g);
     let spec = solidcraft_cam_toolpath::bore::BoreSpec {
         internal: true,
