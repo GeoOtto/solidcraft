@@ -810,7 +810,9 @@ fn a_contour_with_g41_is_timed_like_the_same_one_without() {
     let dir = scratch("timed-comp");
     let mut feeds = Vec::new();
     for comp in ["computer", "wear"] {
-        run(&mut s, "cam.operation.update", json!({"operation": op, "compensation": comp}));
+        if comp == "wear" {
+            run(&mut s, "cam.operation.update", json!({"operation": op, "compensation": comp}));
+        }
         run(&mut s, "cam.operation.generate", json!({"setup": setup}));
         let path = dir.join(format!("{comp}.nc"));
         let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
