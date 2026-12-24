@@ -3125,6 +3125,11 @@ fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
 
 /// Whether `e` still matches the design as it is now (and remembers the answer for this revision).
 fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
+    // Asked each time, never remembered: the bodies can change while the document stands still (an
+    // imported part repaired after it was shown).
+    if !st.is_some_and(|st| bodies_unchanged(st, &e.bodies)) {
+        return false;
+    }
     if e.checked == Some(s.doc_revision()) {
         return true;
     }
