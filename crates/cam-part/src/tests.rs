@@ -1712,7 +1712,8 @@ fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
         assert_eq!(got.0, want.0, "{off} off at {z}");
         // Clear along a bare slope, a tool position takes few looks: a die block with 108 bare
         // faces (SurfCAM row 39, 2026-12-23) was still being checked after an hour and a half.
-        assert!(!want.0.is_empty() || got.1 < 2_000, "{off} off at {z}: {} cells", got.1);
+        // (Each of the 64 pieces the check is cut in looks for its own stretches: 3,540 at most.)
+        assert!(!want.0.is_empty() || got.1 < 5_000, "{off} off at {z}: {} cells", got.1);
     }
     // Points all through the middle boss and about it, alone and together: never above the true
     // distance, a gouge as deep as the exact part says, and on the side it says.
