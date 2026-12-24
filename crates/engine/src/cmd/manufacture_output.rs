@@ -703,8 +703,9 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     let m = &s.doc.manufacture;
     m.setup(id)
         .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
-        .map(|x| super::manufacture_stock_joint::with_misses(s, x))
+        .map(|x| super::manufacture_fixture_piece::with_elsewhere(s, super::manufacture_stock_joint::with_misses(s, x)))
         .map(|x| super::manufacture_stock_holding::with_heights(s, x))
+        .map(|x| super::manufacture_fixtures::with_library_changes(s, x))
         .map(|mut x| {
             x.findings.extend(super::manufacture_stock_follow::stock_finding(s, &x));
             x
@@ -884,6 +885,14 @@ pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) 
         }
     }
     (left_out, notes)
+}
+
+/// Why `t` cuts nothing, its lengths written in the design's units; `None` when it was made.
+pub(crate) fn why_not_made(s: &Session, t: &Toolpath) -> Option<String> {
+    t.findings.iter().find_map(|f| match &f.kind {
+        FindingKind::NotMade { why, lengths } => Some(model::note_text(why, lengths, |mm| length_in(mm, display_units(s).into()))),
+        _ => None,
+    })
 }
 
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's

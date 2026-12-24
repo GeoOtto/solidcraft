@@ -21,7 +21,7 @@ use std::sync::Arc;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{FindingKind, Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{Setup, Stock, Toolpath};
 
 use cam_sim::process::conservative_erosion;
 use cam_sim::{Obstacle, OperationRun, SetupRun};
@@ -244,10 +244,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         for (op, t) in paths {
             // One Generate could not make is an empty toolpath that cuts nothing: left out, as
             // rest roughing leaves it out of the stock it reads, so both read one kept stock.
-            if let Some(why) = t.findings.iter().find_map(|f| match &f.kind {
-                FindingKind::NotMade { why, .. } => Some(why.clone()),
-                _ => None,
-            }) {
+            if let Some(why) = super::manufacture_output::why_not_made(s, t) {
                 skipped.push((name_of(su, op), why));
                 continue;
             }

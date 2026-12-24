@@ -169,11 +169,16 @@ fn typed_mm(typed: &HashMap<(u64, u64), String>, key: (u64, u64), unit: &str) ->
 
 /// Where a row stands, as its tag's colour (on the print too).
 pub(crate) fn tag_colour(row: &Value) -> egui::Color32 {
+    state_colour(row["state"].as_str(), row["status"].as_str())
+}
+
+/// The colour of a row's state, and of what the match said while it waits.
+pub(crate) fn state_colour(state: Option<&str>, status: Option<&str>) -> egui::Color32 {
     let t = solidcraft_theme::Tokens::get();
-    match row["state"].as_str() {
+    match state {
         Some("accepted") => t.agent_ok,
         Some("left_off") => t.text_dim,
-        Some("waiting") if row["status"].as_str().is_some_and(|s| s != "unmatched") => t.warning,
+        Some("waiting") if status.is_some_and(|s| s != "unmatched") => t.warning,
         _ => t.error,
     }
 }
@@ -236,6 +241,9 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
     let plane = print.and_then(|p| p["plane"].as_u64());
     tools(app, ui, plane, busy, &mut out.ask);
     work(ui, &mut out.ask);
+    if let Some((_, unsure)) = &card.unsure {
+        ui_kit::text(ui, unsure, ui_kit::Text::Error("print_rows_unsure"));
+    }
     if !card.choices.is_empty() {
         ui_kit::text(ui, &tr!("ui.print_rows.choices", why = card.choices_why.as_str()), ui_kit::Text::Note("print_rows_choices"));
         for (n, path) in card.choices.iter().enumerate() {
@@ -533,6 +541,7 @@ fn list(
     }
     let empty = if card.filter == Filter::ToCheck { tr!("ui.print_rows.all_checked") } else { tr!("ui.print_rows.nothing_here") };
     let sizes_faces = |row: &Value| -> Vec<Sel> { sizes_shown(row, len).into_iter().flat_map(|k| size_faces(row, k, len)).collect() };
+    let mut jump = None;
     ui_kit::table_fitted(ui, "print_rows", &columns, empty, |ui, table| {
         table.headers(ui, |_, _| false);
         let filter = card.filter;
@@ -543,13 +552,15 @@ fn list(
             let linked = card.linked == Some(key);
             let typed = typed_mm(&card.typed, key, unit);
             let check = check_of(row, typed.is_some(), len);
+            // Said on its line: nothing on the part shows it (one left off is a person's choice).
+            let nowhere = row["state"] != "left_off" && crate::manufacture_print_dims::on_part(app, key) == Some(false);
+            // The text takes its own clicks, so they are passed on to the line.
+            let mut on_text = false;
             let line = table.row(ui, &number.to_string(), is_open || linked, |cells| {
                 cells.cell(|ui| tag(ui, number, row));
+                cells.cell(|ui| on_text = ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell).clicked());
                 cells.cell(|ui| {
-                    ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell);
-                });
-                cells.cell(|ui| {
-                    let (text, bad) = model_text(row, len);
+                    let (text, bad) = if nowhere { (tr!("ui.print_rows.not_found").to_string(), true) } else { model_text(row, len) };
                     ui_kit::text(ui, &text, ui_kit::Text::Value("print_rows_model", bad));
                 });
                 cells.cell(|ui| {
@@ -562,7 +573,7 @@ fn list(
                 });
             });
             if scroll_to == Some(key) {
-                line.scroll_to_me(Some(egui::Align::Center));
+                jump = Some(line.rect);
             }
             if ui.rect_contains_pointer(line.rect) {
                 out.hovered = sizes_faces(row);
@@ -570,7 +581,7 @@ fn list(
             } else if linked && out.row.is_none() {
                 out.hovered = sizes_faces(row);
             }
-            if line.clicked() {
+            if line.clicked() || on_text {
                 card.open = if is_open { None } else { Some(key) };
             }
             if is_open {
@@ -579,6 +590,10 @@ fn list(
             }
         }
     });
+    // Asked for out here: inside, the table's own sideways scrolling takes the jump and drops it.
+    if let Some(rect) = jump {
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+    }
 }
 
 enum RowPress {

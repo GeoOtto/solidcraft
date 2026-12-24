@@ -489,7 +489,8 @@ pub struct PrintFound {
     pub folder: Option<String>,
     /// The prints a person picks from when none was settled on.
     pub choices: Vec<String>,
-    /// Why none was found, or why the job's revision was not taken.
+    /// Why none was found, why the job's revision was not taken, or that a newer print than the
+    /// one picked may be in a folder that wasn't seen.
     pub why: Option<String>,
     /// The folders that didn't answer: a print in one of them would not have been seen.
     pub unread: Vec<String>,

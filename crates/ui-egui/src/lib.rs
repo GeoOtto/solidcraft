@@ -244,6 +244,7 @@ mod manufacture_page;
 mod manufacture_part_stock;
 mod manufacture_playback_view;
 mod manufacture_post_as;
+mod manufacture_print_dims;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
@@ -466,6 +467,7 @@ mod primitive_placement;
 #[cfg(test)]
 mod primitive_units_tests;
 mod print_face_ui;
+mod print_look;
 pub(crate) mod quick_measure;
 #[cfg(test)]
 mod quick_measure_tests;
@@ -6745,6 +6747,7 @@ impl SolveApp {
         manufacture_print_rows::show(self, ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         manufacture_print_on_part::show(self, ui.ctx());
+        manufacture_print_dims::show(self);
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());

@@ -320,6 +320,18 @@ fn what_stays_on_the_sheet_is_named() {
     page.lines.extend(rect(200.0, 100.0, 40.0, 70.0));
     let looked = look_for_views(&page, &[text("SECTION A-A", 210.0, 90.0)], &models);
     assert_eq!(looked.left, [Left::Named("SECTION A-A".into())]);
+    // A frame full of notes is no drawing; the same frame with a few sizes in it may be one.
+    let frame = [200.0, 100.0, 270.0, 170.0];
+    let mut page = sheet();
+    draw(&mut page, &models, Side::Front, 1.0, [30.0, 100.0]);
+    page.lines.extend(rect(200.0, 100.0, 70.0, 70.0));
+    let notes: Vec<TextSpan> = (0..8).map(|k| text("CERTIFY THE MATERIAL AND HEAT", 205.0, 105.0 + 8.0 * f64::from(k))).collect();
+    assert_eq!(look_for_views(&page, &notes, &models).left, []);
+    let sizes: Vec<TextSpan> = (0..8).map(|k| text("1.250", 205.0, 105.0 + 8.0 * f64::from(k))).collect();
+    for spans in [&sizes[..], &notes[..2]] {
+        let left = look_for_views(&page, spans, &models).left;
+        assert!(matches!(left.as_slice(), [Left::Unlike { area, .. }] if *area == frame), "{left:?}");
+    }
 }
 
 /// The step block's top view cut along x = 40 by a chain line with arrows and letters, its section

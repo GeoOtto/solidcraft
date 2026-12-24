@@ -38,8 +38,7 @@ use crate::{SolveApp, ui_kit};
 
 #[path = "manufacture_print_list.rs"]
 mod list;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use list::tag_colour;
+pub(crate) use list::{state_colour, tag_colour};
 
 /// The ribbon command this file answers.
 pub const PRINT_ROWS: &str = "print.rows";
@@ -90,6 +89,9 @@ struct Card {
     /// The prints Read print found but could not settle on, and why: a person picks one.
     choices: Vec<String>,
     choices_why: String,
+    /// The print Read print took (its PDF) though a newer one may be in a folder that wasn't seen,
+    /// and the words that say so: on the card until another print is read.
+    unsure: Option<(String, String)>,
     /// The row lit from the print view last frame (its tag under the pointer), outlined here.
     linked: Option<(u64, u64)>,
     /// A row whose tag was clicked on the print: the list scrolls to it once.
@@ -113,6 +115,9 @@ thread_local! {
     /// A print being read on a worker thread (so the window keeps drawing).
     #[cfg(not(target_arch = "wasm32"))]
     static READING: RefCell<Option<Reading>> = const { RefCell::new(None) };
+    /// A print just read, or that couldn't be: its PDF and the plane it went on. The card is out
+    /// of its slot while it is worked on, so it takes this up itself ([`take_up_read`]).
+    static JUST_READ: RefCell<Option<(String, Option<u64>)>> = const { RefCell::new(None) };
     /// The unit a person asked the print being read to be read in (its PDF, `in` or `mm`).
     static READ_IN: RefCell<Option<(String, &'static str)>> = const { RefCell::new(None) };
     /// A tagged copy being written on a worker: its file, how many tags it has and how many were
@@ -278,15 +283,14 @@ fn finding() -> bool {
 fn found(app: &mut SolveApp, card: &mut Card, answer: Found) {
     card.choices.clear();
     card.choices_why.clear();
+    card.unsure = None;
     // One found is read on under the same box; else the looking is over.
     if !matches!(answer, Ok((Some(_), ..))) {
         end_work();
     }
     match answer {
         Ok((Some(path), _, why)) => {
-            if let Some(why) = why {
-                app.set_status(why, false);
-            }
+            card.unsure = why.map(|why| (path.clone(), why));
             start_read(app, path, None);
             return;
         }
@@ -348,9 +352,18 @@ pub(crate) fn keep_print_pdf(app: &SolveApp, plane: u64, path: String) {
 }
 
 /// The (plane, balloon) under the pointer in the list or on the print beside it.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn row_under_pointer(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.row.or(k.linked)))
+}
+
+/// Whether "Point at face" waits for a face of the model.
+pub(crate) fn pointing(app: &SolveApp) -> bool {
+    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && k.pointing.is_some()))
+}
+
+/// The (plane, balloon) whose line is open in the list.
+pub(crate) fn row_open(app: &SolveApp) -> Option<(u64, u64)> {
+    CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.open))
 }
 
 /// Reads a print in the unit a person picked.
@@ -395,7 +408,8 @@ fn finish_read(app: &mut SolveApp, ctx: &egui::Context) {
             READ_IN.with(|r| r.borrow_mut().take());
         }
         Some((of, Ok(()))) => read_print(app, &of.path, of.spans.as_deref()),
-        Some((_, Err(e))) => {
+        Some((of, Err(e))) => {
+            JUST_READ.with(|r| *r.borrow_mut() = Some((of.path, None)));
             // The unit asked for was for this reading only.
             READ_IN.with(|r| r.borrow_mut().take());
             app.set_status(e, true);
@@ -437,6 +451,7 @@ pub fn start(app: &mut SolveApp, _id: &str) {
         pointing: None,
         choices: Vec::new(),
         choices_why: String::new(),
+        unsure: None,
         linked: None,
         scroll_to: None,
     };
@@ -646,6 +661,17 @@ enum Ask {
     },
 }
 
+/// What the card shows of a print just read: its pictures are cut afresh, and "a newer print may
+/// be there" goes once that print couldn't be read or another one was.
+fn take_up_read(card: &mut Card) {
+    let Some((path, plane)) = JUST_READ.with(|r| r.borrow_mut().take()) else { return };
+    card.unsure.take_if(|(of, _)| plane.is_none() || *of != path);
+    if let Some(plane) = plane {
+        card.pages.retain(|(p, _), _| *p != plane);
+        card.pictures.retain(|(p, _), _| *p != plane);
+    }
+}
+
 fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -654,6 +680,7 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
             found(app, card, answer);
         }
     }
+    take_up_read(card);
     refresh(app, card);
     // "Point at face" waiting for a face: the first face clicked on the model takes the note.
     // Esc gives up "Point at face" (Vera): a face picked after it does nothing.
@@ -677,7 +704,14 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
         card.hovered.clear();
         card.row = None;
     }
-    // The print beside the list, its tags linked both ways with the rows.
+    // The callouts on the part, linked both ways with the rows, then the print beside the list.
+    let mut linked = crate::manufacture_print_dims::hovered();
+    if let Some(row) = crate::manufacture_print_dims::clicked() {
+        card.print = Some(row.0);
+        card.scroll_to = Some(row);
+        crate::panel_runtime::bring_to_front(app, "print-callouts");
+        ctx.request_repaint();
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let prints = card.reply.as_ref().ok().and_then(|r| r["prints"].as_array().cloned()).unwrap_or_default();
@@ -688,20 +722,12 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
             // Its row is in the list, which may be behind another tab.
             crate::panel_runtime::bring_to_front(app, "print-callouts");
         }
-        let mut linked = from_print.hovered.or(from_print.clicked);
-        // The print laid over the part, linked the same way.
-        if let Some((row, clicked)) = crate::manufacture_print_on_part::hovered() {
-            linked = linked.or(Some(row));
-            if clicked {
-                card.print = Some(row.0);
-                card.scroll_to = Some(row);
-            }
-        }
-        if linked != card.linked {
-            ctx.request_repaint();
-        }
-        card.linked = linked;
+        linked = from_print.hovered.or(from_print.clicked).or(linked);
     }
+    if linked != card.linked {
+        ctx.request_repaint();
+    }
+    card.linked = linked;
     if !card.hovered.is_empty() {
         ctx.request_repaint();
     }
@@ -709,7 +735,13 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
 
 fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     let reply = match ask {
-        Ask::Stop => return stop_work(app),
+        Ask::Stop => {
+            // Only a print still being read is dropped; a tagged copy's stays as it is.
+            if reading() {
+                card.unsure = None;
+            }
+            return stop_work(app);
+        }
         Ask::ReadPrint => {
             // The part's approved print where ProShop keeps it; a person picks only when none
             // was found or two could be it (George, 2026-12-21).
@@ -1003,18 +1035,15 @@ fn read_print(app: &mut SolveApp, path: &str, spans: Option<&str>) {
     if let Some((_, units)) = READ_IN.with(|r| r.borrow_mut().take()).filter(|(of, _)| of == path) {
         params["units"] = json!(units);
     }
-    match app.run(READ, params) {
+    let read = app.run(READ, params);
+    let plane = read.as_ref().ok().and_then(|v| v["plane"].as_u64());
+    JUST_READ.with(|r| *r.borrow_mut() = Some((path.to_owned(), plane)));
+    match read {
         Err(e) => app.set_status(e, true),
         Ok(v) => {
-            if let Some(plane) = v["plane"].as_u64() {
+            if let Some(plane) = plane {
                 let document = app.session.document_id.clone();
                 PDFS.with(|c| c.borrow_mut().insert((document, plane), path.to_owned()));
-                CARD.with(|c| {
-                    if let Some(card) = c.borrow_mut().as_mut() {
-                        card.pages.retain(|(p, _), _| *p != plane);
-                        card.pictures.retain(|(p, _), _| *p != plane);
-                    }
-                });
             }
             let mut text = tr!(
                 "ui.print_rows.read_done",

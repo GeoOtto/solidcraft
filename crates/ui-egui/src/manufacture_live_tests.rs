@@ -136,12 +136,12 @@ fn an_empty_toolpath_says_why_in_the_form_and_on_its_row_and_never_looks_made() 
     let mut live = Live::default();
     let mut draft = saved;
     if let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &mut draft.kind {
-        passes.stepdown = 0.0;
+        passes.stepover = 15.0;
     }
     let mut now = 0.0;
     tick_until(&h, &mut live, &(setup, draft.clone()), &mut now, PAUSE_S, |l| l.shown().is_some_and(|(_, current)| current));
     let said = checks(&live, &h).unwrap();
-    assert!(said.line.starts_with("Nothing cut: ") && said.line.contains("stepdown"), "{}", said.line);
+    assert!(said.line.starts_with("Nothing cut: ") && said.line.contains("stepover"), "{}", said.line);
     assert_eq!((said.tone, said.then), (ui_kit::StatusTone::Error, Then::Show));
     // Saved and made: the same on its row, with no time to generate.
     h.app.run("cam.operation.update", json!({"operation": id, "kind": draft.kind})).unwrap();

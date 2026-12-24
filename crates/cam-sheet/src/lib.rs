@@ -668,6 +668,7 @@ fn soft_jaws(what: &SoftJawNote, units: SheetUnits) -> String {
             format!("the pocket follows the part's own shape and may be undercut; it could not be carried straight up ({why})")
         }
         SoftJawNote::PartChanged => "the part changed since these jaws were set; check the real jaws".into(),
+        SoftJawNote::ChangedInDesign => "changed in this design, so they are used as they are here and not cut again".into(),
         SoftJawNote::HoldsNothing => "not cut here: this fixture holds no stock in this setup".into(),
         SoftJawNote::ThinBehind { jaw, left } if *left <= 0.0 => format!("the pocket goes right through {jaw}: use a thicker blank"),
         SoftJawNote::ThinBehind { jaw, left } => format!("only {} of {jaw} is left behind the pocket", len(*left)),
@@ -713,6 +714,10 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::ParallelsLeftOut { fixture }
         | SetupFinding::JointMisses { fixture, .. }
         | SetupFinding::JointLost { fixture, .. }
+        | SetupFinding::PieceEdited { fixture }
+        | SetupFinding::PieceElsewhere { fixture }
+        | SetupFinding::LibraryDiffers { fixture }
+        | SetupFinding::PieceFaceGone { fixture, .. }
         | SetupFinding::JawsAboveStock { fixture, .. }
         | SetupFinding::JawsAbovePart { fixture, .. }
         | SetupFinding::StockAboveBed { fixture, .. }
@@ -835,6 +840,23 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::JointLost { fixture, why } => {
             ("joint_lost", format!("{fixture}: what it is joined to can't be found ({why}), so it is where it last was: join it again"))
         }
+        SetupFinding::PieceEdited { fixture } => {
+            ("piece_edited", format!("{fixture}: it was changed in this design, so it is used as it is here, not as the fixture library has it"))
+        }
+        SetupFinding::PieceElsewhere { fixture } => {
+            ("piece_elsewhere", format!("{fixture}: its component stands somewhere else in the design than in this setup. The setup's place is used"))
+        }
+        SetupFinding::LibraryDiffers { fixture } => (
+            "library_differs",
+            format!("{fixture}: the fixture library was changed since this setup was made, and the setup still has the old numbers. Open the setup and press \"Use the library's copy\" on it"),
+        ),
+        SetupFinding::PieceFaceGone { fixture, point } => (
+            "piece_face_gone",
+            match point {
+                Some(_) => format!("{fixture}: it was changed in this design, and there is no flat face left where a fixture stands on it: check that place"),
+                None => format!("{fixture}: it was changed in this design, and the flat face it stands on is gone: check how it stands"),
+            },
+        ),
         SetupFinding::JointOffStation { fixture, on, by } => (
             "joint_off_station",
             format!("{fixture}: joined to the part {} off its spot on {on}: move the joint, or stand it on something else", length(*by, units, true)),

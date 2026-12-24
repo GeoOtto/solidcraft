@@ -217,7 +217,8 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
     // `Setup::carry_with_part`, and its toolpaths go out of date (the setup is in their key). A
     // setup on another part stays exactly as it is, and so does a body it shares with a carried
     // one (both are named). Vera on #593.
-    let names: Vec<String> = s.world_state()?.bodies.iter().map(|b| b.name.clone()).collect();
+    let fixtures = super::manufacture_fixture_piece::fixture_piece_bodies(s);
+    let names: Vec<String> = s.world_state()?.bodies.iter().map(|b| b.name.clone()).filter(|n| !fixtures.contains(n)).collect();
     let named_by = |setup: &solidcraft_doc::manufacture::model::Setup| -> (Vec<String>, Vec<String>) {
         // Its part bodies (all but its fixtures when it names none), then its stock and fixtures.
         let part: Vec<String> = if setup.part_bodies.is_empty() {

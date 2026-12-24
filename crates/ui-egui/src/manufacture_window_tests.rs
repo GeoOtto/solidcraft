@@ -608,7 +608,10 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     h.frames(2);
     let (second, last) = (at(&mut h, format!("cam:{}:beside", ops[1])), at(&mut h, format!("cam:{}", ops[3])));
     drag(&mut h, second, last, none, true);
-    assert_eq!(picks(&h), ops[1..], "from {second:?} to {last:?}");
+    let now = at(&mut h, format!("cam:{}:beside", ops[1]));
+    let w = h.app.manufacture.as_ref().unwrap();
+    let state = (&w.error, &w.note, w.generating.is_some(), &w.stopped, w.drag.is_some());
+    assert_eq!(picks(&h), ops[1..], "from {second:?} to {last:?}, the first one is at {now:?} after it, {state:?}");
     h.app.run("cam.operation.delete", json!({"operation": ops[1]})).unwrap();
     h.frames(2);
     assert_eq!(picks(&h), ops[2..]);

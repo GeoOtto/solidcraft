@@ -249,3 +249,155 @@ fn a_failed_feature_or_a_rolled_back_history_leaves_the_stock() {
     let said = stock_finding(&s, &s.doc.manufacture.setups[0]);
     assert!(matches!(&said, Some(SetupFinding::StockBehind { why, .. }) if why == "Rounded failed"), "{said:?}");
 }
+
+/// A 12 x 4 x 1 in part drawn and extruded, with a second feature after its sketch, and a setup of
+/// stock 1/8 in round it. Gives the outline's first line.
+fn drawn_plate() -> (Session, String) {
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Outline"}));
+    let points = json!([[0, 0], [304.8, 0], [304.8, 101.6], [0, 101.6]]);
+    let line = run(&mut s, "sketch.line", json!({"points": points, "closed": true}));
+    let first = line["created"]["curves"][0].as_str().unwrap().to_string();
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "solid.extrude", json!({"distance": 1}));
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Body1"], "stock_around": {"side": 3.175}}));
+    assert!(close(size(&s, 0), [12.25, 4.25, 1.0]), "{:?}", size(&s, 0));
+    (s, first)
+}
+
+/// Verify Vera, 2026-12-24: a canceled sketch puts the design back, and what is kept by its
+/// revision (the setup's mark, the checked toolpaths) is worked out again without another edit.
+#[test]
+fn a_canceled_sketch_leaves_the_stock_and_nothing_kept_from_it() {
+    let (mut s, first) = drawn_plate();
+    run(&mut s, "sketch.edit", json!({"sketch": "Outline"}));
+    run(&mut s, "sketch.move_point", json!({"point": format!("{first}.end"), "to": [381, 0]}));
+    let changed = s.doc_revision();
+    run(&mut s, "sketch.cancel", json!({}));
+    assert!(s.doc_revision() > changed, "the design is not the one that was changed");
+    assert!(close(size(&s, 0), [12.25, 4.25, 1.0]), "{:?}", size(&s, 0));
+    assert_eq!(standing(&s, &s.doc.manufacture.setups[0]).unwrap().0, None);
+}
+
+/// Finish with nothing changed is no change: stock an older design left behind stays, and still
+/// says so, instead of moving inside the undo step before. A sketch that did change the part takes
+/// it along and says from what to what.
+#[test]
+fn only_a_sketch_that_changed_the_part_moves_its_stock() {
+    let (mut s, first) = drawn_plate();
+    if let Stock::Box { max, .. } = &mut program(&mut s).setups[0].stock {
+        max[0] -= 25.4;
+    }
+    run(&mut s, "sketch.edit", json!({"sketch": "Outline"}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "model.faces", json!({"body": "Body1"}));
+    assert!(close(size(&s, 0), [11.25, 4.25, 1.0]), "nothing was drawn: {:?}", size(&s, 0));
+    assert!(matches!(stock_finding(&s, &s.doc.manufacture.setups[0]), Some(SetupFinding::StockBehind { .. })));
+
+    run(&mut s, "sketch.edit", json!({"sketch": "Outline"}));
+    run(&mut s, "sketch.move_point", json!({"point": format!("{first}.end"), "to": [381, 0]}));
+    run(&mut s, "sketch.finish", json!({}));
+    run(&mut s, "model.faces", json!({"body": "Body1"}));
+    assert!(close(size(&s, 0), [15.25, 4.25, 1.0]), "{:?}", size(&s, 0));
+    let said = &s.doc.manufacture.setups[0].findings;
+    assert!(matches!(&said[..], [SetupFinding::StockCaughtUp { from, .. }] if (from[0] / 25.4 - 11.25).abs() < 1e-6), "{said:?}");
+}
+
+/// A sketch finished by the next edit leaves one undo step a change, and the stock is in the last
+/// one: undo to a change in between has the part without its stock, which is said; undo of them all
+/// has both as they were.
+#[test]
+fn undo_through_a_sketchs_changes_says_the_stock_is_behind_only_in_between() {
+    let (mut s, first) = drawn_plate();
+    run(&mut s, "sketch.edit", json!({"sketch": "Outline"}));
+    let steps = s.undo.len();
+    for to in [330.2, 381.0] {
+        run(&mut s, "sketch.move_point", json!({"point": format!("{first}.end"), "to": [to, 0]}));
+    }
+    run(&mut s, "solid.box", json!({"length": 1, "width": 1, "height": 1, "corner": [0.0, 300.0, 0.0], "body_name": "Other"}));
+    assert_eq!((s.active_sketch, s.doc.marker), (None, None));
+    assert!(close(size(&s, 0), [15.25, 4.25, 1.0]), "{:?}", size(&s, 0));
+    let mut said = Vec::new();
+    while s.undo.len() > steps {
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "model.faces", json!({"body": "Body1"}));
+        said.push((size(&s, 0)[0], standing(&s, &s.doc.manufacture.setups[0]).unwrap().0.is_some()));
+    }
+    // The box alone, then a change of the sketch at a time.
+    let want = [(15.25, false), (12.25, true), (12.25, false)];
+    assert!(said.len() == want.len() && said.iter().zip(want).all(|(a, b)| (a.0 - b.0).abs() < 1e-6 && a.1 == b.1), "{said:?}");
+}
+
+/// A 4 in face mill's facing with typed heights (in), its rapids nobody's or typed.
+fn face_op(s: &mut Session, setup: &Value, [top, bottom, clearance, retract]: [f64; 4], nobody_typed: bool) -> String {
+    use solidcraft_doc::manufacture::model::{HeightFrom, HeightRef, HeightRefs};
+    if s.doc.manufacture.tools.is_empty() {
+        run(
+            s,
+            "cam.tools.add",
+            json!({"tools": [{"id": "em", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill", "description": "em", "vendor": null,
+                "product_id": null, "diameter": 12.7, "corner_radius": 0.0, "tip_angle": null, "flute_length": 76.2, "shoulder_length": 80.0,
+                "body_length": 90.0, "overall_length": 120.0, "shaft_diameter": 12.7, "flutes": 5, "thread_pitch": null, "material": "carbide",
+                "coolant": "flood", "holder": null, "presets": []}]}),
+        );
+    }
+    let passes = json!({"top": top * 25.4, "bottom": bottom * 25.4, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": clearance * 25.4, "retract_height": retract * 25.4, "ramp_angle": null, "lead_radius": 0.0});
+    let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+    let p = json!({"setup": setup, "tool": "em", "kind": kind, "spindle_rpm": 1000.0, "cutting_feed": 250.0, "plunge_feed": 100.0});
+    let id = run(s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
+    let op = program(s).setups.iter_mut().flat_map(|x| &mut x.operations).find(|o| o.id == id).unwrap();
+    let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows };
+    super::super::manufacture_heights::passes_mut(&mut op.kind).unwrap().height_refs = Some(Box::new(HeightRefs {
+        top: at(top, false),
+        bottom: at(bottom, false),
+        clearance: at(clearance, nobody_typed),
+        retract: at(retract, nobody_typed),
+    }));
+    id
+}
+
+/// The toolpaths `setup` says kept their old numbers.
+fn not_followed(s: &Session, setup: usize) -> Vec<String> {
+    let of = |f: &SetupFinding| if let SetupFinding::OperationsNotFollowed { operations, .. } = f { operations.clone() } else { Vec::new() };
+    s.doc.manufacture.setups[setup].findings.iter().flat_map(of).collect()
+}
+
+/// The part gets 1 in thicker away from the tool: a cut that went .02 past its bottom no longer
+/// goes through and is named; one that ends on the bottom goes along, and a pocket's floor stays.
+#[test]
+fn a_cut_that_no_longer_goes_through_the_part_is_said() {
+    let (mut s, feature) = plate();
+    let down = json!({"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "wcs": down, "stock_around": {"bottom": 2.54}}))["setup"].clone();
+    let through = face_op(&mut s, &setup, [0.0, -1.02, 0.6, 0.2], true);
+    face_op(&mut s, &setup, [0.0, -1.0, 0.6, 0.2], true);
+    face_op(&mut s, &setup, [0.0, -0.5, 0.6, 0.2], true);
+    run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"height": 50.8}}));
+    assert!(close(size(&s, 0), [12.0, 4.0, 2.1]), "{:?}", size(&s, 0));
+    let bottoms = [0, 1, 2].map(|i| heights(&s, i)[1]);
+    assert!(bottoms.iter().zip([-1.02, -2.0, -0.5]).all(|(a, b)| (a - b).abs() < 1e-6), "{bottoms:?}");
+    assert_eq!(not_followed(&s, 0), [through]);
+}
+
+/// The second setup cuts what the first left. Its stock grew up to 1 in, so its rapids nobody typed
+/// go over it and its typed ones, now in the stock, are named.
+#[test]
+fn a_later_setups_rapids_go_over_the_stock_the_first_one_grew() {
+    let (mut s, feature) = plate();
+    let first = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"top": 1.27}}))["setup"].clone();
+    let wcs = json!({"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]});
+    let second =
+        run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}}))["setup"]
+            .clone();
+    face_op(&mut s, &second, [0.9, 0.8, 1.65, 1.25], true);
+    let typed = face_op(&mut s, &second, [0.9, 0.8, 1.65, 1.25], false);
+    face_op(&mut s, &second, [0.9, 0.8, 9.0, 8.0], false);
+    run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"height": 50.8}}));
+    let op = |i: usize| super::super::manufacture_heights::passes_of(&s.doc.manufacture.setups[1].operations[i].kind).unwrap();
+    let rapids = [0, 1, 2].map(|i| [op(i).clearance_height, op(i).retract_height].map(|z| z / 25.4));
+    let want = [[2.65, 2.25], [1.65, 1.25], [9.0, 8.0]];
+    assert!(rapids.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6), "{rapids:?}");
+    assert_eq!(not_followed(&s, 1), [typed]);
+}

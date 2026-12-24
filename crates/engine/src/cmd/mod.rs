@@ -330,7 +330,9 @@ pub mod manufacture_finish_after;
 pub mod manufacture_fixture_edit;
 pub mod manufacture_fixture_files;
 pub mod manufacture_fixture_keepout;
+pub mod manufacture_fixture_piece;
 pub mod manufacture_fixture_solids;
+mod manufacture_fixture_steps;
 pub mod manufacture_fixture_view;
 mod manufacture_fixtures;
 pub mod manufacture_generate_order;
@@ -359,11 +361,12 @@ mod manufacture_rebuild;
 pub mod manufacture_saw_cut;
 mod manufacture_scribe;
 mod manufacture_shop_defaults;
+pub mod manufacture_soft_jaw_piece;
 pub mod manufacture_soft_jaws;
 mod manufacture_stock_body;
 mod manufacture_stock_check;
-pub mod manufacture_stock_holding;
 pub mod manufacture_stock_follow;
+pub mod manufacture_stock_holding;
 pub mod manufacture_stock_joint;
 pub mod manufacture_stock_view;
 pub(crate) mod manufacture_surface;
@@ -439,7 +442,7 @@ pub use print_read::{read_ahead as print_read_ahead, read_ahead_for as print_rea
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
 #[cfg(not(target_arch = "wasm32"))]
-pub use print_views::{LayInput as PrintLayInput, lay_ahead as print_lay_ahead, lay_input as print_lay_input};
+pub use print_views::{LayInput as PrintLayInput, lay_ahead as print_lay_ahead, lay_input as print_lay_input, lay_is_ready as print_lay_is_ready};
 pub use print_views::{is_section as print_view_is_section, slid as print_view_slid, stands_off as print_view_stands_off};
 pub(crate) use script::step_params;
 mod package_flatten;

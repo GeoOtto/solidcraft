@@ -2221,7 +2221,7 @@ fn dip_end(
 /// The tool's end, for telling a touch on a face from a roll over an edge: the flutes' corner
 /// radius and flat (`None` for a flat end, which does not roll).
 #[derive(Clone, Copy)]
-struct Roll {
+pub(crate) struct Roll {
     corner: f64,
     flat: f64,
     tolerance: f64,
@@ -2230,7 +2230,7 @@ struct Roll {
 }
 
 impl Roll {
-    fn of(stack: &Stack, tolerance: f64) -> Option<Roll> {
+    pub(crate) fn of(stack: &Stack, tolerance: f64) -> Option<Roll> {
         let p = stack.pieces.iter().find(|p| p.part == Part::Flutes)?;
         if !(p.corner > 0.0 && p.corner.is_finite()) {
             return None;
@@ -2247,7 +2247,7 @@ impl Roll {
     /// Whether the tool with its tip at `tip` touches the part only on an edge it rolls over: the
     /// face's normal where it touches is not the tool's own there. Unsure answers say no (the
     /// point is kept).
-    fn rolls(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<bool, SurfaceError> {
+    pub(crate) fn rolls(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], stop: Stop) -> Result<bool, SurfaceError> {
         // The tool lowered at the point: where it comes to rest, and on what. A tip below where
         // the tool rests touches with the tool's side (a contour on a wall): not a roll.
         let t = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?;

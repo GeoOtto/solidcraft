@@ -57,6 +57,13 @@ pub struct Planned {
 }
 
 const AXIS: [f64; 3] = [0.0, 0.0, 1.0];
+/// .001 in, mm.
+const THOUSANDTH: f64 = 0.0254;
+
+/// Said in red where the bottom height holds the tool's round end off the picked faces ({the bottom},
+/// {how far off}, {the bottom that finishes them}).
+pub const HELD_UP: &str = "The bottom height ({}) stops the ball or corner radius up to {} above the picked faces, so stock is left on them. A bottom height of {} finishes them";
+
 /// How many chord sags a smoothed pass rides above the heights followed.
 const LIFT_SAGS: f64 = 2.0;
 
@@ -194,7 +201,13 @@ pub fn parallel(part: &dyn Surface, stack: &Stack, region: &[Vec<[f64; 2]>], s: 
     let mut followed: Vec<_> = followed.into_iter().flatten().collect();
     if part.picked().is_some() {
         let passes = followed.iter_mut().map(|(f, _)| std::mem::take(&mut f.points)).collect();
-        let runs = crate::picked::only_picked(part, stack, passes, s.tolerance, stop)?;
+        let (runs, held_up) = crate::picked::only_picked_over(part, stack, passes, back([0.0, spacing]), s.floor, s.tolerance, stop)?;
+        if let Some(h) = held_up {
+            // Down to a whole thousandth of an inch, as lengths are shown: typed as read, it finishes.
+            let lowest = (h.lowest / THOUSANDTH - 1e-6).floor() * THOUSANDTH;
+            let lengths = vec![s.floor, s.floor - lowest, lowest];
+            out.findings.push(Finding { at: h.at, kind: FindingKind::LeftUncut { why: HELD_UP.to_string(), lengths } });
+        }
         // A pass held up off the picked faces the whole way has no stretch left: said all the same.
         for ((_, held), runs) in followed.iter_mut().zip(&runs) {
             if runs.is_empty() {
