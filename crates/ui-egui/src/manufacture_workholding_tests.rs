@@ -3,7 +3,7 @@
 //! setup starts with no fixture.
 
 use serde_json::json;
-use solidcraft_engine::doc::manufacture::model::{FixtureKind, FixturePart, JawSet, ModelRef, PartRole, Seat, Slide};
+use solidcraft_engine::doc::manufacture::model::{FixtureKind, FixturePart, ModelRef, PartRole, Seat, Slide};
 
 use super::*;
 use crate::scenario::Harness;
@@ -450,6 +450,11 @@ fn the_grip_follows_the_jaws_picked() {
         u.jaw_set = 0;
         follow_jaws(&doc, &mut u, thin);
         assert_eq!(u.grip, length_input::shown(&doc, 0.1875 * 25.4), "and back");
+        u.gripper = true;
+        follow_jaws(&doc, &mut u, thin);
+        assert_eq!(u.grip, length_input::shown(&doc, 2.5), "Gripper ticked picks the same jaws");
+        u.gripper = false;
+        follow_jaws(&doc, &mut u, thin);
         u.grip = "0.25".into();
         u.jaw_set = 1;
         follow_jaws(&doc, &mut u, height);

@@ -19,7 +19,7 @@ use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{
-    DesignPiece, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, JawsTurned, Mount, Opening, Parallels, QuarterTurn,
+    DesignPiece, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, JawSet, JawsTurned, Mount, Opening, Parallels, QuarterTurn,
     ReversedJaws, Seat, SetupFinding, WorkOffset,
 };
 use solidcraft_theme::Tokens;
@@ -750,17 +750,26 @@ fn reversed_jaws(u: &UseFields) -> Option<ReversedJaws> {
     (u.def.slide.is_some() && (fixed || moving)).then(|| ReversedJaws { fixed, moving, turns: u.turns.clone() })
 }
 
+/// The jaws `u` holds with: the ones picked, or with "Gripper" ticked its gripper jaws. `None` for
+/// the jaws the model shows.
+fn set_of(u: &UseFields) -> Option<&JawSet> {
+    match u.jaw_set.checked_sub(1) {
+        Some(k) => u.def.jaw_sets.get(k),
+        None => u.def.jaw_sets.iter().find(|j| u.gripper && j.grips == JawGrip::Gripper && j.seat.is_some()),
+    }
+}
+
 /// The seat the stock stands in: the picked jaw set's, else the fixture's own; less high in jaws
 /// turned end for end that hold it higher.
 fn seat_of(u: &UseFields) -> Option<Seat> {
-    let set = u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k));
+    let set = set_of(u);
     let seat = set.and_then(|j| j.seat).or(u.def.seat)?;
     Some(Seat { jaw_height: seat.jaw_height - rise_of(u), ..seat })
 }
 
 /// How much higher the stock sits in `u`'s jaws as they are turned.
 fn rise_of(u: &UseFields) -> f64 {
-    let set = u.jaw_set.checked_sub(1).and_then(|k| u.def.jaw_sets.get(k));
+    let set = set_of(u);
     let turned = reversed_jaws(u).map(|r| r.of(set.map(|s| s.name.as_str())).into_iter().flatten().fold(0.0_f64, |most, t| most.max(t.rise)));
     let whole = set.and_then(|j| j.seat).or(u.def.seat).map_or(0.0, |s| s.jaw_height);
     turned.filter(|r| r.is_finite() && *r < whole).unwrap_or(0.0)
