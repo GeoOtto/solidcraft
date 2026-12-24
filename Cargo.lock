@@ -7235,6 +7235,7 @@ version = "0.67.1"
 name = "solidcraft-cam-part"
 version = "0.67.1"
 dependencies = [
+ "cad-geom",
  "solidcraft-cam-model",
  "solidcraft-cam-par",
  "solidcraft-cam-sim",

@@ -15,6 +15,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use cad_geom::det::DetMath;
 use solidcraft_kernel::api::record::brep::Surface;
 use solidcraft_math::{Vec3, Vec3Geom};
 
@@ -440,8 +441,8 @@ impl Profile {
                 a.min(b)
             }
             Profile::Circle { centre, radius } => {
-                let a = ((rho - centre).hypot(h) - radius).abs();
-                let b = ((rho + centre).hypot(h) - radius).abs();
+                let a = ((rho - centre).det_hypot(h) - radius).abs();
+                let b = ((rho + centre).det_hypot(h) - radius).abs();
                 a.min(b)
             }
         }
@@ -471,7 +472,7 @@ fn analytic(s: &Surface) -> Option<SurfaceBound> {
         }
         Surface::Cone { frame, radius_at_origin, half_angle } if finite(*radius_at_origin) && finite(*half_angle) => {
             let (origin, axis) = frame_axes(frame)?;
-            let slope = half_angle.tan();
+            let slope = half_angle.det_tan();
             if !slope.is_finite() {
                 return None;
             }
