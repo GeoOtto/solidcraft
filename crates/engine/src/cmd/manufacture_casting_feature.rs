@@ -143,6 +143,11 @@ impl FeatureMap {
         self.hollow(f).len() > MOST
     }
 
+    /// Whether `f` runs on smoothly into a face beside it: a round, or a face that ends in one.
+    pub fn runs_on(&self, f: usize) -> bool {
+        self.beside(f).iter().any(|b| b.meets == Meets::Smooth)
+    }
+
     /// The faces of the feature `start` is on, in order: its walls, floor and rounds, and whatever
     /// lies only in it (a deeper step, a hole that ends in it, what stands in it). Just `start`
     /// where it is on no feature: an outside face, a boss, or a hollow that is the part's own shape.

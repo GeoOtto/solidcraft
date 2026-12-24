@@ -469,8 +469,8 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
                 sizes.extend(found.diameter.map(|d| 0.5 * d));
                 gone.push(found);
             }
-            // Taking a face off a web of ribs runs for minutes and closes nothing.
-            None if map.is_own_shape(p.index) => return Err(bad(CMD, OWN_SHAPE)),
+            // Taking a face off a web of ribs and rounds runs for minutes and closes nothing.
+            None if map.is_own_shape(p.index) || map.runs_on(p.index) => return Err(bad(CMD, OWN_SHAPE)),
             None => others.push(p.index),
         }
     }
@@ -493,6 +493,8 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
     // Clicked as points: a face keeps its place while others go, not always its name.
     let at = |faces: &[usize]| -> Vec<[f64; 3]> { faces.iter().filter_map(|f| face_of(&st, b, *f)).map(|p| [p.point.x, p.point.y, p.point.z]).collect() };
     let sets: Vec<(Vec<[f64; 3]>, Option<f64>)> = gone.iter().map(|g| (at(&g.faces), g.diameter)).collect();
+    // A lone face clicked is tried as it is, once: more would take faces nobody pointed at.
+    let whole = |g: &Gone| g.diameter.is_some() || g.faces.len() > 1;
     // The feature with what breaks into it, then with what breaks into that.
     let wider = |faces: &[usize]| -> Vec<Vec<usize>> {
         let more = |f: &[usize]| map.as_ref().and_then(|m| m.with_what_breaks_in(f));
@@ -514,11 +516,14 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
             for ((points, diameter), one) in sets.iter().zip(&gone) {
                 if sets.len() > 1 && scratch.execute("face.delete", &json!({"faces": points, "body": body})).is_ok() {
                     filled.push(*diameter);
-                } else if (diameter.is_some() || one.faces.len() > 1)
-                    && wider(&one.faces).iter().any(|w| scratch.execute("face.delete", &json!({"faces": at(w), "body": body})).is_ok()) {
+                } else if whole(one)
+                    && wider(&one.faces).iter().any(|w| scratch.execute("face.delete", &json!({"faces": at(w), "body": body})).is_ok())
+                {
                     filled.push(*diameter);
                     push_once(&mut left, "a hole or notch that opens into it was closed with it: look it over");
-                } else if scratch.execute("face.delete", &json!({"faces": points, "body": body, "grow": true})).is_ok() {
+                } else if (whole(one) || r.just_these)
+                    && scratch.execute("face.delete", &json!({"faces": points, "body": body, "grow": true})).is_ok()
+                {
                     filled.push(*diameter);
                     push_once(&mut left, "faces beside the one you clicked had to go too, to close the gap: look it over");
                 } else if let Some(d) = diameter.filter(|_| plug_or_leave(&mut scratch, &body, b, one)) {
