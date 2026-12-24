@@ -735,13 +735,17 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) cut 1 mm too deep:
-/// the toolpath goes into the part under the floor.
+/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) set 1 mm below that
+/// floor: the toolpath goes into the part under it.
 fn too_deep_pocket() -> (Session, String) {
     use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
-    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 14.0)}));
+    let mut deep = passes(20.0, 14.0);
+    let at = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    let bottom = json!({"from": {"kind": "face", "face": floor}, "offset": -1.0});
+    deep["height_refs"] = json!({"top": at(20.0), "bottom": bottom, "clearance": at(35.0), "retract": at(25.0)});
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": deep}));
     with_machine(&mut s, &setup);
     (s, setup)
 }
@@ -776,6 +780,32 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
     assert!(posted["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("a tool meets the part")), "{posted}");
     let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("OP10.sheet.json")).unwrap();
     assert!(sheet.contains("WARNING: a tool meets the part"), "the sheet says it: {sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rapids_down_over_cut_floor_are_said_clear_by_simulate_and_post() {
+    // SurfCAM row 18 (2026-12-23): a contour in several depths is entered at rapid down to just
+    // over the depth before, which the stock check must find empty.
+    use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
+    let (mut s, setup) = plate();
+    let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+    let mut p = passes(20.0, 15.0);
+    (p["stepdown"], p["lead_radius"]) = (json!(1.0), json!(2.0));
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
+    with_machine(&mut s, &setup);
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+    let moves: Vec<Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
+    let low = moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 20.0).count();
+    assert!(low >= 3, "{low} rapids down below the top of the stock");
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    let issues = r["issues"].as_array().unwrap();
+    assert!(!issues.iter().any(|i| i["kind"] == "rapid_into_stock" || i["message"].as_str().is_some_and(|m| m.contains("may touch"))), "{r}");
+    let dir = scratch("rapids_down");
+    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("OP10.nc").to_string_lossy()}));
+    let said = posted["alerts"].to_string();
+    assert!(!said.contains("may touch") && !said.contains("rapid"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
