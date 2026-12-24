@@ -328,9 +328,64 @@ fn what_stays_on_the_sheet_is_named() {
     let notes: Vec<TextSpan> = (0..8).map(|k| text("CERTIFY THE MATERIAL AND HEAT", 205.0, 105.0 + 8.0 * f64::from(k))).collect();
     assert_eq!(look_for_views(&page, &notes, &models).left, []);
     let sizes: Vec<TextSpan> = (0..8).map(|k| text("1.250", 205.0, 105.0 + 8.0 * f64::from(k))).collect();
-    for spans in [&sizes[..], &notes[..2]] {
-        let left = look_for_views(&page, spans, &models).left;
-        assert!(matches!(left.as_slice(), [Left::Unlike { area, .. }] if *area == frame), "{left:?}");
+    let left = look_for_views(&page, &sizes, &models).left;
+    assert!(matches!(left.as_slice(), [Left::Unlike { area, .. }] if *area == frame), "{left:?}");
+}
+
+#[test]
+fn a_short_note_in_a_box_is_no_drawing_left_out() {
+    let models = step();
+    let (x, y, w, h, r) = (200.0, 100.0, 58.0, 26.0, 6.0);
+    let mut page = sheet();
+    draw(&mut page, &models, Side::Front, 1.0, [30.0, 100.0]);
+    // A box with rounded corners.
+    page.lines.extend([[[x + r, y], [x + w - r, y]], [[x + r, y + h], [x + w - r, y + h]]]);
+    page.lines.extend([[[x, y + r], [x, y + h - r]], [[x + w, y + r], [x + w, y + h - r]]]);
+    for (c, from) in [([x + w - r, y + h - r], 0.0), ([x + r, y + h - r], 90.0), ([x + r, y + r], 180.0), ([x + w - r, y + r], 270.0)] {
+        let at = |k: u32| (from + 7.5 * f64::from(k)).to_radians();
+        page.curves.push((0..=12).map(at).map(|a: f64| [c[0] + r * a.det_cos(), c[1] + r * a.det_sin()]).collect());
+    }
+    let note = [text("BREAK SHARP EDGES", 210.0, 111.0)];
+    assert_eq!(look_for_views(&page, &note, &models).left, []);
+    // Without the words, with a size alone, or with something drawn in it, it may be a view.
+    let size = [text("1.250", 210.0, 111.0)];
+    for spans in [&[][..], &size[..]] {
+        assert!(matches!(look_for_views(&page, spans, &models).left.as_slice(), [Left::Unlike { .. }]));
+    }
+    page.lines.push([[x, y + 5.0], [x + w, y + 20.0]]);
+    assert!(matches!(look_for_views(&page, &note, &models).left.as_slice(), [Left::Unlike { .. }]));
+}
+
+#[test]
+fn a_3d_picture_is_told_from_a_view_no_side_fits() {
+    let models = step();
+    let left_of = |lines: Vec<[[f64; 2]; 2]>| {
+        let mut page = sheet();
+        draw(&mut page, &models, Side::Front, 1.0, [30.0, 100.0]);
+        page.lines.extend(lines);
+        look_for_views(&page, &[], &models).left
+    };
+    // The step block seen from a corner, at half size.
+    let seen = |[a, b, c]: [f64; 3]| [260.0 + 0.433 * (a - b), 110.0 + 0.25 * (a + b) + 0.5 * c];
+    let ell = [[0.0, 0.0], [100.0, 0.0], [100.0, 20.0], [60.0, 20.0], [60.0, 40.0], [0.0, 40.0]];
+    let picture = (0..6).flat_map(|k| {
+        let (p, q) = (ell[k], ell[(k + 1) % 6]);
+        let at = |[x, z]: [f64; 2], y: f64| seen([x, y, z]);
+        [[at(p, 0.0), at(q, 0.0)], [at(p, 60.0), at(q, 60.0)], [at(p, 0.0), at(p, 60.0)]]
+    });
+    let left = left_of(picture.collect());
+    assert!(matches!(left.as_slice(), [Left::Picture { .. }]), "{left:?}");
+    // A box turned on the sheet keeps its corners square, and a six-sided bar has level sides.
+    let round = |n: u32, first: f64| {
+        let at = move |k: u32| {
+            let a = (first + 360.0 / f64::from(n) * f64::from(k)).to_radians();
+            [260.0 + 30.0 * a.det_cos(), 150.0 + 30.0 * a.det_sin()]
+        };
+        (0..n).map(|k| [at(k), at(k + 1)]).collect::<Vec<_>>()
+    };
+    for lines in [round(4, 20.0), round(6, 0.0)] {
+        let left = left_of(lines);
+        assert!(matches!(left.as_slice(), [Left::Unlike { .. }]), "{left:?}");
     }
 }
 

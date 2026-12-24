@@ -126,6 +126,8 @@ pub enum Left {
     /// A drawing no side of the part fits well enough: its box on the sheet, and the side that
     /// comes nearest with its fit.
     Unlike { area: [f64; 4], nearest: Option<(Side, f64)> },
+    /// A 3D picture, by the way its lines run ([`is_picture`]): its box on the sheet.
+    Picture { area: [f64; 4] },
 }
 
 /// Indices into the page's lines and curves, and the text spans given with it.
@@ -165,6 +167,8 @@ const EDGE_MM: f64 = 22.0;
 /// The lines of words a frame of notes has at least, and the share of it they fill.
 const LEAST_NOTE_LINES: usize = 4;
 const LEAST_WRITTEN: f64 = 0.15;
+/// How far off its box's sides a note's frame may run, millimetres: a rounded corner.
+const FRAME_MM: f64 = 4.0;
 /// The least a view may measure on the sheet, millimetres of outline drawn.
 const LEAST_DRAWN_MM: f64 = 20.0;
 /// Fits this close are one fit: the sides look alike there.
@@ -246,7 +250,7 @@ pub fn look_for_views(page: &PageLines, spans: &[TextSpan], models: &[ModelView]
         })
         .collect();
     let groups = share_out(page, spans, &mut views);
-    let left = left_on_sheet(&groups, spans, &views, &scales, &sheet);
+    let left = left_on_sheet(&groups, page, spans, &views, &scales, &sheet);
     Looked { views, left }
 }
 
@@ -362,7 +366,14 @@ fn at_own_scale(chosen: &mut Vec<Laid>, spans: &[TextSpan], sheet: &SheetLines) 
 
 /// What is drawn on the sheet and laid on no side: the views it names, and the drawings no side
 /// fits.
-fn left_on_sheet(groups: &[[f64; 4]], spans: &[TextSpan], views: &[FoundView], scales: &[(f64, f64)], sheet: &SheetLines) -> Vec<Left> {
+fn left_on_sheet(
+    groups: &[[f64; 4]],
+    page: &PageLines,
+    spans: &[TextSpan],
+    views: &[FoundView],
+    scales: &[(f64, f64)],
+    sheet: &SheetLines,
+) -> Vec<Left> {
     let mut left: Vec<Left> = Vec::new();
     let mut titled: Vec<[f64; 2]> = Vec::new();
     for title in view_titles(spans) {
@@ -378,7 +389,13 @@ fn left_on_sheet(groups: &[[f64; 4]], spans: &[TextSpan], views: &[FoundView], s
         titled.iter().any(|t| t[0] >= b[0] - 10.0 && t[0] <= b[2] + 10.0 && t[1] >= b[1] - SCALE_REACH_MM && t[1] <= b[3] + SCALE_REACH_MM)
     };
     let main = views.first().map(|v| v.scale);
-    let loose: Vec<[f64; 4]> = groups.iter().copied().filter(|b| big(b) && apart(b) && !has_title(b) && !is_written(spans, b)).take(12).collect();
+    let (pictures, loose): (Vec<[f64; 4]>, Vec<[f64; 4]>) = groups
+        .iter()
+        .copied()
+        .filter(|b| big(b) && apart(b) && !has_title(b) && !is_written(spans, b) && !is_boxed_note(page, spans, b))
+        .take(12)
+        .partition(|b| is_picture(page, b));
+    left.extend(pictures.into_iter().map(|area| Left::Picture { area }));
     if loose.is_empty() {
         return left;
     }
@@ -398,16 +415,75 @@ fn left_on_sheet(groups: &[[f64; 4]], spans: &[TextSpan], views: &[FoundView], s
 /// are a few numbers apart, a frame of notes is lines of words that fill it.
 fn is_written(spans: &[TextSpan], area: &[f64; 4]) -> bool {
     let (mut lines, mut filled) = (0, 0.0);
-    for s in spans {
+    for s in spans.iter().filter(|s| within(area, middle([s.corners[0], s.corners[2]]))) {
         let b = s.corners.iter().fold(EMPTY, |b, p| with_point(b, *p));
-        let center = middle([[b[0], b[1]], [b[2], b[3]]]);
-        if center[0] < area[0] || center[0] > area[2] || center[1] < area[1] || center[1] > area[3] {
-            continue;
-        }
         filled += (b[2] - b[0]) * (b[3] - b[1]);
-        lines += usize::from(s.text.split(|c: char| !c.is_alphabetic()).any(|w| w.chars().count() >= 3));
+        lines += usize::from(has_word(s));
     }
     lines >= LEAST_NOTE_LINES && filled >= LEAST_WRITTEN * (area[2] - area[0]) * (area[3] - area[1])
+}
+
+/// Whether `area` is a box, square-cornered or rounded, with nothing drawn in it and words in it:
+/// a note, however short. A size alone in a box is no word, so a plain block's view is kept.
+fn is_boxed_note(page: &PageLines, spans: &[TextSpan], area: &[f64; 4]) -> bool {
+    let on_frame = |p: &[f64; 2]| {
+        let [left, bottom, right, top] = *area;
+        [p[0] - left, right - p[0], p[1] - bottom, top - p[1]].into_iter().any(|d| d <= FRAME_MM)
+    };
+    let mut runs = page.lines.iter().map(|l| l.as_slice()).chain(page.curves.iter().map(Vec::as_slice));
+    spans.iter().any(|s| has_word(s) && within(area, middle([s.corners[0], s.corners[2]])))
+        && runs.all(|run| {
+            let b = run.iter().fold(EMPTY, |b, p| with_point(b, *p));
+            let center = middle([[b[0], b[1]], [b[2], b[3]]]);
+            // A side's middle is on the frame too; a line across the box has only its ends there.
+            !within(area, center) || (on_frame(&center) && run.iter().all(on_frame))
+        })
+}
+
+/// Whether what is drawn in `area` is a 3D picture: most of its line work leans, along two ways that
+/// lean apart and are not square to each other, and next to none of it is level. The outside views,
+/// sections and details of a part run mostly level and upright, and a view turned on the sheet keeps
+/// its lines square.
+fn is_picture(page: &PageLines, area: &[f64; 4]) -> bool {
+    /// The least an axis of the part leans, and the least two are off square, as a sine and cosine.
+    const LEAN: f64 = 0.12;
+    /// The least share of the line work that leans, and that each way has.
+    const LEANING: f64 = 0.4;
+    const EACH: f64 = 0.12;
+    /// The most of it that is level: a six-sided part's view leans two ways as well.
+    const LEVEL: f64 = 0.15;
+    let long: Vec<(f64, [f64; 2])> = page
+        .lines
+        .iter()
+        .filter(|l| within(area, middle(**l)))
+        .map(|l| (sheet_length(minus(l[1], l[0])), minus(l[1], l[0])))
+        .filter(|(length, _)| *length >= LEAST_LINE_MM)
+        // Pointing right, so a line and its reverse are one.
+        .map(|(length, d)| (length, [d[0].abs() / length, if d[0] < 0.0 { -d[1] } else { d[1] } / length]))
+        .collect();
+    let all: f64 = long.iter().map(|(length, _)| length).sum();
+    let leaning = |d: &[f64; 2]| d[0] > LEAN && d[1].abs() > LEAN;
+    // The way most of the leaning lines run, up to the right or down to it.
+    let main_way = |up: bool| {
+        let ways = || long.iter().filter(move |(_, d)| leaning(d) && (d[1] > 0.0) == up);
+        ways()
+            .take(MAX_VIEW_LINES)
+            .map(|(_, way)| (ways().filter(|(_, d)| same_way(*way, *d)).map(|(length, _)| length).sum::<f64>(), *way))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let (Some((up, a)), Some((down, b))) = (main_way(true), main_way(false)) else { return false };
+    let lean: f64 = long.iter().filter(|(_, d)| leaning(d)).map(|(length, _)| length).sum();
+    let level: f64 = long.iter().filter(|(_, d)| d[1].abs() <= LEAN).map(|(length, _)| length).sum();
+    lean >= LEANING * all && level <= LEVEL * all && up.min(down) >= EACH * all && (a[0] * b[0] + a[1] * b[1]).abs() > LEAN
+}
+
+fn within(area: &[f64; 4], p: [f64; 2]) -> bool {
+    p[0] >= area[0] && p[0] <= area[2] && p[1] >= area[1] && p[1] <= area[3]
+}
+
+/// Whether a text holds a word of three letters or more.
+fn has_word(s: &TextSpan) -> bool {
+    s.text.split(|c: char| !c.is_alphabetic()).any(|w| w.chars().count() >= 3)
 }
 
 /// The title of a view that is not an outside view of the part.
