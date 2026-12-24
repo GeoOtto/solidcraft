@@ -384,7 +384,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         && without_configs(lib) != without_configs(&u.def)
     {
         ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "", true, false).clicked() {
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false).clicked() {
             let configs = std::mem::take(&mut u.def.configs);
             u.def = FixtureDef { configs, ..lib.clone() };
         }
@@ -449,9 +449,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut save = false;
     if library_def.is_some() && !f.folder.is_empty() {
         ui_kit::text_row(ui, tr!("ui.cam.fix_save_name"), &mut u.save_name, tr!("ui.cam.fix_save_name_hint"));
-        save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "", true, false).clicked();
+        save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "save", true, false).clicked();
     }
-    let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "", true, true).clicked();
+    let remove = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_remove"), "delete", true, true).clicked();
     if save {
         save_config(app, f, i);
     }
@@ -478,7 +478,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
     if let Some(note) = &f.library_note {
         ui_kit::text(ui, note, ui_kit::Text::Error("cam_fix_library_note"));
     }
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "", true, false).clicked() {
+    if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_library_choose"), "library", true, false).clicked() {
         choose_folder(app);
     }
     if f.uses.is_empty() {
@@ -508,7 +508,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
         let names: Vec<&str> = free.iter().map(|d| d.name.as_str()).collect();
         f.add = f.add.min(free.len() - 1);
         ui_kit::choice_row(ui, tr!("ui.cam.fix_add_pick"), "cam_fix_add_pick", &mut f.add, &names);
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_add"), "", true, false).clicked()
+        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_add"), "cam_fixture", true, false).clicked()
             && let Some(def) = free.get(f.add).map(|d| (*d).clone())
         {
             f.uses.push(fresh_use(&app.session.doc, &def));

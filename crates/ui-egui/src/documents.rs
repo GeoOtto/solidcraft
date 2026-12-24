@@ -2886,6 +2886,7 @@ pub(crate) fn replace_provisional(app: &mut SolveApp, session: Session) -> bool 
 pub(crate) fn replace_provisional_behind(app: &mut SolveApp, tab: u64, mut session: Session) -> bool {
     let Some(index) = app.docs.provisional_behind(tab) else { return false };
     let Some(slot) = app.docs.slots.get_mut(index).and_then(Option::as_mut) else { return false };
+    crate::fork_options::opened(&mut session);
     if session.plugin_state.publish_user_settings().is_err() {
         return false;
     }
@@ -2899,6 +2900,7 @@ pub(crate) fn replace_provisional_behind(app: &mut SolveApp, tab: u64, mut sessi
 /// `session` in place of the active design (`fresh`: a design of its own, framed, in a tab
 /// numbered anew; otherwise the same design, its tab, views and camera kept).
 fn take_in_active(app: &mut SolveApp, mut session: Session, fresh: bool) -> bool {
+    crate::fork_options::opened(&mut session);
     if let Err(error) = session.plugin_state.publish_user_settings() {
         app.set_status(error.to_string(), true);
         return false;
@@ -3012,6 +3014,7 @@ pub(crate) fn run_in_new_tab(app: &mut SolveApp, id: &str, params: Value) -> Res
             crate::prefs::apply_new_design_to_session(&mut slot.session, personal_materials, preferences);
             let mut reply = slot.session.execute(id, &params).map_err(|e| e.to_string())?;
             if id == "doc.open" {
+                crate::fork_options::opened(&mut slot.session);
                 home_when_shown(slot, ui.up_axis);
             }
             if id == "file.new"
@@ -5906,36 +5909,36 @@ mod tests {
         let mut a = app();
         a.home.open = false;
         let initial = a.session.doc.name.clone();
-        assert_eq!(title_commands(&mut a), [format!("{initial} — SolidCraft")]);
+        assert_eq!(title_commands(&mut a), [format!("{initial} — {APP_NAME}")]);
         assert!(title_commands(&mut a).is_empty(), "unchanged frames send no command");
         a.session.execute("component.rename", &json!({"component": 0, "name": "Bracket"})).unwrap();
-        assert_eq!(title_commands(&mut a), ["Bracket * — SolidCraft"]);
+        assert_eq!(title_commands(&mut a), [format!("Bracket * — {APP_NAME}")]);
         let path = solidcraft_engine::io::vfs::temp_dir().join(format!("solidcraft-window-title-{}.solidcraft", std::process::id()));
         let path = path.to_string_lossy().into_owned();
         a.session.execute("file.save", &json!({"path": path})).unwrap();
         let saved = a.session.doc.name.clone();
-        assert_eq!(title_commands(&mut a), [format!("{saved} — SolidCraft")]);
+        assert_eq!(title_commands(&mut a), [format!("{saved} — {APP_NAME}")]);
         a.session.execute("component.rename", &json!({"component": 0, "name": "Housing"})).unwrap();
-        assert_eq!(title_commands(&mut a), ["Housing * — SolidCraft"]);
+        assert_eq!(title_commands(&mut a), [format!("Housing * — {APP_NAME}")]);
         a.session.execute("edit.undo", &json!({})).unwrap();
-        assert_eq!(title_commands(&mut a), [format!("{saved} — SolidCraft")]);
+        assert_eq!(title_commands(&mut a), [format!("{saved} — {APP_NAME}")]);
         new_tab(&mut a);
         let blank = a.session.doc.name.clone();
-        assert_eq!(title_commands(&mut a), [format!("{blank} — SolidCraft")]);
+        assert_eq!(title_commands(&mut a), [format!("{blank} — {APP_NAME}")]);
         switch(&mut a, 0);
-        assert_eq!(title_commands(&mut a), [format!("{saved} — SolidCraft")]);
+        assert_eq!(title_commands(&mut a), [format!("{saved} — {APP_NAME}")]);
         switch(&mut a, 1);
         title_commands(&mut a);
         a.open_path(&path);
-        assert_eq!(title_commands(&mut a), [format!("{saved} — SolidCraft")]);
+        assert_eq!(title_commands(&mut a), [format!("{saved} — {APP_NAME}")]);
         a.session.execute("component.rename", &json!({"component": 0, "name": "Saved copy"})).unwrap();
-        assert_eq!(title_commands(&mut a), ["Saved copy * — SolidCraft"]);
+        assert_eq!(title_commands(&mut a), [format!("Saved copy * — {APP_NAME}")]);
         let copy = format!("{path}.copy.solidcraft");
         a.session.execute("file.save_as", &json!({"path": copy})).unwrap();
         let copy_name = std::path::Path::new(&copy).file_stem().unwrap().to_str().unwrap();
-        assert_eq!(title_commands(&mut a), [format!("{copy_name} — SolidCraft")]);
+        assert_eq!(title_commands(&mut a), [format!("{copy_name} — {APP_NAME}")]);
         a.open_path(&path);
-        assert_eq!(title_commands(&mut a), [format!("{saved} — SolidCraft")]);
+        assert_eq!(title_commands(&mut a), [format!("{saved} — {APP_NAME}")]);
         std::fs::remove_file(copy).unwrap();
         std::fs::remove_file(path).unwrap();
     }
@@ -5944,11 +5947,11 @@ mod tests {
     fn window_title_respects_home_and_embedded_hosts() {
         let mut a = app();
         a.home.open = true;
-        assert_eq!(title_commands(&mut a), ["SolidCraft"]);
+        assert_eq!(title_commands(&mut a), [APP_NAME]);
         assert!(title_commands(&mut a).is_empty());
         a.home.open = false;
         let name = a.session.doc.name.clone();
-        assert_eq!(title_commands(&mut a), [format!("{name} — SolidCraft")]);
+        assert_eq!(title_commands(&mut a), [format!("{name} — {APP_NAME}")]);
         for editor in [false, true] {
             let mut embedded = app();
             embedded.home.open = false;
@@ -5963,26 +5966,26 @@ mod tests {
         let mut a = app();
         a.home.open = false;
         a.session.execute("component.rename", &json!({"component": 0, "name": "Bracket"})).unwrap();
-        assert_eq!(title_commands(&mut a), ["Bracket * — SolidCraft"]);
+        assert_eq!(title_commands(&mut a), [format!("Bracket * — {APP_NAME}")]);
         a.home.open = true;
         assert!(title_commands(&mut a).is_empty(), "opening the start page does not close the design");
         close(&mut a, 0, true);
-        assert_eq!(title_commands(&mut a), ["SolidCraft"], "closing the last design leaves only the blank placeholder");
+        assert_eq!(title_commands(&mut a), [APP_NAME], "closing the last design leaves only the blank placeholder");
     }
 
     #[test]
     fn window_title_formats_dirty_state_and_suppresses_unchanged_titles() {
         let mut title = WindowTitle::default();
-        assert_eq!(title.update(Some("Plate"), false, "en", None).as_deref(), Some("Plate — SolidCraft"));
+        assert_eq!(title.update(Some("Plate"), false, "en", None), Some(format!("Plate — {APP_NAME}")));
         assert!(title.update(Some("Plate"), false, "en", None).is_none());
-        assert_eq!(title.update(Some("Plate"), true, "en", None).as_deref(), Some("Plate * — SolidCraft"));
-        assert_eq!(title.update(None, true, "en", None).as_deref(), Some("SolidCraft"));
+        assert_eq!(title.update(Some("Plate"), true, "en", None), Some(format!("Plate * — {APP_NAME}")));
+        assert_eq!(title.update(None, true, "en", None).as_deref(), Some(APP_NAME));
         assert!(title.update(None, false, "fr", None).is_none());
         // The kernel the designs are built on, when it is not solidcore, and back.
-        assert_eq!(title.update(Some("Plate"), false, "en", Some("other")).as_deref(), Some("Plate — SolidCraft (other)"));
+        assert_eq!(title.update(Some("Plate"), false, "en", Some("other")), Some(format!("Plate — {APP_NAME} (other)")));
         assert!(title.update(Some("Plate"), false, "en", Some("other")).is_none());
-        assert_eq!(title.update(Some("Plate"), false, "en", None).as_deref(), Some("Plate — SolidCraft"));
-        assert_eq!(title.update(None, false, "en", Some("other")).as_deref(), Some("SolidCraft (other)"));
+        assert_eq!(title.update(Some("Plate"), false, "en", None), Some(format!("Plate — {APP_NAME}")));
+        assert_eq!(title.update(None, false, "en", Some("other")), Some(format!("{APP_NAME} (other)")));
     }
 
     #[test]
@@ -6095,6 +6098,7 @@ mod tests {
 
     use super::*;
     use crate::Services;
+    use crate::fork_options::APP_NAME;
     use egui::Color32;
 
     /// A harness with the design open (not the start page).
@@ -7951,6 +7955,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "shop-build", ignore = "the shop's build has no Render workspace")]
     fn a_render_tile_keeps_its_camera_when_focused_beside_model() {
         let mut h = crate::scenario::Harness::new();
         h.app.home.open = false;
@@ -8170,14 +8175,19 @@ mod tests {
         };
         let open = |start_view: Option<&str>, remembered: Option<ViewKind>| open_with(true, start_view, remembered);
         assert_eq!(open(None, None), (ViewKind::Model, "MODEL".to_string()), "a part starts modelling");
+        assert_eq!(open(None, Some(ViewKind::Model)), (ViewKind::Model, "MODEL".to_string()), "a restored Model view still starts the part");
+        assert_eq!(open(Some("model"), None), (ViewKind::Model, "MODEL".to_string()), "--view model still starts the part");
+        if !crate::fork_options::RENDER_WORKSPACE {
+            // The shop's build opens a Model view instead of Render, so the part starts there.
+            assert_eq!(open(Some("render"), None).0, ViewKind::Model, "--view render opens a Model view");
+            return;
+        }
         let (kind, tab) = open(Some("render"), None);
         assert_eq!(kind, ViewKind::Render, "--view render stays");
         assert_ne!(tab, "MODEL", "the part's start did not run over the start view");
         let (kind, tab) = open(None, Some(ViewKind::Render));
         assert_eq!(kind, ViewKind::Render, "the Render view it was closed with stays");
         assert_ne!(tab, "MODEL", "the part's start did not run over the restored Render view");
-        assert_eq!(open(None, Some(ViewKind::Model)), (ViewKind::Model, "MODEL".to_string()), "a restored Model view still starts the part");
-        assert_eq!(open(Some("model"), None), (ViewKind::Model, "MODEL".to_string()), "--view model still starts the part");
         // With the workspace not following the view, entering modelling still leaves the Render
         // view for Model, so the restored Render view keeps the part from starting there too.
         let (kind, tab) = open_with(false, None, Some(ViewKind::Render));
@@ -8546,7 +8556,8 @@ mod tests {
         assert_eq!(call(&mut h, "tab.view.collapse", json!({"collapsed": "yes"}))["ok"], false);
         // A view added shows them again.
         call(&mut h, "tab.view.collapse", json!({"collapsed": true}));
-        call(&mut h, "tab.view.open", json!({"kind": "render"}));
+        let kind = if crate::fork_options::RENDER_WORKSPACE { "render" } else { "model" };
+        assert_eq!(call(&mut h, "tab.view.open", json!({"kind": kind}))["ok"], true);
         assert!(!h.app.docs.views.collapsed(), "a new view shows the sub-tabs");
         // Each design keeps its own: folding the first leaves the second as it was.
         call(&mut h, "tab.view.collapse", json!({"collapsed": true}));
@@ -8805,6 +8816,7 @@ mod tests {
                 let reply = a.run("file.new", json!({"name": format!("Sheet {n}"), "new_tab": true})).unwrap();
                 assert_eq!(reply["document_id"], json!(a.session.document_id), "the reply names the new design");
             }
+            let side = format!("{side} mm"); // whatever unit new designs open in
             a.run("solid.box", json!({"length": side, "width": side, "height": side})).unwrap();
             ids.push(a.session.document_id.clone());
         }
@@ -8862,7 +8874,7 @@ mod tests {
         assert_eq!((a.docs.active, &a.session.document_id), (0, &ids[0]));
         assert_eq!(a.run("document.list", json!({})).unwrap()["active_document_id"], json!(ids[0]));
         // A command acts on the shown design, and only on it.
-        a.run("solid.box", json!({"length": 1, "width": 1, "height": 1, "corner": [50, 0, 0]})).unwrap();
+        a.run("solid.box", json!({"length": "1 mm", "width": "1 mm", "height": "1 mm", "corner": [50, 0, 0]})).unwrap();
         assert!((shown_volume(&mut a) - 1001.0).abs() < 1e-6);
         switch(&mut a, 1);
         assert!((shown_volume(&mut a) - 8000.0).abs() < 1e-6, "the other tab is as it was");
@@ -10357,6 +10369,8 @@ mod tests {
         let mut closing = solidcraft_engine_app::session();
         closing.execute("component.create", &json!({"name": "Part"})).unwrap();
         closing.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        // Opened in this build's units already, so opening it places nothing again.
+        crate::fork_options::opened(&mut closing);
         let window_holds = closing.world_state().unwrap();
         assert!(!std::sync::Arc::ptr_eq(&window_holds, &closing.model.state()), "placed");
         let gone = std::sync::Arc::downgrade(&window_holds);

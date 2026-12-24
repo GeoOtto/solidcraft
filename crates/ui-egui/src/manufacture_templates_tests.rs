@@ -57,7 +57,8 @@ fn from_template_opens_the_setup_form_filled_in() {
     assert!(setup_params(&h.app.session.doc, &f).is_err(), "no machine guessed");
     let f = crate::manufacture_window::SetupForm { machine: Some("haas-umc-750".into()), ..f };
     let p = setup_params(&h.app.session.doc, &f).unwrap();
-    assert_eq!(p["stock_around"]["side"], 5.0, "{p}");
+    // The box shows the design's unit to a few places, so an inch design gives 5 mm back nearly.
+    assert!((p["stock_around"]["side"].as_f64().unwrap() - 5.0).abs() < 1e-4, "{p}");
     assert_eq!(p["wcs"]["z_axis"], json!([0.0, -1.0, 0.0]), "{p}");
     assert_eq!(p["wcs"]["offset"], json!({"kind": "standard", "number": 55}), "{p}");
     assert_eq!(p["machine"], "haas-umc-750", "{p}");

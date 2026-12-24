@@ -1,6 +1,6 @@
 //! How operations are written and read, and how ones saved before a field existed read.
 
-use solidcraft_cam_model::{Boundary3d, CutDirection, OperationKind, Passes, Strategy, ThreadDirection, ThreadHand};
+use solidcraft_cam_model::{Boundary3d, CutDirection, OperationKind, Passes, Strategy, ThreadDirection, ThreadFeed, ThreadHand};
 
 const PASSES: &str = r#""passes":{"top":0.0,"bottom":-20.0,"stepdown":1.0,"stepover":0.5,"radial_stock_to_leave":0.2,
     "axial_stock_to_leave":0.2,"clearance_height":25.0,"retract_height":5.0,"ramp_angle":null,"lead_radius":1.0}"#;
@@ -80,6 +80,29 @@ fn passes_saved_before_leads_read_with_none_and_tool_defaults_round_trip() {
 }
 
 #[test]
+fn a_chamfer_saved_before_profile_and_cusp_reads_as_a_chamfer_and_a_radius_round_trips() {
+    use solidcraft_cam_model::{DEFAULT_CHAMFER_CUSP, EdgeProfile};
+    let old: Strategy = serde_json::from_str(r#"{"strategy":"chamfer2d","edges":["e1"],"width":0.5,"tip_offset":0.2}"#).unwrap();
+    assert!(matches!(old, Strategy::Chamfer2d { profile: EdgeProfile::Chamfer, cusp, .. } if cusp == DEFAULT_CHAMFER_CUSP), "{old:?}");
+    // Saved before Width meant the extra past a modelled chamfer (2026-12-22): read as before.
+    assert!(matches!(old, Strategy::Chamfer2d { past_model: false, .. }), "{old:?}");
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("profile") && text.contains("\"cusp\":0.0254"), "{text}");
+    let round = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec!["e1".into()],
+        width: 1.524,
+        tip_offset: 0.0,
+        leads: None,
+        profile: EdgeProfile::Radius,
+        cusp: 0.01,
+    };
+    let text = serde_json::to_string(&round).unwrap();
+    assert!(text.contains("\"profile\":\"radius\"") && text.contains("\"past_model\":true"), "{text}");
+    assert_eq!(serde_json::from_str::<Strategy>(&text).unwrap(), round);
+}
+
+#[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
     let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
     let s: Strategy = serde_json::from_str(json).unwrap();
@@ -100,13 +123,14 @@ fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
             radial_passes: 1,
             spring_pass: false,
             direction: ThreadDirection::Climb,
+            feed_at: ThreadFeed::CuttingEdge,
         }
     );
 }
 
 #[test]
 fn thread_mill_fields_round_trip() {
-    let s = Strategy::ThreadMill {
+    let mut s = Strategy::ThreadMill {
         holes: vec!["h1".into()],
         internal: false,
         pitch: 1.0,
@@ -121,9 +145,17 @@ fn thread_mill_fields_round_trip() {
         radial_passes: 2,
         spring_pass: true,
         direction: ThreadDirection::Conventional,
+        feed_at: ThreadFeed::ToolCenter,
     };
     let json = serde_json::to_string(&s).unwrap();
     assert!(json.contains(r#""hand":"left""#) && json.contains(r#""direction":"conventional""#), "{json}");
+    assert!(json.contains(r#""feed_at":"tool_center""#), "{json}");
+    assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
+    // The cutting edge is what a file with no `feed_at` means, and is left out when written.
+    let Strategy::ThreadMill { feed_at, .. } = &mut s else { unreachable!() };
+    *feed_at = ThreadFeed::CuttingEdge;
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("feed_at"), "{json}");
     assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), s);
 }
 

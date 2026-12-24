@@ -42,6 +42,7 @@ const SAVE: TypedContract<SetupSaveTemplateParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.setup.templates", "Setup Templates", crate::checked!("cam.setup.templates", list))
+        .icon("cam_template")
         .contract(&LIST)
         .output(output_schema_for::<SetupTemplates>)
         .noundo()
@@ -49,6 +50,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder: the fixture library folder; machine? → templates: [{id, name, machine?, default, notes, fixtures: [id]}] (by machine; its default, else the first by name, first), problems: [{file, message}]"),
     CommandSpec::new("cam.setup.template_params", "Setup Template Choices", crate::checked!("cam.setup.template_params", fill))
+        .icon("cam_template")
         .contract(&FILL)
         .output(output_schema_for::<SetupTemplateFill>)
         .noundo()
@@ -56,11 +58,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder; template: id → params (for cam.setup.create), preview ({machine?, stock?, stock_rule?, wcs, workholding, zero_from} as a setup holds them), findings: [text]"),
     CommandSpec::new("cam.setup.from_template", "New Setup from Template", crate::checked!("cam.setup.from_template", from_template))
-        .icon("box")
+        .icon("cam_template")
         .contract(&FROM)
         .output(output_schema_for::<SetupFromTemplate>)
         .params("folder; template: id; setup?: cam.setup.create parameters that win over the template's → setup: id, findings: [text] (what the template named that was left out)"),
     CommandSpec::new("cam.setup.save_template", "Save as Template", crate::checked!("cam.setup.save_template", save))
+        .icon("cam_template")
         .contract(&SAVE)
         .output(output_schema_for::<SetupTemplateSaved>)
         .noundo()
