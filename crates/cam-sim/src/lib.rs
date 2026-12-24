@@ -46,7 +46,7 @@ pub mod time;
 #[cfg(test)]
 mod tests;
 
-pub use cutter::{Cutter, Piece, ToolPart};
+pub use cutter::{Cutter, Piece, SpindleRing, ToolPart};
 pub use facet_columns::ClosedFacets;
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{MoveLeftOut, Pose, poses, spans_through};
@@ -56,7 +56,7 @@ pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
 pub use process::{
     ConservativeSkin, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd, SetupNotRun,
     SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from, same_cut, snapshot_growth,
-    sure_hits, sure_hits_closer,
+    spindle_comes_below, sure_hits, sure_hits_closer,
 };
 pub use sim::{
     EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, check_part_cancellable, check_part_on_cores,

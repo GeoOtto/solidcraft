@@ -18,10 +18,10 @@ use solidcraft_cam_model::{Move, MoveKind, Setup, Stock, Tool, Toolpath, Wcs};
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
-use crate::cutter::Cutter;
+use crate::cutter::{Cutter, SpindleRing};
 use crate::motion::spans_through;
 use crate::obstacle::Obstacle;
-use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked, simulate_eroded_from};
+use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked};
 use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -181,6 +181,10 @@ pub struct ProcessOptions {
     /// ([`snapshot_growth`]).
     #[serde(default)]
     pub grow: f64,
+    /// The spindle of each setup's machine (setup id): checked over the tool, against the stock as
+    /// it is cut, in the setups named here.
+    #[serde(default)]
+    pub spindles: BTreeMap<String, Vec<SpindleRing>>,
 }
 
 /// The growth ([`ProcessOptions::grow`]) for a stock that becomes a solid body fitted within
@@ -896,7 +900,7 @@ fn sure_hits_in(
             break;
         }
         let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
-        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }));
+        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }), None);
         let Ok(report) = run else { break };
         // A move that could not be followed cut nothing here: what comes after it may meet
         // material that move takes away.
@@ -925,6 +929,19 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
     let m = toolpath_frame(wcs, toolpath)?.then(&stock_frame.inverse());
     let a = |v: Vec3| [v.x, v.y, v.z];
     Ok(Toolpath { work_plane: Some((a(m.shift), a(m.x), a(m.z))), ..toolpath.clone() })
+}
+
+/// Whether the face of a spindle holding `tool` (the top of its holder, or of the tool without one)
+/// comes below the top of `stock` anywhere on `toolpath`: only then can a machine's spindle meet it.
+/// On a tilted tool the face is taken 100 mm out from its middle.
+///
+/// # Errors
+/// A tool that is not simulated, or a toolpath whose frame or options cannot be followed.
+pub fn spindle_comes_below(stock: &InProcessStock, wcs: &Wcs, toolpath: &Toolpath, tool: &Tool, options: &SimOptions) -> Result<bool, SimError> {
+    let face = Cutter::spindle_over(tool, &[SpindleRing { from: 0.0, to: 1.0, radius: 100.0 }])?;
+    let (spans, _) = spans_through(&into_stock(toolpath, wcs, &stock.frame)?, options.start, options.chord_tol)?;
+    let below = |tip: Vec3, axis: Vec3| face.lowest_z(tip, axis, |_| true).is_some_and(|z| z < stock.dexels.top());
+    Ok(spans.iter().any(|s| below(s.from, s.axis_from) || below(s.to, s.axis_to)))
 }
 
 /// Simulates every setup in order and keeps the stock before and after each operation.
@@ -1133,7 +1150,8 @@ fn run_core(
                     // The setup's first stock, where this run began it (not when going on from an
                     // earlier run's end: then nothing is said to be a cut's skin).
                     let origin = if within.is_some() && i == first { None } else { ends.setups.last().map(|e| &e.end.dexels) };
-                    simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
+                    let spindle = options.spindles.get(&s.setup.id).map(|rings| Cutter::spindle_over(op.tool, rings)).transpose()?;
+                    simulate_asked(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin, None, spindle.as_ref())
                 })
                 .map_err(|e| e.to_string());
             if let Some((_, afters)) = kept.as_mut().and_then(|k| k.last_mut()) {

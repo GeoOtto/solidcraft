@@ -138,7 +138,7 @@ fn a_sharp_cutter_in_a_corner_radius_says_the_two_radii_and_a_cut_too_deep_does_
     let setup = made["setup"].as_str().unwrap().to_string();
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(20.0, 10.0)}));
     let radius = s.doc.manufacture.tools[0].diameter / 2.0;
-    let mut along = |z: f64| {
+    let along = |z: f64| {
         let y = 30.0 - radius;
         let mut t = (*through_the_plate(&op, 0.0)).clone();
         t.moves = vec![mv(MoveKind::Rapid, [-10.0, y, 40.0]), mv(MoveKind::Rapid, [-10.0, y, z]), mv(MoveKind::Linear, [70.0, y, z])];
@@ -1086,7 +1086,7 @@ fn a_part_checked_on_its_exact_faces_is_named_once() {
     let name = s.world_state().unwrap().bodies[0].name.clone();
     // The second time from the kept answers.
     for _ in 0..2 {
-        assert_eq!(check_with(&s, &setup, &paths, &never, &none).unwrap().on_exact_faces, [name.clone()]);
+        assert_eq!(check_with(&s, &setup, &paths, &never, &none).unwrap().on_exact_faces, std::slice::from_ref(&name));
     }
     assert!(coarse(&s, &setup, &paths, &never).on_exact_faces.is_empty());
 }

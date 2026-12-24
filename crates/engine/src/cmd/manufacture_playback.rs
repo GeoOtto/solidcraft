@@ -358,6 +358,8 @@ impl Player {
                 ToolPart::Flutes => &mut out.flutes,
                 ToolPart::Shank => &mut out.shank,
                 ToolPart::Holder => &mut out.holder,
+                // No part of the tool: the machine around it is drawn by itself.
+                ToolPart::Spindle => continue,
             };
             let (h0, h1) = piece.h_range();
             let steps = if matches!(piece, Piece::Sphere { .. }) { BALL_STEPS } else { 1 };
