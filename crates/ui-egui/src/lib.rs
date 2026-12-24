@@ -218,6 +218,7 @@ mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_casting_form;
 mod manufacture_clear_heights;
+mod manufacture_contour_tabs;
 mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
