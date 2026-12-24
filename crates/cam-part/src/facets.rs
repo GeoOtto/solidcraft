@@ -1408,7 +1408,7 @@ impl Facets {
             }
             let mut class = [m.body.classify_point(p).map_err(|e| e.to_string())?];
             // Asked only on a body with a bare face, so held against a second ask as beside one.
-            let step = if self.bare.is_empty() { None } else { crate::sides::step_in(n.least - self.slack, m.tolerance) };
+            let step = if self.bare.is_empty() { None } else { crate::sides::step_in(n.least - self.slack, crate::sides::FURTHEST, m.tolerance) };
             crate::hold(&m.body, &[p], &[step], &mut class).map_err(|e| e.to_string())?;
             let [class] = class;
             match class {

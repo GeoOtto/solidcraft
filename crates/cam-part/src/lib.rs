@@ -515,9 +515,9 @@ impl PartSolid {
                 // The faces' own surfaces say how near a face can be; a surface that runs on past
                 // its face can say next to nothing, and then the kernel's nearest point does.
                 let bound = self.outside(m, p).max(box_gap(p, m.lo, m.hi));
-                sides::step_in(bound, m.tolerance).or_else(|| {
+                sides::step_in(bound, sides::FURTHEST, m.tolerance).or_else(|| {
                     let near = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).ok()??;
-                    sides::step_in(near.distance, m.tolerance)
+                    sides::step_in(near.distance, sides::FURTHEST_SOLVED, m.tolerance)
                 })
             })
             .collect();
