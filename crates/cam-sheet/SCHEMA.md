@@ -146,7 +146,7 @@ folder), on its own, and this file and its pictures into `OP<n>\Setup sheet\` (G
 2026-12-22).
 
 Names (shop standard, CNC program names rev F): the program is `<name>.nc` (`.eia` for the
-Mazak), where `<name>` is `<part>_OP<op><stage><rev>`, for example `7501-201.a_OP50-2B`: the part
+Mazak), where `<name>` is `<part>_OP<op><stage><rev>`, for example `1234-501.a_OP50-2B`: the part
 is the name of the folder above G-Code, and the stage and revision are the setup name's own, else
 `-1A` (`-0A` for a setup that only probes); this
 file is `<name>.sheet.json`, and its pictures `<name> setup.png`, `<name> top.png`,
