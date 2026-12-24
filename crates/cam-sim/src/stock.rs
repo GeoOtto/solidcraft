@@ -519,16 +519,20 @@ impl DexelStock {
         true
     }
 
-    /// About how many columns `spans` pass over, one move's after another's: the work of
-    /// [`DexelStock::take_all`], the same on every computer.
-    pub(crate) fn columns_passed(&self, cutter: &Cutter, spans: &[Span]) -> f64 {
+    /// About how much work [`DexelStock::take_all`] is for `spans`, one move's after another's, as
+    /// a count of columns passed over: the same on every computer. A move is worth
+    /// [`MOVE_WORK`] of them before its first. One that climbs, falls or stands tilted can pass
+    /// over a column again and again and find something to work out every time, where a level one
+    /// leaves nothing above it, so its columns count [`SLOPED_WORK`] times.
+    pub(crate) fn work_of(&self, cutter: &Cutter, spans: &[Span]) -> f64 {
         let g = self.layout();
-        let passed = |s: &Span| {
+        let columns = |s: &Span| {
             let ((lo_a, hi_a), (lo_b, hi_b)) = cutter.bounds(s.from, s.axis_from, |_| true).zip(cutter.bounds(s.to, s.axis_from, |_| true))?;
             let (i0, i1, j0, j1) = g.range(lo_a.min(lo_b), hi_a.max(hi_b), (0, self.ny))?;
             Some(((i1 - i0 + 1) * (j1 - j0 + 1)) as f64)
         };
-        spans.iter().filter_map(passed).sum()
+        let level = |s: &Span| s.from.z == s.to.z && s.axis_from.x == 0.0 && s.axis_from.y == 0.0;
+        spans.iter().map(|s| MOVE_WORK + columns(s).unwrap_or(0.0) * if level(s) { 1.0 } else { SLOPED_WORK }).sum()
     }
 
     /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.
@@ -550,6 +554,11 @@ impl DexelStock {
         overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None, None, None).map(|(depth, _)| depth)
     }
 }
+
+/// What a move and a column of a sloped one cost beside a column of a level one
+/// ([`DexelStock::work_of`]), as measured.
+const MOVE_WORK: f64 = 500.0;
+const SLOPED_WORK: f64 = 16.0;
 
 /// How many spans a strip of [`DexelStock::cut_spans`] cuts between asking to stop.
 pub const CANCEL_SPANS: usize = 256;
