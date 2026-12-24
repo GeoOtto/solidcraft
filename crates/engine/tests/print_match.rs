@@ -2546,7 +2546,12 @@ fn a_chamfers_places_are_counted() {
         assert_eq!(at.iter().filter(near).count(), 1, "{at:?}");
     }
     let r = row(&reply, 2);
-    assert!(r["notes"].to_string().contains("the print calls out 3, the model has 4 chamfers"), "{r}");
+    assert!(r["notes"].to_string().contains("the print calls out 3, the model has 4 chamfers of 1.000 mm"), "{r}");
+    // Said in the design's own units.
+    run(&mut s, "document.units", json!({"units": "in"}));
+    let inch = run(&mut s, "print.match", json!({"units": "mm", "callouts": callouts}));
+    assert!(row(&inch, 2)["notes"].to_string().contains("4 chamfers of 0.0394 in"), "{inch}");
+    run(&mut s, "document.units", json!({"units": "mm"}));
 }
 
 /// A callout over several places keeps one number and gives each place its own: 24.1 to 24.4
@@ -2596,6 +2601,22 @@ fn each_place_of_a_4x_callout_has_its_sub_number() {
     assert_eq!((&listed[1]["asks_count"], &listed[1]["places"], &listed[1]["places_listed"]), (&json!(true), &json!(4), &Value::Null));
     let refused = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2}]}));
     assert!(refused["left"][0]["why"].as_str().unwrap().contains("how many places"), "{refused}");
+    // ProShop's file: a place each for the holes; no count for the TYP, and no places for the three.
+    let folder = tempfile::tempdir().unwrap();
+    let saved = |s: &mut Session| -> Value {
+        let done = run(s, "print.features.save", json!({"plane": plane, "folder": folder.path().to_string_lossy(), "overwrite": true}));
+        serde_json::from_str(&std::fs::read_to_string(done["path"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    let file = saved(&mut s);
+    let holes = &file["features"][0];
+    assert_eq!(
+        (&holes["count"], &holes["places_list"][3]["label"], &holes["places_list"][3]["sub"]),
+        (&json!(4), &json!("1.4"), &json!(4)),
+        "{holes}"
+    );
+    assert!(holes["places_list"].as_array().unwrap().iter().all(|p| p["model_value"] == 6.0 && p["at"] != Value::Null), "{holes}");
+    assert_eq!((&file["features"][1]["count"], &file["features"][1]["places_list"]), (&Value::Null, &Value::Null), "{file}");
+    assert_eq!((&file["features"][2]["count"], &file["features"][2]["places_list"]), (&json!(3), &Value::Null), "{file}");
     // Three called out of the model's four: which three is not known.
     assert_eq!((&listed[2]["asks_count"], &listed[2]["places_listed"]), (&Value::Null, &Value::Null));
     let said = run(&mut s, "print.places", json!({"plane": plane, "row": 2, "count": 4}));
@@ -2626,6 +2647,16 @@ fn each_place_of_a_4x_callout_has_its_sub_number() {
     let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 2}]}));
     assert_eq!(done["accepted"].as_array().unwrap().len() + done["left"].as_array().unwrap().len(), 2, "{done}");
     assert_eq!(rows(&mut s)[0]["places_listed"].as_array().unwrap().len(), 4);
+    // Accepted with every place listed; the three stay a person's to check even once accepted.
+    // A chamfer is kept as a note, so each is accepted by itself.
+    for number in [2, 3] {
+        run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number}]}));
+        assert!(s.doc.manufacture.prints[0].rows[number - 1].accepted);
+    }
+    let file = saved(&mut s);
+    let row = |i: usize| (file["features"][i]["accepted_by_person"].clone(), file["features"][i]["places_list"].as_array().map_or(0, Vec::len));
+    assert_eq!((row(0), row(1), row(2)), ((json!(true), 4), (json!(true), 4), (json!(false), 0)), "{file}");
+    assert!(file["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("F3: the print calls out 3 places")), "{file}");
 }
 
 /// A size the match didn't find is measured off the faces a person picks and accepted as a real

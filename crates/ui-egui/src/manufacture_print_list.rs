@@ -728,7 +728,7 @@ fn more(
     unit: &str,
     out: &mut Drawn,
 ) {
-    let (plane, number) = key;
+    let (plane, _) = key;
     let state = row["state"].as_str().unwrap_or_default();
     // The callout whole, where its line may have cut it short.
     let text = row["text"].as_str().unwrap_or_default();
