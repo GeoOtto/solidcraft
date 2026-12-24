@@ -13,6 +13,7 @@ cad-geom = { workspace = true }
 cad-values = { workspace = true }
 log = { workspace = true }
 solidcraft-cam-model = { workspace = true }
+solidcraft-cam-surface = { workspace = true }
 solidcraft-kernel-api = { workspace = true }
 solidcraft-math = { workspace = true }
 thiserror = { workspace = true }
