@@ -1,6 +1,7 @@
 //! Stop is heard by every 2.5D strategy: on a plate big enough that each one works for a while,
 //! a stop set at several moments ends it soon after. Inch part: a 20 x 20 in plate, 1/8 in tool.
 
+use cad_geom::det::DetMath;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -304,7 +305,7 @@ fn adaptive_hears_stop() {
 
 /// A wave of 20 000 short lines, slotted and traced.
 fn wave() -> Geometry {
-    let points: Vec<Vec2> = (0..=20_000).map(|i| f64::from(i) * 0.001 * IN).map(|x| v(x, 5.0 * IN + 2.0 * IN * (x * 0.3).sin())).collect();
+    let points: Vec<Vec2> = (0..=20_000).map(|i| f64::from(i) * 0.001 * IN).map(|x| v(x, 5.0 * IN + 2.0 * IN * (x * 0.3).det_sin())).collect();
     let segs: Vec<Seg2> = points.iter().zip(points.iter().skip(1)).map(|(a, b)| Seg2::Line { a: *a, b: *b }).collect();
     Geometry { paths: vec![segs], ..Geometry::default() }
 }
