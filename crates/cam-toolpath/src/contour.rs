@@ -704,7 +704,7 @@ fn pass_round<K: Regions>(
                     } else {
                         // In no stock at all, left out; in any, cut whole.
                         if let Some(stock) = stock
-                            && clip::runs_in_stock(kernel, &segs, &[], stock)?.iter().all(|r| !r.kept())
+                            && clip::runs_in_stock(kernel, &segs, &[], stock, stop)?.iter().all(|r| !r.kept())
                         {
                             log.air = true;
                             continue;
