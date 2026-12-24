@@ -9,7 +9,7 @@ use solidcraft_cam_toolpath::{Feeds, Seg2, Stop, ToolpathError, Vec2};
 use solidcraft_math::prelude::*;
 
 const FEEDS: Feeds =
-    Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 , both_ways: false};
+    Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5, both_ways: false };
 
 fn tool(diameter: f64, tip_angle: Option<f64>) -> Tool {
     Tool {
