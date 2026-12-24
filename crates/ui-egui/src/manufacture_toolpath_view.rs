@@ -423,11 +423,15 @@ const KEY_GAP: f32 = 8.0;
 
 /// The colour key under the window's Toolpaths section: a line in each colour with its name right
 /// beside it, a row each, in two columns where the panel has room (George, 2026-12-24: "Can you
-/// make this a little clearer?"). Only the kinds of move drawn now, the out-of-date ones too.
-/// Nothing while no toolpath is drawn.
+/// make this a little clearer?"). Only the kinds of move drawn now, the out-of-date ones too; while
+/// a playback draws only its tail, those of every toolpath it plays. Nothing while no toolpath is
+/// drawn.
 pub(crate) fn colour_key(app: &SolveApp, ui: &mut egui::Ui) {
     let mut drawn = drawn_toolpaths(app, ui.ctx());
     drawn.extend(out_of_date_drawn(app, ui.ctx()));
+    if let Some(played) = crate::manufacture_playback_view::tail_of(app, ui.ctx()) {
+        drawn.extend(shown_toolpaths(&app.session).into_iter().filter(|tp| played.contains(&tp.operation)));
+    }
     let roles = roles_in(&drawn);
     if roles.is_empty() {
         return;
@@ -902,7 +906,8 @@ pub(crate) fn cut_time_words(time: &CutTime) -> (String, String) {
     let clock = crate::manufacture_actions::cut_clock(time.total());
     let words =
         if time.rapid_s.is_some() { tr!("ui.cam.cut_time_hint", time = &clock) } else { tr!("ui.cam.cut_time_hint_no_machine", time = &clock) };
-    (clock, words.to_string())
+    // Short 3D moves never get up to their feed: the real time can be well over this one.
+    (clock, format!("{words}\n{}", tr!("ui.cam.cut_time_longer")))
 }
 
 impl Made {

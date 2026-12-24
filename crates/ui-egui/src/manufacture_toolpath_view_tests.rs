@@ -306,6 +306,26 @@ fn the_colour_key_puts_each_name_right_beside_its_line() {
             assert!(beside, "a line right beside {word:?} at {width}: {lines:?}");
         }
     }
+    // Only the tail played (Verify Vera, 2026-12-24): the key stays, for the tail's colours.
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    crate::manufacture_playback_view::start(&h.ctx, &setup, None);
+    crate::manufacture_window::open(&mut h.app);
+    crate::manufacture_window::tests::wait_for(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    set_selected(&h.ctx, std::slice::from_ref(&op));
+    let mut names = |lines: u8| {
+        h.app.preferences.cam_play_lines = lines;
+        let ctx = h.ctx.clone();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| colour_key(&h.app, ui));
+        out.textures_delta.clear();
+        let mut n = 0;
+        for s in &out.shapes {
+            crate::test_support::each_shape(&s.shape, &mut |s| n += usize::from(matches!(s, egui::Shape::Text(_))));
+        }
+        n
+    };
+    assert_eq!([names(0), names(1), names(2)], [roles.len(), roles.len(), 0], "All, Tail, None");
+    h.app.preferences.cam_play_lines = 0;
+    crate::manufacture_playback_view::exit(&h.ctx);
     // An out-of-date toolpath is still drawn, faded: its colours stay in the key.
     h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
     assert!(drawn_toolpaths(&h.app, &h.ctx).is_empty() && !out_of_date_drawn(&h.app, &h.ctx).is_empty());

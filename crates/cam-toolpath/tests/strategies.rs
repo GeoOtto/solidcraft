@@ -803,6 +803,22 @@ fn a_compensated_roughing_pass_that_meets_no_stock_is_left_out() {
 }
 
 #[test]
+fn a_contour_wholly_outside_the_stock_says_so_once() {
+    // A 40 square beside its stock, plain and with comp at the control: no pass meets any.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut s = one_pass_contour(-5.0, 5.0, 8.0, Side::Outside);
+    let Strategy::Contour2d { passes, stepovers, .. } = &mut s else { panic!() };
+    (passes.stepover, *stepovers) = (4.0, 3);
+    let beside = Slab(vec![region(rect(200.0, 200.0, 240.0, 240.0), vec![])]);
+    for op in [op(s.clone()), comp_op(s.clone(), Compensation::Wear)] {
+        let tp = generate_with(&K, &setup(), &op, &tool(), &geo, Some(&beside), None, Stop::NEVER).unwrap();
+        assert!(tp.moves.iter().all(|m| m.kind.is_marker() || m.kind == MoveKind::Rapid), "{:?}", tp.moves);
+        let red = |f: &Finding| matches!(&f.kind, FindingKind::NotMade { why, .. } if why.starts_with("Nothing cut: no stock is there."));
+        assert!(red(&tp.findings[0]) && tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::Note { .. })).count() == 0, "{:?}", tp.findings);
+    }
+}
+
+#[test]
 fn a_contour_with_comp_at_the_control_lifts_between_its_depths() {
     // Outside a 4 x 2 in block, two depths .25 in apart, a .5 in tool on .3 in leads. As Computer
     // the tool goes round its lead circle and down; with G41/G42 it must go up to the retract

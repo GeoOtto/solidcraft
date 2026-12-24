@@ -185,6 +185,19 @@ pub(crate) fn in_place_of_toolpaths(app: &SolveApp, ctx: &egui::Context) -> bool
     Lines::of(app) != Lines::All && active(ctx)
 }
 
+/// The operations whose tail the open playback draws in place of the whole toolpaths: every one it
+/// plays with its eye on. `None` while no tail is drawn.
+pub(crate) fn tail_of(app: &SolveApp, ctx: &egui::Context) -> Option<Vec<String>> {
+    if Lines::of(app) != Lines::Tail {
+        return None;
+    }
+    let shared = state(ctx);
+    let st = shared.lock().ok().filter(|st| st.on)?;
+    let (_, player) = st.player.as_ref()?;
+    let shown = |id: &&String| crate::manufacture_toolpath_view::op_shown(ctx, id);
+    Some(player.operations().iter().map(|o| &o.id).filter(shown).cloned().collect())
+}
+
 /// The speed a setup of `duration` seconds first plays at: the slowest of [`SPEEDS`] that gets
 /// through it in [`FIRST_RUN_SECONDS`].
 pub(crate) fn first_speed(duration: f64) -> usize {
