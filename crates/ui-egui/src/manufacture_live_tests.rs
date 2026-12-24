@@ -259,7 +259,9 @@ fn save_in_a_new_operations_form_keeps_its_toolpath() {
     let (setup, _) = faced(&mut h);
     crate::manufacture_window::open(&mut h.app);
     let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
-    let form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    let mut form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    // The tool has no presets, so the speed and feeds are typed.
+    (form.spindle_rpm, form.cutting_feed, form.plunge_feed) = ("8000".into(), "40".into(), "12".into());
     let w = h.app.manufacture.as_mut().unwrap();
     (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
     let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
@@ -305,6 +307,8 @@ fn saved_while_made(
     let (setup, saved) = faced(h);
     h.app.run("cam.operation.generate", json!({"operation": saved.id})).unwrap();
     crate::manufacture_window::open(&mut h.app);
+    // The drawn stock makes the toolpaths it lacks by itself: off, so only this work is seen.
+    crate::manufacture_stock_view::set_shown(&h.ctx, false);
     let draft = Operation { id: mt::NEW_OPERATION.into(), name: String::new(), cutting_feed: 1200.0, ..saved };
     let mut live = Live::default();
     tick(&h.app, &h.ctx, &mut live, Some((setup.clone(), draft.clone())), 0.0, false);
