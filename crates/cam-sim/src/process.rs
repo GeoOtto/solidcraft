@@ -481,6 +481,10 @@ impl Obstacle for Grown<'_> {
         (lo - g, hi + g)
     }
 
+    fn closed_facets(&self) -> Option<Vec<crate::ClosedFacets<'_>>> {
+        Some(self.0.closed_facets()?.into_iter().map(|b| b.grown(self.1)).collect())
+    }
+
     fn min_over_disc(&self, center: Vec3, normal: Vec3, radius: f64) -> Option<Result<f64, crate::ObstacleError>> {
         self.0.min_over_disc(center, normal, radius).map(|r| r.map(|d| d - self.1))
     }

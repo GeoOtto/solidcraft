@@ -754,6 +754,19 @@ fn uncovered(iv: (f64, f64), cover: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
 /// The most steps one column may take when a solid is sampled into a stock.
 const MAX_COLUMN_STEPS: usize = 100_000;
 
+/// `lengths` of a column (lowest first) within `span`, as one where no more than two `eps` apart,
+/// as [`solid_column`] has them.
+fn off_facets(lengths: &[(f64, f64)], span: (f64, f64), eps: f64) -> Vec<(f64, f64)> {
+    let mut col: Vec<(f64, f64)> = Vec::with_capacity(lengths.len());
+    for (a, b) in lengths.iter().map(|&(a, b)| (a.max(span.0), b.min(span.1))).filter(|(a, b)| b > a) {
+        match col.last_mut() {
+            Some(last) if a - last.1 <= 2.0 * eps => last.1 = last.1.max(b),
+            _ => col.push((a, b)),
+        }
+    }
+    col
+}
+
 /// The solid's material up one column at `at`, between the heights `span` of the stock's frame:
 /// the signed distance stepped, never by less than `eps`. `None` once `stop` is set.
 ///
@@ -832,11 +845,24 @@ impl DexelStock {
         }
         let mut s = DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?;
         let stop = AtomicBool::new(false);
+        let grid = crate::facet_columns::Grid { first: [s.x0, s.y0], cell: s.cell, count: [s.nx, s.ny] };
+        let facets = solid.closed_facets().and_then(|b| crate::facet_columns::FacetRows::new(&b, to_solid, grid));
+        if cancel() {
+            return Ok(None);
+        }
         let rows = solidcraft_cam_par::try_map_polled(
             s.ny,
             |j| {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                let read = facets.as_ref().map(|f| f.row(j)).unwrap_or_default();
                 let mut row = Vec::with_capacity(s.nx);
                 for i in 0..s.nx {
+                    if let Some(Some(lengths)) = read.get(i) {
+                        row.push(off_facets(lengths, (min[2], max[2]), s.cell / 100.0));
+                        continue;
+                    }
                     let (x, y) = s.center(i, j);
                     match solid_column(solid, to_solid, [x, y], (min[2], max[2]), s.cell / 100.0, &stop)? {
                         Some(col) => row.push(col),
