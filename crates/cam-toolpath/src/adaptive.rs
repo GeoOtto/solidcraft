@@ -3348,14 +3348,18 @@ const HALF_LOAD: f64 = 0.52;
 /// the middle is within `reach` (mm) of one. Nothing for a tool whose end covers the middle.
 fn over_the_middle(path: &mut Path, piece: &Piece, z: f64, reach: f64, feeds: &Feeds) {
     let mut ring = piece.helix;
+    // From where the tool stands on its ring (the ramp ends anywhere on it), so it only steps
+    // inwards and never straight across the peak (Verify Vera, 2026-12-24).
+    let Some(at) = path.pos().map(|p| Vec2::new(p[0], p[1]) - piece.centre).filter(|d| d.length() > TOL) else { return };
+    let start = at.y.atan2(at.x);
     while ring > reach {
         ring = (ring - 2.0 * reach).max(0.0);
         if ring <= TOL {
             path.line(v3(piece.centre, z), feeds.cutting);
             return;
         }
-        path.line(v3(piece.centre + Vec2::new(ring, 0.0), z), feeds.cutting);
-        let round = Seg2::Arc { center: piece.centre, radius: ring, start: 0.0, sweep: -std::f64::consts::TAU };
+        path.line(v3(piece.centre + Vec2::from_angle(start) * ring, z), feeds.cutting);
+        let round = Seg2::Arc { center: piece.centre, radius: ring, start, sweep: -std::f64::consts::TAU };
         path.segs_at_slowed(&split_full_circles(vec![round]), z, &[]);
     }
 }

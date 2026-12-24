@@ -7743,6 +7743,45 @@ fn a_ball_leaves_no_peak_in_the_middle_of_its_way_down() {
     }
 }
 
+/// Taking off that peak the tool only ever steps inwards: a ramp ends anywhere on its ring, and from
+/// the far side a line to the next ring would go straight across the peak at the full feed.
+#[test]
+fn a_ball_steps_inwards_to_its_peak_from_wherever_the_ramp_ends() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let t = Tool { kind: ToolKind::BallEndMill, corner_radius: 5.0, ..tool() };
+    let (mut far, mut steps) = (0, 0);
+    for helix_diameter in [None, Some(19.5)] {
+        for ramp in [2.0f64, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0] {
+            let s = Strategy::Adaptive2d {
+                faces: vec![],
+                passes: Passes { ramp_angle: Some(ramp.to_radians()), helix_diameter, ..passes(0.0, -2.0, 2.0, 0.0) },
+                optimal_load: 1.0,
+                from_outside: false,
+                heavy_bite: Default::default(),
+                rest: false,
+            };
+            let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+            let first = tp.moves.iter().position(|m| matches!(m.kind, MoveKind::Arc { .. })).unwrap();
+            let MoveKind::Arc { center, .. } = tp.moves[first].kind else { unreachable!() };
+            let c = v(center[0], center[1]);
+            let from = |p: [f64; 3]| v(p[0], p[1]).dist(c);
+            let ring = from(tp.moves[first].to);
+            let down = tp.moves.iter().position(|m| m.to[2] <= -2.0 + 1e-9).unwrap();
+            far += usize::from(tp.moves[down].to[0] < c.x - 0.5 * ring);
+            for w in tp.moves[down..].windows(2) {
+                let (a, b) = (w[0].to, w[1].to);
+                if w[1].kind != MoveKind::Linear || from(b) > ring - 0.5 {
+                    continue;
+                }
+                steps += 1;
+                let near = (0..=100).map(|i| from([0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * f64::from(i) / 100.0))).fold(f64::INFINITY, f64::min);
+                assert!(near > from(b) - 1e-6, "ramp {ramp}, helix {helix_diameter:?}: {a:?} to {b:?} passes {near} from the middle");
+            }
+        }
+    }
+    assert!(far > 0 && steps > 16, "{far} ramps ended on the far side, {steps} steps in");
+}
+
 /// Another part body of the setup as one box prism, `a..b`.
 fn other_part(name: &str, a: [f64; 3], b: [f64; 3]) -> solidcraft_cam_toolpath::probe::Obstacle {
     solidcraft_cam_toolpath::probe::Obstacle {
