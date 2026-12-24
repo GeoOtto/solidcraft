@@ -411,7 +411,10 @@ fn while_a_simulation_is_open_the_simulate_button_is_the_way_out_of_it() {
         let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
         let place = |r: egui::accesskit::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 as f32, r.y0 as f32), egui::pos2(r.x1 as f32, r.y1 as f32));
         let buttons = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button);
-        buttons.filter_map(|(_, n)| Some((n.label()?.to_string(), place(n.bounds()?)))).collect()
+        let mut buttons: Vec<_> = buttons.filter_map(|(_, n)| Some((n.label()?.to_string(), place(n.bounds()?)))).collect();
+        // As they stand, left to right: the nodes come in no order.
+        buttons.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        buttons
     };
     let shut = frame(&mut h.app, vec![]);
     assert_eq!(shut[0].0, simulate, "{shut:?}");

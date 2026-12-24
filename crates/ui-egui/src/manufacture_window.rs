@@ -96,10 +96,10 @@ pub struct ManufactureWindow {
     opened: bool,
     /// How many operations the last Generate's Stop left unmade.
     pub(crate) stopped: usize,
-    /// The design's revision when Stop was last pressed on a toolpath being made: nothing is
+    /// The design and its revision when Stop was last pressed on a toolpath being made: nothing is
     /// made by itself until the design changes or a Generate is asked for (a toolpath started
     /// again 26 s after George's Stop, 2026-12-23).
-    pub(crate) stop_held: Option<u64>,
+    pub(crate) stop_held: Option<(u64, u64)>,
     /// A Generate asked from a menu, started on the worker once none is being made.
     pub(crate) queued_generate: Option<Value>,
     /// The open operation form's toolpath, made while it is open.
@@ -902,7 +902,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         // Stop is for the Generate waiting behind this one too, not just the one in hand.
         if job.take_press() {
             w.queued_generate = None;
-            w.stop_held = Some(app.session.doc_revision());
+            w.stop_held = Some((app.session.uid, app.session.doc_revision()));
         }
         if job.stopping() {
             // Looked at again soon, so one that doesn't hear the Stop is let go on time.
@@ -968,7 +968,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             // (Verify Vera): one a person asked for is never left out with nothing said.
             // One waiting behind another Generate stays until that one has started.
             let asks = !w.live_on;
-            let held = w.stop_held == Some(app.session.doc_revision());
+            let held = w.stop_held == Some((app.session.uid, app.session.doc_revision()));
             if let Some(op) = w.live.took_over.take_if(|_| !(held || asks && w.queued_generate.is_some())) {
                 w.live_saved = crate::manufacture_live::Saved::default();
                 if asks && app.session.doc.manufacture.find_operation(&op).is_some() {
@@ -1018,7 +1018,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if w.live_on
         && w.generating.is_none()
-        && w.stop_held != Some(revision)
+        && w.stop_held != Some((app.session.uid, revision))
         && fixture_files_ready(&app.session)
         && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time))
     {
@@ -1198,7 +1198,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         // A slow toolpath need not be waited for.
         Some(Then::Stop) => {
             w.live.stop();
-            w.stop_held = Some(app.session.doc_revision());
+            w.stop_held = Some((app.session.uid, app.session.doc_revision()));
         }
         Some(Then::Show) => crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Draft),
         Some(Then::Nothing) | None => {}
