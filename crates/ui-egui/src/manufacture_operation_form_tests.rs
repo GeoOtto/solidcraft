@@ -3463,7 +3463,7 @@ fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
     }
     // The same kind twice, the first one closed with the panel's X or replaced while open: the
     // form is not drawn in between.
-    for command in ["cam.setup.create", "cam.operation.adaptive3d", "cam.operation.contour"] {
+    for command in ["cam.setup.create", "cam.operation.drill", "cam.operation.contour"] {
         for close in [true, false] {
             let ctx = new();
             app.start(command);
