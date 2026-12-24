@@ -547,12 +547,37 @@ fn the_list_shows_what_is_left_to_check_and_a_row_outside_its_limits_opens_first
     CARD.with(|c| *c.borrow_mut() = Some(card));
     h.frames(2);
     assert_eq!((shown(list::Filter::ToCheck), shown(list::Filter::Accepted)), (vec![2], vec![1, 3]));
+    // The kinds are one joined strip with "Show:" in front, right over the list.
+    let part = |name: &str| crate::scenario::rect_of(&format!("dialog:list:print_rows_{name}")).unwrap_or_else(|| panic!("{name}"));
+    let (check, accepted, all) = (part("to_check"), part("accepted"), part("all"));
+    assert!((check.right() - accepted.left()).abs() < 0.5 && (accepted.right() - all.left()).abs() < 0.5, "{check:?} {accepted:?} {all:?}");
+    assert!(said(&h).contains("Show:"));
+    let button = |pressed| {
+        let pos = accepted.center();
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    };
+    h.frame_with(vec![egui::Event::PointerMoved(accepted.center())]);
+    h.frame_with(vec![button(true)]);
+    h.frame_with(vec![button(false)]);
+    h.frames(2);
+    assert!(CARD.with(|c| c.borrow().as_ref().unwrap().filter) == list::Filter::Accepted);
 
-    CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, 1)));
+    CARD.with(|c| {
+        let mut card = c.borrow_mut();
+        let card = card.as_mut().unwrap();
+        card.filter = list::Filter::ToCheck;
+        card.scroll_to = Some((plane, 1));
+    });
     h.frames(2);
     let (filter, opened) = CARD.with(|c| c.borrow().as_ref().map(|k| (k.filter, k.open)).unwrap());
     assert_eq!((filter, opened), (list::Filter::All, Some((plane, 1))));
     close(&mut h.app);
+}
+
+/// Every text and label on the screen, one a line.
+fn said(h: &crate::scenario::Harness) -> String {
+    let nodes = &h.output.accesskit_update.as_ref().unwrap().nodes;
+    nodes.iter().flat_map(|(_, n)| [n.label(), n.value()]).flatten().map(|t| format!("{t}\n")).collect()
 }
 
 /// Each kind of row says what Accept does with it (George, 2026-12-24: "what am I actually
@@ -584,18 +609,20 @@ fn a_row_says_what_accept_does_and_only_a_size_not_found_is_red() {
     let colours: Vec<egui::Color32> = rows().iter().map(tag_colour).collect();
     assert_eq!(colours, [t.warning, t.error, t.warning, t.warning]);
     let says = [
-        "Accept keeps it as an OK'd note.",
+        "It stays a note on the part, not a dimension.",
         "Looked on the model and found no size like this.",
         "A note, not a size.",
-        "Accept makes it a dimension on the part.",
+        "is inside the print's limits. Accept if this is the right dim.",
     ];
     for (k, words) in says.iter().enumerate() {
         CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, k as u64 + 1)));
         h.frames(3);
-        let shown = h.app.ui_text();
+        let shown = said(&h);
         assert!(shown.contains(words), "row {}: {shown}", k + 1);
         assert_eq!(shown.contains("The model has all 4 places."), k == 0, "row {}: {shown}", k + 1);
         assert_eq!(shown.contains("Keep as note"), k == 1 || k == 2, "row {}: {shown}", k + 1);
+        // Pointing at a face stands beside Accept only where the model gave none.
+        assert_eq!(shown.contains("Point at face"), k == 1 || k == 2, "row {}: {shown}", k + 1);
     }
     close(&mut h.app);
 }

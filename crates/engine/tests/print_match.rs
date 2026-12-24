@@ -2461,6 +2461,40 @@ fn chamfers_are_matched_by_leg_and_angle() {
     assert!((r["candidates"][0]["size"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{r}");
 }
 
+/// A depth to the step in a bore, and to where a bore's edge break starts: the faces and edges
+/// there are round, with no straight edge, and the dims are real ones all the same (George's
+/// section depths stayed plain notes, 2026-12-24).
+#[test]
+fn a_depth_to_a_step_in_a_bore_is_accepted_as_a_dimension() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 50}));
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 50, "base": [30, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 18, "base": [30, 20, 32], "axis": [0, 0, 1], "operation": "cut"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[40, 20, 50]], "distance": 3}));
+    let dim = |n: u64, v: f64| json!({"number": n, "page": 1, "kind": "dimension", "value": v, "places": 1, "deviations": [0.0, -0.1], "lines": [format!("{v:.1}")]});
+    let params = json!({
+        "callouts": [dim(1, 32.0), dim(2, 47.0)],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99997"},
+        "print": {"file": "2-99997.pdf"},
+        "units": "mm",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    let listed = run(&mut s, "print.rows", json!({}));
+    let rows = listed["prints"][0]["rows"].as_array().unwrap();
+    assert_eq!((&rows[0]["sizes"][0]["what"], &rows[1]["sizes"][0]["what"]), (&json!("distance"), &json!("edge_distance")), "{listed}");
+    assert!(rows.iter().all(|r| r["makes_dimension"] == true && r["confirmed"] == true), "{listed}");
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [], "confirmed": true}));
+    assert_eq!(done["left"], json!([]), "{done}");
+    for (row, mm) in done["accepted"].as_array().unwrap().iter().zip([32.0, 47.0]) {
+        assert!(row["kept_as_note"].is_null() && (row["model_mm"].as_f64().unwrap() - mm).abs() < 1e-6, "{done}");
+        let (at, id) = (row["plane"].as_u64().unwrap(), row["dimension"].as_str().unwrap());
+        let on = s.doc.annotations.plane(at).unwrap();
+        let c = on.sketch.constraints.iter().find(|c| c.id == id).unwrap();
+        assert!(c.tolerance.is_some(), "{done}");
+    }
+}
+
 /// "1.0 [.04] x 45° TYP (4)" (George, 2026-12-24): each chamfer is one place, however many legs or
 /// halves it has.
 #[test]
