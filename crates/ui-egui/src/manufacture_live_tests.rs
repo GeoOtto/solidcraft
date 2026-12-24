@@ -318,6 +318,35 @@ fn save_in_a_new_form_keeps_its_toolpath(choice: crate::manufacture_operation_fo
     assert!(h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none()), "nothing made again");
 }
 
+/// The saved toolpaths wait while the open form's own is being made, then are made (Verify Vera,
+/// 2026-12-24): both at once are both slower.
+#[test]
+fn the_open_forms_toolpath_is_made_before_the_saved_ones() {
+    use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
+    use crate::manufacture_window::Form;
+    let mut h = Harness::new();
+    let (setup, saved) = faced(&mut h);
+    crate::manufacture_window::open(&mut h.app);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    let w = h.app.manufacture.as_mut().unwrap();
+    (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
+    let mut form_first = false;
+    for _ in 0..3000 {
+        h.frame();
+        let w = h.app.manufacture.as_ref().unwrap();
+        form_first |= w.live.generating();
+        if w.generating.is_some() {
+            assert!(form_first && !w.live.generating(), "the saved one started while the form's was being made");
+        }
+        if solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == saved.id) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the saved one is never made");
+}
+
 /// A new operation saved while its form is making the toolpath, in the window: the setup, the
 /// operation, and the form's work that goes on as its own.
 fn saved_while_made(
