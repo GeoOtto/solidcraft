@@ -344,7 +344,12 @@ fn the_saved_toolpaths_wait_while_the_open_forms_is_being_made() {
     (form.cutting_feed, form.retract, form.clearance) = ("1234".into(), "30".into(), "40".into());
     let w = h.app.manufacture.as_mut().unwrap();
     (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
-    wait_for(&mut h, "the form's toolpath", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_some_and(|(_, current)| current)));
+    // Shown, and nothing else being made: work an edit stops ends on its own thread, in its own time.
+    let at_rest = |h: &Harness| {
+        let w = h.app.manufacture.as_ref().unwrap();
+        w.live.shown().is_some_and(|(_, current)| current) && w.generating.is_none()
+    };
+    wait_for(&mut h, "the form's toolpath", &at_rest);
     let made = |h: &Harness| mt::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == saved.id);
     // An edit makes the saved one out of date, and both are due after the pause.
     h.app.run("cam.operation.update", json!({"operation": saved.id, "cutting_feed": 900.0})).unwrap();

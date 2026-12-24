@@ -162,7 +162,7 @@ Sizes are a starting value for the setup's stock, not a measurement.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `op` | integer or string | The shop's OP number (required; a row without one is left out): `50`, `"50"`, or `"50.a"` for an op with one to four letters after a point. `50` and `"50.a"` are two ops. SolidCraft can't name a setup from an op with letters yet, and says so |
+| `op` | integer or string | The shop's OP number (required; a row without one is left out): `50`, `"50"`, or `"50.a"` for an op with one to four letters after a point. `50` and `"50.a"` are two ops. An op with a letter is a separate piece of the part: its setup's name has the letter on the part, in lower case (`7501-201.a_OP50-1A`), and its programs go in `G-Code\OP50.a`, spelled as given here |
 | `machining` | true or false | Whether the op is cut on a machine. `false` keeps its `resource` from naming a setup, so give it on every op that has a `resource`. A dovetail op (`DT` or "dovetail" in its description) names a setup either way, because the shop may cut it on the saw |
 | `description` | string | What the op is (`"DT Dovetail"`); the same as `--op-name` |
 | `kind` | string | Its type, as written. It decides nothing: `machining` does |

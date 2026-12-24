@@ -404,9 +404,9 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     form.bottom = "12 mm".into();
     let (id, params) = form.command(&app.session.doc).unwrap();
     assert!(params["kind"]["passes"]["ramp_angle"].is_null());
-    assert_eq!(params["kind"]["passes"]["stepdown"], 9.0, "21 mm down to 12 mm in one pass");
+    assert_eq!(params["kind"]["passes"]["stepdown"], 0.0, "left alone: Generate works the passes out");
     form.stepdown = "0".into();
-    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 9.0);
+    assert_eq!(form.command(&app.session.doc).unwrap().1["kind"]["passes"]["stepdown"], 0.0);
     let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
     let p2 = program(&mut app);
     let back = OperationForm::edit(&app.session.doc, &p2, &op).unwrap();
@@ -423,6 +423,48 @@ fn a_new_contour_has_no_ramp_and_cuts_in_one_pass() {
     pocket.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
     assert!(!pocket.ramp);
     assert_eq!(pocket.stepdown, "5 mm");
+}
+
+/// George, 2026-12-23: a stepdown never opens deeper than the flutes. A contour left alone shows
+/// the even passes and is saved as 0 for Generate to work out; one typed, or saved past the
+/// flutes, stays as it is.
+#[test]
+fn a_stepdown_left_alone_is_held_to_the_flutes() {
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(4.0);
+    short["shoulder_length"] = json!(4.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [short]}));
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let edges = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = edges;
+    form.bottom = "12 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(form.stepdown, "3 mm", "9 mm deep on 4 mm of flute: three passes");
+    let saved = |form: &OperationForm, doc: &Document| form.command(doc).unwrap().1["kind"]["passes"]["stepdown"].as_f64().unwrap();
+    assert_eq!(saved(&form, doc), 0.0);
+    form.bottom = "17 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(form.stepdown, "4 mm", "exactly the flutes: one pass");
+    form.bottom = "12 mm".into();
+    form.stepdown = "9 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!(saved(&form, doc), 9.0, "typed past the flutes: kept");
+    let (id, params) = form.command(doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut back = OperationForm::edit(doc, &p, &op).unwrap();
+    back.drive_defaults(doc);
+    assert_eq!((back.stepdown.as_str(), saved(&back, doc)), ("9 mm", 9.0), "saved past the flutes: kept");
+    for strategy in [StrategyChoice::Pocket, StrategyChoice::Adaptive, StrategyChoice::Face, StrategyChoice::Slot] {
+        let form = OperationForm::new(doc, &p, &setup, strategy);
+        assert_eq!(form.stepdown, "4 mm", "{strategy:?}: half the tool is 5 mm");
+    }
 }
 
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and
@@ -4132,4 +4174,123 @@ fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
     edit.retract.clear();
     edit.drive_defaults(&app.session.doc);
     assert_eq!(edit.retract, "30 mm");
+}
+
+/// The form says when the tool is too big for the picks (values that follow, 2026-12-23): here
+/// round the inside of an 8 mm hole with a 10 mm end mill, off the same picks Generate reads.
+#[test]
+fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let rims = level_edges(&app, &setup);
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    refresh_tool_fit(&app, None, &mut form);
+    assert_eq!(form.tool_fit.read, None, "nothing picked");
+    let said = |form: &OperationForm| tool_fit_lines(&app.session.doc, form).into_iter().map(|(line, _)| line).collect::<Vec<_>>();
+    let shut: Vec<Vec<String>> = rims
+        .iter()
+        .filter_map(|e| {
+            form.geometry = refs(e);
+            refresh_tool_fit(&app, None, &mut form);
+            form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some()).then(|| said(&form))
+        })
+        .collect();
+    let line = tr!("ui.cam_op_fit_shut", needs = "10 mm", width = "8 mm").to_string();
+    assert!(!shut.is_empty() && shut.iter().all(|l| *l == [line.clone()]), "{shut:?}");
+    // In inches too: a measured width reads as a shop number.
+    let e = rims.iter().find(|e| {
+        form.geometry = refs(e);
+        refresh_tool_fit(&app, None, &mut form);
+        form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some())
+    });
+    assert!(e.is_some());
+    crate::length_input::with_unit("in", || {
+        assert!(said(&form)[0].contains("0.315 in"), "{:?}", said(&form));
+    });
+    // The same edge picked to clear everything inside it: the hole is as narrow for a pocket.
+    let rim = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e.unwrap()), Geometry::Floors).refs;
+    assert_eq!(rim.len(), 1);
+    for choice in [StrategyChoice::Pocket, StrategyChoice::Adaptive] {
+        let mut inside = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        inside.bottom = "12 mm".into();
+        inside.radial_stock = "0 mm".into();
+        inside.geometry = rim.clone();
+        refresh_tool_fit(&app, None, &mut inside);
+        assert_eq!(said(&inside), std::slice::from_ref(&line), "{choice:?}");
+    }
+    // Round the block from outside its corners stand out: nothing to say.
+    form.side = 0;
+    refresh_tool_fit(&app, None, &mut form);
+    assert!(said(&form).is_empty(), "{:?}", form.tool_fit.read);
+    form.geometry.clear();
+    refresh_tool_fit(&app, None, &mut form);
+    assert_eq!(form.tool_fit.read, None, "no answer of the picks before");
+}
+
+/// The picks are read on a worker thread, so the form never waits on a big part (Verify Vera,
+/// 2026-12-23): no line until the answer for the picks as they are now is in, and an answer for
+/// picks taken back never shows, whether it lands before or after the change.
+#[test]
+fn an_answer_about_other_picks_never_shows_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    // The hole's rim, which the tool doesn't go into, and the picks it has nothing to say of.
+    let mut read = |g: Vec<String>| {
+        form.geometry = g;
+        refresh_tool_fit(&app, None, &mut form);
+        form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some())
+    };
+    let (shut, other): (Vec<_>, Vec<_>) = level_edges(&app, &setup).iter().map(refs).partition(|g| read(g.clone()));
+    let (hole, block) = (shut[0].clone(), other[0].clone());
+    let ended = |form: &OperationForm| {
+        let since = std::time::Instant::now();
+        while form.tool_fit.job.as_ref().is_some_and(|j| j.answer.get().is_none()) {
+            assert!(since.elapsed().as_secs() < 60, "the read never ended");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    for lands_first in [true, false] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        form.side = 1;
+        form.bottom = "12 mm".into();
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none() && form.tool_fit.job.is_some(), "read on the window's thread");
+        if lands_first {
+            ended(&form);
+        }
+        form.geometry = block.clone();
+        for _ in 0..3 {
+            refresh_tool_fit(&app, Some(&ctx), &mut form);
+            assert!(form.tool_fit.read.as_ref().is_none_or(|f| f.fit.shut.is_none()), "the hole's answer for the block");
+            ended(&form);
+        }
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.job.is_none() && form.tool_fit.read.as_ref().is_none_or(|f| f.fit.shut.is_none()));
+        // And back: the hole's own answer comes, once.
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none(), "an answer before it was read");
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some()));
+        // Taken back while it is read: nothing said, whatever lands.
+        form.geometry = block.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        form.geometry.clear();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none());
+    }
 }

@@ -427,8 +427,9 @@ fn a_contour_with_no_side_given_takes_it_from_the_original_toolpath_and_is_never
     let m = s.doc.manufacture.clone();
     let ops = &m.setups.last().unwrap().operations;
     let side = |i: usize, loops: usize| match &ops[i].kind {
-        OperationKind::ThreeAxis(Strategy::Contour2d { side, edges, .. }) => {
+        OperationKind::ThreeAxis(Strategy::Contour2d { side, edges, passes, .. }) => {
             assert_eq!(edges.len(), 4 * loops, "{edges:?}");
+            assert_eq!(passes.stepdown, 0.0, "nobody typed one, so it stays left alone");
             *side
         }
         k => panic!("{k:?}"),
@@ -834,4 +835,85 @@ fn a_fixture_placed_more_than_once_is_a_fixture_at_every_place() {
     assert_eq!(setup.part_bodies, ["Part"]);
     let notes = r["job"]["notes"].to_string();
     assert!(notes.contains("in the model 2 times"), "{notes}");
+
+    // The same way round, a setup can cut a later placement of its part.
+    job["bodies"] = json!([{"name": "Jaw", "role": "part"}]);
+    job["setups"][0]["fixture_bodies"] = json!([]);
+    job["setups"][0]["part_bodies"] = json!(["Jaw"]);
+    for (placement, y, said) in [(json!(null), -10.0, false), (json!(2), 40.0, false), (json!(3), -10.0, true)] {
+        job["setups"][0]["part_placement"] = placement;
+        std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+        let mut s = Session::default();
+        let r = run(&mut s, "cam.job.open", json!({"path": folder.to_string_lossy()}));
+        let part = &s.doc.manufacture.setups[0].part_bodies;
+        let at = s.world_state().unwrap().body(&part[0]).unwrap().body.exact_bounds().unwrap().min.y;
+        assert_eq!((part.len(), at, r["job"]["notes"].to_string().contains("so the first is used")), (1, y, said), "{r}");
+    }
+}
+
+/// A drilling job on [`plate`](crate::cmd::manufacture_toolpath::tests::plate)'s 6 mm hole, its
+/// floor at z 10 and the drill 117 degrees at the point, going `depth` below `at` each.
+fn drill_job(holes: &[([f64; 3], f64)]) -> Value {
+    let picks: Vec<Value> = holes.iter().map(|(at, depth)| json!({"at": at, "axis": [0, 0, 1], "depth": depth, "diameter": 6})).collect();
+    json!({"kind": "drill", "cycle": {"cycle": "drill", "dwell_s": 0}, "picks": {"holes": picks}})
+}
+
+/// The drills the Fusion button sends go past the hole by their point, and more to break through.
+/// They came in editable and stopped at the hole's floor, short by that much (proshop-project #40).
+#[test]
+fn a_rebuilt_drill_goes_as_deep_as_the_original_or_stays_locked_and_says_why() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::{self, MoveKind, OperationKind, Strategy};
+    let (mut s, _) = plate();
+    // A second hole, 6 mm and 15 deep, and a 6 mm hole under a 10 mm counterbore 4 deep.
+    for (r, h, at) in [(3.0, 15.0, [45.0, 32.0, 20.0]), (3.0, 12.0, [45.0, 8.0, 20.0]), (5.0, 4.0, [45.0, 8.0, 20.0])] {
+        run(&mut s, "solid.cylinder", json!({"radius": r, "height": h, "base": at, "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}));
+    }
+    let point = 3.0 / (2.0420352248333655_f64 / 2.0).tan();
+    let (first, deeper, bored) = ([45.0, 20.0, 20.0], [45.0, 32.0, 20.0], [45.0, 8.0, 20.0]);
+    let moves = json!([mv("rapid", [45.0, 20.0, 30.0], 0.0),
+        {"kind": {"kind": "cycle", "cycle": {"cycle": "drill", "dwell_s": 0.0}, "depth": 10.0, "retract": 22.0}, "to": first, "axis": [0, 0, 1], "feed": 150.0}]);
+    let job = |name, holes: &[([f64; 3], f64)]| (name, "dr", moves.clone(), drill_job(holes));
+    let dir = plate_job(vec![
+        job("floor", &[(first, 10.0)]),
+        job("point", &[(first, 10.0 + point)]),
+        job("break", &[(first, 10.0 + point + 1.27), (deeper, 15.0 + point + 1.27)]),
+        job("less", &[(first, 10.5)]),
+        job("bored", &[(bored, 12.0 + point)]),
+        job("far", &[(first, 40.0)]),
+        job("short", &[(first, 6.0)]),
+        job("uneven", &[(first, 10.0), (deeper, 15.0 + point)]),
+    ]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let ops = s.doc.manufacture.setups.last().unwrap().operations.clone();
+    let of = |name: &str| ops.iter().find(|o| o.name == format!("{name} name")).unwrap().clone();
+    for (name, tip, past, deepest) in [
+        ("floor", false, 0.0, vec![10.0]),
+        ("point", true, 0.0, vec![10.0 - point]),
+        ("break", true, 1.27, vec![5.0 - point - 1.27, 10.0 - point - 1.27]),
+        ("less", false, 0.5, vec![9.5]),
+        ("bored", true, 0.0, vec![8.0 - point]),
+        ("far", true, 30.0 - point, vec![-20.0]),
+    ] {
+        let op = of(name);
+        let OperationKind::ThreeAxis(Strategy::Drill { tip_through, break_through, .. }) = &op.kind else { panic!("{name}: {:?}", op.kind) };
+        assert_eq!(*tip_through, tip, "{name}");
+        assert!((break_through - past).abs() < 1e-9, "{name}: {break_through}");
+        let gaps = op.imported.as_ref().unwrap().gaps.join(" | ");
+        assert!(!gaps.contains("default was used"), "a drill has no heights or step-downs to default: {gaps}");
+        assert_eq!(gaps.contains("it starts at the top of the hole"), name == "bored", "{name}: {gaps}");
+        // Where the toolpath itself ends, not only what the form shows.
+        run(&mut s, "cam.operation.generate", json!({"operation": op.id}));
+        let t = run(&mut s, "cam.toolpath", json!({"operation": op.id}));
+        let made: Vec<model::Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
+        let mut ends: Vec<f64> =
+            made.iter().filter_map(|m| if let MoveKind::Cycle { depth, .. } = m.kind { Some(m.to[2] - depth) } else { None }).collect();
+        ends.sort_by(f64::total_cmp);
+        assert!(ends.len() == deepest.len() && ends.iter().zip(&deepest).all(|(a, b)| (a - b).abs() < 1e-6), "{name}: {ends:?} for {deepest:?}");
+    }
+    let notes = r["notes"].to_string();
+    for (name, why) in [("short", "above the floor of its hole"), ("uneven", "different depths past their floors")] {
+        assert!(locked::locked_of(&of(name).kind).is_some(), "{name} stays locked");
+        assert!(notes.contains(why), "{notes}");
+    }
 }

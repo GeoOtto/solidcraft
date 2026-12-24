@@ -1,6 +1,6 @@
 use super::*;
 
-const MAZAK: Control<'static> = Control { max: MAZAK_NAME_LEN, short_part: None };
+const MAZAK: Control<'static> = Control { max: MAZAK_NAME_LEN, short_part: None, letter: None };
 
 fn own(text: &str) -> ProgramName {
     parse_program_name(text).name.expect("a name by the standard")
@@ -165,6 +165,10 @@ fn a_typed_short_part_name_is_used_and_earlier_tries_are_still_found() {
     assert_eq!(control_name(&own("P1_OP50-1B"), typed, None), "11D6_OP50-1B", "typed: used even when the whole name fits");
     let long = Control { short_part: Some("Bear plate"), ..MAZAK };
     assert_eq!(control_name(&own("102936-1007-0010_OP50-1AR1"), long, None), "Bear-p_OP50-1AR1");
+    // A lettered op's letter stays after it, and the typed name is cut to make room.
+    let lettered = |short_part| Control { short_part: Some(short_part), letter: Some("A"), ..MAZAK };
+    assert_eq!(control_name(&own("102936.a_OP50-1B"), lettered("11D6"), None), "11D6.a_OP50-1B");
+    assert_eq!(control_name(&own("102936.a_OP50-1AR1"), lettered("Bear plate"), None), "Bear.a_OP50-1AR1");
     // Tries posted before and after the short name was typed count together.
     let there = files(&["11D6_OP50-1AR2.eia"]);
     let archived = files(&["OP50 7-0010_OP50-1AR1 (replaced 2026-12-23 0930).eia"]);
