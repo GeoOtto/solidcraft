@@ -606,26 +606,34 @@ mod raw_stock {
         }
         // A Face with no area picked takes its area from the same box: all of the plate and the
         // raised pad, from the pad's top down, and says so.
-        let kind = json!({"kind": "three_axis", "strategy": "face", "passes": heights(1.5, 1.0, 0.25, 2.0)});
-        let op = add(&mut s, &setup, "fm", &kind);
-        let g = generated(&mut s, &op);
-        let said = |text: &str| g["findings"].as_array().unwrap().iter().any(|f| f["text"].as_str().is_some_and(|t| t.contains(text)));
-        assert!(said("box around the stock body \"Blank, Pad\""), "{g}");
-        let m = moves(&mut s, &op);
-        assert!(m[0].kind == MoveKind::Rapid && m[0].to[2] > 1.5 * IN, "comes in at {:?}", m[0].to);
-        for z in [1.25, 1.0] {
-            let cuts: Vec<_> =
-                m.windows(2).filter(|w| w[1].kind == MoveKind::Linear && near(w[0].to[2] / IN, z) && near(w[1].to[2] / IN, z)).collect();
-            // Every quarter inch of the 6 x 4 plate lies under the 3 in cutter in one of the cuts.
-            for (i, j) in (0..=24).flat_map(|i| (0..=16).map(move |j| (i, j))) {
-                let p = [f64::from(i) * 0.25 * IN, f64::from(j) * 0.25 * IN];
-                let under = cuts.iter().any(|w| {
-                    let (a, b) = (w[0].to, w[1].to);
-                    let d = [b[0] - a[0], b[1] - a[1]];
-                    let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12)).clamp(0.0, 1.0);
-                    (a[0] + t * d[0] - p[0]).det_hypot(a[1] + t * d[1] - p[1]) <= 1.5 * IN + 1e-6
-                });
-                assert!(under, "{:.2}, {:.2} in is not faced at {z}", p[0] / IN, p[1] / IN);
+        // Its heights typed, then taken from the stock's top, which is the highest body's.
+        let typed = heights(1.5, 1.0, 0.25, 2.0);
+        let mut taken = heights(1.0, 1.0, 0.25, 2.0);
+        let refs = json!({"top": from("stock_top", 0.0), "bottom": from("model_top", 0.0), "clearance": from("top", 0.4 * IN), "retract": from("top", 0.2 * IN)});
+        taken["height_refs"] = refs;
+        for passes in [typed, taken] {
+            let op = add(&mut s, &setup, "fm", &json!({"kind": "three_axis", "strategy": "face", "passes": passes}));
+            let g = generated(&mut s, &op);
+            assert!(height_findings(&g).is_empty(), "{g}");
+            let said = |text: &str| g["findings"].as_array().unwrap().iter().any(|f| f["text"].as_str().is_some_and(|t| t.contains(text)));
+            assert!(said("box around the stock body \"Blank, Pad\""), "{g}");
+            let m = moves(&mut s, &op);
+            // The clearance is .400 in over the top, and that is the highest body's.
+            assert!(m[0].kind == MoveKind::Rapid && near(m[0].to[2] / IN, 1.9), "comes in at {:?}", m[0].to);
+            for z in [1.25, 1.0] {
+                let cuts: Vec<_> =
+                    m.windows(2).filter(|w| w[1].kind == MoveKind::Linear && near(w[0].to[2] / IN, z) && near(w[1].to[2] / IN, z)).collect();
+                // Every quarter inch of the 6 x 4 plate lies under the 3 in cutter in one of the cuts.
+                for (i, j) in (0..=24).flat_map(|i| (0..=16).map(move |j| (i, j))) {
+                    let p = [f64::from(i) * 0.25 * IN, f64::from(j) * 0.25 * IN];
+                    let under = cuts.iter().any(|w| {
+                        let (a, b) = (w[0].to, w[1].to);
+                        let d = [b[0] - a[0], b[1] - a[1]];
+                        let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12)).clamp(0.0, 1.0);
+                        (a[0] + t * d[0] - p[0]).det_hypot(a[1] + t * d[1] - p[1]) <= 1.5 * IN + 1e-6
+                    });
+                    assert!(under, "{:.2}, {:.2} in is not faced at {z}", p[0] / IN, p[1] / IN);
+                }
             }
         }
     }
