@@ -99,7 +99,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
     // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
     let registry = h.app.panel_runtime().unwrap().layout().registry();
-    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
+    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form", "solidcraft.print_callouts"] {
         let spec = registry.get(&solidcraft_engine::panels::PanelKind::new(kind).unwrap()).unwrap();
         assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_engine::panels::Zone::Window), "{kind}");
     }
@@ -387,9 +387,16 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         form: None,
         error: None,
         feed_colours: false,
+        generating: None,
+        stopped: 0,
+        live: crate::manufacture_live::Live::default(),
+        live_on: true,
+        live_saved: crate::manufacture_live::Saved::default(),
+        live_generating: false,
         also: Vec::new(),
         drag: None,
         folded: Vec::new(),
+        queued_generate: None,
     };
     let order = ["a", "b", "c", "d", "e"];
     pick_operation(&mut w, "a", PickHow::One, &order);
@@ -632,4 +639,99 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
         c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
     });
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
+}
+
+/// A job opened while the MANUFACTURE tab is already up has its toolpaths generated on open, as
+/// when the tab is entered (Bill's look at the Preview, 2026-12-19: none drawn until Generate).
+#[test]
+fn a_design_opened_on_the_manufacture_tab_generates_its_toolpaths() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let before = h.app.session.document_id.clone();
+    assert!(h.app.manufacture.as_ref().is_some_and(|w| w.is_on(&before)));
+    h.app.run("file.new", json!({})).unwrap();
+    assert_ne!(h.app.session.document_id, before, "another design");
+    h.app.ui.tab = TAB.into();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    h.app
+        .run(
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )
+        .unwrap();
+    for _ in 0..1200 {
+        h.frames(1);
+        if solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty() {
+            assert!(h.app.manufacture.as_ref().is_some_and(|w| w.is_on(&h.app.session.document_id)));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the opened design's toolpaths were never generated");
+}
+
+#[test]
+fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
+    let tags = [
+        "face",
+        "contour2d",
+        "pocket2d",
+        "adaptive2d",
+        "slot",
+        "chamfer2d",
+        "drill",
+        "thread_mill",
+        "bore",
+        "trace",
+        "adaptive3d",
+        "parallel3d",
+        "scallop3d",
+        "pencil3d",
+        "contour3d",
+        "steep_shallow3d",
+        "engrave",
+        "probe",
+        "scribe",
+        "dovetail_flanks",
+        "locked",
+        "manual_nc",
+    ];
+    // Every strategy the contract has, as serde names it (its "expected one of" list), is in the
+    // table: a new strategy fails here instead of quietly showing the Generate picture (Vera).
+    let unknown = serde_json::from_value::<solidcraft_engine::doc::manufacture::model::Strategy>(json!({"strategy": "not a strategy"}))
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    let listed: Vec<&str> = unknown.split('`').skip(3).step_by(2).collect();
+    assert!(listed.len() >= tags.len(), "serde's list of strategies: {unknown}");
+    for tag in &listed {
+        assert!(tags.contains(tag), "strategy `{tag}` has no picture in strategy_icon");
+    }
+    let mut seen = std::collections::HashSet::new();
+    for tag in tags {
+        let icon = strategy_icon(tag);
+        assert!(icon != "cam_generate" && seen.insert(icon), "{tag}: {icon}");
+        assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "{tag}: no artwork for {icon}");
+    }
+    for icon in ["cam_setup", "cam_tool", "cam_stock", "cam_fixture", "cam_simulate", "cam_post", "cam_generate", "cam_program", "cam_template"] {
+        assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "no artwork for {icon}");
+    }
+    // A 3-axis operation names its strategy beside its kind; a 3+2 one inside it.
+    assert_eq!(operation_icon(&json!({"kind": {"kind": "three_axis", "strategy": "pocket2d"}})), "cam_pocket");
+    assert_eq!(operation_icon(&json!({"kind": {"kind": "positional", "strategy": {"strategy": "drill"}}})), "cam_drill");
+    assert_eq!(operation_icon(&json!({"kind": "garbled"})), "cam_generate");
 }
