@@ -823,6 +823,8 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
             start_top: None,
             floor: false,
             full: true,
+            cone: None,
+            bottom: None,
         }],
         ..Default::default()
     };
@@ -2758,7 +2760,7 @@ fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
 }
 
 #[test]
-fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled() {
+fn drilling_deeper_names_a_blind_hole_and_not_what_is_under_the_part() {
     // Stock bottom at -20. A 10 mm 135° drill.
     let mut t = tool();
     t.kind = ToolKind::Drill;
@@ -2789,11 +2791,9 @@ fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled(
     assert!(matches!(tp.findings.as_slice(), [f] if note(f, "blind hole")), "{:?}", tp.findings);
     // A tap with tip through only goes no deeper: nothing to say.
     assert!(run(&setup(), DrillCycle::Tap { rigid: true }, 5.0, true, 0.0).findings.is_empty());
-    // Through hole, nothing under the stock modelled: a note at the cycle's bottom.
-    let tp = run(&setup(), drill, 20.0, true, 0.5);
-    let bottom = -20.0 - point - 0.5;
-    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "nothing under the part") && (f.at[2] - bottom).abs() < 1e-9), "{:?}", tp.findings);
-    // The same with a fixture body in the setup: what is under the part is modelled.
+    // Through hole, nothing under the stock modelled: whoever made the setup knows (George).
+    assert!(run(&setup(), drill, 20.0, true, 0.5).findings.is_empty());
+    // The same with a fixture body in the setup.
     let mut s = setup();
     s.fixture_bodies = vec!["vise".into()];
     assert!(run(&s, drill, 20.0, true, 0.5).findings.is_empty());
@@ -5329,6 +5329,8 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
             start_top: None,
             floor: false,
             full: true,
+            cone: None,
+            bottom: None,
         }],
         ..Default::default()
     };
@@ -6004,6 +6006,8 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
         start_top: None,
         floor: false,
         full: true,
+        cone: None,
+        bottom: None,
     };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
@@ -6395,7 +6399,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true };
+    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [
