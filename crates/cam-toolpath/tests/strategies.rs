@@ -2747,7 +2747,7 @@ fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
 }
 
 #[test]
-fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled() {
+fn drilling_deeper_names_a_blind_hole_and_not_what_is_under_the_part() {
     // Stock bottom at -20. A 10 mm 135° drill.
     let mut t = tool();
     t.kind = ToolKind::Drill;
@@ -2778,11 +2778,9 @@ fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled(
     assert!(matches!(tp.findings.as_slice(), [f] if note(f, "blind hole")), "{:?}", tp.findings);
     // A tap with tip through only goes no deeper: nothing to say.
     assert!(run(&setup(), DrillCycle::Tap { rigid: true }, 5.0, true, 0.0).findings.is_empty());
-    // Through hole, nothing under the stock modelled: a note at the cycle's bottom.
-    let tp = run(&setup(), drill, 20.0, true, 0.5);
-    let bottom = -20.0 - point - 0.5;
-    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "nothing under the part") && (f.at[2] - bottom).abs() < 1e-9), "{:?}", tp.findings);
-    // The same with a fixture body in the setup: what is under the part is modelled.
+    // Through hole, nothing under the stock modelled: whoever made the setup knows (George).
+    assert!(run(&setup(), drill, 20.0, true, 0.5).findings.is_empty());
+    // The same with a fixture body in the setup.
     let mut s = setup();
     s.fixture_bodies = vec!["vise".into()];
     assert!(run(&s, drill, 20.0, true, 0.5).findings.is_empty());
