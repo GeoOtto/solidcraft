@@ -156,7 +156,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     };
     let mut out = StockCheck { unchecked: missing_tools, ..StockCheck::default() };
     if !stock.complete {
-        out.unchecked.push("the stock check was stopped before every operation was checked".into());
+        out.unchecked.push("the stock check was stopped before every toolpath was checked".into());
     }
     // Setups whose stock could not be made: none of their operations was cut, so the stock this
     // setup starts from (or its own) is not checked. Said, never read as clear.
@@ -176,6 +176,9 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         };
         let report = match &record.report {
             Ok(r) => r,
+            // A probe cuts nothing: its moves are named once for the setup, with the part check's
+            // notes (`manufacture_output::probe_note`).
+            Err(_) if setup.operations.iter().any(|o| o.id == *op && super::manufacture_toolpath::is_probing(o)) => continue,
             Err(e) => {
                 out.unchecked.push(format!("{name} could not be simulated against the stock: {e}"));
                 continue;

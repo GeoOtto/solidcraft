@@ -204,6 +204,7 @@ fn operations_and_table_fixtures_follow_a_moved_zero_and_a_turn_goes_through_wit
         internal: true,
         passes: p.clone(),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: Default::default(),
@@ -278,10 +279,10 @@ fn a_zero_moved_in_x_y_and_z_carries_engraving_typed_heights_and_a_placed_fixtur
     // The top typed as a height in the WCS, the bottom from the stock bottom, the clearance from
     // the model top and the retract from the top: only the WCS height is a number to move.
     passes.height_refs = Some(Box::new(HeightRefs {
-        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0 },
-        bottom: HeightRef { from: HeightFrom::StockBottom, offset: 20.32 },
-        clearance: HeightRef { from: HeightFrom::ModelTop, offset: 15.0 },
-        retract: HeightRef { from: HeightFrom::Top, offset: 5.0 },
+        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0, follows: false },
+        bottom: HeightRef { from: HeightFrom::StockBottom, offset: 20.32, follows: false },
+        clearance: HeightRef { from: HeightFrom::ModelTop, offset: 15.0, follows: false },
+        retract: HeightRef { from: HeightFrom::Top, offset: 5.0, follows: false },
     }));
     let mut engrave = pocket.clone();
     engrave.id = "op2".into();
@@ -338,10 +339,10 @@ fn an_operation_carried_to_another_zero_moves_its_typed_height_refs() {
     .unwrap();
     let OperationKind::ThreeAxis(Strategy::Face { passes }) = &mut op.kind else { panic!() };
     passes.height_refs = Some(Box::new(HeightRefs {
-        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0 },
-        bottom: HeightRef { from: HeightFrom::ModelTop, offset: -1.0 },
-        clearance: HeightRef { from: HeightFrom::Top, offset: 15.0 },
-        retract: HeightRef { from: HeightFrom::Top, offset: 5.0 },
+        top: HeightRef { from: HeightFrom::Absolute, offset: 0.0, follows: false },
+        bottom: HeightRef { from: HeightFrom::ModelTop, offset: -1.0, follows: false },
+        clearance: HeightRef { from: HeightFrom::Top, offset: 15.0, follows: false },
+        retract: HeightRef { from: HeightFrom::Top, offset: 5.0, follows: false },
     }));
     let from = Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 };
     let to = Wcs { origin: [0.0, 0.0, 5.0], ..from.clone() };
@@ -425,7 +426,7 @@ fn a_held_setup_and_its_pre_op_agree_or_both_say_what_differs() {
     let mut pre4 = pre.clone();
     pre4.operations[0].suppressed = true;
     let found = pre_op_findings(&[pre4, held.clone()], &held);
-    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks operation in the pre-op".into() }]);
+    assert_eq!(found, vec![SetupFinding::PreOpDiffers { other: "OP 40".into(), what: "no dovetail flanks toolpath in the pre-op".into() }]);
     // Gone, or naming itself: the held setup says its pre-op is missing.
     assert_eq!(pre_op_findings(std::slice::from_ref(&held), &held), vec![SetupFinding::PreOpMissing { pre_op: "op40".into() }]);
     let mut own = held.clone();

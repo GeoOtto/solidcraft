@@ -1,6 +1,6 @@
 //! The in-process stock after an operation, for the view to draw (George, 2026-12-05: "I'm not
 //! seeing in process stock"; again 2026-12-07). The setups the stock comes from are cut in order
-//! (cam-sim `process::run`) with the operations' toolpaths, made or taken from the session's,
+//! (cam-sim `process::run`) with the operations' toolpaths the session has now (none is made for it),
 //! and the material left after the picked operation becomes a closed mesh in design
 //! coordinates, with the creases where its faces meet drawn as lines.
 //!
@@ -10,6 +10,7 @@
 
 use cad_geom::det::DetMath;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,9 +18,10 @@ use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun};
 use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
+use solidcraft_doc::manufacture::model::{Operation, Setup, Stock, Tool, Toolpath};
+use solidcraft_kernel::Body;
 
-use super::manufacture_toolpath::toolpath_of;
+use super::manufacture_toolpath::{current_made, current_toolpath_in, is_probing, toolpath_of};
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
@@ -59,9 +61,107 @@ pub fn begin_stock_view(s: &Session, operation: &str) -> Result<StockViewJob, St
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(operation).ok_or_else(|| format!("no operation {operation:?}"))?;
     if mfg.setups[si].operations[oi].suppressed {
-        return Err("the operation is suppressed: it cuts nothing".into());
+        return Err("the toolpath is suppressed: it cuts nothing".into());
     }
     Ok(StockViewJob { session: s.scratch(), operation: operation.to_string() })
+}
+
+/// What the stock after an operation is made from ([`stock_toolpaths`]).
+#[derive(Clone, Debug, Default)]
+pub struct StockToolpaths {
+    /// Another number whenever the stock it starts from, or one of the toolpaths it is cut with,
+    /// is made, changed or goes out of date.
+    pub key: u64,
+    /// Whether an operation that cuts has no current toolpath, so its cut would be missing.
+    pub missing: bool,
+    /// The key as it stands at the start and after each toolpath in turn, up to the first
+    /// operation that has none.
+    steps: Vec<u64>,
+    /// The bodies the setups' stocks are, with the shapes they have.
+    bodies: Vec<Body>,
+}
+
+impl StockToolpaths {
+    /// Whether a stock made from `earlier` still stands: it starts from the same stock and every
+    /// toolpath cut from it is still current and in its place. It may lack the cuts that come
+    /// after those; it never shows one that is out of date.
+    #[must_use]
+    pub fn still_holds(&self, earlier: &StockToolpaths) -> bool {
+        self.steps.contains(&earlier.key) && self.same_bodies(earlier)
+    }
+
+    fn same_bodies(&self, other: &StockToolpaths) -> bool {
+        self.bodies.len() == other.bodies.len() && self.bodies.iter().zip(&other.bodies).all(|(a, b)| a.same_shape(b))
+    }
+}
+
+impl PartialEq for StockToolpaths {
+    fn eq(&self, other: &StockToolpaths) -> bool {
+        self.missing == other.missing && self.steps == other.steps && self.same_bodies(other)
+    }
+}
+
+/// What the stock after `operation` is made from now: the stock its setup starts from, and the
+/// toolpaths the session has of every live operation up to it and of the setups its stock comes
+/// from. None is made. Each call checks the operations' keys, so ask it when the design's revision
+/// or [`toolpaths_made`](super::manufacture_toolpath::toolpaths_made) changes, not every frame.
+pub fn stock_toolpaths(s: &Session, operation: &str) -> StockToolpaths {
+    let mfg = &s.doc.manufacture;
+    let st = s.world_state().ok();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut out = StockToolpaths::default();
+    s.uid.hash(&mut h);
+    if let Some((si, oi)) = mfg.find_operation(operation)
+        && let Ok(chain) = chain(&mfg.setups, si)
+    {
+        let live = |k: usize| mfg.setups.get(k).into_iter().flat_map(move |su| cut_before(su, (k == si).then_some(oi)));
+        // Every setup's own stock first: a change to one is a change to all that is cut from it.
+        for su in chain.iter().filter_map(|k| mfg.setups.get(*k)) {
+            (&su.id, serde_json::to_string(&(&su.stock, &su.wcs)).ok()).hash(&mut h);
+            if let Stock::Body { body } = &su.stock {
+                out.bodies.extend(st.as_deref().and_then(|st| st.body(body)).map(|m| m.body.clone()));
+            }
+        }
+        out.steps.push(h.finish());
+        for o in chain.iter().flat_map(|k| live(*k)).filter(|o| !cuts_nothing(o)) {
+            let made = current_made(s, st.as_deref(), &o.id);
+            if made.is_none() {
+                out.missing = true;
+                break;
+            }
+            (&o.id, made).hash(&mut h);
+            out.steps.push(h.finish());
+        }
+    }
+    out.key = out.steps.last().copied().unwrap_or_default();
+    out
+}
+
+/// Where the stock after operation `oi` of setup `si` stops being known: the first live operation
+/// that cuts and has no current toolpath, or that operation itself.
+fn known_up_to(s: &Session, st: &solidcraft_doc::ModelState, si: usize, oi: usize) -> Result<(usize, usize), String> {
+    let setups = &s.doc.manufacture.setups;
+    for k in chain(setups, si)? {
+        let Some(su) = setups.get(k) else { continue };
+        let last = if k == si { oi + 1 } else { su.operations.len() };
+        let first = su.operations.iter().take(last).position(|o| !o.suppressed && !cuts_nothing(o) && current_made(s, Some(st), &o.id).is_none());
+        if let Some(i) = first {
+            return Ok((k, i));
+        }
+    }
+    Ok((si, oi))
+}
+
+/// Whether `op` takes nothing from the stock whatever its toolpath: a probe, or a Manual NC entry.
+/// One not made yet, or out of date, leaves the stock as right as it was (Verify Vera, 2026-12-23).
+fn cuts_nothing(op: &Operation) -> bool {
+    is_probing(op) || solidcraft_doc::manufacture::is_manual_nc(op)
+}
+
+/// The live operations of `su`, up to and including `upto` when it is given.
+fn cut_before(su: &Setup, upto: Option<usize>) -> impl Iterator<Item = &Operation> {
+    let ops = upto.and_then(|oi| su.operations.get(..=oi)).unwrap_or(&su.operations);
+    ops.iter().filter(|o| !o.suppressed)
 }
 
 /// What a stopped job answers.
@@ -83,10 +183,19 @@ impl StockViewJob {
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let (si, oi) = mfg.find_operation(&self.operation).ok_or_else(|| format!("no operation {:?}", self.operation))?;
-        let gathered = gather(s, &st, si, Some(oi), &cancel)?;
-        let notes = gathered.notes.clone();
+        // Only what is made already: the display never makes a toolpath, least of all one whose
+        // Generate the person has just stopped. It ends at the first operation without a current
+        // one: what comes after would be cut from a stock that is no longer there (George,
+        // 2026-12-23: "it should not show the old in process stock").
+        let (at, upto) = known_up_to(s, &st, si, oi)?;
+        let gathered = gather(s, &st, at, Some(upto), Toolpaths::Kept, &cancel)?;
+        let mut notes = gathered.notes.clone();
+        if (at, upto) != (si, oi) {
+            notes.push("The toolpaths after it are not cut from the in-process stock until it has one".into());
+        }
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
-        let setup = &mfg.setups[si];
+        let setup = mfg.setups.get(at).ok_or("the setup is not in the program")?;
+        let last = setup.operations.get(upto).map_or("", |o| o.id.as_str());
         let mut cell = None;
         // A stock too fine to draw is worked out again on a grid twice as coarse, twice at most.
         for _ in 0..3 {
@@ -99,7 +208,7 @@ impl StockViewJob {
             these.extend(run_notes(mfg, &done));
             // The picked operation itself may have been left out (no toolpath yet): the stock is
             // then the one after the last operation before it that cut, or the uncut stock.
-            let stock = done.after(&setup.id, &self.operation).or_else(|| done.after_setup(&setup.id)).ok_or_else(|| {
+            let stock = done.after(&setup.id, last).or_else(|| done.after_setup(&setup.id)).ok_or_else(|| {
                 let why = done.not_run.iter().find(|n| n.setup == setup.id).map_or("", |n| n.why.as_str());
                 if why.is_empty() {
                     "this setup's stock could not be worked out".to_string()
@@ -132,6 +241,8 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
     for ss in &done.setups {
         for op in &ss.operations {
             match &op.report {
+                // A probe cuts nothing, so the stock lacks nothing of it.
+                Err(_) if mfg.find_operation(&op.operation).is_some_and(|(a, b)| is_probing(&mfg.setups[a].operations[b])) => {}
                 Err(_) => out.push(format!("'{}' could not be followed to its end, so the stock shows only part of its cut", op_name(&op.operation))),
                 Ok(r) => {
                     if let Some(first) = r.left_out.first() {
@@ -173,10 +284,19 @@ impl Gathered<'_> {
     }
 }
 
+/// Where [`gather`] gets an operation's toolpath.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Toolpaths {
+    /// The session's, made now when it has no current one.
+    Made,
+    /// The session's current ones only: an operation without one is named in the notes.
+    Kept,
+}
+
 /// Gathers setup `si` and the setups its stock comes from: every live operation of the earlier
-/// ones, and of `si` up to and including operation `upto` (all of them when `None`). Toolpaths
-/// are the session's, made when it has none yet. An operation with no tool or no toolpath is
-/// left out and named in the notes. `cancel` is asked before each operation.
+/// ones, and of `si` up to and including operation `upto` (all of them when `None`), with the
+/// toolpaths `toolpaths` says. An operation with no tool or no toolpath is left out and named in
+/// the notes. `cancel` is asked before each operation.
 ///
 /// # Errors
 /// Stopped ([`STOPPED`]), a stock chain that is broken, or a stock body that is gone.
@@ -185,6 +305,7 @@ pub(crate) fn gather<'a>(
     st: &solidcraft_doc::ModelState,
     si: usize,
     upto: Option<usize>,
+    toolpaths: Toolpaths,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Gathered<'a>, String> {
     let mfg = &s.doc.manufacture;
@@ -193,14 +314,14 @@ pub(crate) fn gather<'a>(
     let mut made: Vec<(&Setup, Vec<(Arc<Toolpath>, &Tool)>)> = Vec::new();
     for &k in &chain {
         let Some(su) = mfg.setups.get(k) else { continue };
-        let ops = match upto {
-            Some(oi) if k == si => su.operations.get(..=oi).unwrap_or(&su.operations),
-            _ => &su.operations[..],
-        };
         let mut runs = Vec::new();
-        for o in ops.iter().filter(|o| !o.suppressed) {
+        for o in cut_before(su, upto.filter(|_| k == si)) {
             if cancel() {
                 return Err(STOPPED.into());
+            }
+            // The display has no use for one that cuts nothing, made or not.
+            if matches!(toolpaths, Toolpaths::Kept) && cuts_nothing(o) {
+                continue;
             }
             let Some(tool) = mfg.tool(&o.tool) else {
                 notes.push(format!("'{}' has no tool in the job's tool list, so the stock is shown without its cut", o.name));
@@ -208,11 +329,14 @@ pub(crate) fn gather<'a>(
             };
             // An operation nothing could be made for has an empty toolpath saying why
             // (`FindingKind::NotMade`): it cuts nothing, so it is named like one with none.
-            let made = toolpath_of(s, st, &o.id).ok().filter(|(t, _, _)| {
-                !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotMade { .. }))
-            });
+            let found = match toolpaths {
+                Toolpaths::Made => toolpath_of(s, st, &o.id).ok().map(|(t, _, _)| t),
+                Toolpaths::Kept => current_toolpath_in(s, st, &o.id),
+            };
+            let made =
+                found.filter(|t| !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotMade { .. })));
             match made {
-                Some((t, _, _)) => runs.push((t, tool)),
+                Some(t) => runs.push((t, tool)),
                 // Why it has none is on the operation's own row; here it is said in shop words.
                 None => notes.push(format!("'{}' has no toolpath yet, so the stock is shown without its cut", o.name)),
             }

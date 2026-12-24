@@ -75,6 +75,35 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// The setup carried along with its part when the part moves by `t` in the design (a print's
+    /// zero, George 2026-12-21): zero moves with the part, so everything stored in the WCS (the
+    /// stock box, fixtures placed on the table, every operation's heights and places, the work
+    /// offset's place on the machine) means the same place on the part as before and is left as
+    /// it is; what is stored in design coordinates (saw cuts, a contour's picked entry, picked tab
+    /// spots) moves by `t`. The bodies it names (a picked stock body, design fixture bodies) are
+    /// the caller's to move. Never refuses.
+    pub fn carry_with_part(&mut self, t: Vec3) {
+        let add = |p: &mut Vec3| {
+            for (a, d) in p.iter_mut().zip(t) {
+                *a += d;
+            }
+        };
+        add(&mut self.wcs.origin);
+        if let Stock::FromSetup { cuts, .. } = &mut self.stock {
+            cuts.iter_mut().for_each(|c| add(&mut c.point));
+        }
+        for op in &mut self.operations {
+            if let crate::OperationKind::ThreeAxis(crate::Strategy::Contour2d { entry, tabs, .. }) = &mut op.kind {
+                if let Some(e) = entry {
+                    add(e);
+                }
+                if let Some(crate::Tabs { placement: crate::TabPlacement::At { points }, .. }) = tabs {
+                    points.iter_mut().for_each(add);
+                }
+            }
+        }
+    }
+
     /// Keeps the operations where they were on the part after zero moved from `old` to this
     /// setup's WCS (Bench Ben, on #56: a pocket stored 0 to -0.200 below a top-of-stock zero would
     /// otherwise cut into the vise once zero moved to the stock bottom). Every height and point an
@@ -443,12 +472,12 @@ fn same_axes(a: &Wcs, b: &Wcs) -> bool {
 /// `otherwise` ends the refusal for what can't be carried (toolpath edits, multi-axis).
 fn shift_operation(op: &mut crate::Operation, d: Vec3, otherwise: &str) -> Result<(), String> {
     if !op.edits.is_empty() {
-        return Err(format!("operation {:?} has toolpath edits, which would not follow the new zero: remove them first, or {otherwise}", op.name));
+        return Err(format!("{:?} has toolpath edits, which would not follow the new zero: remove them first, or {otherwise}", op.name));
     }
     match &mut op.kind {
         // Imported moves are stored, not made: they can't be moved without a new item and hash.
         crate::OperationKind::ThreeAxis(crate::Strategy::Locked(_)) => {
-            return Err(format!("operation {:?} is an imported toolpath, which can't follow a new zero: {otherwise}", op.name));
+            return Err(format!("{:?} is an imported toolpath, which can't follow a new zero: {otherwise}", op.name));
         }
         crate::OperationKind::ThreeAxis(strategy) => shift_strategy(strategy, d),
         // A tilted plane's own heights are measured from its origin: only the origin moves.
@@ -456,7 +485,7 @@ fn shift_operation(op: &mut crate::Operation, d: Vec3, otherwise: &str) -> Resul
             *origin = [origin[0] - d[0], origin[1] - d[1], origin[2] - d[2]];
         }
         crate::OperationKind::MultiAxis(_) => {
-            return Err(format!("operation {:?} is multi-axis, which can't follow a new zero yet: {otherwise}", op.name));
+            return Err(format!("{:?} is multi-axis, which can't follow a new zero yet: {otherwise}", op.name));
         }
     }
     Ok(())
@@ -466,9 +495,9 @@ fn shift_operation(op: &mut crate::Operation, d: Vec3, otherwise: &str) -> Resul
 /// part (an operation moved to another setup, Bench Ben on #220). Refused, naming the operation,
 /// when the setups are turned differently or the operation can't be carried; nothing changes then.
 pub fn carry_operation(op: &mut crate::Operation, from: &Wcs, to: &Wcs) -> Result<(), String> {
-    let otherwise = "make the operation in that setup";
+    let otherwise = "make the toolpath in that setup";
     if !same_axes(from, to) {
-        return Err(format!("operation {:?}: that setup is turned another way: {otherwise}", op.name));
+        return Err(format!("{:?}: that setup is turned another way: {otherwise}", op.name));
     }
     let d = zero_move(from, to)?;
     if d.iter().all(|v| *v == 0.0) {
@@ -506,9 +535,21 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         | S::Adaptive2d { passes: p, .. }
         | S::Slot { passes: p, .. }
         | S::Bore { passes: p, .. }
-        | S::Trace { passes: p, .. }
-        | S::Adaptive3d { passes: p, .. }
-        | S::SteepShallow3d { passes: p, .. } => passes(p),
+        | S::Trace { passes: p, .. } => passes(p),
+        // A region boundary is drawn in the WCS's XY, so it moves with the zero.
+        S::Adaptive3d { passes: p, boundary: b, .. }
+        | S::Parallel3d { passes: p, boundary: b, .. }
+        | S::Scallop3d { passes: p, boundary: b, .. }
+        | S::Pencil3d { passes: p, boundary: b, .. }
+        | S::Contour3d { passes: p, boundary: b, .. }
+        | S::SteepShallow3d { passes: p, boundary: b, .. } => {
+            passes(p);
+            if let crate::Boundary3d::Region { loops } = b {
+                for q in loops.iter_mut().flatten() {
+                    *q = [q[0] - d[0], q[1] - d[1]];
+                }
+            }
+        }
         S::ThreadMill { top, bottom, .. } => {
             for z in [top, bottom].into_iter().flatten() {
                 *z -= d[2];
@@ -530,10 +571,6 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         // A probe stores picked geometry and distances (overtravel, clearance), no WCS place.
         S::Chamfer2d { .. }
         | S::Drill { .. }
-        | S::Parallel3d { .. }
-        | S::Scallop3d { .. }
-        | S::Pencil3d { .. }
-        | S::Contour3d { .. }
         | S::Scribe { .. }
         | S::Probe(_) => {}
         // A Manual NC entry has no place or height.

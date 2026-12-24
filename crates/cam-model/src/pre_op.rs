@@ -7,8 +7,8 @@
 //! leaves stock on: it keeps the whole box as material, the tenon's flank wedges included
 //! (`cam_sim`'s stock from a box with a tenon).
 
-use cad_geom::det::DetMath;
 use crate::{OperationKind, Setup, SetupFinding, Stock, StockAxis, Strategy, Tenon, Vec3};
+use cad_geom::det::DetMath;
 
 /// How far a blank's or a tenon's length may differ between the two setups, mm.
 pub const PRE_OP_LENGTH_TOL: f64 = 0.01;
@@ -82,7 +82,7 @@ fn differences(held: &Setup, pre: &Setup) -> Option<String> {
     }
     // The tenon: the pre-op's dovetail flanks operation's own copy.
     let Some(cut) = pre_op_tenon(pre) else {
-        what.push("no dovetail flanks operation in the pre-op");
+        what.push("no dovetail flanks toolpath in the pre-op");
         return Some(what.join(", "));
     };
     if (want.width - cut.width).abs() > PRE_OP_LENGTH_TOL {

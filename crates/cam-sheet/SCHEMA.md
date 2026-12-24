@@ -1,8 +1,9 @@
 # SolidCraft setup sheet file, version 1
 
-`cam.post` writes this file beside the posted program, named like
-`OP50 ACME-1234 26-1177.sheet.json`. It is data, not a layout: a shop's own tooling turns it into
-the sheet it prints or files. This page is for readers outside Rust; the types in `src/lib.rs`
+`cam.post` writes this file into a `Setup sheet` folder beside the posted program, named like the
+program: `102936-1007-0010_OP50-1A.sheet.json` (the shop's program name, proshop-project #14),
+or `OP50 26-1177.sheet.json` when the part is not known. It is data, not a layout: a shop's own
+tooling turns it into the sheet it prints or files. This page is for readers outside Rust; the types in `src/lib.rs`
 are the definition.
 
 ## Rules for readers
@@ -37,7 +38,7 @@ are the definition.
 | `job` | object | The job the design was opened for (below); fields `null` when opened by hand |
 | `created` | string or null | When it was written, ISO 8601 UTC (`2026-12-05T16:00:00Z`) |
 | `design` | string or null | The design file's name, no folder |
-| `program` | object or null | `number` (O number), `file` (program file name beside this one), `post` (such as `"haas-ngc"`), `comment` (the program's comment) |
+| `program` | object or null | `number` (O number), `file` (the program file's name; it is in the folder above this one, the `OP<n>` folder), `post` (such as `"haas-ngc"`), `comment` (the program's comment: its whole name), `try_mark` (such as `"R2"`, only while the program is being proven: a sheet that has it is a try's, and must not be used for production) |
 | `setups` | array | One entry per setup, in order (below) |
 | `warnings` | array of strings | Things to show the programmer: an operation with no toolpath, a missing tool, no cycle time |
 
@@ -130,12 +131,43 @@ app's start and into `cam.post` comes with the Manufacture workspace's commands.
 solidcraft --work-order 26-1177 --part ACME-1234 --rev B --op 50 --machine OP50=VF-2SS --machine OP60=UMC-750 --sheet-folder "<folder>" "<part.step or design.sc>"
 ```
 
-`cam.post` writes each op's program, this file and its pictures into `OP<n>` inside
-`--sheet-folder` (the part's G-Code folder).
+`cam.post` writes each op's program into `OP<n>` inside `--sheet-folder` (the part's G-Code
+folder), on its own, and this file and its pictures into `OP<n>\Setup sheet\` (George,
+2026-12-22).
+
+Names (shop standard, CNC program names rev F): the program is `<name>.nc` (`.eia` for the
+Mazak), where `<name>` is `<part>_OP<op><stage><rev>`, for example `1234-501.a_OP50-2B`: the part
+is the name of the folder above G-Code, and the stage and revision are the setup name's own, else
+`-1A` (`-0A` for a setup that only probes); this
+file is `<name>.sheet.json`, and its pictures `<name> setup.png`, `<name> top.png`,
+`<name> T5.png`. The program number is O + op x 100 + stage (`O05002`), and for ops 90 to 99,
+which would land among the control's macros, 8000 + op x 10 + stage (`OP98-1` is `O08981`). No two
+programs of a job share a number: a later one takes the next free number and the post says so. Posting over a file of the
+same name moves the old one into the G-Code folder's `Archive G-code` as
+`OP<n> <old name> (replaced YYYY-MM-DD HHMM).<ext>` first, as ProShop's own G-code filer does.
+The replaced program's sheet and pictures go into a folder beside it there, `<archived name> setup sheet`,
+under their own names.
+
+Tries (`cam.post`'s `post_as`; George, 2026-12-23): while a program is being proven it is posted as
+`<part>_OP50-1AR1`, then `R2` (R rough, S semi-finish, F finish, D drill, T anything else), each with
+its own sheet, whose first warning starts with `TRY R2`. The try of the same kind before it goes to the archive.
+Posted as proven it is `<part>_OP50-1A` and its tries go to the archive; once A is there, a try is for B.
+
+The Mazak takes 16 characters in a program's name, so its files are `<short part>_OP50-1A.eia`: the
+short part name typed for the design (`11D6`), else the end of the part number (`7-0010_OP50-1AR1`).
+The whole name is in the program's first comment line and in `program.comment`.
+
+Only when there is no program name does the sheet fall back to `<OPn> <part> <WO>.sheet.json`.
 
 `--machine` may be given once per op (`OP50=VF-2SS` or `50=VF-2SS`) and once for every op (a
 plain name, used for any op with no entry of its own); the name is ProShop's resource or work
 center as the Work Order shows it.
+
+`--op-name OP40=DT Dovetail` gives an op's description from the Work Order (once per op, at most
+128 characters); Name Setups gives a dovetail op its setup. `--job-link https://...` is the Work
+Order's own page for the Open Work Order command: only `http`/`https`, no spaces or user name before the host, at most 2048
+characters, opened only when the person presses the command, and never written into the sheet
+or the design.
 
 Each option is optional and also accepted as `--name=value`. Values are checked: no control
 characters, at most 64 characters in a Work Order, part number or revision (1024 for

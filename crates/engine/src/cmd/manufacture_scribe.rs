@@ -175,6 +175,7 @@ pub(crate) fn nothing_scribed(op: &Operation, why: &str) -> Toolpath {
         work_plane: None,
         moves: Vec::new(),
         findings: vec![Finding { at: [0.0; 3], kind: FindingKind::ScribeLineLeftOut { line: String::new(), why: why.to_owned() } }],
+        control_profile: None,
     }
 }
 
@@ -205,7 +206,7 @@ fn made(
             Ok(Some(c)) => c,
             // At the frame's origin: a line that can't be read has no start to point at.
             Ok(None) => {
-                let why = "it is no longer in the design: pick it again, or take it off the operation".to_owned();
+                let why = "it is no longer in the design: pick it again, or take it off the toolpath".to_owned();
                 left_out.push(Finding { at: [0.0; 3], kind: FindingKind::ScribeLineLeftOut { line: reference.clone(), why } });
                 continue;
             }

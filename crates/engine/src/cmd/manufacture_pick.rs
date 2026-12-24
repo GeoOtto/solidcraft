@@ -3,11 +3,11 @@
 //! read from exact geometry here, never from the mesh, and the form only shows and sends it.
 
 use cad_geom::det::DetMath;
-use solidcraft_kernel::api::eval::CurveEval as _;
 use serde_json::Value;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Stock, Wcs};
 use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
 
 use super::manufacture::{from_wcs, setup_preview, stock_box};
@@ -139,6 +139,13 @@ pub fn zero_kind(st: &ModelState, geometry: &str) -> Option<Zero> {
         return Some(if solidcraft_kernel::edge_circle(&b.body, i).is_some() { Zero::RoundCentre } else { Zero::Corner });
     }
     solidcraft_doc::naming::face_names(b).iter().any(|n| n == name).then_some(Zero::FaceHeight)
+}
+
+/// The stock the form's `cam.setup.create` or `cam.setup.update` parameters `p` would make, in
+/// the setup's WCS; nothing changes. The form reads it to start a fixed-size stock at the size a
+/// stock around the part would be. Errors are the command's own words.
+pub fn stock_of(s: &Session, p: &Value) -> Result<Stock, String> {
+    setup_preview(s, p).map(|setup| setup.stock).map_err(|e| e.to_string())
 }
 
 /// What the view draws while the setup form is open: the WCS (zero and its axes) and the stock's

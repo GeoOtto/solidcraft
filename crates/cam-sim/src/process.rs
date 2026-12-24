@@ -36,8 +36,17 @@ pub fn wcs_frame(wcs: &Wcs) -> Result<Rigid3, SimError> {
 /// # Errors
 /// As [`wcs_frame`], or a work plane whose axes are not square.
 pub fn toolpath_frame(wcs: &Wcs, toolpath: &Toolpath) -> Result<Rigid3, SimError> {
+    plane_frame(wcs, toolpath.work_plane)
+}
+
+/// The frame of a work plane given in `wcs` (origin, X, Z; `None`: the WCS itself) as a motion to
+/// the design's: what [`toolpath_frame`] reads from a toolpath, for an operation before it has one.
+///
+/// # Errors
+/// As [`toolpath_frame`].
+pub fn plane_frame(wcs: &Wcs, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<Rigid3, SimError> {
     let to_design = wcs_frame(wcs)?;
-    let Some((o, x, z)) = toolpath.work_plane else { return Ok(to_design) };
+    let Some((o, x, z)) = work_plane else { return Ok(to_design) };
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let (o, x, z) = (v(o), v(x), v(z));
     let plane = Rigid3::frame(o, x, z.cross(x))
@@ -89,6 +98,15 @@ impl InProcessStock {
     /// As [`DexelStock::solid_mesh`].
     pub fn solid_mesh(&self, max_triangles: usize) -> Result<crate::ClosedMesh, SimError> {
         Ok(self.dexels.solid_mesh(max_triangles)?.moved(&self.frame))
+    }
+
+    /// The closed mesh to make a solid body of: the material joined wherever it only touched itself
+    /// ([`DexelStock::joined_where_it_touches`]), in the design's coordinates.
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn body_mesh(&self, max_triangles: usize) -> Result<crate::ClosedMesh, SimError> {
+        Ok(self.dexels.joined_where_it_touches().solid_mesh(max_triangles)?.moved(&self.frame))
     }
 
     /// The stock read in another frame, given as a motion from it to the design's (a
@@ -582,7 +600,7 @@ fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, 
         }
         let ids: Vec<&str> = s.operations.iter().map(|o| o.toolpath.operation.as_str()).collect();
         if e.operations.len() > ids.len() || e.operations.iter().zip(&ids).any(|(o, id)| o.operation != *id) {
-            return Err(not_prefix(format!("its operations of setup {id} are not this job's first ones")));
+            return Err(not_prefix(format!("its toolpaths of setup {id} are not this job's first ones")));
         }
         next += 1;
         if e.operations.len() < ids.len() {
@@ -763,6 +781,21 @@ impl StockView<'_> {
     /// [`SimError::Option`] when the view's Z is not along the stock's (up or down, as in its own
     /// setup or flipped): a tilted view reads [`StockView::section_at`] instead.
     pub fn top_at(&self, x: f64, y: f64) -> Result<Option<f64>, SimError> {
+        self.top_near(x, y, 0.0)
+    }
+
+    /// As [`StockView::top_at`], over every point within `r` of `(x, y)` (a tool's disc): no
+    /// material within that distance is higher. A column counts when its grown square comes
+    /// within `r` of the point: the disc, not its bounding square (whose corners reach 1.41 `r`
+    /// and read a finished wall beside the tool as stock under it).
+    ///
+    /// # Errors
+    /// As [`StockView::top_at`], and [`SimError::Option`] for an `r` that is not a finite number,
+    /// zero or above.
+    pub fn top_near(&self, x: f64, y: f64, r: f64) -> Result<Option<f64>, SimError> {
+        if !(r.is_finite() && r >= 0.0) {
+            return Err(SimError::Option { name: "radius", why: "it must be a finite number, zero or above".into() });
+        }
         let zs = self.to_stock.vector(Vec3::Z);
         let up = if (zs - Vec3::Z).len() < 1e-9 {
             true
@@ -774,7 +807,11 @@ impl StockView<'_> {
         let p = self.to_stock.point(Vec3::new(x, y, 0.0));
         let s = self.stock;
         let cell = s.cell();
-        let (g, gz) = self.growth();
+        let (gs, gz) = self.growth();
+        let g = gs + r;
+        // A column's material fills its square grown by `gs`; the disc reaches it when the square
+        // is within `r` of the point (a hair over, never under).
+        let reach = r * r * (1.0 + 1e-9) + 1e-18;
         let (nx, ny) = s.dims();
         let (c0, d0) = s.center(0, 0);
         let idx = |v: f64, o: f64, n: usize| -> (usize, usize) {
@@ -787,6 +824,12 @@ impl StockView<'_> {
         let mut best: Option<f64> = None;
         for j in j0..j1 {
             for i in i0..i1 {
+                let (cx, cy) = s.center(i, j);
+                let dx = ((cx - p.x).abs() - gs).max(0.0);
+                let dy = ((cy - p.y).abs() - gs).max(0.0);
+                if dx * dx + dy * dy > reach {
+                    continue;
+                }
                 let col = s.column(i, j);
                 // Up the view is up the stock: the highest top; flipped: the lowest bottom.
                 let v = if up { col.last().map(|iv| iv.1 + gz - p.z) } else { col.first().map(|iv| p.z - (iv.0 - gz)) };

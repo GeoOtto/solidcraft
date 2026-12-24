@@ -38,6 +38,11 @@ pub struct ShopDefaults {
     pub finish_stepover: f64,
     /// How far past the chamfer a chamfer runs the tool's point.
     pub chamfer_tip_offset: f64,
+    /// The largest ridge a stepped 2D chamfer or edge radius leaves between steps (0.001 in,
+    /// George 2026-12-21).
+    pub chamfer_cusp: f64,
+    /// A drilling cycle's feed height (its R plane) above each hole's top (0.3 in).
+    pub drill_feed_above: f64,
     /// Seconds a plain drilling cycle waits at the bottom.
     pub drill_dwell: f64,
     /// Tapping cycles tap rigid.
@@ -71,6 +76,9 @@ pub struct ShopDefaults {
     /// A new operation's lead-in and lead-out arc radius as a share of its tool's diameter (a
     /// quarter, as the forms always did).
     pub lead_radius_of_diameter: f64,
+    /// A new 2D adaptive's feed when not cutting, mm/min; 0: worked out from its cutting feed
+    /// (three times it, at most 200 in/min).
+    pub free_feed: f64,
 }
 
 impl Default for ShopDefaults {
@@ -83,6 +91,8 @@ impl Default for ShopDefaults {
             ramp_angle: 3.0,
             finish_stepover: 0.254,
             chamfer_tip_offset: 0.5,
+            chamfer_cusp: solidcraft_cam_model::DEFAULT_CHAMFER_CUSP,
+            drill_feed_above: 0.3 * 25.4,
             drill_dwell: 0.0,
             rigid_tap: true,
             heavy_bite: 0,
@@ -99,6 +109,7 @@ impl Default for ShopDefaults {
             tenon_height: 0.080 * 25.4,
             parallels_height: 0.0,
             lead_radius_of_diameter: 0.25,
+            free_feed: 0.0,
         }
     }
 }
@@ -147,6 +158,8 @@ impl ShopDefaults {
         check("ramp_angle", self.ramp_angle, 0.0, true, 90.0);
         check("finish_stepover", self.finish_stepover, 0.0, true, MAX_LENGTH);
         check("chamfer_tip_offset", self.chamfer_tip_offset, 0.0, false, MAX_LENGTH);
+        check("chamfer_cusp", self.chamfer_cusp, 0.0, true, MAX_LENGTH);
+        check("drill_feed_above", self.drill_feed_above, 0.0, true, MAX_LENGTH);
         check("drill_dwell", self.drill_dwell, 0.0, false, 60.0);
         check("steep_angle", self.steep_angle, 0.0, true, 89.999);
         check("probe_clearance", self.probe_clearance, 0.0, true, MAX_LENGTH);
@@ -159,6 +172,7 @@ impl ShopDefaults {
         check("tenon_height", self.tenon_height, 0.0, true, MAX_LENGTH);
         check("parallels_height", self.parallels_height, 0.0, false, MAX_LENGTH);
         check("lead_radius_of_diameter", self.lead_radius_of_diameter, 0.05, false, 1.0);
+        check("free_feed", self.free_feed, 0.0, false, MAX_FEED);
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
         }
@@ -205,6 +219,8 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         ramp_angle,
         finish_stepover,
         chamfer_tip_offset,
+        chamfer_cusp,
+        drill_feed_above,
         drill_dwell,
         steep_angle,
         probe_clearance,
@@ -216,7 +232,8 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         stock_round_to,
         tenon_height,
         parallels_height,
-        lead_radius_of_diameter
+        lead_radius_of_diameter,
+        free_feed
     );
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
@@ -253,6 +270,8 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         ramp_angle,
         finish_stepover,
         chamfer_tip_offset,
+        chamfer_cusp,
+        drill_feed_above,
         drill_dwell,
         rigid_tap,
         heavy_bite,
@@ -268,7 +287,8 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         stock_round_to,
         tenon_height,
         parallels_height,
-        lead_radius_of_diameter
+        lead_radius_of_diameter,
+        free_feed
     );
 }
 

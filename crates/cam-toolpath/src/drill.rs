@@ -10,24 +10,160 @@ use crate::ToolpathError;
 
 /// A hole to drill: its axis position in the frame's XY plane, the Z of its top and how deep it
 /// goes below that (mm, positive), and its diameter where known (mm; read by a hole chamfer
-/// given as a width).
+/// given as a width). `standing`: the material over the hole when the operation starts, where it
+/// was read; `None` counts the hole's top as open.
+///
+/// `open_depth` (mm): how deep the part's air runs on under the hole's floor across the hole
+/// (a countersink or counterbore from below, a bigger bore), 0 for a blind hole. A cycle that
+/// goes deeper than the floor by no more than this cuts only air there (Verify Vera, 2026-12-21,
+/// after Paul's 2-10865 check).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hole {
     pub at: Vec2,
     pub top: f64,
     pub depth: f64,
     pub diameter: Option<f64>,
+    pub open_depth: f64,
+    pub standing: Option<Standing>,
 }
+
+/// The material still over a hole, over the drill's whole diameter: a counterbore not cut yet, or
+/// a face not faced. The hole's top is where the finished part ends, so a rapid to it can run
+/// into this (SurfCAM comparison, 2026-12-22: 0.296 in of solid).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Standing {
+    /// No material there is higher than this (absolute Z).
+    pub top: f64,
+    /// How far above a floor really cut the reader may still show material (mm, not negative).
+    pub skin: f64,
+}
+
+impl Hole {
+    /// The level the drill's feed starts over: the hole's top, or the material standing over it.
+    /// Material no higher than the reader's own skin is a floor already cut: the hole's top.
+    #[must_use]
+    pub fn starts_over(&self) -> f64 {
+        match self.standing {
+            Some(s) if s.top.is_finite() && s.top > self.top + s.skin.max(0.0) => s.top,
+            _ => self.top,
+        }
+    }
+
+    /// The absolute Z of the R plane `above` the level the feed starts over, and never inside
+    /// material that may be there: within the reader's skin the plane itself still clears it.
+    #[must_use]
+    pub fn r_plane(&self, above: f64) -> f64 {
+        let r = self.starts_over() + above;
+        self.standing.map(|s| s.top).filter(|t| t.is_finite()).map_or(r, |t| r.max(t))
+    }
+}
+
+/// A note for the holes that start over material still standing on them ([`Hole::starts_over`]):
+/// how many, and the most there is. At the first of them; empty when there is none.
+pub fn standing_findings(holes: &[Hole]) -> Vec<Finding> {
+    let over: Vec<(&Hole, f64)> = holes.iter().map(|h| (h, h.starts_over() - h.top)).filter(|(_, d)| *d > 0.0).collect();
+    let Some((first, _)) = over.first() else { return Vec::new() };
+    let most = over.iter().map(|(_, d)| *d).fold(0.0, f64::max);
+    let text = match over.len() {
+        1 => "Starts {} above the hole's top: that much material may still stand over it (a counterbore or face not cut yet)".to_string(),
+        n => format!("{n} holes start up to {{}} above their tops: that much material may still stand over them (a counterbore or face not cut yet)"),
+    };
+    vec![Finding { at: [first.at.x, first.at.y, first.top], kind: FindingKind::note(&text, &[most]) }]
+}
+
+/// How much deeper than each hole the cycle goes (mm): the tool's point length
+/// `(diameter / 2) / tan(tip_angle / 2)` when `tip_through` (not for a tap, whose depth is the
+/// thread's), plus `break_through`.
+///
+/// # Errors
+/// A `break_through` that is negative or not finite, or `tip_through` with a tool that has no
+/// usable tip angle (`Parameter`, as a chamfer names it).
+pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, tool: &Tool) -> Result<f64, ToolpathError> {
+    if !(break_through.is_finite() && break_through >= 0.0) {
+        return Err(ToolpathError::Parameter { name: "break through", value: break_through });
+    }
+    let point = if tip_through && !matches!(cycle, DrillCycle::Tap { .. }) {
+        let Some(tip) = tool.tip_angle else {
+            return Err(ToolpathError::Parameter { name: "tool tip angle (none)", value: f64::NAN });
+        };
+        if !(tip.is_finite() && tip > 1e-3 && tip <= std::f64::consts::PI) {
+            return Err(ToolpathError::Parameter { name: "tool tip angle", value: tip });
+        }
+        (tool.diameter / 2.0) / (tip / 2.0).det_tan()
+    } else {
+        0.0
+    };
+    if !point.is_finite() {
+        return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
+    }
+    Ok(point + break_through)
+}
+
+/// Notes for a cycle that goes `extra` mm past each hole's floor (Verify Vera and Bench Ben,
+/// #166), whichever setting the extra came from (the point length, the break through, or a
+/// tap's break through). The R plane and peck counts follow the new depth; these only name what
+/// the deeper cycle may reach, one note per hole at most:
+/// - a hole whose floor is above `stock_bottom` and whose `open_depth` is less than `extra`:
+///   the cycle goes on into the part under the floor. At the hole's floor; when some air runs
+///   on under it, the note says how deep it is.
+/// - else a cycle bottom below `stock_bottom` with no workholding modelled (`has_workholding`
+///   false): it drills through into what is under the part, and nothing under it is modelled.
+///   At the cycle's bottom.
+pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workholding: bool) -> Vec<Finding> {
+    let mut found = Vec::new();
+    // A flat-bottom (180°) tool's point length rounds to a hair above 0: not deeper.
+    if extra <= THROUGH_TOL {
+        return found;
+    }
+    for h in holes {
+        let floor = h.top - h.depth;
+        let bottom = floor - extra;
+        let open = if h.open_depth.is_finite() { h.open_depth.max(0.0) } else { 0.0 };
+        if floor > stock_bottom + THROUGH_TOL && extra > open + THROUGH_TOL {
+            let kind = if open > THROUGH_TOL {
+                FindingKind::note("Drilled {} past the floor; the opening below is only {} deep", &[extra, open])
+            } else {
+                FindingKind::note("Drilled {} past the floor of a blind hole", &[extra])
+            };
+            found.push(Finding { at: [h.at.x, h.at.y, floor], kind });
+        } else if bottom < stock_bottom - THROUGH_TOL && !has_workholding {
+            let through = stock_bottom - bottom;
+            found.push(Finding {
+                at: [h.at.x, h.at.y, bottom],
+                kind: FindingKind::note("Drills {} through the bottom of the stock; nothing under the part is modelled", &[through]),
+            });
+        }
+    }
+    found
+}
+
+/// `hole` drilled on to the stock's bottom when it runs through the part
+/// ([`solidcraft_cam_model::Strategy::Drill`]'s `to_stock_bottom`): the part's air under its floor
+/// (`open_depth`) reaches the stock's bottom, or nothing of the part is under it at all
+/// ([`OPEN_ALL`]). A blind hole, one with the part under it further down (another flange), or one
+/// already that deep, is kept as it is.
+pub fn to_stock_bottom(hole: &Hole, stock_bottom: f64) -> Hole {
+    let floor = hole.top - hole.depth;
+    let through = floor - hole.open_depth <= stock_bottom + THROUGH_TOL;
+    if through && floor > stock_bottom { Hole { depth: hole.top - stock_bottom, ..*hole } } else { *hole }
+}
+
+/// The `open_depth` of a hole with nothing of the part under it, mm: deeper than any stock.
+pub const OPEN_ALL: f64 = 1e6;
+
+/// How far a hole's floor may sit from the stock's bottom and still count as through (mm).
+pub const THROUGH_TOL: f64 = 1e-3;
 
 /// Clearance plane above the stock top when the operation names none (mm).
 pub const DEFAULT_CLEARANCE_ABOVE: f64 = 15.0;
 /// Retract (R) plane above each hole's top when the operation names none (mm).
-pub const DEFAULT_RETRACT_ABOVE: f64 = 2.5;
+pub const DEFAULT_RETRACT_ABOVE: f64 = solidcraft_cam_model::DEFAULT_DRILL_FEED_HEIGHT;
 
 /// The moves for `holes` with `cycle`: rapid at the absolute `clearance` Z (above everything the
 /// tool passes over, the stock top included; never below the highest hole's R plane) to each
 /// hole, then one [`MoveKind::Cycle`] whose `to` is the hole's top, `depth` the depth below it
-/// and `retract` the absolute Z of the R plane (`retract_above` the top), fed at `feed` (mm/min,
+/// and `retract` the absolute Z of the R plane (`retract_above` the top, or the material
+/// still standing over the hole: [`Hole::r_plane`]), fed at `feed` (mm/min,
 /// the operation's plunge feed: the cycle's feed into the hole; a post makes a tap's feed from
 /// its pitch).
 pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f64, feed: f64) -> Result<Vec<Move>, ToolpathError> {
@@ -52,7 +188,7 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f
             return Err(ToolpathError::Parameter { name: "hole depth", value: h.depth });
         }
     }
-    let highest_r = holes.iter().map(|h| h.top + retract_above).fold(f64::NEG_INFINITY, f64::max);
+    let highest_r = holes.iter().map(|h| h.r_plane(retract_above)).fold(f64::NEG_INFINITY, f64::max);
     if clearance < highest_r {
         return Err(ToolpathError::Parameter { name: "clearance height (below a hole's retract plane)", value: clearance });
     }
@@ -62,7 +198,7 @@ pub fn drill(holes: &[Hole], cycle: DrillCycle, clearance: f64, retract_above: f
         moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [h.at.x, h.at.y, clearance], axis, feed: 0.0 });
         moves.push(Move {
             role: solidcraft_cam_model::MoveRole::Auto,
-            kind: MoveKind::Cycle { cycle, depth: h.depth, retract: h.top + retract_above },
+            kind: MoveKind::Cycle { cycle, depth: h.depth, retract: h.r_plane(retract_above) },
             to: [h.at.x, h.at.y, h.top],
             axis,
             feed,

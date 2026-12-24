@@ -1648,13 +1648,19 @@ pub struct Session {
     /// preference, kept like `auto_project` when another design is opened or started.
     pub project_construction: bool,
     /// The shop job the design is being programmed for (Work Order, part, revision, op, sheet
-    /// folder), from the command line or `cam.job.set`; names and files `cam.post`'s output. Not
-    /// saved; kept when another design is opened in the same window.
+    /// folder), from the command line or `cam.job.set`; names and files `cam.post`'s output and
+    /// where Save puts a new design. Not saved. It is the first design's to come into an empty
+    /// window; closing that design or opening another over it clears the job, or the next part
+    /// would be filed as this one ([`Session::replace_design`]).
     pub cam_job: solidcraft_cam_sheet::JobContext,
     /// The fixture library folder (the user's preference), where toolpath generation reads the
     /// setups' library fixtures to keep the tool clear of them. `None`: library fixtures are not
     /// read and are named as unchecked. Not saved; kept when another design is opened.
     pub cam_fixture_folder: Option<String>,
+    /// Whether a window reads the fixture library's files beside itself after each change
+    /// (`cmd::manufacture_fixture_files::begin_read`), so what only draws never reads them. Off in
+    /// a copy of the session: work off the window's thread reads them itself.
+    pub cam_fixture_files_beside: bool,
     /// Host preferences; never saved in a design.
     pub disabled_plugins: std::collections::BTreeSet<String>,
     /// User resource ceilings; never loaded from or saved in a design.
@@ -2781,6 +2787,7 @@ impl Session {
             project_construction: false,
             cam_job: Default::default(),
             cam_fixture_folder: None,
+            cam_fixture_files_beside: false,
             disabled_plugins: Default::default(),
             plugin_limits: plugin::default_host_limits(),
             plugin_state: plugin::AppState::for_process(),
@@ -2904,6 +2911,14 @@ impl Session {
         drop(self.replace_design_keeping_old(fresh));
     }
 
+    /// Whether [`Session::cam_job`] goes on to `fresh`: when nothing is open yet (the empty window
+    /// the job was opened in), when `fresh` is the evaluated design of the saved model shown until
+    /// now, or the same file read again.
+    fn keeps_cam_job(&self, fresh: &Session) -> bool {
+        let empty = self.path.is_none() && self.doc.features.is_empty() && self.doc.params.is_empty() && self.doc.components.is_empty();
+        empty || self.provisional || (self.path.is_some() && self.path == fresh.path)
+    }
+
     /// [`Session::replace_design`], handing back the design that left (stopped, as there), so a
     /// caller that must not wait for its memory to be freed can free it elsewhere.
     #[must_use = "the design that left is freed when this is dropped"]
@@ -2918,7 +2933,7 @@ impl Session {
         }
         let auto_project = self.auto_project;
         let project_construction = self.project_construction;
-        let cam_job = std::mem::take(&mut self.cam_job);
+        let cam_job = if self.keeps_cam_job(&fresh) { std::mem::take(&mut self.cam_job) } else { Default::default() };
         let cam_fixture_folder = self.cam_fixture_folder.take();
         let validation = self.validation();
         let single_surface_analysis = self.single_surface_analysis;
@@ -3075,8 +3090,9 @@ impl Session {
             && self.forms_prototype.is_none()
     }
 
-    /// Remember the design as `doc.open` just made it from another kind of file.
-    pub(crate) fn opened_from_import(&mut self) {
+    /// Remember the design as `doc.open` just made it from another kind of file. The shop build's
+    /// window calls it again once it has put that design in inches (ui-egui `fork_options`).
+    pub fn opened_from_import(&mut self) {
         self.opened_import = Some(self.doc.clone());
     }
 
@@ -6561,6 +6577,7 @@ impl Session {
             project_construction: self.project_construction,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_fixture_files_beside: false,
             disabled_plugins: self.disabled_plugins.clone(),
             plugin_limits: self.plugin_limits,
             plugin_state: {
@@ -6756,6 +6773,7 @@ impl Session {
             deferred_dirty: false,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_fixture_files_beside: false,
             doc: Arc::clone(&self.doc),
             model: Model::default(),
             undo: Vec::new(),
