@@ -133,11 +133,14 @@ pub enum Zero {
 pub fn zero_kind(st: &ModelState, geometry: &str) -> Option<Zero> {
     let (body, name) = geometry.rsplit_once("::")?;
     let b = st.body(body)?;
+    if super::manufacture_zero::round_edge_center(b, name).is_some() {
+        return Some(Zero::RoundCentre);
+    }
     if solidcraft_doc::naming::vertex_names(b).iter().any(|n| n == name) {
         return Some(Zero::Corner);
     }
-    if let Some(i) = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name) {
-        return Some(if true_shape::edge_circle(&b.body, i).is_some() { Zero::RoundCentre } else { Zero::Corner });
+    if solidcraft_doc::naming::edge_names(b).iter().any(|n| n == name) {
+        return Some(Zero::Corner);
     }
     solidcraft_doc::naming::face_names(b).iter().any(|n| n == name).then_some(Zero::FaceHeight)
 }

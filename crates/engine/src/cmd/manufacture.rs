@@ -42,7 +42,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_setup")
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupUpdated>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds); feeds_folder_away? → setup: id, feeds_filled?: [operation id]"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds); feeds_folder_away?; feeds_folder_as_read? → setup: id, feeds_filled?: [operation id], followed?: [{setup, by mm, why?}] (later setups whose zero was taken from this one's and moved with it)"),
     CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
         .icon("cam_stock")
         .contract(&SETUP_REFIT)
@@ -57,12 +57,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("new")
         .contract(&OP_CREATE)
         .output(output_schema_for::<OperationId>)
-        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed) → operation: id"),
+        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id; feeds_folder?: the folder holding shop-feeds.json (fills the speeds and feeds left out); feeds_folder_away? (it can't be reached: don't look in it); feeds_folder_as_read? (fill from it as last read, without looking again); fill?: [spindle_rpm|cutting_feed|plunge_feed|stepover|stepdown] (values here nobody typed) → operation: id"),
     CommandSpec::new("cam.operation.update", "Edit Toolpath", crate::checked!("cam.operation.update", operation_update))
         .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; fill?: [field] (take from the shop's table again) → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; also?: [operation id] (with suppressed alone: these too, one undo); clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with); feeds_folder? (a changed tool or cut fills afresh what was filled); feeds_folder_away?; feeds_folder_as_read?; fill?: [field] (take from the shop's table again) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Toolpath", crate::checked!("cam.operation.delete", operation_delete))
         .icon("delete")
         .contract(&OP_DELETE)
@@ -189,18 +189,47 @@ pub(super) fn part_bounds(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String]) 
     let mut max = [f64::NEG_INFINITY; 3];
     for name in bodies {
         let body = st.body(name).ok_or_else(|| bad(cmd, format!("no body named {name:?}")))?;
-        let b = body.body.exact_bounds().map_err(|e| bad(cmd, format!("can't measure body {name:?}: {e}")))?;
-        for corner in 0..8 {
-            let p = [
-                if corner & 1 == 0 { b.min.x } else { b.max.x },
-                if corner & 2 == 0 { b.min.y } else { b.max.y },
-                if corner & 4 == 0 { b.min.z } else { b.max.z },
-            ];
-            let q = to_wcs(wcs, p);
-            for i in 0..3 {
-                min[i] = min[i].min(q[i]);
-                max[i] = max[i].max(q[i]);
-            }
+        let (lo, hi) = body_box_in_wcs(&body.body, wcs).map_err(|e| bad(cmd, format!("can't measure body {name:?}: {e}")))?;
+        for i in 0..3 {
+            min[i] = min[i].min(lo[i]);
+            max[i] = max[i].max(hi[i]);
+        }
+    }
+    Ok((min, max))
+}
+
+/// A body's box in the WCS axes: the body's own least and greatest reach along each WCS axis,
+/// measured on its exact faces, so a part turned in the setup gets its real box and not the turned
+/// corners of its design-axis box (Verify Vera, plan "Zero set axis by axis"). A body the kernel
+/// can not measure along a direction (a mesh body) falls back to those turned corners, which hold it.
+pub(crate) fn body_box_in_wcs(body: &solidcraft_kernel::Body, wcs: &Wcs) -> std::result::Result<([f64; 3], [f64; 3]), String> {
+    let y = cross(wcs.z_axis, wcs.x_axis);
+    let at = solidcraft_math::Vec3::new(wcs.origin[0], wcs.origin[1], wcs.origin[2]);
+    let mut lo = [0.0; 3];
+    let mut hi = [0.0; 3];
+    let mut exact = true;
+    for (i, a) in [wcs.x_axis, y, wcs.z_axis].into_iter().enumerate() {
+        match solidcraft_kernel::levels_along_direction(body, at, solidcraft_math::Vec3::new(a[0], a[1], a[2])) {
+            Ok([l, h]) if l.is_finite() && h.is_finite() && l <= h => (lo[i], hi[i]) = (l, h),
+            _ => exact = false,
+        }
+    }
+    if exact {
+        return Ok((lo, hi));
+    }
+    let b = body.exact_bounds().map_err(|e| e.to_string())?;
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for corner in 0..8 {
+        let p = [
+            if corner & 1 == 0 { b.min.x } else { b.max.x },
+            if corner & 2 == 0 { b.min.y } else { b.max.y },
+            if corner & 4 == 0 { b.min.z } else { b.max.z },
+        ];
+        let q = to_wcs(wcs, p);
+        for i in 0..3 {
+            min[i] = min[i].min(q[i]);
+            max[i] = max[i].max(q[i]);
         }
     }
     Ok((min, max))
@@ -252,13 +281,16 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
     let (body, name) = geometry.rsplit_once("::").ok_or_else(|| bad(cmd, format!("{field} must be \"<body>::<vertex or edge name>\"")))?;
     let st = s.world_state()?;
     let b = st.body(body).ok_or_else(|| bad(cmd, format!("{field}: no body named {body:?}")))?;
+    // The round edge first: the point where a full circle closes carries the edge's own name.
+    if let Some(center) = super::manufacture_zero::round_edge_center(b, name) {
+        return Ok(to_wcs(wcs, center));
+    }
     let point = if let Some(i) = solidcraft_doc::naming::vertex_names(b).iter().position(|n| n == name) {
         b.body.vertex_point(i).ok_or_else(|| bad(cmd, format!("{field}: vertex {name:?} has no point")))?
     } else if let Some(i) = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name) {
-        match (true_shape::edge_circle(&b.body, i), near) {
-            (Some(circle), _) => circle.center,
+        match near {
             // A straight edge gives the corner it was clicked nearer.
-            (None, Some(near)) => {
+            Some(near) => {
                 let away = |p: &[f64; 3]| (0..3).map(|k| (p[k] - near[k]).det_powi(2)).sum::<f64>();
                 let end = b
                     .body
@@ -273,7 +305,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
                     .ok_or_else(|| bad(cmd, format!("{field}: edge {name:?} has no ends")))?;
                 return Ok(to_wcs(wcs, end));
             }
-            (None, None) => return Err(bad(cmd, format!("{field}: edge {name:?} is not round: pick a corner or a round edge"))),
+            None => return Err(bad(cmd, format!("{field}: edge {name:?} is not round: pick a corner or a round edge"))),
         }
     } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
         // A flat face square to the tool axis puts zero on its height and leaves X and Y.
@@ -400,11 +432,45 @@ fn place_origin(cmd: &str, s: &Session, p: Option<&WcsParams>, (wcs, stock, part
 /// where the picks pin it and the setup keeps the picks. Any other way of setting or moving zero
 /// in this call drops picks the setup had, so a stored zero and picks that disagree are never
 /// saved together (Verify Vera, on the plan). `before` is the setup's WCS when the call began.
+/// How a machinist names the setup a follower took its zero from: the first named setup that
+/// moved in this step, as "OP 50" or by its name.
+fn followed_words(setups: &[Setup], picks: &[model::ZeroPick], moved: &[String]) -> String {
+    super::manufacture_zero::setups_named(picks)
+        .into_iter()
+        .find(|n| moved.iter().any(|m| m == n))
+        .and_then(|n| setups.iter().find(|s| s.id == n))
+        .map_or_else(|| "an earlier setup".to_string(), |s| s.op_number.map_or_else(|| s.name.clone(), |n| format!("OP {n}")))
+}
+
+/// Where `picks` put `setup`'s zero, in design coordinates, against the design and program as they
+/// stand, or why they do not, in words.
+fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick]) -> std::result::Result<[f64; 3], String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    let stock_box = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
+        _ => None,
+    };
+    let context = super::manufacture_zero::ZeroContext {
+        wcs: &setup.wcs,
+        stock: &setup.stock,
+        stock_box,
+        part_bodies: &setup.part_bodies,
+        fixture_bodies: &setup.fixture_bodies,
+        workholding: &setup.workholding,
+        setups: &s.doc.manufacture.setups,
+        this: &setup.id,
+        design: &super::manufacture_zero::design_rules(s, picks),
+    };
+    super::manufacture_zero::solve(&st, &context, picks)
+}
+
 fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut Setup, before: Option<&Wcs>) -> Result<()> {
     let Some(OriginAt::Picks { picks }) = p.and_then(|w| w.origin_at.as_ref()) else {
         let moved = before.is_some_and(|b| (b.origin, b.x_axis, b.z_axis) != (setup.wcs.origin, setup.wcs.x_axis, setup.wcs.z_axis));
         if moved || p.is_some_and(|w| w.origin.is_some() || w.origin_at.is_some()) {
             setup.zero_from = None;
+            // A zero set for this job settles the one its template could not set.
+            setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroNotFromTemplate { .. }));
         }
         return Ok(());
     };
@@ -419,20 +485,7 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
                 .and_then(|p| p.check().map(|()| p).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
         })
         .collect::<Result<_>>()?;
-    let st = s.world_state()?;
-    let stock_box = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
-        _ => None,
-    };
-    let context = super::manufacture_zero::ZeroContext {
-        wcs: &setup.wcs,
-        stock: &setup.stock,
-        stock_box,
-        part_bodies: &setup.part_bodies,
-        fixture_bodies: &setup.fixture_bodies,
-        workholding: &setup.workholding,
-    };
-    let point = super::manufacture_zero::solve(&st, &context, &picks).map_err(|e| bad(cmd, e))?;
+    let point = solve_picks(cmd, s, setup, &picks).map_err(|e| bad(cmd, e))?;
     let point = to_wcs(&setup.wcs, point);
     if !point.iter().all(|v| v.is_finite() && v.abs() <= mfg::MAX_LENGTH) {
         return Err(bad(cmd, "`wcs.origin_at.picks` gives no usable point"));
@@ -686,8 +739,11 @@ fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
 fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.update";
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
-    let (feeds_folder, away) = (r.feeds_folder.clone(), r.feeds_folder_away);
+    let feeds_folder = r.feeds_folder.clone();
+    let look = super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read);
     let (i, mut setup) = updated_setup(CMD, s, r)?;
+    // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
+    setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. }));
     if setup == s.doc.manufacture.setups[i] {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
@@ -698,12 +754,56 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     let new_material = (&setup.material, &setup.material_text) != (&old.material, &old.material_text);
     let reads = new_material || setup.machine != old.machine;
     let (feeds_filled, feeds_kept) = match feeds_folder.filter(|_| reads) {
-        Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, away, new_material, &s.doc.manufacture),
+        Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, look, new_material, &s.doc.manufacture),
         None => Default::default(),
     };
     let id = setup.id.clone();
+    let moved = setup.wcs.origin != s.doc.manufacture.setups[i].wcs.origin;
     manufacture(s).setups[i] = setup;
-    serde_json::to_value(SetupUpdated { setup: id, feeds_filled, feeds_kept }).map_err(|e| bad(CMD, e.to_string()))
+    let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
+    serde_json::to_value(SetupUpdated { setup: id, feeds_filled, feeds_kept, followed }).map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// The later setups whose zero was taken from setup `from`'s (or from one that followed it), solved
+/// again and moved there in this same step, each with its operations and table fixtures staying
+/// where they were on the part (George, 2026-12-21: "i would like it to follow"). A setup whose
+/// picks no longer give a point stays where it was, named with why, and reports as moved.
+fn follow_zero(cmd: &str, s: &mut Session, from: usize) -> Result<Vec<FollowedZero>> {
+    let mut moved: Vec<String> = s.doc.manufacture.setups.get(from).map(|f| f.id.clone()).into_iter().collect();
+    let mut out = Vec::new();
+    for j in from + 1..s.doc.manufacture.setups.len() {
+        let Some(setup) = s.doc.manufacture.setups.get(j) else { break };
+        let Some(picks) = setup.zero_from.clone() else { continue };
+        if !super::manufacture_zero::setups_named(&picks).iter().any(|n| moved.iter().any(|m| m == n)) {
+            continue;
+        }
+        let mut next = setup.clone();
+        match solve_picks(cmd, s, &next, &picks) {
+            Ok(point) => {
+                let at = to_wcs(&next.wcs, point);
+                let by = (0..3).map(|k| at[k] * at[k]).sum::<f64>().sqrt();
+                if by <= model::zero::ZERO_MOVED_TOL {
+                    continue;
+                }
+                let old = next.wcs.clone();
+                move_origin(&mut next.wcs, &mut next.stock, at);
+                // What can not be carried is a finding on the follower, never a refusal of the
+                // edit that moved the first zero (Verify Vera on #630).
+                if let Err(why) = mfg::check_wcs(&mut next.wcs).and_then(|()| next.follow_moved_zero(&old)) {
+                    out.push(FollowedZero { setup: next.id.clone(), by: 0.0, why: Some(why) });
+                    continue;
+                }
+                let from = followed_words(&s.doc.manufacture.setups, &picks, &moved);
+                next.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. }));
+                next.findings.push(model::SetupFinding::ZeroFollowed { from, by });
+                moved.push(next.id.clone());
+                out.push(FollowedZero { setup: next.id.clone(), by, why: None });
+                manufacture(s).setups[j] = next;
+            }
+            Err(why) => out.push(FollowedZero { setup: next.id.clone(), by: 0.0, why: Some(why) }),
+        }
+    }
+    Ok(out)
 }
 
 /// The setup `cam.setup.update` would leave, and where it is: read-only, so the setup form can
@@ -1050,7 +1150,8 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
     if let (Some(folder), Some(_)) = (&r.feeds_folder, tool) {
         let typed = [r.spindle_rpm.is_some(), r.cutting_feed.is_some(), r.plunge_feed.is_some()];
         let mut fields = super::manufacture_feeds::untyped_of_new(typed, r.preset.is_some(), &r.fill);
-        let shop = super::manufacture_feeds::Shop::to_fill(folder, r.feeds_folder_away, &mut fields, typed, true);
+        let look = super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read);
+        let shop = super::manufacture_feeds::Shop::to_fill(folder, look, &mut fields, typed, true);
         super::manufacture_feeds::fill(&mut op, &fields, r.coolant.is_some(), &shop, &s.doc.manufacture, &s.doc.manufacture.setups[si]);
     }
     mfg::check_operation(&mut op).map_err(|e| bad(cmd, e))?;
@@ -1148,7 +1249,7 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
             kind: r.kind.is_some(),
             speeds: [r.spindle_rpm, r.cutting_feed, r.plunge_feed],
             folder: r.feeds_folder.as_deref(),
-            away: r.feeds_folder_away,
+            look: super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read),
             fill: &r.fill,
         },
         &s.doc.manufacture,

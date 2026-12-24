@@ -166,7 +166,7 @@ pub fn chamfer_around<K: Regions>(
             if comp.is_some() {
                 log.lifted.get_or_insert_with(|| segs.first().map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]));
             }
-            crate::clip::cut_outside(kernel, &mut path, &segs, cp.closed(), z, retract, clearance, &fence, &mut blocked)?;
+            crate::clip::cut_outside(kernel, &mut path, &segs, cp.closed(), z, retract, clearance, &fence, &mut blocked, stop)?;
             continue;
         }
         let Some(p) = segs.first().map(|s| s.start()) else { continue };
@@ -547,7 +547,7 @@ pub fn chamfer_stepped<K: Regions>(
             let segs = cp.segs(follow.then(|| ends[i]));
             let Some(p) = segs.first().map(|s| s.start()) else { continue };
             if !fence.is_empty() {
-                crate::clip::cut_outside(kernel, &mut path, &segs, cp.closed(), z, retract, clearance, &fence, &mut blocked)?;
+                crate::clip::cut_outside(kernel, &mut path, &segs, cp.closed(), z, retract, clearance, &fence, &mut blocked, stop)?;
                 continue;
             }
             match path.pos() {

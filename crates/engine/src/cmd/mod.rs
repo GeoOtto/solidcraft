@@ -321,6 +321,7 @@ pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub(crate) mod manufacture_ceiling;
 pub mod manufacture_clear_top;
 mod manufacture_feeds;
+pub use manufacture_feeds::keep_shop_feeds;
 mod manufacture_filing;
 pub mod manufacture_fixture_files;
 pub mod manufacture_fixture_keepout;
@@ -334,6 +335,7 @@ mod manufacture_job_import;
 mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;
+pub mod manufacture_memory;
 pub mod manufacture_output;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
@@ -420,8 +422,8 @@ pub use print_read::{read_ahead as print_read_ahead, read_ahead_for as print_rea
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
 #[cfg(not(target_arch = "wasm32"))]
-pub use print_views::{LayInput as PrintLayInput, lay_ahead as print_lay_ahead, lay_input as print_lay_input};
-pub use print_views::{slid as print_view_slid, stands_off as print_view_stands_off};
+pub use print_views::{LayInput as PrintLayInput, lay_ahead as print_lay_ahead, lay_input as print_lay_input, lay_is_ready as print_lay_is_ready};
+pub use print_views::{is_section as print_view_is_section, slid as print_view_slid, stands_off as print_view_stands_off};
 pub(crate) use script::step_params;
 mod package_flatten;
 mod panels;
