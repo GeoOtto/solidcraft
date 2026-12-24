@@ -8816,6 +8816,7 @@ mod tests {
                 let reply = a.run("file.new", json!({"name": format!("Sheet {n}"), "new_tab": true})).unwrap();
                 assert_eq!(reply["document_id"], json!(a.session.document_id), "the reply names the new design");
             }
+            let side = format!("{side} mm"); // whatever unit new designs open in
             a.run("solid.box", json!({"length": side, "width": side, "height": side})).unwrap();
             ids.push(a.session.document_id.clone());
         }
@@ -8873,7 +8874,7 @@ mod tests {
         assert_eq!((a.docs.active, &a.session.document_id), (0, &ids[0]));
         assert_eq!(a.run("document.list", json!({})).unwrap()["active_document_id"], json!(ids[0]));
         // A command acts on the shown design, and only on it.
-        a.run("solid.box", json!({"length": 1, "width": 1, "height": 1, "corner": [50, 0, 0]})).unwrap();
+        a.run("solid.box", json!({"length": "1 mm", "width": "1 mm", "height": "1 mm", "corner": [50, 0, 0]})).unwrap();
         assert!((shown_volume(&mut a) - 1001.0).abs() < 1e-6);
         switch(&mut a, 1);
         assert!((shown_volume(&mut a) - 8000.0).abs() < 1e-6, "the other tab is as it was");
