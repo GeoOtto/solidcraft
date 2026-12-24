@@ -445,7 +445,9 @@ fn stop_ends_a_deaf_generate_and_the_one_behind_it_within_a_second() {
     h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
     for _ in 0..400 {
         h.frames_at_rest(0.1, 0.05);
-        if h.app.manufacture.as_ref().unwrap().generating.is_some() {
+        // Being made, or already made between two looks.
+        let made = solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == id);
+        if made || h.app.manufacture.as_ref().unwrap().generating.is_some() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
