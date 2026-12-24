@@ -138,11 +138,20 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
         _ => 0,
     };
     let cand = size.candidates.get(pick).ok_or("no such size to pick")?.clone();
-    // Whatever is picked, a size outside the print's limits is accepted only alone.
-    let outside = size.status == "outside" || !within(&cand, &size);
-    if outside && !(alone && ask.outside_ok) {
+    // Whatever is picked, a size outside the print's limits is accepted only alone; the same for one
+    // outside the tolerance typed for it. Where the print gives none, the typed one is the limit,
+    // not the places the number is written to.
+    let typed = match (ask.plus_mm, ask.minus_mm) {
+        (Some(plus), Some(minus)) => Some(solidcraft_doc::manufacture_print::PrintSize { upper: Some(plus), lower: Some(-minus), ..size.clone() }),
+        _ => None,
+    };
+    let only_as_written = typed.is_some() && row.tolerance_from.is_none() && !within(&cand, &size);
+    let outside = !only_as_written && (size.status == "outside" || !within(&cand, &size));
+    let outside_typed = typed.is_some_and(|t| !within(&cand, &t));
+    if (outside || outside_typed) && !(alone && ask.outside_ok) {
         let model = if cand.what == "angle" { format!("{:.3}°", cand.size) } else { super::print_match::length_said(cand.size, &s.doc.units) };
-        return Err(format!("the model is {model}, outside the print's limits: accept it by itself to keep it"));
+        let of = if outside { "the print's limits" } else { "the tolerance typed for it" };
+        return Err(format!("the model is {model}, outside {of}: accept it by itself to keep it"));
     }
 
     // The tolerance: typed, else the print's or the title block's.

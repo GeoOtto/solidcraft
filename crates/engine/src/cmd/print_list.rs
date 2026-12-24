@@ -277,11 +277,17 @@ fn in_units(f: &mut Feature, from: PrintUnits, to: PrintUnits) {
     f.places = f.places.map(|_| if to == PrintUnits::Inches { TURNED_PLACES_INCH } else { TURNED_PLACES_MM });
 }
 
-/// The places of a callout that covers several, each with its label, point and measured size.
-fn places_in(row: &PrintRow, scale: f64) -> Vec<FeaturePlace> {
-    let model_value = row.size.as_ref().and_then(|z| z.candidates.first()).map(|c| tidy(c.size / scale));
-    let place =
-        |p: &PrintPlace| FeaturePlace { sub: p.sub, label: format!("{}.{}", row.number, p.sub), at: p.at.map(|v| tidy(v / scale)), model_value };
+/// The places of a callout that covers several, each with its label, point and its own size as
+/// the model has it now (none where its faces don't give one).
+fn places_in(s: &Session, row: &PrintRow, scale: f64) -> Vec<FeaturePlace> {
+    let first = row.size.as_ref().and_then(|z| z.candidates.first());
+    let own = |p: &PrintPlace| first.and_then(|c| super::print_places::own_size(s, c, p));
+    let place = |p: &PrintPlace| FeaturePlace {
+        sub: p.sub,
+        label: row.place_label(p.sub),
+        at: p.at.map(|v| tidy(v / scale)),
+        model_value: own(p).map(|mm| tidy(mm / scale)),
+    };
     row.places.iter().map(place).collect()
 }
 
@@ -332,7 +338,7 @@ pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>
         f.number = n;
         // TYP with no number: how many is what a person said.
         f.count = if row.count_unknown() { 0 } else { row.count_said.unwrap_or(f.count) };
-        f.places_list = places_in(row, scale);
+        f.places_list = places_in(s, row, scale);
         let mut accepted = row.accepted && standing(s, row);
         // ProShop takes a row a place, so an accepted callout lists as many as it counts.
         if let Some(why) = places_short(&f) {
