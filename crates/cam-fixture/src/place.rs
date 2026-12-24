@@ -543,11 +543,11 @@ fn by_stock(
     if let Some(cut) = &u.config.cut {
         crate::check_cut(cut).map_err(|e| PlaceError(format!("`{id}`: {e}")))?;
     }
-    if let Some(cut) = u.config.cut.filter(|c| 2.0 * c.into >= hi - lo) {
-        let what = SoftJawNote::TooFarIn { into: cut.into, width: hi - lo };
+    let inset = inset_of(u, set);
+    if u.config.cut.is_some() && 2.0 * inside_of(u, set) >= hi - lo {
+        let what = SoftJawNote::TooFarIn { into: inside_of(u, set), width: hi - lo };
         findings.push(SetupFinding::SoftJaws { fixture: id.to_string(), what });
     }
-    let inset = inset_of(u, set);
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     // Its middle along the jaws: where it is joined to the stock, else the stock's own.
@@ -694,6 +694,12 @@ fn by_stock(
 /// set-back, and how far soft jaws cut to the part go into it.
 pub(crate) fn inset_of(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
     set.and_then(|s| s.grip_inset).unwrap_or(0.0) + u.config.cut.map_or(0.0, |c| c.into)
+}
+
+/// How far the foremost of each jaw stands inside the side of the stock it holds: as [`inset_of`],
+/// but faces standing forward of the jaws' own are up against the stock, not clear of it.
+pub(crate) fn inside_of(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
+    set.and_then(|s| s.grip_inset).unwrap_or(0.0).max(0.0) + u.config.cut.map_or(0.0, |c| c.into)
 }
 
 /// A joint's numbers: a point and offsets that can be used, and an end the jaws have.

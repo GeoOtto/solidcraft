@@ -651,6 +651,24 @@ fn a_tool_that_does_not_fit_the_picks_is_told_before_generate_and_by_it() {
     }
 }
 
+/// Whole loops picked with Open chain on are told the same as with it off: a hole on its inside,
+/// where the 10 mm tool doesn't go in, and the outline round the part, where nothing is too narrow.
+#[test]
+fn a_whole_loop_is_told_a_tool_too_big_with_open_chain_on_too() {
+    let (mut s, setup) = block_with_openings(&[]);
+    run(&mut s, "solid.cylinder", json!({"radius": 4, "height": 30, "base": [38, 25, -2], "operation": "cut", "targets": ["Part"]}));
+    let hole = edge_where(&s, |p| p.z.abs() < 1e-6 && ((p.x - 38.0).hypot(p.y - 25.0) - 4.0).abs() < 1e-6);
+    let round = level_edge_at(&s, 0.0, 0.0);
+    let said = |edges: &[&String], side: &str, open: bool| {
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(25.4, 0.0), "side": side, "open_chain": open});
+        picks_fit(&s, &setup, None, "T1", &serde_json::from_value(kind).unwrap())
+    };
+    let closed = said(&[&hole], "inside", false).unwrap();
+    assert!(closed.shut.is_some_and(|(n, wide)| n == 1 && (wide - 8.0).abs() < 0.01), "{closed:?}");
+    assert_eq!(said(&[&hole], "outside", true), Some(closed));
+    assert!(said(&[&round], "outside", true).is_none_or(|f| f.shut.is_none()), "one side of the outline is an open run");
+}
+
 /// One click on a bore's round edge clears the bore (Fusion comparison part 3's center roughing,
 /// 2026-12-23): the top edge and the bottom one, each a single edge.
 #[test]

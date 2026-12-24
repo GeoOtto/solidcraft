@@ -689,6 +689,13 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
             let read = edge_loops(st, bodies, frame, edges, true).ok()?;
             areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
         }
+        // Whole loops picked with Open chain on are cut round, each on its own air side.
+        Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
+            let read = edge_chains(st, bodies, frame, edges, *side, None).ok()?;
+            let round = if *side == Side::On { Side::On } else { Side::Outside };
+            areas.extend(read.closed.into_iter().map(|r| (r, round, None)));
+            areas.extend(read.closed_openings.into_iter().map(|r| (r, Side::Inside, None)));
+        }
         _ => return None,
     }
     let mut fit = ToolFit::default();
@@ -3800,13 +3807,15 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
     // The operation as the form has it, in its place in the setup.
     let oi = editing.and_then(|op| setup.operations.iter().position(|o| o.id == op)).unwrap_or(setup.operations.len());
     let op = unsaved(editing, tool, kind);
-    let frame = Frame::of_operation(&setup.wcs, &op).ok()?;
+    // Said in the log: the form only shows no count.
+    let unread = |why: &dyn std::fmt::Display| log::warn!("bore passes not counted: {why}");
+    let frame = Frame::of_operation(&setup.wcs, &op).inspect_err(|e| unread(e)).ok()?;
     match setup.operations.get_mut(oi) {
         Some(o) => *o = op,
         None => setup.operations.push(op),
     }
-    let st = s.world_state().ok()?;
-    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, tool).ok()?;
+    let st = s.world_state().inspect_err(|e| unread(e)).ok()?;
+    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, tool).inspect_err(|e| unread(e)).ok()?;
     let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g, Stop::NEVER);
     let spec = solidcraft_cam_toolpath::bore::BoreSpec {
         internal: true,

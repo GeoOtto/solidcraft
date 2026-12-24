@@ -1449,7 +1449,7 @@ mod tests {
         // left out between two others: the tool would feed at full depth across what is between.
         let ring = |x: f64, left: f64| {
             let island = Region2 { outer: Loop2::circle(Vec2::new(x, 0.0), 10.0), holes: Vec::new() };
-            centre_loops(&Solidcore, &[island], Cutter { radius: 5.0, centre_cutting: None }, Side::Outside, left, Stop::NEVER).unwrap()
+            centre_loops(&Solidcore, &[island], Cutter { radius: 5.0, centre_cutting: None, corner: 0.0 }, Side::Outside, left, Stop::NEVER).unwrap()
         };
         let mut path = Path::new(feeds());
         let out = split_full_circles(ring(0.0, 8.0).loops[0].segs.clone());
@@ -1503,7 +1503,8 @@ mod tests {
             height_refs: None,
             leads: None,
         };
-        let moves = contour(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None }, side, &p, &feeds(), Stop::NEVER).unwrap();
+        let moves =
+            contour(&Solidcore, &[r], Cutter { radius: 0.25 * INCH, centre_cutting: None, corner: 0.0 }, side, &p, &feeds(), Stop::NEVER).unwrap();
         let cut: Vec<&Move> = moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).collect();
         let last = cut.iter().rposition(|m| (m.to[2] + 0.25 * INCH).abs() < 1e-9).unwrap();
         let next = (last + 1..cut.len()).find(|&i| (cut[i].to[2] + 0.5 * INCH).abs() < 1e-9).unwrap();

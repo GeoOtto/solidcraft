@@ -221,6 +221,7 @@ mod manufacture_clear_heights;
 mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
+mod manufacture_figure_words;
 mod manufacture_fixture_build;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;
@@ -6736,6 +6737,7 @@ impl SolveApp {
         new_linked::show(self, ui.ctx());
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
+        frame_watch::step(self, "panels and dialogs");
         manufacture_window::show(self, ui.ctx());
         manufacture_warnings::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
