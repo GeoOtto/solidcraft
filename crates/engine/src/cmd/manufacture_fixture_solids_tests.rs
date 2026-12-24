@@ -573,11 +573,28 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_vises_jaws() {
     let solids = fixture_solids(&half, Some(dir.path()), None, &|| false).unwrap();
     assert!(solids.unchecked[0].reason.contains("\"Soft moving\" sits inside fixture body \"Moving\""), "{:?}", solids.unchecked);
 
+    // A toolpath keeps off jaws that don't fit where they are drawn, and says so (Verify Vera).
+    for (st, says) in [(&away, "stand away from"), (&floating, "stand away from"), (&half, "sits inside")] {
+        let kept = super::solids_to_keep_off(st, Some(dir.path()), None, &|| false).unwrap();
+        assert!(kept.unchecked.is_empty(), "{:?}", kept.unchecked);
+        let [doubt] = &kept.as_drawn[..] else { panic!("{:?}", kept.as_drawn) };
+        assert!(solidcraft_doc::manufacture::model::kept_off_as_drawn(&doubt.reason) && doubt.reason.contains(says), "{doubt:?}");
+        let mut there: Vec<&str> = kept.solids.iter().map(|b| b.body.as_str()).collect();
+        there.sort_unstable();
+        let drawn = super::solids_of(st, Some(dir.path()), None, &|| false, true).unwrap();
+        let mut seen: Vec<&str> = drawn.solids.iter().map(|b| b.body.as_str()).collect();
+        seen.sort_unstable();
+        assert_eq!(there, seen, "what is drawn is kept off");
+    }
+
     // Its file held to its hash as the vise's is: a changed file is said by its path.
     let changed = setup(stock.clone(), vise_with_soft_jaws(&hash, &"0".repeat(64), 50.0, &["Fixed", "Moving"]), soft());
     let solids = fixture_solids(&changed, Some(dir.path()), None, &|| false).unwrap();
     assert!(solids.findings.contains(&SetupFinding::ModelChanged { fixture: "vise".into(), path: "jaws.step".into() }), "{:?}", solids.findings);
     assert!(solids.solids.is_empty() && solids.unchecked[0].reason.contains("Soft jaws' model"));
+    // Jaws that can't be read are not drawn, so they are not said to be kept off.
+    let kept = super::solids_to_keep_off(&changed, Some(dir.path()), None, &|| false).unwrap();
+    assert!(kept.solids.is_empty() && kept.as_drawn.is_empty() && kept.unchecked.len() == 1, "{:?}", kept.unchecked);
 
     // Anything worked out from the workholding is worked out again for another jaw file.
     assert_ne!(workholding_key(&st), workholding_key(&changed));

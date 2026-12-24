@@ -20,7 +20,7 @@ pub use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::{PlacedParallel, place};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawSet, LIBRARY_GONE, LIBRARY_NEWER, ModelRef, PieceRead, Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JAWS_IN_DOUBT, JawSet, LIBRARY_GONE, LIBRARY_NEWER, ModelRef, PieceRead, Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
@@ -399,8 +399,12 @@ fn solids_held(
             && !by_stamp
             && let Err(reason) = jaw_version_fits(&imported, s, jaws, cancel)
         {
-            skip(&mut out, reason);
-            continue;
+            // Drawn where the setup has them, so kept off there, and said.
+            if held != Held::ToSetup || cancel() {
+                skip(&mut out, reason);
+                continue;
+            }
+            out.as_drawn.push(Unchecked { fixture: id.clone(), reason: format!("{JAWS_IN_DOUBT}: {reason}") });
         }
         let mut mine = Vec::new();
         let mut why = None;
@@ -446,6 +450,9 @@ fn solids_held(
             None => out.solids.extend(mine),
         }
     }
+    // What could not be read after all is not kept off, and is said once.
+    let FixtureSolids { as_drawn, unchecked, .. } = &mut out;
+    as_drawn.retain(|d| unchecked.iter().all(|u| u.fixture != d.fixture));
     Ok(out)
 }
 
