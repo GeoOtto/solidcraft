@@ -17,9 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+pub use solidcraft_cam_sheet::JobContext;
 use solidcraft_cam_sheet::filing::ProgramName;
 use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
-use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, filing, naming};
+use solidcraft_cam_sheet::{self as sheet, DisplayUnits, SetupSheet, SheetInput, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
 
 use model::{FindingKind, Operation, Setup, Toolpath};
@@ -72,6 +73,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("work_order?; part?; rev?; op?; sheet_folder? (each left out is cleared; checked like the command line's job options) → job; title"),
     CommandSpec::new("cam.short_part.set", "Short Part Name", crate::checked!("cam.short_part.set", short_part_set))
+        .icon("cam_program")
         .contract(&SHORT_PART)
         .output(output_schema_for::<ShortPart>)
         .params("name?: 1 to 8 characters, for a control that can't take a long program name (left out: the end of the part number) → name"),
@@ -282,7 +284,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         }
     }
     if check.cancelled {
-        unchecked.push("the part check was stopped before every operation was checked".into());
+        unchecked.push("the part check was stopped before every toolpath was checked".into());
     }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     for op in &check.made_against_part {
@@ -516,7 +518,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
         });
     }
     if toolpaths.is_empty() {
-        out.warnings.push("no operation has a toolpath yet, so nothing was checked".into());
+        out.warnings.push("no toolpath is generated yet, so nothing was checked".into());
     } else {
         out.checked = stock.unchecked.is_empty();
         out.issues.extend(stock.issues);
@@ -548,7 +550,10 @@ fn manual_note(tp: &Toolpath) -> Option<&'static str> {
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings.
     let m = &s.doc.manufacture;
-    m.setup(id).map(|x| x.with_pre_op_findings(&m.setups)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+    let setup = m.setup(id).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))?;
+    let mut setup = setup.with_pre_op_findings(&m.setups);
+    setup.findings.extend(super::manufacture_stock_follow::stock_finding(s, &setup));
+    Ok(setup)
 }
 
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
@@ -635,6 +640,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     format!("{op} measures the part's angle, but {before} runs before it, on the part before its angle is corrected")
                 }
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
+                FindingKind::DrillsIntoFixture { fixture, depth } => {
+                    format!("{op}: the drill goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
+                }
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
@@ -709,6 +717,7 @@ pub(crate) fn zero_line(kind: &FindingKind, units: DisplayUnits) -> Option<Strin
 /// can't be made is left out and said in the second list (George, 2026-12-08: Post and Simulate
 /// go through; the programmer takes responsibility for what is sent out).
 pub(crate) fn made_toolpaths(s: &mut Session, setup: &Setup) -> Result<(Vec<(String, Arc<Toolpath>)>, Vec<String>)> {
+    super::manufacture_fixture_files::read_again(s);
     let st = s.world_state()?;
     let mut made = Vec::new();
     let mut left_out = Vec::new();
@@ -791,6 +800,21 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
 /// The setup's op number: its own, else `OP<n>` in its name, else the job's.
 pub(crate) fn op_number(setup: &Setup, job: &JobContext) -> Option<u32> {
     setup.op_number.or_else(|| sheet::op_number_in(&setup.name)).or(job.op_number)
+}
+
+/// The op number a new setup starts with. The first is the op the Work Order was opened on, else
+/// the first op it plans a machine for, else `first`. The next is the Work Order's next planned
+/// op, else the next ten after the last setup's (40, 50, 60), never one a setup has already.
+pub fn next_op_number(s: &Session, first: u32) -> u32 {
+    let own = |setup: &Setup| setup.op_number.or_else(|| sheet::op_number_in(&setup.name));
+    let used: Vec<u32> = s.doc.manufacture.setups.iter().filter_map(own).collect();
+    let mut planned: Vec<u32> = s.cam_job.machines.iter().filter_map(|machine| machine.op).collect();
+    planned.sort_unstable();
+    let Some(&last) = used.last() else {
+        return s.cam_job.op_number.or(planned.first().copied()).unwrap_or(first);
+    };
+    let tens = (1..).map_while(|n| (last / 10).checked_add(n)?.checked_mul(10));
+    planned.into_iter().filter(|op| *op > last).chain(tens).find(|op| !used.contains(op)).unwrap_or(first)
 }
 
 /// The folder in the job's sheet folder for programs of a setup with no op number, beside the
@@ -881,7 +905,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         setup.machine = Some(machine.clone());
     }
     if !setup.operations.iter().any(|o| !o.suppressed) {
-        return Err(bad(CMD, format!("{} has no operations to post", setup.name)));
+        return Err(bad(CMD, format!("{} has no toolpaths to post", setup.name)));
     }
     let op = op_number(&setup, &s.cam_job);
     let mut warnings = Vec::new();
@@ -969,7 +993,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         // With every operation left out the program would hold only their comments: it is not
         // written under a name the machinist runs, and what is in the folder stays as it is.
         if cuts_nothing {
-            post_notes.push("no operation was posted, so no program was written; the programs already in the folder were left there".into());
+            post_notes.push("no toolpath was posted, so no program was written; the programs already in the folder were left there".into());
             programs.clear();
             n.archive.clear();
         } else {
@@ -1106,6 +1130,19 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         alerts,
     };
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// ProShop's stock sizes for a part, as the shop's tools leave them on the shop's drive.
+pub use solidcraft_cam_sheet::part_stock;
+
+/// The name the shop's tools put on the folder of stock files. Not the app's own name, which is
+/// another one in a preview build.
+const PART_STOCK_APP: &str = "Millmold";
+
+/// Where ProShop's stock sizes for the open part would be: by the job's folder, else the design's.
+/// `customers_folder` is the preference; blank, there is none to look by. Nothing is read here.
+pub fn part_stock_file(s: &Session, customers_folder: &str) -> Option<PathBuf> {
+    part_stock::find(&s.cam_job, s.path.as_deref(), customers_folder, PART_STOCK_APP)
 }
 
 fn job_value(job: &JobContext) -> Value {

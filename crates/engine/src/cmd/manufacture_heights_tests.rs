@@ -62,13 +62,14 @@ fn heights_from_the_stock_and_model_follow_the_model_and_are_saved_only_when_the
     let before = s.doc_revision();
     assert_eq!(run(&mut s, "cam.operation.resolve_heights", json!({"setup": setup})), json!({"changed": [], "unresolved": []}));
     assert_eq!(s.doc_revision(), before, "nothing moved, so nothing is changed");
-    // Take 2 mm off the whole top of the part: the bottom follows it down to 18.
+    // Take 2 mm off the whole top of the part: the stock added to it follows, and the saved heights
+    // with it in the same step, the bottom down to 18. Nothing is left for Update Heights.
     run(&mut s, "solid.box", json!({"length": 62, "width": 42, "height": 5, "corner": [-1, -1, 18], "operation": "cut", "targets": ["Part"]}));
     let g = generated(&mut s, &op);
     assert_eq!(g["reused"], json!(false), "the part changed");
     assert!((g["stats"]["z_min"].as_f64().unwrap() - 18.0).abs() < 1e-9, "{g}");
-    assert_eq!(run(&mut s, "cam.operation.resolve_heights", json!({"operation": op}))["changed"], json!([op.clone()]));
-    assert_eq!(saved_heights(&s, &op).1, 18.0);
+    assert_eq!(saved_heights(&s, &op), (19.0, 18.0, 29.0, 22.0));
+    assert_eq!(run(&mut s, "cam.operation.resolve_heights", json!({"operation": op}))["changed"], json!([]));
     // Undo puts the saved heights back.
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(saved_heights(&s, &op).1, 20.0);

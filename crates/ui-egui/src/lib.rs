@@ -216,8 +216,12 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
+mod manufacture_clear_heights;
+mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
+mod manufacture_figure_words;
+mod manufacture_fixture_read;
 mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
@@ -225,13 +229,19 @@ pub mod manufacture_job;
 mod manufacture_live;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
+mod manufacture_operation_layout;
+mod manufacture_page;
+mod manufacture_part_stock;
 mod manufacture_playback_view;
 mod manufacture_post_as;
+#[cfg(not(target_arch = "wasm32"))]
+mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
+mod manufacture_shop_feeds;
 pub mod manufacture_stock;
 mod manufacture_stock_view;
 pub mod manufacture_templates;
@@ -6452,6 +6462,7 @@ impl SolveApp {
                 &self.preferences.ui_font,
             );
         }
+        solidcraft_ui_text::say_operation(self.preferences.cam_say_operation);
         solidcraft_ui_text::scope(&self.preferences.language)
     }
 
@@ -6701,6 +6712,8 @@ impl SolveApp {
         manufacture_job::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
+        #[cfg(not(target_arch = "wasm32"))]
+        manufacture_print_on_part::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());

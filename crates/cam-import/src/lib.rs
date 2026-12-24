@@ -152,22 +152,22 @@ pub enum Note {
 impl std::fmt::Display for Note {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Note::OperationRefused { operation, why } => write!(f, "Operation {operation} was not imported: {why}"),
+            Note::OperationRefused { operation, why } => write!(f, "{operation} was not imported: {why}"),
             Note::ToolRefused { tool, why } => write!(f, "Tool {tool} was not imported: {why}"),
             Note::ToolCheck { tool, why } => write!(f, "Tool {tool}: {why}"),
             Note::NoHolder { tool } => write!(f, "Tool {tool} has no holder: set one before the part check"),
             Note::NoStock { setup } => write!(f, "Setup {setup} has no stock: set the stock before the part check"),
             Note::RebuildRefused { operation, why } => {
-                write!(f, "Operation {operation} came in as an imported toolpath only, not rebuilt: {why}")
+                write!(f, "{operation} came in as an imported toolpath only, not rebuilt: {why}")
             }
             Note::StockRule { setup, rule } => {
                 write!(f, "Setup {setup}: the stock is the box the other program worked out ({rule}); check it fits")
             }
             Note::OutOfDate { operation } => {
-                write!(f, "Operation {operation}: its toolpath was out of date in the other program, so it can't be compared")
+                write!(f, "{operation}: its moves were out of date in the other program, so it can't be compared")
             }
             Note::ProgramOperationMissing { program, operation } => {
-                write!(f, "Program {program} named operation {operation}, which did not come in")
+                write!(f, "Program {program} named {operation}, which did not come in")
             }
         }
     }
@@ -524,7 +524,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
         return refuse(format!("`source` is longer than {MAX_SOURCE_CHARS} characters"));
     }
     if job.setups.len() > MAX_SETUPS || job.tools.len() > MAX_TOOLS || job.operations.len() > MAX_OPERATIONS {
-        return refuse(format!("a job holds at most {MAX_SETUPS} setups, {MAX_TOOLS} tools and {MAX_OPERATIONS} operations"));
+        return refuse(format!("a job holds at most {MAX_SETUPS} setups, {MAX_TOOLS} tools and {MAX_OPERATIONS} toolpaths"));
     }
     if let Some(m) = &job.model {
         files::relative(m).map_err(Refusal)?;
@@ -673,7 +673,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
             ));
         }
         if p.number.is_some_and(|n| n == 0 || n > MAX_PROGRAM_NUMBER) || p.operations.len() > MAX_OPERATIONS {
-            return refuse(format!("program {}: its number is 1 to {MAX_PROGRAM_NUMBER}, and it holds at most {MAX_OPERATIONS} operations", p.name));
+            return refuse(format!("program {}: its number is 1 to {MAX_PROGRAM_NUMBER}, and it holds at most {MAX_OPERATIONS} toolpaths", p.name));
         }
         let mut held = Vec::new();
         for id in p.operations {
@@ -724,7 +724,7 @@ fn setup_stock(
             Ok(Stock::Cylinder { center, radius, z_min, z_max })
         }
         StockIn::Kind(StockKindIn::Body { body }) => match bodies.iter().find(|b| b.name == body) {
-            Some(_) => Ok(Stock::Body { body }),
+            Some(_) => Ok(Stock::Body { body, also: Vec::new() }),
             None => Err(format!("setup {setup}: its stock body {body:?} is not in the job's bodies")),
         },
         StockIn::Kind(StockKindIn::PrecedingSetup { setup: from }) => match earlier.iter().find(|s| s.id == from) {
@@ -749,7 +749,7 @@ fn operation(
         return Err(format!("its id and name must be set and at most {MAX_NAME_CHARS} characters"));
     }
     if !ids.insert(op.id.clone()) {
-        return Err("another operation has the same id".into());
+        return Err("another toolpath has the same id".into());
     }
     if !setups.contains(&op.setup) {
         return Err(format!("its setup {:?} is not in the job", op.setup));
@@ -856,6 +856,7 @@ fn operation(
         suppressed: op.suppressed,
         edits: Vec::new(),
         feeds_source: FeedsSource::Typed,
+        feeds_filled: Vec::new(),
         imported: None,
     };
     let rebuild = match op.rebuild.map(|r| rebuild::read(r, k)) {
