@@ -193,8 +193,9 @@ impl Setup {
     }
 
     /// Drops the findings whose cause is gone: a missing fixture once the setup's workholding
-    /// holds a fixture with that id (it was added to the library and the setup placed again).
-    /// Kinds this build does not know are kept.
+    /// holds a fixture with that id (it was added to the library and the setup placed again), a
+    /// zero the template could not set once the setup's zero comes from picks. Kinds this build
+    /// does not know are kept.
     pub fn clear_settled_findings(&mut self) {
         let ops: Vec<String> = self.operations.iter().map(|o| o.id.clone()).collect();
         for f in &mut self.findings {
@@ -203,8 +204,10 @@ impl Setup {
             }
         }
         let workholding = &self.workholding;
+        let picked = self.zero_from.as_ref().is_some_and(|z| !z.is_empty());
         self.findings.retain(|f| match f {
             crate::SetupFinding::FixtureMissing { fixture } => !workholding.iter().any(|u| u.def.id == *fixture),
+            crate::SetupFinding::ZeroNotFromTemplate { .. } => !picked,
             crate::SetupFinding::OperationsNotFollowed { operations, .. } => !operations.is_empty(),
             _ => true,
         });
