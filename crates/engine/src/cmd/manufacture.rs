@@ -748,6 +748,7 @@ pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
     setup.id = id.clone();
     let said = offset_changed(&setup, was);
     manufacture(s).setups.push(setup);
+    super::manufacture_fixture_piece::settle(CMD, s, &id, &[])?;
     Ok(setup_reply(id, said))
 }
 
@@ -884,8 +885,12 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let id = setup.id.clone();
     let moved = setup.wcs.origin != s.doc.manufacture.setups[i].wcs.origin;
-    manufacture(s).setups[i] = setup;
+    let before = std::mem::replace(&mut manufacture(s).setups[i], setup).workholding;
     let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
+    super::manufacture_fixture_piece::settle(CMD, s, &id, &before)?;
+    for f in followed.iter().filter(|f| f.why.is_none()) {
+        super::manufacture_fixture_piece::settle(CMD, s, &f.setup, &[])?;
+    }
     serde_json::to_value(SetupUpdated { setup: id, offset_changed: said, followed, feeds_filled, feeds_kept }).map_err(|e| bad(CMD, e.to_string()))
 }
 
@@ -1069,6 +1074,7 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     for x in m.setups.iter_mut().filter(|x| x.made_by.as_deref() == Some(gone.id.as_str())) {
         x.made_by = None;
     }
+    super::manufacture_fixture_piece::take_out(s, &gone.workholding)?;
     Ok(json!({ "deleted": gone.id }))
 }
 

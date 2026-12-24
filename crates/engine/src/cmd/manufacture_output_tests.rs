@@ -1174,7 +1174,7 @@ fn with_library_vise(s: &mut Session, setup: &str) {
         cut: None,
     };
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
-    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None, joined: None });
+    m.setups.iter_mut().find(|x| x.id == setup).unwrap().workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None, joined: None, piece: None });
 }
 
 /// A setup with a library fixture: its operations were checked against the part, so Simulate

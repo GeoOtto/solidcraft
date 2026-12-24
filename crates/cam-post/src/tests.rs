@@ -3787,6 +3787,7 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
         idle: false,
         group: None,
         joined: None,
+        piece: None,
     };
     let mut s = setup(54);
     s.workholding = vec![vise("kurt", 54, Some(-250.0)), vise("kurt-2", 55, None), vise("kurt-3", 56, Some(250.0))];

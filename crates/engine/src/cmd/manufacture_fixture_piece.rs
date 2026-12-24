@@ -1,0 +1,388 @@
+//! A fixture made while setting up (a new plate), kept in the design as a component of its own
+//! (George, 2026-12-24: "i want the pieces I make in the setup to be components, not bodies"). It
+//! stays a copy of the library's fixture until a person changes it in Design; from then on the
+//! setup uses the piece as it is there (his 2026-12-21 pick: "Linked; copy when edited").
+//!
+//! Everything that reads a fixture's metal goes through [`super::manufacture_fixture_solids`], by
+//! the use's model and parts. [`follow`] points both at the component's own bodies, so the
+//! checks, the keep-out, the picks and the picture all read the one piece. A use whose component was
+//! not read this way is not checked, never quietly taken from the library.
+//!
+//! Where the component stands in the design is written from the setup and read by nothing.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+use solidcraft_doc::manufacture::model::{DesignPiece, FixtureDef, FixturePart, FixtureUse, Frame, ModelRef, PartRole, PieceRead, Setup, SetupFinding};
+use solidcraft_kernel::{Body, ExportBody, ExportProduct, FaceSurface, ImportedBody, StepHeader, StepImport, face_surface};
+
+use super::manufacture_fixture_solids::{frame_matrix, read_model_for_picture, sha256_hex};
+use crate::params::bad;
+use crate::{Result, Session};
+
+/// How a model that is a component of the design is named in a [`ModelRef`] ([`follow`]). No library
+/// path starts so.
+const IN_DESIGN: &str = "design:";
+
+/// How many pieces' bodies are kept between calls.
+const KEPT: usize = 32;
+
+/// A piece's bodies as they were read, kept under a name made of their geometry.
+struct Kept {
+    bodies: Vec<Body>,
+    digest: String,
+    import: Arc<StepImport>,
+}
+static PIECES: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+
+/// Whether `def` is kept as a component of the design: made here, and in one rigid piece.
+fn is_kept(def: &FixtureDef) -> bool {
+    def.source.starts_with(super::manufacture_new_plate::MADE_HERE) && def.parts.iter().all(|p| p.role == PartRole::Base) && def.jaw_sets.is_empty()
+}
+
+/// The bodies of component `id` at the end of the timeline, in its own axes.
+fn bodies_of(s: &Session, id: u64) -> std::result::Result<Vec<Body>, String> {
+    if s.doc.marker.is_some() {
+        return Err("the timeline is rolled back, so it can't be read as it is".into());
+    }
+    if !s.doc.components.iter().any(|c| c.id == id) {
+        return Err("its component is no longer in the design: open the setup and press \"Use the library's copy\" on it".into());
+    }
+    let st = s.model.state();
+    let owners = s.doc.model_body_components(st);
+    let mine: Vec<Body> = st.bodies.iter().zip(owners).filter(|(_, owner)| *owner == id).map(|(b, _)| b.body.clone()).collect();
+    if mine.is_empty() {
+        return Err("its component has no body left".into());
+    }
+    Ok(mine)
+}
+
+/// A digest of the bodies' shapes: the same for the same shapes, whatever they are called.
+fn digest_of(bodies: &[Body]) -> std::result::Result<String, String> {
+    let bodies = bodies.iter().enumerate().map(|(i, body)| ExportBody { name: (i + 1).to_string(), body, color: None }).collect();
+    let product = ExportProduct { name: "piece".into(), bodies, children: Vec::new() };
+    let text =
+        solidcraft_kernel::step_export_products(&[product], 0, &StepHeader::default()).map_err(|e| format!("its component can't be read: {e}"))?;
+    // Without the header, which names the program that wrote it.
+    let shapes = text.split_once("DATA;").map_or(text.as_str(), |(_, shapes)| shapes);
+    Ok(sha256_hex(shapes.as_bytes()))
+}
+
+/// `bodies` as a model read from a file is, named 1, 2 and so on.
+fn as_model(bodies: &[Body]) -> StepImport {
+    let one = |(i, body): (usize, &Body)| ImportedBody {
+        source_item: 0,
+        face_origin: Vec::new(),
+        name: (i + 1).to_string(),
+        common_face_name: None,
+        body: body.clone(),
+        color: None,
+        path: Vec::new(),
+        instance: None,
+        closed: true,
+        file_faces: 0,
+        refused: None,
+        hidden: false,
+        layer: None,
+        material: None,
+    };
+    StepImport {
+        bodies: bodies.iter().enumerate().map(one).collect(),
+        curves: Vec::new(),
+        tree: Vec::new(),
+        warnings: Vec::new(),
+        report: Default::default(),
+        schema: String::new(),
+        system: String::new(),
+        preprocessor: String::new(),
+        description: String::new(),
+        author: String::new(),
+        organization: String::new(),
+        authors: Vec::new(),
+        organizations: Vec::new(),
+        file_name: String::new(),
+        time_stamp: String::new(),
+        authorization: String::new(),
+    }
+}
+
+/// `bodies` kept, and the name they are kept under.
+fn keep(bodies: Vec<Body>) -> std::result::Result<(String, Arc<StepImport>), String> {
+    let same = |k: &Kept| k.bodies.len() == bodies.len() && k.bodies.iter().zip(&bodies).all(|(a, b)| a.same_shape(b));
+    if let Some(found) = PIECES.lock().ok().and_then(|k| k.iter().find(|k| same(k)).map(|k| (k.digest.clone(), k.import.clone()))) {
+        return Ok(found);
+    }
+    let digest = digest_of(&bodies)?;
+    let import = Arc::new(as_model(&bodies));
+    if let Ok(mut kept) = PIECES.lock() {
+        kept.push(Kept { bodies, digest: digest.clone(), import: import.clone() });
+        if kept.len() > KEPT {
+            kept.remove(0);
+        }
+    }
+    Ok((digest, import))
+}
+
+/// Whether `model` is a component of the design's ([`follow`]), not a file of the library's.
+pub(crate) fn is_in_design(model: &ModelRef) -> bool {
+    model.path.starts_with(IN_DESIGN)
+}
+
+/// The names of the bodies that are fixtures of some setup: never its part or its stock, unless a
+/// person picks them.
+pub fn fixture_piece_bodies(s: &Session) -> HashSet<String> {
+    let pieces: HashSet<u64> = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).filter_map(|u| u.piece.as_ref()).map(|p| p.component).collect();
+    if pieces.is_empty() {
+        return HashSet::new();
+    }
+    let st = s.model.state();
+    let owners = s.doc.model_body_components(st);
+    st.bodies.iter().zip(owners).filter(|(_, o)| pieces.contains(o)).map(|(b, _)| b.name.clone()).collect()
+}
+
+/// What `piece`'s component is now, against what came from the library.
+pub fn piece_now(s: &Session, piece: &DesignPiece) -> PieceNow {
+    match bodies_of(s, piece.component).and_then(keep) {
+        Ok((digest, _)) if digest == piece.made => PieceNow::AsInLibrary,
+        Ok(_) => PieceNow::Edited,
+        Err(why) => PieceNow::Lost(why),
+    }
+}
+
+/// Whether `piece`'s component shows in the design now, with any of its bodies.
+pub fn piece_shows(s: &Session, piece: &DesignPiece) -> bool {
+    let st = s.model.state();
+    let owners = s.doc.model_body_components(st);
+    st.bodies.iter().zip(owners).any(|(b, o)| o == piece.component && s.body_visible(&b.name))
+}
+
+/// [`piece_now`]'s answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PieceNow {
+    /// Nobody changed it.
+    AsInLibrary,
+    /// A person changed it in Design.
+    Edited,
+    /// It can't be read, in words.
+    Lost(String),
+}
+
+/// The bodies `model` names, when it is a component of the design ([`follow`]).
+pub(crate) fn kept(model: &ModelRef) -> Option<std::result::Result<Arc<StepImport>, String>> {
+    let digest = model.path.strip_prefix(IN_DESIGN)?;
+    let found = PIECES.lock().ok().and_then(|k| k.iter().find(|k| k.digest == digest).map(|k| k.import.clone()));
+    Some(found.ok_or_else(|| "its component was read too long ago; try again".to_string()))
+}
+
+/// Points every use of `setup` that is a component of the design at that component's bodies.
+///
+/// What a person's change means for the setup goes in its findings: that the piece is not the
+/// library's any more, and a face the setup stands something on that is gone.
+pub(crate) fn follow(s: &Session, setup: &mut Setup) {
+    setup.findings.retain(|f| !matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceFaceGone { .. }));
+    let stood_on: Vec<(String, u32)> = setup.workholding.iter().filter_map(|u| u.config.on.as_ref()).map(|m| (m.fixture.clone(), m.station)).collect();
+    let mut said = Vec::new();
+    for u in &mut setup.workholding {
+        let Some(id) = u.piece.as_ref().map(|p| p.component) else { continue };
+        let read = bodies_of(s, id).and_then(keep);
+        let fixture = u.use_id().to_string();
+        let Some(piece) = u.piece.as_mut() else { continue };
+        if let Ok((digest, import)) = &read
+            && *digest != piece.made
+        {
+            let flat = flat_faces(import);
+            let gone = |at: &Frame| !solidcraft_cam_fixture::on_a_flat_face(at, &flat);
+            said.push(SetupFinding::PieceEdited { fixture: fixture.clone() });
+            // What it stands on the table or on another fixture by: its own bottom.
+            if u.def.mounts.first().is_some_and(gone) {
+                said.push(SetupFinding::PieceFaceGone { fixture: fixture.clone(), point: None });
+            }
+            let mut points: Vec<u32> = stood_on.iter().filter(|(on, _)| *on == fixture).map(|(_, n)| *n).collect();
+            points.sort_unstable();
+            points.dedup();
+            for point in points {
+                let at = (point as usize).checked_sub(1).and_then(|k| u.def.stations.get(k));
+                if at.is_some_and(gone) {
+                    said.push(SetupFinding::PieceFaceGone { fixture: fixture.clone(), point: Some(point) });
+                }
+            }
+        }
+        piece.read = Some(match read {
+            Ok((digest, import)) => {
+                let model = ModelRef { path: format!("{IN_DESIGN}{digest}"), sha256: digest.clone() };
+                let bodies = import.bodies.iter().map(|b| b.name.clone()).collect();
+                let parts = vec![FixturePart { name: "piece".into(), bodies, role: PartRole::Base }];
+                PieceRead::Read {
+                    edited: digest != piece.made,
+                    model: std::mem::replace(&mut u.def.model, model),
+                    parts: std::mem::replace(&mut u.def.parts, parts),
+                }
+            }
+            Err(why) => PieceRead::Lost { why },
+        });
+    }
+    setup.findings.extend(said);
+}
+
+/// The flat faces of `model`'s bodies, each as a point on it and the way it faces.
+fn flat_faces(model: &StepImport) -> Vec<([f64; 3], [f64; 3])> {
+    let of = |b: &Body| (0..b.face_count()).filter_map(|n| face_surface(b, n)).collect::<Vec<_>>();
+    let faces = model.bodies.iter().flat_map(|b| of(&b.body));
+    faces
+        .filter_map(|f| match f {
+            FaceSurface::Plane { normal, point } => {
+                let n = normal.vec();
+                Some(([point.x, point.y, point.z], [n.x, n.y, n.z]))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `u`'s fixture as the library has it, when [`follow`] pointed it at its component and nobody
+/// changed that; `None` when it is a piece of the design's own.
+pub(crate) fn as_in_library(u: &FixtureUse) -> Option<std::borrow::Cow<'_, FixtureDef>> {
+    match u.piece.as_ref().and_then(|p| p.read.as_ref()) {
+        None => Some(std::borrow::Cow::Borrowed(&u.def)),
+        Some(PieceRead::Read { edited: false, model, parts }) => {
+            Some(std::borrow::Cow::Owned(FixtureDef { model: model.clone(), parts: parts.clone(), ..u.def.clone() }))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Makes the setup's own pieces components of the design, moves them where the setup has them now,
+/// and takes out the ones it no longer uses. `before` is its workholding until this step. Part of
+/// the setup's own undo step.
+///
+/// A library that can't be read leaves the fixture drawn from the library, as any other.
+pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[FixtureUse]) -> Result<()> {
+    // Rolled back, the design takes no new component at its end; the next save makes it.
+    if s.doc.marker.is_some() {
+        return Ok(());
+    }
+    take_out(s, before)?;
+    one_each(s, setup_id);
+    let Some(setup) = s.doc.manufacture.setup(setup_id).cloned() else { return Ok(()) };
+    if !setup.workholding.iter().any(|u| u.piece.is_some() || is_kept(&u.def)) {
+        return Ok(());
+    }
+    for (use_id, at) in places(s, &setup) {
+        let Some(u) = setup.workholding.iter().find(|u| u.use_id() == use_id) else { continue };
+        match &u.piece {
+            Some(p) => stand(s, p.component, at),
+            None if is_kept(&u.def) => {
+                let Some(piece) = in_the_design_itself(s, |s| make(s, &u.def, at))? else { continue };
+                let setup = super::manufacture::manufacture(s).setup_mut(setup_id);
+                let mine = setup.and_then(|x| x.workholding.iter_mut().find(|x| x.use_id() == use_id));
+                mine.ok_or_else(|| bad(cmd, "the fixture went away while its component was made"))?.piece = Some(piece);
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// Takes the components of `gone`'s pieces out of the design, those no setup uses any more. One a
+/// person changed is theirs: it stays.
+pub(crate) fn take_out(s: &mut Session, gone: &[FixtureUse]) -> Result<()> {
+    for piece in gone.iter().filter_map(|u| u.piece.as_ref()) {
+        let used = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).filter_map(|u| u.piece.as_ref()).any(|p| p.component == piece.component);
+        if !used && piece_now(s, piece) == PieceNow::AsInLibrary {
+            s.execute("component.delete", &json!({ "component": piece.component }))?;
+        }
+    }
+    Ok(())
+}
+
+/// One component is one fixture of one setup: a use of `setup_id` naming a component another use
+/// has gets its own.
+fn one_each(s: &mut Session, setup_id: &str) {
+    let mut taken: HashSet<u64> =
+        s.doc.manufacture.setups.iter().filter(|x| x.id != setup_id).flat_map(|x| &x.workholding).filter_map(|u| u.piece.as_ref()).map(|p| p.component).collect();
+    let Some(setup) = s.doc.manufacture.setup(setup_id) else { return };
+    let twice: Vec<usize> = (0..setup.workholding.len()).filter(|&i| setup.workholding[i].piece.as_ref().is_some_and(|p| !taken.insert(p.component))).collect();
+    if twice.is_empty() {
+        return;
+    }
+    if let Some(setup) = super::manufacture::manufacture(s).setup_mut(setup_id) {
+        for i in twice {
+            setup.workholding[i].piece = None;
+        }
+    }
+}
+
+/// Where the setup has each of its fixtures, in the design. None that can't be placed.
+fn places(s: &Session, setup: &Setup) -> Vec<(String, [[f64; 4]; 4])> {
+    let stock_box = super::manufacture_toolpath::fixture_stock_box(s, setup);
+    let Ok(placed) = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stock_box) else { return Vec::new() };
+    let to_design = frame_matrix(&Frame { origin: setup.wcs.origin, x_axis: setup.wcs.x_axis, z_axis: setup.wcs.z_axis });
+    placed.fixtures.iter().map(|f| (f.id.clone(), super::manufacture_fixture_keepout::then(&frame_matrix(&f.frame), &to_design))).collect()
+}
+
+/// `setup` with the pieces whose component stands somewhere else than the setup has them said in
+/// its findings: a person moved it, or what the fixture follows moved.
+pub(crate) fn with_elsewhere(s: &Session, mut setup: Setup) -> Setup {
+    if setup.workholding.iter().all(|u| u.piece.is_none()) {
+        return setup;
+    }
+    let near = |a: &[[f64; 4]; 4], b: &[[f64; 4]; 4]| a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-3);
+    let mut said = Vec::new();
+    for (use_id, at) in places(s, &setup) {
+        let piece = setup.workholding.iter().find(|u| u.use_id() == use_id).and_then(|u| u.piece.as_ref());
+        let Some(piece) = piece else { continue };
+        let there = only_place(s, piece.component).map(|o| o.transform);
+        if there.is_some_and(|there| !near(&there, &at)) {
+            said.push(SetupFinding::PieceElsewhere { fixture: use_id });
+        }
+    }
+    setup.findings.extend(said);
+    setup
+}
+
+/// The one place `component` has in the design; `None` when it has none or several.
+fn only_place(s: &Session, component: u64) -> Option<&solidcraft_doc::Occurrence> {
+    let mut all = s.doc.occurrences.iter().filter(|o| o.component == component);
+    let one = all.next()?;
+    all.next().is_none().then_some(one)
+}
+
+/// Runs `make` with the design itself active, whichever component is.
+fn in_the_design_itself<T>(s: &mut Session, make: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+    let was = (std::mem::take(&mut s.active_component), s.active_occurrence_path.take());
+    let made = make(s);
+    (s.active_component, s.active_occurrence_path) = was;
+    made
+}
+
+/// Moves the component's one place in the design to `at`.
+fn stand(s: &mut Session, component: u64, at: [[f64; 4]; 4]) {
+    let Some(id) = only_place(s, component).filter(|o| o.transform != at).map(|o| o.id) else { return };
+    if let Some(o) = s.doc_mut().occurrences.iter_mut().find(|o| o.id == id) {
+        o.transform = at;
+    }
+}
+
+/// `def` brought in from the library as a component standing at `at`, hidden: the setup draws it.
+fn make(s: &mut Session, def: &FixtureDef, at: [[f64; 4]; 4]) -> Result<Option<DesignPiece>> {
+    let Some(folder) = s.cam_fixture_folder.clone() else { return Ok(None) };
+    let folder = Path::new(&folder);
+    // Held to its hash first, so what comes in is what the setup's copy names.
+    if read_model_for_picture(folder, &def.model).is_none() {
+        return Ok(None);
+    }
+    let rows: Vec<Vec<f64>> = (0..4).map(|r| (0..4).map(|c| at[c][r]).collect()).collect();
+    let file = folder.join(&def.model.path);
+    let made = s.execute("file.insert_step", &json!({"path": file, "name": def.name, "link": false, "flatten": true, "matrix": rows, "tolerance": 1e-6}))?;
+    let Some(component) = made["component"].as_u64() else { return Ok(None) };
+    let Ok((digest, _)) = bodies_of(s, component).and_then(keep) else { return Ok(None) };
+    s.execute("browser.visibility", &json!({ "items": made["bodies"], "visible": false }))?;
+    Ok(Some(DesignPiece { component, made: digest, read: None }))
+}
+
+#[cfg(test)]
+#[path = "manufacture_fixture_piece_tests.rs"]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests;

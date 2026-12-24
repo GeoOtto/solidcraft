@@ -91,6 +91,7 @@ fn a_joined_vise_goes_with_the_part_and_the_stock() {
             idle: false,
             group: None,
             joined: Some(joint),
+            piece: None,
         };
         let id = setup(s).id.clone();
         run(s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
@@ -144,7 +145,7 @@ fn jaws_joined_past_the_stock_are_said_in_the_form_and_the_vise_is_still_drawn()
     let to = ZeroPick::Stock { geometry: ZeroGeometry::Point { name: "+x-y+z".into() } };
     let joint = StockJoint { point: JawPoint::default(), to, at: [0.0; 3], near: None, offset: [500.0, 0.0], keep_grip: true, across: None };
     let u =
-        FixtureUse { id: String::new(), def: vise(&hash), config: plain(), at: None, offset: None, idle: false, group: None, joined: Some(joint) };
+        FixtureUse { id: String::new(), def: vise(&hash), config: plain(), at: None, offset: None, idle: false, group: None, joined: Some(joint), piece: None };
     let made = super::super::manufacture_pick::preview(&s, &json!({"setup": setup(&s).id, "workholding": [u]})).unwrap();
     assert!(matches!(made.joined.as_slice(), [SetupFinding::JointMisses { miss: JointMiss::PastEnd { .. }, .. }]), "{:?}", made.joined);
     assert!(made.made.is_some());
@@ -180,7 +181,7 @@ fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
     let mut s = job();
     let t = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap();
     let joined = Some(StockJoint { point: JawPoint::default(), to: t.to, at: t.at, near: Some(t.near), offset: [0.0; 2], keep_grip: false, across: None });
-    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
+    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined, piece: None };
     let id = setup(&s).id.clone();
     run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
     let front = json!({"on": "stock", "geometry": {"kind": "face", "name": "-y"}});
@@ -225,6 +226,7 @@ fn two_vises_hold_one_part_each_at_its_own_corner() {
         offset: None,
         idle: false,
         group: None,
+        piece: None,
         joined: Some(StockJoint {
             point: JawPoint::default(),
             to: ZeroPick::Stock { geometry: ZeroGeometry::Point { name: corner.into() } },
@@ -254,7 +256,7 @@ fn a_new_setups_zero_on_a_vise_joined_from_another_zero_is_the_vises_own() {
     let mut s = job();
     let to = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap().to;
     let joined = Some(StockJoint { point: JawPoint::default(), to, at: [-300.0, 70.0, 25.0], near: None, offset: [0.0; 2], keep_grip: false, across: None });
-    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
+    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined, piece: None };
     let front = json!({"on": "stock", "geometry": {"kind": "face", "name": "-y"}});
     let picks = json!([on_vise("center"), front, on_vise("bed")]);
     run(&mut s, "cam.setup.create", json!({"workholding": [u], "wcs": {"origin_at": {"at": "picks", "picks": picks}}}));
@@ -274,7 +276,7 @@ fn a_hole_joint_keeps_its_height_when_the_place_sent_is_from_another_zero() {
         Some(StockJoint { point: JawPoint::default(), to: t.to, at: [7.0, 8.0, 900.0], near: Some(t.near), offset: [0.0; 2], keep_grip: false, across: None });
     let dir = folder();
     let def = vise(&write_vise(dir.path()));
-    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
+    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined, piece: None };
     let id = setup(&s).id.clone();
     run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
     let at = joined_at(setup(&s))[0].1;
@@ -291,7 +293,7 @@ fn jaws_past_a_body_stock_are_said_with_the_setups_warnings() {
     let joined = Some(StockJoint { point: JawPoint::default(), to: to.to, at: to.at, near: Some(to.near), offset: [900.0, 0.0], keep_grip: true, across: None });
     let mut su = setup(&s).clone();
     su.stock = Stock::Body { body: "Part".into(), also: vec![] };
-    su.workholding = vec![FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined }];
+    su.workholding = vec![FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined, piece: None }];
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
     let now = with_misses(&s, follow(&s, setup(&s)).into_owned());
     assert!(now.findings.iter().any(|f| matches!(f, SetupFinding::JointMisses { miss: JointMiss::PastEnd { .. }, .. })), "{:?}", now.findings);
@@ -312,7 +314,7 @@ fn jaw_and_stock_heights_are_said_with_the_setups_warnings() {
         let mut config = plain();
         config.grip = Some(grip);
         su.workholding =
-            vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None }];
+            vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None }];
         let now = crate::cmd::manufacture_stock_holding::with_heights(&job(), su.clone());
         crate::cmd::manufacture_output::setup_lines(&now, solidcraft_cam_sheet::DisplayUnits::Inches)
     };
@@ -334,7 +336,7 @@ fn a_join_that_would_push_the_stock_into_the_bed_keeps_the_grips_height() {
     let Stock::Box { min, max, .. } = &mut su.stock else { panic!("a box") };
     (min[2], max[2]) = (-90.0, 0.0);
     let (low, high) = (*min, *max);
-    su.workholding = vec![FixtureUse { id: "v".into(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined: None }];
+    su.workholding = vec![FixtureUse { id: "v".into(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None }];
     let corner = |name: &str, at: Point| JointTarget {
         to: ZeroPick::Stock { geometry: ZeroGeometry::Point { name: name.into() } },
         at,

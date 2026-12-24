@@ -666,7 +666,9 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
 
 pub(crate) fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, None);
-    let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
+    // A fixture that is a component of the design is never taken for the part.
+    let fixtures = solidcraft_engine::cmd::manufacture_fixture_piece::fixture_piece_bodies(&app.session);
+    let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b) && !fixtures.contains(b));
     place.earlier = earlier_setups(program, None);
     SetupForm {
         editing: None,

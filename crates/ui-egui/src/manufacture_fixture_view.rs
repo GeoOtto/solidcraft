@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+use solidcraft_engine::cmd::manufacture_fixture_piece::piece_shows;
 use solidcraft_engine::cmd::manufacture_fixture_solids::StockBox;
 use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_with_part};
 use solidcraft_engine::cmd::manufacture_soft_jaws;
@@ -185,6 +186,9 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
             {
                 setup.workholding = now;
             }
+            if setup.workholding.iter().any(|u| u.piece.is_some()) {
+                setup = followed(app, setup);
+            }
             return Some((setup, stock_box));
         }
         let mut setup = mfg.setup(f.editing.as_deref()?)?.clone();
@@ -198,11 +202,12 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
     setup.map(|s| (followed(app, s), None))
 }
 
-/// `setup` with its joined vises where the points they are joined to are now. Kept till the design
+/// `setup` with its joined vises where the points they are joined to are now, and its pieces that
+/// are components of the design as they are there. Kept till the design
 /// or the setup changes: this is asked every frame.
 fn followed(app: &SolveApp, setup: Setup) -> Setup {
     static KEPT: Mutex<Option<(String, Setup)>> = Mutex::new(None);
-    if setup.workholding.iter().all(|u| u.joined.is_none()) {
+    if setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none()) {
         return setup;
     }
     let key = serde_json::to_string(&(app.session.document_id.to_string(), app.session.doc_revision(), &setup)).ok();
@@ -328,12 +333,21 @@ fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
     SHOWN.lock().ok().and_then(|s| s.clone())
 }
 
-/// The fixtures (use ids) hidden one by one with the eye on their card in the open setup form.
-fn hidden_pieces(app: &SolveApp) -> &[String] {
-    match app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id)).and_then(|w| w.form.as_ref()) {
-        Some(Form::Setup(f)) => &f.workholding.hidden,
-        _ => &[],
+/// The fixtures (use ids) not drawn here: hidden one by one with the eye on their card in the open
+/// setup form, and those whose component shows in the design, which would be drawn twice.
+fn hidden_pieces(app: &SolveApp) -> Vec<String> {
+    let mut out = match app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id)).and_then(|w| w.form.as_ref()) {
+        Some(Form::Setup(f)) => f.workholding.hidden.clone(),
+        _ => Vec::new(),
+    };
+    // Only a design with such a piece pays for the setup drawn now.
+    if app.session.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).any(|u| u.piece.is_some())
+        && let Some((setup, _)) = shown_setup(app)
+    {
+        let shows = |u: &&FixtureUse| u.piece.as_ref().is_some_and(|p| piece_shows(&app.session, p));
+        out.extend(setup.workholding.iter().filter(shows).map(|u| u.use_id().to_string()));
     }
+    out
 }
 
 /// What the model scene's fixtures depend on, for its cache key.
@@ -342,7 +356,7 @@ pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8, Vec<String>) {
     if hidden {
         return (true, 0, 0, Vec::new());
     }
-    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app), hidden_pieces(app).to_vec())
+    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app), hidden_pieces(app))
 }
 
 /// The shown setup's fixtures into the model scene: their triangles shaded in a muted grey, their

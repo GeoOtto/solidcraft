@@ -118,7 +118,7 @@ fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
-    FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None }
+    FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None }
 }
 
 /// 80 x 60 x 30 stock, its top at Z 0, its corner at the WCS origin.
@@ -575,7 +575,7 @@ fn parallels_run_the_jaws_width_past_a_short_stock() {
 }
 
 fn used_as(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> FixtureUse {
-    FixtureUse { id: id.into(), def, config, at, offset: None, idle: false, group: None, joined: None }
+    FixtureUse { id: id.into(), def, config, at, offset: None, idle: false, group: None, joined: None, piece: None }
 }
 
 #[test]
@@ -718,6 +718,7 @@ fn a_centering_vise_moves_both_jaws_half_each_and_centers_the_stock() {
         idle: false,
         group: None,
         joined: None,
+        piece: None,
     };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Body"), [0.0, 0.0, 0.0], X);
@@ -900,6 +901,7 @@ fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
         idle: false,
         group: None,
         joined: None,
+        piece: None,
     };
     let q = place(&[idle], &stock(), None).unwrap();
     assert!(q.findings.is_empty() && q.fixtures[0].jaw_set.is_none(), "{q:?}");
@@ -1067,6 +1069,7 @@ fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do
         idle: false,
         group: None,
         joined: None,
+        piece: None,
     };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Fixed"), [0.0, 35.0, 0.0], X);

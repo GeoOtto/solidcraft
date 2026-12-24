@@ -121,7 +121,7 @@ impl Default for FixtureKeepout {
 }
 
 /// `a` then `b` (column-major, as [`super::manufacture_fixture_solids::frame_matrix`] makes).
-fn then(a: &[[f64; 4]; 4], b: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
+pub(super) fn then(a: &[[f64; 4]; 4], b: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
     std::array::from_fn(|col| std::array::from_fn(|row| (0..4).map(|k| b[k][row] * a[col][k]).sum()))
 }
 
