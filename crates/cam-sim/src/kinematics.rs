@@ -115,7 +115,8 @@ pub fn check_travel(machine: &Machine, kinematics: &dyn MachineKinematics, poses
                     depth: 0.0,
                     at: tip,
                     within_erosion: false,
-                    in_cut_skin: false, in_earlier_cut_skin: false,
+                    in_cut_skin: false,
+                    in_earlier_cut_skin: false,
                     went_in: false,
                 });
                 continue;
@@ -140,7 +141,8 @@ pub fn check_travel(machine: &Machine, kinematics: &dyn MachineKinematics, poses
                     depth: over,
                     at: tip,
                     within_erosion: false,
-                    in_cut_skin: false, in_earlier_cut_skin: false,
+                    in_cut_skin: false,
+                    in_earlier_cut_skin: false,
                     went_in: false,
                 };
                 let slot = found.entry((pose.move_index, axis_def.address)).or_insert(event);

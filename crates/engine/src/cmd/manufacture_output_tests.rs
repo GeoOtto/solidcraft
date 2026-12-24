@@ -2007,7 +2007,8 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         depth: 2.54,
         at: [0.0; 3],
         within_erosion: false,
-        in_cut_skin: false, in_earlier_cut_skin: false,
+        in_cut_skin: false,
+        in_earlier_cut_skin: false,
         went_in: false,
     };
     let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
@@ -2033,7 +2034,8 @@ fn rapids_that_may_touch_fold_into_a_line_that_says_rapid() {
         depth: 0.1,
         at: [0.0; 3],
         within_erosion: false,
-        in_cut_skin: false, in_earlier_cut_skin: false,
+        in_cut_skin: false,
+        in_earlier_cut_skin: false,
         went_in: false,
     };
     let lines = (3..6).map(|m| (issue_of("op", "Slot", &e(m), DisplayUnits::Inches), false)).collect();

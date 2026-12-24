@@ -582,7 +582,7 @@ impl OwnCuts<'_> {
         // What this setup cut was certainly there only where the first stock was: asked apart.
         let earlier = match self.origin.certain {
             Some(_) if own => true,
-            Some(stock) => self.in_skin_since(First { stock, padded: 0.0, certain: Some(stock) }, strip, k, cutter, tip, axis, part),
+            Some(stock) => self.in_skin_since(First { stock, padded: 0.0, certain: Some(stock), shaped: true }, strip, k, cutter, tip, axis, part),
             None => false,
         };
         Skin { own, earlier }
