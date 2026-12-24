@@ -200,11 +200,31 @@ impl DexelStock {
     /// is in the ring; with `pad` the cell's half diagonal (cell/√2), when any point of its cell
     /// may be (its centre within `pad` of the ring), so the columns hold all the material.
     pub(crate) fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64, pad: f64) -> Result<DexelStock, SimError> {
+        DexelStock::round_in(center, radius, inner, z_min, z_max, cell, pad, None)
+    }
+
+    /// [`DexelStock::round`], of the piece of it between two corners across X and Y alone.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn round_in(
+        center: [f64; 3],
+        radius: f64,
+        inner: f64,
+        z_min: f64,
+        z_max: f64,
+        cell: f64,
+        pad: f64,
+        window: Option<([f64; 2], [f64; 2])>,
+    ) -> Result<DexelStock, SimError> {
         let radius = crate::positive("radius", radius)?;
         if !(z_min.is_finite() && z_max.is_finite() && z_max > z_min) {
             return Err(SimError::Stock(format!("the round stock's Z extent {z_min} to {z_max} is empty")));
         }
-        let mut s = DexelStock::grid([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius], cell, z_max)?;
+        let (mut min, mut max) = ([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius]);
+        if let Some((lo, hi)) = window {
+            min = [min[0].max(lo[0]), min[1].max(lo[1])];
+            max = [max[0].min(hi[0]), max[1].min(hi[1])];
+        }
+        let mut s = DexelStock::grid(min, max, cell, z_max)?;
         for j in 0..s.ny {
             for i in 0..s.nx {
                 let (x, y) = s.center(i, j);
@@ -1087,6 +1107,50 @@ impl Strip<'_> {
                 let (ex, ey) = (x - a.x, y - a.y);
                 let t = if l2 > 1e-24 { ((ex * dx + ey * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
                 if (ex - t * dx).powi(2) + (ey - t * dy).powi(2) <= radius * radius {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether the pieces `part` accepts, standing straight up on the tip all along a straight
+    /// span, meet none of the strip's material: their exact sweep ([`Sweep`]) against each column.
+    /// It holds every pose between the ends, so where this is `true` [`Strip::overlap`] finds
+    /// nothing at any of them; `false` where they do, or only just touch.
+    pub(crate) fn clear_swept(&mut self, cutter: &Cutter, a: Vec3, b: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> bool {
+        let up = Vec3::Z;
+        let (Some(low_a), Some(low_b)) = (cutter.lowest_z(a, up, part), cutter.lowest_z(b, up, part)) else { return true };
+        let low = low_a.min(low_b) - 1e-6;
+        if low >= self.g.top {
+            return true;
+        }
+        let radius = cutter.max_radius(part) + 1e-5;
+        let wide = Vec3::new(radius, radius, 0.0);
+        let Some((i0, i1, j0, j1)) = self.g.range(a.min(b) - wide, a.max(b) + wide, self.rows()) else { return true };
+        let sweep = Sweep::new(cutter, a, b, up, part);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let l2 = dx * dx + dy * dy;
+        let mut cut = Vec::new();
+        let mut live = Vec::new();
+        let mut read = None;
+        for j in j0..=j1 {
+            let tile_row = (j - self.j0) / TILE;
+            if read != Some(tile_row) {
+                read = Some(tile_row);
+                Tops::live(&mut self.tops.as_mut(), self.columns, tile_row, (i0, i1), low, true, &mut live);
+            }
+            for i in live.iter().flat_map(|&(a, b)| a..=b) {
+                let Some(column) = self.column(i, j).filter(|c| c.last().is_some_and(|top| top.1 > low)) else { continue };
+                let (x, y) = self.g.center(i, j);
+                let (ex, ey) = (x - a.x, y - a.y);
+                let t = if l2 > 1e-24 { ((ex * dx + ey * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                if (ex - t * dx).powi(2) + (ey - t * dy).powi(2) > radius * radius {
+                    continue;
+                }
+                sweep.column(x, y, &mut cut);
+                // Ten times finer than an overlap counts from: rounding never hides one.
+                if cut.iter().any(|&(c0, c1)| column.iter().any(|&(m0, m1)| c1.min(m1) - c0.max(m0) > 1e-10)) {
                     return false;
                 }
             }
