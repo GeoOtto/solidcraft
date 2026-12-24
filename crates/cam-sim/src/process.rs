@@ -582,9 +582,9 @@ impl Obstacle for Grown<'_> {
 ///
 /// Only what can be certain is answered, by operation in program order; the rest is left as the
 /// Conservative run has it. Nothing is answered for a setup that starts from an earlier setup's
-/// stock, nor below the top of a dovetail tenon, and the run ends at the first operation that is
-/// tilted (its cuts are sampled, which can leave material the tool really took) or that cannot be
-/// simulated, and at the first move that could not be followed. `None` when `cancel` answered.
+/// stock, nor below the top of a dovetail tenon, and the run ends at the first operation that turns
+/// the tool while it cuts (that cut is sampled, which can leave material the tool really took; one
+/// that only stands tilted is cut exactly) or that cannot be simulated, and at the first move that could not be followed. `None` when `cancel` answered.
 ///
 /// # Errors
 /// [`SimError`] for a stock that cannot be made at `cell`, or an `inside` that is not a length.
@@ -690,16 +690,20 @@ fn closer_windows(
     let mut windows: Vec<Window> = Vec::new();
     for op in &setup.operations {
         let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &frame) else { break };
-        if !stands_along_z(&tp) {
+        if turns_while_cutting(&tp) {
             break;
         }
         let Some(moves) = asked.get(&op.toolpath.operation).filter(|m| !m.is_empty()) else { continue };
         let Ok(cutter) = Cutter::from_tool(op.tool) else { break };
-        let r = cutter.max_radius(|_| true) + cell;
+        let (wide, long) = (cutter.max_radius(|_| true) + cell, cutter.length());
         let Ok((spans, _)) = spans_through(&tp, None, chord) else { break };
         let mut last: Option<(usize, Window)> = None;
         for s in spans.iter().filter(|s| moves.contains(&s.move_index)) {
-            let w = Window { lo: [s.from.x.min(s.to.x) - r, s.from.y.min(s.to.y) - r], hi: [s.from.x.max(s.to.x) + r, s.from.y.max(s.to.y) + r] };
+            // The tip's way and the tool's top's: a tool that turns can lean anywhere between.
+            let r = if s.fixed_axis() { wide } else { wide + long };
+            let ends = [s.from, s.to, s.from + s.axis_from * long, s.to + s.axis_to * long];
+            let (lo, hi) = ends.iter().skip(1).fold((s.from, s.from), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+            let w = Window { lo: [lo.x - r, lo.y - r], hi: [hi.x + r, hi.y + r] };
             last = Some(match last {
                 Some((m, l)) if m == s.move_index => (m, l.with(&w)),
                 Some((_, l)) => {
@@ -804,8 +808,8 @@ fn sure_hits_in(
             return Ok(None);
         }
         let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &stock.frame) else { break };
-        // Along the stock's Z the cuts are exact at each column.
-        if !stands_along_z(&tp) {
+        // At any one tilt the cuts are exact at each column.
+        if turns_while_cutting(&tp) {
             break;
         }
         let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
@@ -825,11 +829,10 @@ fn sure_hits_in(
     Ok(Some(out))
 }
 
-/// Whether the tool stands along the stock's Z on every move of a toolpath brought into the
-/// stock's frame ([`into_stock`]).
-fn stands_along_z(tp: &Toolpath) -> bool {
-    let plane = tp.work_plane.is_none_or(|(_, _, z)| (z[0].abs() + z[1].abs()) < 1e-9 && z[2] > 0.0);
-    plane && tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0)
+/// Whether the tool turns on any feed move of a toolpath brought into the stock's frame
+/// ([`into_stock`]): such a move is cut pose by pose. One that cannot be followed counts.
+fn turns_while_cutting(tp: &Toolpath) -> bool {
+    spans_through(tp, None, SimOptions::default().chord_tol).map_or(true, |(spans, _)| spans.iter().any(|s| !s.rapid && !s.fixed_axis()))
 }
 
 /// A toolpath moved into a stock's frame: its moves are unchanged and its work plane becomes the

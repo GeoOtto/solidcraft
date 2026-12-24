@@ -4445,17 +4445,85 @@ fn a_closer_look_keeps_to_where_the_moves_pass() {
 }
 
 #[test]
-fn nothing_is_sure_past_a_tilted_operation_or_on_another_setups_stock() {
+fn nothing_is_sure_past_an_operation_that_turns_or_on_another_setups_stock() {
     let tool = flat(10.0);
     let into = || named("into", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -4.0])]);
     assert_eq!(sure_in_a_plate(plate(), 1.0, &[(into(), tool.clone())]).len(), 1);
-    // A cut in a side plane first: what it leaves is sampled.
-    let mut side = named("side", vec![rapid([0.0, 0.0, 20.0]), line([0.0, 0.0, -2.0])]);
-    side.work_plane = side_plane();
-    assert!(sure_in_a_plate(plate(), 1.0, &[(side, tool.clone()), (into(), tool.clone())]).is_empty());
+    // The tool turns while it cuts first: what that leaves is sampled.
+    let mut turn = named("turn", vec![rapid([0.0, 0.0, 20.0]), line([0.0, 0.0, -2.0])]);
+    turn.moves[1].axis = [0.0, 0.6, 0.8];
+    assert!(sure_in_a_plate(plate(), 1.0, &[(turn, tool.clone()), (into(), tool.clone())]).is_empty());
     let from = SetupStockKind::FromSetup { setup: "op0".into(), cuts: Vec::new() };
     assert!(sure_in_a_plate(from, 1.0, &[(into(), tool)]).is_empty());
 }
+
+/// Tilted work planes on the plate, each with a slot along X its tool can cut: leaning 30° each
+/// way, in at the front side, and from below.
+fn tilted_planes() -> [(&'static str, ([f64; 3], [f64; 3], [f64; 3])); 4] {
+    let (s, c) = (PI / 6.0).sin_cos();
+    [
+        ("30 forward", ([50.0, 20.0, 0.0], [1.0, 0.0, 0.0], [0.0, -s, c])),
+        ("30 back", ([50.0, 20.0, 0.0], [1.0, 0.0, 0.0], [0.0, s, c])),
+        ("side", ([50.0, 0.0, -5.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0])),
+        ("below", ([50.0, 20.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0])),
+    ]
+}
+
+#[test]
+fn a_tilted_toolpaths_rub_is_sure_and_its_own_cut_is_not() {
+    // Verify Vera (2026-12-24): the closer look stopped at the first tilted toolpath.
+    let tool = flat(6.0);
+    for (what, plane) in tilted_planes() {
+        let back = |rub: f64| {
+            let mut t = named(
+                "slot",
+                vec![
+                    rapid([-70.0, 0.0, 30.0]),
+                    rapid([-70.0, 0.0, -4.0]),
+                    line([70.0, 0.0, -4.0]),
+                    rapid([70.0, 0.0, 30.0]),
+                    rapid([70.0, rub, 30.0]),
+                    rapid([70.0, rub, -4.0]),
+                    rapid([-70.0, rub, -4.0]),
+                ],
+            );
+            t.work_plane = Some(plane);
+            t
+        };
+        for cell in [1.0, 2.0] {
+            let seen = closer_in(plate(), cell, &[(back(0.762), tool.clone())]);
+            assert!(seen.iter().any(|(_, events)| events.iter().any(|e| e.move_index == 6)), "{what}: {seen:?}");
+            for rub in [0.0, 0.02] {
+                for look in [closer_in, sure_in_a_plate] {
+                    let clear = look(plate(), cell, &[(back(rub), tool.clone())]);
+                    assert!(clear.is_empty(), "{what}, {rub}: {clear:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn what_a_tilted_toolpath_cut_is_known_to_the_one_after_it() {
+    let (tool, thin) = (flat(6.0), flat(3.0));
+    for (what, plane) in tilted_planes() {
+        let mut slot = named("slot", vec![rapid([-70.0, 0.0, 30.0]), rapid([-70.0, 0.0, -4.0]), line([70.0, 0.0, -4.0])]);
+        slot.work_plane = Some(plane);
+        // A thinner tool back down the middle of the slot, and one beside it.
+        let after = |y: f64| {
+            let mut t = named("after", vec![rapid([-70.0, y, 30.0]), rapid([-70.0, y, -3.9]), rapid([70.0, y, -3.9])]);
+            t.work_plane = Some(plane);
+            t
+        };
+        let ops = |y: f64| [(slot.clone(), tool.clone()), (after(y), thin.clone())];
+        for look in [closer_in, sure_in_a_plate] {
+            assert!(look(plate(), 1.0, &ops(0.0)).is_empty(), "{what}");
+            let hit = look(plate(), 1.0, &ops(3.0));
+            assert!(hit.len() == 1 && hit[0].0 == "after", "{what}: {hit:?}");
+        }
+    }
+}
+
 #[test]
 fn a_drills_point_counts_in_how_deep_it_goes() {
     // The home PC, 2026-12-22 (SurfCAM row 196): a drill rapid .2559 below the plate's top read
