@@ -1259,7 +1259,8 @@ impl Strip<'_> {
                 let (ex, ey) = (x - a.x, y - a.y);
                 let t = if l2 > 1e-24 { ((ex * dx + ey * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
                 // A tool standing straight up or down meets nothing beyond its radius.
-                if upright && (ex - t * dx).powi(2) + (ey - t * dy).powi(2) > radius * radius {
+                let (ox, oy) = (ex - t * dx, ey - t * dy);
+                if upright && ox * ox + oy * oy > radius * radius {
                     continue;
                 }
                 sweep.column(x, y, &mut cut);
