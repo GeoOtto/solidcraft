@@ -781,6 +781,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let draft = match (&w.form, w.live_on) {
         (Some(Form::Operation(f)), true) => {
             w.live.wait = f.wait_for_heights();
+            w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
             Some(f.draft(&app.session.doc, &program))
         }
         _ => None,

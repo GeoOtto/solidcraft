@@ -449,6 +449,24 @@ fn a_folder_that_is_not_there_still_answers_and_says_so() {
     let o = op(&mut s, &id);
     assert_eq!((num(&o["spindle_rpm"]), num(&o["cutting_feed"])), (8888.0, 700.0));
 
+    // A form's Save fills from the reading it shows, without looking at the drive again: with the
+    // folder just gone it is still the shop's row. One reading is kept for the whole program, so
+    // another test's folder may take its place in between: tried again then.
+    let from_reading = (0..50).any(|_| {
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::write(std::path::Path::new(&gone).join("shop-feeds.json"), MADE_UP).unwrap();
+        let read = create(&mut s, json!({"feeds_folder": gone.clone()}));
+        let shown = num(&op(&mut s, &read)["spindle_rpm"]);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let id = create(
+            &mut s,
+            json!({"feeds_folder": gone.clone(), "feeds_folder_as_read": true, "spindle_rpm": shown, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all.clone()}),
+        );
+        let o = op(&mut s, &id);
+        num(&o["spindle_rpm"]) == shown && from(&o, "spindle_rpm").as_deref() == Some("shop_row")
+    });
+    assert!(from_reading);
+
     // A caller that says the folder is away gets the built-in values, marked, unread.
     let away =
         json!({"feeds_folder": gone, "feeds_folder_away": true, "spindle_rpm": 7777.0, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all});
