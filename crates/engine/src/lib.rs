@@ -1154,6 +1154,9 @@ pub(crate) struct SketchEntry {
     pub(crate) last_capture_state:
         Option<(std::collections::BTreeMap<u64, solidcraft_doc::Mat>, std::collections::BTreeMap<u64, solidcraft_doc::CapturedJoint>)>,
     pub(crate) visibility: Visibility,
+    /// The part before the sketch was opened, where stock follows it: what the finished sketch
+    /// changed is told by it.
+    pub(crate) part: Option<Arc<solidcraft_doc::ModelState>>,
 }
 
 /// A copy of a session that evaluates commands ahead of it ([`Session::ahead`]), and the
@@ -1519,6 +1522,9 @@ pub struct Session {
     sketch_finish_events: std::collections::VecDeque<SketchFinishEvent>,
     sketch_finish_sequence: u64,
     sketch_finish_pending: bool,
+    /// The part before a finished sketch or an edit still to be evaluated, for the stock that
+    /// follows it once it is.
+    pub(crate) part_was: Option<Arc<solidcraft_doc::ModelState>>,
     /// The commands that leave the evaluation of their change to the next command that reads
     /// the model: a standard part's drawing commands while `parts.insert` or `parts.resize`
     /// builds it. None otherwise.
@@ -2742,6 +2748,7 @@ impl Session {
             sketch_finish_events: Default::default(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
+            part_was: None,
             leaves_evaluation: &[],
             sketch_by_person: None,
             edit_source_sketch: None,
@@ -5211,19 +5218,25 @@ impl Session {
 
     /// Sizes the stock that follows the part again; it changes no geometry. `before` is the design
     /// as it was before the change, where that is known: only setups whose part it changed are
-    /// looked at.
-    fn follow_part_stock(&mut self, before: Option<&solidcraft_doc::ModelState>) {
+    /// looked at. An edit left to be evaluated later is followed then.
+    fn follow_part_stock(&mut self, before: Option<Arc<solidcraft_doc::ModelState>>) {
+        let was = self.part_was.take();
+        if self.deferred_dirty {
+            self.part_was = was.or(before);
+            return;
+        }
         let previous = self.doc.clone();
-        if cmd::manufacture_stock_follow::follow_part(self, before) {
+        if cmd::manufacture_stock_follow::follow_part(self, before.or(was).as_deref()) {
             self.refresh_render(&previous);
         }
     }
 
-    /// [`Session::follow_part_stock`] for a finished sketch, once it is evaluated: the stock goes
-    /// into the sketch's own undo step. A design saved in between stays saved.
+    /// [`Session::follow_part_stock`] for a finished sketch or an edit evaluated only now: the stock
+    /// goes into the change's own undo step. A design saved in between stays saved.
     pub(crate) fn follow_finished_sketch(&mut self) {
+        let was = self.part_was.take();
         if self.is_dirty() {
-            self.follow_part_stock(None);
+            self.follow_part_stock(was);
         }
     }
 
@@ -5907,11 +5920,8 @@ impl Session {
         // frames rely on `Arc::make_mut` updating `ModelState` in place (strong=1, weak=0).
         // The part as it was, for the stock that follows it. A sketch being edited has the history
         // rolled back, and a drag has moved the part already: what is built then is not it.
-        let whole =
-            self.doc.marker.is_none() && self.active_sketch.is_none() && !self.live_drag && !self.model.is_stale() && !self.sketch_finish_pending;
-        let part_before = (track_copy_appearances && whole && !spec.id.starts_with("cam.") && cmd::manufacture_stock_follow::any_follows(&self.doc))
-            .then(|| self.world_state().ok())
-            .flatten();
+        let part_before =
+            (track_copy_appearances && !spec.id.starts_with("cam.")).then(|| cmd::manufacture_stock_follow::part_to_follow(self)).flatten();
         let before_state = track_copy_appearances.then(|| self.model.state());
         let previous_copies = if track_copy_appearances { self.snapshot_copy_bodies() } else { std::collections::HashMap::new() };
         // Undo, redo, a rolled-back batch or a cancelled sketch may have put back a design with an
@@ -6164,7 +6174,7 @@ impl Session {
                         // is followed once it is.
                         let part_may_change = !render_only && !spec.id.starts_with("cam.");
                         if part_may_change && !self.sketch_finish_pending && self.replacements == replacements {
-                            self.follow_part_stock(part_before.as_deref());
+                            self.follow_part_stock(part_before);
                         }
                     } else if spec.id == "sketch.finish" && outermost && !self.sketch_finish_pending && self.replacements == replacements {
                         // Finishing makes no undo step: the sketch's own changes made theirs.
@@ -6579,6 +6589,7 @@ impl Session {
             sketch_finish_events: Default::default(),
             sketch_finish_sequence: self.sketch_finish_sequence,
             sketch_finish_pending: self.sketch_finish_pending,
+            part_was: self.part_was.clone(),
             leaves_evaluation: &[],
             sketch_by_person: self.sketch_by_person,
             edit_source_sketch: self.edit_source_sketch,
@@ -6835,6 +6846,7 @@ impl Session {
             sketch_finish_events: Default::default(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
+            part_was: None,
             leaves_evaluation: &[],
             sketch_by_person: None,
             edit_source_sketch: None,
@@ -7840,6 +7852,7 @@ impl Session {
         self.kept_sketches = computed.kept_sketches;
         merge_view(&mut self.visibility, &start, own);
         self.sketch_finish_pending = computed.sketch_finish_pending;
+        self.part_was = computed.part_was;
         self.sketch_by_person = computed.sketch_by_person;
         self.prepared_edit_source = computed.prepared_edit_source;
         self.prepared_edit_intent = computed.prepared_edit_intent;

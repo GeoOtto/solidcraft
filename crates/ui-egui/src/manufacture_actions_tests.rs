@@ -691,6 +691,26 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     assert!(h.app.manufacture_actions.check.done.is_none());
 }
 
+/// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at
+/// again, though the number of steps is what it was before the edit.
+#[test]
+fn undo_puts_the_design_out_of_date_for_a_finished_check() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    h.app.session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let (run, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(h.app.manufacture_actions.check.done.as_ref().map(|d| d.revision), Some(at));
+    assert!(checked_now(&h.app, "s").is_some(), "it holds for the design it checked");
+    h.app.session.execute("edit.undo", &json!({})).unwrap();
+    assert_ne!(revision(&h.app), at);
+    assert!(checked_now(&h.app, "s").is_none(), "and not for the one undo put back");
+}
+
 /// A check running when a toolpath starts being made gives way to it, and starts again once it is
 /// made (ShopPC-01, 2026-12-23: 92 s instead of 26 s beside the check of the old one).
 #[test]

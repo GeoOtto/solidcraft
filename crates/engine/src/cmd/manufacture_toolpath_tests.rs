@@ -6141,12 +6141,20 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
 
     // The toolpaths the design has now, and those the finishing ones were fed from.
     let made = |s: &mut Session| {
-        run(s, "cam.operation.generate", json!({"setup": setup}));
-        let keys: Vec<u64> = all.iter().map(|op| key_of(s, op).unwrap().0).collect();
-        let kept = store();
-        // Not the one made last: a change put back takes the toolpath made before it again.
-        let now = |(op, key): (&String, &u64)| kept.iter().rev().find(|e| e.session == s.uid && e.operation == *op && e.key == *key).unwrap();
-        all.iter().zip(&keys).map(|e| (now(e).raw.clone(), now(e).unfed.clone())).collect::<Vec<_>>()
+        // Each is read right after it is made: the store is every test's, and full of others'
+        // toolpaths it drops the oldest.
+        let mut now = Vec::new();
+        for op in &all {
+            run(s, "cam.operation.generate", json!({"operation": op}));
+            let key = key_of(s, op).unwrap().0;
+            let kept = store();
+            // Not the one made last: a change put back takes the toolpath made before it again.
+            let Some(e) = kept.iter().rev().find(|e| e.session == s.uid && e.operation == *op && e.key == key) else {
+                panic!("{op}, just made, is not among the {} toolpaths kept, {} of them this design's", kept.len(), kept.iter().filter(|e| e.session == s.uid).count());
+            };
+            now.push((e.raw.clone(), e.unfed.clone()));
+        }
+        now
     };
     let fresh = |s: &mut Session, was: &[(Arc<Toolpath>, Option<Arc<Unfed>>)], what: &str| {
         for cores in [1, 4] {
