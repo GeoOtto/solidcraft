@@ -3006,6 +3006,35 @@ fn the_holder_stays_off_what_a_bull_nose_leaves_at_the_foot_of_a_level() {
     }
 }
 
+/// George's 1 in cutter, .300 of flute and a .079 corner, at .300 a level: what the corner leaves over
+/// each floor stands beside the shank at the next one, and nothing said so (2026-12-24).
+#[test]
+fn a_stepdown_as_deep_as_the_flutes_with_a_rounded_corner_is_named() {
+    use solidcraft_cam_toolpath::rough3d::{SHANK_ON_FOOT_NOTE, shank_on_foot};
+    let tool = |flutes: f64, shank: f64, corner: f64| Tool { corner_radius: corner, flute_length: flutes, shaft_diameter: shank, ..flat_tool(10.0) };
+    let said = |tool: &Tool, levels: &[f64]| match shank_on_foot(tool, levels) {
+        Some(FindingKind::Note { text, lengths }) if text == SHANK_ON_FOOT_NOTE => Some([lengths[0], lengths[1]]),
+        None => None,
+        other => panic!("{other:?}"),
+    };
+    let near = |got: Option<[f64; 2]>, want: [f64; 2]| got.is_some_and(|g| g.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6));
+    // 5 a level, a corner of 2: a shank as wide as the cutter meets all 2 of the foot, one .5 slimmer
+    // each side 2 - sqrt(4 - 1.5^2) of it, one 2 slimmer none.
+    let down = [10.0, 5.0, 0.0];
+    assert!(near(said(&tool(5.0, 10.0, 2.0), &down), [2.0, 3.0]));
+    let slim = said(&tool(5.0, 9.0, 2.0), &down);
+    assert!(near(slim, [0.677_124_344, 4.322_875_656]), "{slim:?}");
+    assert_eq!(said(&tool(5.0, 6.0, 2.0), &down), None);
+    // With the flutes over the foot, a sharp corner, the stepdown it asks for, or one level alone: nothing.
+    assert_eq!(said(&tool(7.0, 10.0, 2.0), &down), None);
+    assert_eq!(said(&tool(5.0, 10.0, 0.0), &down), None);
+    assert_eq!(said(&tool(5.0, 10.0, 2.0), &[6.0, 3.0, 0.0]), None);
+    assert_eq!(said(&tool(5.0, 10.0, 2.0), &[5.0]), None);
+    // A neck clears it; the shank over the neck is out of reach.
+    let necked = Tool { neck_diameter: Some(6.0), shoulder_length: 20.0, ..tool(5.0, 10.0, 2.0) };
+    assert_eq!(said(&necked, &down), None);
+}
+
 /// The stock over a clamp, up to the lowest level that may go over it, still stands: a holder high
 /// enough to go over the clamp stays off that too. And below the height the holder is in the stock
 /// all round, with no air left to come in from, the passes still keep off the clamp.

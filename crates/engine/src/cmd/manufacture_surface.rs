@@ -635,6 +635,9 @@ fn make_3d(
             if let Some(kind) = load_note {
                 found.insert(0, Finding { at: got.moves.first().map_or([0.0; 3], |m| m.to), kind });
             }
+            if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels(s.top, s.bottom, s.stepdown)) {
+                found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
+            }
             let corner = if tool.kind == ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
             found.extend(rough3d::floor_ridges(&got.moves, &s, cutter.radius, corner));
             (got.moves, found)

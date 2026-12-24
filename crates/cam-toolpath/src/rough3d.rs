@@ -413,6 +413,43 @@ pub const HOLDER_OVER_RIDGES_NOTE: &str =
 /// Said where what the holder meets could not be worked out.
 pub const HOLDER_NOT_CHECKED: &str = "The holder could not be checked against the stock still standing from height {} down: watch for it in Simulate";
 
+/// Said where the shank runs through what the tool's rounded corner leaves at the foot of the level
+/// above.
+pub const SHANK_ON_FOOT_NOTE: &str = "The corner radius leaves a foot of stock along the walls at each depth, and the shank just over the flutes rubs up to {} of it at the next depth. A stepdown of {} or less keeps the shank over it";
+
+/// Less of the foot than this, mm (.002 in), is not worth a line.
+const SHANK_ON_FOOT_LEAST: f64 = 0.05;
+
+/// The note for levels whose stepdown is about as deep as `tool`'s flutes are long. Its rounded corner
+/// leaves a foot of stock along each wall over a level's floor, and at the next level the body just over
+/// the flutes runs through that: how much of its height, and the deepest stepdown that keeps the body
+/// over it. `None` where it stays clear, or there is no level below another.
+pub fn shank_on_foot(tool: &solidcraft_cam_model::Tool, levels: &[f64]) -> Option<FindingKind> {
+    let (r, c) = (tool.diameter / 2.0, tool.corner_radius);
+    let step = levels.windows(2).filter_map(|w| Some(w.first()? - w.last()?)).fold(0.0, f64::max);
+    // How high the foot stands at the edge of a body `across`: it is as wide as the corner.
+    let foot = |across: f64| c - (c * c - (across / 2.0 - (r - c)).clamp(0.0, c).powi(2)).max(0.0).sqrt();
+    let mut from = tool.flute_length;
+    let mut most = f64::INFINITY;
+    let mut body = |to: f64, across: f64| {
+        if to > from {
+            most = most.min(from - foot(across));
+            from = to;
+        }
+    };
+    if let Some(neck) = tool.neck_diameter {
+        body(tool.shoulder_length, neck);
+    }
+    let mut top = tool.shoulder_length.max(tool.flute_length);
+    for s in &tool.shaft {
+        top += s.height;
+        body(top, s.lower_diameter.max(s.upper_diameter));
+    }
+    body(f64::INFINITY, tool.shaft_diameter);
+    let known = c > 0.0 && c <= r && most > 0.0 && most.is_finite();
+    (known && step > most + SHANK_ON_FOOT_LEAST).then(|| FindingKind::note(SHANK_ON_FOOT_NOTE, &[step - most, most]))
+}
+
 /// How far the shank and holder stay off stock still standing, mm (.02 in).
 pub const HOLDER_CLEARANCE: f64 = 0.508;
 
@@ -1524,7 +1561,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         Ok(most.and_then(|m| m.outer.segs.first()).map(Seg2::start))
     }
 
-    /// Said in red where the part itself keeps the shank, holder or spindle out of stock the
+    /// Said where the part itself keeps the shank, holder or spindle out of stock the
     /// cutter alone would reach (George, 2026-12-24: "It didn't even tell me"). The levels keep
     /// off it, but only see less room. Read at the lowest level, then at the few it takes to find
     /// the highest one.
