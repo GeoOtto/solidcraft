@@ -733,12 +733,13 @@ fn check_inner(
                 // Why, of as many of its gouges as are ever listed, the deepest.
                 let mut gouges: Vec<&solidcraft_cam_sim::SimEvent> = report.events.iter().filter(|e| matches!(e.kind, EventKind::Gouge)).collect();
                 gouges.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.move_index.cmp(&b.move_index)));
-                let why: std::collections::BTreeMap<usize, (f64, f64)> = gouges
-                    .into_iter()
-                    .take(super::manufacture_output::MAX_PART_HITS)
-                    .take_while(|_| !cancel())
-                    .filter_map(|e| Some((e.move_index, corners_of(part_now, t, tool, (radial, axial), e)?)))
-                    .collect();
+                let mut why: std::collections::BTreeMap<usize, (f64, f64)> = std::collections::BTreeMap::new();
+                for e in gouges.into_iter().take(super::manufacture_output::MAX_PART_HITS).take_while(|_| !cancel()) {
+                    if let Some(c) = corners_of(part_now, t, tool, (radial, axial), e) {
+                        // Of two on one move, the deeper one's.
+                        why.entry(e.move_index).or_insert(c);
+                    }
+                }
                 for e in report.events {
                     if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
                         mine.hits.push(PartHit {
