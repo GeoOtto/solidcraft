@@ -20,7 +20,7 @@ const ACROSS: f64 = 24.0;
 const LEVEL: f64 = 1e-6;
 
 /// Longest piece (mm) of an arc read as a straight line, in tool radii.
-const CHORD: f64 = 0.1;
+pub(crate) const CHORD: f64 = 0.1;
 
 /// Every feed straight down at `plunge` that ends on floor the moves before it cut goes at `fast`
 /// to [`LANDING`] above its end, the rest at `plunge`. `radius` is the tool's, `corner` its corner
