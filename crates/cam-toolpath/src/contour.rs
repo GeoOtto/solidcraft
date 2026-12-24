@@ -1419,7 +1419,7 @@ mod tests {
         path.segs_at(&out, -3.0);
         let (mark, dir) = (path.moves.len(), out.last().unwrap().end_tangent().normalized().unwrap());
         let into = |paths: &CentreLoops| {
-            step_in(&Solidcore, &path, mark, dir, &paths.loops[0], paths, -3.0, 5.0, STEP_IN_MOST * 4.0, &[]).unwrap().is_some()
+            step_in(&Solidcore, &path, mark, dir, &paths.loops[0], paths, -3.0, 5.0, STEP_IN_MOST * 4.0, &[], Stop::default()).unwrap().is_some()
         };
         assert!(into(&ring(0.0, 4.0)), "the pass beside it");
         assert!(!into(&ring(0.0, 0.0)), "over a pass left out");
