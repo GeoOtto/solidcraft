@@ -1546,12 +1546,11 @@ fn a_chamfer_picked_at_two_heights_keeps_each_loop_at_its_own() {
         serde_json::from_value(json!({"strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5})).unwrap();
     let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
     assert!(left.is_empty(), "{left:?}");
-    assert_eq!(g.regions.len(), 2, "{:?}", g.regions);
-    assert_eq!(g.region_tops.len(), 2);
-    let mut tops: Vec<f64> = g.region_tops.iter().map(|z| (z * 1e9).round() / 1e9).collect();
-    tops.sort_by(f64::total_cmp);
+    // The hole's rim is cut from inside it, so it is an opening; the pocket's floor is an area.
+    assert_eq!((g.regions.len(), g.openings.len()), (1, 1), "{:?} {:?}", g.regions, g.openings);
+    assert_eq!((g.region_tops.len(), g.opening_tops.len()), (1, 1));
     // The two picks 5 apart, as on the part (the heights are in the setup's frame).
-    assert!((tops[1] - tops[0] - 5.0).abs() < 1e-9, "{tops:?}");
+    assert!((g.opening_tops[0] - g.region_tops[0] - 5.0).abs() < 1e-9, "{:?} {:?}", g.opening_tops, g.region_tops);
 }
 
 #[test]
