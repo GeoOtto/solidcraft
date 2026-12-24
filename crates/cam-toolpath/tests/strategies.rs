@@ -5089,6 +5089,8 @@ fn a_bore_takes_wear_comp_on_its_round_holes_and_names_control_and_the_pocket_wa
         start_top: None,
         floor: true,
         full: true,
+        cone: None,
+        bottom: None,
     };
     let s = Strategy::Bore {
         holes: vec![],
@@ -5600,6 +5602,8 @@ fn a_boss_by_a_jaw_with_no_room_for_comp_leads_is_cut_without_them_and_named() {
         start_top: None,
         floor: false,
         full: true,
+        cone: None,
+        bottom: None,
     };
     let geo = Geometry { bores: vec![boss(30.0), boss(130.0)], ..Default::default() };
     let s = Strategy::Bore {
