@@ -806,8 +806,14 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
             }
             p.update.check(p.probe)?;
             p.angle.check()?;
-            if let solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, .. } = &p.update {
-                non_negative_length("update.null_band", *null_band)?;
+            non_negative_length("stock_left", p.stock_left)?;
+            match &p.update {
+                solidcraft_cam_model::ProbeUpdate::WorkOffset => {}
+                solidcraft_cam_model::ProbeUpdate::ToolOffset { null_band, limit, .. } => {
+                    non_negative_length("update.null_band", *null_band)?;
+                    length("update.limit", *limit)?;
+                }
+                solidcraft_cam_model::ProbeUpdate::CheckSize { tolerance } => length("update.tolerance", *tolerance)?,
             }
             Ok(())
         }
@@ -1508,6 +1514,7 @@ mod tests {
                 feed,
                 clearance,
                 from_stock: false,
+                stock_left: 0.0,
                 update: Default::default(),
                 angle: Default::default(),
                 print: Default::default(),
@@ -1532,7 +1539,8 @@ mod tests {
                 feed: 1016.0,
                 clearance: 5.08,
                 from_stock: false,
-                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
+                stock_left: 0.0,
+                update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band, limit: 0.127 },
                 angle: Default::default(),
                 print: Default::default(),
             })

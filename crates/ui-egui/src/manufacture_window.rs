@@ -469,6 +469,12 @@ pub(crate) fn operation_icon(op: &Value) -> &'static str {
         Value::Object(inner) => inner.get("strategy").and_then(Value::as_str),
         other => other.as_str(),
     };
+    // A probe that checks a size or corrects a tool is Probe Geometry; setting the zero is left out
+    // of the saved operation.
+    let update = kind.get("update").or_else(|| kind["strategy"].get("update"));
+    if strategy == Some("probe") && update.is_some_and(|u| u["set"] != "work_offset") {
+        return "cam_probe_geometry";
+    }
     strategy_icon(strategy.unwrap_or(""))
 }
 
