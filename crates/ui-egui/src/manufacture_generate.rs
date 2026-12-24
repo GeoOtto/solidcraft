@@ -94,7 +94,12 @@ pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[Strin
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params: Value, ctx: &egui::Context) -> Option<Generating> {
+pub(crate) fn spawn(
+    app: &SolveApp,
+    job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob,
+    params: Value,
+    ctx: &egui::Context,
+) -> Option<Generating> {
     let operations = job.operations().to_vec();
     let started_as = operations.iter().map(|o| op_text(app, o)).collect();
     let stop = Arc::new(AtomicBool::new(false));
@@ -213,6 +218,36 @@ impl Generating {
     fn cancelled(&self, operation: &str) -> bool {
         !self.stopping()
             && self.operations.iter().position(|o| o == operation).and_then(|i| self.each.get(i)).is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+
+    /// What the worker made, once it is done: `Some(None)` for a worker lost without an answer.
+    pub(crate) fn finished(&self) -> Option<Option<GenerateDone>> {
+        match self.done.try_recv() {
+            Ok(done) => Some(Some(done)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+        }
+    }
+
+    /// The flag its Stop sets, to look at after it is dropped.
+    #[cfg(test)]
+    pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
+    /// The first operation it makes.
+    pub(crate) fn operation(&self) -> Option<&str> {
+        self.operations.first().map(String::as_str)
+    }
+
+    /// An open form's one toolpath, going on as the saved operation `id`: its row says how far it
+    /// has got, and a later change of the operation stops it.
+    pub(crate) fn saved_as(mut self, app: &SolveApp, id: &str) -> Self {
+        self.operations = vec![id.to_string()];
+        self.started_as = vec![op_text(app, id)];
+        self.looked_at = Some(app.session.doc_revision());
+        self.params = serde_json::json!({"operation": id});
+        self
     }
 
     /// Whether Stop was pressed.
