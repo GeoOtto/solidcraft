@@ -37,6 +37,7 @@ use solidcraft_math::prelude::*;
 use crate::ToolpathError;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::probe::Obstacle;
+use crate::resolve;
 
 /// How far the tool is kept from a fixture's material when nothing sets it (mm): the shop's
 /// default, .100" both ways ([`FixtureAvoid::DEFAULT`]; George, 2026-12-16: "Let's default to
@@ -548,6 +549,7 @@ impl<'a> KeepOut<'a> {
         by: f64,
         out: &mut Vec<(String, Vec<Region2>)>,
     ) -> Result<(), ToolpathError> {
+        let sets = sets.into_iter().map(resolve::kept_out).collect();
         let (grown, lost) = grown_apart(kernel, sets, by)?;
         if lost && !self.fixtures.not_kept(name) {
             return Err(ToolpathError::Kernel(format!("the outline of {name} could not be grown")));

@@ -16,7 +16,13 @@
 //!   "Rotational and helical surface approximation for reverse engineering", Computing 60,
 //!   1998). Each sample is then a point `(h, rho)` of the meridian, its height along the axis
 //!   and its distance from it, and the meridian is fitted by least squares: a line parallel
-//!   to the axis (a cylinder), any line (a cone), a circle (a torus).
+//!   to the axis (a cylinder), any line (a cone), a circle (a torus);
+//! - a cylinder once more, for a form that only follows one (the cubic arcs many STEP writers
+//!   give a round hole): on a cylinder two line complexes hold every normal line, so the
+//!   least eigenvector above is any mixture of them, and the form's own error can choose one
+//!   with no axis in it. The axis is then the direction square to every normal (the least
+//!   eigenvector of the normals' 3 x 3 moment matrix), and the points seen along it are
+//!   fitted by a circle.
 //!
 //! The first candidate, in that order, that holds every sample within the screening tolerance
 //! with numbers within [`NUMBERS_REL`] of the form's size names the kind. Where the form has
@@ -296,8 +302,8 @@ impl Samples {
         }
     }
 
-    /// The first of a plane, sphere, cylinder, cone or torus that holds every sample within
-    /// `tol` and whose numbers are within [`NUMBERS_REL`] of the samples' scale.
+    /// The first of a plane, sphere, cylinder, cone, torus or straight cylinder that holds
+    /// every sample within `tol` and whose numbers are within [`NUMBERS_REL`] of the samples' scale.
     fn fit(&self, tol: f64) -> Result<Option<Implicit>> {
         let fits = |a: Implicit| (self.sane(&a) && self.holds(&a, tol)).then_some(a);
         if let Some(a) = self.plane().and_then(fits) {
@@ -306,15 +312,74 @@ impl Samples {
         if let Some(a) = self.sphere()?.and_then(fits) {
             return Ok(Some(a));
         }
-        let Some((origin, axis)) = self.axis()? else {
-            return Ok(None);
-        };
-        for candidate in self.revolved(origin, axis)? {
-            if let Some(a) = fits(candidate) {
-                return Ok(Some(a));
+        if let Some((origin, axis)) = self.axis()? {
+            for candidate in self.revolved(origin, axis)? {
+                if let Some(a) = fits(candidate) {
+                    return Ok(Some(a));
+                }
             }
         }
-        Ok(None)
+        Ok(self.straight()?.and_then(fits))
+    }
+
+    /// The cylinder along the direction square to every normal, about the centre of the circle
+    /// that fits the points seen along it best (`|q|^2 = 2 c . q + (r^2 - |c|^2)`, linear in the
+    /// centre `c`).
+    fn straight(&self) -> Result<Option<Implicit>> {
+        let mut m = [0.0_f64; 9];
+        for &(_, n) in &self.normals {
+            let row = [n.x, n.y, n.z];
+            for (r, &x) in row.iter().enumerate() {
+                for (c, &y) in row.iter().enumerate() {
+                    if let Some(e) = m.get_mut(r * 3 + c) {
+                        *e += x * y;
+                    }
+                }
+            }
+        }
+        let Ok(eig) = Matrix::from_row_major(3, 3, m.to_vec())?.eigen_system_jacobi() else {
+            return Ok(None);
+        };
+        // the eigenvalues ascend: column 0 is the least's, column 2 square to it
+        let v = |c| -> Result<Vec3> {
+            let v = |r| eig.vectors.at(r, c);
+            Ok(Vec3::new(v(0)?, v(1)?, v(2)?))
+        };
+        let (Ok(axis), Ok(x)) = (v(0)?.unitize(), v(2)?.unitize()) else {
+            return Ok(None);
+        };
+        let y = axis.cross(x);
+        let mut m = [0.0_f64; 9];
+        let mut rhs = [0.0_f64; 3];
+        for p in &self.points {
+            let q = (*p - self.centroid) * (1.0 / self.size);
+            let (qx, qy) = (q.dot(x), q.dot(y));
+            let row = [2.0 * qx, 2.0 * qy, 1.0];
+            for r in 0..3 {
+                for c in 0..3 {
+                    if let Some(e) = m.get_mut(r * 3 + c) {
+                        *e += at(&row, r) * at(&row, c);
+                    }
+                }
+                if let Some(e) = rhs.get_mut(r) {
+                    *e += at(&row, r) * (qx * qx + qy * qy);
+                }
+            }
+        }
+        let Some(f) = solve(3, &m, &rhs)? else {
+            return Ok(None);
+        };
+        let (cx, cy) = (at(&f, 0), at(&f, 1));
+        let radius = (at(&f, 2) + cx * cx + cy * cy).sqrt() * self.size;
+        let origin = self.centroid + (x * cx + y * cy) * self.size;
+        Ok(
+            (radius.is_finite() && radius > 0.0).then_some(Implicit::Cone {
+                origin,
+                axis,
+                radius,
+                tan_angle: 0.0,
+            }),
+        )
     }
 
     /// The plane through the middle normal's point, square to it.

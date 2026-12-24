@@ -2191,7 +2191,7 @@ pub(crate) fn flat_faces_from_selection(st: &solidcraft_engine::doc::ModelState,
     for item in selection {
         let named = match item {
             Sel::Face { body, index, .. } => st.body(body).and_then(|b| {
-                matches!(solidcraft_engine::kernel::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
+                matches!(solidcraft_engine::cmd::manufacture_true_shape::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
                     .then(|| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
                     .flatten()
             }),

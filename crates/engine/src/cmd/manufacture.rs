@@ -13,6 +13,7 @@ use model::{Compensation, Coolant, Operation, OperationKind, Setup, Stock, Tool,
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
+use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -254,7 +255,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
     let point = if let Some(i) = solidcraft_doc::naming::vertex_names(b).iter().position(|n| n == name) {
         b.body.vertex_point(i).ok_or_else(|| bad(cmd, format!("{field}: vertex {name:?} has no point")))?
     } else if let Some(i) = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name) {
-        match (solidcraft_kernel::edge_circle(&b.body, i), near) {
+        match (true_shape::edge_circle(&b.body, i), near) {
             (Some(circle), _) => circle.center,
             // A straight edge gives the corner it was clicked nearer.
             (None, Some(near)) => {
@@ -276,7 +277,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
         }
     } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
         // A flat face square to the tool axis puts zero on its height and leaves X and Y.
-        match solidcraft_kernel::face_surface(&b.body, i) {
+        match true_shape::direction_surface(&b.body, i).map_err(|e| bad(cmd, format!("{field}: face {name:?}: {e}")))? {
             Some(solidcraft_kernel::FaceSurface::Plane { normal, point })
                 if dot([normal.vec().x, normal.vec().y, normal.vec().z], wcs.z_axis).abs() > 1.0 - 1e-9 =>
             {

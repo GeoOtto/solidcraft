@@ -20,6 +20,7 @@ const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not 
 const ON_FACE_NOT_YET: &str = "a spot clicked on a face can not be read in this version yet: pick a corner, a round edge or the face";
 
 use super::manufacture::{from_wcs, stock_box};
+use super::manufacture_true_shape as true_shape;
 use crate::Session;
 
 /// What a setup's picks are resolved against: the setup as it stands (or as the form would make
@@ -55,7 +56,7 @@ fn wcs_vector(w: &Wcs, v: [f64; 3]) -> [f64; 3] {
 
 fn plane_of(b: &ModelBody, name: &str) -> Result<([f64; 3], [f64; 3]), String> {
     let i = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name).ok_or_else(|| format!("no face {name:?} on body {:?}", b.name))?;
-    match solidcraft_kernel::face_surface(&b.body, i) {
+    match true_shape::direction_surface(&b.body, i)? {
         Some(FaceSurface::Plane { normal, point }) => Ok((arr(point), arr(normal.vec()))),
         _ => Err("pick a flat face: a curved face does not pin zero".into()),
     }
@@ -78,7 +79,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
         ZeroGeometry::Edge { name } => {
             let i = edge(name).ok_or_else(|| format!("no edge {name:?} on body {:?}", b.name))?;
             // The edge's own exact curve, never points sampled along it.
-            let exact = b.body.edge_exact(i).ok_or_else(|| "the edge could not be read".to_string())?;
+            let exact = true_shape::direction_edge(&b.body, i)?;
             if !matches!(exact.curve, Curve::Line { .. }) {
                 return Err("pick a straight edge, or pick a round edge as an axis or its centre".into());
             }
@@ -89,7 +90,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
         }
         ZeroGeometry::Axis { name } => {
             if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
-                return match solidcraft_kernel::face_surface(&b.body, i) {
+                return match true_shape::face_surface(&b.body, i) {
                     Some(FaceSurface::Cylinder { origin, axis, .. }) => Ok(ZeroRule::Line { point: arr(origin), direction: arr(axis.vec()) }),
                     Some(FaceSurface::Cone { apex, axis, .. }) => Ok(ZeroRule::Line { point: arr(apex), direction: arr(axis.vec()) }),
                     _ => Err("that face has no axis: pick the wall of a bore, boss or dowel".into()),
@@ -97,7 +98,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             }
             let i = edge(name).ok_or_else(|| format!("no face or edge {name:?} on body {:?}", b.name))?;
             let circle =
-                solidcraft_kernel::edge_circle(&b.body, i).ok_or_else(|| "that edge is not round: an axis is taken from a round edge".to_string())?;
+                true_shape::edge_circle(&b.body, i).ok_or_else(|| "that edge is not round: an axis is taken from a round edge".to_string())?;
             Ok(ZeroRule::Line { point: arr(circle.center), direction: arr(circle.axis.vec()) })
         }
         ZeroGeometry::Point { name } => {
@@ -105,7 +106,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
                 return b.body.vertex_point(i).map(|p| ZeroRule::Point(arr(p))).ok_or_else(|| format!("corner {name:?} has no point"));
             }
             if let Some(i) = edge(name) {
-                return solidcraft_kernel::edge_circle(&b.body, i)
+                return true_shape::edge_circle(&b.body, i)
                     .map(|c| ZeroRule::Point(arr(c.center)))
                     .ok_or_else(|| "pick a corner or a round edge: a straight edge has no one point".to_string());
             }
