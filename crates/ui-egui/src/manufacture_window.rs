@@ -1397,7 +1397,7 @@ fn program_view(
     crate::manufacture_toolpath_view::set_picked(ui.ctx(), picked_operation);
     // Not while a drag is still picking: each row it crosses would start the stock over.
     if w.sweep.is_none() {
-        crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after);
+        crate::manufacture_stock_view::tick(app, ui.ctx(), stock_after, w.generating.is_some());
     }
     match asked {
         Some(RowAction::Simulate { setup, operation }) => {
