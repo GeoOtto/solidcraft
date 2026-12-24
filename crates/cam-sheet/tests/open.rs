@@ -132,31 +132,58 @@ fn named_and_fixture_setups_are_left_alone() {
     assert!(none.renames.is_empty() && none.left_alone[0].1.contains("no part number"));
 }
 
-/// OP50.a can't name a setup, and must not hand its setup to OP60 (Verify Vera, #775).
-#[test]
-fn an_op_with_a_letter_never_shifts_the_names_after_it() {
+/// A job for `part` with these `ops` rows from a job file.
+fn job_with(part: &str, ops: &[&str]) -> JobContext {
     use solidcraft_cam_sheet::job_file::{from_json, merge_into};
-    let read = |ops: &str| {
-        let mut j = JobContext::default();
-        let file = format!(r#"{{"format": "solidcraft-job", "version": 1, "part": {{"number": "P"}}, "ops": [{ops}]}}"#);
-        merge_into(&mut j, from_json(&file).unwrap(), None).unwrap();
-        j
-    };
-    let cut = |op: &str| format!(r#"{{"op": "{op}", "machining": true, "resource": "VF-2SS"}}"#);
-    let names = |j: &JobContext, s: &[SetupNow]| propose_setup_names(j, s).renames.into_iter().map(|r| r.to).collect::<Vec<_>>();
+    let mut j = JobContext::default();
+    let file = format!(r#"{{"format": "solidcraft-job", "version": 1, "part": {{"number": "{part}"}}, "ops": [{}]}}"#, ops.join(","));
+    merge_into(&mut j, from_json(&file).unwrap(), None).unwrap();
+    j
+}
+
+fn cut(op: &str) -> String {
+    format!(r#"{{"op": "{op}", "machining": true, "resource": "VF-2SS"}}"#)
+}
+
+fn names(j: &JobContext, s: &[SetupNow]) -> Vec<String> {
+    propose_setup_names(j, s).renames.into_iter().map(|r| r.to).collect()
+}
+
+/// OP50.a is a separate piece: its letter goes on the part, in lower case, and it comes after OP50
+/// (George, 2026-12-24, proshop-project #27).
+#[test]
+fn an_op_with_a_letter_puts_it_on_the_part() {
     let three = setups(&["Setup1", "Setup2", "Setup3"]);
-    let j = read(&[cut("50"), cut("50.a"), cut("60")].join(","));
-    assert_eq!(names(&j, &three), ["P_OP50-1A"]);
+    let j = job_with("P", &[&cut("60"), &cut("50.B"), &cut("50")]);
+    assert_eq!(names(&j, &three), ["P_OP50-1A", "P.b_OP50-1A", "P_OP60-1A"]);
+    assert!(j.notes.is_empty(), "{:?}", j.notes);
+    // Named already, on the part or on the op, or set for OP50 too: kept, and offered to no other.
+    let mut some = setups(&["Setup1", "p.B_OP50-1A", "Setup3"]);
+    assert_eq!(names(&j, &some), ["P_OP50-1A", "P_OP60-1A"]);
+    some[1].op_number = Some(50);
+    assert_eq!(names(&j, &some), ["P_OP50-1A", "P_OP60-1A"]);
+    assert_eq!(propose_setup_names(&j, &some).left_alone, [("p.B_OP50-1A".to_string(), "already set for OP50.B".to_string())]);
+    assert_eq!(names(&j, &setups(&["Setup1", "P_OP50.b-1A", "Setup3"])), ["P_OP50-1A", "P_OP60-1A"]);
+    // Set for OP50 where only OP50.a is planned: that one's, so no other setup gets it.
+    let mut rough = setups(&["Rough", "Setup2"]);
+    rough[0].op_number = Some(50);
+    assert_eq!(names(&job_with("P", &[&cut("50.a"), &cut("60")]), &rough), ["P_OP60-1A"]);
+    // One that is not cut on a machine names nothing.
+    let deburr = r#"{"op": "60.a", "machining": false, "resource": "BENCH"}"#;
+    assert_eq!(names(&job_with("P", &[&cut("50"), deburr, &cut("70")]), &three), ["P_OP50-1A", "P_OP70-1A"]);
+}
+
+/// A part that is one piece already (`P.a`) gets no second letter: OP50.b's setup is left to the
+/// person, and is not handed to OP60 (Verify Vera, #775).
+#[test]
+fn a_part_that_ends_in_a_letter_leaves_a_lettered_op_to_the_person() {
+    let three = setups(&["Setup1", "Setup2", "Setup3"]);
+    let j = job_with("P-1.a", &[&cut("50"), &cut("50.b"), &cut("60")]);
+    assert_eq!(names(&j, &three), ["P-1.a_OP50-1A"]);
     let left = propose_setup_names(&j, &three).left_alone;
-    assert!(left.len() == 2 && left.iter().all(|(_, why)| why.contains("OP50.a comes next")), "{left:?}");
-    // The person named the OP50.a setup by hand: the next one is OP60 again.
-    assert_eq!(names(&j, &setups(&["Setup1", "P_OP50.A-1A", "Setup3"])), ["P_OP50-1A", "P_OP60-1A"]);
-    // With no plain OP50 before it, nothing is offered; as the last op it still holds back.
-    assert!(names(&read(&[cut("50.a"), cut("60")].join(",")), &three).is_empty());
-    assert_eq!(names(&read(&[cut("50"), cut("50.a")].join(",")), &three), ["P_OP50-1A"]);
-    // One that is not cut on a machine changes nothing.
-    let deburr = r#"{"op": "60.a", "machining": false, "resource": "BENCH"}"#.to_string();
-    assert_eq!(names(&read(&[cut("50"), deburr, cut("70")].join(",")), &three), ["P_OP50-1A", "P_OP70-1A"]);
+    assert!(left.len() == 2 && left.iter().all(|(_, why)| why.contains("OP50.b comes next")), "{left:?}");
+    // Named by hand, the next one is OP60 again.
+    assert_eq!(names(&j, &setups(&["Setup1", "P-1.a_OP50.B-1A", "Setup3"])), ["P-1.a_OP50-1A", "P-1.a_OP60-1A"]);
 }
 
 /// A setup already set for an OP number keeps its name, whatever it is called, and its op is
