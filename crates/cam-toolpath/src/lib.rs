@@ -1106,7 +1106,8 @@ fn made<K: Regions>(
                         // never a surprise and Simulate's check knows it was asked for (Verify
                         // Vera): the width past it, and the whole chamfer from the sharp edge.
                         if *modelled > 0.0 && !m.is_empty() {
-                            let at = regions.iter().chain(openings).find_map(|r| r.outer.segs.first().and_then(probe::seg_start));
+                            let outlines = regions.iter().chain(openings).filter_map(|r| r.outer.segs.first());
+                            let at = outlines.chain(chains.iter().filter_map(|c| c.chain.first())).find_map(probe::seg_start);
                             let at = at.map_or([0.0, 0.0, *top], |p| [p.x, p.y, *top]);
                             let kind = match past_model {
                                 true => FindingKind::note(PAST_MODELLED_NOTE, &[*width, whole]),
