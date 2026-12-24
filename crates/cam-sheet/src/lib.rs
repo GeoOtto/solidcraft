@@ -677,17 +677,20 @@ fn soft_jaws(what: &SoftJawNote, units: SheetUnits) -> String {
     }
 }
 
-/// The same finding with the fixtures of `workholding` called by their own names instead of
-/// their use ids, for a person to read; two of one name with their work offsets, where they
-/// have them.
+/// What to call the fixture of `workholding` with the use id `id` for a person to read: its own
+/// name, two of one name with their work offsets, where they have them. An id not there as it is.
+#[must_use]
+pub fn fixture_name(id: &str, workholding: &[FixtureUse]) -> String {
+    let Some(u) = workholding.iter().find(|u| u.use_id() == id) else { return id.to_string() };
+    let twice = workholding.iter().filter(|o| o.def.name == u.def.name).count() > 1;
+    let offset = u.offset.filter(|_| twice).and_then(work_offset_code);
+    offset.map_or_else(|| u.def.name.clone(), |code| format!("{} ({code})", u.def.name))
+}
+
+/// The same finding with the fixtures of `workholding` called as [`fixture_name`] has them.
 #[must_use]
 pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
-    let call = |id: &mut String| {
-        let Some(u) = workholding.iter().find(|u| u.use_id() == id.as_str()) else { return };
-        let twice = workholding.iter().filter(|o| o.def.name == u.def.name).count() > 1;
-        let offset = u.offset.filter(|_| twice).and_then(work_offset_code);
-        *id = offset.map_or_else(|| u.def.name.clone(), |code| format!("{} ({code})", u.def.name));
-    };
+    let call = |id: &mut String| *id = fixture_name(id, workholding);
     let mut out = f.clone();
     match &mut out {
         SetupFinding::StockHeldTwice { fixture, first: other } | SetupFinding::JointOffStation { fixture, on: other, .. } => {

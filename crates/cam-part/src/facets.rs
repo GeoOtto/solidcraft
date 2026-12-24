@@ -1204,12 +1204,20 @@ impl Facets {
         let half = |a: f64| radius * (1.0 - a * a).max(0.0).sqrt();
         let w = Vec3::new(half(axis.x), half(axis.y), half(axis.z));
         let (lo, hi) = (p0.min(p1) - w, p0.max(p1) + w);
+        // Standing up it is round seen from above: a box in a corner of its own box is missed too.
+        let upright = axis.x == 0.0 && axis.y == 0.0;
+        let most = (radius * (1.0 + 1e-9)).powi(2);
+        let round = |a: Vec3, b: Vec3| {
+            let (x, y) = ((a.x - base.x).max(base.x - b.x).max(0.0), (a.y - base.y).max(base.y - b.y).max(0.0));
+            !upright || x * x + y * y <= most
+        };
         let mut stack: Vec<u32> = vec![0];
         while let Some(at) = stack.pop() {
             let Some(node) = self.tree.get(at as usize) else { continue };
             // A cylinder `extra` wider and longer is in a box twice that larger.
             let grow = Vec3::new(node.extra, node.extra, node.extra) * 2.0;
-            if !boxes_meet((lo, hi), (node.lo - grow, node.hi + grow)) {
+            let (low, high) = (node.lo - grow, node.hi + grow);
+            if !boxes_meet((lo, hi), (low, high)) || !round(low, high) {
                 continue;
             }
             if node.count == 0 {
@@ -1668,6 +1676,19 @@ impl Obstacle for FacetSolid {
         // not the true one (on a convex face the chords lie inside the surface, so a point
         // between a chord and the arc reads outside), and the cells are searched instead.
         let mid = base + axis * ((h0 + h1) / 2.0);
+        if self.bodies.iter().all(|b| b.bare.is_empty()) {
+            // Both from one look for the nearest facet, and none for a body whose box it is off
+            // by more than the true surface ever stands off the facets.
+            let mut held = false;
+            for b in self.bodies.iter().filter(|b| box_gap(mid, b.lo, b.hi) <= b.most()) {
+                let n = b.nearest(mid);
+                if !(n.least > b.slack) {
+                    return None;
+                }
+                held |= n.side < 0.0;
+            }
+            return Some(Ok(!held));
+        }
         if self.bodies.iter().zip(&self.exact.members).any(|(b, m)| b.off(m, mid) <= 0.0) {
             return None;
         }

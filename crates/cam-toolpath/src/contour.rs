@@ -313,6 +313,8 @@ pub fn contour_passes_around<K: Regions>(
     let last = levels.len();
     let mut z_above = passes.top;
     let mut log = FenceLog::default();
+    // Roughing passes over every depth, and those of them no stock was there for.
+    let (mut roughing, mut no_stock) = (0, 0);
     let fence_at = |z: f64| -> Result<Option<Vec<(String, Vec<Region2>)>>, ToolpathError> { keep.map(|k| k.at(kernel, z)).transpose() };
     // The passes of one depth run on into each other round each loop where every pass has the same
     // loops; else each pass goes round them all, lifting between.
@@ -352,6 +354,8 @@ pub fn contour_passes_around<K: Regions>(
         let fed_from = if i == 0 { fed_from } else { fed_from.min(z_above + crate::entry::ENTRY_GAP) };
         let down = (fed_from - z).max(0.0);
         let short = down * feeds.cutting / feeds.plunge;
+        // What each pass did at this depth, over all its loops.
+        let mut met = vec![Met::default(); rough.len()];
         for lap in &laps {
             log.ended = None;
             for (k, paths) in rough.iter().enumerate() {
@@ -374,11 +378,29 @@ pub fn contour_passes_around<K: Regions>(
                     only: *lap,
                     steps_in: !(wall && entry.is_some()),
                 };
+                log.met = Met::default();
                 pass_round(kernel, &mut path, paths, passes, cutter.radius, round, tabs, &mut log, stop)?;
+                if let Some(m) = met.get_mut(k) {
+                    m.air |= log.met.air;
+                    m.cut |= log.met.cut;
+                }
             }
         }
         log.ended = None;
+        roughing += rough.iter().flatten().count();
+        no_stock += met.iter().filter(|m| m.air && !m.cut).count();
         z_above = z;
+    }
+    // Said once, so a block bigger than the setup's stock is noticed before the wall pass meets
+    // all of it.
+    if let Some(&z) = levels.last()
+        && no_stock > 0
+    {
+        let at = edge.loops.first().and_then(|l| l.segs.first()).map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]);
+        let were = if roughing == 1 { "pass was" } else { "passes were" };
+        let text =
+            format!("{no_stock} of {roughing} roughing {were} left out: the setup's stock, less what the toolpaths before cut, doesn't reach there");
+        findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
     }
     if let Some(&z) = levels.last()
         && !finish.is_empty()
@@ -437,7 +459,7 @@ pub fn contour_passes_around<K: Regions>(
             findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
         }
         if let Some(p) = log.plunged {
-            let text = "Goes straight down where it comes back in past a fixture: no room for a ramp or lead there";
+            let text = "Goes straight down where it comes in beside a fixture or a wall of the part: no room for a ramp or lead there";
             findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(text, &[]) });
         }
     }
@@ -648,6 +670,14 @@ struct FenceLog {
     ended: Option<(usize, Vec2)>,
     /// The loops cut without compensation.
     comp: CompLog,
+    met: Met,
+}
+
+/// What a pass met: whether it left a stretch out for want of stock, and whether it cut any.
+#[derive(Clone, Copy, Default)]
+struct Met {
+    air: bool,
+    cut: bool,
 }
 
 /// How one pass is entered: from `z_above` to `z`, by a ramp, or a lead arc of at most
@@ -728,7 +758,9 @@ fn pass_round<K: Regions>(
                 Some(stock) => clip::runs_in_stock(kernel, &segs, f, stock, stop)?,
                 None => clip::runs(kernel, &segs, true, f, stop)?,
             };
+            log.met.air |= runs.iter().any(|r| r.air);
             if runs.iter().any(|r| !r.kept()) {
+                log.met.cut |= runs.iter().any(|r| r.kept());
                 let centres = tabs.as_mut().map(|(t, dropped)| (*t, t.centres(&paths.loops, k, &segs, dropped)));
                 cut_runs(kernel, path, paths, passes, round, &segs, &runs, centres, f, log)?;
                 continue;
@@ -742,6 +774,7 @@ fn pass_round<K: Regions>(
                 }
             }
         }
+        log.met.cut = true;
         // On from the pass before, staying down.
         if steps_in
             && only.is_some()
@@ -892,7 +925,7 @@ fn step_in<K: Regions>(
         let q = over.first().map_or(from, |s| s.mid());
         let mut inside = false;
         for region in keep {
-            inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+            inside |= crate::place::place_of(kernel, region, q)? == RegionPlace::Inside;
         }
         if inside == (*place == RegionPlace::Inside) && clip::clear_of(kernel, &over, fence, stop)? {
             return Ok(Some((over, segs)));
@@ -1132,7 +1165,10 @@ pub fn centre_loops<K: Regions>(
     }
     match side {
         Side::Outside => {
-            let grown = offset_regions_until(kernel, regions, d, stop)?;
+            let mut grown = Vec::new();
+            for apart in one_inside_another(kernel, regions)? {
+                grown.extend(offset_regions_until(kernel, &apart, d, stop)?);
+            }
             // Round the outside clockwise: the part is on the right.
             let loops = grown.iter().map(|r| r.outer.reversed()).collect();
             Ok(CentreLoops { loops, keep: Some((grown, RegionPlace::Outside)), entry: None })
@@ -1148,6 +1184,51 @@ pub fn centre_loops<K: Regions>(
         }
         Side::On => Ok(CentreLoops { loops: regions.iter().flat_map(|r| r.loops().cloned()).collect(), keep: None, entry: None }),
     }
+}
+
+/// Whether `r` stands wholly inside `round`'s outline, touching it nowhere: a boss and the floor it
+/// stands on, both picked.
+pub fn stands_inside<K: Regions>(kernel: &K, r: &Region2, round: &Region2) -> Result<bool, ToolpathError> {
+    let bounds = |r: &Region2| {
+        let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for b in r.outer.segs.iter().map(Seg2::bounds) {
+            lo = Vec2::new(lo.x.min(b.min.x), lo.y.min(b.min.y));
+            hi = Vec2::new(hi.x.max(b.max.x), hi.y.max(b.max.y));
+        }
+        (lo, hi)
+    };
+    let ((lo, hi), (l, h)) = (bounds(r), bounds(round));
+    // The one it stands in is wider than it both ways.
+    if r.outer.segs.is_empty() || !(l.x < lo.x && l.y < lo.y && h.x > hi.x && h.y > hi.y) {
+        return Ok(false);
+    }
+    let round = Region2 { outer: round.outer.clone(), holes: Vec::new() };
+    for p in r.outer.segs.iter().flat_map(|s| [s.start(), s.point_at(0.5)]) {
+        if kernel.region_place(&round, p).map_err(ToolpathError::kernel)? != RegionPlace::Inside {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `regions` in groups grown apart: an outline standing inside another ([`stands_inside`]) is gone
+/// round on its own. Grown together with the one round it, it would be lost in it, and never cut.
+fn one_inside_another<K: Regions>(kernel: &K, regions: &[Region2]) -> Result<Vec<Vec<Region2>>, ToolpathError> {
+    let mut groups: Vec<Vec<Region2>> = Vec::new();
+    for (i, r) in regions.iter().enumerate() {
+        let mut deep = 0;
+        for (j, round) in regions.iter().enumerate() {
+            deep += usize::from(i != j && stands_inside(kernel, r, round)?);
+        }
+        if groups.len() <= deep {
+            groups.resize(deep + 1, Vec::new());
+        }
+        if let Some(group) = groups.get_mut(deep) {
+            group.push(r.clone());
+        }
+    }
+    groups.retain(|g| !g.is_empty());
+    Ok(groups)
 }
 
 /// How near `p` (mm) a lead arc may meet the contour: they touch there, and a tangent meeting
@@ -1301,6 +1382,15 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
     let Some(d) = first.start_tangent().normalized() else {
         return Ok(None);
     };
+    // An outline round this one (a floor picked with the boss on it) is no wall to a lead of this
+    // one, which stands on it: the floor's own walls are the fence's.
+    let mid = first.mid();
+    let mut own: Vec<&Region2> = Vec::new();
+    for region in keep {
+        if place != RegionPlace::Outside || kernel.region_place(region, mid).map_err(ToolpathError::kernel)? != RegionPlace::Inside {
+            own.push(region);
+        }
+    }
     let free = d.perp();
     let mut rho = radius;
     for _ in 0..4 {
@@ -1310,7 +1400,7 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
         // Exact: neither arc meets a loop of the kept-out region except where it touches the
         // contour at `p`, and the lead-in's middle lies on the free side.
         let mut fits = true;
-        'loops: for region in keep {
+        'loops: for region in own.iter() {
             for lp in region.loops() {
                 for seg in &lp.segs {
                     let meets = arc_meets_seg(&lead_in, seg).into_iter().chain(arc_meets_seg(&lead_out, seg));
@@ -1324,8 +1414,8 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
         if fits {
             let q = lead_in.mid();
             let mut inside_any = false;
-            for region in keep {
-                inside_any |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+            for region in own.iter() {
+                inside_any |= crate::place::place_of(kernel, region, q)? == RegionPlace::Inside;
             }
             fits = match place {
                 RegionPlace::Outside => !inside_any,

@@ -1540,6 +1540,8 @@ pub fn check_tool(t: &Tool) -> Result<(), Refusal> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -1900,7 +1902,7 @@ mod tests {
     #[test]
     fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
         use solidcraft_cam_model::{HeightFrom as F, HeightRef};
-        let r = |from: F, offset: f64| HeightRef { from, offset };
+        let r = |from: F, offset: f64| HeightRef { from, offset, follows: false };
         let good = HeightRefs {
             top: r(F::ModelTop, 0.0),
             bottom: r(F::Face { face: "Part::f3".into() }, -0.5),

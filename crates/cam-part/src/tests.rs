@@ -2081,6 +2081,41 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
 }
 
 #[test]
+fn a_cylinder_beside_or_in_a_loose_corner_is_never_said_to_miss_it() {
+    // The corners at both ends of the block's upright edge .1 loose and .05 in each way: its
+    // facets stand .07 short of the true edge seen from above, across the corner of the
+    // cylinder's own box.
+    let (lo, hi) = (Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0));
+    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+        for v in r.vertices.iter_mut().filter(|v| v.point[0] == 40.0 && v.point[1] == 30.0) {
+            v.point = [39.95, 29.95, v.point[2]];
+            v.tolerance = 0.1;
+        }
+    });
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block]).unwrap(), 0.00125, 0.01).unwrap();
+    assert!(part.loose_facets() > 0);
+    let missed = |base: Vec3, h: f64, r: f64| matches!(part.misses_cylinder(base, Vec3::Z, 0.0, h, r), Some(Ok(true)));
+    for degrees in 0..=90 {
+        let (sn, c) = f64::from(degrees).to_radians().sin_cos();
+        for out in [0.5, 3.0, 25.0] {
+            // The axis `out` from the true corner: a hair further round reaches it, whether it
+            // stands beside the whole edge, its middle or only its top.
+            let at = Vec3::new(40.0 + out * c, 30.0 + out * sn, 0.0);
+            for (z, tall) in [(-5.0, 30.0), (2.0, 16.0), (19.96, 30.0)] {
+                assert!(!missed(at + Vec3::Z * z, tall, out + 0.001), "{degrees} degrees, {out} out, from Z{z}");
+                assert!(missed(at + Vec3::Z * z, tall, out - 0.3), "{degrees} degrees, {out} out, from Z{z}: not cleared");
+            }
+        }
+    }
+    // One thinner than the corner is loose, all of it in the true corner but out of the facets.
+    for i in 0..1000 {
+        let at = |n: i32| 0.003 + 0.01 * f64::from(i / n % 10);
+        let base = hi - Vec3::new(at(1), at(10), at(100));
+        assert!(!missed(base, 0.001, 0.001), "in the corner at {base:?}");
+    }
+}
+
+#[test]
 fn beside_one_plain_face_the_distance_is_the_kernels_own_to_a_hair() {
     use solidcraft_kernel::BoolOp::Cut;
     let block = box_solid(Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0)).unwrap();
@@ -2169,6 +2204,63 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
         let r = run(facets, &tool, 0.0109);
         let depth = r.events.iter().map(|e| e.depth).fold(0.0, f64::max);
         assert!((depth - 0.0109).abs() < 1e-4 && r.cells_searched < most, "{name}: {depth}, {} cells: {:?}", r.cells_searched, r.events);
+    }
+}
+
+/// Once a move is known to gouge, only deeper is looked for: the depth told of it is still its
+/// deepest, wherever along it that is, on a floor, a wall, a slope and the shank alike.
+#[test]
+fn a_long_gouge_is_told_as_deep_as_its_deepest_pose() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let union = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| {
+        solidcraft_kernel::boolean(a, b, solidcraft_kernel::BoolOp::Union).unwrap().unwrap()
+    };
+    let mut body = box_solid(Vec3::ZERO, Vec3::new(120.0, 60.0, 10.0)).unwrap();
+    for x in [20.0, 45.0, 70.0, 95.0] {
+        let hole = cylinder(Vec3::new(x, 20.0, -1.0), Vec3::Z, 4.0, 40.0).unwrap();
+        body = solidcraft_kernel::boolean(&body, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    }
+    // A wall 30 high along the far side, and a round bar half sunk in the floor.
+    let body = union(&body, &box_solid(Vec3::new(0.0, 45.0, 5.0), Vec3::new(120.0, 60.0, 40.0)).unwrap());
+    let body = union(&body, &cylinder(Vec3::new(-0.5, 32.0, 10.0), Vec3::X, 3.0, 121.0).unwrap());
+    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 0.8, ..flat(6.0) };
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    let depth =
+        |r: &solidcraft_cam_sim::PartReport, from: usize| r.events.iter().filter(|e| e.move_index >= from).map(|e| e.depth).fold(0.0, f64::max);
+    for (name, tool, a, b) in [
+        ("a floor, level", flat(6.0), [10.0, 20.0, 9.98], [110.0, 20.0, 9.98]),
+        ("a floor, deeper and deeper", bull.clone(), [10.0, 20.0, 9.985], [110.0, 20.0, 9.8]),
+        ("a floor, less and less", bull.clone(), [10.0, 20.0, 9.8], [110.0, 20.0, 9.985]),
+        ("a wall", bull.clone(), [10.0, 42.02, 12.0], [110.0, 42.3, 12.0]),
+        ("over the bar", ball.clone(), [10.0, 27.0, 11.0], [110.0, 38.0, 11.0]),
+        ("along the bar's side", bull, [10.0, 26.4, 10.5], [110.0, 26.7, 10.4]),
+    ] {
+        let began = std::time::Instant::now();
+        let run = |moves: Vec<Move>| check_part(&Toolpath { moves, ..wall_pass(0.0) }, &tool, Some(&facets), None, &opts).unwrap();
+        // Off to the side and down clear of the part, then into it: the one long move alone counts.
+        let start = |to: [f64; 3]| vec![m(MoveKind::Rapid, [to[0], to[1], 80.0]), m(MoveKind::Linear, to)];
+        let mut whole = start(a);
+        whole.push(m(MoveKind::Linear, b));
+        let whole = run(whole);
+        let took = began.elapsed().as_secs_f64();
+        // The same path in 40 moves, each measured for itself.
+        let mut parts = start(a);
+        parts.extend((1..=40).map(|i| {
+            let t = f64::from(i) / 40.0;
+            m(MoveKind::Linear, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t])
+        }));
+        let parts = run(parts);
+        let (one, each) = (depth(&whole, 2), depth(&parts, 2));
+        eprintln!("{name}: {one:.5} deep in one move, {each:.5} in 40; {} cells against {}, {took:.2} s", whole.cells_searched, parts.cells_searched);
+        assert!(each > 0.015, "{name}: no gouge to look at, {each}");
+        // Poses fall elsewhere on the shorter moves: a ramp's depth moves by a pose's share of it.
+        let most = if a[2] == b[2] && a[1] == b[1] { 1e-6 } else { 0.0035 };
+        assert!((one - each).abs() < most, "{name}: {one} in one move, {each} in 40");
+        assert!(whole.cells_searched < parts.cells_searched, "{name}: {} against {}", whole.cells_searched, parts.cells_searched);
     }
 }
 

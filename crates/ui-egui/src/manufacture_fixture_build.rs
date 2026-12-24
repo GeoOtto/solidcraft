@@ -52,6 +52,8 @@ pub struct Build {
     pub joining: Option<crate::manufacture_stock_joint::Joining>,
     /// A vise being slid along the part in the view.
     pub sliding: Option<crate::manufacture_vise_slide::Sliding>,
+    /// The vises that can be slid, worked out once per preview.
+    pub slides: Option<crate::manufacture_vise_slide::Slides>,
     /// Where the bottom piece stands on the machine's table.
     pub on_machine: crate::manufacture_on_machine::OnMachine,
     /// The piece the next joint point clicked is for (a use id).

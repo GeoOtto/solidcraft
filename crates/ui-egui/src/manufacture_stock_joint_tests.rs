@@ -215,13 +215,16 @@ fn a_drag_slides_the_vise_along_the_part() {
     typed(&mut h, |doc, f| {
         add(doc, &mut f.workholding, &vise());
     });
-    at_rest(&mut h, "cam-slide-vise");
+    let stood = at_rest(&mut h, "cam-slide-vise");
     h.step(&json!({"click": {"handle": "cam-slide-vise"}})).unwrap();
     h.frames(2);
     assert_eq!(along(&h), None, "still placed by itself");
     drag(&mut h, [80.0, 0.0]);
     let first = along(&h).expect("joined by the drag");
     assert!(first.abs() > 1.0, "{first}");
+    // The jaws go the way the hand went.
+    let now = at_rest(&mut h, "cam-slide-vise");
+    assert!(now.x - stood.x > 40.0, "dragged to the right from {stood:?}, now at {now:?}");
     drag(&mut h, [80.0, 0.0]);
     let second = along(&h).unwrap();
     assert!((second - 2.0 * first).abs() < 0.5 * first.abs(), "goes on from where it was: {first} then {second}");

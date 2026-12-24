@@ -1051,7 +1051,6 @@ fn a_hand_loaded_tools_program_is_tried_and_proven_with_the_first() {
 /// Verify Vera on #719: with every operation left out nothing takes the place of what is there, so nothing is moved.
 #[test]
 fn a_post_that_cuts_nothing_archives_nothing() {
-    use solidcraft_doc::manufacture::model::Compensation;
     let (mut s, setup, _) = session_with_setup("OP50-1A");
     with_machine(&mut s, &setup);
     let gcode = job_folder(&mut s, "nothing-posted");
@@ -1061,11 +1060,13 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     // Posted as Program while B is being tried: said in red.
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
     assert!(says(&r, "alerts", "tries for revision B are still in the folder"), "{r}");
-    // Control comp the operation can't have leaves it out of the program.
-    let compensation = |s: &mut Session, to| {
-        std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].compensation = to;
+    // A length offset the control doesn't have leaves the operation out of the program.
+    let length_offset = |s: &mut Session, to| {
+        for t in &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools {
+            t.length_offset = to;
+        }
     };
-    compensation(&mut s, Compensation::Control);
+    length_offset(&mut s, 999);
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     // A program of nothing but LEFT OUT comments is not filed as the proven one.
     assert_eq!(r["programs"], json!([]), "{r}");
@@ -1073,7 +1074,7 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     let there = files_in(&op);
     assert_eq!(there, ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc", "Setup sheet"]);
     // The same with an operation whose toolpath can't be made.
-    compensation(&mut s, Compensation::Computer);
+    length_offset(&mut s, 1);
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].tool = "gone".into();
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     assert_eq!(r["programs"], json!([]), "{r}");

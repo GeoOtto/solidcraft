@@ -152,6 +152,13 @@ fn stamps(folder: &str) -> Stamps {
     (is, files)
 }
 
+/// Reads the shop's speeds and feeds in `folder` when they changed, and keeps them for a command
+/// told `feeds_folder_as_read`; answers whether the folder could be reached. For a form to call
+/// beside the window, so its Save never waits on a shared drive.
+pub fn keep_shop_feeds(folder: &str) -> bool {
+    Shop::kept(folder, true).folder == FolderIs::There
+}
+
 impl Shop {
     /// The folder's files, read again only when one of them changed. `now`: look whether they did,
     /// however lately they were looked at (what is filled in and saved is always the file's).
@@ -170,17 +177,22 @@ impl Shop {
         shop
     }
 
+    /// The shop found by `look`.
+    fn by(folder: &str, look: Look) -> Arc<Shop> {
+        let as_read = || KEPT.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|k| k.folder == folder).map(|k| k.shop.clone());
+        match look {
+            Look::Away => Arc::new(Shop::read(folder, FolderIs::Unreachable)),
+            Look::AsRead => as_read().unwrap_or_else(|| Shop::kept(folder, true)),
+            Look::Now => Shop::kept(folder, true),
+        }
+    }
+
     /// The shop to fill `fields` of an operation from, found by `look`. A folder found gone only now
     /// fills no number the call gives: a built-in one never takes the place of the shop's shown on
     /// the form just before. `speeds` and `steps`: whether the call gave those.
     pub(super) fn to_fill(folder: &str, look: Look, fields: &mut Vec<FeedField>, speeds: [bool; 3], steps: bool) -> Arc<Shop> {
-        let as_read = || KEPT.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|k| k.folder == folder).map(|k| k.shop.clone());
-        let shop = match look {
-            Look::Away => return Arc::new(Shop::read(folder, FolderIs::Unreachable)),
-            Look::AsRead => as_read().unwrap_or_else(|| Shop::kept(folder, true)),
-            Look::Now => Shop::kept(folder, true),
-        };
-        if shop.folder == FolderIs::Unreachable {
+        let shop = Shop::by(folder, look);
+        if look != Look::Away && shop.folder == FolderIs::Unreachable {
             fields.retain(|f| match SPEEDS.iter().position(|s| s == f) {
                 Some(i) => !speeds.get(i).copied().unwrap_or(false),
                 None => !steps,
@@ -534,13 +546,21 @@ pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGav
 
 /// Fills afresh every value the table filled in the operations of a setup whose material or
 /// machine changed; answers the operations that changed, and those that kept what they had because
-/// their checks refused the new values.
-pub(super) fn after_material(setup: &mut Setup, folder: &str, m: &Manufacture) -> (Vec<String>, Vec<String>) {
+/// their checks refused the new values. While the shop's folder can't be reached (`look` away: the caller
+/// found it so, and it isn't looked at), only a `new_material` changes anything: for another machine
+/// alone nothing better is known than the shop's numbers (Verify Vera, 2026-12-23).
+pub(super) fn after_material(setup: &mut Setup, folder: &str, look: Look, new_material: bool, m: &Manufacture) -> (Vec<String>, Vec<String>) {
     let (mut changed, mut kept) = (Vec::new(), Vec::new());
     if setup.operations.iter().all(|o| o.feeds_filled.is_empty()) {
         return (changed, kept);
     }
-    let shop = Shop::kept(folder, true);
+    if look == Look::Away && !new_material {
+        return (changed, kept);
+    }
+    let shop = Shop::by(folder, look);
+    if shop.folder == FolderIs::Unreachable && !new_material {
+        return (changed, kept);
+    }
     for i in 0..setup.operations.len() {
         let Some(before) = setup.operations.get(i) else { break };
         let fields: Vec<FeedField> = before.feeds_filled.iter().map(|x| x.field).collect();

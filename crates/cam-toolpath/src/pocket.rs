@@ -3,7 +3,7 @@
 //! it starts in the middle and works out to the wall. Islands are holes of the region and are
 //! cleared round the same way.
 
-use cad_values::{Loop2, Region2, Vec2};
+use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Finding, Move, Passes};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
@@ -13,7 +13,7 @@ use crate::build::{Path, v3};
 use crate::comp::{self, Comp, CompLog};
 use crate::contour::CentreLoops;
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
-use crate::offset::{BOOLEAN_TOLERANCE, boundary_band, offset_regions_until};
+use crate::offset::{boundary_band, offset_regions_until};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
 use crate::{blend, link};
 
@@ -317,13 +317,9 @@ pub fn leftover<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)], r: f64, s
     for (_, ring) in rings {
         let band = boundary_band(kernel, ring, r, stop)?;
         stop.check()?;
-        covered = if covered.is_empty() {
-            band
-        } else {
-            kernel.region_boolean(&covered, &band, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
-        };
+        covered = if covered.is_empty() { band } else { crate::remaining::combine(kernel, &covered, &band, BoolOp::Union)? };
     }
-    let left = kernel.region_boolean(&reach, &covered, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let left = crate::remaining::combine(kernel, &reach, &covered, BoolOp::Cut)?;
     Ok(left.iter().map(|r| r.area()).sum())
 }
 
@@ -348,7 +344,7 @@ fn cutting_order<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)]) -> Resul
 fn part_of<K: Regions>(kernel: &K, parts: &[Region2], region: &Region2) -> Result<usize, ToolpathError> {
     let Some(q) = region.outer.segs.first().map(|s| s.start()) else { return Ok(0) };
     for (j, part) in parts.iter().enumerate() {
-        if kernel.region_place(part, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+        if crate::place::place_of(kernel, part, q)? != RegionPlace::Outside {
             return Ok(j);
         }
     }
@@ -414,6 +410,9 @@ pub(crate) fn stay_down_within<K: Regions>(
         });
         return Ok(true);
     };
+    if !split.allows(Vec2::new(at[0], at[1]), &points)? {
+        return Ok(false);
+    }
     for q in points {
         link_to(kernel, path, split, q, z)?;
     }
@@ -428,6 +427,36 @@ pub(crate) struct SweptSplit<'a> {
     pub swept: &'a [Region2],
     pub fast: f64,
     pub cut: f64,
+    /// What the link takes of the stock off that floor; `None` where all of it is cut.
+    pub bite: Option<crate::bite::Bite<'a>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Refuse every link between passes, so each is lifted to.
+    pub(crate) static REFUSE_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl SweptSplit<'_> {
+    /// Whether the straight links from `a` through `points` may run: see
+    /// [`crate::bite::Bite::steps_in`].
+    pub(crate) fn allows(&self, a: Vec2, points: &[Vec2]) -> Result<bool, ToolpathError> {
+        let Some(bite) = &self.bite else { return Ok(true) };
+        #[cfg(test)]
+        if REFUSE_LINKS.with(std::cell::Cell::get) {
+            return Ok(false);
+        }
+        let mut from = a;
+        let way: Vec<Seg2> = points
+            .iter()
+            .map(|&q| {
+                let s = Seg2::Line { a: from, b: q };
+                from = q;
+                s
+            })
+            .collect();
+        bite.steps_in(&way)
+    }
 }
 
 /// A straight link from where `path` is to `to` at `z`: at `split.fast` while the tool's centre
@@ -441,6 +470,12 @@ pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit
     };
     let a = Vec2::new(at[0], at[1]);
     let t = swept_until(kernel, split.swept, a, to)?;
+    let rest = [Seg2::Line { a: a.lerp(to, t), b: to }];
+    // Into the pass it takes its bite as a pass does: slower where that is more than the load.
+    let slowed = match &split.bite {
+        Some(bite) if t < 1.0 => bite.slowed(&rest)?,
+        _ => Vec::new(),
+    };
     path.tagged(solidcraft_cam_model::MoveRole::Link, |p| {
         if t >= 1.0 {
             p.line(v3(to, z), split.fast);
@@ -450,7 +485,11 @@ pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit
         if t > 0.0 && m.dist(a) > TOL {
             p.line(v3(m, z), split.fast);
         }
-        p.line(v3(to, z), split.cut);
+        if slowed.is_empty() {
+            p.line(v3(to, z), split.cut);
+        } else {
+            p.segs_at_slowed(&rest, z, &slowed);
+        }
     });
     Ok(())
 }
@@ -460,7 +499,7 @@ pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit
 pub(crate) fn swept_until<K: Regions>(kernel: &K, swept: &[Region2], a: Vec2, b: Vec2) -> Result<f64, ToolpathError> {
     let inside = |q: Vec2| -> Result<bool, ToolpathError> {
         for region in swept {
-            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if crate::place::place_of(kernel, region, q)? != RegionPlace::Outside {
                 return Ok(true);
             }
         }
@@ -504,7 +543,7 @@ pub(crate) fn link_inside<K: Regions>(kernel: &K, allowed: &[Region2], a: Vec2, 
         let q = a.lerp(b, t);
         let mut inside = false;
         for region in allowed {
-            inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
+            inside |= crate::place::place_of(kernel, region, q)? != RegionPlace::Outside;
         }
         if !inside {
             return Ok(false);

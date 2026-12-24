@@ -68,6 +68,9 @@ pub(crate) struct Check {
     pub(crate) off: bool,
     /// The check running now.
     pub(crate) running: Option<Started>,
+    /// A person asked for that one (Simulate, Check now): it goes on with the switch off, and
+    /// beside a toolpath being made.
+    pub(crate) asked: bool,
     /// The last check that ended.
     pub(crate) done: Option<Checked>,
     /// The design and its toolpaths last seen (revision, a fingerprint of the toolpaths), and the
@@ -722,13 +725,15 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
 }
 
 /// Starts the check of `setup` on the design as it is now (Simulate, Check now, or the quiet
-/// moment after an edit). In the browser it runs at once.
+/// moment after an edit). In the browser it runs at once. A person asked for it, unless the
+/// caller then says not ([`Check::asked`]).
 pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     let at = revision(app);
     let (toolpaths, _) = toolpaths_of(app, setup);
     let every = app.preferences.cam_check_every_operation;
     let params = json!({ "setup": setup, "check_every_operation": every });
     app.manufacture_actions.check.running = None;
+    app.manufacture_actions.check.asked = true;
     match spawn(app, setup, "cam.simulate", &params, true) {
         Ok(Some(run)) => app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths, every }),
         Ok(None) => {
@@ -750,6 +755,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         None => (Vec::new(), false),
     };
     let every = app.preferences.cam_check_every_operation;
+    let making = crate::manufacture_generate::making_any(app);
     let c = &mut app.manufacture_actions.check;
     c.every = every;
     let seen = (at, fingerprint(&now));
@@ -764,8 +770,12 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         match r.done.try_recv() {
             Ok(answer) => finished = Some(answer),
             Err(mpsc::TryRecvError::Disconnected) => finished = Some(Err(tr!("manufacture.output.lost").to_string())),
-            // Dropping it stops its worker.
-            Err(mpsc::TryRecvError::Empty) if started.revision != at || Some(r.setup.as_str()) != setup || c.off || (every && !started.every) => {
+            // Dropping it stops its worker. A toolpath being made has the computer to itself: on a
+            // small PC the check of the one before it made it take three times as long (ShopPC-01,
+            // 2026-12-23). The check starts again once it is made.
+            Err(mpsc::TryRecvError::Empty)
+                if started.revision != at || Some(r.setup.as_str()) != setup || (every && !started.every) || (!c.asked && (c.off || making)) =>
+            {
                 c.running = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -803,7 +813,6 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
             return;
         }
     }
-    let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
     let c = &mut app.manufacture_actions.check;
     let due = setup.is_some() && !making && should_start(c, setup, has_operations, at, time);
     if !due {
@@ -823,6 +832,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         && crate::manufacture_playback_view::check_may_start(ctx)
     {
         check_now(app, ctx, id);
+        app.manufacture_actions.check.asked = false;
     } else if !c.off && c.all_made && c.running.is_none() && has_operations {
         // Asked again once the quiet moment is over, so the check starts without a mouse move.
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(CHECK_AFTER));
@@ -895,6 +905,22 @@ pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
     c.done
         .as_ref()
         .filter(|d| d.revision == at && same_toolpath(&d.toolpaths, &c.now, operation))
+        .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
+        .map_or(0, |(_, n)| *n)
+}
+
+/// How many problems the check before the last change found in `operation`, until a check tells how
+/// it is now: its line keeps its place, faded, so the rows under it don't jump up and back down on
+/// every Save. Never the count of now ([`operation_problems`]); 0 with the check off, as no new
+/// answer is coming.
+pub(crate) fn problems_before(app: &SolveApp, operation: &str) -> usize {
+    if !matches!(operation_check(app, operation), OpCheck::Checking | OpCheck::NotChecked) {
+        return 0;
+    }
+    let c = &app.manufacture_actions.check;
+    c.done
+        .as_ref()
+        .filter(|d| !c.off && d.revision.0 == app.session.uid)
         .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
         .map_or(0, |(_, n)| *n)
 }

@@ -89,7 +89,7 @@ fn holder<K: Regions>(kernel: &K, fences: &[Fence], p: Vec2) -> Result<Option<St
             continue;
         }
         for r in &f.regions {
-            if kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+            if crate::place::place_of(kernel, r, p)? == RegionPlace::Inside {
                 return Ok(Some(f.name.clone()));
             }
         }
