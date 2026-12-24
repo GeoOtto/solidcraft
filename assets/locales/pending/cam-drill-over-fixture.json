@@ -3,48 +3,48 @@
     "ui.cam.finding.drills_into_fixture": "The tool goes {depth} into {fixture} here. Stop it higher, or move the fixture.",
     "ui.cam.finding.fixture_in_the_way": "{fixture} is in the way here: this is not cut.",
     "ui.cam_op_fixture_clearance": "Clearance to fixtures",
-    "ui.cam_op_tip_fixture_clearance": "How far the tool and its holder stay off the vise, jaws, parallels and clamps, beside them and over them."
+    "ui.cam_op_tip_fixture_clearance": "How far the tool and its holder stay off the vise, jaws, parallels and clamps, beside them and over them. One number sets both."
   },
   "ar": {
     "ui.cam.finding.drills_into_fixture": "يدخل المثقاب {depth} في {fixture} هنا. أوقفه أعلى أو حرّك المثبّت.",
     "ui.cam.finding.fixture_in_the_way": "{fixture} يعترض الطريق هنا: لم يُقطع هذا.",
     "ui.cam_op_fixture_clearance": "الخلوص عن المثبّتات",
-    "ui.cam_op_tip_fixture_clearance": "المسافة التي تبتعدها الأداة وحاملها عن الملزمة والفكوك والمتوازيات والمشابك، بجانبها وفوقها."
+    "ui.cam_op_tip_fixture_clearance": "المسافة التي تبتعدها الأداة وحاملها عن الملزمة والفكوك والمتوازيات والمشابك، بجانبها وفوقها. رقم واحد يضبط الاثنين."
   },
   "de": {
     "ui.cam.finding.drills_into_fixture": "Der Bohrer geht hier {depth} in {fixture} hinein. Höher anhalten oder das Spannmittel versetzen.",
     "ui.cam.finding.fixture_in_the_way": "{fixture} ist hier im Weg: dies wird nicht bearbeitet.",
     "ui.cam_op_fixture_clearance": "Abstand zu Spannmitteln",
-    "ui.cam_op_tip_fixture_clearance": "Wie weit Werkzeug und Halter von Schraubstock, Backen, Parallelen und Spannern wegbleiben, seitlich und darüber."
+    "ui.cam_op_tip_fixture_clearance": "Wie weit Werkzeug und Halter von Schraubstock, Backen, Parallelen und Spannern wegbleiben, seitlich und darüber. Ein Wert gilt für beides."
   },
   "he": {
     "ui.cam.finding.drills_into_fixture": "המקדח נכנס כאן {depth} לתוך {fixture}. עצרו אותו גבוה יותר או הזיזו את המתקן.",
     "ui.cam.finding.fixture_in_the_way": "{fixture} מפריע כאן: זה לא נחתך.",
     "ui.cam_op_fixture_clearance": "מרווח מהמתקנים",
-    "ui.cam_op_tip_fixture_clearance": "המרחק שהכלי והמחזיק שומרים מהמלחציים, הלסתות, המקבילים והמהדקים, לצידם ומעליהם."
+    "ui.cam_op_tip_fixture_clearance": "המרחק שהכלי והמחזיק שומרים מהמלחציים, הלסתות, המקבילים והמהדקים, לצידם ומעליהם. מספר אחד קובע את שניהם."
   },
   "ja": {
     "ui.cam.finding.drills_into_fixture": "ドリルがここで {fixture} に {depth} 入り込みます。もっと上で止めるか、治具を動かしてください。",
     "ui.cam.finding.fixture_in_the_way": "ここは {fixture} が邪魔なため、切削されません。",
     "ui.cam_op_fixture_clearance": "治具との距離",
-    "ui.cam_op_tip_fixture_clearance": "工具とホルダーをバイス、口金、パラレル、クランプから横と上にどれだけ離すか。"
+    "ui.cam_op_tip_fixture_clearance": "工具とホルダーをバイス、口金、パラレル、クランプから横と上にどれだけ離すか。1つの値で両方が決まります。"
   },
   "ko": {
     "ui.cam.finding.drills_into_fixture": "드릴이 여기서 {fixture} 안으로 {depth} 들어갑니다. 더 위에서 멈추거나 고정구를 옮기세요.",
     "ui.cam.finding.fixture_in_the_way": "여기는 {fixture}이(가) 방해되어 가공하지 않습니다.",
     "ui.cam_op_fixture_clearance": "고정구와의 간격",
-    "ui.cam_op_tip_fixture_clearance": "공구와 홀더가 바이스, 조, 평행대, 클램프에서 옆과 위로 떨어지는 거리입니다."
+    "ui.cam_op_tip_fixture_clearance": "공구와 홀더가 바이스, 조, 평행대, 클램프에서 옆과 위로 떨어지는 거리입니다. 숫자 하나로 둘 다 정해집니다."
   },
   "vi": {
     "ui.cam.finding.drills_into_fixture": "Mũi khoan đi vào {fixture} {depth} ở đây. Hãy dừng cao hơn hoặc dời đồ gá.",
     "ui.cam.finding.fixture_in_the_way": "{fixture} cản đường ở đây: chỗ này không được cắt.",
     "ui.cam_op_fixture_clearance": "Khoảng cách tới đồ gá",
-    "ui.cam_op_tip_fixture_clearance": "Dao và bầu kẹp cách ê tô, má kẹp, căn song song và vấu kẹp bao xa, ở bên cạnh và phía trên."
+    "ui.cam_op_tip_fixture_clearance": "Dao và bầu kẹp cách ê tô, má kẹp, căn song song và vấu kẹp bao xa, ở bên cạnh và phía trên. Một số đặt cho cả hai."
   },
   "zh": {
     "ui.cam.finding.drills_into_fixture": "钻头在此处会钻入 {fixture} {depth}。请让它停得更高，或移动夹具。",
     "ui.cam.finding.fixture_in_the_way": "{fixture} 在此处挡路：此处不切削。",
     "ui.cam_op_fixture_clearance": "与夹具的间隙",
-    "ui.cam_op_tip_fixture_clearance": "刀具和刀柄在侧面和上方与虎钳、钳口、垫铁和压板保持的距离。"
+    "ui.cam_op_tip_fixture_clearance": "刀具和刀柄在侧面和上方与虎钳、钳口、垫铁和压板保持的距离。一个数值同时设置两者。"
   }
 }
