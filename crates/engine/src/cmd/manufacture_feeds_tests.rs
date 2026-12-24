@@ -528,7 +528,7 @@ fn a_setup_saved_from_the_last_reading_does_not_look_in_the_folder() {
         let mut s = session();
         let setup = setup_id(&s);
         let id = create(&mut s, json!({"feeds_folder": folder.clone()}));
-        let there = keep_shop_feeds(&folder);
+        let there = crate::cmd::keep_shop_feeds(&folder);
         std::fs::remove_dir_all(&dir).unwrap();
         run(
             &mut s,
@@ -539,5 +539,5 @@ fn a_setup_saved_from_the_last_reading_does_not_look_in_the_folder() {
         there && from(&o, "spindle_rpm").as_deref() == Some("shop_row")
     });
     assert!(from_reading);
-    assert!(!keep_shop_feeds(&folder), "the folder is gone");
+    assert!(!crate::cmd::keep_shop_feeds(&folder), "the folder is gone");
 }
