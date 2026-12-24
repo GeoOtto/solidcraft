@@ -2090,7 +2090,7 @@ fn a_stock_is_joined_where_it_only_touched_itself() {
         // joins are few beside that.
         let pieces: usize = (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))).map(|(i, j)| s.column(i, j).len()).sum();
         let added = joined.volume() - s.volume();
-        assert!(added > 0.0 && added < pieces as f64 * cell.powi(3) / 2.0, "cell {cell}: {added}");
+        assert!(added > 0.0 && added < pieces as f64 * cell * cell * cell / 2.0, "cell {cell}: {added}");
         let ((lo, hi), (was_lo, was_hi)) = (joined.bounds().unwrap(), s.bounds().unwrap());
         assert!((lo.x, lo.y, hi.x, hi.y) == (was_lo.x, was_lo.y, was_hi.x, was_hi.y), "cell {cell}: {lo:?} {hi:?}");
         assert!(lo.z >= was_lo.z - cell / 4.0 && hi.z <= was_hi.z + cell / 4.0, "cell {cell}: {lo:?} {hi:?}");
