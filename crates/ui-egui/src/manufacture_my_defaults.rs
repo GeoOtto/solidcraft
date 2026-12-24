@@ -113,6 +113,7 @@ pub(crate) enum Field {
     FinishPasses,
     FinishStepover,
     LightCuts,
+    BothWays,
     Peck,
     DrillFeedHeight,
     TipThrough,
@@ -172,6 +173,7 @@ impl Field {
         F::FinishPasses,
         F::FinishStepover,
         F::LightCuts,
+        F::BothWays,
         F::Peck,
         F::DrillFeedHeight,
         F::TipThrough,
@@ -229,6 +231,7 @@ impl Field {
             F::FinishPasses => "finish_passes",
             F::FinishStepover => "finish_stepover",
             F::LightCuts => "speed_up_light_cuts",
+            F::BothWays => "both_ways",
             F::Peck => "peck",
             F::DrillFeedHeight => "drill_feed_height",
             F::TipThrough => "tip_through",
@@ -287,6 +290,7 @@ impl Field {
             F::FinishPasses => tr!("ui.cam_op_finish_passes"),
             F::FinishStepover => tr!("ui.cam_op_finish_stepover"),
             F::LightCuts => tr!("ui.cam_my_light_cuts"),
+            F::BothWays => tr!("ui.cam_op_both_ways"),
             F::Peck => tr!("ui.cam_op_peck"),
             F::DrillFeedHeight => tr!("ui.cam_op_drill_feed_height"),
             F::TipThrough => tr!("ui.cam_op_tip_through"),
@@ -356,6 +360,7 @@ impl Field {
             F::StepUp
             | F::Flats
             | F::LightCuts
+            | F::BothWays
             | F::TipThrough
             | F::RigidTap
             | F::SpringPass
@@ -399,7 +404,7 @@ impl Field {
             F::OptimalLoad => matches!(s, S::Adaptive | S::Adaptive3d),
             F::FineStepdown | F::StepUp | F::Flats => s == S::Adaptive3d,
             F::RoughPasses | F::FinishPasses | F::FinishStepover => s == S::Contour,
-            F::LightCuts => matches!(s, S::Adaptive | S::Adaptive3d),
+            F::LightCuts | F::BothWays => matches!(s, S::Adaptive | S::Adaptive3d),
             F::Peck | F::DrillFeedHeight | F::TipThrough | F::BreakThrough | F::Dwell | F::RigidTap => s == S::Drill,
             F::TipOffset => s == S::Chamfer,
             F::BorePitch | F::BoreFinish | F::BoreDirection => s == S::Bore,
@@ -467,6 +472,7 @@ impl Field {
             F::StepUp => &mut f.step_up,
             F::Flats => &mut f.flats,
             F::LightCuts => &mut f.speed_up_light_cuts,
+            F::BothWays => &mut f.both_ways,
             F::TipThrough => &mut f.tip_through,
             F::RigidTap => &mut f.rigid,
             F::SpringPass => &mut f.spring_pass,
