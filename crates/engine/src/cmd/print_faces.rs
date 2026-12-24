@@ -1,0 +1,490 @@
+//! Where each matched callout of a print goes on the part itself: on the face it is for, at that
+//! face's own depth, rather than on the flat sheet its view is drawn on (George, 2026-12-24: "I
+//! would like it to actually project onto the face that it's for"; "I would kind of like all the
+//! dimensions to like project onto the face they're for, even if they're showing on the reverse
+//! side").
+//!
+//! - Across the view a callout stays where the draftsman put it, so callouts keep clear of each
+//!   other as they do on the sheet; only its depth is the feature's. The far side has the same
+//!   layout, read from there.
+//! - A size of a round (hole, counterbore, boss, bolt circle) lies at its rim, with a leader; a
+//!   hole's depth and its own size are one callout. A distance has an extension line from each of
+//!   the two things it measures, which steps up to the nearer one's depth where they are not level.
+//! - A round drawn from the side goes on the face it opens on, beside it.
+//! - A place is given for both sides. A person looking sees one of them: `seen` has points just off
+//!   the faces it is for, and the app draws a place only when they are in sight. `FARSIDE` or
+//!   `NEARSIDE` alone on the print leaves the other side out.
+//! - Nothing is given for a callout with no single match (a note, several sizes that fit, an angle,
+//!   a chamfer): the print's own picture shows it.
+//!
+//! All from exact faces and edges; nothing here changes the design.
+
+use std::f64::consts::TAU;
+
+use cad_values::Vec3;
+use solidcraft_doc::ModelState;
+use solidcraft_doc::manufacture_print::{PrintCandidate, PrintRow};
+use solidcraft_geom::prelude::*;
+use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
+
+use super::print_match::MAX_FACES;
+use crate::schema::print_features::PrintFacePlace;
+
+/// How near a measured place or size must be to count as the same, mm.
+const SAME_MM: f64 = 1e-3;
+/// How far off its face a point looked for is, mm.
+const OFF_MM: f64 = 0.05;
+/// Most rims and corners of a part looked at.
+const MAX_RIMS: usize = 20_000;
+/// Most points given for one face to be seen by.
+const MAX_SEEN: usize = 24;
+/// Points round a rim it is seen by, and a bolt circle is drawn with.
+const RIM_POINTS: usize = 8;
+const RING_POINTS: usize = 64;
+
+/// A circle edge of the part.
+struct Rim {
+    body: String,
+    face: usize,
+    center: Vec3,
+    axis: Vec3,
+    radius: f64,
+}
+
+/// The part's circle edges, read once for all of a print's callouts.
+pub(super) struct Rims(Vec<Rim>);
+
+impl Rims {
+    pub(super) fn of(st: &ModelState) -> Self {
+        let mut rims = Vec::new();
+        for b in &st.bodies {
+            let topology = b.body.topology();
+            for face in 0..b.body.face_count().min(MAX_FACES) {
+                let Some(loops) = topology.face_edge_loops(face) else { continue };
+                for (edge, _) in loops.iter().flatten() {
+                    let Some(curve) = usize::try_from(*edge).ok().and_then(|e| b.body.edge_curve(e)) else { continue };
+                    if let EdgeCurveKind::Circle { center, axis, radius, .. } = curve.kind()
+                        && rims.len() < MAX_RIMS
+                    {
+                        rims.push(Rim { body: b.name.clone(), face, center, axis: axis.into(), radius });
+                    }
+                }
+            }
+        }
+        Self(rims)
+    }
+}
+
+/// A callout's box over the part: how its view reads, and where and how big it is there.
+#[derive(Clone, Copy)]
+pub(super) struct Sheet {
+    right: Vec3,
+    up: Vec3,
+    middle: Vec3,
+    wide: f64,
+    high: f64,
+}
+
+impl Sheet {
+    /// From its corners as read: lower left, lower right, upper right, upper left.
+    pub(super) fn of(corners: [[f64; 3]; 4]) -> Option<Self> {
+        let [bl, br, tr, tl] = corners.map(Vec3::from);
+        let (right, up) = ((br - bl).normalized()?, (tl - bl).normalized()?);
+        Some(Self { right, up, middle: bl.lerp(tr, 0.5), wide: br.dist(bl), high: tl.dist(bl) })
+    }
+
+    fn toward(&self) -> Vec3 {
+        self.right.cross(self.up)
+    }
+
+    /// Half the box along `d`.
+    fn half(&self, d: Vec3) -> f64 {
+        (self.right.dot(d).abs() * self.wide + self.up.dot(d).abs() * self.high) * 0.5
+    }
+
+    /// The same place looked at from the other side.
+    fn from_behind(self) -> Self {
+        Self { right: -self.right, ..self }
+    }
+}
+
+/// The place or places of a row's callout on the part; none when the print's picture shows it.
+pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet) -> Vec<PrintFacePlace> {
+    let Some(size) = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside")) else { return Vec::new() };
+    let Some(cand) = size.candidates.first() else { return Vec::new() };
+    let round = match cand.what.as_str() {
+        "hole" | "diameter" | "counterbore" | "countersink" => Some(cand.size / 2.0),
+        "radius" => Some(cand.size),
+        _ => None,
+    };
+    let sheet = match round {
+        Some(radius) => match round_sheet(st, rims, cand, radius, sheet) {
+            Some(sheet) => sheet,
+            None => return Vec::new(),
+        },
+        None => sheet,
+    };
+    let sides = sides_of(&row.text);
+    [(sheet, sides.0), (sheet.from_behind(), sides.1)]
+        .into_iter()
+        .filter(|(_, wanted)| *wanted)
+        .filter_map(|(sheet, _)| match (round, cand.what.as_str()) {
+            (Some(radius), _) => round_place(rims, cand, radius, sheet),
+            (_, "bolt_circle") => ring_place(st, rims, cand, sheet),
+            (_, "distance") => flats_place(st, cand, sheet),
+            (_, "hole_to_face" | "hole_spacing" | "hole_from_axis") => position_place(st, rims, cand, sheet),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the callout is for the side its view shows, and for the far one: `FARSIDE` or
+/// `NEARSIDE` alone says one, anything else both.
+fn sides_of(text: &str) -> (bool, bool) {
+    let text: String = text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_uppercase).collect();
+    let (near, far) = (text.contains("NEARSIDE"), text.contains("FARSIDE"));
+    (near || !far, far || !near)
+}
+
+fn parallel(a: Vec3, b: Vec3) -> bool {
+    a.dot(b).abs() >= 1.0 - 1e-9
+}
+
+/// Whether `p` is on the line through `at` along `axis`.
+fn on_line(p: Vec3, at: Vec3, axis: Vec3) -> bool {
+    let v = p - at;
+    (v - axis * v.dot(axis)).len() <= SAME_MM
+}
+
+/// Whether a rim is one of a round size: on a face it was measured on, or round a place of it.
+fn is_of(rim: &Rim, cand: &PrintCandidate, radius: f64) -> bool {
+    (rim.radius - radius).abs() <= SAME_MM
+        && (cand.faces.iter().any(|f| f.index == rim.face && f.body == rim.body)
+            || cand.at.iter().any(|at| on_line(rim.center, Vec3::from(*at), rim.axis)))
+}
+
+/// The sheet a round's size is put on: its own when that sees the round end on, else one facing the
+/// round with the callout just outside it.
+fn round_sheet(_st: &ModelState, rims: &Rims, cand: &PrintCandidate, radius: f64, sheet: Sheet) -> Option<Sheet> {
+    let mut own = rims.0.iter().filter(|r| is_of(r, cand, radius));
+    let first = own.next()?;
+    if std::iter::once(first).chain(own).any(|r| parallel(r.axis, sheet.toward())) {
+        return Some(sheet);
+    }
+    // Read upright: up is the model's, or its back for a round looked down on.
+    let up = if first.axis.z.abs() < 0.9 { Vec3::Z } else { Vec3::Y };
+    let up = (up - first.axis * up.dot(first.axis)).normalized()?;
+    let right = up.cross(first.axis);
+    // As the callout lay: its longer side along what it reads.
+    let (wide, high) = (sheet.wide.max(sheet.high), sheet.wide.min(sheet.high));
+    let middle = first.center + right * (radius + high * 1.5 + wide * 0.5) + up * (radius + high);
+    Some(Sheet { right, up, middle, wide, high })
+}
+
+/// The outermost rim toward `n` of those on one line with it.
+fn outermost<'a>(rims: impl Iterator<Item = &'a Rim>, n: Vec3) -> Option<&'a Rim> {
+    rims.filter(|r| parallel(r.axis, n)).max_by(|a, b| a.center.dot(n).total_cmp(&b.center.dot(n)))
+}
+
+/// Points round a circle square to `n`, `off` toward its side.
+fn round_points(center: Vec3, radius: f64, sheet: &Sheet, count: usize, off: f64) -> Vec<Vec3> {
+    let lift = sheet.toward() * off;
+    (0..count)
+        .map(|k| {
+            let (s, c) = (TAU * k as f64 / count as f64).sin_cos();
+            center + (sheet.right * c + sheet.up * s) * radius + lift
+        })
+        .collect()
+}
+
+/// `p` moved along `n` to the depth of `to`.
+fn at_depth(p: Vec3, to: Vec3, n: Vec3) -> Vec3 {
+    p + n * (to - p).dot(n)
+}
+
+/// A place at the depth of `level`, with nothing drawn yet.
+fn place_at(sheet: &Sheet, level: Vec3) -> PrintFacePlace {
+    PrintFacePlace {
+        right: sheet.right.into(),
+        up: sheet.up.into(),
+        middle: at_depth(sheet.middle, level, sheet.toward()).into(),
+        wide: sheet.wide,
+        high: sheet.high,
+        lines: Vec::new(),
+        arrows: Vec::new(),
+        seen: Vec::new(),
+    }
+}
+
+fn points(p: Vec<Vec3>) -> Vec<[f64; 3]> {
+    p.into_iter().map(Into::into).collect()
+}
+
+/// A leader from a circle to the callout: its line and arrow.
+fn leader(place: &mut PrintFacePlace, sheet: &Sheet, center: Vec3, radius: f64) {
+    let middle = Vec3::from(place.middle);
+    let Some(way) = (middle - center).normalized() else { return };
+    // To the nearer end of the callout, a letter's height off it.
+    let side = if (center - middle).dot(sheet.right) < 0.0 { -1.0 } else { 1.0 };
+    let gap = sheet.wide.min(sheet.high) * 0.3;
+    let end = middle + sheet.right * (side * (sheet.wide * 0.5 + gap));
+    let from = (end - center).normalized().unwrap_or(way);
+    let rim = center + from * radius;
+    if (end - center).len() > radius {
+        place.lines.push(points(vec![rim, end]));
+        place.arrows.push([rim.into(), end.into()]);
+    }
+}
+
+/// The center marks of a circle: a cross a little past it.
+fn center_marks(place: &mut PrintFacePlace, sheet: &Sheet, center: Vec3, radius: f64) {
+    for d in [sheet.right, sheet.up] {
+        place.lines.push(points(vec![center - d * (radius * 1.25), center + d * (radius * 1.25)]));
+    }
+}
+
+fn round_place(rims: &Rims, cand: &PrintCandidate, radius: f64, sheet: Sheet) -> Option<PrintFacePlace> {
+    let n = sheet.toward();
+    let near = |r: &&Rim| {
+        let across = sheet.middle - r.center;
+        (across - n * across.dot(n)).len()
+    };
+    let own = || rims.0.iter().filter(|r| parallel(r.axis, n) && is_of(r, cand, radius));
+    // The one the callout stands nearest to on the print, and its end toward us.
+    let nearest = own().min_by(|a, b| near(a).total_cmp(&near(b)))?;
+    let rim = outermost(own().filter(|r| on_line(r.center, nearest.center, n)), n)?;
+    let mut place = place_at(&sheet, rim.center);
+    leader(&mut place, &sheet, rim.center, radius);
+    center_marks(&mut place, &sheet, rim.center, radius);
+    place.seen.push(points(round_points(rim.center, radius, &sheet, RIM_POINTS, OFF_MM)));
+    Some(place)
+}
+
+/// The rim of a hole at `at`, seen end on, nearest its mouth on the side looked at.
+fn hole_at(rims: &Rims, cand: &PrintCandidate, at: Vec3, n: Vec3) -> Option<(Vec3, f64)> {
+    let on_part = |r: &&Rim| cand.faces.is_empty() || cand.faces.iter().any(|f| f.body == r.body);
+    outermost(rims.0.iter().filter(on_part).filter(|r| parallel(r.axis, n) && on_line(r.center, at, n)), n).map(|r| (r.center, r.radius))
+}
+
+/// The axis of a round face: a point on it and its direction.
+fn axis_of(st: &ModelState, body: &str, face: usize) -> Option<(Vec3, Vec3)> {
+    match solidcraft_kernel::face_surface(&st.body(body)?.body, face)? {
+        FaceSurface::Cylinder { origin, axis, .. } => Some((origin, axis.into())),
+        FaceSurface::Cone { apex, axis, .. } => Some((apex, axis.into())),
+        _ => None,
+    }
+}
+
+fn ring_place(st: &ModelState, rims: &Rims, cand: &PrintCandidate, sheet: Sheet) -> Option<PrintFacePlace> {
+    let n = sheet.toward();
+    let radius = cand.size / 2.0;
+    let (origin, _) = cand.faces.iter().filter_map(|f| axis_of(st, &f.body, f.index)).find(|(_, a)| parallel(*a, n))?;
+    let holes: Vec<(Vec3, f64)> = cand.at.iter().filter_map(|at| hole_at(rims, cand, Vec3::from(*at), n)).collect();
+    let level = holes.iter().map(|(c, _)| *c).max_by(|a, b| a.dot(n).total_cmp(&b.dot(n)))?;
+    let center = at_depth(origin, level, n);
+    let mut place = place_at(&sheet, level);
+    let mut ring = round_points(center, radius, &sheet, RING_POINTS, 0.0);
+    ring.extend(ring.first().copied());
+    place.lines.push(points(ring));
+    leader(&mut place, &sheet, center, radius);
+    place.seen.push(holes.iter().flat_map(|(c, r)| points(round_points(*c, *r, &sheet, 3, OFF_MM))).take(MAX_SEEN).collect());
+    Some(place)
+}
+
+/// One of the two things a distance is between: where it may be measured from, and its points to be
+/// seen by.
+struct End {
+    from: Vec<Vec3>,
+    seen: Vec<Vec3>,
+}
+
+/// A flat face's corners, and points along its curved edges.
+fn face_end(st: &ModelState, body: &str, face: usize, n: Vec3) -> Option<End> {
+    let b = &st.body(body)?.body;
+    let mut from: Vec<Vec3> = Vec::new();
+    for (edge, _) in b.topology().face_edge_loops(face)?.iter().flatten() {
+        let Some(curve) = usize::try_from(*edge).ok().and_then(|e| b.edge_curve(e)) else { continue };
+        let [t0, t1] = curve.interval();
+        let steps = if matches!(curve.kind(), EdgeCurveKind::Line) { 2 } else { 8 };
+        from.extend((0..=steps).filter_map(|k| curve.point(t0 + (t1 - t0) * f64::from(k) / f64::from(steps))));
+        if from.len() > MAX_SEEN * 16 {
+            break;
+        }
+    }
+    // Seen by its points nearest the reader first.
+    let mut seen = from.clone();
+    seen.sort_by(|a, b| b.dot(n).total_cmp(&a.dot(n)));
+    seen.truncate(MAX_SEEN);
+    (!from.is_empty()).then(|| End { from, seen: seen.into_iter().map(|p| p + n * OFF_MM).collect() })
+}
+
+fn hole_end(sheet: &Sheet, (center, radius): (Vec3, f64)) -> End {
+    End { from: vec![center], seen: round_points(center, radius, sheet, RIM_POINTS, OFF_MM) }
+}
+
+fn flats_place(st: &ModelState, cand: &PrintCandidate, sheet: Sheet) -> Option<PrintFacePlace> {
+    let n = sheet.toward();
+    let flats: Vec<(&str, usize, Vec3, Vec3)> = cand
+        .faces
+        .iter()
+        .filter_map(|f| match solidcraft_kernel::face_surface(&st.body(&f.body)?.body, f.index)? {
+            FaceSurface::Plane { normal, point } => Some((f.body.as_str(), f.index, Vec3::from(normal), point)),
+            _ => None,
+        })
+        .collect();
+    for (i, a) in flats.iter().enumerate() {
+        for b in &flats[i + 1..] {
+            let apart = (b.3 - a.3).dot(a.2);
+            // Seen side on, or this view can't show it.
+            if parallel(a.2, b.2) && (apart.abs() - cand.size).abs() <= SAME_MM && a.2.dot(n).abs() <= 1e-9 {
+                return between(&sheet, a.2 * apart.signum(), &face_end(st, a.0, a.1, n)?, &face_end(st, b.0, b.1, n)?);
+            }
+        }
+    }
+    None
+}
+
+fn position_place(st: &ModelState, rims: &Rims, cand: &PrintCandidate, sheet: Sheet) -> Option<PrintFacePlace> {
+    let n = sheet.toward();
+    let holes: Vec<(Vec3, f64)> = cand.at.iter().filter_map(|at| hole_at(rims, cand, Vec3::from(*at), n)).collect();
+    // The hole the callout stands nearest to first.
+    let near = |p: Vec3| {
+        let across = sheet.middle - p;
+        (across - n * across.dot(n)).len()
+    };
+    let mut holes = holes;
+    holes.sort_by(|a, b| near(a.0).total_cmp(&near(b.0)));
+    if cand.what == "hole_to_face" {
+        for f in &cand.faces {
+            let Some(FaceSurface::Plane { normal, point }) = st.body(&f.body).and_then(|b| solidcraft_kernel::face_surface(&b.body, f.index)) else {
+                continue;
+            };
+            let normal = Vec3::from(normal);
+            if normal.dot(n).abs() > 1e-9 {
+                continue;
+            }
+            for hole in &holes {
+                let apart = (point - hole.0).dot(normal);
+                if (apart.abs() - cand.size).abs() <= SAME_MM {
+                    return between(&sheet, normal * apart.signum(), &hole_end(&sheet, *hole), &face_end(st, &f.body, f.index, n)?);
+                }
+            }
+        }
+        return None;
+    }
+    if cand.what == "hole_from_axis" {
+        for f in &cand.faces {
+            let Some((origin, axis)) = axis_of(st, &f.body, f.index).filter(|(_, a)| parallel(*a, n)) else { continue };
+            for hole in &holes {
+                let axis_at = at_depth(origin, hole.0, axis);
+                if let Some(along) = along_which(&sheet, axis_at, hole.0, cand.size) {
+                    let start = End { from: vec![axis_at], seen: Vec::new() };
+                    return between(&sheet, along, &start, &hole_end(&sheet, *hole));
+                }
+            }
+        }
+        return None;
+    }
+    for (i, a) in holes.iter().enumerate() {
+        for b in &holes[i + 1..] {
+            if let Some(along) = along_which(&sheet, a.0, b.0, cand.size) {
+                return between(&sheet, along, &hole_end(&sheet, *a), &hole_end(&sheet, *b));
+            }
+        }
+    }
+    None
+}
+
+/// The way from `a` to `b` a size between them is given along: the view's across or up, else
+/// straight.
+fn along_which(sheet: &Sheet, a: Vec3, b: Vec3, size: f64) -> Option<Vec3> {
+    let n = sheet.toward();
+    let d = b - a;
+    let flat = d - n * d.dot(n);
+    [sheet.right, sheet.up, flat.normalized()?].into_iter().find_map(|w| {
+        let far = d.dot(w);
+        ((far.abs() - size).abs() <= SAME_MM).then(|| w * far.signum())
+    })
+}
+
+/// A distance along `along` from `a` to `b`: its dimension line through the callout, with an
+/// extension line to each end, all at the depth of the nearer end.
+fn between(sheet: &Sheet, along: Vec3, a: &End, b: &End) -> Option<PrintFacePlace> {
+    let n = sheet.toward();
+    let across = n.cross(along);
+    // Measured from each end's point nearest the dimension line, the nearest to the reader of those.
+    let nearest = |end: &End| {
+        end.from.iter().copied().min_by(|p, q| {
+            let far = |p: &Vec3| (*p - sheet.middle).dot(across).abs();
+            let close = (far(p) - far(q)).abs() <= SAME_MM;
+            if close { q.dot(n).total_cmp(&p.dot(n)) } else { far(p).total_cmp(&far(q)) }
+        })
+    };
+    let (from, to) = (nearest(a)?, nearest(b)?);
+    let level = if from.dot(n) >= to.dot(n) { from } else { to };
+    let mut place = place_at(sheet, level);
+    let middle = Vec3::from(place.middle);
+    // An end's place on the dimension line.
+    let on_line = |p: Vec3| middle + along * (p - middle).dot(along);
+    let (start, end) = (on_line(from), on_line(to));
+    let letter = sheet.wide.min(sheet.high);
+    for (p, foot) in [(from, start), (to, end)] {
+        let raised = at_depth(p, level, n);
+        let Some(way) = (foot - raised).normalized().filter(|_| foot.dist(raised) > letter * 0.5) else { continue };
+        let mut line = vec![raised, foot + way * (letter * 0.4)];
+        if p.dist(raised) > SAME_MM {
+            line.insert(0, p);
+        }
+        place.lines.push(points(line));
+    }
+    // The dimension line breaks for the callout, and runs out to it when it stands outside.
+    let (s, e) = ((start - middle).dot(along), (end - middle).dot(along));
+    let half = sheet.half(along) + letter * 0.2;
+    let mut run = |from: f64, to: f64| {
+        if to - from > 1e-6 {
+            place.lines.push(points(vec![middle + along * from, middle + along * to]));
+        }
+    };
+    let tail = letter * 1.5;
+    // Room for an arrow on each side of the callout, or the arrows point in from outside.
+    let inside = if s < -half && e > half { (-half - s).min(e - half) > letter * 0.5 } else { e - s > letter * 2.0 };
+    if inside {
+        if e <= -half || s >= half {
+            run(s, e);
+            run(e, -half);
+            run(half, s);
+        } else {
+            run(s, e.min(-half));
+            run(s.max(half), e);
+        }
+        place.arrows.push([start.into(), end.into()]);
+        place.arrows.push([end.into(), start.into()]);
+    } else {
+        run(s - tail, s);
+        run(e, e + tail);
+        if e + tail < -half {
+            run(e + tail, -half);
+        }
+        if s - tail > half {
+            run(half, s - tail);
+        }
+        place.arrows.push([start.into(), (start - along * tail).into()]);
+        place.arrows.push([end.into(), (end + along * tail).into()]);
+    }
+    place.seen = [&a.seen, &b.seen].into_iter().filter(|s| !s.is_empty()).map(|s| points(s.clone())).collect();
+    Some(place)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sides_of;
+
+    #[test]
+    fn a_callout_says_which_side_it_is_for() {
+        assert_eq!(sides_of("(4) HOLES ~ FARSIDE"), (false, true));
+        assert_eq!(sides_of("Ø.500 FAR SIDE"), (false, true));
+        assert_eq!(sides_of("Ø.500 NEAR SIDE"), (true, false));
+        assert_eq!(sides_of("2X .250 NEARSIDE & FARSIDE"), (true, true));
+        assert_eq!(sides_of("Ø.500 THRU"), (true, true));
+    }
+}

@@ -302,6 +302,37 @@ pub(crate) fn brush_face(
     Some(hit.map(|hit| crate::viewport::Hit::Face { body: hit.body, index: hit.face, point: o + d * hit.t }))
 }
 
+/// Whether nothing of the model shown stands between the reader and point `p`, by the meshes on
+/// display. True while a body's mesh has no index yet: a big one is not searched every frame.
+pub(crate) fn in_sight(app: &SolveApp, proj: &crate::viewport::Proj, p: Vec3, section: &[SectionPlane]) -> bool {
+    let Some((o, d)) = proj.to_screen(p).map(|q| proj.ray(q)) else { return false };
+    let far = (p - o).dot(d) - 1e-3;
+    let state = app.session.model.state();
+    let bodies = if app.session.doc.occurrences.is_empty() { Some(state) } else { app.session.world_state().ok() };
+    bodies.iter().flat_map(|st| &st.bodies).filter(|b| crate::viewport::body_shown(app, &b.name) && !crate::viewport::wire_ghost(app, b)).all(|b| {
+        let (mesh, place) = b.mesh_in_place();
+        let index = app.viewport.pick_index.of(&mesh);
+        if index.is_none() {
+            return true;
+        }
+        // On past what the section takes away.
+        let mut from = 0.0;
+        for _ in 0..16 {
+            let Some((lo, ld)) = crate::viewport::local_ray(&place, o + d * from, d) else { return true };
+            let Some((t, _)) = crate::pick_index::raycast(index.as_deref(), &mesh, lo, ld) else { return true };
+            from += t;
+            if from >= far {
+                return true;
+            }
+            if section_keeps(section, o + d * from) {
+                return false;
+            }
+            from += 1e-3;
+        }
+        true
+    })
+}
+
 /// The nearest face of every pickable body along the ray, nearest first. Bodies the
 /// viewport hides, ghosts (unless asked for) or stands in for with a preview are skipped,
 /// exactly as the mouse picker skips them.

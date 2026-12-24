@@ -665,6 +665,10 @@ pub struct PrintEditViewsParams {
     /// Take them off the part.
     #[serde(default)]
     pub remove: Option<bool>,
+    /// Show all of the print's lines (true), or only what the model doesn't show itself, each
+    /// matched callout on the face it is for (false, how they are laid). For the whole print.
+    #[serde(default)]
+    pub print_lines: Option<bool>,
 }
 
 /// What `print.edit_views` changed.
@@ -702,4 +706,26 @@ pub struct PrintLaidRow {
     pub shown: bool,
     /// The callout's box in the model, mm: lower left, lower right, upper right, upper left as read.
     pub corners: [[f64; 3]; 4],
+    /// Where it goes on the faces it is for, one place a side it can be read from; none when the
+    /// view's picture shows it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub on_faces: Vec<PrintFacePlace>,
+}
+
+/// A callout on the face it is for, as read from one side. Places are in the model, mm.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintFacePlace {
+    /// The unit directions the print reads along there.
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    /// The middle of the callout's box, and its size across and up.
+    pub middle: [f64; 3],
+    pub wide: f64,
+    pub high: f64,
+    /// Its leader, extension and dimension lines, and center marks.
+    pub lines: Vec<Vec<[f64; 3]>>,
+    /// Its arrows: the tip, and a point its line comes from.
+    pub arrows: Vec<[[f64; 3]; 2]>,
+    /// Points just off each thing it measures. It is in sight when one of each is.
+    pub seen: Vec<Vec<[f64; 3]>>,
 }

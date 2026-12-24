@@ -122,6 +122,15 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
             ask(Ask::Edit { params: json!({"plane": plane, "remove": true}) });
         }
     });
+    let print = record(app, plane);
+    // Laid by an earlier build, the views only show whole.
+    if print.is_some_and(|r| r.laid.iter().any(|v| v.texts.is_some())) {
+        let on = print.is_some_and(|r| r.print_lines);
+        let chip = ui_kit::choice_chip(ui, "print_on_part:lines", tr!("ui.print_on_part.lines"), on);
+        if tip(chip, tr!("ui.print_on_part.lines_tip")).clicked() {
+            ask(Ask::Edit { params: json!({"plane": plane, "print_lines": !on}) });
+        }
+    }
     // Out to the biggest view's width: far enough to see round the part.
     let most = views.iter().map(|(_, _, c)| c.width).fold(1.0, f64::max);
     let now = views.iter().find_map(|(_, _, c)| solidcraft_engine::cmd::print_view_stands_off(&c.plane)).unwrap_or(0.0);
