@@ -382,7 +382,7 @@ fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs(
         "solid.cylinder",
         json!({"radius": 5, "height": 20, "base": [75, 25, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
     );
-    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    let mut mill = end_mill("T2");
     mill["number"] = json!(2);
     mill["kind"] = json!("chamfer_mill");
     mill["diameter"] = json!(6.35);
@@ -439,7 +439,7 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
     let (mut s, setup) = plate();
     run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20], [60, 20, 20], [30, 40, 20], [0, 20, 20]], "distance": 1, "body": "Part"}));
     run(&mut s, "solid.chamfer", json!({"edges": [[48, 20, 20]], "distance": 0.5, "body": "Part"}));
-    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    let mut mill = end_mill("T2");
     mill["number"] = json!(2);
     mill["kind"] = json!("chamfer_mill");
     mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
