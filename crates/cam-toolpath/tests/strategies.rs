@@ -1488,8 +1488,17 @@ fn adaptive_closed_form_engagement_matches_the_boolean_measure() {
     for (floor, ae, spacing) in parts {
         let floor = [floor];
         let plan = adaptive::plan(&K, &floor, Cutter { radius: 5.0, centre_cutting: None, corner: 0.0 }, 0.0, ae, None, Stop::NEVER).unwrap();
-        let piece = &plan.pieces[0];
-        assert!(!piece.ring.is_empty());
+        let mut piece = plan.pieces[0].clone();
+        // The round pocket's last pass is its whole wall, so no ring is left to run after it: the
+        // wall is put back here, for a ring to be measured.
+        if piece.ring.is_empty() {
+            let last = piece.fronts.iter().flat_map(|f| &f.chains).next_back().unwrap();
+            let round = |s: &Seg2| matches!(s, Seg2::Arc { center, radius, .. } if center.len() < 1e-6 && (radius - 15.0).abs() < 1e-6);
+            let length: f64 = last.segs.iter().map(|s| s.length()).sum();
+            assert!(last.segs.iter().all(round) && (length - 30.0 * std::f64::consts::PI).abs() < 1e-6, "{last:?}");
+            piece.ring = vec![last.clone()];
+        }
+        let piece = &piece;
         let fast = adaptive::measure(&K, &floor, piece, 5.0, spacing, Stop::NEVER).unwrap();
         let slow = adaptive::measure_by_booleans(&K, &floor, piece, 5.0, spacing, Stop::NEVER).unwrap();
         assert_eq!(fast.len(), slow.len());

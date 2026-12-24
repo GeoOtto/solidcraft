@@ -2185,20 +2185,31 @@ fn faced_with_a_corner(hole: f64, corner: f64) -> (solidcraft_cam_toolpath::roug
 
 /// [`faced_over_a_hole`], the opening `cutout` in place of the hole, to `tolerance` (mm).
 fn faced_over(cutout: &solidcraft_kernel::Body, corner: f64, tolerance: f64) -> (solidcraft_cam_toolpath::rough3d::Roughed, f64) {
+    faced_down_to(cutout, corner, tolerance, vec![-0.125 * 25.4, -0.6 * 25.4], 0.0)
+}
+
+/// [`faced_over`] with levels at `flats`, and the stock read `skin` (mm) past what is there.
+fn faced_down_to(
+    cutout: &solidcraft_kernel::Body,
+    corner: f64,
+    tolerance: f64,
+    flats: Vec<f64>,
+    skin: f64,
+) -> (solidcraft_cam_toolpath::rough3d::Roughed, f64) {
     let i = 25.4;
     let b = |a: [f64; 3], c: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0] * i, a[1] * i, a[2] * i), Vec3::new(c[0] * i, c[1] * i, c[2] * i)));
     let drilled = |body| ok(solidcraft_kernel::boolean(&body, cutout, solidcraft_kernel::BoolOp::Cut)).expect("a body");
     let (plate, boss) = (drilled(b([0.0, 0.0, -1.5], [1.688, 1.125, -0.6])), drilled(b([0.055, 0.0, -0.7], [1.633, 1.125, -0.125])));
     let facets = facets_of(&[&plate, &boss], 0.01);
     let flat = flat_tool(0.375 * i);
-    let kind = if corner > 0.0 { ToolKind::BullNoseEndMill } else { flat.kind.clone() };
+    let kind = if corner > 0.0 { ToolKind::BullNoseEndMill } else { flat.kind };
     let tool = Tool { flute_length: i, kind, corner_radius: corner * i, ..flat };
     let stack = Stack::of(&tool, 0.0).unwrap();
     let square = |g: f64| {
         let c = [[-0.05 - g, -0.1875 - g], [1.738 + g, -0.1875 - g], [1.738 + g, 1.3125 + g], [-0.05 - g, 1.3125 + g]].map(|q| Vec2::new(q[0] * i, q[1] * i));
         Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: Vec::new() }
     };
-    struct Block(Region2);
+    struct Block(Region2, f64);
     impl Remaining for Block {
         fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
             Ok(vec![self.0.clone()])
@@ -2206,8 +2217,11 @@ fn faced_over(cutout: &solidcraft_kernel::Body, corner: f64, tolerance: f64) -> 
         fn top(&self) -> Option<f64> {
             Some(0.0)
         }
+        fn wall_skin(&self) -> f64 {
+            self.1
+        }
     }
-    let stock = Block(square(0.0));
+    let stock = Block(square(skin / i), skin);
     let s = Rough3d {
         top: 0.0,
         bottom: -0.98 * i,
@@ -2215,7 +2229,7 @@ fn faced_over(cutout: &solidcraft_kernel::Body, corner: f64, tolerance: f64) -> 
         ae: 0.035 * i,
         tolerance,
         fine_stepdown: Some(0.75 * i),
-        flats: vec![-0.125 * i, -0.6 * i],
+        flats,
         ramp_angle: Some(2f64.to_radians()),
         retract_height: 5.0,
         clearance_height: 15.0,
@@ -2234,6 +2248,43 @@ fn faced_over(cutout: &solidcraft_kernel::Body, corner: f64, tolerance: f64) -> 
     };
     let cut = got.moves.iter().map(|m| m.to[2]).filter(|z| (z + 0.12 * i).abs() < 0.5).map(cut).fold(0.0, f64::max);
     (got, cut / i)
+}
+
+/// A slot of made-up sizes (in) turned 40 degrees in that boss: `wide`, its ends' centers `half` each
+/// side of its middle, down to `ledge`, and under that a neck the tool can't get into.
+fn turned_slot(wide: f64, half: f64, ledge: f64) -> solidcraft_kernel::Body {
+    let i = 25.4;
+    let (at, along) = (Vec3::new(0.8 * i, 0.58 * i, 0.0), 40f64.to_radians());
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let join = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| ok(solidcraft_kernel::boolean(a, b, solidcraft_kernel::BoolOp::Union)).expect("a body");
+    let run = |d: f64, bottom: f64, top: f64| {
+        let flat = ok(solidcraft_kernel::box_solid(Vec3::new(at.x - half * i, at.y - 0.5 * d * i, bottom * i), Vec3::new(at.x + half * i, at.y + 0.5 * d * i, top * i)));
+        let mut slot = ok(solidcraft_kernel::ops::transform(&flat, Vec3::new(0.0, 0.0, 0.0), at, up, along));
+        for end in [-half, half] {
+            let c = Vec3::new(at.x + end * i * along.cos(), at.y + end * i * along.sin(), bottom * i);
+            slot = join(&slot, &ok(solidcraft_kernel::cylinder(c, up, 0.5 * d * i, (top - bottom) * i)));
+        }
+        slot
+    };
+    join(&run(wide, ledge, 1.0), &run(0.32, -2.0, ledge + 0.05))
+}
+
+/// The slot that took part 9 straight down into solid block sat at 40 degrees, and the level over its
+/// ledge came right before the one that takes the top off: it left the slot as a sliver, and the next
+/// came down there. small-17 did it at every one of these sizes, and took twice the inches.
+#[test]
+fn a_turned_slot_a_hair_wider_than_the_tool_is_not_a_way_down_either() {
+    let (i, ledge) = (25.4, -0.27);
+    for half in [0.2, 0.3] {
+        for wide in [0.417, 0.421, 0.425] {
+            for skin in [0.0, 0.004] {
+                let (got, cut) = faced_down_to(&turned_slot(wide, half, ledge), 0.0, 0.1016, vec![-0.125 * i, ledge * i], skin * i);
+                let down = got.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. }));
+                assert!(!down, "{wide} wide, half {half}, skin {skin}: {:?}", got.findings);
+                assert!(cut > 60.0 && cut < 90.0, "{wide} wide, half {half}, skin {skin}: {cut} in to face the top");
+            }
+        }
+    }
 }
 
 /// A block to face off over a boss with a hole the tool fits in with no room to ramp down: the hole is
