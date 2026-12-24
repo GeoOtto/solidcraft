@@ -291,10 +291,11 @@ pub(crate) fn as_in_library(u: &FixtureUse) -> Option<std::borrow::Cow<'_, Fixtu
 
 /// `uses` as text, for a key of anything worked out from them. A use that is a component of the
 /// design reads as the library's until a person changes it, so making the component, or cutting its
-/// jaws again to the same part, puts no toolpath out of date; a change to it does.
+/// jaws again to the same part, puts no toolpath out of date; a change to it does. A nickname is
+/// left out: it moves no metal.
 pub(crate) fn uses_text(uses: &[FixtureUse]) -> Vec<u8> {
     let plain = |u: &FixtureUse| FixtureUse {
-        def: as_in_library(u).map_or_else(|| u.def.clone(), std::borrow::Cow::into_owned),
+        def: FixtureDef { nickname: None, ..as_in_library(u).map_or_else(|| u.def.clone(), std::borrow::Cow::into_owned) },
         piece: None,
         jaws: None,
         ..u.clone()
