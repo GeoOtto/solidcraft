@@ -5936,7 +5936,17 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         direction: CutDirection::Climb,
     };
     let bores = Geometry {
-        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true }],
+        bores: vec![BoreHole {
+            at,
+            diameter: IN,
+            start_diameter: None,
+            start_bottom: None,
+            start_top: None,
+            floor: false,
+            full: true,
+            bottom: None,
+            cone: None,
+        }],
         ..Default::default()
     };
     let thread = Strategy::ThreadMill {
