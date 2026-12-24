@@ -853,6 +853,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::ProbeEmptyFixture => {
                     format!("{op} probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock")
                 }
+                FindingKind::ProbeTurnedJaw { jaw } => {
+                    format!("{op} probes the back of {jaw}: that jaw is reversed, so pick the face that holds the stock")
+                }
                 FindingKind::PickLeftOut { why, .. } => format!("{op}: a pick was left out and not cut ({why})"),
                 FindingKind::ChamferWidthUnconfirmed { .. } => {
                     format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")

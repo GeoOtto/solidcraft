@@ -111,6 +111,10 @@ pub enum FindingKind {
     /// made for the empty fixture, and run with the stock in the probe comes down on the stock. Red.
     /// Decided 2026-12-23 (Verify Vera).
     ProbeEmptyFixture,
+    /// A probing's picked face is on a vise jaw (`jaw`, the fixture and its body) that the setup
+    /// turns end for end, and looks away from the stock now: another face holds it. The probing is
+    /// made on the picked face where it stands. Decided 2026-12-24 (Verify Vera).
+    ProbeTurnedJaw { jaw: String },
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -358,6 +362,7 @@ impl FindingKind {
             | Self::ImportCompareCoarse { .. }
             | Self::ProbeCycleLeftOut { .. }
             | Self::ProbeEmptyFixture
+            | Self::ProbeTurnedJaw { .. }
             | Self::ScribeLineLeftOut { .. }
             | Self::EngraveCharsLeftOut { .. }
             | Self::ZeroPicksMoved { .. }

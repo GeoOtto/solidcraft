@@ -1,5 +1,6 @@
 {
   "en": {
+    "ui.cam.finding.probe_turned_jaw": "Probes the back of {jaw}: that jaw is reversed, so another face holds the stock. Pick the face that holds it.",
     "ui.cam.fix_open_reversed": "With both jaws reversed it opens {wide}.",
     "ui.cam.fix_past_closed": "{name}: its opening is typed below 0, so its jaws stand past each other and nothing checks that they hold the stock. Set Reverse the jaws to Both instead.",
     "ui.cam.fix_reversed": "Reverse the jaws",
@@ -11,6 +12,7 @@
     "ui.cam.fix_reversed_tip": "The jaws come off, turn end for end and go back on the same bolts, so a wider part fits. The opening, the grip and what the tools keep off follow. The setup sheet says it."
   },
   "ar": {
+    "ui.cam.finding.probe_turned_jaw": "يقيس المجس ظهر {jaw}: هذا الفك معكوس، لذا يمسك الخامة وجه آخر. اختر الوجه الذي يمسكها.",
     "ui.cam.fix_open_reversed": "مع عكس الفكين تنفتح {wide}.",
     "ui.cam.fix_past_closed": "{name}: فتحتها مكتوبة أقل من 0، لذا يتجاوز الفكان أحدهما الآخر ولا شيء يتحقق من أنهما يمسكان الخامة. اضبط «عكس الفكين» على «كلاهما» بدلًا من ذلك.",
     "ui.cam.fix_reversed": "عكس الفكين",
@@ -22,6 +24,7 @@
     "ui.cam.fix_reversed_tip": "يُفك الفكان ويُداران طرفًا لطرف ويُعادان على المسامير نفسها، فتتسع لقطعة أعرض. يتبع ذلك الفتحة والقبضة وما تبتعد عنه الأدوات. وتذكره ورقة الإعداد."
   },
   "de": {
+    "ui.cam.finding.probe_turned_jaw": "Tastet die Rückseite von {jaw} an: Diese Backe ist umgedreht, daher hält eine andere Fläche das Rohteil. Wählen Sie die Fläche, die es hält.",
     "ui.cam.fix_open_reversed": "Mit beiden Backen umgedreht öffnet er {wide}.",
     "ui.cam.fix_past_closed": "{name}: Die Öffnung ist unter 0 eingegeben, daher stehen die Backen aneinander vorbei und nichts prüft, ob sie das Rohteil halten. Stellen Sie stattdessen „Backen umdrehen“ auf „Beide“.",
     "ui.cam.fix_reversed": "Backen umdrehen",
@@ -33,6 +36,7 @@
     "ui.cam.fix_reversed_tip": "Die Backen werden abgenommen, umgedreht und mit denselben Schrauben wieder befestigt, damit ein breiteres Teil passt. Öffnung, Einspanntiefe und Sperrbereiche folgen. Das Einrichteblatt nennt es."
   },
   "he": {
+    "ui.cam.finding.probe_turned_jaw": "המד נוגע בגב של {jaw}: הלסת הזו הפוכה, ולכן פאה אחרת אוחזת בחומר הגלם. יש לבחור את הפאה שאוחזת בו.",
     "ui.cam.fix_open_reversed": "עם שתי הלסתות הפוכות הוא נפתח {wide}.",
     "ui.cam.fix_past_closed": "{name}: הפתיחה הוקלדה מתחת ל-0, ולכן הלסתות עוברות זו את זו ושום דבר לא בודק שהן אוחזות בחומר הגלם. במקום זאת בחרו ״שתיהן״ בהיפוך הלסתות.",
     "ui.cam.fix_reversed": "היפוך הלסתות",
@@ -44,6 +48,7 @@
     "ui.cam.fix_reversed_tip": "הלסתות מוסרות, מסובבות קצה לקצה ומורכבות על אותם ברגים, כך שחלק רחב יותר נכנס. הפתיחה, האחיזה ומה שהכלים מתרחקים ממנו מתעדכנים. גיליון ההכנה מציין זאת."
   },
   "ja": {
+    "ui.cam.finding.probe_turned_jaw": "{jaw} の背面を測定します: このジョーは反転しているため、素材をつかむのは別の面です。素材をつかむ面を選んでください。",
     "ui.cam.fix_open_reversed": "両方の口金を反転すると {wide} まで開きます。",
     "ui.cam.fix_past_closed": "{name}: 開きが 0 未満で入力されているため口金がすれ違った位置にあり、素材をつかめているか確認されません。代わりに「口金を反転」を「両方」にしてください。",
     "ui.cam.fix_reversed": "口金を反転",
@@ -55,6 +60,7 @@
     "ui.cam.fix_reversed_tip": "口金を外して前後を反転し、同じボルトで付け直すので、より幅の広い部品が入ります。開き、つかみ代、工具が避ける範囲も変わります。段取り表にも記載されます。"
   },
   "ko": {
+    "ui.cam.finding.probe_turned_jaw": "{jaw}의 뒷면을 측정합니다: 이 조는 뒤집혀 있어 다른 면이 소재를 잡습니다. 소재를 잡는 면을 선택하세요.",
     "ui.cam.fix_open_reversed": "두 조를 모두 뒤집으면 {wide}까지 벌어집니다.",
     "ui.cam.fix_past_closed": "{name}: 벌어짐이 0보다 작게 입력되어 조가 서로 지나쳐 있고, 소재를 잡고 있는지 확인되지 않습니다. 대신 조 뒤집기를 둘 다로 설정하세요.",
     "ui.cam.fix_reversed": "조 뒤집기",
@@ -66,6 +72,7 @@
     "ui.cam.fix_reversed_tip": "조를 떼어 앞뒤로 돌려 같은 볼트로 다시 답니다. 더 넓은 부품이 들어갑니다. 벌어짐, 물림, 공구가 피하는 영역도 따라갑니다. 셋업 시트에도 표시됩니다."
   },
   "vi": {
+    "ui.cam.finding.probe_turned_jaw": "Dò mặt sau của {jaw}: hàm này đã đảo, nên mặt khác giữ phôi. Hãy chọn mặt giữ phôi.",
     "ui.cam.fix_open_reversed": "Khi đảo cả hai má kẹp, ê tô mở {wide}.",
     "ui.cam.fix_past_closed": "{name}: độ mở được nhập nhỏ hơn 0 nên hai má kẹp vượt qua nhau và không có gì kiểm tra chúng có giữ phôi hay không. Thay vào đó, hãy đặt Đảo ngược má kẹp thành Cả hai.",
     "ui.cam.fix_reversed": "Đảo ngược má kẹp",
@@ -77,6 +84,7 @@
     "ui.cam.fix_reversed_tip": "Má kẹp được tháo ra, quay đầu và lắp lại bằng chính các bu lông đó, nên vừa chi tiết rộng hơn. Độ mở, độ kẹp và vùng dao tránh thay đổi theo. Phiếu gá đặt có ghi."
   },
   "zh": {
+    "ui.cam.finding.probe_turned_jaw": "正在测量 {jaw} 的背面：该钳口已反装，夹持毛坯的是另一个面。请选择夹持毛坯的面。",
     "ui.cam.fix_open_reversed": "两个钳口都反装后可打开到 {wide}。",
     "ui.cam.fix_past_closed": "{name}：开口输入值小于 0，两钳口互相越过，且不会检查是否夹住毛坯。请改为将“反装钳口”设为“两个都反装”。",
     "ui.cam.fix_reversed": "反装钳口",
