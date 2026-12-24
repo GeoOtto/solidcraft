@@ -5,5 +5,54 @@
     "ui.cam_op_cusp_walls": "Cusp height on walls",
     "ui.cam_op_tip_cusp": "The height of the ridge the tool's round end leaves between passes on flat and shallow faces. Type a height to set the stepover that leaves it, or type a stepover to see the height it leaves. Counts the radial stock to leave.",
     "ui.cam_op_tip_cusp_walls": "The height of the ridge the tool's round end leaves between the steep passes on a wall. Type a height to set the stepdown that leaves it, or type a stepdown to see the height it leaves."
+  },
+  "ar": {
+    "ui.cam_op_cusp": "ارتفاع النتوء",
+    "ui.cam_op_cusp_none": "لا شيء: طرف مسطح",
+    "ui.cam_op_cusp_walls": "ارتفاع النتوء على الجدران",
+    "ui.cam_op_tip_cusp": "ارتفاع الحافة التي يتركها طرف الأداة المستدير بين التمريرات على الأوجه المسطحة والضحلة. اكتب ارتفاعًا لضبط الخطوة الجانبية التي تتركه، أو اكتب خطوة جانبية لترى الارتفاع الذي تتركه. يحتسب المخزون الجانبي المتروك.",
+    "ui.cam_op_tip_cusp_walls": "ارتفاع الحافة التي يتركها طرف الأداة المستدير بين التمريرات الشديدة الانحدار على جدار. اكتب ارتفاعًا لضبط الخطوة العمودية التي تتركه، أو اكتب خطوة عمودية لترى الارتفاع الذي تتركه."
+  },
+  "de": {
+    "ui.cam_op_cusp": "Rautiefe",
+    "ui.cam_op_cusp_none": "Keine: flaches Ende",
+    "ui.cam_op_cusp_walls": "Rautiefe an Wänden",
+    "ui.cam_op_tip_cusp": "Die Höhe des Grats, den das runde Werkzeugende zwischen den Bahnen auf flachen und flachgeneigten Flächen stehen lässt. Geben Sie eine Höhe ein, um die Zustellung dafür zu setzen, oder eine Zustellung, um die entstehende Höhe zu sehen. Berücksichtigt das radiale Aufmaß.",
+    "ui.cam_op_tip_cusp_walls": "Die Höhe des Grats, den das runde Werkzeugende zwischen den steilen Bahnen an einer Wand stehen lässt. Geben Sie eine Höhe ein, um die Zustelltiefe dafür zu setzen, oder eine Zustelltiefe, um die entstehende Höhe zu sehen."
+  },
+  "he": {
+    "ui.cam_op_cusp": "גובה הרכס",
+    "ui.cam_op_cusp_none": "אין: קצה שטוח",
+    "ui.cam_op_cusp_walls": "גובה הרכס על דפנות",
+    "ui.cam_op_tip_cusp": "גובה הרכס שקצה הכלי המעוגל משאיר בין המעברים על פאות שטוחות ומתונות. הקלידו גובה כדי לקבוע את הצעד הצידי שמשאיר אותו, או הקלידו צעד צידי כדי לראות את הגובה שהוא משאיר. מביא בחשבון את התוספת הרדיאלית.",
+    "ui.cam_op_tip_cusp_walls": "גובה הרכס שקצה הכלי המעוגל משאיר בין המעברים התלולים על דופן. הקלידו גובה כדי לקבוע את צעד העומק שמשאיר אותו, או הקלידו צעד עומק כדי לראות את הגובה שהוא משאיר."
+  },
+  "ja": {
+    "ui.cam_op_cusp": "カスプ高さ",
+    "ui.cam_op_cusp_none": "なし: フラットエンド",
+    "ui.cam_op_cusp_walls": "壁のカスプ高さ",
+    "ui.cam_op_tip_cusp": "平らな面や緩やかな面で、工具の丸い先端がパスの間に残す山の高さです。高さを入力するとそれを残すステップオーバーを設定し、ステップオーバーを入力すると残る高さを表示します。径方向の取り代を含みます。",
+    "ui.cam_op_tip_cusp_walls": "壁面で、工具の丸い先端が急斜面のパスの間に残す山の高さです。高さを入力するとそれを残すステップダウンを設定し、ステップダウンを入力すると残る高さを表示します。"
+  },
+  "ko": {
+    "ui.cam_op_cusp": "커스프 높이",
+    "ui.cam_op_cusp_none": "없음: 평엔드",
+    "ui.cam_op_cusp_walls": "벽면 커스프 높이",
+    "ui.cam_op_tip_cusp": "평평하거나 완만한 면에서 공구의 둥근 끝이 패스 사이에 남기는 산의 높이입니다. 높이를 입력하면 그 높이를 남기는 스텝오버를 정하고, 스텝오버를 입력하면 남는 높이를 보여 줍니다. 반경 방향 여유를 포함합니다.",
+    "ui.cam_op_tip_cusp_walls": "벽면에서 공구의 둥근 끝이 급경사 패스 사이에 남기는 산의 높이입니다. 높이를 입력하면 그 높이를 남기는 스텝다운을 정하고, 스텝다운을 입력하면 남는 높이를 보여 줍니다."
+  },
+  "vi": {
+    "ui.cam_op_cusp": "Chiều cao gờ",
+    "ui.cam_op_cusp_none": "Không có: đầu phẳng",
+    "ui.cam_op_cusp_walls": "Chiều cao gờ trên thành",
+    "ui.cam_op_tip_cusp": "Chiều cao gờ mà đầu tròn của dao để lại giữa các lượt trên mặt phẳng và mặt thoải. Nhập chiều cao để đặt bước ngang tạo ra nó, hoặc nhập bước ngang để xem chiều cao nó để lại. Có tính lượng dư hướng kính.",
+    "ui.cam_op_tip_cusp_walls": "Chiều cao gờ mà đầu tròn của dao để lại giữa các lượt dốc trên thành. Nhập chiều cao để đặt bước xuống tạo ra nó, hoặc nhập bước xuống để xem chiều cao nó để lại."
+  },
+  "zh": {
+    "ui.cam_op_cusp": "残留高度",
+    "ui.cam_op_cusp_none": "无：平底",
+    "ui.cam_op_cusp_walls": "侧壁残留高度",
+    "ui.cam_op_tip_cusp": "刀具圆头在平面和缓坡面上两道路径之间留下的残脊高度。输入高度可设置留下该高度的步距，输入步距可查看它留下的高度。已计入径向余量。",
+    "ui.cam_op_tip_cusp_walls": "刀具圆头在侧壁陡峭路径之间留下的残脊高度。输入高度可设置留下该高度的步深，输入步深可查看它留下的高度。"
   }
 }

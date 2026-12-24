@@ -963,7 +963,8 @@ mod tests {
     #[test]
     fn the_mass_follows_the_mass_unit_and_decimals() {
         let defaults = crate::prefs::Prefs::default();
-        assert_eq!((defaults.mass_unit.as_str(), defaults.mass_decimals), ("kg", 2), "kilograms at 2 decimals by default");
+        let unit = crate::fork_options::MASS_UNIT.unwrap_or("kg");
+        assert_eq!((defaults.mass_unit.as_str(), defaults.mass_decimals), (unit, 2), "kilograms (the shop's build: pounds) at 2 decimals by default");
         let mut h = Harness::new();
         let measured = |grams: f64| json!({"bodies": [], "total": {"mass_g": grams, "volume_mm3": 1.0, "area_mm2": 1.0}});
         for (grams, unit, decimals, shown) in [

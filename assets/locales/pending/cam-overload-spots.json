@@ -1,5 +1,26 @@
 {
   "en": {
     "ui.cam.finding.engagement_over_limit_spots": "Heavier bite at {spots} short spots, feed slowed there: longest {longest} mm, {length} mm in all, worst {angle}° against the {limit}° limit."
+  },
+  "ar": {
+    "ui.cam.finding.engagement_over_limit_spots": "قضمة أثقل في {spots} مواضع قصيرة، أُبطئت التغذية فيها: أطولها {longest} مم، و{length} مم إجمالًا، وأسوؤها {angle}° مقابل حد {limit}°."
+  },
+  "de": {
+    "ui.cam.finding.engagement_over_limit_spots": "Stärkerer Eingriff an {spots} kurzen Stellen, Vorschub dort verringert: längste {longest} mm, insgesamt {length} mm, schlimmste {angle}° gegenüber der Grenze von {limit}°."
+  },
+  "he": {
+    "ui.cam.finding.engagement_over_limit_spots": "נגיסה כבדה יותר ב-{spots} נקודות קצרות, ההזנה הואטה שם: הארוכה {longest} מ\"מ, {length} מ\"מ בסך הכול, הגרועה {angle}° מול מגבלה של {limit}°."
+  },
+  "ja": {
+    "ui.cam.finding.engagement_over_limit_spots": "{spots} か所の短い区間で切り込みが重く、そこで送りを落としました: 最長 {longest} mm、合計 {length} mm、最大 {angle}° (上限 {limit}°)。"
+  },
+  "ko": {
+    "ui.cam.finding.engagement_over_limit_spots": "짧은 구간 {spots}곳에서 절입이 커서 그곳의 이송을 줄였습니다: 가장 긴 곳 {longest} mm, 모두 {length} mm, 최악 {angle}° (한계 {limit}°)."
+  },
+  "vi": {
+    "ui.cam.finding.engagement_over_limit_spots": "Ăn dao nặng hơn tại {spots} đoạn ngắn, đã giảm tốc độ tiến dao ở đó: dài nhất {longest} mm, tổng {length} mm, tệ nhất {angle}° so với giới hạn {limit}°."
+  },
+  "zh": {
+    "ui.cam.finding.engagement_over_limit_spots": "{spots} 处短段切削负荷偏大，已在这些地方降低进给：最长 {longest} mm，总计 {length} mm，最大 {angle}°（上限 {limit}°）。"
   }
 }
