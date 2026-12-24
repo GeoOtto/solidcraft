@@ -339,21 +339,26 @@ type Floor = (f64, Vec<Region2>);
 /// from there in `moves`, lies over stock the level at `from` left standing, the lowest of the
 /// `floors` above (from the top down) that left none there, else `top`.
 fn cleared_down_to(moves: &[Move], z: f64, from: f64, floors: &[Floor], top: f64, radius: f64) -> f64 {
+    use solidcraft_math::prelude::*;
     if floors.iter().all(|(_, uncut)| uncut.is_empty()) {
         return from;
     }
     let mut fed = Vec::new();
     for w in moves.windows(2) {
-        if w[1].to[2] > z + TOL_LINK && w[1].to[2] <= from + TOL_LINK {
+        // Every feed on the way in, the last one down onto the floor at `z` too; a pass on that
+        // floor starts on it.
+        if w[0].to[2] > z + TOL_LINK && w[1].to[2] <= from + TOL_LINK {
             crate::landing::feed_along(&w[1].kind, w[0].to, w[1].to, radius, &mut fed);
         }
     }
+    let piece = crate::landing::CHORD * radius;
     let stands = |uncut: &[Region2]| {
-        let on = |p: [f64; 2]| {
-            let p = solidcraft_math::Vec2::new(p[0], p[1]);
-            uncut.iter().any(|g| g.outer.contains(p) && !g.holes.iter().any(|h| h.contains(p)))
-        };
-        fed.iter().any(|&(a, b, _)| on(a) || on(b))
+        let on = |p: solidcraft_math::Vec2| uncut.iter().any(|g| g.outer.contains(p) && !g.holes.iter().any(|h| h.contains(p)));
+        fed.iter().any(|&(a, b, _)| {
+            let (a, b) = (solidcraft_math::Vec2::new(a[0], a[1]), solidcraft_math::Vec2::new(b[0], b[1]));
+            let n = (b.dist(a) / piece).ceil().clamp(1.0, 1e4) as usize;
+            (0..=n).any(|k| on(a + (b - a) * (k as f64 / n as f64)))
+        })
     };
     floors.iter().rev().filter(|(at, _)| *at >= from).find(|(_, uncut)| !stands(uncut)).map_or(top, |(at, _)| *at)
 }
@@ -2024,6 +2029,17 @@ mod tests {
         assert_eq!(from(&[(-5.0, there()), (-10.0, elsewhere())]), -10.0);
         assert_eq!(from(&[(-5.0, elsewhere()), (-10.0, there())]), -5.0);
         assert_eq!(from(&[(-5.0, there()), (-10.0, there())]), 0.0);
+
+        // One feed that ends on the floor over the place, one that only crosses a thin post on the
+        // way, and a plunge from over the stock: each is a way in. A pass on the floor is not.
+        let left = [(-5.0, elsewhere()), (-10.0, there())];
+        let down = |a: [f64; 3], b| cleared_down_to(&[mv(MoveKind::Rapid, a), mv(MoveKind::Linear, b)], -15.0, -10.0, &left, 0.0, 5.0);
+        assert_eq!(down([9.0, 0.0, -10.0], [-3.0, 0.0, -15.0]), -5.0);
+        assert_eq!(down([-3.0, 0.0, 5.0], [-3.0, 0.0, -15.0]), -5.0);
+        assert_eq!(down([9.0, 0.0, -15.0], [-3.0, 0.0, -15.0]), -10.0);
+        let thin = [(-5.0, elsewhere()), (-10.0, vec![block([1.0, -1.0], [1.6, 1.0])])];
+        let across = [mv(MoveKind::Rapid, [9.0, 0.0, -10.0]), mv(MoveKind::Linear, [-9.0, 0.0, -15.0])];
+        assert_eq!(cleared_down_to(&across, -15.0, -10.0, &thin, 0.0, 5.0), -5.0);
     }
 
     use solidcraft_kernel_api::record::Vec2;
