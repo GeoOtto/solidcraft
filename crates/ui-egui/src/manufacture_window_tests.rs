@@ -653,7 +653,7 @@ fn a_long_setup_line_is_cut_short_before_its_eye() {
     let mut row = None;
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
         let mut shown = true;
-        row = Some(tree_row(ui, "s1", "cam_setup", label, false, false, 0.0, Some(&mut shown)).rect);
+        row = Some(tree_row(ui, "s1", "cam_setup", label, false, false, 0.0, 0.0, Some(&mut shown)).rect);
     });
     out.textures_delta.clear();
     let Some(row) = row else { panic!("the row was not drawn") };
@@ -669,6 +669,55 @@ fn a_long_setup_line_is_cut_short_before_its_eye() {
     for t in texts {
         assert!(t.right() <= row.right() + 0.5, "the label {t:?} runs under the eye past {row:?}");
     }
+}
+
+/// Bill's 30 in plate on small-20: a red 9 stood for 1 problem and 8 warnings, and names were cut
+/// to "Roug..." for numbers that were not there.
+#[test]
+fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave() {
+    use crate::manufacture_actions::OpCheck;
+    use crate::manufacture_warnings::Counts;
+    let marks = |check, found, before, red, other| Marks { check: Some(check), found, before, own: Counts { red, other } };
+    let drawn = |m: &Marks| {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 200.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let mut shown = true;
+            let room = m.room(ui);
+            // One word: a cut falls between two words where it can, which hides a few points.
+            let row = tree_row(ui, "op", "cam_setup", "Roughingtheoutsideoftheplatealltheway", false, false, 0.0, room, Some(&mut shown));
+            m.show(ui, row.rect, "op");
+        });
+        out.textures_delta.clear();
+        let mut texts: Vec<(f32, f32, String, egui::Color32)> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => {
+                    let at = t.visual_bounding_rect();
+                    Some((at.left(), at.right(), t.galley.job.text.clone(), t.fallback_color))
+                }
+                _ => None,
+            })
+            .collect();
+        texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        texts
+    };
+    let t = solidcraft_theme::Tokens::get();
+    let bill = drawn(&marks(OpCheck::NotChecked, 0, 0, 1, 8));
+    assert_eq!(bill.iter().skip(1).map(|x| (x.2.as_str(), x.3)).collect::<Vec<_>>(), [("8", t.warning), ("1", t.error)], "{bill:?}");
+    let most = drawn(&marks(OpCheck::Problems(200), 200, 0, 0, 200));
+    assert_eq!(most.iter().skip(1).map(|x| x.2.as_str()).collect::<Vec<_>>(), ["99+", "99+"], "{most:?}");
+    for texts in [&bill, &most] {
+        assert!(texts.windows(2).all(|w| w[0].1 <= w[1].0), "none runs under the next: {texts:?}");
+    }
+    let clear = drawn(&marks(OpCheck::Clear, 0, 0, 0, 0));
+    assert!(clear.len() == 1 && clear[0].1 > bill[0].1 && bill[0].1 > most[0].1, "{clear:?} {bill:?} {most:?}");
+    // What the check found and what the making left undone are one red number; one of before stays
+    // faded only while there is nothing of now.
+    assert_eq!(marks(OpCheck::Problems(2), 2, 0, 1, 0).problems(), Some((3, true)));
+    assert_eq!(marks(OpCheck::Checking, 0, 2, 0, 0).problems(), Some((2, false)));
+    assert_eq!(marks(OpCheck::Checking, 0, 2, 1, 0).problems(), Some((1, true)));
 }
 
 /// On the MANUFACTURE tab the right-click ring and list offer setups and operations, not the
@@ -1025,7 +1074,7 @@ fn a_generate_that_ends_with_warnings_moves_no_row() {
         "clearance": at_height(35.0), "retract": at_height(25.0)});
     *kind = serde_json::from_value(edited).unwrap();
     wait_for(&mut h, "the toolpaths", &quiet);
-    let count = at(&mut h, format!("cam:warnings:{first}")).expect("its warnings are counted");
+    let count = at(&mut h, format!("cam:problems:{first}")).expect("what it left undone is counted");
     let own = at(&mut h, format!("cam:{first}")).unwrap();
     assert!((count - own).abs() < 1.0, "in the toolpath's own row: {count}, {own}");
     assert_eq!(at(&mut h, format!("cam:{second}")), Some(row), "nothing moved");
