@@ -202,6 +202,10 @@ fn rows_left_as_they_are_keep_the_saved_values_exactly() {
     let seat = made.seat.unwrap();
     assert!((seat.jaw_height - 38.1).abs() < 1e-9 && seat.jaw_width.is_none(), "{seat:?}");
     assert_eq!(made.slide.map(|s| s.centering), Some(true));
+    // Drawn 50 mm open: the stock then stands on the line between the jaws, not on one jaw's face.
+    assert_eq!(seat.frame.origin, [0.0, 25.0, 50.0]);
+    let again = Edit::of(&h.app, &made, Some("hash".into()), Some(true), false, &bodies).fixture(&h.app).unwrap();
+    assert_eq!(again.seat, made.seat, "saved again, it moves no further");
     e.dims.jaw_width = "0 in".into();
     let why = e.clone().fixture(&h.app).unwrap_err();
     assert!(why.contains(tr!("ui.cam.fixlib_jaw_width")) && why.contains(tr!("ui.cam.fixlib_more_than_zero")), "{why}");

@@ -1712,7 +1712,8 @@ fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
         assert_eq!(got.0, want.0, "{off} off at {z}");
         // Clear along a bare slope, a tool position takes few looks: a die block with 108 bare
         // faces (SurfCAM row 39, 2026-12-23) was still being checked after an hour and a half.
-        assert!(!want.0.is_empty() || got.1 < 2_000, "{off} off at {z}: {} cells", got.1);
+        // (Each of the 64 pieces the check is cut in looks for its own stretches: 3,540 at most.)
+        assert!(!want.0.is_empty() || got.1 < 5_000, "{off} off at {z}: {} cells", got.1);
     }
     // Points all through the middle boss and about it, alone and together: never above the true
     // distance, a gouge as deep as the exact part says, and on the side it says.
@@ -2204,6 +2205,63 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
         let r = run(facets, &tool, 0.0109);
         let depth = r.events.iter().map(|e| e.depth).fold(0.0, f64::max);
         assert!((depth - 0.0109).abs() < 1e-4 && r.cells_searched < most, "{name}: {depth}, {} cells: {:?}", r.cells_searched, r.events);
+    }
+}
+
+/// Once a move is known to gouge, only deeper is looked for: the depth told of it is still its
+/// deepest, wherever along it that is, on a floor, a wall, a slope and the shank alike.
+#[test]
+fn a_long_gouge_is_told_as_deep_as_its_deepest_pose() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let union = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| {
+        solidcraft_kernel::boolean(a, b, solidcraft_kernel::BoolOp::Union).unwrap().unwrap()
+    };
+    let mut body = box_solid(Vec3::ZERO, Vec3::new(120.0, 60.0, 10.0)).unwrap();
+    for x in [20.0, 45.0, 70.0, 95.0] {
+        let hole = cylinder(Vec3::new(x, 20.0, -1.0), Vec3::Z, 4.0, 40.0).unwrap();
+        body = solidcraft_kernel::boolean(&body, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    }
+    // A wall 30 high along the far side, and a round bar half sunk in the floor.
+    let body = union(&body, &box_solid(Vec3::new(0.0, 45.0, 5.0), Vec3::new(120.0, 60.0, 40.0)).unwrap());
+    let body = union(&body, &cylinder(Vec3::new(-0.5, 32.0, 10.0), Vec3::X, 3.0, 121.0).unwrap());
+    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 0.8, ..flat(6.0) };
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    let depth =
+        |r: &solidcraft_cam_sim::PartReport, from: usize| r.events.iter().filter(|e| e.move_index >= from).map(|e| e.depth).fold(0.0, f64::max);
+    for (name, tool, a, b) in [
+        ("a floor, level", flat(6.0), [10.0, 20.0, 9.98], [110.0, 20.0, 9.98]),
+        ("a floor, deeper and deeper", bull.clone(), [10.0, 20.0, 9.985], [110.0, 20.0, 9.8]),
+        ("a floor, less and less", bull.clone(), [10.0, 20.0, 9.8], [110.0, 20.0, 9.985]),
+        ("a wall", bull.clone(), [10.0, 42.02, 12.0], [110.0, 42.3, 12.0]),
+        ("over the bar", ball.clone(), [10.0, 27.0, 11.0], [110.0, 38.0, 11.0]),
+        ("along the bar's side", bull, [10.0, 26.4, 10.5], [110.0, 26.7, 10.4]),
+    ] {
+        let began = std::time::Instant::now();
+        let run = |moves: Vec<Move>| check_part(&Toolpath { moves, ..wall_pass(0.0) }, &tool, Some(&facets), None, &opts).unwrap();
+        // Off to the side and down clear of the part, then into it: the one long move alone counts.
+        let start = |to: [f64; 3]| vec![m(MoveKind::Rapid, [to[0], to[1], 80.0]), m(MoveKind::Linear, to)];
+        let mut whole = start(a);
+        whole.push(m(MoveKind::Linear, b));
+        let whole = run(whole);
+        let took = began.elapsed().as_secs_f64();
+        // The same path in 40 moves, each measured for itself.
+        let mut parts = start(a);
+        parts.extend((1..=40).map(|i| {
+            let t = f64::from(i) / 40.0;
+            m(MoveKind::Linear, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t])
+        }));
+        let parts = run(parts);
+        let (one, each) = (depth(&whole, 2), depth(&parts, 2));
+        eprintln!("{name}: {one:.5} deep in one move, {each:.5} in 40; {} cells against {}, {took:.2} s", whole.cells_searched, parts.cells_searched);
+        assert!(each > 0.015, "{name}: no gouge to look at, {each}");
+        // Poses fall elsewhere on the shorter moves: a ramp's depth moves by a pose's share of it.
+        let most = if a[2] == b[2] && a[1] == b[1] { 1e-6 } else { 0.0035 };
+        assert!((one - each).abs() < most, "{name}: {one} in one move, {each} in 40");
+        assert!(whole.cells_searched < parts.cells_searched, "{name}: {} against {}", whole.cells_searched, parts.cells_searched);
     }
 }
 

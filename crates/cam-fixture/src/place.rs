@@ -453,15 +453,13 @@ fn by_stock(
         _ if dovetail_stock => seat.jaw_height,
         (None, Some(p)) => {
             crate::check_parallels(p, None).map_err(|e| PlaceError(format!("`{}`: {e}", id)))?;
-            if p.height >= seat.jaw_height {
-                return bad(format!("`{}`: the parallels must be lower than the jaws, {}", id, inch(seat.jaw_height)));
-            }
             seat.jaw_height - p.height
         }
         (Some(_), Some(_)) => return bad(format!("`{}`: give the parallels or the grip, not both: the parallels' height sets the grip", id)),
         (None, None) => seat.jaw_height,
-        (Some(g), None) if g.is_finite() && g > 0.0 && g <= seat.jaw_height => g,
-        (Some(_), None) => return bad(format!("`{}`: the grip must be above 0 and at most the jaw height, {} mm", id, seat.jaw_height)),
+        // Deeper than the jaws go: held as deep as they do, and said below.
+        (Some(g), None) if g.is_finite() && g > 0.0 => g.min(seat.jaw_height),
+        (Some(_), None) => return bad(format!("`{id}`: the grip must be above 0")),
     };
 
     // The seat's frame in the WCS: turned about Z, its Y along the slide.
@@ -539,16 +537,17 @@ fn by_stock(
     let mid = (lo + hi) / 2.0;
     // A set whose grip faces stand back from the jaw faces (gripper lips cut into the jaws): the
     // lips close on the stock, so each jaw face is `inset` inside the stock's side and the
-    // opening (measured at the jaw faces) is the stock less both insets.
+    // opening (measured at the jaw faces) is the stock less both insets. Below 0 the set's faces
+    // stand forward of the jaw faces (stepped soft jaws), so the jaw faces stand clear of the stock.
     // Soft jaws cut to the part stand as far inside it as they were told to.
     if let Some(cut) = &u.config.cut {
         crate::check_cut(cut).map_err(|e| PlaceError(format!("`{id}`: {e}")))?;
     }
-    if let Some(cut) = u.config.cut.filter(|c| 2.0 * c.into >= hi - lo) {
-        let what = SoftJawNote::TooFarIn { into: cut.into, width: hi - lo };
+    let inset = inset_of(u, set);
+    if u.config.cut.is_some() && 2.0 * inside_of(u, set) >= hi - lo {
+        let what = SoftJawNote::TooFarIn { into: inside_of(u, set), width: hi - lo };
         findings.push(SetupFinding::SoftJaws { fixture: id.to_string(), what });
     }
-    let inset = u.config.cut.map(|c| c.into).or(set.and_then(|s| s.grip_inset)).unwrap_or(0.0);
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     // Its middle along the jaws: where it is joined to the stock, else the stock's own.
@@ -600,7 +599,18 @@ fn by_stock(
                 findings.extend(miss.map(|miss| SetupFinding::JointMisses { fixture: id.to_string(), miss }));
                 (oz, grip)
             }
-            None => (b.0[2] - (seat.jaw_height - grip), grip),
+            None => {
+                match (u.config.grip, &u.config.parallels) {
+                    (Some(asked), _) if asked > seat.jaw_height + FRAME_TOL => {
+                        findings.push(SetupFinding::GripTooDeep { fixture: id.to_string(), grip: asked, max: seat.jaw_height });
+                    }
+                    (_, Some(p)) if grip <= 0.0 => {
+                        findings.push(SetupFinding::ParallelsAboveJaws { fixture: id.to_string(), by: p.height - seat.jaw_height });
+                    }
+                    _ => {}
+                }
+                (b.0[2] - (seat.jaw_height - grip), grip)
+            }
         },
     };
     // A gripper or dovetail set's own seat is the bite it was made for (a gripper's lip is
@@ -610,7 +620,7 @@ fn by_stock(
         if !(min.is_finite() && min >= 0.0) {
             return bad(format!("`{}`: the least grip must be a length of at least 0", id));
         }
-        if grip < min {
+        if grip > 0.0 && grip < min {
             findings.push(SetupFinding::GripTooShallow { fixture: id.to_string(), grip, min });
         }
     }
@@ -678,6 +688,18 @@ fn by_stock(
         }
     }
     Ok(ByStock { fixture, moving, fixed_jaw, opening, grip, parallels })
+}
+
+/// How far each jaw face stands inside the side of the stock it holds: the set's own grip faces'
+/// set-back, and how far soft jaws cut to the part go into it.
+pub(crate) fn inset_of(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
+    set.and_then(|s| s.grip_inset).unwrap_or(0.0) + u.config.cut.map_or(0.0, |c| c.into)
+}
+
+/// How far the foremost of each jaw stands inside the side of the stock it holds: as [`inset_of`],
+/// but faces standing forward of the jaws' own are up against the stock, not clear of it.
+pub(crate) fn inside_of(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
+    set.and_then(|s| s.grip_inset).unwrap_or(0.0).max(0.0) + u.config.cut.map_or(0.0, |c| c.into)
 }
 
 /// A joint's numbers: a point and offsets that can be used, and an end the jaws have.

@@ -6576,7 +6576,9 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         my_defaults::row(doc, ui, form, Own::LightCuts, |ui, form| {
             tip(ui, tr!("ui.cam_op_tip_light_cuts"), |ui| light_cuts_row(ui, &text, &mut form.speed_up_light_cuts))
         });
-        tip(ui, tr!("ui.cam_op_tip_both_ways"), |ui| light_cuts_row(ui, tr!("ui.cam_op_both_ways"), &mut form.both_ways));
+        my_defaults::row(doc, ui, form, Own::BothWays, |ui, form| {
+            tip(ui, tr!("ui.cam_op_tip_both_ways"), |ui| light_cuts_row(ui, tr!("ui.cam_op_both_ways"), &mut form.both_ways))
+        });
     }
     if let Some(why) = form.tap_feed_note(doc) {
         ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);

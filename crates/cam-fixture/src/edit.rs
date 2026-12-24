@@ -159,6 +159,17 @@ pub fn seat_turned(s: SeatFound) -> SeatFound {
     SeatFound { seat: Seat { frame: Frame { x_axis: [-x[0] + 0.0, -x[1] + 0.0, -x[2] + 0.0], ..f }, ..s.seat }, slide_axis: s.slide_axis }
 }
 
+/// The seat of a vise made self-centering (`on`) or not: its origin moved from the fixed jaw's face
+/// to the middle line between the jaw faces as the model is drawn, or back
+/// ([`solidcraft_cam_model::Slide::centering`]).
+#[must_use]
+pub fn seat_centered(seat: Seat, slide: &solidcraft_cam_model::Slide, on: bool) -> Seat {
+    let half = if on { 0.5 } else { -0.5 } * slide.model_opening;
+    let [x, y, z] = seat.frame.origin;
+    let a = slide.axis;
+    Seat { frame: Frame { origin: [x + a[0] * half, y + a[1] * half, z + a[2] * half], ..seat.frame }, ..seat }
+}
+
 /// Whether a vise's fixed jaw is at the back of the machine (away from the operator, +Y) when it
 /// is set on the table unturned: its moving jaw then opens toward the operator, along the
 /// seat's -Y (a Kurt). `false`: the fixed jaw is toward the operator (a Chick). `None` without a

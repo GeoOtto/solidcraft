@@ -84,7 +84,10 @@ impl Dims {
             }
         }
         if let Some(slide) = &mut def.slide {
-            slide.centering = self.centering;
+            if slide.centering != self.centering {
+                def.seat = def.seat.map(|s| solidcraft_engine::cmd::manufacture_fixture_edit::seat_centered(s, slide, self.centering));
+                slide.centering = self.centering;
+            }
         }
         Ok(())
     }
@@ -281,16 +284,14 @@ impl JawEdit {
             }
             Some(raised(&base, raise, h))
         };
-        // The lips' set-back: kept exactly when its row is left alone; blank or 0 is none.
+        // The grip faces' set-back (gripper lips; below 0, stepped soft jaws standing forward):
+        // kept exactly when its row is left alone; blank or 0 is none.
         if self.changed(11, &now) {
             set.grip_inset = if self.inset.trim().is_empty() {
                 None
             } else {
                 let d = mm(doc, tr!("ui.cam.fixlib_version_inset"), &self.inset)?;
-                if d < 0.0 {
-                    return Err(format!("{}: {}", tr!("ui.cam.fixlib_version_inset"), tr!("ui.cam.fixlib_zero_or_more")));
-                }
-                (d > 0.0).then_some(d)
+                (d != 0.0).then_some(d)
             };
         }
         if set.model.is_some() {
@@ -389,7 +390,7 @@ pub fn version_rows(ui: &mut egui::Ui, jaws: &mut Vec<JawEdit>, vise_jaws: &[Str
             ui_kit::expr_row_as(ui, tr!("ui.cam.fixlib_version_raise"), &format!("cam_fixlib_raise_{i}"), &mut j.raise);
             ui_kit::expr_row_as(ui, tr!("ui.cam.fixlib_version_height"), &format!("cam_fixlib_vheight_{i}"), &mut j.seat_height);
         }
-        if j.grip == 1 {
+        if j.own_seat || j.grip != 0 || j.set.model.is_some() {
             ui_kit::expr_row_as(ui, tr!("ui.cam.fixlib_version_inset"), &format!("cam_fixlib_inset_{i}"), &mut j.inset);
         }
         if j.set.model.is_some() {

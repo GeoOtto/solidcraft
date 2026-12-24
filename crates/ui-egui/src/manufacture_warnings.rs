@@ -23,6 +23,8 @@ pub(crate) enum Of {
     Operation(String),
     /// What the background check and the last Post found in a setup.
     Output(String),
+    /// What is off with a setup's own stock, zero or heights.
+    Setup(String),
     /// The warnings of the operation being typed in a form, as [`offer_draft`] gives them.
     Draft,
 }
@@ -302,6 +304,7 @@ pub(crate) fn summary_line(app: &SolveApp, ui: &mut egui::Ui, of: Of, counts: Co
         &match &of {
             Of::Operation(op) => format!("cam:warnings:{op}"),
             Of::Output(setup) => format!("cam:found:{setup}"),
+            Of::Setup(setup) => format!("cam:setup-warnings:{setup}"),
             Of::Draft => "cam:warnings-draft".to_string(),
         },
         rect,
@@ -333,6 +336,12 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
         Of::Output(id) => {
             let name = app.session.doc.manufacture.setup(id)?.name.clone();
             Some((tr!("ui.cam.warnings.output_title", name = &name).to_string(), crate::manufacture_actions::found_lines(app, id)))
+        }
+        Of::Setup(id) => {
+            let at = app.session.doc.manufacture.setups.iter().position(|s| s.id == *id)?;
+            let name = &app.session.doc.manufacture.setups[at].name;
+            let lines = crate::manufacture_window::setup_warnings(app, ctx).get(at).cloned().unwrap_or_default();
+            Some((tr!("ui.cam.warnings.title", name = name).to_string(), lines))
         }
         Of::Draft => {
             let draft = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|d| ctx.cumulative_pass_nr().saturating_sub(d.pass) <= 2)?;

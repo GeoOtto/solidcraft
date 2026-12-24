@@ -4,7 +4,8 @@
 use solidcraft_cam_fixture::holding::{HoldNote, JawsAbove, JawsOver, StockHolding, stock_holding};
 use solidcraft_cam_fixture::place;
 use solidcraft_cam_model::{
-    FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Opening, QuarterTurn, Seat, Slide, Stock, StockAxis, Tenon,
+    FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, JawSet, ModelRef, Opening, Parallels, QuarterTurn, Seat,
+    SetupFinding, Slide, Stock, StockAxis, Tenon,
 };
 use solidcraft_math::{Rigid3, Vec3};
 
@@ -232,6 +233,15 @@ fn a_dovetail_and_gripper_lips_are_closed_on_what_they_grip() {
     let hold = &h.holds[0];
     assert_eq!((hold.jaw_set.as_deref(), &hold.grips), (Some("lips"), &JawGrip::Gripper));
     assert!(near(hold.width, 60.0) && near(hold.between, 57.0) && near(hold.grip, 3.0), "{hold:?}");
+    // Soft jaws standing forward of their own faces leave no room beside the stock, and cut into
+    // it they are nearer each other by what they are cut.
+    for (into, between) in [(0.0, 60.0), (5.0, 50.0)] {
+        let def = FixtureDef { jaw_sets: vec![set("soft", JawGrip::Plain, 40.0, Some(-15.0))], ..vise() };
+        let cut = Some(solidcraft_cam_model::JawCut { into, clearance: 0.0, to: None });
+        let c = FixtureConfig { jaw_set: Some("soft".into()), cut, ..config(10.0) };
+        let hold = holding(&[used("", def, c, None)], &long_stock()).holds.remove(0);
+        assert!(near(hold.width, 60.0) && near(hold.between, between), "{hold:?}");
+    }
     // Plain jaws on dovetail stock close on the tenon, the stock's step on their tops.
     let tenon = Tenon { width: 40.0, height: 2.0, angle: 0.35, along: StockAxis::X };
     let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [400.0, 60.0, 0.0], tenon: Some(tenon) };
@@ -252,4 +262,27 @@ fn jaws_above_the_stock_or_the_part_are_named_with_how_much() {
     by(over(28.0, Some(-5.0)), JawsOver::Part, 3.0);
     assert!(over(28.0, None).is_empty(), "no part to stand above");
     assert!(over(30.05, None).is_empty(), "level, within the tolerance");
+}
+
+/// On the sheet: the jaws above the stock or the part, and stock off the bed that no parallels
+/// carry.
+#[test]
+fn heights_worth_a_word_are_findings_for_the_sheet() {
+    let stock = long_stock();
+    let said = |c: FixtureConfig, part: Option<f64>| {
+        let uses = [used("", vise(), c, None)];
+        holding(&uses, &stock).height_findings(&uses, 0.0, part)
+    };
+    let full = vise().seat.unwrap().jaw_height;
+    let off_bed = |f: &SetupFinding, up: f64| matches!(f, SetupFinding::StockAboveBed { fixture, by } if fixture == "vise" && near(*by, up));
+    let low = said(config(10.0), Some(-1.0));
+    assert!(matches!(&low[..], [f] if off_bed(f, full - 10.0)), "{low:?}");
+    let parallels = Some(Parallels { height: 30.0, fixed_thickness: 6.0, moving_thickness: 6.0, length: None });
+    assert_eq!(said(FixtureConfig { parallels, grip: None, ..config(10.0) }, Some(-1.0)), vec![], "parallels carry it");
+    let cut = Some(JawCut { into: 1.5, clearance: 0.0, to: None });
+    assert_eq!(said(FixtureConfig { cut, ..config(10.0) }, Some(-1.0)), vec![], "its own pocket carries it");
+    let high = said(config(36.0), Some(-1.0));
+    assert!(matches!(&high[0], SetupFinding::JawsAboveStock { by, .. } if near(*by, 6.0)), "{high:?}");
+    let part = said(config(28.0), Some(-5.0));
+    assert!(matches!(&part[0], SetupFinding::JawsAbovePart { by, .. } if near(*by, 3.0)), "{part:?}");
 }

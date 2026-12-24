@@ -506,7 +506,6 @@ fn parallels_that_cannot_be_are_refused() {
     let mut both = with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0);
     both.grip = Some(20.0);
     for c in [
-        with_parallels(QuarterTurn::R0, 40.0, 3.0, 5.0),
         with_parallels(QuarterTurn::R0, 0.0, 3.0, 5.0),
         with_parallels(QuarterTurn::R0, 20.0, -3.0, 5.0),
         with_parallels(QuarterTurn::R0, 20.0, 3.0, f64::NAN),
@@ -521,6 +520,23 @@ fn parallels_that_cannot_be_are_refused() {
     assert!(solidcraft_cam_fixture::check_fixture(&v).is_err());
     v.configs[0].grip = None;
     assert!(solidcraft_cam_fixture::check_fixture(&v).is_ok());
+}
+
+/// George, 2026-12-23: a grip deeper than the jaws draws the vise at the deepest it can hold, and
+/// says so; parallels as high as the jaws or higher lift the stock off them, and say so.
+#[test]
+fn a_grip_or_parallels_the_jaws_have_no_room_for_are_placed_and_said() {
+    let full = place(&[uses(vise(), config(QuarterTurn::R0, None))], &stock(), None).unwrap();
+    let deep = place(&[uses(vise(), config(QuarterTurn::R0, Some(41.5)))], &stock(), None).unwrap();
+    assert_eq!((&deep.bodies, deep.fixtures[0].grip), (&full.bodies, Some(40.0)));
+    assert_eq!(deep.findings, vec![SetupFinding::GripTooDeep { fixture: "vise".into(), grip: 41.5, max: 40.0 }]);
+    let at_most = place(&[uses(vise(), config(QuarterTurn::R0, Some(40.0)))], &stock(), None).unwrap();
+    assert!(at_most.findings.is_empty(), "{:?}", at_most.findings);
+    for (high, by) in [(40.0, 0.0), (45.0, 5.0)] {
+        let p = place(&[uses(vise(), with_parallels(QuarterTurn::R0, high, 3.0, 5.0))], &stock(), None).unwrap();
+        assert_eq!(p.findings, vec![SetupFinding::ParallelsAboveJaws { fixture: "vise".into(), by }]);
+        assert!((p.parallels[0].max[2] - solidcraft_cam_fixture::stock_bounds(&stock(), None).unwrap().0[2]).abs() < EPS, "under the stock");
+    }
 }
 
 #[test]
@@ -810,8 +826,29 @@ fn gripper_lips_set_back_from_the_jaw_faces_close_on_the_stock() {
     // The plain jaws keep the least grip: 5 mm is less than 10.
     let plain = place(&[uses(lipped(false), config(QuarterTurn::R0, Some(5.0)))], &stock(), None).unwrap();
     assert!(plain.findings.iter().any(|f| matches!(f, SetupFinding::GripTooShallow { .. })), "{:?}", plain.findings);
-    // A set-back below 0, or not a number, is refused in the library.
-    for bad in [-1.0, f64::NAN] {
+    // Stepped soft jaws whose grip faces stand 3.7 mm forward of the plain jaw faces (George's
+    // V562M, 2026-12-20): the jaws open 7.4 mm wider than the stock, still centered on it.
+    let mut soft = lipped(true);
+    if let Some(g) = soft.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
+        g.grip_inset = Some(-3.7);
+    }
+    assert!(solidcraft_cam_fixture::check_fixture(&soft).is_ok());
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    let r = place(&[uses(soft, c)], &stock(), None).unwrap();
+    assert!((r.fixtures[0].opening.unwrap() - 67.4).abs() < EPS);
+    assert_frame(&r.fixtures[0].frame, [40.0, 30.0, -75.0], X);
+    assert_frame(body(&r, "GripFixed"), [40.0, 30.0 - 8.7, -75.0], X);
+    let mut far = lipped(true);
+    if let Some(g) = far.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
+        g.grip_inset = Some(-80.0);
+    }
+    let mut c = config(QuarterTurn::R0, None);
+    c.gripper = true;
+    let w = place(&[uses(far, c)], &stock(), None).unwrap();
+    assert!(w.findings.iter().any(|f| matches!(f, SetupFinding::OpeningOutOfRange { .. })), "{:?}", w.findings);
+    // A set-back that is not a number, or past any jaw, is refused in the library.
+    for bad in [f64::NAN, 1.0e9] {
         let mut v = lipped(false);
         if let Some(g) = v.jaw_sets.iter_mut().find(|s| s.name == "gripper") {
             g.grip_inset = Some(bad);
@@ -1334,4 +1371,27 @@ fn a_ray_says_how_far_along_the_jaws_it_passes() {
     assert!((along_line(line, [35.0, 9.0, 100.0], [0.0, 0.0, -2.0]).unwrap() - 25.0).abs() < 1e-9);
     assert!((along_line(line, [150.0, 5.0, 100.0], [-1.0, 0.0, -1.0]).unwrap() - 40.0).abs() < 1e-9);
     assert_eq!(along_line(line, [0.0, 0.0, 9.0], [1.0, 0.0, 0.0]), None, "along the line itself");
+}
+
+/// Soft jaws standing 15 mm forward of the plain jaws (the shop's 5OL1540CM blanks) touch the
+/// stock with their own faces, and cut to the part go in from there.
+#[test]
+fn soft_jaws_standing_forward_are_cut_from_their_own_faces() {
+    let mut v = vise();
+    v.jaw_sets[0].grip_inset = Some(-15.0);
+    let mut c = FixtureConfig { jaw_set: Some("soft".into()), ..config(QuarterTurn::R0, None) };
+    let opening = |c: &FixtureConfig| place(&[uses(v.clone(), c.clone())], &stock(), None).unwrap().fixtures[0].opening.unwrap();
+    assert!((opening(&c) - 90.0).abs() < EPS, "60 wide stock and 15 a side");
+    c.cut = Some(solidcraft_cam_model::JawCut { into: 5.0, clearance: 0.0, to: None });
+    assert!((opening(&c) - 80.0).abs() < EPS, "5 further in on each side");
+    // The jaws meet when what stands inside the stock takes up its width: their set-back faces
+    // and the cut together, and never less for faces standing forward.
+    let meet = |inset: f64, into: f64| {
+        let mut v = vise();
+        v.jaw_sets[0].grip_inset = Some(inset);
+        let cut = Some(solidcraft_cam_model::JawCut { into, clearance: 0.0, to: None });
+        let p = place(&[uses(v, FixtureConfig { cut, ..c.clone() })], &stock(), None).unwrap();
+        p.findings.iter().any(|f| matches!(f, SetupFinding::SoftJaws { what: solidcraft_cam_model::SoftJawNote::TooFarIn { .. }, .. }))
+    };
+    assert!(!meet(10.0, 15.0) && meet(10.0, 25.0) && meet(-15.0, 35.0));
 }
