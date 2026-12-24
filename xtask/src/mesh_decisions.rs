@@ -126,6 +126,7 @@ pub const SKIPPED_FUNCTIONS: &[(&str, &str)] = &[
 
 /// What a function does with a mesh, the patterns the check matches:
 /// - `.mesh(t)` (one argument): `kernel::Body::mesh`, a body's tessellation;
+/// - `.mesh_stopping(t)`: the same, ended early by a stop;
 /// - `.mesh()` (none), in [`MODEL_BODY_CRATES`]: `ModelBody::mesh`, its display mesh;
 /// - `.mesh_plan(t)`, `.mesh_of(plan)`: the tessellation plan and the mesh it evaluates to;
 /// - `.plan_mesh()`, `.plan_mesh_at(q)`, `.display_plan()`, `.display_plan_at(q)`: the display
@@ -136,6 +137,7 @@ pub const SKIPPED_FUNCTIONS: &[(&str, &str)] = &[
 fn site_uses(call: &Call, model_body: bool) -> Option<&'static str> {
     match (call, call.name()) {
         (Call::Method { args: 1, .. }, "mesh") => Some(".mesh(t)"),
+        (Call::Method { args: 1, .. }, "mesh_stopping") => Some(".mesh_stopping(t)"),
         (Call::Method { args: 0, .. }, "mesh") if model_body => Some(".mesh()"),
         (Call::Method { .. }, "mesh_plan") => Some(".mesh_plan()"),
         (Call::Method { .. }, "mesh_of") => Some(".mesh_of()"),
@@ -545,6 +547,7 @@ mod tests {
         let s = found(
             r#"
             fn decides(b: &Body) -> bool { b.mesh(&tol).is_ok() }
+            fn decides_or_stops(b: &Body) -> bool { b.mesh_stopping(&tol).is_ok() }
             fn display_mesh(mb: &ModelBody) -> usize { mb.mesh().triangles.len() }
             impl Sheet { fn near(&self) -> bool { boxes_apart(&mesh_box(self.mb), &body_box(&self.tool)) } }
             fn in_macro(mb: &ModelBody) -> String { format!("{}", mb.plan_mesh().is_some()) }
@@ -555,8 +558,9 @@ mod tests {
             "#,
         );
         let keys: Vec<&str> = s.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["Sheet::near", "decides", "display_mesh", "in_macro", "inner::nearest"]);
+        assert_eq!(keys, ["Sheet::near", "decides", "decides_or_stops", "display_mesh", "in_macro", "inner::nearest"]);
         assert_eq!(s["display_mesh"], [".triangles", ".mesh()"]);
+        assert_eq!(s["decides_or_stops"], [".mesh_stopping(t)"]);
         assert_eq!(s["Sheet::near"], ["mesh_box()", "body_box()"]);
         // In the kernel the argument-less `mesh()` is a T-spline's control net.
         assert!(sites("fn regular(ts: &TSpline) -> bool { ts.mesh().is_regular() }", false).unwrap().is_empty());
