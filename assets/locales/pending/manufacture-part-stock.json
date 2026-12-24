@@ -1,0 +1,98 @@
+{
+  "en": {
+    "ui.cam.stock_from_part": "The part's size plus the extra around it",
+    "ui.cam.stock_from_proshop": "From ProShop: {row}",
+    "ui.cam.stock_from_proshop_part": "From the Part in ProShop, not this Work Order: {row}",
+    "ui.cam.stock_proshop": "ProShop size",
+    "ui.cam.stock_proshop_error": "ProShop's size could not be read: {why}",
+    "ui.cam.stock_proshop_per_length": "Parts per length: {count}",
+    "ui.cam.stock_proshop_pick": "Pick one",
+    "ui.cam.stock_proshop_read": "Part {part}, read {day}",
+    "ui.cam.stock_smaller": "The stock is smaller than the part: {sizes}",
+    "ui.cam.stock_smaller_by": "{size} by {by}"
+  },
+  "ar": {
+    "ui.cam.stock_from_part": "مقاس القطعة مع الزيادة حولها",
+    "ui.cam.stock_from_proshop": "من ProShop: {row}",
+    "ui.cam.stock_from_proshop_part": "من القطعة في ProShop، وليس من أمر العمل هذا: {row}",
+    "ui.cam.stock_proshop": "مقاس ProShop",
+    "ui.cam.stock_proshop_error": "تعذرت قراءة المقاس من ProShop: {why}",
+    "ui.cam.stock_proshop_per_length": "عدد القطع لكل طول: {count}",
+    "ui.cam.stock_proshop_pick": "اختر واحدًا",
+    "ui.cam.stock_proshop_read": "القطعة {part}، قُرئت في {day}",
+    "ui.cam.stock_smaller": "الخام أصغر من القطعة: {sizes}",
+    "ui.cam.stock_smaller_by": "{size} بمقدار {by}"
+  },
+  "de": {
+    "ui.cam.stock_from_part": "Größe des Bauteils plus Zugabe ringsum",
+    "ui.cam.stock_from_proshop": "Aus ProShop: {row}",
+    "ui.cam.stock_from_proshop_part": "Vom Teil in ProShop, nicht von diesem Arbeitsauftrag: {row}",
+    "ui.cam.stock_proshop": "ProShop-Größe",
+    "ui.cam.stock_proshop_error": "Die Größe aus ProShop konnte nicht gelesen werden: {why}",
+    "ui.cam.stock_proshop_per_length": "Teile je Länge: {count}",
+    "ui.cam.stock_proshop_pick": "Bitte wählen",
+    "ui.cam.stock_proshop_read": "Teil {part}, gelesen am {day}",
+    "ui.cam.stock_smaller": "Das Rohteil ist kleiner als das Bauteil: {sizes}",
+    "ui.cam.stock_smaller_by": "{size} um {by}"
+  },
+  "he": {
+    "ui.cam.stock_from_part": "מידת החלק ועוד התוספת סביבו",
+    "ui.cam.stock_from_proshop": "מ-ProShop: {row}",
+    "ui.cam.stock_from_proshop_part": "מהחלק ב-ProShop, לא מהזמנת העבודה הזאת: {row}",
+    "ui.cam.stock_proshop": "מידת ProShop",
+    "ui.cam.stock_proshop_error": "לא ניתן לקרוא את המידה מ-ProShop: {why}",
+    "ui.cam.stock_proshop_per_length": "חלקים לכל אורך: {count}",
+    "ui.cam.stock_proshop_pick": "בחרו שורה",
+    "ui.cam.stock_proshop_read": "חלק {part}, נקרא ב-{day}",
+    "ui.cam.stock_smaller": "חומר הגלם קטן מהחלק: {sizes}",
+    "ui.cam.stock_smaller_by": "{size} ב-{by}"
+  },
+  "ja": {
+    "ui.cam.stock_from_part": "部品の寸法に周囲の余裕を加えた値",
+    "ui.cam.stock_from_proshop": "ProShop から: {row}",
+    "ui.cam.stock_from_proshop_part": "ProShop の部品から（この作業指示書ではなく）: {row}",
+    "ui.cam.stock_proshop": "ProShop の寸法",
+    "ui.cam.stock_proshop_error": "ProShop の寸法を読み込めませんでした: {why}",
+    "ui.cam.stock_proshop_per_length": "1本あたりの部品数: {count}",
+    "ui.cam.stock_proshop_pick": "選択してください",
+    "ui.cam.stock_proshop_read": "部品 {part}、{day} に読み込み",
+    "ui.cam.stock_smaller": "素材が部品より小さい: {sizes}",
+    "ui.cam.stock_smaller_by": "{size} が {by} 不足"
+  },
+  "ko": {
+    "ui.cam.stock_from_part": "부품 크기에 주위 여유를 더한 값",
+    "ui.cam.stock_from_proshop": "ProShop에서: {row}",
+    "ui.cam.stock_from_proshop_part": "이 작업 지시서가 아닌 ProShop 부품에서: {row}",
+    "ui.cam.stock_proshop": "ProShop 크기",
+    "ui.cam.stock_proshop_error": "ProShop 크기를 읽을 수 없습니다: {why}",
+    "ui.cam.stock_proshop_per_length": "길이당 부품 수: {count}",
+    "ui.cam.stock_proshop_pick": "선택하세요",
+    "ui.cam.stock_proshop_read": "부품 {part}, {day}에 읽음",
+    "ui.cam.stock_smaller": "소재가 부품보다 작습니다: {sizes}",
+    "ui.cam.stock_smaller_by": "{size} {by} 부족"
+  },
+  "vi": {
+    "ui.cam.stock_from_part": "Kích thước chi tiết cộng phần dư xung quanh",
+    "ui.cam.stock_from_proshop": "Từ ProShop: {row}",
+    "ui.cam.stock_from_proshop_part": "Từ chi tiết trong ProShop, không phải lệnh sản xuất này: {row}",
+    "ui.cam.stock_proshop": "Kích thước ProShop",
+    "ui.cam.stock_proshop_error": "Không đọc được kích thước từ ProShop: {why}",
+    "ui.cam.stock_proshop_per_length": "Số chi tiết mỗi thanh: {count}",
+    "ui.cam.stock_proshop_pick": "Chọn một dòng",
+    "ui.cam.stock_proshop_read": "Chi tiết {part}, đọc ngày {day}",
+    "ui.cam.stock_smaller": "Phôi nhỏ hơn chi tiết: {sizes}",
+    "ui.cam.stock_smaller_by": "{size} thiếu {by}"
+  },
+  "zh": {
+    "ui.cam.stock_from_part": "零件尺寸加上四周余量",
+    "ui.cam.stock_from_proshop": "来自 ProShop：{row}",
+    "ui.cam.stock_from_proshop_part": "来自 ProShop 的零件，而非此工单：{row}",
+    "ui.cam.stock_proshop": "ProShop 尺寸",
+    "ui.cam.stock_proshop_error": "无法读取 ProShop 尺寸：{why}",
+    "ui.cam.stock_proshop_per_length": "每段零件数：{count}",
+    "ui.cam.stock_proshop_pick": "请选择",
+    "ui.cam.stock_proshop_read": "零件 {part}，读取于 {day}",
+    "ui.cam.stock_smaller": "毛坯小于零件：{sizes}",
+    "ui.cam.stock_smaller_by": "{size} 小 {by}"
+  }
+}

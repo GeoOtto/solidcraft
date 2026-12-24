@@ -2015,23 +2015,53 @@ fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
     f.zero_read = Some((bare, picks.clone(), read));
 }
 
-/// A stock type picked with sizes blank starts them at the size of the stock around the part
-/// (George, 2026-12-17: nothing starts blank). Only on picking the type, so a size cleared to
-/// type again stays clear.
-fn fill_stock_blanks(app: &SolveApp, f: &mut SetupForm) {
-    let Some(around) = f.stock.stock_type().around().filter(|_| f.stock.has_blank_size()) else {
-        return;
-    };
+/// Fills a fixed-size stock's boxes with the size of the stock around the part (George,
+/// 2026-12-17: nothing starts blank; 2026-12-23: "the fixed size stock boxes have been blank"),
+/// and keeps the ones it filled at it while the part, its direction or the extra around it
+/// change. It reads only those, so nothing else in the form left unfinished (no zero picked yet, a
+/// fixture that can't be placed) leaves the boxes blank.
+fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
+    f.stock.note_held();
+    let Some(around) = f.stock.stock_type().around() else { return };
     let mut probe = f.clone();
     probe.stock.kind = crate::manufacture_stock::index_of(around);
-    probe.preview = None;
+    (probe.preview, probe.zero_read) = (None, None);
+    probe.workholding = crate::manufacture_workholding::new_fields();
+    probe.offset = "G54".into();
+    probe.offset_place.clone_from(&probe.offset_place_was);
+    probe.op_number.clear();
     if probe.machine.is_none() {
         probe.machine = probe.machines.first().map(|(id, _)| id.clone());
     }
-    let Ok(params) = setup_params(&app.session.doc, &probe) else { return };
-    let Ok(stock) = solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, &params) else { return };
-    let Ok(stock) = serde_json::to_value(stock) else { return };
-    crate::manufacture_stock::fill_blanks(&app.session.doc, &mut f.stock, &stock);
+    let Some(params) = params_without_picks(&app.session.doc, &probe) else { return };
+    // The bore follows a typed diameter, a tenon's width the blank across it, and a dovetail
+    // blank's height its tenon, so those count too.
+    // So does ProShop's answer, whenever the drive gives it.
+    let s = &f.stock;
+    let sizes = json!([s.kind, s.diameter, s.size, s.tenon_height, s.tenon_angle, s.tenon_along]);
+    let from = json!([app.session.doc_revision(), sizes, s.proshop.key(), params]);
+    if f.stock.filled.from.as_ref() == Some(&from) {
+        return;
+    }
+    let read =
+        |params: &Value| solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, params).ok().and_then(|s| serde_json::to_value(s).ok());
+    // The part on its own, for which way ProShop's block sits and whether the stock covers it;
+    // the extra around it doesn't change that.
+    let none = crate::length_input::shown(&app.session.doc, 0.0);
+    for extra in [&mut probe.stock.side, &mut probe.stock.top, &mut probe.stock.bottom] {
+        extra.clone_from(&none);
+    }
+    // Blank is no rounding; 0 is refused.
+    probe.stock.round_to.clear();
+    let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.doc_revision(), p]));
+    if part_from.is_none() || f.stock.filled.part_from != part_from {
+        f.stock.filled.part = part_from.as_ref().and_then(|p| read(&p[1])).as_ref().and_then(crate::manufacture_stock::part_size);
+        f.stock.filled.part_from = part_from;
+    }
+    if let Some(stock) = read(&params) {
+        crate::manufacture_stock::refill(&app.session.doc, &mut f.stock, &stock);
+    }
+    f.stock.filled.from = Some(from);
 }
 
 /// "From selection" picked as the stock: it starts from the bodies and components selected now,
@@ -2169,11 +2199,16 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     });
     let selection = f.stock.stock_type() == crate::manufacture_stock::StockType::Body;
     if f.stock.kind != kind_was {
-        fill_stock_blanks(app, f);
+        f.stock.forget_cleared();
         if selection {
             start_stock_selection(app, f);
         }
     }
+    // Only the first setup is cut from the stock as bought; a later one has what was left.
+    if f.place.earlier.is_empty() {
+        f.stock.proshop.start(app, ui.ctx());
+    }
+    follow_stock_sizes(app, f);
     if !selection && f.place.pick == Some(PickFor::Stock) {
         f.place.pick = None;
     }
