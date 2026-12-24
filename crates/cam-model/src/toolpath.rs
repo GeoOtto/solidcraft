@@ -193,7 +193,7 @@ pub enum FindingKind {
     /// `flutes` (mm) of flute: the shank meets the material above them. It is cut as typed. `at`
     /// is where the operation starts cutting (George, 2026-12-23).
     DeeperThanFlutes { cut: f64, flutes: f64 },
-    /// A finishing operation cuts stock no roughing operation took, deep enough and long enough to
+    /// A finishing operation cuts stock no roughing took, deep enough and long enough to
     /// break the tool: at its deepest place (`at`) the stock stands `depth` over the tip, and the
     /// tool stays in such stock for `length` without a break (mm). Named once an operation. The
     /// cut is made all the same, so it is red.
