@@ -276,7 +276,7 @@ fn keepout_of(
                         let cut = pockets.iter().find(|p| p.fixture == s.fixture && p.jaw == s.body);
                         let cut = cut.and_then(|p| p.bodies.iter().map(|b| solidcraft_kernel::transform_matrix(b, *wcs_to_frame)).collect::<Result<Vec<_>, _>>().ok());
                         let jaw = setup.workholding.iter().any(|u| u.use_id() == s.fixture && jaw_of(u, &s.body).is_some());
-                        for (min, max) in if jaw { manufacture_fixture_steps::boxes(&moved, whole) } else { vec![whole] } {
+                        for (min, max) in if jaw { manufacture_fixture_steps::boxes(&moved, whole, cancel) } else { vec![whole] } {
                             let jaw = KeepoutBox { fixture: s.fixture.clone(), piece: piece.clone(), min, max };
                             out.pockets.extend(cut.clone().map(|bodies| JawPocket { jaw: jaw.clone(), bodies }));
                             out.boxes.push(jaw);

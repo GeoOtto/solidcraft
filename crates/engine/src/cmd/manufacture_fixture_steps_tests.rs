@@ -14,7 +14,7 @@ fn with(op: BoolOp, a: &Body, b: &Body) -> Body {
 
 fn of(body: &Body) -> Vec<Corners> {
     let b = body.exact_bounds().unwrap();
-    boxes(body, ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
+    boxes(body, ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]), &|| false)
 }
 
 fn near(a: &Corners, b: Corners) -> bool {

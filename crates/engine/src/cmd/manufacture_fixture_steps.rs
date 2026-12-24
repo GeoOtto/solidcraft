@@ -22,12 +22,12 @@ const VOLUME_TOL: f64 = 1e-6;
 const SAME: f64 = 1e-6;
 
 /// The boxes of `body`, whose box is `whole`: one per level and piece of a stepped body, `whole`
-/// alone for a plain block and for one that can't be split.
-pub(super) fn boxes(body: &Body, whole: Corners) -> Vec<Corners> {
-    split(body, whole).filter(|b| b.len() > 1).unwrap_or_else(|| vec![whole])
+/// alone for a plain block, for one that can't be split, and once stopped.
+pub(super) fn boxes(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> Vec<Corners> {
+    split(body, whole, cancel).filter(|b| b.len() > 1).unwrap_or_else(|| vec![whole])
 }
 
-fn split(body: &Body, whole: Corners) -> Option<Vec<Corners>> {
+fn split(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> Option<Vec<Corners>> {
     let levels = levels(body, whole);
     if levels.is_empty() {
         return None;
@@ -36,6 +36,9 @@ fn split(body: &Body, whole: Corners) -> Option<Vec<Corners>> {
     let mut out: Vec<Corners> = Vec::new();
     let mut found = 0.0;
     for at in heights.windows(2) {
+        if cancel() {
+            return None;
+        }
         let low = Vec3::new(whole.0[0] - PAST, whole.0[1] - PAST, at[0]);
         let high = Vec3::new(whole.1[0] + PAST, whole.1[1] + PAST, at[1]);
         let block = solidcraft_kernel::box_solid(low, high).ok()?;
