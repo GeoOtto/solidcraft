@@ -278,8 +278,9 @@ impl DexelStock {
     /// step of a multiple is that multiple.
     pub(crate) fn round_heights_out(&mut self, step: f64) {
         const NEAR: f64 = 1e-6;
-        for column in &mut self.columns {
-            for (lo, hi) in column.iter_mut() {
+        for kept_column in &mut self.columns {
+            let mut column = Vec::from(std::mem::take(kept_column));
+            for (lo, hi) in &mut column {
                 (*lo, *hi) = ((*lo / step + NEAR).floor() * step, (*hi / step - NEAR).ceil() * step);
             }
             column.dedup_by(|next, kept| {
@@ -293,6 +294,7 @@ impl DexelStock {
             if let Some((_, hi)) = column.last() {
                 self.top = self.top.max(*hi);
             }
+            *kept_column = Column::from(column);
         }
     }
 
@@ -301,7 +303,8 @@ impl DexelStock {
         if i >= self.nx || span.0 >= span.1 {
             return;
         }
-        let Some(column) = self.columns.get_mut(j * self.nx + i) else { return };
+        let Some(kept) = self.columns.get_mut(j * self.nx + i) else { return };
+        let mut column = Vec::from(std::mem::take(kept));
         let (mut lo, mut hi) = span;
         column.retain(|&(a, b)| {
             let apart = b < lo || a > hi;
@@ -312,6 +315,7 @@ impl DexelStock {
         });
         let at = column.partition_point(|c| c.0 < lo);
         column.insert(at, (lo, hi));
+        *kept = Column::from(column);
         self.top = self.top.max(hi);
     }
 

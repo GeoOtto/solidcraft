@@ -197,14 +197,15 @@ fn stock_mesh(p: &Planned, cell: f64, cancel: &dyn Fn() -> bool) -> Result<(Clos
     let (lo, hi) = start.bounds().ok_or_else(|| bad(CMD, "the stock has no material"))?;
     let d0 = diagonal([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
     // Growing by g moves each face of the box out by g, so the diagonal grows by at most 2·√3·g.
+    // Joining rounds the heights out by at most a quarter of a cell more.
     let mut fit = fit_bound(cell, d0);
     for _ in 0..3 {
-        fit = fit_bound(cell, d0 + 2.0 * 3f64.sqrt() * snapshot_growth(cell, fit));
+        fit = fit_bound(cell, d0 + 2.0 * 3f64.sqrt() * (snapshot_growth(cell, fit) + cell / 4.0));
     }
     let grow = snapshot_growth(cell, fit);
     let stock = simulate(p, cell, grow, true, cancel)?;
     // A sloping or rounded surface touches itself at corners of the grid, which no solid can.
-    let mesh = stock.joined_where_it_touches().solid_mesh(MAX_TRIANGLES).map_err(|e| bad(CMD, e.to_string()))?;
+    let mesh = stock.body_mesh(MAX_TRIANGLES).map_err(|e| bad(CMD, e.to_string()))?;
     let (lo, hi) = mesh_box(&mesh);
     let d = diagonal(lo, hi);
     if fit_bound(cell, d) > fit {
