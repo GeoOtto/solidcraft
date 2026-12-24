@@ -463,6 +463,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         generating: None,
         opened: false,
         stopped: 0,
+        stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
@@ -603,9 +604,11 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(order(&h), ops, "in one undo step");
     // One picked is deleted some other way: only those still there are picked, and a drag with
-    // Ctrl adds to them.
+    // Ctrl adds to them. The rows are found again: the undo made them anew.
     h.frames(2);
+    let (second, last) = (at(&mut h, format!("cam:{}:beside", ops[1])), at(&mut h, format!("cam:{}", ops[3])));
     drag(&mut h, second, last, none, true);
+    assert_eq!(picks(&h), ops[1..], "from {second:?} to {last:?}");
     h.app.run("cam.operation.delete", json!({"operation": ops[1]})).unwrap();
     h.frames(2);
     assert_eq!(picks(&h), ops[2..]);

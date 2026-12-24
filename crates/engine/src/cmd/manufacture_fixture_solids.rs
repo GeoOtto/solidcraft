@@ -287,7 +287,7 @@ pub(crate) fn solids_where(
                     continue;
                 }
                 Some(now) if !same_fixture(now, &u.def) => {
-                    skip(&mut out, "it was changed in the fixture library since it was added; add it again".into());
+                    skip(&mut out, "it was changed in the fixture library since it was added: open the setup and press \"Use the library's copy\" on it".into());
                     continue;
                 }
                 // Its last joint points may be gone (`same_fixture`), but not one something stands on.
@@ -705,6 +705,113 @@ pub fn part_in_workholding(
         }
     }
     Ok(findings)
+}
+
+/// How deep on average a fixture's metal stands in a box stock before it is said, mm: more than
+/// the faces of a real vise and a dovetail are off where they touch.
+const STOCK_IN_FIXTURE_DEPTH: f64 = 0.25;
+
+/// Each fixture the stock stands in, with the body of it.
+type Inside = Arc<Vec<(String, String)>>;
+/// One answer of [`stock_inside`] kept, with what it was found from.
+struct KeptInside {
+    key: String,
+    stock: Vec<Body>,
+    found: Inside,
+}
+/// The answers kept, newest last.
+static INSIDE: Mutex<Vec<KeptInside>> = Mutex::new(Vec::new());
+
+/// The fixtures whose metal the stock stands in, each with the first such body: a vise whose
+/// numbers in the library are wrong (a self-centering one with its seat on a jaw, 2026-12-24), one
+/// placed there, or one joined into a casting. Soft jaws cut to the part are left out, as their
+/// blanks are in it. `bodies` are the design's bodies the stock is made of ([`Stock::Body`]), in
+/// the design's frame.
+///
+/// An exact boolean, only for a fixture body whose box reaches into the stock's, and kept until the
+/// workholding, the stock or a model changes. Nothing is said of what an earlier setup leaves, whose
+/// shape isn't known here (jaws on a machined profile stand in the box around it, and are right), nor
+/// of a body the kernel can't compare: the fixture is kept clear of either way (Verify Vera).
+pub(crate) fn stock_inside(
+    setup: &Setup,
+    solids: &FixtureSolids,
+    bodies: &[(String, Body)],
+    cancel: &dyn Fn() -> bool,
+) -> Inside {
+    let checked = solids.solids.iter().map(|s| (&s.fixture, &s.body)).collect::<Vec<_>>();
+    let key = sha256_hex(&serde_json::to_vec(&(&setup.workholding, &setup.stock, &setup.wcs, checked)).unwrap_or_default());
+    let same = |k: &KeptInside| k.key == key && k.stock.len() == bodies.len() && k.stock.iter().zip(bodies).all(|(a, (_, b))| a.same_shape(b));
+    if let Some(kept) = INSIDE.lock().ok().and_then(|k| k.iter().find(|k| same(k)).map(|k| k.found.clone())) {
+        return kept;
+    }
+    let stock = stock_metal(setup, bodies);
+    let cut = |id: &str| setup.workholding.iter().any(|u| u.use_id() == id && u.config.cut.is_some());
+    let mut found: Vec<(String, String)> = Vec::new();
+    for s in &solids.solids {
+        if cancel() {
+            return Inside::default();
+        }
+        if cut(&s.fixture) || found.iter().any(|(f, _)| *f == s.fixture) {
+            continue;
+        }
+        if stock.iter().filter_map(|b| metal_in(b, &s.solid)).any(|deep| deep > STOCK_IN_FIXTURE_DEPTH) {
+            found.push((s.fixture.clone(), s.body.clone()));
+        }
+    }
+    // Stopped inside the last boolean, that body reads as clear: nothing of it is kept.
+    if cancel() {
+        return Inside::default();
+    }
+    let found = Inside::new(found);
+    if let Ok(mut kept) = INSIDE.lock() {
+        kept.push(KeptInside { key, stock: bodies.iter().map(|(_, b)| b.clone()).collect(), found: found.clone() });
+        if kept.len() > MODELS_KEPT {
+            kept.remove(0);
+        }
+    }
+    found
+}
+
+/// The stock as solids in the setup's WCS. Empty when its own shape isn't known here.
+fn stock_metal(setup: &Setup, bodies: &[(String, Body)]) -> Vec<Body> {
+    let bar = |center: &[f64; 3], radius: f64, z_min: f64, z_max: f64| {
+        solidcraft_kernel::cylinder(Vec3::new(center[0], center[1], z_min), Vec3::new(0.0, 0.0, 1.0), radius, z_max - z_min).ok()
+    };
+    let one = match &setup.stock {
+        Stock::Cylinder { center, radius, z_min, z_max } => bar(center, *radius, *z_min, *z_max),
+        Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => bar(center, *outer_radius, *z_min, *z_max).and_then(|outside| {
+            let bore = bar(center, *inner_radius, z_min - 1.0, z_max + 1.0)?;
+            solidcraft_kernel::boolean(&outside, &bore, BoolOp::Cut).ok()?
+        }),
+        Stock::Body { .. } => {
+            let to_wcs = design_to_wcs(&setup.wcs);
+            let mine = |name: &String| {
+                let (_, b) = bodies.iter().find(|(n, _)| n == name)?;
+                solidcraft_kernel::transform_matrix(b, to_wcs).ok()
+            };
+            return setup.stock.bodies().iter().filter_map(mine).collect();
+        }
+        stock => box_stock_solid(stock).ok().flatten(),
+    };
+    one.into_iter().collect()
+}
+
+/// How deep `metal` stands in `stock` on average, mm: what they have in common over the two longest
+/// sides of its box. `None` when they can't be compared.
+fn metal_in(stock: &Body, metal: &Body) -> Option<f64> {
+    let (a, b) = (stock.exact_bounds().ok()?, metal.exact_bounds().ok()?);
+    let reach = |lo: f64, hi: f64, lo2: f64, hi2: f64| hi.min(hi2) - lo.max(lo2);
+    let deep = reach(a.min.x, a.max.x, b.min.x, b.max.x)
+        .min(reach(a.min.y, a.max.y, b.min.y, b.max.y))
+        .min(reach(a.min.z, a.max.z, b.min.z, b.max.z));
+    if deep <= STOCK_IN_FIXTURE_DEPTH {
+        return Some(0.0);
+    }
+    let Some(common) = solidcraft_kernel::boolean(stock, metal, BoolOp::Intersect).ok()? else { return Some(0.0) };
+    let c = common.exact_bounds().ok()?;
+    let mut sides = [c.max.x - c.min.x, c.max.y - c.min.y, c.max.z - c.min.z];
+    sides.sort_by(f64::total_cmp);
+    (sides[1] > 0.0).then_some(common.volume_at(0.0)? / (sides[1] * sides[2]))
 }
 
 /// A box stock as an exact solid in the WCS. A dovetail blank's bottom `height` narrows to the

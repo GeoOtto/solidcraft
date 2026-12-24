@@ -826,13 +826,17 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) cut 1 mm too deep:
-/// the toolpath goes into the part under the floor.
+/// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) set 1 mm below that
+/// floor: the toolpath goes into the part under it.
 fn too_deep_pocket() -> (Session, String) {
     use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, passes, plate};
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
-    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 14.0)}));
+    let mut deep = passes(20.0, 14.0);
+    let at = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    let bottom = json!({"from": {"kind": "face", "face": floor}, "offset": -1.0});
+    deep["height_refs"] = json!({"top": at(20.0), "bottom": bottom, "clearance": at(35.0), "retract": at(25.0)});
+    add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": deep}));
     with_machine(&mut s, &setup);
     (s, setup)
 }
@@ -1459,6 +1463,17 @@ fn a_stop_writes_nothing_and_each_step_is_said() {
     let op_name = s.doc.manufacture.setup(&setup).unwrap().operations[0].name.clone();
     assert!(steps.contains(&OutputStep::Part { done: 0, of: 1, operation: op_name }), "{steps:?}");
     assert!(steps.contains(&OutputStep::Stock), "{steps:?}");
+    // The window lets a stopped post go when it hasn't heard it is writing: so a stop asked for by
+    // the time that is said still writes nothing, and one that writes has said so.
+    let writing = std::cell::Cell::new(0u32);
+    let said = |step: OutputStep| writing.set(writing.get() + u32::from(step == OutputStep::Writing));
+    let r = post_with(&mut s, &json!({"setup": setup}), &Watch { cancel: &|| writing.get() > 0, progress: &said }).unwrap();
+    assert_eq!((writing.get(), &r["held"]), (1, &json!(true)), "{r}");
+    assert!(!gcode.join("OP20").exists(), "nothing written");
+    writing.set(0);
+    let r = post_with(&mut s, &json!({"setup": setup}), &Watch { cancel: &|| false, progress: &said }).unwrap();
+    assert_eq!((writing.get(), &r["held"]), (1, &json!(false)), "{r}");
+    assert!(gcode.join("OP20").exists(), "written");
     let _ = std::fs::remove_dir_all(&gcode);
 }
 
@@ -1756,10 +1771,10 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let ev = |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
-    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in deep");
+    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, at least 0.0100 in deep");
     let both = solidcraft_cam_sheet::SheetUnits { first: DisplayUnits::Inches, dual: true };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), both);
-    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in [0.254 mm] deep");
+    assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, at least 0.0100 in [0.254 mm] deep");
     let rapid = issue_of("op", "F", &ev(EventKind::RapidIntoStock { part: ToolPart::Flutes }, 3.0), DisplayUnits::Millimetres);
     assert!(rapid.message.ends_with(", 3.000 mm deep"), "{}", rapid.message);
     let b = issue_of("op", "F", &ev(EventKind::OutOfTravel { axis: 'B', value: 2.1 }, 0.0349), DisplayUnits::Inches);
@@ -1798,7 +1813,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
         [
             "RAPID through stock: Drill, move 26, the flutes, 0.2560 in deep (the deepest of 10 rapids like it in this toolpath); other moves of it may touch",
             "RAPID through stock: Bore, move 3, the flutes, 0.0500 in deep",
-            "Drill, move 1: the tool cuts into the part, 0.0004 in deep",
+            "Drill, move 1: the tool cuts into the part, at least 0.0004 in deep",
             "left out",
             "travel",
             "not checked",
@@ -1828,8 +1843,8 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         [
             "RAPID through stock: Thread1, move 81, the flutes, 0.0937 in deep (the deepest of at least 2 rapids like it in this toolpath)",
             "Thread1, move 101: the shank rubs material on a feed move, 0.2223 in deep (the worst of at least 104 rubs in this toolpath)",
-            "Thread1, move 8: the holder hits a fixture, 0.0500 in deep",
-            "Thread1, move 9: the tool cuts into the part, 0.0100 in deep",
+            "Thread1, move 8: the holder hits a fixture, at least 0.0500 in deep",
+            "Thread1, move 9: the tool cuts into the part, at least 0.0100 in deep",
         ]
     );
     // Sixty operations that rub and the rapid in the last: still the first line, and all said.
@@ -1852,7 +1867,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         in_cut_skin: false,
     };
     let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
-    assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, 0.1000 in deep", true));
+    assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, at least 0.1000 in deep", true));
 }
 
 #[test]

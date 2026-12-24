@@ -534,6 +534,26 @@ fn by_stock(
     // A centering vise holds the stock on the middle line between its jaws, where its seat's
     // origin is; else the stock is against the fixed jaw's face.
     let centering = def.slide.is_some_and(|sl| sl.centering);
+    let across = match &u.joined {
+        Some(j) => {
+            check_joint(id, j)?;
+            j.across.map(|d| s_dir.dot(v3(j.at)) + d)
+        }
+        None => None,
+    };
+    // A box is solid all the way across, so a jaw inside its sides is in it; a body can be
+    // narrower where the jaws are, which only the check of the models can tell.
+    let solid = matches!(stock, Stock::Box { .. });
+    let (lo, hi) = match across {
+        Some(line) => {
+            let (held, miss) = held_across(line, (lo, hi), centering, solid);
+            // A typed opening on a body says where self-centering jaws close, on what is there.
+            let typed = centering && !solid && matches!(u.config.opening, Opening::Value { .. });
+            findings.extend(miss.filter(|_| !typed).map(|miss| SetupFinding::JointMisses { fixture: id.to_string(), miss }));
+            held
+        }
+        None => (lo, hi),
+    };
     let mid = (lo + hi) / 2.0;
     // A set whose grip faces stand back from the jaw faces (gripper lips cut into the jaws): the
     // lips close on the stock, so each jaw face is `inset` inside the stock's side and the
@@ -553,7 +573,6 @@ fn by_stock(
     // Its middle along the jaws: where it is joined to the stock, else the stock's own.
     let mx = match &u.joined {
         Some(j) => {
-            check_joint(id, j)?;
             let half = seat.jaw_width.filter(|w| w.is_finite() && *w > 0.0).unwrap_or(0.0) / 2.0;
             let mx = x_t.dot(v3(j.at)) + j.offset[0] - f64::from(j.point.end) * half;
             let clear = (mx - half - mx_hi).max(mx_lo - mx - half);
@@ -646,7 +665,8 @@ fn by_stock(
                 && mm >= 0.0
             {
                 let width = hi - lo - 2.0 * inset;
-                if mm < width - FRAME_TOL || mm > width + CLAMP_MARGIN {
+                let too_narrow = mm < width - FRAME_TOL && (across.is_none() || solid);
+                if too_narrow || mm > width + CLAMP_MARGIN {
                     findings.push(SetupFinding::OpeningNotOnStock { fixture: id.to_string(), opening: mm, stock: width });
                 }
             }
@@ -690,6 +710,29 @@ fn by_stock(
     Ok(ByStock { fixture, moving, fixed_jaw, opening, grip, parallels })
 }
 
+/// The sides the jaws close on when a joint puts them at `line` across the jaws (the fixed jaw's
+/// grip face, or the middle line of self-centering ones), with the stock from `lo` to `hi`, and
+/// how they miss it. Self-centering jaws move together, so they close until the farther side
+/// touches; the moving jaw of the others closes on the stock's far side.
+fn held_across(line: f64, (lo, hi): (f64, f64), centering: bool, solid: bool) -> ((f64, f64), Option<JointMiss>) {
+    if centering {
+        let half = (hi - line).max(line - lo);
+        let gap = 2.0 * half - (hi - lo);
+        return ((line - half, line + half), (gap > CLAMP_MARGIN).then_some(JointMiss::OffJaw { by: gap }));
+    }
+    let miss = if line >= hi {
+        Some(JointMiss::OffJaw { by: line - hi })
+    } else if lo - line > CLAMP_MARGIN {
+        Some(JointMiss::OffJaw { by: lo - line })
+    } else if solid && line - lo > FRAME_TOL {
+        Some(JointMiss::InStock { by: line - lo })
+    } else {
+        None
+    };
+    // Wholly past the stock: as wide open as the stock, so it is still drawn.
+    ((line, if line >= hi { line + (hi - lo) } else { hi }), miss)
+}
+
 /// How far each jaw face stands inside the side of the stock it holds: the set's own grip faces'
 /// set-back, and how far soft jaws cut to the part go into it.
 pub(crate) fn inset_of(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
@@ -704,7 +747,7 @@ pub(crate) fn inside_of(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
 
 /// A joint's numbers: a point and offsets that can be used, and an end the jaws have.
 fn check_joint(id: &str, j: &StockJoint) -> Result<(), PlaceError> {
-    if j.at.iter().chain(&j.offset).any(|v| !v.is_finite() || v.abs() > crate::MAX_LENGTH) {
+    if j.at.iter().chain(&j.offset).chain(&j.across).any(|v| !v.is_finite() || v.abs() > crate::MAX_LENGTH) {
         return bad(format!("`{id}`: the place it is joined at must be lengths of at most {} mm", crate::MAX_LENGTH));
     }
     if !(-1..=1).contains(&j.point.end) {

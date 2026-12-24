@@ -105,6 +105,7 @@ mod print_features;
 mod print_find;
 mod print_list;
 mod print_match;
+pub mod print_progress;
 mod print_read;
 mod print_rows;
 mod print_tagged;
@@ -332,6 +333,7 @@ pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_solids;
 pub mod manufacture_fixture_view;
 mod manufacture_fixtures;
+pub mod manufacture_generate_order;
 mod manufacture_heights;
 mod manufacture_import_compare;
 pub mod manufacture_inspect;
@@ -433,12 +435,12 @@ pub use print_accept::fail_next_accept_after_dimension;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_find::{FindInput as PrintFindInput, find_input as print_find_input, find_print as print_find_ahead};
 #[cfg(not(target_arch = "wasm32"))]
-pub use print_read::read_ahead as print_read_ahead;
+pub use print_read::{read_ahead as print_read_ahead, read_ahead_for as print_read_ahead_for};
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_views::{LayInput as PrintLayInput, lay_ahead as print_lay_ahead, lay_input as print_lay_input};
-pub use print_views::{slid as print_view_slid, stands_off as print_view_stands_off};
+pub use print_views::{is_section as print_view_is_section, slid as print_view_slid, stands_off as print_view_stands_off};
 pub(crate) use script::step_params;
 mod package_flatten;
 mod panels;

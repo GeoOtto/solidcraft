@@ -504,6 +504,14 @@ impl Body {
         refused("a mesh of the body")
     }
 
+    /// [`Body::mesh`], ended by the stop this thread works within.
+    ///
+    /// # Errors
+    /// Always, in the stub build: it meshes no body.
+    pub fn mesh_stopping(&self, tolerance: &MeshTolerance) -> Result<Mesh> {
+        self.mesh(tolerance)
+    }
+
     /// [`Body::mesh`] at `t`, given a plan made of this body at `t`.
     ///
     /// # Errors

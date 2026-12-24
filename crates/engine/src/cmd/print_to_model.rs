@@ -15,7 +15,7 @@ use solidcraft_doc::notes::{MAX_NOTE_CHARS, Note};
 use solidcraft_kernel::api::record::Vec3;
 
 use super::CommandSpec;
-use super::print_features::{Cand, Matched, feature_list};
+use super::print_features::{Cand, Listed, Matched, feature_list};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeaturesParams, PrintLeftOff, PrintNote, PrintToModel};
 use crate::schema::{TypedContract, output_schema_for};
@@ -43,7 +43,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to
 pub(crate) const NOT_OKD: &str = "(not OK'd)";
 
 fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
-    let (list, sizes, units_from) = feature_list(s, p, CMD)?;
+    let Listed { list, sizes, units_from, ordinates } = feature_list(s, p, CMD)?;
     let key = PrintKey::of(&list);
 
     // The print's record: the same part, revision and file contents as one put on before. The
@@ -283,8 +283,19 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
     // The same print's views laid over the part stay where they are.
     let laid = found.map(|i| s.doc.manufacture.prints[i].laid.clone()).unwrap_or_default();
-    let units = Some(list.units);
-    let record = PrintRecord { part: key.part, revision: key.revision, file: key.file, sha256, plane, views, rows, units, laid, units_from };
+    let record = PrintRecord {
+        part: key.part,
+        revision: key.revision,
+        file: key.file,
+        sha256,
+        plane,
+        views,
+        rows,
+        units: Some(list.units),
+        units_from,
+        laid,
+        ordinates,
+    };
     let prints = &mut super::manufacture::manufacture(s).prints;
     match found {
         Some(i) => prints[i] = record,

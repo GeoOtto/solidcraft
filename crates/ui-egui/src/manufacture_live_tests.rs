@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use solidcraft_engine::doc::manufacture::model::{OperationKind, Strategy};
+
 use super::*;
 use crate::scenario::Harness;
 
@@ -38,7 +40,7 @@ fn faced(h: &mut Harness) -> (String, Operation) {
 
 /// What the form's bottom line says.
 fn checks(live: &Live, h: &Harness) -> Option<Checks> {
-    live.checks(&h.ctx, &live.lines(&h.app.session.doc))
+    live.checks(&h.ctx, &live.lines(&h.app.session.doc), crate::length_input::unit(&h.app.session.doc))
 }
 
 /// Ticks (the clock moving on `step` s each time) until `done` says so.
@@ -122,6 +124,31 @@ fn a_form_that_cannot_be_made_says_why_and_waits_for_a_change() {
     // Live updates off (or the form closed): everything is forgotten.
     live.clear();
     assert!(live.shown().is_none() && checks(&live, &h).is_none());
+}
+
+#[test]
+fn an_empty_toolpath_says_why_in_the_form_and_on_its_row_and_never_looks_made() {
+    // George, 2026-12-24: "i want toolpaths to be clear about why they are not generating when
+    // they fail". His empty Drill read "Generated in 0.22 s" and "Problems: 1".
+    let mut h = Harness::new();
+    let (setup, saved) = faced(&mut h);
+    let id = saved.id.clone();
+    let mut live = Live::default();
+    let mut draft = saved;
+    if let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &mut draft.kind {
+        passes.stepdown = 0.0;
+    }
+    let mut now = 0.0;
+    tick_until(&h, &mut live, &(setup, draft.clone()), &mut now, PAUSE_S, |l| l.shown().is_some_and(|(_, current)| current));
+    let said = checks(&live, &h).unwrap();
+    assert!(said.line.starts_with("Nothing cut: ") && said.line.contains("stepdown"), "{}", said.line);
+    assert_eq!((said.tone, said.then), (ui_kit::StatusTone::Error, Then::Show));
+    // Saved and made: the same on its row, with no time to generate.
+    h.app.run("cam.operation.update", json!({"operation": id, "kind": draft.kind})).unwrap();
+    h.app.run("cam.operation.generate", json!({"operation": id})).unwrap();
+    let made = crate::manufacture_toolpath_view::Made::of(&h.app);
+    assert!(made.cuts_nothing(&id));
+    assert_eq!(made.generated_in(&[id.as_str()]), None);
 }
 
 #[test]
@@ -413,6 +440,44 @@ fn stop_holds_on_a_toolpath_carried_on_from_its_form() {
     h2.app.run("cam.setup.update", json!({"setup": setup2, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
     h2.frame();
     assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "an edit starts it over");
+}
+
+/// Stop pressed on a worker in a step that doesn't hear it: the window is done with it within a
+/// second, with the Generate waiting behind it, and live updates start nothing again (George,
+/// 2026-12-24: "Stop still doesn't work").
+#[test]
+fn stop_ends_a_deaf_generate_and_the_one_behind_it_within_a_second() {
+    let mut h = Harness::new();
+    let (setup, id, _work, _tx) = saved_while_made(&mut h);
+    let w = h.app.manufacture.as_mut().unwrap();
+    w.queued_generate = Some(json!({"setup": setup}));
+    // One a person asked for, with live updates not having looked at the design yet.
+    (w.live_generating, w.live_saved) = (false, Saved::default());
+    w.generating.as_ref().unwrap().press_stop();
+    let began = std::time::Instant::now();
+    while being_made(&h).is_some() {
+        assert!(began.elapsed().as_secs_f64() < 0.9, "still held");
+        h.frame();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(h.app.manufacture.as_ref().unwrap().stopped, 1);
+    h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+    // Nor when a fixture's file or folder is found changed: live updates look again from nothing.
+    h.app.manufacture.as_mut().unwrap().live_saved = Saved::default();
+    h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(w.generating.is_none() && w.queued_generate.is_none(), "nothing starts again");
+    assert!(!solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == id), "not made");
+    // The next change does.
+    h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
+    for _ in 0..400 {
+        h.frames_at_rest(0.1, 0.05);
+        if h.app.manufacture.as_ref().unwrap().generating.is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("an edit makes it again");
 }
 
 /// Generate pressed while a saved form's toolpath is still being made waits for it and takes it.

@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use cad_values::{Loop2, Vec2};
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::print_progress::PrintStep;
 use solidcraft_engine::doc::canvas::{Canvas, CanvasCorners};
 use solidcraft_engine::doc::manufacture_print::PrintRecord;
 use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
@@ -77,7 +78,12 @@ fn side_label(side: &str) -> String {
         "bottom" => tr!("ui.print_on_part.bottom"),
         "right" => tr!("ui.print_on_part.right"),
         "left" => tr!("ui.print_on_part.left"),
-        other => return other.to_owned(),
+        other => {
+            return match other.strip_prefix("section ") {
+                Some(letters) => tr!("ui.print_on_part.section", letters = &letters.to_uppercase()).to_string(),
+                None => other.to_owned(),
+            };
+        }
     }
     .to_string()
 }
@@ -87,16 +93,21 @@ fn ask(ask: Ask) {
 }
 
 fn tip(response: egui::Response, text: &str) -> egui::Response {
-    ui_kit::BackingTooltipExt::backing_on_hover_text(response, text)
+    use ui_kit::BackingTooltipExt as _;
+    // An off button says why it is off.
+    if response.enabled() { response.backing_on_hover_text(text) } else { response.backing_on_disabled_hover_text(text) }
 }
 
 /// The panel's part: "Lay print on part", or the laid views' chips and slider.
 pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
     let views = laid(app, plane);
-    let busy = LAYING.with(|l| l.borrow().is_some());
+    let laying = LAYING.with(|l| l.borrow().is_some());
+    // One piece of print work at a time: they share one step box and its Stop.
+    let busy = manufacture_print_rows::working();
+    let when_free = |text| if busy { tr!("ui.print_on_part.wait") } else { text };
     if views.is_empty() {
-        let label = if busy { tr!("ui.print_on_part.laying") } else { tr!("ui.print_on_part.lay") };
-        if tip(ui_kit::icon_label_action(ui, label, Some("canvas"), !busy, false), tr!("ui.print_on_part.lay_tip")).clicked() {
+        let label = if laying { tr!("ui.print_on_part.laying") } else { tr!("ui.print_on_part.lay") };
+        if tip(ui_kit::icon_label_action(ui, label, Some("canvas"), !busy, false), when_free(tr!("ui.print_on_part.lay_tip"))).clicked() {
             ask(Ask::Lay { plane });
         }
         return;
@@ -109,16 +120,20 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
                 label = tr!("ui.print_on_part.on_page", view = &label, page = &page.to_string()).to_string();
             }
             let key = format!("print_on_part:{}", canvas.id);
-            if tip(ui_kit::choice_chip(ui, &key, &label, canvas.visible), tr!("ui.print_on_part.view_tip")).clicked()
+            let hint = if side.starts_with("section ") { tr!("ui.print_on_part.section_tip") } else { tr!("ui.print_on_part.view_tip") };
+            if tip(ui_kit::choice_chip(ui, &key, &label, canvas.visible), hint).clicked()
                 && let Some(id) = canvas.id.number()
             {
                 ask(Ask::Edit { params: json!({"plane": plane, "canvases": [id], "visible": !canvas.visible}) });
             }
         }
-        if tip(ui_kit::icon_action(ui, tr!("ui.print_on_part.again"), "refresh", !busy, false), tr!("ui.print_on_part.again_tip")).clicked() {
+        if tip(ui_kit::icon_action(ui, tr!("ui.print_on_part.again"), "refresh", !busy, false), when_free(tr!("ui.print_on_part.again_tip")))
+            .clicked()
+        {
             ask(Ask::Lay { plane });
         }
-        if ui_kit::icon_action(ui, tr!("ui.print_on_part.remove"), "delete", !busy, false).clicked() {
+        let remove = ui_kit::icon_action(ui, tr!("ui.print_on_part.remove"), "delete", !busy, false);
+        if (if busy { tip(remove, tr!("ui.print_on_part.wait")) } else { remove }).clicked() {
             ask(Ask::Edit { params: json!({"plane": plane, "remove": true}) });
         }
     });
@@ -161,6 +176,15 @@ pub(crate) fn slid(app: &SolveApp, canvas: &Canvas, corners: CanvasCorners) -> C
     solidcraft_engine::cmd::print_view_slid(&canvas.plane, mm).map_or(corners, |by| corners.map(|p| p + by))
 }
 
+/// Whether a canvas is a print's section, laid on the cut it shows: it stands just off the part's
+/// cut face, where the cut would take it away with the rest.
+pub(crate) fn is_section(app: &SolveApp, canvas: &Canvas) -> bool {
+    let laid = |v: &solidcraft_engine::doc::manufacture_print::LaidView| {
+        Some(v.canvas) == canvas.id.number() && solidcraft_engine::cmd::print_view_is_section(v)
+    };
+    app.session.doc.manufacture.prints.iter().flat_map(|r| &r.laid).any(laid)
+}
+
 /// Once a frame, whether or not the panel is unfolded: what was asked, and the views being found.
 pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     match ASK.with(|a| a.borrow_mut().take()) {
@@ -199,23 +223,28 @@ fn lay(app: &mut SolveApp, plane: u64) {
 
 /// Start finding the views on a worker.
 fn start(app: &mut SolveApp, plane: u64, pdf: String) {
-    if LAYING.with(|l| l.borrow().is_some()) {
-        return;
+    // The file picker can answer after other work on the print began.
+    if manufacture_print_rows::working() {
+        return app.set_localized_status(tr!("ui.print_on_part.wait").to_string(), true);
     }
     let input = match solidcraft_engine::cmd::print_lay_input(&app.session, plane, &pdf) {
         Ok(input) => input,
         Err(e) => return app.set_status(e.to_string(), true),
     };
     let (tx, done) = std::sync::mpsc::channel();
+    let progress = manufacture_print_rows::start_work(PrintStep::Laying);
     let started = std::thread::Builder::new().name("print-on-part".into()).spawn(move || {
-        let _ = tx.send(solidcraft_engine::cmd::print_lay_ahead(input));
+        let _ = tx.send(progress.run(|| solidcraft_engine::cmd::print_lay_ahead(input)));
     });
     match started {
         Ok(_) => {
             app.set_localized_status(tr!("ui.print_on_part.laying").to_string(), false);
             LAYING.with(|l| *l.borrow_mut() = Some(Laying { document: app.session.document_id.clone(), plane, pdf, done }));
         }
-        Err(e) => app.set_status(e.to_string(), true),
+        Err(e) => {
+            manufacture_print_rows::end_work();
+            app.set_status(e.to_string(), true);
+        }
     }
 }
 
@@ -235,6 +264,9 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
         l.take().map(|k| (k, answer))
     });
     let Some((was, answer)) = done else { return };
+    if manufacture_print_rows::end_work_stopped(app) {
+        return;
+    }
     if was.document != app.session.document_id {
         return;
     }

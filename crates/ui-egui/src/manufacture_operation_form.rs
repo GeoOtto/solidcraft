@@ -29,9 +29,9 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
-    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation,
-    OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed,
-    ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
+    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FixtureAvoid, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer,
+    Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
+    ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -612,6 +612,12 @@ pub struct OperationForm {
     pub drill_depth: usize,
     pub tip_through: bool,
     pub break_through: String,
+    /// How far the tool stays off the setup's fixtures, sideways and over them (George, 2026-12-24:
+    /// "where can i overide the clearance to be smaller").
+    pub fixture_clearance: String,
+    /// What the box stood for when the form opened: the operation's own distances, its setup's or
+    /// the built-in ones. The operation gets its own only once the box says something else.
+    pub(crate) fixture_avoid: FixtureAvoid,
     /// A contour's holding tabs, carried as the operation has them until the form shows them.
     pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
     /// Face: ends the operation was saved with, for the tool of diameter `face_ends_tool`. `None`,
@@ -1097,6 +1103,8 @@ impl OperationForm {
             drill_depth: 0,
             tip_through: false,
             break_through: len(0.0),
+            fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
+            fixture_avoid: FixtureAvoid::DEFAULT,
             contour_tabs: None,
             contour_entry: None,
             face_ends: None,
@@ -1221,6 +1229,7 @@ impl OperationForm {
         if let Some(tool) = suited.first().or(others.first()) {
             form.take_tool(doc, tool);
         }
+        form.stands_off(doc, FixtureAvoid::of(p.setup(setup).and_then(|s| s.fixture_avoid), None));
         // A new contour's stepdown is the tool's (`take_tool`), one full-depth pass when the
         // preset gives none (George, 2026-12-07).
         form
@@ -1335,6 +1344,7 @@ impl OperationForm {
 
         form.speed_up_light_cuts = o.speed_up_light_cuts;
         form.both_ways = o.both_ways;
+        form.stands_off(doc, FixtureAvoid::of(setup.fixture_avoid, o.fixture_avoid));
         form.put_speed(doc, SpeedBox::Rpm, o.spindle_rpm);
         form.put_speed(doc, SpeedBox::CuttingFeed, o.cutting_feed);
         form.put_speed(doc, SpeedBox::PlungeFeed, o.plunge_feed);
@@ -2928,7 +2938,34 @@ impl OperationForm {
                 o.insert(key.into(), x.clone());
             }
         }
+        if let Some(set) = p.pointer("/fixture_avoid/set") {
+            o.insert("fixture_avoid".into(), set.clone());
+        }
         serde_json::from_value::<Operation>(v).ok().map(|op| (self.setup.clone(), op))
+    }
+
+    /// The clearance to fixtures box as it opens.
+    fn stands_off(&mut self, doc: &Document, avoid: FixtureAvoid) {
+        self.fixture_clearance = length_input::shown(doc, avoid.radial);
+        self.fixture_avoid = avoid;
+    }
+
+    /// Whether the form has the clearance to fixtures: a probe is meant to touch them, and an
+    /// imported toolpath is as it came.
+    pub(crate) fn keeps_off_fixtures(&self) -> bool {
+        !self.strategy.is_probe() && self.kept_kind.is_none()
+    }
+
+    /// The clearance to fixtures typed, both ways; `None` while the box says what it stood for.
+    fn own_clearance(&self, doc: &Document) -> Result<Option<FixtureAvoid>, String> {
+        let label = tr!("ui.cam_op_fixture_clearance");
+        let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = label, reason = reason).to_string();
+        let off = self.eval(doc, &self.fixture_clearance, ValueKind::Length).map_err(|e| bad(&e.to_string()))?;
+        let own = FixtureAvoid { radial: off, axial: off };
+        if !own.is_valid() {
+            return Err(bad(self.fixture_clearance.trim()));
+        }
+        Ok(((off - self.fixture_avoid.radial).abs() > SHOWN_TO).then_some(own))
     }
 
     /// The light cuts tick box's words: with the fastest feed they reach while it is ticked and
@@ -3091,6 +3128,12 @@ impl OperationForm {
         {
             o.insert("speed_up_light_cuts".into(), json!(self.speed_up_light_cuts));
             o.insert("both_ways".into(), json!(self.both_ways));
+        }
+        if self.keeps_off_fixtures()
+            && let Some(set) = self.own_clearance(doc)?
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("fixture_avoid".into(), json!({"set": set}));
         }
         // An imported toolpath keeps the compensation it came with.
         if self.kept_kind.is_none()
@@ -3345,7 +3388,7 @@ fn opening_loop(at: &Level, body: &str, edge: usize) -> Option<Vec<usize>> {
         return Some(round);
     }
     // One edge all the way round: a round opening.
-    let all = at.state.body(body)?.body.edge_faces_and_points();
+    let all = at.state.body(body)?.edge_points();
     let (_, points) = all.get(edge)?;
     let (a, b) = (points.first()?, points.last()?);
     (points.len() > 2 && (a.x - b.x).abs().max((a.y - b.y).abs()).max((a.z - b.z).abs()) < 1e-6).then_some(round)
@@ -3381,7 +3424,7 @@ pub(crate) fn hole_rims(at: &Level, selection: &[Sel]) -> Vec<String> {
         if !edge_is_level(st, at.session, at.setup, at.plane, body, *index) {
             continue;
         }
-        let all = b.body.edge_faces_and_points();
+        let all = b.edge_points();
         let on_wall = all
             .get(*index)
             .is_some_and(|(faces, _)| faces.iter().any(|f| face_level(st, at.session, at.setup, at.plane, body, *f as usize) == FaceLevel::Along));
@@ -3699,7 +3742,7 @@ pub(crate) fn read_clear(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut
 /// The clearance and retract boxes: the hover says what each stands over, and a height below it
 /// says so under the box.
 fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
-    use crate::manufacture_clear_heights::{below, hover, unread};
+    use crate::manufacture_clear_heights::{below, hover, unsure};
     use solidcraft_engine::schema::manufacture_toolpath::{StandsHighest, StockRead};
     let clear = form.clear.answer().cloned();
     let over = |retract: bool| clear.as_ref().and_then(|c| if retract { c.retract.as_ref() } else { c.clearance.as_ref() });
@@ -3727,7 +3770,7 @@ fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
         })
     });
     warn(ui, form, &form.retract, true);
-    if let Some((line, why)) = clear.as_ref().and_then(unread) {
+    for (line, why) in clear.as_ref().map(unsure).unwrap_or_default() {
         ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning).on_hover_text(why);
     }
 }
@@ -3852,18 +3895,23 @@ pub(crate) fn show(
     if form.kept_kind.is_none() && form.plane().is_some() && form.plane_info.is_none() && form.plane_note.is_none() {
         pick_plane(app, form, PlaneChange::Check);
     }
+    crate::frame_watch::step(app, "toolpath form: measured, plane");
     form.name_by_default(&app.session.doc, program);
     // A box cleared to type a new number in stays clear until the person leaves it.
     let typing = form.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)) && egui::TextEdit::load_state(ui.ctx(), id).is_some());
     form.follow_values(&app.session.doc, typing);
+    crate::frame_watch::step(app, "toolpath form: values followed");
     read_shop_feeds(app, Some(ui.ctx()), form);
     read_clear(app, Some(ui.ctx()), form);
     form.library.refresh(app, ui.ctx());
+    crate::frame_watch::step(app, "toolpath form: feeds, heights, tool library");
     holes_for_tool(app, form);
     refresh_shown(app, form);
+    crate::frame_watch::step(app, "toolpath form: picks shown");
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
+    crate::frame_watch::step(app, "toolpath form: Bore passes");
     refresh_tool_fit(app, Some(ui.ctx()), form);
     refresh_finish_after(app, Some(ui.ctx()), form);
     let alone = ui.input(|i| i.modifiers.alt);
@@ -3880,7 +3928,9 @@ pub(crate) fn show(
     let focus = form.focus;
     let top = ui.next_widget_position();
     form.hole_boxes = None;
+    crate::frame_watch::step(app, "toolpath form: before its rows");
     let mut press = draw(app, ui, program, form);
+    crate::frame_watch::step(app, "toolpath form: its rows");
     my_defaults::act(&app.session.doc, form, &mut app.preferences.cam_my_defaults);
     let does = enter_does(ui, form, focus);
     let enter = does != EnterDoes::Nothing && enter_pressed(ui);
@@ -4817,8 +4867,8 @@ pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(Strin
 pub(crate) struct BoreCount {
     pub(crate) read: Option<BorePasses>,
     /// The session, its revision, the toolpaths made so far (an earlier drill's may just have
-    /// landed), the tool and the operation as the form had it.
-    built_from: Option<(u64, u64, u64, String, Value)>,
+    /// landed) and changes of the fixture files, the tool and the operation as the form had it.
+    built_from: Option<(u64, u64, (u64, u64), String, Value)>,
     /// How many times that came back with nothing: it is read again up to [`BORE_COUNT_TRIES`].
     tries: u8,
 }
@@ -4841,7 +4891,9 @@ pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
         form.bore_count.built_from = None;
         return;
     };
-    let key = (app.session.uid, app.session.revision, toolpaths_made(), form.tool.clone(), kind);
+    // The fixture files are read beside the window: asked again once they are in.
+    let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
+    let key = (app.session.uid, app.session.revision, (toolpaths_made(), files), form.tool.clone(), kind);
     let same = form.bore_count.built_from.as_ref() == Some(&key);
     if same && (form.bore_count.read.is_some() || form.bore_count.tries >= BORE_COUNT_TRIES) {
         return;
@@ -5699,6 +5751,13 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             press = p;
         }
         rare_rows(doc, &p, ui, form, &off);
+        if form.keeps_off_fixtures() {
+            my_defaults::row(doc, ui, form, Own::FixtureClearance, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_fixture_clearance"), |ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_clearance"), &mut form.fixture_clearance)
+                })
+            });
+        }
         // Under the fold (George, 2026-12-23: "Cutter comp should be under the fold").
         compensation_row(ui, form);
         if form.strategy.is_probe() {
