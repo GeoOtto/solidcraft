@@ -18,7 +18,8 @@ use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, Sh
 use solidcraft_engine::doc::manufacture::model::{FindingKind, SkipReason};
 use solidcraft_theme::Tokens;
 
-/// Points drawn for all toolpaths in one frame at most; past it the rest waits for a closer look.
+/// Points drawn on the processor for all toolpaths in one frame at most; past it the rest waits
+/// for a closer look.
 const MAX_POINTS_PER_FRAME: usize = 400_000;
 
 fn picked_id() -> egui::Id {
@@ -295,7 +296,109 @@ fn faded(c: Color32) -> Color32 {
     c.gamma_multiply(0.35)
 }
 
-/// Draws the current toolpaths of the open design.
+/// How a saved operation's out-of-date toolpath is drawn.
+const OUT_OF_DATE: Look = Look { cut: 1.0, rapid: 1.0, faded: true };
+
+/// Points the model scene holds for all toolpaths' moves at most; past it the rest is left out
+/// (64 MB of lines on the graphics card).
+const MAX_SCENE_POINTS: usize = 2_000_000;
+
+/// The slowest and fastest feed the cuts are coloured by.
+type FeedRange = Option<(f64, f64)>;
+
+/// What the model scene draws of the toolpaths: their moves, as lines on the graphics card, kept
+/// while the camera moves. Projecting every point and making its line again on the processor in
+/// every frame made an orbit, pan or zoom crawl with a 3D toolpath shown (George, 2026-12-17:
+/// "this is really choppy ... when trying to move the part around and zoom in and out"). Finding
+/// marks and the tool axis stay in [`paint`]: they are few.
+#[derive(Clone, Default)]
+struct ScenePlan {
+    /// The design the plan was made for.
+    document: String,
+    /// Changes whenever anything drawn changes; part of the model scene's key.
+    key: u64,
+    /// Each drawn toolpath's paths and look, in drawing order (the picked one last, on top).
+    drawn: Vec<(std::sync::Arc<Vec<DisplayPath>>, Look, FeedRange)>,
+    /// Physical pixels per egui point (the card's line widths are in pixels).
+    ppp: f32,
+}
+
+thread_local! {
+    /// The window thread's plan: the frame that prepares it builds the model scene on it.
+    static SCENE_PLAN: std::cell::RefCell<Option<ScenePlan>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Works out what the toolpaths look like this frame for the model scene ([`add_to_scene`]);
+/// call it before the model scene's key is taken. Cheap: the paths are shared, not copied.
+pub(crate) fn prepare(app: &SolveApp, ctx: &egui::Context) {
+    use std::hash::{Hash, Hasher};
+    let on = drawn(ctx);
+    let toolpaths = if on { drawn_toolpaths(app) } else { Vec::new() };
+    // Out of date first, under the current ones.
+    let mut plan: Vec<_> = if on { out_of_date(app) } else { Vec::new() }.into_iter().map(|tp| (tp.paths, OUT_OF_DATE, None)).collect();
+    let picked = picked(ctx).filter(|p| toolpaths.iter().any(|tp| tp.operation != *p));
+    let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
+    let stale = draft_shown(app).filter(|(_, current)| !current).map(|(d, _)| d.operation);
+    let (on_top, rest): (Vec<_>, Vec<_>) = toolpaths.iter().partition(|tp| picked.as_deref() == Some(tp.operation.as_str()));
+    for tp in rest.into_iter().chain(on_top) {
+        let mut look = look(picked.as_deref(), &tp.operation);
+        look.faded |= stale.as_deref() == Some(tp.operation.as_str());
+        plan.push((tp.paths.clone(), look, by_feed));
+    }
+    let ppp = ctx.pixels_per_point();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ppp.to_bits().hash(&mut h);
+    for (paths, look, by_feed) in &plan {
+        let range = by_feed.map(|(a, b)| (a.to_bits(), b.to_bits()));
+        (std::sync::Arc::as_ptr(paths) as usize, look.cut.to_bits(), look.rapid.to_bits(), look.faded, range).hash(&mut h);
+    }
+    let key = if plan.is_empty() { 0 } else { h.finish() };
+    // The paths are kept, so that no others can take their address while the key is by it.
+    SCENE_PLAN.set(Some(ScenePlan { document: app.session.document_id.clone(), key, drawn: plan, ppp }));
+}
+
+/// What [`add_to_scene`] draws, as one number, for the model scene's key.
+pub(crate) fn scene_key(app: &SolveApp) -> u64 {
+    SCENE_PLAN.with_borrow(|plan| plan.as_ref().filter(|p| p.document == app.session.document_id).map_or(0, |p| p.key))
+}
+
+/// The shown toolpaths' moves into the model scene, drawn over everything as they were when drawn
+/// on the processor ([`prepare`] says which and how).
+pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
+    let Some(plan) = SCENE_PLAN.with_borrow(|plan| plan.clone()).filter(|p| p.document == app.session.document_id) else { return };
+    let t = Tokens::get();
+    let mut budget = MAX_SCENE_POINTS;
+    for (paths, look, by_feed) in &plan.drawn {
+        for path in paths.iter() {
+            if budget < path.points.len() {
+                return;
+            }
+            budget -= path.points.len();
+            let c = sc.color(crate::viewport::c4(move_colour(&t, path, *look, *by_feed)));
+            for w in path.points.windows(2) {
+                let [a, b] = w else { continue };
+                if path.rapid {
+                    sc.dashed_line(a.to_f32(), b.to_f32(), c, look.rapid * plan.ppp, RAPID_DASH.map(|l| l * plan.ppp));
+                } else {
+                    sc.line(a.to_f32(), b.to_f32(), c, look.cut * plan.ppp, true);
+                }
+            }
+        }
+    }
+}
+
+/// The colour a path is drawn in. Coloured by feed, the cuts take the feed scale; every other kind
+/// keeps its colour.
+fn move_colour(t: &Tokens, path: &DisplayPath, look: Look, by_feed: FeedRange) -> Color32 {
+    let colour = match by_feed {
+        Some(range) if path.role == ShownRole::Cut => feed_colour(t, feed_place(path.feed, range)),
+        _ => role_colour(t, path.role),
+    };
+    if look.faded { faded(colour) } else { colour }
+}
+
+/// Draws the current toolpaths of the open design: with a graphics card, only what the model scene
+/// does not ([`add_to_scene`]).
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if !drawn(painter.ctx()) {
         return;
@@ -308,15 +411,16 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let t = Tokens::get();
     // The picked operation stands out only among others.
     let picked = picked(painter.ctx()).filter(|p| toolpaths.iter().any(|tp| tp.operation != *p));
+    let on_card = app.viewport.gpu.is_some();
     let mut budget = MAX_POINTS_PER_FRAME;
     // Saved operations whose toolpaths something changed: the last one, faded, until the new one
     // is made (George, 2026-12-08: the old path marked out of date). Under the current ones.
-    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()) {
+    for path in out_of_date.iter().flat_map(|tp| tp.paths.iter()).filter(|_| !on_card) {
         if budget < path.points.len() {
             return;
         }
         budget -= path.points.len();
-        draw(painter, proj, path, Stroke::new(1.0, faded(role_colour(&t, path.role))));
+        draw(painter, proj, path, Stroke::new(OUT_OF_DATE.cut, move_colour(&t, path, OUT_OF_DATE, None)));
     }
     let by_feed = if feed_colours(app) { feed_range(&toolpaths) } else { None };
     // The picked operation last, so it is drawn on top of the others.
@@ -327,18 +431,13 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         let mut look = look(picked.as_deref(), &tp.operation);
         look.faded |= stale.as_deref() == Some(tp.operation.as_str());
         let shade = |c: Color32| if look.faded { faded(c) } else { c };
-        for path in tp.paths.iter() {
+        for path in tp.paths.iter().filter(|_| !on_card) {
             if budget < path.points.len() {
                 return;
             }
             budget -= path.points.len();
-            // Coloured by feed, the cuts take the feed scale; every other kind keeps its colour.
-            let colour = match by_feed {
-                Some(range) if path.role == ShownRole::Cut => feed_colour(&t, feed_place(path.feed, range)),
-                _ => role_colour(&t, path.role),
-            };
             let width = if path.rapid { look.rapid } else { look.cut };
-            draw(painter, proj, path, Stroke::new(width, shade(colour)));
+            draw(painter, proj, path, Stroke::new(width, move_colour(&t, path, look, by_feed)));
         }
         if let Some((at, axis)) = tp.axis {
             // In the text colour: blue is for cutting only.
@@ -561,13 +660,16 @@ fn draw_axis(painter: &egui::Painter, proj: &Proj, at: solidcraft_kernel::api::V
     painter.arrow(a, v * (AXIS_ARROW / l), stroke);
 }
 
+/// A rapid's dash and the gap after it, points.
+const RAPID_DASH: [f32; 2] = [6.0, 4.0];
+
 fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, stroke: Stroke) {
     // A point behind the eye breaks the line there.
     let mut run: Vec<Pos2> = Vec::with_capacity(path.points.len());
     let flush = |run: &mut Vec<Pos2>| {
         if run.len() >= 2 {
             if path.rapid {
-                painter.extend(egui::Shape::dashed_line(run, stroke, 6.0, 4.0));
+                painter.extend(egui::Shape::dashed_line(run, stroke, RAPID_DASH[0], RAPID_DASH[1]));
             } else {
                 painter.add(egui::Shape::line(std::mem::take(run), stroke));
             }

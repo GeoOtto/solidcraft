@@ -1442,6 +1442,56 @@ fn meshes_as_the_box(b: &brep::Brep, what: &str) -> WeldedMesh {
     w
 }
 
+/// Corners that stand off their edges by more than the chord but within their own tolerance, as a
+/// loosely written STEP file's do (0.05 to 0.15 mm off, the file stating 0.1): an edge's end nodes
+/// are its vertices' own points, so each face at such a corner was refused ("its pcurve is 0.09 mm
+/// off the edge") although the record says how far the corner may stand off. The faces mesh, closed,
+/// no farther off the body than the corner is; a corner farther off than its tolerance is still
+/// refused, by name.
+#[test]
+fn a_corner_off_its_edges_within_its_own_tolerance_does_not_refuse_its_faces() {
+    const GAP: f64 = 0.09;
+    for (what, solid, volume) in [
+        ("a box", record(&make_box([0.0; 3], [10.0, 20.0, 30.0]).expect("box")), 6000.0),
+        ("a cylinder", record(&make_cylinder([0.0; 3], 5.0, 10.0).expect("cylinder")), 250.0 * std::f64::consts::PI),
+    ] {
+        let mut b = solid;
+        b.vertices[0].point[0] += GAP;
+        b.vertices[0].tolerance = 1.5 * GAP;
+        for chord in [0.05, 0.001] {
+            let (plan, _) = meshed(&b, &MeshSpec::chord(chord), 40.0, None);
+            let (w, refused) = plan.welded().expect("welded");
+            assert!(refused.is_empty(), "{what} at {chord}: {refused:?}");
+            assert_closed(&w, what);
+            let got = enclosed_volume(&w);
+            assert!((got - volume).abs() < 0.02 * volume, "{what} at {chord}: volume {got}, expected {volume}");
+        }
+        b.vertices[0].tolerance = 0.1 * GAP;
+        let why = crate::mesh(&b, &MeshSpec::chord(0.001), 40.0, None).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(why.contains("off the edge"), "{what}: a corner past its tolerance is refused: {why}");
+    }
+}
+
+/// A sliver's sharp point whose corner stands off its two edges within its own tolerance: a prism
+/// whose section is a line and an arc of radius 100 leaving one corner 3 degrees apart, 7.2 mm
+/// long, the corner 0.09 mm off both and its tolerance 0.135 (`tests/data`, read from a made-up
+/// STEP file stating 0.1). Each curve ends at the point of it nearest the corner, past where the
+/// two cross, so the boundary crossed itself however often its chords were split and the mesh was
+/// refused. Within its tolerance the corner is one point: both edges end there.
+#[test]
+fn a_sharp_corner_off_its_edges_ends_them_where_they_cross() {
+    let b = crate::fixtures::fixture("sliver_corner_off_its_edges");
+    for chord in [0.05, 0.01, 0.002] {
+        let (plan, _) = meshed(&b, &MeshSpec::chord(chord), 8.0, None);
+        let (w, refused) = plan.welded().expect("welded");
+        assert!(refused.is_empty(), "at {chord}: {refused:?}");
+        assert_closed(&w, "a sliver");
+        // The section by its line and arc, 2.5 mm deep, is 4.94; the loose corners add up to 0.11.
+        let volume = enclosed_volume(&w);
+        assert!((volume - 4.94).abs() < 0.2, "at {chord}: volume {volume}");
+    }
+}
+
 /// A box whose edge is two straight edges between the same two vertices with a sliver face
 /// between them, 0.02 mm wide at one end, where that vertex's tolerance takes in its short side
 /// (a STEP file's sliver faces, imported). A straight edge's nodes lie evenly between its

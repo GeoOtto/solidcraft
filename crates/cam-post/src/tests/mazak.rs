@@ -641,7 +641,8 @@ fn the_clearance_move_can_be_turned_off_and_needs_a_position() {
 #[test]
 fn cutter_compensation_is_left_out_on_the_mazak_until_it_is_written() {
     // A compensation span (marker before a straight lead-in, cancel after the lead-out).
-    let mk = |side| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let mk =
+        |side| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [0.0; 3], axis: [0.0; 3], feed: 0.0 };
     let moves = vec![
         rapid(p(-0.5, 0.0, 0.1)),
         line(p(-0.5, 0.0, -0.1), 10.0),
@@ -741,6 +742,33 @@ fn probing_is_refused_on_the_mazak_until_its_cycles_are_cited() {
     ];
     let r = run_setup(&mill(), &setup(54), &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), Some(&TestTable));
     assert!(matches!(&r, Err(PostError::Toolpath(op, why)) if op == "Probe top" && why.contains("move 2 is a probe move")), "{r:?}");
+}
+
+/// The Mazak post leaves the probe out, so nothing warns about a correction it doesn't make.
+#[test]
+fn a_probe_that_corrects_a_tool_is_only_left_out_on_the_mazak() {
+    use solidcraft_cam_model::{ProbeCycle, ProbeUpdate};
+    let update = ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.254 };
+    let moves =
+        vec![rapid(p(2.0, 1.0, 1.0)), probe_updating(p(2.0, 1.0, -0.25), ProbeCycle::Bore { diameter: 19.05 }, update), rapid(p(2.0, 1.0, 1.0))];
+    let mill = mill();
+    let setup = setup(54);
+    let tools = probe_tools();
+    let paths = [contour(), probe_path("Check bore", moves)];
+    let job = PostJob {
+        program_number: 1001,
+        comment: "Plate".into(),
+        machine: &mill,
+        tools: &tools,
+        setups: vec![PostSetup { setup: &setup, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let programs = post_programs(&job).unwrap_or_else(|e| panic!("{e}"));
+    let warnings: Vec<&str> = programs.iter().flat_map(|p| &p.warnings).map(|w| w.text.as_str()).collect();
+    assert!(warnings.iter().any(|w| w.contains("probe")), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains("corrects T")), "{warnings:?}");
 }
 
 /// As on the Haas ([`super::a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line`]),

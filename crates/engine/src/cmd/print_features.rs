@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::features::{
     self as fl, Feature, FeatureKind, FeatureList, FeatureSource, FeatureStatus, PartId, PrintFile, PrintPlace, PrintUnits,
 };
-use solidcraft_doc::manufacture_print::{MAX_ORDINATES, PrintOrdinates, UnitsFrom};
+use solidcraft_doc::manufacture_print::{MAX_ORDINATES, PrintOrdinates, UnitsFrom, says_typical};
 
 use super::CommandSpec;
 use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, TOLERANCE_LEFT, callout_scale, print_match};
@@ -105,9 +105,12 @@ fn only_tags(lines: &[String]) -> bool {
 }
 
 /// A note that is not a balloon: a revision table's letters ("A+ B+") or a date, a view's label
-/// ("SECTION A-A") or the letter of a section arrow named in one, or a stacked tolerance's
+/// or scale ("SECTION A-A", "SCALE 1 : 1") or the letter of a section arrow named in one, or a stacked tolerance's
 /// leftover piece ("-.000").
 fn sheet_text(lines: &[String], view_letters: &[String]) -> bool {
+    if lines.iter().all(|l| solidcraft_io::print_titles::is_view_title(l)) {
+        return true;
+    }
     let text = lines.join(" ");
     let words: Vec<&str> = text.split_whitespace().collect();
     let Some(first) = words.first() else { return true };
@@ -144,7 +147,11 @@ pub(super) fn tidy(v: f64) -> f64 {
 }
 
 fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = feature_list(s, p, "print.features")?.list;
+    let mut list = feature_list(s, p, "print.features")?.list;
+    // TYP with no number: how many places is not known, and one is wrong (as the saved list does).
+    for f in list.features.iter_mut().filter(|f| f.count == 1 && says_typical(&f.nominal_text)) {
+        f.count = 0;
+    }
     let part = list.part.clone();
     let count = |st: FeatureStatus| list.features.iter().filter(|f| f.status == st).count();
     let reply = PrintFeatures {
@@ -162,6 +169,8 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) struct Listed {
     pub(super) list: FeatureList,
     pub(super) sizes: Vec<Option<Matched>>,
+    /// Whether each row's callout shows a diameter sign, or is a hole's.
+    pub(super) signs: Vec<bool>,
     /// How the print's units were told.
     pub(super) units_from: Option<UnitsFrom>,
     /// The rows of ordinate dimensions counted from a printed 0.
@@ -256,6 +265,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
     let letters = view_letters(&params.callouts);
     let mut number = 0u32;
     let mut chosen_sizes = Vec::new();
+    let mut signs = Vec::new();
     let mut dims = Vec::new();
     for (raw, row) in params.callouts.iter().zip(&rows) {
         let c: CalloutIn = serde_json::from_value(raw.clone()).unwrap_or_default();
@@ -357,6 +367,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
             number,
             kind,
             count: c.count.unwrap_or(1).max(1),
+            places_list: Vec::new(),
             nominal_text: text.clone(),
             tolerance_text: None,
             nominal: nominal.map(|v| tidy(v * to_print)),
@@ -382,6 +393,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
             final_inspection: false,
             picture: None,
         });
+        signs.push(c.kind != "dimension" || c.diameter_sign);
         chosen_sizes.push(matches!(row.status.as_str(), "matched" | "several" | "outside").then(|| Matched {
             status: row.status.clone(),
             candidates: row.candidates.iter().take(MAX_KEPT_CANDIDATES).cloned().collect(),
@@ -389,7 +401,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
             limits_mm: row.limits_mm,
         }));
     }
-    Ok(Listed { list: fl::checked(list), sizes: chosen_sizes, units_from, ordinates: ordinates(&dims) })
+    Ok(Listed { list: fl::checked(list), sizes: chosen_sizes, signs, units_from, ordinates: ordinates(&dims) })
 }
 
 /// A plain dimension where it stands on its page (mm), with its balloon; a printed 0 has none.

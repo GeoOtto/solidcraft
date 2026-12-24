@@ -17,6 +17,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
 
 use super::manufacture::{body_box_in_wcs, from_wcs, stock_box, to_wcs};
+use super::manufacture_true_shape as true_shape;
 use crate::Session;
 
 /// What a setup's picks are resolved against: the setup as it stands (or as the form would make
@@ -117,7 +118,7 @@ fn wcs_vector(w: &Wcs, v: [f64; 3]) -> [f64; 3] {
 
 fn plane_of(b: &ModelBody, name: &str) -> Result<([f64; 3], [f64; 3]), String> {
     let i = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name).ok_or_else(|| format!("no face {name:?} on body {:?}", b.name))?;
-    match solidcraft_kernel::face_surface(&b.body, i) {
+    match true_shape::direction_surface(&b.body, i)? {
         Some(FaceSurface::Plane { normal, point }) => Ok((arr(point), arr(normal.vec()))),
         _ => Err("pick a flat face: a curved face does not pin zero".into()),
     }
@@ -140,7 +141,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
         ZeroGeometry::Edge { name } => {
             let i = edge(name).ok_or_else(|| format!("no edge {name:?} on body {:?}", b.name))?;
             // The edge's own exact curve, never points sampled along it.
-            let exact = b.body.edge_exact(i).ok_or_else(|| "the edge could not be read".to_string())?;
+            let exact = true_shape::direction_edge(&b.body, i)?;
             if !matches!(exact.curve, Curve::Line { .. }) {
                 return Err("pick a straight edge, or pick a round edge as an axis or its centre".into());
             }
@@ -151,7 +152,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
         }
         ZeroGeometry::Axis { name } => {
             if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
-                return match solidcraft_kernel::face_surface(&b.body, i) {
+                return match true_shape::face_surface(&b.body, i) {
                     Some(FaceSurface::Cylinder { origin, axis, .. }) => Ok(ZeroRule::Line { point: arr(origin), direction: arr(axis.vec()) }),
                     Some(FaceSurface::Cone { apex, axis, .. }) => Ok(ZeroRule::Line { point: arr(apex), direction: arr(axis.vec()) }),
                     _ => Err("that face has no axis: pick the wall of a bore, boss or dowel".into()),
@@ -159,7 +160,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             }
             let i = edge(name).ok_or_else(|| format!("no face or edge {name:?} on body {:?}", b.name))?;
             let circle =
-                solidcraft_kernel::edge_circle(&b.body, i).ok_or_else(|| "that edge is not round: an axis is taken from a round edge".to_string())?;
+                true_shape::edge_circle(&b.body, i).ok_or_else(|| "that edge is not round: an axis is taken from a round edge".to_string())?;
             Ok(ZeroRule::Line { point: arr(circle.center), direction: arr(circle.axis.vec()) })
         }
         ZeroGeometry::Point { name } => {
@@ -190,7 +191,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
 /// The center of the round edge named `name` on `b`; `None` when that name is no round edge's.
 pub(super) fn round_edge_center(b: &ModelBody, name: &str) -> Option<[f64; 3]> {
     let i = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name)?;
-    solidcraft_kernel::edge_circle(&b.body, i).map(|c| arr(c.center))
+    true_shape::edge_circle(&b.body, i).map(|c| arr(c.center))
 }
 
 /// A spot clicked on face `face` of `b`, while it still lies on that face: measured to the
@@ -296,7 +297,17 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
         // zero on it would be a guess.
         Stock::FromSetup { .. } => Err("the stock from an earlier setup has no exact faces to put zero on: pick the part or the fixture".into()),
         Stock::Box { min, max, .. } => on_box(c.wcs, *min, *max, geometry),
-        Stock::Body { body } => on_body(st.body(body).ok_or_else(|| format!("no body named {body:?}"))?, geometry),
+        Stock::Body { body, also } if also.is_empty() => on_body(st.body(body).ok_or_else(|| format!("no body named {body:?}"))?, geometry),
+        // The pick names a face or edge but not which of the stock's bodies has it: it holds only
+        // when just one of them does.
+        stock @ Stock::Body { .. } => {
+            let mut found = stock.bodies().into_iter().filter_map(|b| st.body(&b).and_then(|b| on_body(b, geometry).ok()));
+            match (found.next(), found.next()) {
+                (Some(rule), None) => Ok(rule),
+                (Some(_), Some(_)) => Err("more than one of the stock's bodies has this place: pick it as a place of the part or the design".into()),
+                (None, _) => Err("none of the stock's bodies has this place any more".into()),
+            }
+        }
         Stock::Cylinder { center, z_min, z_max, radius: outer } | Stock::Tube { center, z_min, z_max, outer_radius: outer, .. } => {
             let end = |high: bool| from_wcs(c.wcs, [center[0], center[1], if high { *z_max } else { *z_min }]);
             let z = wcs_vector(c.wcs, [0.0, 0.0, 1.0]);
@@ -467,6 +478,21 @@ pub fn axis_name(a: SetupAxis) -> &'static str {
 pub const CARRIED_STOCK_BOX: &str =
     "This stock is carried from the setup before, so its exact size isn't known. Pick a face of the part, or of the stock as modelled, instead.";
 
+/// The exact reach of all of `names` along each setup axis.
+fn bodies_box(st: &ModelState, names: &[String], wcs: &Wcs) -> Result<([f64; 3], [f64; 3]), String> {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for name in names {
+        let b = st.body(name).ok_or_else(|| format!("no body named {name:?}"))?;
+        let (lo, hi) = body_box_in_wcs(&b.body, wcs).map_err(|e| format!("body {name:?} could not be measured: {e}"))?;
+        for i in 0..3 {
+            min[i] = min[i].min(lo[i]);
+            max[i] = max[i].max(hi[i]);
+        }
+    }
+    Ok((min, max))
+}
+
 /// The box a [`ZeroPick::Side`] reads, in the WCS axes: the stock's own box, or the part bodies'
 /// exact reach along each setup axis.
 fn side_box(st: &ModelState, c: &ZeroContext, of: BoxOf) -> Result<([f64; 3], [f64; 3]), String> {
@@ -477,26 +503,13 @@ fn side_box(st: &ModelState, c: &ZeroContext, of: BoxOf) -> Result<([f64; 3], [f
             Stock::Cylinder { center, radius: r, z_min, z_max } | Stock::Tube { center, outer_radius: r, z_min, z_max, .. } => {
                 Ok(([center[0] - r, center[1] - r, *z_min], [center[0] + r, center[1] + r, *z_max]))
             }
-            Stock::Body { body } => {
-                let b = st.body(body).ok_or_else(|| format!("no body named {body:?}"))?;
-                body_box_in_wcs(&b.body, c.wcs).map_err(|e| format!("the stock body could not be measured: {e}"))
-            }
+            stock @ Stock::Body { .. } => bodies_box(st, &stock.bodies(), c.wcs),
         },
         BoxOf::Part => {
             if c.part_bodies.is_empty() {
                 return Err("the setup has no part bodies to take a side from".into());
             }
-            let mut min = [f64::INFINITY; 3];
-            let mut max = [f64::NEG_INFINITY; 3];
-            for name in c.part_bodies {
-                let b = st.body(name).ok_or_else(|| format!("no body named {name:?}"))?;
-                let (lo, hi) = body_box_in_wcs(&b.body, c.wcs).map_err(|e| format!("body {name:?} could not be measured: {e}"))?;
-                for i in 0..3 {
-                    min[i] = min[i].min(lo[i]);
-                    max[i] = max[i].max(hi[i]);
-                }
-            }
-            Ok((min, max))
+            bodies_box(st, c.part_bodies, c.wcs)
         }
     }
 }
@@ -667,7 +680,7 @@ pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Re
     let geometry = match clicked {
         Clicked::Face { index, .. } => {
             let name = solidcraft_doc::naming::face_names(b).get(index).cloned().ok_or("that face has no name to keep the pick by")?;
-            match solidcraft_kernel::face_surface(&b.body, index) {
+            match true_shape::direction_surface(&b.body, index)? {
                 Some(FaceSurface::Plane { .. }) => ZeroGeometry::Face { name },
                 Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. }) => ZeroGeometry::Axis { name },
                 _ => return Err("pick a flat face, or the wall of a bore or boss for its axis".into()),
@@ -675,9 +688,9 @@ pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Re
         }
         Clicked::Edge { index, .. } => {
             let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the pick by")?;
-            if b.body.edge_exact(index).is_some_and(|e| matches!(e.curve, Curve::Line { .. })) {
+            if matches!(true_shape::direction_edge(&b.body, index)?.curve, Curve::Line { .. }) {
                 ZeroGeometry::Edge { name }
-            } else if solidcraft_kernel::edge_circle(&b.body, index).is_some() {
+            } else if true_shape::edge_circle(&b.body, index).is_some() {
                 ZeroGeometry::Point { name }
             } else {
                 return Err("pick a straight edge, or a round edge for its center".into());
@@ -715,10 +728,10 @@ pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64
         }
         Clicked::Edge { index, near, .. } => {
             let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the spot by")?;
-            if solidcraft_kernel::edge_circle(&b.body, index).is_some() {
+            if true_shape::edge_circle(&b.body, index).is_some() {
                 ZeroGeometry::Point { name }
             } else {
-                let exact = b.body.edge_exact(index).ok_or("the edge could not be read")?;
+                let exact = true_shape::edge_exact(&b.body, index).ok_or("the edge could not be read")?;
                 let c = solidcraft_kernel::record_curve(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
                 let [t0, t1] = exact.interval;
                 let (Some(p), Some(q)) = (c.point(t0), c.point(t1)) else { return Err("the edge could not be read".into()) };

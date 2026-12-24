@@ -17,6 +17,7 @@ use solidcraft_kernel_api::Vec3;
 
 use super::CommandSpec;
 use super::manufacture_toolpath::{Frame, RefKind, locate};
+use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture_plane::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -129,7 +130,7 @@ pub enum FaceLevel {
 pub fn face_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> FaceLevel {
     let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return FaceLevel::Other };
     let Some(f) = frame_of(su, plane) else { return FaceLevel::Other };
-    match solidcraft_kernel::face_surface(&b.body, face) {
+    match true_shape::face_surface(&b.body, face) {
         Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), f.z) > 1.0 - LEVEL => FaceLevel::Facing,
         Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), f.z).abs() > 1.0 - LEVEL => FaceLevel::Along,
         _ => FaceLevel::Other,
@@ -143,7 +144,7 @@ pub fn face_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plan
 pub fn face_tilt(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<f64> {
     let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
     let f = frame_of(su, plane)?;
-    match solidcraft_kernel::face_surface(&b.body, face)? {
+    match true_shape::face_surface(&b.body, face)? {
         FaceSurface::Plane { normal, .. } => Some(dot(arr(normal.vec()), f.z).clamp(-1.0, 1.0).det_acos()),
         _ => None,
     }
@@ -172,7 +173,7 @@ pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
     let mut out = faces.to_vec();
     let mut pieces = None;
     for f in faces {
-        if matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { .. })) {
+        if matches!(true_shape::face_surface(&b.body, *f), Some(FaceSurface::Plane { .. })) {
             continue;
         }
         let all = pieces.get_or_insert_with(|| b.face_pieces());
@@ -190,7 +191,7 @@ pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
 /// but is flat (an imported part's flat side kept as a spline: Bill, 2026-12-16, a closed slot's
 /// straight wall on 2-10865 picked nothing) by the kernel's own flatness test and normal.
 pub fn flat_wall(body: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> bool {
-    match solidcraft_kernel::face_surface(body, face) {
+    match true_shape::face_surface(body, face) {
         Some(FaceSurface::Plane { normal, .. }) => dot(arr(normal.vec()), z).abs() < WALL_LEAN,
         Some(_) => false,
         None => match body.face_plane_normal(face) {
@@ -500,7 +501,7 @@ pub fn edge_height(st: &ModelState, s: &Session, setup: &str, plane: Option<&Pla
 pub fn face_height(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<f64> {
     let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
     let f = frame_of(su, plane)?;
-    match solidcraft_kernel::face_surface(&b.body, face)? {
+    match true_shape::face_surface(&b.body, face)? {
         FaceSurface::Plane { normal, point } if dot(arr(normal.vec()), f.z).abs() > 1.0 - LEVEL => Some(f.point_in(arr(point))[2]),
         _ => None,
     }
@@ -515,7 +516,7 @@ const HEIGHT_STEPS: usize = 256;
 fn edge_height_range(b: &solidcraft_kernel::Body, edge: usize, f: &Frame) -> Option<[f64; 2]> {
     use solidcraft_kernel::api::eval::CurveEval as _;
     use solidcraft_kernel::api::record::brep::Curve;
-    let e = b.edge_exact(edge)?;
+    let e = true_shape::edge_exact(b, edge)?;
     let c = solidcraft_kernel::record_curve(e.parameters()).ok()?;
     let [t0, t1] = e.interval;
     if !(t0.is_finite() && t1.is_finite() && t1 >= t0) {
@@ -588,7 +589,7 @@ fn normal_range(b: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> Option
         let a = dot(n, z).clamp(-1.0, 1.0).det_acos();
         Some([a, a])
     };
-    match solidcraft_kernel::face_surface(b, face) {
+    match true_shape::face_surface(b, face) {
         Some(FaceSurface::Plane { normal, .. }) => at(arr(normal.vec())),
         Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), z).abs() > 1.0 - LEVEL => {
             Some([std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2])
@@ -686,7 +687,7 @@ pub fn chamfer_face(st: &ModelState, s: &Session, setup: &str, plane: Option<&Pl
 
 /// [`chamfer_face`] in frame `f`, with the height of its lower (wall) side.
 fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(ChamferFace, f64)> {
-    let angle = match solidcraft_kernel::face_surface(&b.body, face)? {
+    let angle = match true_shape::face_surface(&b.body, face)? {
         FaceSurface::Plane { normal, .. } => {
             let c = dot(arr(normal.vec()), f.z);
             if !(c > LEVEL && c < 1.0 - LEVEL) {
@@ -818,7 +819,7 @@ pub fn hole_countersink(
         }
     }
     beside.into_iter().find_map(|g| {
-        let cone = matches!(solidcraft_kernel::face_surface(&b.body, g), Some(FaceSurface::Cone { .. }));
+        let cone = matches!(true_shape::face_surface(&b.body, g), Some(FaceSurface::Cone { .. }));
         if cone { chamfer_at(b, &f, g).map(|(c, _)| c) } else { None }
     })
 }
@@ -845,7 +846,7 @@ pub fn chamfer_of_edge(
 fn plane_of_face(st: &ModelState, setup: &Setup, face: &str, x_edge: Option<&str>, flip: bool) -> std::result::Result<Plane, String> {
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let (b, index) = locate(st, &setup.part_bodies, face, RefKind::Face)?;
-    let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, index) else {
+    let Some(FaceSurface::Plane { normal, point }) = true_shape::direction_surface(&b.body, index).map_err(|e| format!("`{face}`: {e}"))? else {
         return Err(format!("`{face}` is not a flat face: the tool axis is taken square to a flat face"));
     };
     let n = arr(normal.vec());

@@ -185,7 +185,13 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
 fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
     let t = Tokens::get();
-    let path = |rapid: bool, feed: f64| DisplayPath { rapid, role: if rapid { ShownRole::Rapid } else { ShownRole::Cut }, feed, points: Vec::new(), moves: Vec::new() };
+    let path = |rapid: bool, feed: f64| DisplayPath {
+        rapid,
+        role: if rapid { ShownRole::Rapid } else { ShownRole::Cut },
+        feed,
+        points: Vec::new(),
+        moves: Vec::new(),
+    };
     let tp = ShownToolpath {
         operation: "op".into(),
         setup: "s".into(),
@@ -206,4 +212,41 @@ fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     assert_eq!(feed_colour(&t, 1.0), solidcraft_theme::srgb(fast));
     let empty = ShownToolpath { paths: std::sync::Arc::new(vec![path(true, 0.0)]), ..tp };
     assert!(feed_range([&empty]).is_none(), "no move at feed, no key");
+}
+
+/// On a graphics card a toolpath's moves are lines in the model scene, its rapids dashed, made
+/// once and kept while the camera moves. Projecting and making every point again in every frame
+/// made an orbit or zoom choppy (George, 2026-12-17).
+#[test]
+fn on_a_graphics_card_the_moves_are_kept_in_the_model_scene() {
+    let mut h = Harness::new();
+    generated(&mut h);
+    let t = Tokens::get();
+    let (cut, rapid) = (role_colour(&t, ShownRole::Cut), role_colour(&t, ShownRole::Rapid));
+    // Without a card, as in the other tests, every move is painted.
+    let colours = painted(&h);
+    assert!(colours.contains(&cut) && colours.contains(&rapid));
+    h.app.viewport.gpu = Some(crate::gpu::GpuTarget {
+        format: egui_wgpu::wgpu::TextureFormat::Rgba8Unorm,
+        depth: None,
+        samples: 1,
+        tess: false,
+        oit: false,
+        edges: false,
+    });
+    set_shown(&h.ctx, false);
+    prepare(&h.app, &h.ctx);
+    assert_eq!(scene_key(&h.app), 0, "hidden: nothing of it in the scene");
+    let without = crate::viewport::build_scene(&h.app).overlay.len();
+    set_shown(&h.ctx, true);
+    prepare(&h.app, &h.ctx);
+    let key = scene_key(&h.app);
+    assert_ne!(key, 0);
+    let scene = crate::viewport::build_scene(&h.app);
+    assert!(!scene.dashed.is_empty(), "the rapids are dashed lines in it");
+    assert!(scene.overlay.len() > without, "the cuts are lines in it");
+    let colours = painted(&h);
+    assert!(!colours.contains(&cut) && !colours.contains(&rapid), "no move is painted again each frame: {colours:?}");
+    prepare(&h.app, &h.ctx);
+    assert_eq!(scene_key(&h.app), key, "the same toolpaths, the same look: the scene is kept");
 }

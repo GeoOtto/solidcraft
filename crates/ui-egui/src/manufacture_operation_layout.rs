@@ -35,7 +35,7 @@ fn groups() -> [(&'static str, &'static str, &'static [StrategyChoice]); 4] {
         ("2d", tr!("ui.cam_op_group_2d"), &[S::Face, S::Adaptive, S::Pocket, S::Contour, S::Slot, S::Chamfer, S::Trace, S::Engrave]),
         ("holes", tr!("ui.cam_op_group_holes"), &[S::Drill, S::Bore, S::ThreadMill]),
         ("3d", tr!("ui.cam_op_group_3d"), &[S::Adaptive3d, S::Parallel, S::SteepShallow]),
-        ("check", tr!("ui.cam_op_group_check"), &[S::Probe]),
+        ("check", tr!("ui.cam_op_group_check"), &[S::Probe, S::ProbeGeometry]),
     ]
 }
 
@@ -57,6 +57,7 @@ fn about(s: StrategyChoice) -> &'static str {
         StrategyChoice::Parallel => tr!("ui.cam_op_about_parallel"),
         StrategyChoice::SteepShallow => tr!("ui.cam_op_about_steep_shallow"),
         StrategyChoice::Probe => tr!("ui.cam_op_about_probe"),
+        StrategyChoice::ProbeGeometry => tr!("ui.cam_op_about_probe_geometry"),
     }
 }
 
@@ -64,6 +65,7 @@ fn about(s: StrategyChoice) -> &'static str {
 pub(crate) fn picture(s: StrategyChoice) -> &'static str {
     match s {
         StrategyChoice::Probe => "cam_probe",
+        StrategyChoice::ProbeGeometry => "cam_probe_geometry",
         StrategyChoice::Engrave => "cam_engrave",
         s => crate::manufacture_window::strategy_icon(s.model_word().unwrap_or("")),
     }

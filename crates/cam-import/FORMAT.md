@@ -27,6 +27,13 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 - Each moves file: 64 MiB. The cap applies to Millmold's stored copy of the moves too.
 - All moves files together: 512 MiB. This counts each file read **and** Millmold's stored copy, so keep the raw moves to roughly half of it.
 
+**Opening an export.** `cam.job.open` (File > Open Fusion Export..., or starting the app with `--cam-job "<folder>"`) makes a new, unsaved design from the export: its model first, then the job. It needs `model`. The design that is open is never touched, and nothing is written to the export.
+
+- The folder may be the export itself, a folder of exports, or a part's folder: the newest export in `<part>/CAM_Data/Fusion export/` is opened then.
+- Write an export as `<name>.partial` and rename it last. A folder ending in `.partial` is never opened.
+- An export inside `<part>/CAM_Data/Fusion export/` belongs to that part: the design's programs go to that part's `G-Code` folder, unless the app was started for a job.
+- The answer lists the toolpaths that can be edited, the locked ones, and those left out with the reason.
+
 **Unknown keys** are refused, so a misspelled key is caught, never silently dropped. In an operation or its `work_plane`, that operation is left out, named with the key. In a setup, its stock, a body, a program or a fixture, the whole job is refused. Only the top level of `job.json` ignores unknown keys. Spell keys exactly as written here.
 
 ## `job.json`
@@ -55,7 +62,7 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 | `stock` | object | no | See *Stock*. Left out: Millmold sizes a box around the part and says so. |
 | `op_number` | integer 1-9999 | no | The ProShop op number, for example 50. |
 | `machine` | string | no | A **Millmold machine id**, mapped by the exporter through an exact table and never guessed. If the design has no such machine, it becomes a note and no machine is set. |
-| `part_bodies`, `fixture_bodies` | [body names] | no | Names from `bodies`. A name the design doesn't have becomes a note. |
+| `part_bodies`, `fixture_bodies` | [body names] | no | Names from `bodies`. A name the design doesn't have becomes a note. A STEP file keeps a solid once however often it is placed, so one name stands for every placement: in `fixture_bodies` all of them become fixtures, with a note; in `part_bodies` only the first placement is the setup's part, with a note. |
 | `fixtures` | list, ≤ 200 | no | `{ "library": "<Millmold fixture library id>", "body": "<body name>"? }`. The id comes through an exact table. These aren't placed yet: the setup notes them, and the listed `body`, if any, is what the part check sees. |
 
 ### Stock
