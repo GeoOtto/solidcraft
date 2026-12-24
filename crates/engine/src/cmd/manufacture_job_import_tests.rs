@@ -199,9 +199,10 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
             "contour",
             "em",
             contour_moves,
-            // The plate's top front edge, and a curve that is on nothing.
+            // The plate's top outline, and a loop that is on nothing (whole loops: an open chain
+            // stays an imported toolpath).
             json!({"kind": "contour2d", "top": 20, "bottom": 10, "side": "outside",
-                   "picks": {"edges": [{"kind": "line", "from": [0, 0, 20], "to": [60, 0, 20]}, {"kind": "line", "from": [0, 0, 50], "to": [10, 0, 50]}]}}),
+                   "picks": {"edges": rectangles(&[(0.0, 0.0, 60.0, 40.0, 20.0), (0.0, 0.0, 10.0, 10.0, 50.0)])}}),
         ),
         (
             "drill",
@@ -247,10 +248,10 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
     // What the job didn't give is named once.
     assert!(ops[0].imported.as_ref().unwrap().gaps.iter().any(|g| g.contains("default was used for") && g.contains("step-over")));
 
-    // The contour takes the top front edge; the curve that is on nothing is a gap.
+    // The contour takes the top outline; the loop that is on nothing is a gap.
     let OperationKind::ThreeAxis(Strategy::Contour2d { edges, .. }) = &ops[2].kind else { panic!("{:?}", ops[2].kind) };
-    assert_eq!(edges.len(), 1, "{edges:?}");
-    assert!(ops[2].imported.as_ref().unwrap().gaps.iter().any(|g| g == "1 of 2 picked curves are not on this model"));
+    assert_eq!(edges.len(), 4, "{edges:?}");
+    assert!(ops[2].imported.as_ref().unwrap().gaps.iter().any(|g| g == "4 of 8 picked curves are not on this model"));
 
     // The drill takes the hole's wall, not anything wider above it; the drill fits.
     let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 3.0).abs() < 1e-9));
@@ -436,6 +437,59 @@ fn a_contour_with_no_side_given_takes_it_from_the_original_toolpath_and_is_never
     // The leads are Millmold's, and say so; the side came from the toolpath, so it is no default.
     let gaps = ops[0].imported.as_ref().unwrap().gaps.join(" | ");
     assert!(gaps.contains("leads") && !gaps.contains("side"), "{gaps}");
+}
+
+#[test]
+fn an_open_chain_contour_stays_an_imported_toolpath_and_says_why() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    // The plate's front and back edges only: two open chains, not a loop.
+    let front_and_back = json!([
+        {"kind": "line", "from": [0.0, 0.0, 20.0], "to": [60.0, 0.0, 20.0]},
+        {"kind": "line", "from": [60.0, 40.0, 20.0], "to": [0.0, 40.0, 20.0]}
+    ]);
+    let along = json!([mv("rapid", [-5.0, -5.0, 30.0], 0.0), mv("linear", [-5.0, -5.0, 10.0], 200.0), mv("linear", [65.0, -5.0, 10.0], 600.0)]);
+    let mut block = contour_block(20.0, 10.0, front_and_back);
+    block["side"] = json!("outside");
+    // A whole loop beside it still rebuilds.
+    let mut closed = contour_block(20.0, 10.0, rectangles(&[(0.0, 0.0, 60.0, 40.0, 20.0)]));
+    closed["side"] = json!("outside");
+    let dir = plate_job(vec![("open", "em", along, block), ("closed", "em", round(-5.0, -5.0, 65.0, 45.0, 10.0), closed)]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(r["rebuilt"].as_array().unwrap().len(), 1, "{r}");
+    let notes: Vec<&str> = r["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
+    assert!(notes.iter().any(|n| n.contains("\"open name\"") && n.contains("open-chain contour is not supported yet")), "{notes:?}");
+}
+
+#[test]
+fn open_chain_ends_are_counted_and_a_full_circle_closes_on_itself() {
+    use crate::cmd::manufacture_rebuild::open_ends;
+    use solidcraft_cam_import::PickCurve;
+    let line = |from: [f64; 3], to: [f64; 3]| PickCurve::Line { from, to };
+    let square = [
+        line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        line([1.0, 0.0, 0.0], [1.0, 1.0, 0.0]),
+        line([1.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+        line([0.0, 1.0, 0.0], [0.0, 0.0, 0.0]),
+    ];
+    assert_eq!(open_ends(&square), 0);
+    assert_eq!(open_ends(&square[..3]), 2);
+    // A side listed twice, the same way or reversed, closes nothing and opens nothing.
+    let doubled = |k: usize, reversed: bool| {
+        let PickCurve::Line { from, to } = square[k] else { panic!("a square has lines") };
+        if reversed { PickCurve::Line { from: to, to: from } } else { PickCurve::Line { from, to } }
+    };
+    for reversed in [false, true] {
+        assert_eq!(open_ends(&[doubled(0, false), doubled(0, reversed)]), 2);
+        let mut chain = square[..3].to_vec();
+        chain.push(doubled(2, reversed));
+        assert_eq!(open_ends(&chain), 2);
+        let mut closed = square.to_vec();
+        closed.push(doubled(1, reversed));
+        assert_eq!(open_ends(&closed), 0);
+    }
+    let circle = PickCurve::Arc { from: [1.0, 0.0, 0.0], to: [1.0, 0.0, 0.0], center: [0.0; 3], normal: [0.0, 0.0, 1.0] };
+    assert_eq!(open_ends(&[circle]), 0);
 }
 
 #[test]
