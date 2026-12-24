@@ -275,6 +275,22 @@ fn the_same_difference_is_air_just_past_the_stocks_edge_and_red_just_inside_it()
 }
 
 #[test]
+fn there_is_no_stock_past_the_blanks_own_sides_though_its_columns_reach_further() {
+    // 40.1 x 20.1 mm in 0.25 mm columns: they stand 0.075 mm past every side.
+    let max = [40.1, 20.1, 10.0];
+    let dexels = DexelStock::boxed([0.0; 3], max, 0.25).unwrap();
+    let blank = Stock::Box { min: [0.0; 3], max, tenon: None };
+    let b = StockBefore { stock: InProcessStock { dexels, frame: Rigid3::IDENTITY }, frame: Rigid3::IDENTITY, blank: (blank, Rigid3::IDENTITY) };
+    let m = b.air_map([-5.0, -5.0], [45.0, 25.0], &|| false).unwrap();
+    let tol = ImportedFrom::COMPARE_TOLERANCE;
+    for (x, y, depth) in [(20.0, 10.0, Some(5.0)), (40.14, 10.0, Some(5.0)), (40.2, 10.0, None), (20.0, -0.04, Some(5.0)), (20.0, -0.1, None)] {
+        assert_eq!(m.depth_in_stock(x, y, 5.0, Some(tol)), depth, "at {x}, {y}");
+    }
+    let round = Stock::Cylinder { center: [0.0; 3], radius: 10.0, z_min: 0.0, z_max: 5.0 };
+    assert!(outside(&round, 6.0, 6.0) == 0.0 && (outside(&round, 0.0, -10.5) - 0.5).abs() <= 1e-12);
+}
+
+#[test]
 fn a_stopped_compare_ends_and_gives_no_result() {
     let (original, rebuilt) = (facing(18.0), facing(16.0));
     assert!(super::compare(&stock(), &tool(), &tool(), &rebuilt, &original, None, &|| true).is_err());

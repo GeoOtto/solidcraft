@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::Value;
 use solidcraft_cam_sim::Obstacle;
-use solidcraft_cam_sim::process::{InProcessStock, OperationRun, ProcessOptions, SetupRun, StockModel, toolpath_frame};
+use solidcraft_cam_sim::process::{InProcessStock, OperationRun, ProcessOptions, SetupRun, StockModel, toolpath_frame, wcs_frame};
 use solidcraft_cam_sim::sim::{SimOptions, simulate};
 use solidcraft_cam_sim::stock::{DexelStock, MAX_COLUMNS};
 use solidcraft_doc::ModelState;
@@ -35,7 +35,7 @@ use solidcraft_doc::manufacture::model::{
     Finding, FindingKind, ImportCompare, ImportInAir, ImportedFrom, MoveKind, Operation, OperationKind, Setup, Stock, Tool, Toolpath,
 };
 use solidcraft_doc::manufacture_locked as locked;
-use solidcraft_math::Rigid3;
+use solidcraft_math::{Rigid3, Vec3};
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -614,6 +614,25 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
 struct StockBefore {
     stock: InProcessStock,
     frame: Rigid3,
+    /// The setup's own blank, and the motion from the toolpaths' frame to its. Cuts only take
+    /// material away, so there is none past it, though the stock's columns reach up to half a cell
+    /// (a round one's a little more) past its sides.
+    blank: (Stock, Rigid3),
+}
+
+/// How far across `(x, y)` is outside the blank, in its own frame: 0 inside it, and for a stock
+/// whose sides aren't known here (a body, another setup's).
+fn outside(blank: &Stock, x: f64, y: f64) -> f64 {
+    match blank {
+        Stock::Box { min, max, .. } => {
+            let past = |v: f64, k: usize| (min[k] - v).max(v - max[k]).max(0.0);
+            past(x, 0).hypot(past(y, 1))
+        }
+        Stock::Cylinder { center, radius: r, .. } | Stock::Tube { center, outer_radius: r, .. } => {
+            ((x - center[0]).hypot(y - center[1]) - r).max(0.0)
+        }
+        _ => 0.0,
+    }
 }
 
 impl StockBefore {
@@ -621,7 +640,13 @@ impl StockBefore {
     /// compare's columns already).
     fn air_map(&self, lo: [f64; 2], hi: [f64; 2], stopped: &dyn Fn() -> bool) -> std::result::Result<AirMap<'_>, String> {
         let view = self.stock.view(&self.frame);
-        let near = move |x: f64, y: f64, within: f64| view.top_near(x, y, within).map_err(|e| e.to_string());
+        let (blank, to_blank) = &self.blank;
+        let near = move |x: f64, y: f64, within: f64| {
+            // Refused unless the two frames' Z are in line, so the point is over the same place in both.
+            let top = view.top_near(x, y, within).map_err(|e| e.to_string())?;
+            let p = to_blank.point(Vec3::new(x, y, 0.0));
+            Ok(top.filter(|_| outside(blank, p.x, p.y) <= within))
+        };
         let map = AirMap::sample(lo, hi, self.stock.dexels.cell(), ImportedFrom::COMPARE_TOLERANCE, |x, y| {
             if stopped() { Err(super::manufacture_toolpath::STOPPED.into()) } else { view.top_at(x, y).map_err(|e| e.to_string()) }
         })?;
@@ -669,7 +694,8 @@ fn stock_before(
         return Err("a toolpath before it could not be simulated".into());
     }
     let frame = toolpath_frame(&setup.wcs, rebuilt).map_err(|e| e.to_string())?;
-    Ok(StockBefore { stock: done.end().clone(), frame })
+    let to_blank = frame.then(&wcs_frame(&setup.wcs).map_err(|e| e.to_string())?.inverse());
+    Ok(StockBefore { stock: done.end().clone(), frame, blank: (setup.stock.clone(), to_blank) })
 }
 
 #[cfg(test)]
