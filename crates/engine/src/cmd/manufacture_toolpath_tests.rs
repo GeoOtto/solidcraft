@@ -2237,7 +2237,7 @@ fn hole_work_starts_over_a_body_stock_that_could_not_be_read_as_it_is_left() {
     let frame = Frame::of_wcs(&first.wcs).unwrap();
     let not_read = HolesOver { ends: Err("no simulation".into()), skipped: Vec::new(), used: Vec::new() };
     let lift = |setup: &Setup| {
-        let (mut g, _, _) = geometry(&st, setup, &frame, strategy_of(operation).unwrap()).unwrap();
+        let (mut g, _, _) = geometry(&st, setup, &frame, strategy_of(operation).unwrap(), None).unwrap();
         let l = start_over_stock(&s, &not_read, setup, operation, tool, &mut g).unwrap();
         let rapid = |z: f64| Move { kind: MoveKind::Rapid, to: [IN, IN, z * IN], axis: [0.0, 0.0, 1.0], feed: 0.0, role: Default::default() };
         let mut moves = vec![rapid(2.0), rapid(0.704)];
@@ -2471,7 +2471,7 @@ fn a_thread_mill_over_stock_that_could_not_be_read_is_red_until_its_hole_is_dril
         let oi = setup.operations.iter().position(|o| o.id == op).unwrap();
         let (operation, tool) = (&setup.operations[oi], mfg.tool("threader").unwrap());
         let (frame, strategy) = (Frame::of_wcs(&setup.wcs).unwrap(), strategy_of(operation).unwrap());
-        let (mut g, _, _) = geometry(&st, setup, &frame, strategy).unwrap();
+        let (mut g, _, _) = geometry(&st, setup, &frame, strategy, None).unwrap();
         let l = start_over_stock(s, &not_read, setup, operation, tool, &mut g).unwrap();
         assert!(matches!(l.over, Over::Raw(_)));
         let mut closed = holes_not_open(strategy, &l.over, &moves, tool, &g.threads);
