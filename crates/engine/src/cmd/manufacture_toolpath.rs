@@ -689,6 +689,13 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
             let read = edge_loops(st, bodies, frame, edges, true).ok()?;
             areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
         }
+        // Whole loops picked with Open chain on are cut round, each on its own air side.
+        Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
+            let read = edge_chains(st, bodies, frame, edges, *side, None).ok()?;
+            let round = if *side == Side::On { Side::On } else { Side::Outside };
+            areas.extend(read.closed.into_iter().map(|r| (r, round, None)));
+            areas.extend(read.closed_openings.into_iter().map(|r| (r, Side::Inside, None)));
+        }
         _ => return None,
     }
     let mut fit = ToolFit::default();
