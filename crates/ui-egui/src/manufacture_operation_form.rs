@@ -236,20 +236,42 @@ pub struct GroupForm {
     pub faces: Vec<String>,
     pub first: String,
     pub second: String,
+    /// What the form put in the two boxes itself; `None` for a saved or typed one.
+    pub filled: [Option<String>; 2],
 }
 
 impl GroupForm {
-    /// Go from the role `old` to the one now chosen. A box nobody typed in takes what the new role
-    /// starts with: `cut_stock` (walls, floors) for `Cut`, else `zero`, so a roughing operation's
-    /// stock never turns into a clearance, nor the other way round.
-    pub(crate) fn role_changed(&mut self, old: usize, cut_stock: [&str; 2], zero: &str) {
-        let starts = |role: usize| if ROLES.get(role) == Some(&"cut") { cut_stock } else { [zero; 2] };
-        let (was, now) = (starts(old), starts(self.role));
+    /// A new group: avoided, by no more than touching until a clearance is typed.
+    pub(crate) fn new(zero: &str) -> GroupForm {
+        let text = zero.to_string();
+        GroupForm { role: 0, faces: Vec::new(), first: text.clone(), second: text.clone(), filled: [Some(text.clone()), Some(text)] }
+    }
+
+    /// What its role starts with: `cut_stock` (walls, floors) for `Cut`, else `zero`.
+    fn starts<'a>(role: usize, cut_stock: [&'a str; 2], zero: &'a str) -> [&'a str; 2] {
+        if ROLES.get(role) == Some(&"cut") { cut_stock } else { [zero; 2] }
+    }
+
+    /// Keep the boxes nobody typed in at what the role starts with, so the group follows the
+    /// operation's own stock to leave, its type and its tool: a finishing type leaves none of the
+    /// roughing stock on the group's faces, and stock never turns into a clearance.
+    pub(crate) fn follow(&mut self, cut_stock: [&str; 2], zero: &str) {
+        let now = Self::starts(self.role, cut_stock, zero);
         for (i, text) in [&mut self.first, &mut self.second].into_iter().enumerate() {
-            if text.trim().is_empty() || text.as_str() == was[i] {
-                *text = now[i].to_string();
+            refill(text, &mut self.filled[i], now[i].to_string());
+        }
+    }
+
+    /// Go from the role `old` to the one now chosen: a box that is empty, or still holds what the
+    /// old role started with, follows from here on.
+    pub(crate) fn role_changed(&mut self, old: usize, cut_stock: [&str; 2], zero: &str) {
+        let was = Self::starts(old, cut_stock, zero);
+        for (i, text) in [&self.first, &self.second].into_iter().enumerate() {
+            if text.trim().is_empty() || text == was[i] {
+                self.filled[i] = Some(text.clone());
             }
         }
+        self.follow(cut_stock, zero);
     }
 }
 
@@ -1251,7 +1273,7 @@ impl OperationForm {
                     SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => (1, len(radial_stock_to_leave), len(axial_stock_to_leave)),
                     SurfaceRole::Ride { offset } => (2, len(offset), String::new()),
                 };
-                GroupForm { role, faces: g.faces.clone(), first, second }
+                GroupForm { role, faces: g.faces.clone(), first, second, ..GroupForm::default() }
             })
             .collect();
     }
@@ -1403,6 +1425,21 @@ impl OperationForm {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// What a face group's two boxes start with set to Cut (walls, floors), and set to anything
+    /// else: a roughing type's groups leave what the rest of it leaves (Verify Vera, 2026-12-23).
+    fn group_starts(&self, doc: &Document) -> [String; 3] {
+        let zero = length_input::shown(doc, 0.0);
+        if self.strategy.roughs() { [self.radial_stock.clone(), self.axial_stock.clone(), zero] } else { [zero.clone(), zero.clone(), zero] }
+    }
+
+    /// The face groups' boxes nobody typed in follow the type, the tool and the stock to leave.
+    pub(crate) fn follow_groups(&mut self, doc: &Document) {
+        let [walls, floors, zero] = self.group_starts(doc);
+        for g in &mut self.groups {
+            g.follow([&walls, &floors], &zero);
         }
     }
 
@@ -2665,7 +2702,7 @@ pub(crate) fn show(
         Press::Colour(colour) => pick_colour(app, form, colour),
         Press::AddGroup => {
             let zero = length_input::shown(&app.session.doc, 0.0);
-            form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: zero.clone(), second: zero });
+            form.groups.push(GroupForm::new(&zero));
             form.pick_into = PickInto::Group(form.groups.len() - 1);
         }
         Press::RemoveGroup(i) => {
@@ -3927,6 +3964,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock));
         tip(ui, tr!("ui.cam_op_tip_axial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock));
     }
+    form.follow_groups(doc);
 
     // Speeds and feeds change on nearly every operation, so they stay out of the fold (George,
     // 2026-12-07).
@@ -4238,9 +4276,7 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> 
     }
 
     let roles = [tr!("ui.cam_op_group_avoid"), tr!("ui.cam_op_group_cut"), tr!("ui.cam_op_group_ride")];
-    let zero = length_input::shown(doc, 0.0);
-    // Faces cut on a roughing operation leave what the rest of it leaves (Verify Vera, 2026-12-23).
-    let cut_stock = if form.strategy.roughs() { [form.radial_stock.clone(), form.axial_stock.clone()] } else { [zero.clone(), zero.clone()] };
+    let [walls, floors, zero] = form.group_starts(doc);
     for (i, g) in form.groups.iter_mut().enumerate() {
         let number = (i + 1).to_string();
         let title = tr!("ui.cam_op_group", group = &number, count = &g.faces.len().to_string());
@@ -4252,7 +4288,7 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> 
             ui_kit::choice_row(ui, tr!("ui.cam_op_group_role"), &format!("cam_op_group_role_{i}"), &mut g.role, &roles)
         });
         if g.role != old {
-            g.role_changed(old, [&cut_stock[0], &cut_stock[1]], &zero);
+            g.role_changed(old, [&walls, &floors], &zero);
         }
         match ROLES.get(g.role).copied() {
             Some("cut") => {

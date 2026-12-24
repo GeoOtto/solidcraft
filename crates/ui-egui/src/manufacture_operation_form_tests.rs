@@ -1087,7 +1087,7 @@ fn a_saved_operation_keeps_its_stock_to_leave() {
 #[test]
 fn a_group_set_to_cut_leaves_what_the_operation_leaves() {
     let stock = ["0.02 in", "0.01 in"];
-    let mut g = GroupForm { role: 1, faces: Vec::new(), first: "0 in".into(), second: String::new() };
+    let mut g = GroupForm { role: 1, faces: Vec::new(), first: "0 in".into(), second: String::new(), ..Default::default() };
     g.role_changed(0, stock, "0 in");
     assert_eq!((g.first.as_str(), g.second.as_str()), ("0.02 in", "0.01 in"));
     g.role = 0;
@@ -1098,6 +1098,48 @@ fn a_group_set_to_cut_leaves_what_the_operation_leaves() {
     g.role = 1;
     g.role_changed(0, stock, "0 in");
     assert_eq!((g.first.as_str(), g.second.as_str()), ("0.1 in", "0.01 in"));
+}
+
+/// A group cut with the roughing stock doesn't keep it when the type is changed to a finishing one
+/// (Verify Vera on #774): a finish would leave those faces heavy. It follows the tool and the
+/// stock typed for the rest too; an amount typed for the group stays.
+#[test]
+fn a_cut_groups_stock_follows_the_type_and_the_tool() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let shown = |mm: f64| crate::length_input::shown(doc, mm);
+    let mut half = doc.manufacture.tools[0].clone();
+    half.diameter = 12.7;
+    let mut quarter = half.clone();
+    quarter.diameter = 6.35;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive3d);
+    let boxes = |form: &OperationForm| (form.groups[0].first.clone(), form.groups[0].second.clone());
+    let both = |text: String| (text.clone(), text);
+    form.take_tool(doc, &half);
+    form.groups.push(GroupForm::new(&shown(0.0)));
+    form.groups[0].role = 1;
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), both(shown(0.508)));
+    form.take_tool(doc, &quarter);
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), both(shown(0.254)));
+    form.radial_stock = "0.4 mm".into();
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), ("0.4 mm".into(), shown(0.254)));
+    form.switch_strategy(doc, Some(&quarter), StrategyChoice::Parallel);
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), both(shown(0.0)), "a finish leaves none of it");
+
+    form.groups[0].first = "0.1 mm".into();
+    form.switch_strategy(doc, Some(&quarter), StrategyChoice::Adaptive3d);
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), ("0.1 mm".into(), shown(0.254)), "typed stays");
+
+    // A saved group's amounts are the person's.
+    form.groups[0] = GroupForm { role: 1, first: shown(0.0), second: shown(0.0), ..Default::default() };
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), both(shown(0.0)));
 }
 
 #[test]
@@ -1219,7 +1261,7 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     form.boundary = 1;
     assert!(form.command(&app.session.doc).is_err(), "a face boundary needs faces");
     form.boundary_faces = top_face.clone();
-    form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: "0.5 mm".into(), second: String::new() });
+    form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: "0.5 mm".into(), second: String::new(), ..Default::default() });
     assert!(form.command(&app.session.doc).unwrap_err().contains('1'), "the empty group is named");
     form.groups[0].faces = wall.clone();
     let (id, params) = form.command(&app.session.doc).unwrap();
@@ -1242,7 +1284,7 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     assert!(form.command(&app.session.doc).is_err());
     form.slope = "40 deg".into();
     form.cut_direction = 2;
-    form.groups[0] = GroupForm { role: 1, faces: wall.clone(), first: "0.2 mm".into(), second: "0.1 mm".into() };
+    form.groups[0] = GroupForm { role: 1, faces: wall.clone(), first: "0.2 mm".into(), second: "0.1 mm".into(), ..Default::default() };
     let (_, params) = form.command(&app.session.doc).unwrap();
     let kind = &params["kind"];
     assert!((kind["slope"].as_f64().unwrap() - 40f64.to_radians()).abs() < 1e-12);
