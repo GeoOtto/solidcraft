@@ -295,7 +295,7 @@ pub(super) fn with_library_changes(s: &Session, mut setup: Setup) -> Setup {
 
 /// What of a fixture says where it stands and what it is made of, without what it is called.
 fn numbers(def: &FixtureDef) -> FixtureDef {
-    FixtureDef { name: String::new(), source: String::new(), proshop: None, configs: Vec::new(), ..def.clone() }
+    FixtureDef { name: String::new(), source: String::new(), nickname: None, proshop: None, configs: Vec::new(), ..def.clone() }
 }
 
 fn frame_json(f: &solidcraft_doc::manufacture::model::Frame) -> Value {

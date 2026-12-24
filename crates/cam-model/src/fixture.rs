@@ -111,6 +111,20 @@ pub struct FixtureDef {
     /// bed, the middle of its jaws), in the model's frame.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub datums: Vec<crate::FixtureDatum>,
+    /// What the shop calls it (George, 2026-12-24: "I'd like to be able to add nicknames to
+    /// fixtures"). Shown first wherever a fixture is shown or picked, with `name`, its part
+    /// number, beneath; ProShop and the setup sheet go by `name`. Nothing is worked out from it.
+    /// An older app opens a library that has these, and drops one when it saves that fixture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+}
+
+impl FixtureDef {
+    /// What the shop calls it: its nickname, else its name.
+    #[must_use]
+    pub fn called(&self) -> &str {
+        self.nickname.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&self.name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

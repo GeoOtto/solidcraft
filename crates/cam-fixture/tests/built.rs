@@ -33,6 +33,7 @@ fn fixture(id: &str, kind: FixtureKind, joints: &[[f64; 3]]) -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 

@@ -51,6 +51,7 @@ fn vise() -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 
@@ -73,6 +74,7 @@ fn plate() -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 
@@ -99,6 +101,7 @@ fn dovetail() -> FixtureDef {
         dovetail: Some(DovetailRule { angle: 20f64.to_radians(), height: 4.0, width_min: 10.0, width_max: 40.0 }),
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 

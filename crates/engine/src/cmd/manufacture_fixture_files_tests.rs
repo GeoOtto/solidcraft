@@ -254,3 +254,28 @@ fn a_file_that_cannot_be_read_has_a_stamp_of_its_own() {
     assert!(![MISSING, UNREADABLE].contains(&read.model("vise.step")));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Naming a fixture leaves every toolpath held in it as it was; any other change to the library
+/// still puts them out of date.
+#[test]
+fn a_nickname_leaves_the_library_stamp_as_it_was() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-fixture-files-nickname-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let of = |library: &str| {
+        std::fs::write(dir.join(solidcraft_cam_fixture::LIBRARY_FILE), library).unwrap();
+        Stamps::read(&dir, []).library
+    };
+    let plain = "{\n  \"id\": \"0\",\n  \"parts\": []\n}";
+    let was = of(plain);
+    assert_eq!(was, sha256_hex(plain.as_bytes()), "toolpaths made before there were nicknames stay current");
+    assert_eq!(of("{\n  \"id\": \"0\",\n  \"nickname\": \"Big, blue\",\n  \"parts\": []\n}"), was);
+    assert_eq!(of("{\n  \"id\": \"0\",\n  \"parts\": [],\n  \"nickname\": \"Big blue\"\n}"), was, "the last of its fixture");
+    assert_ne!(of("{\n  \"id\": \"1\",\n  \"nickname\": \"Big blue\",\n  \"parts\": []\n}"), was);
+    let mut library = solidcraft_doc::manufacture::model::FixtureLibrary { name: "test".into(), fixtures: vec![vise("0")], default_fixture: None };
+    let before = of(&solidcraft_cam_fixture::write(&library).unwrap());
+    library.fixtures[0].nickname = Some("Big blue".into());
+    let named = solidcraft_cam_fixture::write(&library).unwrap();
+    assert!(named.contains("Big blue"));
+    assert_eq!(of(&named), before, "as the app writes it");
+    let _ = std::fs::remove_dir_all(dir);
+}

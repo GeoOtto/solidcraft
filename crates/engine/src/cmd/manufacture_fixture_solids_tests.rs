@@ -75,6 +75,7 @@ pub(crate) fn vise(sha256: &str) -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 

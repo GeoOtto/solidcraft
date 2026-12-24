@@ -169,6 +169,14 @@ pub struct WorkholdingFields {
     pub stock_height: Option<f64>,
 }
 
+impl WorkholdingFields {
+    /// What the shop calls the fixture of `u`: by the library's nickname now, so one given after
+    /// the setup was made shows in it too.
+    pub(crate) fn called<'a>(&'a self, u: &'a UseFields) -> &'a str {
+        self.library.iter().find(|d| d.id == u.def.id && d.nickname.is_some()).unwrap_or(&u.def).called()
+    }
+}
+
 /// How far the part goes into each soft jaw until another depth is typed, mm (1/8 in).
 const CUT_INTO: f64 = 3.175;
 
@@ -657,9 +665,10 @@ pub fn workholding_param(doc: &Document, f: &WorkholdingFields) -> Result<Option
     })
 }
 
-/// The definition with its saved setups left out, to tell a changed fixture from a new setup saved.
+/// The definition with its saved setups and nickname left out, to tell a changed fixture from a
+/// new setup saved or a name given.
 fn without_configs(def: &FixtureDef) -> FixtureDef {
-    FixtureDef { configs: Vec::new(), ..def.clone() }
+    FixtureDef { configs: Vec::new(), nickname: None, ..def.clone() }
 }
 
 /// Ask for the library folder with the host's dialog; the form reads it on its next frame.
@@ -883,12 +892,12 @@ fn kind_art(def: &FixtureDef) -> fn(&egui::Painter, egui::Rect) {
 
 /// The top of a piece's card: its picture and name, where it stands, whether it holds the stock,
 /// and the button that takes it out. True when that was pressed.
-fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bool) -> bool {
+fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), on: Option<&str>, hidden: &mut bool) -> bool {
     let t = Tokens::get();
     let mut remove = false;
     let row = ui_kit::row_height();
     let stands = on.map(|name| tr!("ui.cam.fix_card_on", name = name).to_string());
-    let mut name = stands.map_or_else(|| u.def.name.clone(), |on| format!("{} ({on})", u.def.name));
+    let mut name = stands.map_or_else(|| called.to_string(), |on| format!("{called} ({on})"));
     let holds = u.holds().then(|| {
         let words = tr!("ui.cam.fix_holds_stock").to_owned();
         ui.painter().layout_no_wrap(words, egui::FontId::proportional(t.font_small), t.form_success)
@@ -904,14 +913,15 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bo
     let room = ui.available_width() - row * 3.3 - t.space_16 * 2.0;
     let mut long = width(&name);
     if long > room {
-        name.clone_from(&u.def.name);
+        name = called.to_string();
         long = width(&name);
     }
     let beside = holds.as_ref().is_none_or(|words| long + words.size().x + t.space_16 < room);
     let mut holds = holds;
     ui.horizontal(|ui| {
-        let (at, _) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
+        let (at, art) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
         kind_art(&u.def)(ui.painter(), at);
+        crate::manufacture_fixture_hover::show(ui, art, folder, &u.def);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (at, _) = ui.allocate_exact_size(egui::vec2(row, row), egui::Sense::hover());
             remove = ui_kit::icon_button_at(ui, at, "close", tr!("ui.cam.fix_remove")).clicked();
@@ -932,6 +942,9 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, on: Option<&str>, hidden: &mut bo
     });
     if let Some(words) = holds {
         badge(ui, words);
+    }
+    if called != u.def.name {
+        ui_kit::text(ui, &u.def.name, ui_kit::Text::Note("cam_fix_part_number"));
     }
     remove
 }
@@ -1039,7 +1052,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let hold_note = f.hold_note.clone();
     let mut hold = None;
     let mut joints_were = None;
-    let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| o.def.name.clone());
+    let on_name = was_on.as_ref().and_then(|on| f.uses.iter().find(|o| o.use_id() == on)).map(|o| f.called(o).to_string());
     let stock_height = f.stock_height;
     let main = holder_of(f).map(|(id, _)| id);
     let was_joined = joint::holds(f);
@@ -1052,9 +1065,10 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let changed = f.uses.get(i).and_then(|u| u.piece.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
     let jaws_changed = f.uses.get(i).and_then(|u| u.jaws.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
     let moved = f.uses.get(i).is_some_and(|u| u.piece.iter().chain(&u.jaws).any(|p| crate::manufacture_fixture_view::piece_state(app, p).2));
+    let (called, folder) = (f.uses.get(i).map(|u| f.called(u).to_string()).unwrap_or_default(), f.folder.clone());
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u, stock_height);
-    let remove = card_head(ui, u, on_name.as_deref(), &mut hidden);
+    let remove = card_head(ui, u, (&called, &folder), on_name.as_deref(), &mut hidden);
     if let Some(g) = &u.group {
         ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
     }

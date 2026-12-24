@@ -780,6 +780,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     };
     let config = FixtureConfig {
         name: String::new(),
