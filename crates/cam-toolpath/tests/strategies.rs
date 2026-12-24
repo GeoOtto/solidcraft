@@ -163,6 +163,21 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
     thin.diameter = 0.0;
     assert!(not_made(generate(&K, &setup(), &face, &thin, &geo)).starts_with("Nothing cut: check the tool diameter"));
     // Nothing picked, through generate: thread milling with no holes, further down.
+    // Picked, and none of it could be read.
+    let hole = |holes| {
+        op(Strategy::Drill {
+            holes,
+            cycle: DrillCycle::Drill { dwell_s: 0.0 },
+            chamfer: None,
+            tip_through: false,
+            break_through: 0.0,
+            to_stock_bottom: false,
+            feed_height: None,
+        })
+    };
+    let said = |o: &Operation| not_made(generate(&K, &setup(), o, &tool(), &Geometry::default()));
+    assert_eq!(said(&hole(vec![])), "Nothing cut: nothing is picked");
+    assert_eq!(said(&hole(vec!["body1:f:h1".into()])), "Nothing cut: none of the picks could be read. Pick them again");
     // Too narrow for the tool: the red finding first, its own kind kept at its place after it.
     let t = empty(&face, &tool(), &geo, &ToolpathError::TooNarrow { x: 3.0, y: 4.0, needs: 2.5 });
     assert!(t.moves.is_empty());

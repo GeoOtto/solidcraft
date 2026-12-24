@@ -12,6 +12,8 @@
 //! reads without hue too) from the slowest feed of the shown toolpaths to the fastest, with the
 //! key in the viewport's analysis legend corner. Rapids stay dashed.
 
+use std::collections::HashMap;
+
 use cad_geom::det::DetMath;
 use egui::{Color32, Pos2, Stroke};
 
@@ -603,11 +605,6 @@ fn findings_of(app: &SolveApp, operation: &str) -> Vec<ShownFinding> {
     shown_toolpaths(&app.session).into_iter().find(|tp| tp.operation == operation).map(|tp| tp.findings.to_vec()).unwrap_or_default()
 }
 
-/// Whether `operation`'s current toolpath was made with nothing in it.
-pub(crate) fn cuts_nothing(app: &SolveApp, operation: &str) -> bool {
-    findings_of(app, operation).iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }))
-}
-
 /// How many findings `operation`'s current toolpath has: the count shown beside it in the tree.
 pub(crate) fn findings_count(app: &SolveApp, operation: &str) -> usize {
     findings_of(app, operation).len()
@@ -792,22 +789,36 @@ pub(crate) fn time_text(seconds: f64) -> String {
     }
 }
 
-/// "Generated in 4.2 s" for the operations of `ops` that have a current toolpath: one
-/// operation's time, or a setup's total. None while none of them is generated, and for one that
-/// cuts nothing: its row says why instead.
-pub(crate) fn generated_in(app: &SolveApp, ops: &[&str]) -> Option<String> {
-    let times: Vec<f64> = shown_toolpaths(&app.session)
-        .into_iter()
-        .filter(|tp| ops.contains(&tp.operation.as_str()))
-        .filter(|tp| !tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })))
-        .map(|tp| tp.generate_time_s)
-        .collect();
-    (!times.is_empty()).then(|| tr!("ui.cam.generated_in", time = &time_text(times.iter().sum())).to_string())
+/// What a tree's rows say of the current toolpaths, read once for all of them: how long each took
+/// to make, or that it cuts nothing.
+pub(crate) struct Made(HashMap<String, Option<f64>>);
+
+impl Made {
+    pub(crate) fn of(app: &SolveApp) -> Self {
+        let made = shown_toolpaths(&app.session).into_iter().map(|tp| {
+            let empty = tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
+            (tp.operation, (!empty).then_some(tp.generate_time_s))
+        });
+        Self(made.collect())
+    }
+
+    /// Whether `operation`'s current toolpath was made with nothing in it.
+    pub(crate) fn cuts_nothing(&self, operation: &str) -> bool {
+        self.0.get(operation) == Some(&None)
+    }
+
+    /// "Generated in 4.2 s" for the operations of `ops` that have a current toolpath: one
+    /// operation's time, or a setup's total. None while none of them is generated, and for one
+    /// that cuts nothing: its row says why instead.
+    pub(crate) fn generated_in(&self, ops: &[&str]) -> Option<String> {
+        let times: Vec<f64> = ops.iter().filter_map(|o| self.0.get(*o).copied().flatten()).collect();
+        (!times.is_empty()).then(|| tr!("ui.cam.generated_in", time = &time_text(times.iter().sum())).to_string())
+    }
 }
 
 /// The picked operation's time to generate, a line under the tree. Nothing until generated.
 pub(crate) fn generate_time_line(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
-    if let Some(text) = generated_in(app, &[operation]) {
+    if let Some(text) = Made::of(app).generated_in(&[operation]) {
         crate::ui_kit::text(ui, &text, crate::ui_kit::Text::Note("cam_generated_in"));
     }
 }
