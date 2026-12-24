@@ -3514,7 +3514,7 @@ fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
     assert!(head.contains("WARNING: T9 [1/2 FLAT EM] RUNS WITH H5 AND D5: H5 AND D5 ARE NOT T9'S OWN OFFSETS"), "{head}");
     // Only the diameter offset the probe corrects is another tool's, and that tool cuts nothing here.
     t[0].length_offset = 9;
-    let (_, warnings) = run(&t, &[check.clone()]);
+    let (_, warnings) = run(&t, std::slice::from_ref(&check));
     assert_eq!(warnings.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["T9 (1/2 FLAT EM) runs with H9 and D5: D5 is not T9's own offset"]);
     // Every tool on its own numbers: nothing is said.
     let (text, warnings) = run(&probe_tools(), &[cut("em"), check, cut("drill")]);
