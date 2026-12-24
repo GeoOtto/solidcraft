@@ -551,7 +551,8 @@ fn the_list_shows_what_is_left_to_check_and_a_row_outside_its_limits_opens_first
     let part = |name: &str| crate::scenario::rect_of(&format!("dialog:list:print_rows_{name}")).unwrap_or_else(|| panic!("{name}"));
     let (check, accepted, all) = (part("to_check"), part("accepted"), part("all"));
     assert!((check.right() - accepted.left()).abs() < 0.5 && (accepted.right() - all.left()).abs() < 0.5, "{check:?} {accepted:?} {all:?}");
-    assert!(said(&h).contains("Show:"));
+    let words = h.widget("Show:").expect("the words are drawn");
+    assert!(words[0] < f64::from(check.left()), "left of the strip, not under it: {words:?} {check:?}");
     let button = |pressed| {
         let pos = accepted.center();
         egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
@@ -661,11 +662,11 @@ fn a_typ_asks_how_many_and_a_distance_is_measured_between_two_faces_clicked() {
         CARD.with(|c| *c.borrow_mut() = Some(card));
     };
     let shown = open_row(&mut h, 1);
-    assert!(shown.contains("How many places does it cover?"), "{shown}");
+    assert!(shown.contains("how many places does it cover?"), "{shown}");
     assert_eq!(CARD.with(|c| c.borrow().as_ref().unwrap().counts[&(plane, 1)].clone()), "4", "it starts at what the model has");
     ask(&mut h, Ask::Places { plane, number: 1, count: 4 });
     let shown = open_row(&mut h, 1);
-    assert!(!shown.contains("How many places") && ["1.1", "1.2", "1.3", "1.4"].iter().all(|l| shown.contains(l)), "{shown}");
+    assert!(!shown.contains("how many places") && ["1.1", "1.2", "1.3", "1.4"].iter().all(|l| shown.contains(l)), "{shown}");
 
     // The two long sides, clicked one after the other, each a plain click that drops the last one.
     let body = h.app.session.model.state().bodies[0].name.clone();

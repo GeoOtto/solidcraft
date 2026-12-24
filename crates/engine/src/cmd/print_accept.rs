@@ -451,7 +451,7 @@ struct Placed {
 pub(super) fn makes_dimension(kind: &str, what: &str) -> bool {
     matches!(
         (kind, what),
-        ("diameter", "diameter" | "hole" | "bolt_circle")
+        ("diameter", "diameter" | "hole" | "counterbore" | "bolt_circle")
             | ("radius", "radius" | "diameter")
             | ("linear", "distance" | "edge_distance" | "hole_to_face" | "hole_spacing" | "hole_from_axis" | "bolt_circle")
     )
@@ -460,7 +460,7 @@ pub(super) fn makes_dimension(kind: &str, what: &str) -> bool {
 fn place(s: &Session, kind: &str, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
     match (kind, cand.what.as_str()) {
         // Keep `makes_dimension` in step.
-        ("diameter", "diameter" | "hole") => round(s, cand, true),
+        ("diameter", "diameter" | "hole" | "counterbore") => round(s, cand, true),
         ("radius", "radius" | "diameter") => round(s, cand, false),
         ("linear", "distance") => between_flats(s, cand),
         ("linear", "edge_distance") => edge_distance(s, cand),
