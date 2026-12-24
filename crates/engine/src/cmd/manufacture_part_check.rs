@@ -752,7 +752,10 @@ fn check_inner(
                     Err(e) => failed.push(e),
                 }
             }
-            if held.is_some() {
+            // Most fixtures stand lower than the spindle ever comes: nothing to ask then. (Asked of
+            // every move, vise jaws made a plate's check a third longer and tall ones three times.)
+            let down_to = |f: &(dyn Obstacle + Sync)| solidcraft_cam_sim::spindle_comes_down_to(f.bounds(), t, tool, rings, &options).unwrap_or(true);
+            if held.is_some_and(down_to) {
                 match check_part_on_cores(t, &over, None, held, &options, cancel) {
                     Ok(r) => {
                         let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));

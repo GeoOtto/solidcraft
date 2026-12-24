@@ -786,6 +786,10 @@ fn a_spindle_beside_a_tool_in_from_the_side_is_only_low_where_it_comes_past_the_
         let r = crate::sim::simulate_asked(&t, &cutting, &mut stock, &SimOptions::default(), crate::sim::Erosion::default(), None, None, Some(&head));
         let hit = r.unwrap().events.iter().any(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle }));
         assert!(low || !hit);
+        // Against a fixture there: a hair out of it is still asked, 2 mm out is not.
+        let to = |b| crate::spindle_comes_down_to(b, &t, &cutting, &shape.rings, &PartCheckOptions::default()).unwrap();
+        assert!(to(block) || !hit);
+        assert_eq!(to((block.0, block.1 - Vec3::X * 2.0)), low);
         (low, hit)
     };
     assert_eq!((into(length - 1.0), into(length + 2.0)), ((false, false), (true, true)));
