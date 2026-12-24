@@ -434,8 +434,20 @@ struct Placed {
     text_at: Option<[f64; 2]>,
 }
 
+/// Whether a row's kind measured this way can go on the model as a dimension at all ([`place`] can
+/// still find nothing to hang it on): what "Accept" makes of it.
+pub(super) fn makes_dimension(kind: &str, what: &str) -> bool {
+    matches!(
+        (kind, what),
+        ("diameter", "diameter" | "hole" | "bolt_circle")
+            | ("radius", "radius" | "diameter")
+            | ("linear", "distance" | "hole_to_face" | "hole_spacing" | "hole_from_axis" | "bolt_circle")
+    )
+}
+
 fn place(s: &Session, kind: &str, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
     match (kind, cand.what.as_str()) {
+        // Keep `makes_dimension` in step.
         ("diameter", "diameter" | "hole") => round(s, cand, true),
         ("radius", "radius" | "diameter") => round(s, cand, false),
         ("linear", "distance") => between_flats(s, cand),

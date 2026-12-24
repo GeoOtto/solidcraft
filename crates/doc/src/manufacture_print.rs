@@ -168,6 +168,17 @@ pub struct PrintRow {
     pub listed_units: Option<PrintUnits>,
 }
 
+impl PrintRow {
+    /// Nothing was found for it because nothing on the model is ever looked for: a note, a GD&T
+    /// frame, a finish or a kind this build does not know. A size that was looked for and not
+    /// found is not one of these.
+    pub fn never_looked_for(&self) -> bool {
+        use solidcraft_cam_sheet::features::FeatureKind;
+        self.size.is_none()
+            && self.listed.as_ref().is_some_and(|f| matches!(f.kind, FeatureKind::Note | FeatureKind::Gdt | FeatureKind::Finish | FeatureKind::Other))
+    }
+}
+
 /// The op that checks a print row: a setup (a ProShop op) or final inspection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

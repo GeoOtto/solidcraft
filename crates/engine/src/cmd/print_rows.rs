@@ -9,7 +9,7 @@ use serde_json::Value;
 use solidcraft_doc::manufacture_print::{PrintAnnotation, PrintFace, PrintRow};
 
 use super::CommandSpec;
-use super::print_accept::{is_confirmed, standing, word};
+use super::print_accept::{is_confirmed, makes_dimension, standing, word};
 use crate::params::bad;
 use crate::schema::print_features::{
     PrintCropListed, PrintFaceListed, PrintLeaveOffParams, PrintLeftOff, PrintLeftOffRows, PrintListed, PrintNoteFaceParams, PrintNoteFaced,
@@ -120,11 +120,18 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         read_in: row.listed_units,
         state: state.to_owned(),
         why,
-        kind: size.map(|z| z.kind.clone()),
+        kind: size.map(|z| z.kind.clone()).or_else(|| {
+            let kind = serde_json::to_value(row.listed.as_ref()?.kind).ok()?;
+            kind.as_str().map(str::to_owned)
+        }),
         status: size.map(|z| z.status.clone()),
         print_mm: size.and_then(|z| z.nominal),
         upper_mm: size.and_then(|z| z.upper),
         lower_mm: size.and_then(|z| z.lower),
+        looked: looked(row).map(str::to_owned),
+        makes_dimension: size.is_some_and(|z| z.candidates.first().is_some_and(|c| makes_dimension(&z.kind, &c.what))),
+        count: row.listed.as_ref().map(|f| f.count.max(1)).or_else(|| size.map(|z| z.count)),
+        places: size.and_then(places),
         tolerance_from: row.tolerance_from.map(|f| word(f).to_owned()),
         sizes: size
             .map(|z| {
@@ -150,6 +157,28 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
         pointed: row.pointed.as_ref().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }),
     }
+}
+
+/// Whether the model was searched for the row, and what came of it (`PrintRowListed::looked`).
+fn looked(row: &PrintRow) -> Option<&'static str> {
+    use solidcraft_cam_sheet::features::FeatureKind;
+    if row.size.is_some() {
+        return Some("found");
+    }
+    if row.never_looked_for() {
+        return Some("not_looked_for");
+    }
+    let kind = row.listed.as_ref()?.kind;
+    let old = row.why.as_deref() == Some(super::print_to_model::NOTHING_MATCHED);
+    Some(if old && kind == FeatureKind::Chamfer { "read_again" } else { "not_found" })
+}
+
+/// How many places have the row's first size: one point is kept for each hole or chamfer. None for
+/// other sizes, and past the most points kept.
+fn places(size: &solidcraft_doc::manufacture_print::PrintSize) -> Option<u32> {
+    let first = size.candidates.first().filter(|c| matches!(c.what.as_str(), "hole" | "chamfer"))?;
+    let kept = first.at.len();
+    (1..solidcraft_doc::manufacture_print::MAX_CANDIDATE_PARTS).contains(&kept).then(|| u32::try_from(kept).ok()).flatten()
 }
 
 fn leave_off(s: &mut Session, p: &Value) -> Result<Value> {

@@ -462,6 +462,51 @@ fn the_list_shows_what_is_left_to_check_and_a_row_outside_its_limits_opens_first
     close(&mut h.app);
 }
 
+/// Each kind of row says what Accept does with it (George, 2026-12-24: "what am I actually
+/// accepting?"), and only a size that was looked for and isn't there is red.
+#[test]
+fn a_row_says_what_accept_does_and_only_a_size_not_found_is_red() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    h.app.run("solid.chamfer", json!({"edges": [[0, 0, 10], [60, 0, 10], [0, 40, 10], [60, 40, 10]], "distance": 1})).unwrap();
+    let chamfer = |n: u64, degrees: f64| json!({"number": n, "page": 1, "kind": "chamfer", "value": 1.0, "places": 1, "degrees": degrees, "count": 4, "deviations": [0.1, -0.1], "lines": [format!("1.0 X {degrees}\u{00B0} TYP (4)")]});
+    let callouts = json!([
+        chamfer(1, 45.0),
+        chamfer(2, 30.0),
+        {"number": 3, "page": 1, "kind": "note", "lines": ["HARDEN THIS FACE ONLY"]},
+        {"number": 4, "page": 1, "kind": "dimension", "value": 60.0, "places": 1, "deviations": [0.1, -0.1], "lines": ["60.0 \u{00B1}.1"]},
+    ]);
+    let params = json!({
+        "callouts": callouts,
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99998", "revision": "A"},
+        "print": {"file": "2-99998_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let plane = h.app.run("print.to_model", params).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    let t = solidcraft_theme::Tokens::get();
+    let colours: Vec<egui::Color32> = rows().iter().map(tag_colour).collect();
+    assert_eq!(colours, [t.warning, t.error, t.warning, t.warning]);
+    let says = [
+        "Accept keeps it as an OK'd note.",
+        "Looked on the model and found no size like this.",
+        "A note, not a size.",
+        "Accept makes it a dimension on the part.",
+    ];
+    for (k, words) in says.iter().enumerate() {
+        CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, k as u64 + 1)));
+        h.frames(3);
+        let shown = h.app.ui_text();
+        assert!(shown.contains(words), "row {}: {shown}", k + 1);
+        assert_eq!(shown.contains("The model has all 4 places."), k == 0, "row {}: {shown}", k + 1);
+        assert_eq!(shown.contains("Keep as note"), k == 1 || k == 2, "row {}: {shown}", k + 1);
+    }
+    close(&mut h.app);
+}
+
 /// Several model sizes: each shown once, the ones outside the print's limits apart; one left
 /// inside is accepted by the check with its own place in the list.
 #[test]
