@@ -2011,10 +2011,10 @@ fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_too
     let r = cut_then(vec![rapid([50.0, 20.0, 60.0])], 20.0);
     assert!(rapids_into_stock(&r).is_empty(), "{:?}", r.events);
     // 2. Material above the tool's top (it is 30 long, its top at 40 at the start; the stock is
-    // 60 tall): the column 40..60 is in it, 20 deep.
+    // 60 tall): the column 40..60 is in it, 20 deep. The tool has no holder, so it is its shank.
     let r = cut_then(vec![rapid([50.0, 20.0, 80.0])], 60.0);
-    let e = r.first(|k| matches!(k, EventKind::RapidIntoStock { part: ToolPart::Holder })).unwrap();
-    assert_eq!(e.move_index, 3);
+    let e = r.first(|k| matches!(k, EventKind::RapidIntoStock { .. })).unwrap();
+    assert_eq!((e.move_index, e.kind, e.within_erosion), (3, EventKind::RapidIntoStock { part: ToolPart::Shank }, false));
     assert!(near(e.depth, 20.0, 1e-9), "{}", e.depth);
     // 3. A retract after a rapid is checked whole: the first climb (out of the cut) is clear, the
     // second (after a rapid) meets the skin.
@@ -2031,6 +2031,46 @@ fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_too
     // A rapid between them still makes the climb checked whole.
     let r = cut_then(vec![named, rapid([50.0, 20.0, 15.0]), rapid([50.0, 20.0, 60.0])], 20.0);
     assert_eq!(rapids_into_stock(&r), vec![5], "{:?}", r.events);
+}
+
+#[test]
+fn a_climb_past_only_the_skin_of_its_own_wall_is_not_a_hit_on_material() {
+    // Bill's 3.5 in tall block (2026-12-24): the stock stood .1 in above the top of a tool with
+    // no holder, a level above had opened the column it climbs, and the check still said "RAPID
+    // through stock: the holder", on the skin it keeps on that wall itself.
+    let run = |open_above: bool, holder: bool| {
+        let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 42.0], tenon: None }, 0.5).unwrap();
+        let mut t = flat(10.0);
+        if holder {
+            // As long in all, its top 5 the holder.
+            t.body_length = 25.0;
+            let segments = vec![HolderSegment { height: 5.0, lower_diameter: 10.0, upper_diameter: 10.0 }];
+            t.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+        }
+        let above = [rapid([-10.0, 20.0, 80.0]), rapid([-10.0, 20.0, 25.0]), line([50.0, 20.0, 25.0]), rapid([50.0, 20.0, 80.0])];
+        let mut moves = if open_above { above.to_vec() } else { Vec::new() };
+        // The tool is 30 long: its top is at 40, 2 under the top of the stock.
+        moves.extend([rapid([-10.0, 20.0, 80.0]), rapid([-10.0, 20.0, 10.0]), line([50.0, 20.0, 10.0]), rapid([50.0, 20.0, 80.0])]);
+        let last = moves.len() - 1;
+        let r = crate::sim::simulate_eroded(&path(moves), &t, &mut stock, &SimOptions::default(), crate::sim::Erosion::round(0.6)).unwrap();
+        r.events.into_iter().filter(|e| e.move_index == last).collect::<Vec<_>>()
+    };
+    let skin = run(true, false);
+    assert!(skin.iter().all(|e| e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Shank }), "{skin:?}");
+    assert!(!skin.is_empty(), "the skin is met: the case is the one Bill saw");
+    let solid = run(false, false);
+    assert!(solid.iter().any(|e| !e.within_erosion && near(e.depth, 2.0, 1e-9)), "real material above the tool stays a hit: {solid:?}");
+    let held = run(true, true);
+    assert!(held.iter().any(|e| !e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Holder }), "a holder is asked whole: {held:?}");
+}
+
+#[test]
+fn a_climb_shorter_than_the_skin_into_solid_stock_is_a_hit() {
+    // Vera, 2026-12-24: the skin comes off both ends of the column, so of a climb of 1 at a skin
+    // of .6 nothing is left, and solid stock above the tool would read as only the skin.
+    let r = cut_then(vec![rapid([50.0, 20.0, 11.0])], 60.0);
+    let hits: Vec<_> = r.events.iter().filter(|e| e.move_index == 3).collect();
+    assert!(matches!(hits[..], [e] if !e.within_erosion && near(e.depth, 1.0, 1e-9)), "{hits:?}");
 }
 
 #[test]
@@ -3060,6 +3100,27 @@ fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work(
     }
 }
 
+/// Two checks of one toolpath cut in pieces of other sizes find the same hits at the same places. A
+/// piece that starts inside a move does not know how deep the piece before found it, and once a hit
+/// is known a pose is not measured when it goes no more than a quarter of the tolerance past it: so
+/// the depth of a move that gouges, and its clearance with it, may differ by that much and the
+/// search's resolution, and how many cells were searched by any number. Nothing else may.
+fn same_findings(a: &PartReport, b: &PartReport, options: &PartCheckOptions, what: &str) {
+    let within = |x: f64, y: f64| (x - y).abs() <= options.tolerance / 4.0 + options.resolution;
+    assert_eq!(a.events.len(), b.events.len(), "{what}");
+    for (x, y) in a.events.iter().zip(&b.events) {
+        assert!(within(x.depth, y.depth), "{what}: {x:?} against {y:?}");
+        assert_eq!(SimEvent { depth: 0.0, ..*x }, SimEvent { depth: 0.0, ..*y }, "{what}");
+    }
+    assert_eq!(a.min_clearance.len(), b.min_clearance.len(), "{what}");
+    for (m, (x, y)) in a.min_clearance.iter().zip(&b.min_clearance).enumerate() {
+        let gouges = b.events.iter().any(|e| e.move_index == m && e.kind == EventKind::Gouge);
+        let same = if let (true, Some(x), Some(y)) = (gouges, x, y) { within(*x, *y) } else { x == y };
+        assert!(same, "{what}: move {m}, {x:?} against {y:?}");
+    }
+    assert_eq!((a.truncated, a.cancelled, &a.left_out), (b.truncated, b.cancelled, &b.left_out), "{what}");
+}
+
 #[test]
 fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     use solidcraft_cam_par::with_threads;
@@ -3088,18 +3149,21 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
         let one = check_part(&t, &ball, Some(&part), Some(&jaw), &opts).unwrap();
         assert!(one.events.len() >= 5 && !one.cancelled, "{one:?}");
         assert_eq!(one.truncated, max_events == 5);
-        for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
-            let r = with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap();
-            // (How many looks it took goes by where the pieces end, as a stretch cleared at once
-            // ends there too, never by how many cores had them.)
-            let again =
-                with_threads(cores + 1, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap();
-            assert_eq!(again, r, "pieces of {per_piece} poses on {cores} cores and one more");
-            let r = PartReport { cells_searched: one.cells_searched, ..r };
-            assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
+        for cores in [1, 2, 3, 4, 7] {
+            let r = with_threads(cores, || check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false)).unwrap();
+            assert_eq!(r, one, "{cores} cores, at most {max_events} events");
         }
-        let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
-        assert_eq!(PartReport { cells_searched: one.cells_searched, ..r }, one);
+        for (cores, per_piece) in [(2, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
+            let run = |cores: usize| {
+                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap()
+            };
+            let r = run(cores);
+            assert_eq!(r, run(1), "pieces of {per_piece} poses on {cores} cores and one");
+            // (Past the cap which are listed goes by depth, so by a hair of it.)
+            if max_events == 1000 {
+                same_findings(&r, &one, &opts, &format!("pieces of {per_piece} poses"));
+            }
+        }
     }
     // Stopped before it starts: nothing is checked and it says so.
     let r = check_part_on_cores(&t, &ball, Some(&part), None, &PartCheckOptions::default(), &|| true).unwrap();
@@ -5225,6 +5289,87 @@ fn a_column_through_a_boss_and_the_plate_under_it_is_one_run() {
             assert!(col[0].0.abs() < 0.05 && (col[runs - 1].1 - 36.0).abs() < 0.05, "{col:?}");
         }
     }
+}
+
+/// George, 2026-12-24: reading a casting as the stock was 7 s of a 12 s Flow finish. A column is
+/// read from its middle out: where the ball and the block really are, in a few looks each.
+#[test]
+fn a_solid_s_columns_are_read_right_in_a_few_looks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Dome(BoxSolid, AtomicUsize);
+    impl Obstacle for Dome {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            // The block with a ball of radius 300 on it for its top.
+            Ok(self.0.signed_distance(p)?.max((p - Vec3::new(75.0, 50.0, -250.0)).len() - 300.0))
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            (self.0.min, self.0.max)
+        }
+    }
+    let solid = Dome(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(150.0, 100.0, 60.0) }, AtomicUsize::new(0));
+    let frame = Rigid3::frame(Vec3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let s = DexelStock::from_solid(&solid, &frame, [-1.0, -1.0, -1.0], [151.0, 101.0, 61.0], 1.0, &|| false).unwrap().unwrap();
+    let (nx, ny) = s.dims();
+    for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+        let ((x, y), col) = (s.center(i, j), s.column(i, j));
+        if !(x > 0.0 && x < 150.0 && y > 0.0 && y < 100.0) {
+            assert!(col.is_empty(), "({x}, {y}): {col:?}");
+            continue;
+        }
+        let top = (300.0_f64 * 300.0 - (x - 75.0) * (x - 75.0) - (y - 50.0) * (y - 50.0)).sqrt() - 250.0;
+        assert!(col.len() == 1 && col[0].0.abs() <= 0.02 && (col[0].1 - top).abs() <= 0.02, "({x}, {y}): {col:?}, not 0 to {top}");
+    }
+    let looks = solid.1.load(Ordering::Relaxed) as f64 / (nx * ny) as f64;
+    assert!(looks < 15.0, "{looks} looks a column");
+}
+
+/// Facets that do not close leave a column they can't tell the inside of to the signed distance;
+/// a stop is heard before the first row.
+#[test]
+fn a_column_the_facets_do_not_close_over_is_left_to_the_distance() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A box on its own twelve facets, less the last `open`.
+    struct Faceted(BoxSolid, Vec<Vec3>, Vec<[u32; 3]>, usize, AtomicUsize);
+    impl Obstacle for Faceted {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            self.4.fetch_add(1, Ordering::Relaxed);
+            self.0.signed_distance(p)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            (self.0.min, self.0.max)
+        }
+        fn closed_facets(&self) -> Option<Vec<crate::ClosedFacets<'_>>> {
+            Some(vec![crate::ClosedFacets { nodes: &self.1, facets: &self.2[..12 - self.3], proud: vec![1e-6; 12 - self.3] }])
+        }
+    }
+    let faceted = |open: usize| {
+        let nodes = (0..8).map(|k| Vec3::new(f64::from(k & 1) * 30.0, f64::from(k >> 1 & 1) * 20.0, f64::from(k >> 2) * 10.0)).collect();
+        // Sides, floor, then top last: each turned left seen from outside.
+        let facets = vec![
+            [0, 1, 5], [0, 5, 4], [1, 3, 7], [1, 7, 5], [3, 2, 6], [3, 6, 7], [2, 0, 4], [2, 4, 6], [0, 2, 3], [0, 3, 1], [4, 5, 7], [4, 7, 6],
+        ];
+        Faceted(BoxSolid { min: Vec3::ZERO, max: Vec3::new(30.0, 20.0, 10.0) }, nodes, facets, open, AtomicUsize::new(0))
+    };
+    let frame = Rigid3::frame(Vec3::ZERO, Vec3::X, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let read = |s: &Faceted, stop: bool| DexelStock::from_solid(s, &frame, [-1.0, -1.0, -1.0], [31.0, 21.0, 11.0], 1.0, &|| stop).unwrap();
+    for open in 0..=2 {
+        let solid = faceted(open);
+        let s = read(&solid, false).unwrap();
+        let (nx, ny) = s.dims();
+        for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+            let ((x, y), col) = (s.center(i, j), s.column(i, j));
+            if x < 0.0 || x > 30.0 || y < 0.0 || y > 20.0 {
+                assert!(col.is_empty(), "({x}, {y}): {col:?}");
+            } else {
+                assert!(col.len() == 1 && col[0].0.abs() <= 0.02 && (col[0].1 - 10.0).abs() <= 0.02, "{open} open, ({x}, {y}): {col:?}");
+            }
+        }
+        assert_eq!(solid.4.load(Ordering::Relaxed) > 0, open > 0, "{open} open");
+    }
+    let solid = faceted(2);
+    assert!(read(&solid, true).is_none());
+    assert_eq!(solid.4.load(Ordering::Relaxed), 0);
 }
 
 /// The length of `picture`'s lines, and of the ones that stand upright.

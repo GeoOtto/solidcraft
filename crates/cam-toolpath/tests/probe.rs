@@ -671,7 +671,7 @@ fn generate_makes_a_probing_toolpath_with_no_spindle_or_coolant_and_only_with_a_
     let made = generate(&K, &probe_setup(), &op, &mill, &geo).expect("generate never refuses");
     assert!(made.moves.is_empty());
     assert!(
-        matches!(&made.findings[..], [f] if matches!(&f.kind, solidcraft_cam_model::FindingKind::NotMade { why, .. } if why.starts_with("No probe cycles made: tool"))),
+        matches!(&made.findings[..], [f] if matches!(&f.kind, solidcraft_cam_model::FindingKind::NotMade { why, .. } if why.starts_with("Nothing probed: tool"))),
         "{:?}",
         made.findings
     );
@@ -794,7 +794,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         cut: None,
     };
     let mut held = probe_setup();
-    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None }];
+    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     // The cycle is still made (the toolpath default), and the vise is named at its start as not
     // checked, which holds Post.
@@ -819,9 +819,9 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
             .collect()
     };
     held.workholding = vec![
-        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None },
-        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into(), offset: None, idle: false, group: None, joined: None },
-        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into(), offset: None, idle: false, group: None, joined: None },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into(), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into(), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None },
     ];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(fixtures(&tp), ["vise-6", "vise-6#2"]);
@@ -830,14 +830,14 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let mut bare = vise.clone();
     bare.id = String::new();
     held.workholding = vec![
-        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None },
-        FixtureUse { def: bare, config: config.clone(), at: None, id: String::new(), offset: None, idle: false, group: None, joined: None },
+        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None },
+        FixtureUse { def: bare, config: config.clone(), at: None, id: String::new(), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None },
     ];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
     assert!(matches!(&tp.findings[0].kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"));
     assert!(tp.findings[0].kind.holds_post());
-    held.workholding.push(FixtureUse { def: vise, config: held.workholding[0].config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None });
+    held.workholding.push(FixtureUse { def: vise, config: held.workholding[0].config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None });
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(fixtures(&tp), ["vise-6", "workholding"]);
 }

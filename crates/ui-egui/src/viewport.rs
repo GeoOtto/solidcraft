@@ -121,6 +121,8 @@ pub(crate) struct ViewScenes {
     scene_world: Option<drag_layer::SceneWorld>,
     moving_slot: SceneSlot,
     moving_key: u64,
+    /// The playback's scenes ([`crate::manufacture_playback_view::layer`]).
+    pub(crate) play: crate::manufacture_playback_view::scene::PlayScenes,
     body_tris: std::sync::Mutex<std::collections::HashMap<String, crate::gpu::BlockTris>>,
     body_lines: std::sync::Mutex<std::collections::HashMap<String, (u64, std::ops::Range<u32>)>>,
     edge_placements:
@@ -185,6 +187,7 @@ impl ViewScenes {
         std::mem::swap(&mut self.scene_world, &mut vp.scene_world);
         std::mem::swap(&mut self.moving_slot, &mut vp.moving_slot);
         std::mem::swap(&mut self.moving_key, &mut vp.moving_key);
+        std::mem::swap(&mut self.play, &mut vp.play);
         std::mem::swap(&mut self.body_tris, &mut vp.body_tris);
         std::mem::swap(&mut self.body_lines, &mut vp.body_lines);
         std::mem::swap(&mut self.edge_placements, &mut vp.edge_placements);
@@ -440,6 +443,8 @@ pub struct ViewportState {
     scene_world: Option<drag_layer::SceneWorld>,
     moving_slot: SceneSlot,
     moving_key: u64,
+    /// The playback's scenes ([`crate::manufacture_playback_view::layer`]).
+    pub(crate) play: crate::manufacture_playback_view::scene::PlayScenes,
     /// Each shown body the model builds on the CPU: the block of the model scene that holds its
     /// triangles, and the body's index and vertex ranges in it (for whole-body highlights).
     body_tris: std::sync::Mutex<std::collections::HashMap<String, crate::gpu::BlockTris>>,
@@ -2110,7 +2115,7 @@ fn coarse_motion_scale(app: &SolveApp) -> bool {
 /// How many times the viewport's pixels to draw this frame each way (#1288; 1: off): the
 /// preference, and with adaptive supersampling only once the view has held still for a moment,
 /// so orbiting and zooming stay as quick as without it.
-fn supersampling(app: &mut SolveApp, ctx: &egui::Context, view_proj: [[f32; 4]; 4], size_px: [f32; 2]) -> f32 {
+pub(crate) fn supersampling(app: &mut SolveApp, ctx: &egui::Context, view_proj: [[f32; 4]; 4], size_px: [f32; 2]) -> f32 {
     let factor = app.preferences.supersampling;
     if coarse_motion_scale(app) && !view_settled(app, ctx, view_proj, size_px) {
         return 0.75;
@@ -2183,11 +2188,13 @@ fn draws_instanced_edges(app: &SolveApp) -> bool {
     matches!(app.ui.visual_style, 0 | 3)
 }
 
-/// Whether the view (its view-projection and pixels) has held still for [`SS_SETTLE`]. Until it
-/// has, a repaint is asked for when it will have, so the full-quality frame follows by itself.
+/// Whether the view (its view-projection and pixels, and an open playback's tool) has held still
+/// for [`SS_SETTLE`]. Until it has, a repaint is asked for when it will have, so the full-quality frame follows by itself.
 fn view_settled(app: &mut SolveApp, ctx: &egui::Context, view_proj: [[f32; 4]; 4], size_px: [f32; 2]) -> bool {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     view_proj.iter().flatten().chain(&size_px).for_each(|x| x.to_bits().hash(&mut h));
+    // A playback's moving tool, played or dragged along, draws the view again as a moving camera does.
+    crate::manufacture_playback_view::at(ctx).map(f64::to_bits).hash(&mut h);
     let view = h.finish();
     let now = ctx.input(|i| i.time);
     if view != app.viewport.ss_view.0 {
@@ -11879,6 +11886,7 @@ impl ViewportState {
         self.sketch_key = 0;
         self.hl_key = 0;
         self.lod_patch = None;
+        self.play = Default::default();
         self.sketch_hold.coarse = None;
         self.sketch_hold.stale = false;
         self.drag = None;
@@ -12333,6 +12341,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
         let (clip, clip_hatch) = section_clip(app);
         let mut images = crate::ref_images::gpu_images(app);
         images.extend(crate::plugin_screens::gpu_images(app));
+        let play = crate::manufacture_playback_view::layer(app, ui.ctx());
         let frame = Frame {
             selection_all: app.session.all_bodies_selected(),
             hover_body: app.viewport.hover_body.clone(),
@@ -12396,6 +12405,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             moving,
             motions: joint_motions::motions(app),
             ground: joint_motions::ground(app),
+            play,
         };
         match app.viewport.scene_slot() {
             // A tile is its own paint callback: it does not go through the blur's source.
@@ -12842,6 +12852,8 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
                 // region, Ctrl+click one more (#20798).
             } else if app.tool.is_none() && crate::model_gdt::click(app, &proj, p) {
                 // The GD&T tool's place on its plane, or a placed frame or datum opened in it.
+            } else if app.tool.is_none() && app.dialog.is_none() && crate::manufacture_print_dims::click(app, p, mods) {
+                // A print's callout on the part: the list jumps to its line.
             } else if app.tool.is_none() && app.dialog.is_none() && crate::model_notes::click(app, p, resp.double_clicked()) {
                 // A note's callout: selected, or edited in place on a double-click.
             } else if crate::pencil::tap_ends_chain(app, &proj, p) {
@@ -13690,6 +13702,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     crate::joint_handles::show(app, ui, &painter, &proj);
     paint_lost_sources(app, &painter, &proj);
+    crate::frame_watch::step(app, "view up to the Manufacture overlays");
     crate::manufacture_fixture_view::show(app, ui, &painter);
     crate::manufacture_fixture_library::view(app, ui, &painter, &proj);
     crate::manufacture_stock_view::paint(app, &painter, &proj);
@@ -13697,8 +13710,6 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_toolpath_view::paint(app, &painter, &proj);
     crate::manufacture_toolpath_pick::paint_measure(app, &painter, &proj);
     crate::manufacture_setup::paint(app, &painter, &proj);
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::manufacture_print_on_part::paint(app, &painter, &proj);
     // Not the click that closes a menu lying over the view, nor one on the view's own controls.
     let probe_click = (resp.clicked() && inside && !menu_click).then(|| resp.interact_pointer_pos()).flatten();
     crate::manufacture_probe_pick::view(app, ui, &painter, &proj, probe_click);
@@ -13707,10 +13718,12 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::manufacture_height_view::show(app, ui, &painter, &proj);
     crate::manufacture_table_view::show(app, ui, &painter, &proj);
     crate::manufacture_fixture_build::show(app, ui, &painter, &proj);
+    crate::frame_watch::step(app, "Manufacture overlays");
     overlays(app, &painter, &proj);
     crate::browser::dims_overlay(app, &painter, &proj);
     paint_device_pivot(app, &painter, &proj);
     crate::model_annotations::draw(app, &painter, &proj);
+    crate::manufacture_print_dims::paint(app, &painter, &proj);
     crate::model_weld_symbols::draw(app, &painter, &proj);
     crate::model_gdt::show(app, &painter, &proj, hover.filter(|_| inside));
     crate::model_notes::show(app, ui, &painter, &proj, hover.filter(|_| inside));
@@ -15649,6 +15662,8 @@ pub(crate) fn note_callouts(app: &SolveApp, painter: &egui::Painter, proj: &Proj
         .notes
         .iter()
         .filter(|n| !n.hidden && Some(n.id) != editing && crate::model_annotations::note_shown(app, n))
+        // A print's callout is drawn in the print's look instead.
+        .filter(|n| !crate::manufacture_print_dims::hides_note(app, n.id))
         .filter_map(|n| {
             let anchor = proj.to_screen(n.anchor)?;
             let galley = painter.layout(n.text.clone(), FontId::proportional(t.font_small), t.text, NOTE_WRAP_WIDTH);
@@ -21018,6 +21033,7 @@ mod tests {
                     moving: None,
                     motions: Default::default(),
                     ground: None,
+                    play: None,
                 };
                 let t0 = std::time::Instant::now();
                 let mut encoder = device.create_command_encoder(&Default::default());

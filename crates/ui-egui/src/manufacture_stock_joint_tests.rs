@@ -123,7 +123,10 @@ fn the_typed_distances_are_kept_in_the_setup_and_read_back() {
     assert_eq!((j.along.as_str(), j.up.as_str()), (length_input::shown(&doc, 0.0).as_str(), length_input::shown(&doc, 0.0).as_str()), "never blank");
     let j = f.uses[0].joined.as_mut().unwrap();
     (j.along, j.up) = ("-1.5".into(), "0.25".into());
+    assert_eq!(f.uses[0].joined.as_ref().unwrap().across, None, "the jaws close on the stock until it is asked for");
+    f.uses[0].joined.as_mut().unwrap().across = Some("-0.5".into());
     let uses = sent(&doc, &f);
+    assert!((uses[0].joined.as_ref().unwrap().across.unwrap() + 12.7).abs() < 1e-9);
     let [along, up] = uses[0].joined.as_ref().unwrap().offset;
     assert!((along + 38.1).abs() < 1e-9 && (up - 6.35).abs() < 1e-9, "{along} {up}");
     let again = crate::manufacture_workholding::edit_fields(&doc, &json!({"workholding": uses.clone()}));

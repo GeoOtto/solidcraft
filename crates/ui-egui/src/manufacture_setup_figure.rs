@@ -6,6 +6,7 @@
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use solidcraft_theme::Tokens;
 
+use crate::manufacture_figure_words::Words;
 use crate::manufacture_stock::StockType;
 use crate::manufacture_tool_figure::dimension;
 use crate::ui_kit::BackingTooltipExt as _;
@@ -79,17 +80,18 @@ pub(crate) fn paint_stock(p: &Painter, pic: Rect, shown: &Shown<'_>, hot: Option
         let tenon = vec![pos2(mid - r, top), pos2(mid + r, top), pos2(mid + r * 1.35, low), pos2(mid - r * 1.35, low)];
         p.add(Shape::convex_polygon(tenon, yellow.gamma_multiply(0.7), Stroke::new(1.0, yellow)));
     }
-    let words = |at: Pos2, align: Align2, text: &str, ink: Color32| {
-        p.text(at, align, text, font.clone(), ink);
-    };
-    words(part.center(), Align2::CENTER_CENTER, shown.part_word, t.form_ink);
-    words(pos2(stock.center().x, (stock.top() + part.top()) / 2.0), Align2::CENTER_CENTER, shown.stock_word, t.form_ink);
+    let mut words = Words::new(p, pic, font.clone());
 
-    let size = |d: StockDim, a: Pos2, b: Pos2, at: Pos2, align: Align2| {
+    let mut size = |d: StockDim, a: Pos2, b: Pos2, at: Pos2, align: Align2| {
         let lit = hot == Some(d);
         let stroke = if lit { Stroke::new(2.0, t.form_primary) } else { Stroke::new(1.0, t.form_dim) };
         dimension(p, a, b, stroke);
-        words(at, align, &(shown.text)(d), if lit { t.form_primary } else { t.form_dim });
+        let place = (at, align, (shown.text)(d));
+        if lit {
+            words.must(&[place], t.form_primary);
+        } else {
+            words.put(&[place], t.form_dim);
+        }
     };
     // The lines the sizes run between.
     let out = |a: Pos2, b: Pos2| p.extend(Shape::dashed_line(&[a, b], thin, 3.0, 3.0));
@@ -133,6 +135,11 @@ pub(crate) fn paint_stock(p: &Painter, pic: Rect, shown: &Shown<'_>, hot: Option
         let y = part.top() + part.height() * 0.2;
         size(StockDim::Inner, pos2(part.center().x - r, y), pos2(part.center().x + r, y), pos2(part.center().x, y + 5.0), Align2::CENTER_TOP);
     }
+    // The names give way to the sizes.
+    let part_word = |y: f32| (pos2(part.center().x, y), Align2::CENTER_CENTER, shown.part_word.to_string());
+    words.put(&[part_word(part.center().y), part_word(part.bottom() - line * 0.6)], t.form_ink);
+    let strip = pos2(stock.center().x, (stock.top() + part.top()) / 2.0);
+    words.put(&[(strip, Align2::CENTER_CENTER, shown.stock_word.to_string())], t.form_ink);
 }
 
 /// Where zero is, seen from above: `[x, y]`, each 0 the left or front, 1 the middle, 2 the right
@@ -145,7 +152,11 @@ pub(crate) type Spot = [usize; 2];
 pub(crate) fn zero_dots(ui: &egui::Ui, pic: Rect, now: Option<Spot>, size: Option<[f64; 2]>, names: [[&str; 3]; 2], caption: &str) -> Option<Spot> {
     let t = Tokens::get();
     let yellow = stock_color(ui.ctx());
-    let room = Rect::from_min_max(pic.min + vec2(12.0, 12.0), pic.max - vec2(12.0, 14.0 + t.font_small));
+    // On two lines where the picture is narrower than the words.
+    let mut job = egui::text::LayoutJob::simple(caption.to_owned(), FontId::proportional(t.font_small), t.form_dim, pic.width());
+    job.halign = egui::Align::Center;
+    let said = ui.painter().layout_job(job);
+    let room = Rect::from_min_max(pic.min + vec2(12.0, 12.0), pic.max - vec2(12.0, 14.0 + said.size().y));
     // Never a sliver: a long bar still has room for three dots across it.
     let shape = size.filter(|[x, y]| *x > 0.0 && *y > 0.0).map_or(1.4, |[x, y]| (x / y) as f32).clamp(0.6, 2.6);
     let wide = room.width().min(room.height() * shape);
@@ -153,7 +164,7 @@ pub(crate) fn zero_dots(ui: &egui::Ui, pic: Rect, now: Option<Spot>, size: Optio
     let p = ui.painter().clone();
     p.rect(stock, 0.0, yellow.gamma_multiply(0.3), Stroke::new(1.5, yellow), egui::StrokeKind::Inside);
     p.rect_filled(stock.shrink2(stock.size() * 0.09), 0.0, t.form_dim.gamma_multiply(0.35));
-    p.text(pos2(pic.center().x, pic.bottom()), Align2::CENTER_BOTTOM, caption, FontId::proportional(t.font_small), t.form_dim);
+    p.galley(pos2(pic.center().x, pic.bottom() - said.size().y), said, t.form_dim);
     let place = |[x, y]: Spot| pos2(stock.left() + stock.width() * x as f32 / 2.0, stock.bottom() - stock.height() * y as f32 / 2.0);
     let mut pressed = None;
     for y in 0..3 {

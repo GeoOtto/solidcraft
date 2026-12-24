@@ -81,6 +81,35 @@ impl SheetUnits {
         };
         format!("{first} [{}]", one(other))
     }
+
+    /// `text` with the first unit's lengths alone, each length [`SheetUnits::write`] put after one
+    /// in brackets left out: the screen's lines, where the sheet's have both. Any other bracket
+    /// (a name's) stays.
+    #[must_use]
+    pub fn first_alone(self, text: &str) -> String {
+        if !self.dual {
+            return text.to_string();
+        }
+        let other: &[&str] = match self.first {
+            DisplayUnits::Inches => &["mm", "cm³", "mm³"],
+            DisplayUnits::Millimetres => &["\"", "in", "in³"],
+        };
+        let is_other = |inner: &str| other.iter().any(|u| inner.strip_suffix(u).is_some_and(|n| n.trim_end().parse::<f64>().is_ok()));
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once(" [") {
+            out.push_str(before);
+            rest = match after.split_once(']') {
+                Some((inner, tail)) if is_other(inner) => tail,
+                _ => {
+                    out.push_str(" [");
+                    after
+                }
+            };
+        }
+        out.push_str(rest);
+        out
+    }
 }
 
 fn dual_by_default() -> bool {
@@ -639,6 +668,7 @@ fn soft_jaws(what: &SoftJawNote, units: SheetUnits) -> String {
             format!("the pocket follows the part's own shape and may be undercut; it could not be carried straight up ({why})")
         }
         SoftJawNote::PartChanged => "the part changed since these jaws were set; check the real jaws".into(),
+        SoftJawNote::ChangedInDesign => "changed in this design, so they are used as they are here and not cut again".into(),
         SoftJawNote::HoldsNothing => "not cut here: this fixture holds no stock in this setup".into(),
         SoftJawNote::ThinBehind { jaw, left } if *left <= 0.0 => format!("the pocket goes right through {jaw}: use a thicker blank"),
         SoftJawNote::ThinBehind { jaw, left } => format!("only {} of {jaw} is left behind the pocket", len(*left)),
@@ -684,6 +714,10 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::ParallelsLeftOut { fixture }
         | SetupFinding::JointMisses { fixture, .. }
         | SetupFinding::JointLost { fixture, .. }
+        | SetupFinding::PieceEdited { fixture }
+        | SetupFinding::PieceElsewhere { fixture }
+        | SetupFinding::LibraryDiffers { fixture }
+        | SetupFinding::PieceFaceGone { fixture, .. }
         | SetupFinding::JawsAboveStock { fixture, .. }
         | SetupFinding::JawsAbovePart { fixture, .. }
         | SetupFinding::StockAboveBed { fixture, .. }
@@ -698,6 +732,9 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::OperationsNotFollowed { .. }
         | SetupFinding::ZeroFollowed { .. }
         | SetupFinding::OffsetPlaceDropped { .. }
+        | SetupFinding::PartPastStock { .. }
+        | SetupFinding::StockBehind { .. }
+        | SetupFinding::StockCaughtUp { .. }
         | SetupFinding::Other => {}
     }
     out
@@ -783,6 +820,8 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             match miss {
                 JointMiss::PastEnd { by } => format!("{fixture}: joined past the end of the stock, its jaws are {} clear of it", length(*by, units, true)),
                 JointMiss::Above { by } => format!("{fixture}: joined too low, the stock is {} above its jaws", length(*by, units, true)),
+                JointMiss::OffJaw { by } => format!("{fixture}: joined off the stock, a jaw is {} from it", length(*by, units, true)),
+                JointMiss::InStock { by } => format!("{fixture}: joined too far across, a jaw is {} inside the stock", length(*by, units, true)),
                 JointMiss::UnderFloor { by } => {
                     format!("{fixture}: joined too high, the stock would go {} into the floor of the vise", length(*by, units, true))
                 }
@@ -801,6 +840,23 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::JointLost { fixture, why } => {
             ("joint_lost", format!("{fixture}: what it is joined to can't be found ({why}), so it is where it last was: join it again"))
         }
+        SetupFinding::PieceEdited { fixture } => {
+            ("piece_edited", format!("{fixture}: it was changed in this design, so it is used as it is here, not as the fixture library has it"))
+        }
+        SetupFinding::PieceElsewhere { fixture } => {
+            ("piece_elsewhere", format!("{fixture}: its component stands somewhere else in the design than in this setup. The setup's place is used"))
+        }
+        SetupFinding::LibraryDiffers { fixture } => (
+            "library_differs",
+            format!("{fixture}: the fixture library was changed since this setup was made, and the setup still has the old numbers. Open the setup and press \"Use the library's copy\" on it"),
+        ),
+        SetupFinding::PieceFaceGone { fixture, point } => (
+            "piece_face_gone",
+            match point {
+                Some(_) => format!("{fixture}: it was changed in this design, and there is no flat face left where a fixture stands on it: check that place"),
+                None => format!("{fixture}: it was changed in this design, and the flat face it stands on is gone: check how it stands"),
+            },
+        ),
         SetupFinding::JointOffStation { fixture, on, by } => (
             "joint_off_station",
             format!("{fixture}: joined to the part {} off its spot on {on}: move the joint, or stand it on something else", length(*by, units, true)),
@@ -830,6 +886,16 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             ("operations_not_followed", format!("{} toolpath(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
         SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
+        SetupFinding::PartPastStock { by } => {
+            ("part_past_stock", format!("The part sticks out of the stock by {}: check the stock's size", length(*by, units, true)))
+        }
+        SetupFinding::StockBehind { has, wants, why } => {
+            let why = if why.is_empty() { "update the stock".to_string() } else { why.clone() };
+            ("stock_behind", format!("The stock is {}, the part now wants {}: {why}", size(has, units), size(wants, units)))
+        }
+        SetupFinding::StockCaughtUp { from, to } => {
+            ("stock_caught_up", format!("Stock sized again to the part: {} to {}", size(from, units), size(to, units)))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -996,6 +1062,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::LeftUncut { why, lengths } => {
+            ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
         FindingKind::ProbeEmptyFixture => {
             ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())
         }
@@ -1029,6 +1098,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ),
         ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
+        FindingKind::DrillsIntoFixture { fixture, depth } => (
+            "drills_into_fixture",
+            format!("The tool goes {} into {fixture} {place}: stop it higher or move the fixture", length(*depth, units, true)),
+        ),
+        FindingKind::FixtureBlocked { fixture, length: run } if *run <= 0.0 => {
+            ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place}"))
+        }
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
         }
@@ -1118,6 +1194,11 @@ fn length(mm: f64, units: SheetUnits, unit: bool) -> String {
         return "?".to_string();
     }
     if unit { units.write(|u| length_one(mm, u, true)) } else { length_one(mm, units.first, false) }
+}
+
+/// Sizes as the shop writes them: `4.5" x 2.25" x 1"`.
+fn size(mm: &[f64], units: SheetUnits) -> String {
+    mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
 }
 
 fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {

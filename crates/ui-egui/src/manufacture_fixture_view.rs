@@ -12,16 +12,17 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use web_time::Instant;
 
+use solidcraft_engine::cmd::manufacture_fixture_piece::{PieceNow, piece_bodies, piece_now};
 use solidcraft_engine::cmd::manufacture_fixture_solids::StockBox;
 use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_with_part};
 use solidcraft_engine::cmd::manufacture_soft_jaws;
 use solidcraft_engine::doc::Document;
-use solidcraft_engine::doc::manufacture::model::{FixtureUse, Setup, Stock};
+use solidcraft_engine::doc::manufacture::model::{DesignPiece, FixtureUse, Setup, Stock};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
@@ -185,6 +186,9 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
             {
                 setup.workholding = now;
             }
+            if setup.workholding.iter().any(|u| u.piece.is_some() || u.jaws.is_some()) {
+                setup = followed(app, setup);
+            }
             return Some((setup, stock_box));
         }
         let mut setup = mfg.setup(f.editing.as_deref()?)?.clone();
@@ -198,11 +202,12 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
     setup.map(|s| (followed(app, s), None))
 }
 
-/// `setup` with its joined vises where the points they are joined to are now. Kept till the design
+/// `setup` with its joined vises where the points they are joined to are now, and its pieces that
+/// are components of the design as they are there. Kept till the design
 /// or the setup changes: this is asked every frame.
 fn followed(app: &SolveApp, setup: Setup) -> Setup {
     static KEPT: Mutex<Option<(String, Setup)>> = Mutex::new(None);
-    if setup.workholding.iter().all(|u| u.joined.is_none()) {
+    if setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none() && u.jaws.is_none()) {
         return setup;
     }
     let key = serde_json::to_string(&(app.session.document_id.to_string(), app.session.doc_revision(), &setup)).ok();
@@ -328,21 +333,73 @@ fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
     SHOWN.lock().ok().and_then(|s| s.clone())
 }
 
-/// The fixtures (use ids) hidden one by one with the eye on their card in the open setup form.
-fn hidden_pieces(app: &SolveApp) -> &[String] {
-    match app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id)).and_then(|w| w.form.as_ref()) {
-        Some(Form::Setup(f)) => &f.workholding.hidden,
-        _ => &[],
+/// What of the shown fixtures is not drawn here, by use id.
+#[derive(Debug, Default, Hash, PartialEq)]
+pub(crate) struct NotDrawn {
+    /// The whole of these: hidden one by one with the eye on their card in the open setup form, or
+    /// their component shows in the design, which would be drawn twice.
+    fixtures: Vec<String>,
+    /// The soft jaws of these, whose component shows in the design.
+    jaws: Vec<String>,
+}
+
+fn not_drawn(app: &SolveApp) -> NotDrawn {
+    let mut out = NotDrawn::default();
+    if let Some(Form::Setup(f)) = app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id)).and_then(|w| w.form.as_ref()) {
+        out.fixtures = f.workholding.hidden.clone();
     }
+    // Only a design with such a piece pays for the setup drawn now.
+    let pieces = |u: &FixtureUse| u.piece.is_some() || u.jaws.is_some();
+    if app.session.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).any(pieces)
+        && let Some((setup, _)) = shown_setup(app)
+    {
+        let shows = |p: &Option<DesignPiece>| p.as_ref().is_some_and(|p| piece_state(app, p).1.iter().any(|b| app.session.body_visible(b)));
+        for u in &setup.workholding {
+            if shows(&u.piece) {
+                out.fixtures.push(u.use_id().to_string());
+            }
+            if shows(&u.jaws) {
+                out.jaws.push(u.use_id().to_string());
+            }
+        }
+    }
+    out
+}
+
+/// What `piece`'s component is now against what it was made as, and its bodies' names, kept till
+/// the design changes: the cards and the view ask on every frame.
+pub(crate) fn piece_state(app: &SolveApp, piece: &DesignPiece) -> (PieceNow, Vec<String>) {
+    type Kept = ((String, u64, Weak<Document>), Vec<(DesignPiece, (PieceNow, Vec<String>))>);
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    // The document itself too: undo puts another one in without a new revision.
+    let design = (app.session.document_id.to_string(), app.session.doc_revision(), Arc::downgrade(&app.session.doc));
+    let same = |of: &(String, u64, Weak<Document>)| (&of.0, of.1) == (&design.0, design.1) && of.2.ptr_eq(&design.2);
+    let mut kept = KEPT.lock().ok();
+    if let Some((of, all)) = kept.as_deref().and_then(Option::as_ref)
+        && same(of)
+        && let Some((_, now)) = all.iter().find(|(p, _)| p == piece)
+    {
+        return now.clone();
+    }
+    let now = (piece_now(&app.session, piece), piece_bodies(&app.session, piece));
+    if let Some(kept) = kept.as_deref_mut() {
+        if kept.as_ref().is_none_or(|(of, _)| !same(of)) {
+            *kept = Some((design, Vec::new()));
+        }
+        if let Some((_, all)) = kept {
+            all.push((piece.clone(), now.clone()));
+        }
+    }
+    now
 }
 
 /// What the model scene's fixtures depend on, for its cache key.
-pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8, Vec<String>) {
+pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8, NotDrawn) {
     let hidden = HIDDEN.load(Ordering::Acquire);
     if hidden {
-        return (true, 0, 0, Vec::new());
+        return (true, 0, 0, NotDrawn::default());
     }
-    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app), hidden_pieces(app).to_vec())
+    (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app), not_drawn(app))
 }
 
 /// The shown setup's fixtures into the model scene: their triangles shaded in a muted grey, their
@@ -354,8 +411,8 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     }
     let Some(answer) = current(app) else { return };
     let Ok(shown) = answer.as_ref() else { return };
-    let pieces = hidden_pieces(app);
-    let drawn = |fixture: &String| !pieces.contains(fixture);
+    let not = not_drawn(app);
+    let drawn = |fixture: &String| !not.fixtures.contains(fixture);
     let tk = Tokens::get();
     // The body colour a little darkened: a grey of the model's own hue that reads behind the part
     // and still stands out from the background.
@@ -368,7 +425,8 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let shaded = app.ui.visual_style != 2;
     // Opaque, or see-through like glass (far sides first): fixtures are closed solids.
     let face = |sc: &mut GpuScene, p: [f32; 3], n: [f32; 3]| if solid { sc.tri(p, n, fill) } else { sc.glass_tri(p, n, fill) };
-    for (_, m) in shown.meshes.iter().filter(|(fixture, _)| drawn(fixture)) {
+    let jaw_in_design = |k: usize, fixture: &String| not.jaws.contains(fixture) && shown.cut_jaws.contains(&k);
+    for (_, (_, m)) in shown.meshes.iter().enumerate().filter(|(k, (fixture, _))| drawn(fixture) && !jaw_in_design(*k, fixture)) {
         if shaded {
             for t in m.triangle_indices() {
                 for k in t {

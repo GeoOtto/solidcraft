@@ -169,6 +169,14 @@ pub enum FindingKind {
     /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
     /// red (Verify Vera on #283): Post holds it.
     PickLeftOut { pick: String, why: String },
+    /// Part of what was asked for is not cut, and the rest is: where the cut stops and what would
+    /// finish it, `why` written like a [`FindingKind::Note`]'s, its lengths in `lengths` (mm). `at`
+    /// is a place that is left. Red: work not done.
+    LeftUncut {
+        why: String,
+        #[serde(default)]
+        lengths: Vec<f64>,
+    },
     /// A 2D chamfer saved before its Width meant the extra cut past a chamfer already modelled
     /// in the part (George, 2026-12-22): it is cut as it was, `width` (mm) from the sharp edge,
     /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
@@ -199,6 +207,11 @@ pub enum FindingKind {
     /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
     /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
     FixtureBlocked { fixture: String, length: f64 },
+    /// A hole is drilled although the tool goes `depth` (mm) into the setup's fixture (or other
+    /// part body) `fixture` on the way to its bottom: a parallel or a jaw under it, most often
+    /// (George, 2026-12-24: a drill through the part in a vise made no toolpath at all). `at` is
+    /// the hole's middle where the tool first touches it. Red.
+    DrillsIntoFixture { fixture: String, depth: f64 },
     /// Cutting near `at` was left out because the tool would cut into `body`, another part body
     /// of the setup than the ones the operation's picks are on (George's comparison part 3,
     /// 2026-12-22: a contour round a plate ran through the corner bodies beside it). `length` is
@@ -349,6 +362,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::LeftUncut { .. }
             | Self::CoreLeft { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::HoleNotOpen { .. }
@@ -356,6 +370,7 @@ impl FindingKind {
             | Self::StockNotRoughed { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
+            | Self::DrillsIntoFixture { .. }
             | Self::DeepFirstCut { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }

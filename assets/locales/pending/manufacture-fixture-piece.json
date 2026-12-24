@@ -1,0 +1,58 @@
+{
+  "en": {
+    "ui.cam.fix_piece_edited": "Changed in this design, and used as it is here.",
+    "ui.cam.fix_piece_face_gone": "{name}: a flat face it stands on, or something stands on, is gone",
+    "ui.cam.fix_piece_fresh_tip": "Puts the library's fixture back in this setup. The one you changed stays in the design as a component.",
+    "ui.cam.fix_piece_lost": "Not checked: {why}",
+    "ui.cam.fix_piece_not_in_template": "{names}: changed in this design. The template keeps the library's own."
+  },
+  "ar": {
+    "ui.cam.fix_piece_edited": "تم تغييره في هذا التصميم، ويُستخدم كما هو هنا.",
+    "ui.cam.fix_piece_face_gone": "{name}: وجه مستوٍ يقف عليه، أو يقف عليه شيء، لم يعد موجودًا",
+    "ui.cam.fix_piece_fresh_tip": "يعيد أداة التثبيت من المكتبة إلى هذا الإعداد. تبقى التي غيّرتها في التصميم كمكوّن.",
+    "ui.cam.fix_piece_lost": "لم يتم الفحص: {why}",
+    "ui.cam.fix_piece_not_in_template": "{names}: تم تغييره في هذا التصميم. يحتفظ القالب بنسخة المكتبة."
+  },
+  "de": {
+    "ui.cam.fix_piece_edited": "In dieser Konstruktion geändert und so verwendet, wie sie hier ist.",
+    "ui.cam.fix_piece_face_gone": "{name}: Eine ebene Fläche, auf der sie steht oder auf der etwas steht, fehlt",
+    "ui.cam.fix_piece_fresh_tip": "Setzt die Vorrichtung aus der Bibliothek wieder in diese Aufspannung ein. Die geänderte bleibt als Komponente in der Konstruktion.",
+    "ui.cam.fix_piece_lost": "Nicht geprüft: {why}",
+    "ui.cam.fix_piece_not_in_template": "{names}: in dieser Konstruktion geändert. Die Vorlage behält die Fassung aus der Bibliothek."
+  },
+  "he": {
+    "ui.cam.fix_piece_edited": "שונה בתכנון הזה, ומשמש כפי שהוא כאן.",
+    "ui.cam.fix_piece_face_gone": "{name}: פאה שטוחה שעליה הוא עומד, או שמשהו עומד עליה, איננה",
+    "ui.cam.fix_piece_fresh_tip": "מחזיר את המתקן מהספרייה להצבה הזו. המתקן ששינית נשאר בתכנון כרכיב.",
+    "ui.cam.fix_piece_lost": "לא נבדק: {why}",
+    "ui.cam.fix_piece_not_in_template": "{names}: שונה בתכנון הזה. התבנית שומרת את הגרסה שבספרייה."
+  },
+  "ja": {
+    "ui.cam.fix_piece_edited": "このデザインで変更されており、ここでの形状のまま使用されます。",
+    "ui.cam.fix_piece_face_gone": "{name}: 載っている面、または何かを載せている平らな面がなくなっています",
+    "ui.cam.fix_piece_fresh_tip": "ライブラリの治具をこのセットアップに戻します。変更した治具はコンポーネントとしてデザインに残ります。",
+    "ui.cam.fix_piece_lost": "未確認: {why}",
+    "ui.cam.fix_piece_not_in_template": "{names}: このデザインで変更されています。テンプレートにはライブラリのものが保存されます。"
+  },
+  "ko": {
+    "ui.cam.fix_piece_edited": "이 디자인에서 변경되었으며 여기 있는 그대로 사용됩니다.",
+    "ui.cam.fix_piece_face_gone": "{name}: 놓인 평면 또는 무언가를 받치는 평면이 없어졌습니다",
+    "ui.cam.fix_piece_fresh_tip": "라이브러리의 고정구를 이 셋업에 다시 넣습니다. 변경한 고정구는 디자인에 컴포넌트로 남습니다.",
+    "ui.cam.fix_piece_lost": "확인하지 않음: {why}",
+    "ui.cam.fix_piece_not_in_template": "{names}: 이 디자인에서 변경되었습니다. 템플릿에는 라이브러리의 것이 저장됩니다."
+  },
+  "vi": {
+    "ui.cam.fix_piece_edited": "Đã thay đổi trong thiết kế này và được dùng như ở đây.",
+    "ui.cam.fix_piece_face_gone": "{name}: mặt phẳng mà nó đứng lên, hoặc có vật đứng lên, không còn nữa",
+    "ui.cam.fix_piece_fresh_tip": "Đưa đồ gá của thư viện trở lại thiết lập này. Đồ gá bạn đã đổi vẫn ở trong thiết kế dưới dạng thành phần.",
+    "ui.cam.fix_piece_lost": "Chưa kiểm tra: {why}",
+    "ui.cam.fix_piece_not_in_template": "{names}: đã được thay đổi trong thiết kế này. Mẫu giữ bản của thư viện."
+  },
+  "zh": {
+    "ui.cam.fix_piece_edited": "已在此设计中更改，按此处的形状使用。",
+    "ui.cam.fix_piece_face_gone": "{name}：它所在的平面或承托其他夹具的平面已不存在",
+    "ui.cam.fix_piece_fresh_tip": "将库中的夹具放回此装夹。您更改过的夹具作为组件保留在设计中。",
+    "ui.cam.fix_piece_lost": "未检查：{why}",
+    "ui.cam.fix_piece_not_in_template": "{names}：已在此设计中更改。模板保留库中的版本。"
+  }
+}

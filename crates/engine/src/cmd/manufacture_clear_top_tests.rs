@@ -114,3 +114,22 @@ fn a_set_stop_ends_it() {
     let (s, setup) = plate();
     assert!(clear_heights(&s, &setup, None, None, &[], Some(&AtomicBool::new(true))).is_err());
 }
+
+/// A vise whose place is a guess is still gone over, so it is not among what the heights leave out.
+#[test]
+fn a_vise_at_a_guessed_place_is_gone_over_and_named_as_a_guess() {
+    use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
+    use solidcraft_doc::manufacture::model::FixtureUse;
+    let dir = folder();
+    let mut def = vise(&write_vise(dir.path()));
+    def.seat = None;
+    let (mut s, setup) = plate();
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding =
+        vec![FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
+    let c = clear(&s, &setup, None, &[]);
+    assert!(c.unread.is_empty(), "{:?}", c.unread);
+    let names: Vec<&str> = c.guessed.iter().map(|u| u.name.as_str()).collect();
+    assert_eq!(names, ["vise"], "{:?}", c.guessed);
+}

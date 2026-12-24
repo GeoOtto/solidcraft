@@ -24,6 +24,9 @@ use solidcraft_viewport::vec::Vec3Ops;
 use crate::viewport::Proj;
 use crate::{SolveApp, ui_kit};
 
+#[path = "manufacture_playback_scene.rs"]
+pub(crate) mod scene;
+
 /// How many times faster than the machine the playback can run.
 pub(crate) const SPEEDS: [f64; 9] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0];
 
@@ -389,6 +392,13 @@ pub(crate) fn start(ctx: &egui::Context, setup: &str, operation: Option<&str>) {
     }
 }
 
+/// Closes the playback: the toolpaths and the stock show as before it opened.
+pub(crate) fn exit(ctx: &egui::Context) {
+    if let Ok(mut st) = state(ctx).lock() {
+        close(&mut st);
+    }
+}
+
 /// Where the playback is, in words, for tests: open, waiting, reading, playing, failed.
 #[cfg(test)]
 pub(crate) fn phase(ctx: &egui::Context) -> String {
@@ -500,9 +510,9 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
         ui_kit::text(ui, &format!("{words} {waited}"), ui_kit::Text::Note("cam_playback_getting_ready"));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     }
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_close"), "close", true, false).on_hover_text(tr!("help.cam.playback_close")).clicked()
-        || ui.input(|i| i.key_pressed(egui::Key::Escape))
-    {
+    // The button out of it is the Simulate button itself, at the top of the panel
+    // ([`crate::manufacture_actions::buttons`]).
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         close(&mut st);
     }
 }
@@ -793,12 +803,9 @@ fn round_quads(base: [f64; 3], axis: [f64; 3], r0: f64, r1: f64, height: f64, pl
     out
 }
 
-/// Draws the machine's bodies see-through, shaded by how squarely each face meets the eye, the
-/// far faces first, so the part, the stock and the tool still read through it.
-fn paint_machine(painter: &egui::Painter, proj: &Proj, machine: &MachineAt) {
-    let t = Tokens::get();
-    let (_, eye) = proj.ray(proj.rect.center());
-    let mut faces: Vec<(f64, [Vec3; 4], f32)> = Vec::new();
+/// The faces of the machine's bodies where they are now, each with its unit normal (none: zero).
+fn machine_faces(machine: &MachineAt) -> Vec<([Vec3; 4], Vec3)> {
+    let mut faces = Vec::new();
     for body in &machine.bodies {
         let r = body.pose.rotation;
         let o = body.pose.origin;
@@ -811,15 +818,25 @@ fn paint_machine(painter: &egui::Painter, proj: &Proj, machine: &MachineAt) {
         };
         for shape in &body.shapes {
             for quad in shape_quads(shape, &place) {
-                let mid = (quad[0] + quad[1] + quad[2] + quad[3]) * 0.25;
                 let n = (quad[1] - quad[0]).cross(quad[3] - quad[0]);
                 let n = if n.len() > 0.0 { n } else { (quad[2] - quad[1]).cross(quad[0] - quad[1]) };
                 let l = n.len();
-                let facing = if l > 0.0 { (n.dot(eye) / l).abs() as f32 } else { 0.0 };
-                faces.push((mid.dot(eye), quad, facing));
+                faces.push((quad, if l > 0.0 { n * (1.0 / l) } else { Vec3::ZERO }));
             }
         }
     }
+    faces
+}
+
+/// Draws the machine's bodies see-through, shaded by how squarely each face meets the eye, the
+/// far faces first, so the part, the stock and the tool still read through it.
+fn paint_machine(painter: &egui::Painter, proj: &Proj, machine: &MachineAt) {
+    let t = Tokens::get();
+    let (_, eye) = proj.ray(proj.rect.center());
+    let mut faces: Vec<(f64, [Vec3; 4], f32)> = machine_faces(machine)
+        .into_iter()
+        .map(|(quad, n)| (((quad[0] + quad[1] + quad[2] + quad[3]) * 0.25).dot(eye), quad, n.dot(eye).abs() as f32))
+        .collect();
     faces.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut mesh = egui::Mesh::default();
     for (_, quad, facing) in faces {
@@ -827,7 +844,7 @@ fn paint_machine(painter: &egui::Painter, proj: &Proj, machine: &MachineAt) {
         let [a, b, c, d] = pts[..] else { continue };
         let base = mesh.vertices.len() as u32;
         for p in [a, b, c, d] {
-            mesh.colored_vertex(p, shade(t.text_dim, 0.5 + 0.5 * facing, 70));
+            mesh.colored_vertex(p, shade(t.text_dim, 0.5 + 0.5 * facing, scene::MACHINE_ALPHA));
         }
         mesh.add_triangle(base, base + 1, base + 2);
         mesh.add_triangle(base, base + 2, base + 3);
@@ -835,21 +852,45 @@ fn paint_machine(painter: &egui::Painter, proj: &Proj, machine: &MachineAt) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Draws the played stock and the tool where it is now.
-pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
-    if app.manufacture.as_ref().is_none_or(|w| !w.is_on(&app.session.document_id)) {
-        return;
-    }
-    let shared = state(painter.ctx());
+/// What an open playback shows now: the tool, the machine and the stock as cut so far.
+fn shown(app: &SolveApp, ctx: &egui::Context) -> Option<scene::Shown> {
+    app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
+    let shared = state(ctx);
     let (stock, player, at, machine) = {
-        let Ok(st) = shared.lock() else { return };
-        if !st.on {
-            return;
-        }
-        let Some((_, player)) = st.player.clone() else { return };
+        let st = shared.lock().ok().filter(|st| st.on)?;
+        let (_, player) = st.player.clone()?;
         let machine = if st.hide_machine { None } else { st.machine.as_ref().map(|(_, m)| m.clone()) };
         (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at, machine)
     };
+    let tool = player.pose(at).zip(player.tool(at)).map(|(at, outline)| {
+        let (tip, axis) = (at.pose.tip, at.pose.axis);
+        scene::Tool { tip: Vec3::new(tip.x, tip.y, tip.z), axis: Vec3::new(axis.x, axis.y, axis.z), outline }
+    });
+    Some(scene::Shown { tool, machine, stock })
+}
+
+/// Where an open playback is (s): while it changes, the view is drawn as while the camera moves.
+pub(crate) fn at(ctx: &egui::Context) -> Option<f64> {
+    state(ctx).lock().ok().filter(|st| st.on).map(|st| st.at)
+}
+
+/// The layer that draws an open playback on the graphics card, beside the model.
+pub(crate) fn layer(app: &mut SolveApp, ctx: &egui::Context) -> Option<crate::gpu::PlayLayer> {
+    let Some(shown) = shown(app, ctx) else {
+        app.viewport.play = scene::PlayScenes::default();
+        return None;
+    };
+    let colour = crate::prefs::cam_stock_colour(&app.preferences);
+    Some(app.viewport.play.layer(shown, colour, ctx.pixels_per_point()))
+}
+
+/// Draws the played stock and the tool where there is no graphics card to ([`layer`]), as in
+/// tests: with no depth there, the tool is drawn over the rest.
+pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
+    if app.viewport.gpu.is_some() {
+        return;
+    }
+    let Some(scene::Shown { tool, machine, stock }) = shown(app, painter.ctx()) else { return };
     // The machine first, behind the rest: the part, the stock and the tool read through it.
     if let Some(machine) = machine {
         paint_machine(painter, proj, &machine);
@@ -857,9 +898,8 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if let Some(stock) = stock {
         crate::manufacture_stock_view::paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
     }
-    if let (Some(at), Some(outline)) = (player.pose(at), player.tool(at)) {
-        let (tip, axis) = (at.pose.tip, at.pose.axis);
-        paint_tool(painter, proj, Vec3::new(tip.x, tip.y, tip.z), Vec3::new(axis.x, axis.y, axis.z), &outline);
+    if let Some(tool) = tool {
+        paint_tool(painter, proj, tool.tip, tool.axis, &tool.outline);
     }
 }
 

@@ -23,6 +23,8 @@ pub(crate) enum Of {
     Operation(String),
     /// What the background check and the last Post found in a setup.
     Output(String),
+    /// What is off with a setup's own stock, zero or heights.
+    Setup(String),
     /// The warnings of the operation being typed in a form, as [`offer_draft`] gives them.
     Draft,
 }
@@ -189,14 +191,14 @@ pub(crate) fn fold(lines: Vec<Line>) -> Vec<Group> {
     groups
 }
 
-/// The one line of a group: its worst, and how many there are.
+/// The one line of a group: its worst, and how many more there are.
 pub(crate) fn head_text(group: &Group) -> String {
     let Some(first) = group.lines.first() else { return String::new() };
     let count = group.lines.len().to_string();
     match (group.lines.len(), first.size) {
         (0 | 1, _) => first.text.clone(),
         _ if first.leads => first.text.clone(),
-        (_, Some(_)) => tr!("ui.cam.warnings.worst_of", text = &first.text, count = &count).to_string(),
+        (n, Some(_)) => tr!("ui.cam.warnings.worst_of", text = &first.text, count = &(n - 1).to_string()).to_string(),
         (_, None) => tr!("ui.cam.warnings.first_of", text = &first.text, count = &count).to_string(),
     }
 }
@@ -206,6 +208,7 @@ fn size_of(kind: &FindingKind) -> Option<f64> {
     match kind {
         FindingKind::CornerEngagement { angle, .. } | FindingKind::EngagementOverLimit { angle, .. } => Some(*angle),
         FindingKind::HolderLimited { lift } => Some(*lift),
+        FindingKind::DrillsIntoFixture { depth, .. } => Some(*depth),
         FindingKind::TooNarrow { needs } => Some(*needs),
         FindingKind::EditLeftUncut { length, .. } | FindingKind::FixtureBlocked { length, .. } | FindingKind::PartBlocked { length, .. } => {
             Some(*length)
@@ -294,14 +297,28 @@ fn clicked(ui: &mut egui::Ui, text: &str, red: bool, tip: &str) -> (bool, egui::
     (r.clicked(), r.rect)
 }
 
+/// Why the toolpath with these findings is empty, in the unit `unit`; `None` when it cuts. Said
+/// where a list's count would stand: "Problems: 1" on a toolpath with no moves reads as made
+/// (George, 2026-12-24: "i want toolpaths to be clear about why they are not generating").
+pub(crate) fn why_empty(findings: &[ShownFinding], unit: &str) -> Option<String> {
+    let f = findings.iter().find(|f| matches!(f.kind, FindingKind::NotMade { .. }))?;
+    finding_lines(std::slice::from_ref(f), unit).pop().map(|l| l.text)
+}
+
 /// Draws the short line of a list in a panel; a click opens the list of `of`. True when clicked.
 pub(crate) fn summary_line(app: &SolveApp, ui: &mut egui::Ui, of: Of, counts: Counts) -> bool {
     let Some((words, red)) = summary(counts) else { return false };
-    let (open_it, rect) = clicked(ui, &words, red, tr!("ui.cam.warnings.open_tip"));
+    summary_words(app, ui, of, &words, red)
+}
+
+/// [`summary_line`] with the words given.
+pub(crate) fn summary_words(app: &SolveApp, ui: &mut egui::Ui, of: Of, words: &str, red: bool) -> bool {
+    let (open_it, rect) = clicked(ui, words, red, tr!("ui.cam.warnings.open_tip"));
     crate::scenario::publish_target(
         &match &of {
             Of::Operation(op) => format!("cam:warnings:{op}"),
             Of::Output(setup) => format!("cam:found:{setup}"),
+            Of::Setup(setup) => format!("cam:setup-warnings:{setup}"),
             Of::Draft => "cam:warnings-draft".to_string(),
         },
         rect,
@@ -333,6 +350,12 @@ fn contents(app: &SolveApp, ctx: &egui::Context, of: &Of) -> Option<(String, Vec
         Of::Output(id) => {
             let name = app.session.doc.manufacture.setup(id)?.name.clone();
             Some((tr!("ui.cam.warnings.output_title", name = &name).to_string(), crate::manufacture_actions::found_lines(app, id)))
+        }
+        Of::Setup(id) => {
+            let at = app.session.doc.manufacture.setups.iter().position(|s| s.id == *id)?;
+            let name = &app.session.doc.manufacture.setups[at].name;
+            let lines = crate::manufacture_window::setup_warnings(app, ctx).get(at).cloned().unwrap_or_default();
+            Some((tr!("ui.cam.warnings.title", name = name).to_string(), lines))
         }
         Of::Draft => {
             let draft = ctx.data(|d| d.get_temp::<Draft>(draft_id())).filter(|d| ctx.cumulative_pass_nr().saturating_sub(d.pass) <= 2)?;

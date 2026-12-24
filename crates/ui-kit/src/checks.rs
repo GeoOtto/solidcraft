@@ -88,6 +88,9 @@ fn check_row(ui: &mut Ui, label: &str, icon: &str, value: &mut bool, mixed: bool
     };
     let width =
         (t.space_14 + icon_width + gap + galley.size().x).max(ui.spacing().interact_size.y).min(super::metrics::dimension(ui.available_width()));
+    if !wrap {
+        super::metrics::note_row_need(ui, t.space_14 + icon_width + gap + galley.size().x);
+    }
     let height = ui.spacing().interact_size.y.max(t.space_14).max(galley.size().y).max(if icon.is_empty() { 0.0 } else { t.space_16 });
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
     super::settings_search::remember(ui, label, rect);

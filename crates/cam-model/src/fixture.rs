@@ -342,6 +342,9 @@ pub enum SoftJawNote {
     NotStraightDown { why: String },
     /// The part is not the one these jaws were saved with.
     PartChanged,
+    /// A person changed these jaws in the design: they are taken as they are there, and not cut
+    /// again.
+    ChangedInDesign,
     /// The fixture holds no stock in this setup, so its jaws are left as they are drawn.
     HoldsNothing,
     /// Only `left` of `jaw` is behind the pocket.
@@ -466,10 +469,51 @@ pub struct FixtureUse {
     /// Only for a fixture that holds the stock. Several may be joined to one stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined: Option<StockJoint>,
+    /// The component of the design it is, for a fixture made while setting up (George, 2026-12-24:
+    /// "i want the pieces I make in the setup to be components, not bodies"). `None`: drawn from
+    /// the library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<DesignPiece>,
+    /// The component of the design its soft jaws are, as cut to the part ([`FixtureConfig::cut`]).
+    /// Cut again from the blank ones whenever the setup is saved, until a person changes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaws: Option<DesignPiece>,
+}
+
+/// A fixture kept in the design as a component: the library's until a person changes it there, and
+/// from then on as it is in the design (George, 2026-12-21).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DesignPiece {
+    /// The component's id in the design.
+    pub component: u64,
+    /// What its bodies were when they came from the library, as a digest of their shapes. Other
+    /// shapes now: a person changed it.
+    pub made: String,
+    /// How far the vise was open when its soft jaws were cut, mm: changed ones fit no other
+    /// opening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<f64>,
+    /// The component as it is now. Never stored: whoever checks or draws the fixture reads it, and
+    /// a fixture whose component was not read is not checked.
+    #[serde(skip)]
+    pub read: Option<PieceRead>,
+}
+
+/// What reading a [`DesignPiece`]'s component gave.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PieceRead {
+    /// Its bodies stand in the use's definition for the library's, whose `model` and `parts` are
+    /// kept here. `edited`: they are not what came from the library.
+    Read { edited: bool, model: ModelRef, parts: Vec<FixturePart> },
+    /// A vise's soft jaws. `edited`: they are not as they were cut, and `model` holds them as they
+    /// are.
+    Jaws { edited: bool, model: ModelRef },
+    /// It can't be read, in words.
+    Lost { why: String },
 }
 
 /// Where a fixture holding the stock is joined to it: `point` of the jaws lines up with `to`, along
-/// the jaws and in height. Across them the jaws still close on the stock's sides.
+/// the jaws and in height. Across them the jaws close on the stock's sides unless `across` says where.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StockJoint {
     pub point: JawPoint,
@@ -488,6 +532,11 @@ pub struct StockJoint {
     /// as without one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_grip: bool,
+    /// Where the vise stands across its jaws too, mm from `to` away from the fixed jaw: the face the
+    /// fixed jaw grips with, or the middle line between self-centering jaws. `None`: the jaws close
+    /// on the stock's sides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across: Option<f64>,
 }
 
 /// A point on a vise's jaws to join by.
@@ -640,6 +689,18 @@ pub enum SetupFinding {
     JointMisses { fixture: String, miss: JointMiss },
     /// What `fixture` is joined to can't be read (`why`): it stays where it last was.
     JointLost { fixture: String, why: String },
+    /// `fixture` is a component of the design that a person changed: it is taken as it is there,
+    /// not as the library has it.
+    PieceEdited { fixture: String },
+    /// The component of `fixture` stands somewhere else in the design than the setup has it: the
+    /// setup's place is the one used.
+    PieceElsewhere { fixture: String },
+    /// The fixture library has other numbers for `fixture` now (its seat, jaws or model) than the
+    /// setup took from it: the setup goes on with its own.
+    LibraryDiffers { fixture: String },
+    /// `fixture` was changed in the design, and no flat face is left on it at joint point `point`
+    /// (from 1; `None`: the face it stands on), which the setup uses.
+    PieceFaceGone { fixture: String, point: Option<u32> },
     /// `fixture` is joined to the part `by` mm off the spot it stands on on `on`, which another
     /// fixture places.
     JointOffStation { fixture: String, on: String, by: f64 },
@@ -685,6 +746,19 @@ pub enum SetupFinding {
     /// The soft jaws of `fixture` cut to the part: `what` a person should know. Worked out each
     /// time the jaws are cut, never stored.
     SoftJaws { fixture: String, what: SoftJawNote },
+    /// The part reaches `by` mm past the setup's stock: a typed size smaller than the part, or one
+    /// the part has outgrown. Worked out each time, never stored.
+    PartPastStock { by: f64 },
+    /// The stock is an amount added to the part, but it is not that size now: `has` and `wants` are
+    /// its sizes (mm; length, width and height, or diameter and length), and `why` says what keeps
+    /// it from the new size (the fixtures can't hold it, a feature of the part failed); empty where
+    /// nothing does, in a design whose part changed before stock followed it. Worked out each
+    /// time, never stored.
+    StockBehind { has: Vec<f64>, wants: Vec<f64>, why: String },
+    /// The stock had fallen behind the part before this build opened the design, and went from
+    /// size `from` to `to` (as in `StockBehind`) with the first change to the part. A note, not
+    /// red; saving the setup again takes it off.
+    StockCaughtUp { from: Vec<f64>, to: Vec<f64> },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -700,6 +774,10 @@ pub enum JointMiss {
     Above { by: f64 },
     /// The stock's bottom would be `by` mm under the floor of the jaws.
     UnderFloor { by: f64 },
+    /// Across the jaws, the stock is `by` mm clear of the fixed jaw or wholly past it.
+    OffJaw { by: f64 },
+    /// Across the jaws, a jaw stands `by` mm inside solid stock.
+    InStock { by: f64 },
 }
 
 impl SetupFinding {
@@ -708,7 +786,7 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
@@ -729,11 +807,15 @@ impl SetupFinding {
             | SetupFinding::OperationsNotFollowed { .. }
             | SetupFinding::JointMisses { .. }
             | SetupFinding::JointLost { .. }
+            | SetupFinding::PieceFaceGone { .. }
+            | SetupFinding::LibraryDiffers { .. }
             | SetupFinding::JointOffStation { .. }
             | SetupFinding::JawsAboveStock { .. }
             | SetupFinding::JawsAbovePart { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
             | SetupFinding::ZeroNotFromTemplate { .. }
+            | SetupFinding::PartPastStock { .. }
+            | SetupFinding::StockBehind { .. }
             | SetupFinding::Other => true,
         }
     }

@@ -184,10 +184,14 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         }
         K::Unreachable => ("unreachable", "the machine cannot reach the tool's position".to_string()),
     };
+    // Measured to the nearest face of the part, which in a thin floor or beside a wall is not the
+    // one the tool came in by.
+    let at_least = !e.went_in && matches!(e.kind, K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. });
     // How far: into material, or past a travel limit (a rotary's in degrees, from radians).
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        _ if at_least => format!("at least {} deep", length_words(e.depth, units)),
         _ => format!("{} deep", length_words(e.depth, units)),
     };
     let into = match kind {
@@ -206,6 +210,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         message,
         at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
         depth: e.depth.is_finite().then_some(e.depth),
+        at_least,
         design_at: None,
         move_index: Some(e.move_index),
         also_at: Vec::new(),
@@ -237,6 +242,27 @@ struct PartIssues {
 /// What a probe operation's moves were and were not checked against: Generate looks at the part
 /// and the fixture bodies (`cam_toolpath::probe`) and names each library fixture in red.
 const PROBE_CHECKED: &str = "checked against the part and modelled fixtures when generated, not against the stock left or a library fixture";
+
+/// `out` as a command answers it: its lines are read on the screen, so their lengths are in the
+/// design's unit alone (George: the shop works in inches only). The setup sheet's, written from the
+/// same lines, keep both.
+fn on_screen(cmd: &str, out: impl serde::Serialize, units: SheetUnits) -> Result<Value> {
+    fn alone(v: &mut Value, units: SheetUnits, said: bool) {
+        match v {
+            Value::String(line) if said => *line = units.first_alone(line),
+            Value::Array(all) => all.iter_mut().for_each(|v| alone(v, units, said)),
+            Value::Object(all) => {
+                for (key, v) in all.iter_mut() {
+                    alone(v, units, matches!(key.as_str(), "alerts" | "unchecked" | "warnings" | "message" | "why"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(out).map_err(|e| bad(cmd, e.to_string()))?;
+    alone(&mut value, units, false);
+    Ok(value)
+}
 
 /// The one line that says what a setup's probe operations were not checked against; none when it
 /// has none.
@@ -313,6 +339,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
                 in_cut_skin: false,
+                went_in: h.went_in,
             };
             let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
@@ -632,6 +659,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
             message: format!("{} has no toolpath yet", o.name),
             at: None,
             depth: None,
+            at_least: false,
             design_at: None,
             move_index: None,
             also_at: Vec::new(),
@@ -675,8 +703,13 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     let m = &s.doc.manufacture;
     m.setup(id)
         .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
-        .map(|x| super::manufacture_stock_joint::with_misses(s, x))
+        .map(|x| super::manufacture_fixture_piece::with_elsewhere(s, super::manufacture_stock_joint::with_misses(s, x)))
         .map(|x| super::manufacture_stock_holding::with_heights(s, x))
+        .map(|x| super::manufacture_fixtures::with_library_changes(s, x))
+        .map(|mut x| {
+            x.findings.extend(super::manufacture_stock_follow::stock_finding(s, &x));
+            x
+        })
         .ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 
@@ -766,6 +799,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
+                FindingKind::LeftUncut { why, lengths } => format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units))),
                 // Work the toolpath left undone, in the words the setup sheet uses (Paul's 2-10865
                 // look-alike, 2026-12-19: a probe's left-out cycle read "a finding this version
                 // does not know").
@@ -801,6 +835,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     format!("{op}: cuts stock no roughing operation took, {} deep, over {} of cut: rough there first", length_in(*depth, units), length_in(*length, units))
                 }
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
+                FindingKind::DrillsIntoFixture { fixture, depth } => {
+                    format!("{op}: the tool goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
+                }
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
@@ -817,8 +854,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
 /// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
 /// With them, what placing the workholding finds (jaws wanted but missing, a typed opening that
-/// does not hold the stock), each fixture by its own name. On the screen lengths are in the
-/// design's unit alone; the sheet has both. Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
+/// does not hold the stock), each fixture by its own name. Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
 /// stock is a plain sheet line, never red on every post.
 pub(crate) fn setup_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
     let units = units.into();
@@ -852,6 +888,14 @@ pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) 
         }
     }
     (left_out, notes)
+}
+
+/// Why `t` cuts nothing, its lengths written in the design's units; `None` when it was made.
+pub(crate) fn why_not_made(s: &Session, t: &Toolpath) -> Option<String> {
+    t.findings.iter().find_map(|f| match &f.kind {
+        FindingKind::NotMade { why, lengths } => Some(model::note_text(why, lengths, |mm| length_in(mm, display_units(s).into()))),
+        _ => None,
+    })
 }
 
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
@@ -963,6 +1007,9 @@ fn hit_lines(hits: Vec<SimulationIssue>, cut_short: bool) -> Vec<(bool, String)>
                 // A long list is cut short, so its count is only a least one.
                 let least = if cut_short { "at least " } else { "" };
                 line.push_str(&match (worst.rapid, worst.kind.as_str()) {
+                    // How deep most of these went is only known to be at least so much, so none
+                    // is said to be the worst.
+                    (_, "gouge" | "part_collision" | "fixture") => format!(" (one of {least}{firm} like it in this toolpath)"),
                     (true, _) => format!(" (the deepest of {least}{firm} rapids like it in this toolpath)"),
                     (false, "holder_hits_stock") => format!(" (the worst of {least}{firm} rubs in this toolpath)"),
                     (false, _) => format!(" (the worst of {least}{firm} like it in this toolpath)"),
@@ -1041,7 +1088,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
     unchecked.extend(finding_holds(&setup, &shared, units));
-    let setup_own = setup_lines(&setup, units.first);
+    let setup_own = setup_lines(&setup, units);
     // Which operations a line leaves unchecked, for their marks; a line of no one operation's
     // leaves none of them clear (Verify Vera on #575).
     let holds = finding_holds_of(&setup, &shared, units);
@@ -1068,7 +1115,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.issues.extend(other);
     out.warnings.extend(notes);
     clock.lap("report");
-    let value = serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
+    let value = on_screen(CMD, out, units);
     clock.lap("answer written");
     clock.report();
     value
@@ -1312,7 +1359,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     };
     unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, units));
-    unchecked.extend(setup_lines(&setup, units.first));
+    unchecked.extend(setup_lines(&setup, units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
     if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, units))
@@ -1332,7 +1379,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // responsibility for what gets sent out"): what once held it is said in red at the top.
     let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
     // Stop pressed while the last check ran (it can't be stopped inside one operation): nothing
-    // is written, since the person asked it to stop.
+    // is written, since the person asked it to stop. Said first, then asked ([`OutputStep::Writing`]).
+    (w.progress)(OutputStep::Writing);
     if (w.cancel)() {
         unchecked.push("stopped before the program was written".into());
         let alerts = all_alerts(&part_hits, &stock_hits, &unchecked);
@@ -1347,7 +1395,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             warnings,
             ..PostResult::default()
         };
-        return serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
+        return on_screen(CMD, out, units);
     }
     // The first program is the file asked for; a hand-loaded tool's own program goes beside it,
     // named with its program number.
@@ -1438,7 +1486,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked,
         alerts,
     };
-    serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+    on_screen(CMD, out, units)
 }
 
 /// ProShop's stock sizes for a part, as the shop's tools leave them on the shop's drive.
@@ -1543,7 +1591,7 @@ impl OutputJob {
     }
 
     pub fn run(mut self, stop: &std::sync::atomic::AtomicBool, progress: &dyn Fn(OutputStep)) -> Result<Value> {
-        let cancel = || stop.load(std::sync::atomic::Ordering::Relaxed);
+        let cancel = || stop.load(std::sync::atomic::Ordering::SeqCst);
         let w = Watch { cancel: &cancel, progress };
         if self.command == "cam.post" { post_with(&mut self.session, &self.params, &w) } else { simulate_with(&mut self.session, &self.params, &w) }
     }
@@ -1559,6 +1607,10 @@ pub enum OutputStep {
     /// Checking operation `operation` (named), the `done + 1`th of `of`, against the part and
     /// fixtures.
     Part { done: usize, of: usize, operation: String },
+    /// Writing the program and its sheet. Said just before a stop is asked for the last time: one
+    /// asked for before this was said writes nothing, so a window that hasn't heard it may say so
+    /// without waiting for the answer.
+    Writing,
 }
 
 /// How a run is asked to stop and told what is happening.

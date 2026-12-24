@@ -31,12 +31,14 @@ pub struct Joined {
     pub along: String,
     pub up: String,
     pub keep_grip: bool,
+    /// How far across its jaws from the point, once it is placed that way too.
+    pub across: Option<String>,
 }
 
 impl Joined {
     pub(crate) fn of(doc: &Document, j: StockJoint) -> Self {
         let [along, up] = j.offset.map(|mm| length_input::shown(doc, mm));
-        Self { point: j.point, to: j.to, at: j.at, near: j.near, along, up, keep_grip: j.keep_grip }
+        Self { point: j.point, to: j.to, at: j.at, near: j.near, along, up, keep_grip: j.keep_grip, across: j.across.map(|mm| length_input::shown(doc, mm)) }
     }
 
     /// The joint the rows make.
@@ -46,7 +48,8 @@ impl Joined {
     pub(crate) fn read(&self, doc: &Document) -> Result<StockJoint, String> {
         let mm = |text: &str, label: &str| length_input::eval(doc, text, Kind::Length).map_err(|e| format!("{label}: {e}"));
         let offset = [mm(&self.along, tr!("ui.cam.fix_join_along"))?, mm(&self.up, tr!("ui.cam.fix_join_up"))?];
-        Ok(StockJoint { point: self.point, to: self.to.clone(), at: self.at, near: self.near, offset, keep_grip: self.keep_grip })
+        let across = self.across.as_deref().map(|text| mm(text, tr!("ui.cam.fix_join_across"))).transpose()?;
+        Ok(StockJoint { point: self.point, to: self.to.clone(), at: self.at, near: self.near, offset, keep_grip: self.keep_grip, across })
     }
 }
 
@@ -87,6 +90,15 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Opti
         ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_join_along_tip"), |ui| {
             ui_kit::expr_row(ui, tr!("ui.cam.fix_join_along"), &mut j.along);
         });
+        let tip = tr!("ui.cam.fix_join_across_on_tip");
+        if ui_kit::checkbox_row_with_help(ui, "cam_fix_join_across_on", tr!("ui.cam.fix_join_across_on"), j.across.is_some(), tip) {
+            j.across = if j.across.is_some() { None } else { Some("0".into()) };
+        }
+        if let Some(across) = &mut j.across {
+            ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_join_across_tip"), |ui| {
+                ui_kit::expr_row(ui, tr!("ui.cam.fix_join_across"), across);
+            });
+        }
         if !u.parallels {
             if ui_kit::checkbox_row_with_help(ui, "cam_fix_join_grip", tr!("ui.cam.fix_join_grip"), j.keep_grip, tr!("ui.cam.fix_join_grip_tip")) {
                 j.keep_grip = !j.keep_grip;
@@ -114,7 +126,7 @@ pub(crate) fn join(doc: &Document, f: &mut WorkholdingFields, id: &str, point: J
     let before = holder_of(f).map(|(id, _)| id);
     let Some(u) = f.uses.iter_mut().find(|u| u.use_id() == id) else { return };
     let zero = length_input::shown(doc, 0.0);
-    u.joined = Some(Joined { point, to: to.to, at: to.at, near: Some(to.near), along: zero.clone(), up: zero, keep_grip: to.keep_grip });
+    u.joined = Some(Joined { point, to: to.to, at: to.at, near: Some(to.near), along: zero.clone(), up: zero, keep_grip: to.keep_grip, across: None });
     // Where it stood on the table stays typed, for when it is taken off the part again.
     (u.idle, u.table, u.place_beside, u.at) = (false, false, None, None);
     f.build.joining = None;
@@ -171,11 +183,14 @@ pub(crate) fn said(doc: &Document, f: &WorkholdingFields, found: &[SetupFinding]
             let name = name(fixture)?;
             Some(match miss {
                 JointMiss::PastEnd { by } => tr!("ui.cam.fix_join_past", name = name.as_str(), by = &tenths(doc, *by)).to_string(),
+                JointMiss::OffJaw { by } => tr!("ui.cam.fix_join_off_jaw", name = name.as_str(), by = &tenths(doc, *by)).to_string(),
+                JointMiss::InStock { by } => tr!("ui.cam.fix_join_in_stock", name = name.as_str(), by = &tenths(doc, *by)).to_string(),
                 JointMiss::Above { by } => tr!("ui.cam.fix_join_above", name = name.as_str(), by = &tenths(doc, *by)).to_string(),
                 JointMiss::UnderFloor { by } => tr!("ui.cam.fix_join_under", name = name.as_str(), by = &tenths(doc, *by)).to_string(),
             })
         }
         SetupFinding::JointLost { fixture, .. } => Some(tr!("ui.cam.fix_join_lost", name = name(fixture)?.as_str()).to_string()),
+        SetupFinding::PieceFaceGone { fixture, .. } => Some(tr!("ui.cam.fix_piece_face_gone", name = name(fixture)?.as_str()).to_string()),
         SetupFinding::JointOffStation { fixture, on, by } => {
             Some(tr!("ui.cam.fix_join_off", name = name(fixture)?.as_str(), on = name(on)?.as_str(), by = &tenths(doc, *by)).to_string())
         }

@@ -28,8 +28,10 @@ pub struct PartHit {
     /// `PartCollision` (the shank or holder in the part, or the tool in it on a rapid) or
     /// `FixtureCollision`.
     pub kind: EventKind,
-    /// How deep, mm.
+    /// How deep, mm: to the nearest face, or how far the tool went in where that is known.
     pub depth: f64,
+    /// Whether `depth` is how far it went in ([`solidcraft_cam_sim::SimEvent::went_in`]).
+    pub went_in: bool,
     /// Where, in design coordinates.
     pub at: Vec3,
 }
@@ -392,25 +394,43 @@ fn check_inner(
     // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
     // on the exact bodies alone a 3D Adaptive along a plate's walls never finished (2026-12-09).
     // Bodies whose facets do not close are measured exactly, as before.
-    let solid = |names: &[String]| -> std::result::Result<Option<Box<dyn Obstacle + Sync>>, String> {
+    let solid = |names: &[String]| -> std::result::Result<Option<Box<dyn Obstacle + Send + Sync>>, String> {
         let bodies: Vec<_> = names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
         if bodies.is_empty() {
             return Ok(None);
         }
+        let began = web_time::Instant::now();
         let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
+        let bounded = began.elapsed().as_secs_f64();
         // One line in the app's log for each solid, so a slow check can be read on the shop's PC
         // (Bill's 102936 runs, 2026-12-10: nothing said where the time went).
         Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
             Ok(f) => {
+                let t = f.took();
                 log::info!(
-                    "part check: {} on facets, {} triangles ({} at loose corners or edges), {} face(s) without any (the exact part near them), slack {:.5} mm (check tolerance {} mm)",
+                    "part check: {} read in {:.1} s: {bounded:.1} s its faces' bounds, {:.1} s its mesh, {:.1} s joining it over {} round(s), {:.1} s which side is out",
+                    names.join(", "),
+                    began.elapsed().as_secs_f64(),
+                    t.mesh,
+                    t.join,
+                    t.rounds,
+                    t.sides
+                );
+                log::info!(
+                    "part check: {} on facets, {} triangles ({} at loose corners or edges, {} of them by over .1 mm), {} face(s) without any (the exact part near them), slack {:.5} mm, {:.5} at the loosest corner (check tolerance {} mm), mesh mark {:016x}",
                     names.join(", "),
                     f.triangles(),
                     f.loose_facets(),
+                    f.facets_looser_than(0.1),
                     f.bare_faces(),
+                    f.slack_elsewhere(),
                     f.slack(),
-                    base.tolerance
+                    base.tolerance,
+                    t.mark
                 );
+                if f.bare_faces() > 0 {
+                    log::info!("part check: {}: the face(s) without triangles: {}", names.join(", "), f.bare_words());
+                }
                 Box::new(f)
             }
             Err((exact, why)) => {
@@ -437,7 +457,7 @@ fn check_inner(
     };
     // The solids are read only when an operation is not kept: Simulate after the background
     // check asks nothing new.
-    let mut read: Option<(Box<dyn Obstacle + Sync>, Option<Box<dyn Obstacle + Sync>>)> = None;
+    let mut read: Option<(Box<dyn Obstacle + Send + Sync>, Option<Box<dyn Obstacle + Send + Sync>>)> = None;
     // Notes every operation carries, though the rest of it is checked.
     let mut notes = Vec::new();
     if !missing.is_empty() {
@@ -500,8 +520,13 @@ fn check_inner(
         }
         if read.is_none() {
             let solids_began = web_time::Instant::now();
-            let solids = (solid(&su.part_bodies), solid(&su.fixture_bodies));
+            let solids = hearing(cancel, || (solid(&su.part_bodies), solid(&su.fixture_bodies)));
             solidcraft_cam_surface::stage_times::print("part check: part and fixture bodies read", solids_began.elapsed().as_secs_f64());
+            // Stopped while they were read: what the kernel gave is cut short, and nothing is kept.
+            if cancel() {
+                out.cancelled = true;
+                break;
+            }
             match solids {
                 (Ok(Some(p)), Ok(f)) => read = Some((p, f)),
                 (Ok(None), Ok(_)) => {
@@ -568,6 +593,22 @@ fn check_inner(
             ..base.clone()
         };
         let began = web_time::Instant::now();
+        let asked = solidcraft_cam_part::exact_asked();
+        let _ = solidcraft_cam_part::take_not_cleared();
+        let exact = || {
+            let now = solidcraft_cam_part::exact_asked();
+            format!("the exact part asked {} times, {:.1} s over every core", now.0.saturating_sub(asked.0), now.1 - asked.1)
+        };
+        // A long check says where it is, so one that is given up on can still be read.
+        let said = std::cell::Cell::new(0.0);
+        let cancel = &|| {
+            let secs = began.elapsed().as_secs_f64();
+            if secs - said.get() >= STILL_CHECKING {
+                said.set(secs);
+                log::info!("part check: {}: still going after {secs:.0} s, {}", op.name, exact());
+            }
+            cancel()
+        };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
         let held = fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync));
         let answer = match threaded {
@@ -579,20 +620,27 @@ fn check_inner(
         // Per operation in the app's log: where Simulate's time goes.
         if let Ok(r) = &answer {
             log::info!(
-                "part check: {}: {:.1} s, {} moves, {} cells searched, {} events, tolerance {} mm{}{}",
+                "part check: {}: {:.1} s, {} moves, {} cells searched, {}, {} events, tolerance {} mm{}{}",
                 op.name,
                 began.elapsed().as_secs_f64(),
                 t.moves.len(),
                 r.cells_searched,
+                exact(),
                 r.events.len(),
                 options.tolerance,
                 if trusted { ", made against the part (flutes on feeds not checked)" } else { "" },
                 if r.cancelled { ", stopped" } else { "" }
             );
+            // What made it search rather than clear the tool in one look (part 9's drill in its own
+            // hole, 2026-12-24: 449 s).
+            let (tools, why) = solidcraft_cam_part::take_not_cleared();
+            for (reason, n) in why.iter().take(4) {
+                log::info!("part check: {}: of {tools} tools not cleared whole, {n} of the first looked at: {reason}", op.name);
+            }
         }
         if !su.workholding.is_empty() {
             let fixtures_began = web_time::Instant::now();
-            let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t);
+            let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, cancel);
             solidcraft_cam_surface::stage_times::print(
                 &format!("part check: {}: against the library fixtures", op.name),
                 fixtures_began.elapsed().as_secs_f64(),
@@ -606,6 +654,7 @@ fn check_inner(
                             move_index: h.move_index,
                             kind: EventKind::FixtureCollision { part },
                             depth: h.depth,
+                            went_in: false,
                             at: v(frame.point_out(h.at)),
                         });
                     }
@@ -641,6 +690,7 @@ fn check_inner(
                             move_index: e.move_index,
                             kind: e.kind,
                             depth: e.depth,
+                            went_in: e.went_in,
                             at: v(frame.point_out(e.at)),
                         });
                     }
@@ -653,12 +703,61 @@ fn check_inner(
             }
             Err(e) => mine.unchecked.push((op_id.clone(), e.to_string())),
         }
+        // Stopped at its end (a vise's model being read): its answer may be cut short.
+        if cancel() {
+            mine.partly.push((op_id.clone(), "the part check was stopped partway through this toolpath".into()));
+            mine.add_to(&mut out);
+            out.cancelled = true;
+            break;
+        }
         if let Some(key) = key {
             keep_check(key, mine.clone());
         }
         mine.add_to(&mut out);
     }
     Ok(out)
+}
+
+/// How often a part check still going says so in the log, seconds.
+const STILL_CHECKING: f64 = 30.0;
+
+/// How often `cancel` is asked while the bodies are read ([`hearing`]).
+#[cfg(not(target_arch = "wasm32"))]
+const READING_LOOK: std::time::Duration = std::time::Duration::from_millis(20);
+
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread waits for the bodies to be read: for a test whose stop comes later.
+    pub(crate) static READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `read` on a thread of its own with the kernel stopping on `cancel`, asked here meanwhile: the
+/// bodies of an imported die block take minutes to read (SurfCAM row 39, 112 s), all of it inside
+/// the kernel. What it gives once stopped may be cut short.
+#[cfg(not(target_arch = "wasm32"))]
+fn hearing<R: Send>(cancel: &dyn Fn() -> bool, read: impl Fn() -> R + Sync) -> R {
+    let stop = solidcraft_kernel::Stop::new();
+    #[cfg(test)]
+    READING.set(true);
+    let read_there = std::thread::scope(|scope| {
+        let worker = solidcraft_kernel::kernel_thread("part-check-read").spawn_scoped(scope, || stop.within(&read)).ok()?;
+        while !worker.is_finished() {
+            if cancel() {
+                stop.stop();
+            }
+            std::thread::park_timeout(READING_LOOK);
+        }
+        worker.join().ok()
+    });
+    #[cfg(test)]
+    READING.set(false);
+    // No thread to be had (or it was lost): read here, as before.
+    read_there.unwrap_or_else(read)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn hearing<R>(_: &dyn Fn() -> bool, read: impl Fn() -> R) -> R {
+    read()
 }
 
 /// What one operation's part check found ([`PartCheck`]'s lists, for that operation alone).

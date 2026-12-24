@@ -169,11 +169,16 @@ fn typed_mm(typed: &HashMap<(u64, u64), String>, key: (u64, u64), unit: &str) ->
 
 /// Where a row stands, as its tag's colour (on the print too).
 pub(crate) fn tag_colour(row: &Value) -> egui::Color32 {
+    state_colour(row["state"].as_str(), row["status"].as_str())
+}
+
+/// The colour of a row's state, and of what the match said while it waits.
+pub(crate) fn state_colour(state: Option<&str>, status: Option<&str>) -> egui::Color32 {
     let t = solidcraft_theme::Tokens::get();
-    match row["state"].as_str() {
+    match state {
         Some("accepted") => t.agent_ok,
         Some("left_off") => t.text_dim,
-        Some("waiting") if row["status"].as_str().is_some_and(|s| s != "unmatched") => t.warning,
+        Some("waiting") if status.is_some_and(|s| s != "unmatched") => t.warning,
         _ => t.error,
     }
 }
@@ -224,7 +229,7 @@ pub(super) struct Drawn {
 pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn {
     let mut out = Drawn::default();
     let t = solidcraft_theme::Tokens::get();
-    let busy = reading() || finding();
+    let busy = working();
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     let len = |mm: f64| format_length(mm, &unit, PLACES);
     let prints = match &card.reply {
@@ -235,6 +240,10 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
     let print = prints.iter().find(|p| p["plane"].as_u64() == card.print).or_else(|| prints.first());
     let plane = print.and_then(|p| p["plane"].as_u64());
     tools(app, ui, plane, busy, &mut out.ask);
+    work(ui, &mut out.ask);
+    if let Some((_, unsure)) = &card.unsure {
+        ui_kit::text(ui, unsure, ui_kit::Text::Error("print_rows_unsure"));
+    }
     if !card.choices.is_empty() {
         ui_kit::text(ui, &tr!("ui.print_rows.choices", why = card.choices_why.as_str()), ui_kit::Text::Note("print_rows_choices"));
         for (n, path) in card.choices.iter().enumerate() {
@@ -366,6 +375,72 @@ fn tools(app: &SolveApp, ui: &mut egui::Ui, plane: Option<u64>, busy: bool, ask:
     });
 }
 
+/// The box saying what is being done to a print right now (George, 2026-12-23: "maybe a wheel and
+/// like a little box that says finding the print, reading the print"): a turning wheel, the step
+/// it is really on with its counts, the seconds so far, and Stop.
+fn work(ui: &mut egui::Ui, ask: &mut Option<Ask>) {
+    let Some((step, stopping, seconds)) = WORK.with(|w| {
+        w.borrow().as_ref().map(|w| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let seconds = w.started.elapsed().as_secs();
+            #[cfg(target_arch = "wasm32")]
+            let seconds = 0;
+            (w.progress.step(), w.progress.stopped(), seconds)
+        })
+    }) else {
+        return;
+    };
+    let t = solidcraft_theme::Tokens::get();
+    let text = if stopping { tr!("ui.print_rows.work_stopping").to_string() } else { step_text(step) };
+    egui::Frame::new().stroke(egui::Stroke::new(1.0, t.border)).corner_radius(t.radius_md).inner_margin(t.space_8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(t.form_icon_size));
+            let stop = tr!("ui.print_rows.work_stop");
+            // The step keeps to the width Stop leaves it, and wraps in a narrow panel.
+            let width = ui.available_width() - ui_kit::icon_label_width(ui, stop, Some("stop"), false) - ui.spacing().item_spacing.x;
+            ui.vertical(|ui| {
+                ui.set_width(width.max(t.control_height));
+                ui.add(egui::Label::new(egui::RichText::new(text).color(t.text)).wrap());
+                let so_far = tr!("ui.print_rows.work_seconds", seconds = &seconds.to_string());
+                ui.add(egui::Label::new(egui::RichText::new(so_far).size(t.font_small).color(t.form_dim)));
+            });
+            let button = ui_kit::icon_label_action(ui, stop, Some("stop"), !stopping, false);
+            if tip(button, tr!("ui.print_rows.work_stop_tip")).clicked() {
+                *ask = Some(Ask::Stop);
+            }
+        });
+    });
+}
+
+/// A step in shop words, with its counts where there are any.
+fn step_text(step: PrintStep) -> String {
+    let counted = |done: usize, total: usize| (done.min(total).to_string(), total.to_string());
+    match step {
+        PrintStep::Finding { total: 0, .. } => tr!("ui.print_rows.work_finding").to_string(),
+        PrintStep::Finding { done, total } => {
+            let (done, total) = counted(done, total);
+            tr!("ui.print_rows.work_finding_count", done = &done, total = &total).to_string()
+        }
+        PrintStep::Opening => tr!("ui.print_rows.work_opening").to_string(),
+        PrintStep::Page { page, of } => {
+            let (page, of) = counted(page, of);
+            tr!("ui.print_rows.work_page", page = &page, of = &of).to_string()
+        }
+        PrintStep::Measuring { total: 0, .. } => tr!("ui.print_rows.work_measuring").to_string(),
+        PrintStep::Measuring { done, total } => {
+            let (done, total) = counted(done, total);
+            tr!("ui.print_rows.work_measuring_count", done = &done, total = &total).to_string()
+        }
+        PrintStep::Matching { done, total } => {
+            let (done, total) = counted(done, total);
+            tr!("ui.print_rows.work_matching", done = &done, total = &total).to_string()
+        }
+        PrintStep::Laying => tr!("ui.print_rows.work_laying").to_string(),
+        PrintStep::Tagging => tr!("ui.print_rows.work_tagging").to_string(),
+    }
+}
+
 /// The unit the print was read in, why when the print doesn't say, and the press that reads it in
 /// the other one. A scan is read off its picture, with its own file: the line alone.
 fn read_units(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, ask: &mut Option<Ask>) {
@@ -399,20 +474,31 @@ fn read_units(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, ask: &mu
 }
 
 /// Where the print's dimensions are measured from, when that is not the model's origin, and the
-/// press that moves the part there.
+/// press that moves the part there. With no zero on the print, or the part already there, the
+/// press is gray and its hover says why.
 fn zero(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, len: &dyn Fn(f64) -> String, ask: &mut Option<Ask>) {
     let zero = &print["zero"];
-    if zero["at_origin"] != false {
-        return;
+    let why_not = match zero["at_origin"].as_bool() {
+        Some(false) => None,
+        Some(true) => Some(tr!("ui.print_rows.zero_there")),
+        None => Some(tr!("ui.print_rows.zero_none")),
+    };
+    if why_not.is_none() {
+        let axes = || ["X", "Y", "Z"].iter().zip(zero["zero_mm"].as_array().into_iter().flatten());
+        let at: Vec<String> = axes().filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm)))).collect();
+        let stays: Vec<&str> = axes().filter(|(_, mm)| mm.is_null()).map(|(axis, _)| *axis).collect();
+        let mut text = tr!("ui.print_rows.zero", at = &at.join(", ")).to_string();
+        if !stays.is_empty() {
+            text = format!("{text} {}", tr!("ui.print_rows.zero_stays", axes = &stays.join(", ")));
+        }
+        ui_kit::text(ui, &text, ui_kit::Text::Note("print_rows_zero"));
     }
-    let at: Vec<String> = ["X", "Y", "Z"]
-        .iter()
-        .zip(zero["zero_mm"].as_array().into_iter().flatten())
-        .filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm))))
-        .collect();
-    ui_kit::text(ui, &tr!("ui.print_rows.zero", at = &at.join(", ")), ui_kit::Text::Note("print_rows_zero"));
-    let button = ui_kit::icon_label_action(ui, tr!("ui.print_rows.zero_move"), Some("point"), !busy, false);
-    if tip(button, tr!("ui.print_rows.zero_move_tip")).clicked() {
+    let button = ui_kit::icon_label_action(ui, tr!("ui.print_rows.zero_move"), Some("point"), !busy && why_not.is_none(), false);
+    let button = match why_not {
+        Some(why) => button.on_disabled_hover_text(why),
+        None => tip(button, tr!("ui.print_rows.zero_move_tip")),
+    };
+    if button.clicked() {
         *ask = Some(Ask::ZeroMove { plane });
     }
 }
@@ -455,6 +541,7 @@ fn list(
     }
     let empty = if card.filter == Filter::ToCheck { tr!("ui.print_rows.all_checked") } else { tr!("ui.print_rows.nothing_here") };
     let sizes_faces = |row: &Value| -> Vec<Sel> { sizes_shown(row, len).into_iter().flat_map(|k| size_faces(row, k, len)).collect() };
+    let mut jump = None;
     ui_kit::table_fitted(ui, "print_rows", &columns, empty, |ui, table| {
         table.headers(ui, |_, _| false);
         let filter = card.filter;
@@ -465,13 +552,15 @@ fn list(
             let linked = card.linked == Some(key);
             let typed = typed_mm(&card.typed, key, unit);
             let check = check_of(row, typed.is_some(), len);
+            // Said on its line: nothing on the part shows it (one left off is a person's choice).
+            let nowhere = row["state"] != "left_off" && crate::manufacture_print_dims::on_part(app, key) == Some(false);
+            // The text takes its own clicks, so they are passed on to the line.
+            let mut on_text = false;
             let line = table.row(ui, &number.to_string(), is_open || linked, |cells| {
                 cells.cell(|ui| tag(ui, number, row));
+                cells.cell(|ui| on_text = ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell).clicked());
                 cells.cell(|ui| {
-                    ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell);
-                });
-                cells.cell(|ui| {
-                    let (text, bad) = model_text(row, len);
+                    let (text, bad) = if nowhere { (tr!("ui.print_rows.not_found").to_string(), true) } else { model_text(row, len) };
                     ui_kit::text(ui, &text, ui_kit::Text::Value("print_rows_model", bad));
                 });
                 cells.cell(|ui| {
@@ -484,7 +573,7 @@ fn list(
                 });
             });
             if scroll_to == Some(key) {
-                line.scroll_to_me(Some(egui::Align::Center));
+                jump = Some(line.rect);
             }
             if ui.rect_contains_pointer(line.rect) {
                 out.hovered = sizes_faces(row);
@@ -492,7 +581,7 @@ fn list(
             } else if linked && out.row.is_none() {
                 out.hovered = sizes_faces(row);
             }
-            if line.clicked() {
+            if line.clicked() || on_text {
                 card.open = if is_open { None } else { Some(key) };
             }
             if is_open {
@@ -501,6 +590,10 @@ fn list(
             }
         }
     });
+    // Asked for out here: inside, the table's own sideways scrolling takes the jump and drops it.
+    if let Some(rect) = jump {
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+    }
 }
 
 enum RowPress {

@@ -74,7 +74,7 @@ pub fn joint_where_it_stands(setup: &Setup, use_id: &str) -> Option<JointTarget>
 pub fn at_a_height_that_holds(setup: &Setup, stock_box: Option<StockBox>, use_id: &str, point: JawPoint, mut to: JointTarget) -> JointTarget {
     let mut workholding = setup.workholding.clone();
     let Some(u) = workholding.iter_mut().find(|u| u.use_id() == use_id) else { return to };
-    u.joined = Some(StockJoint { point, to: to.to.clone(), at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: to.keep_grip });
+    u.joined = Some(StockJoint { point, to: to.to.clone(), at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: to.keep_grip, across: None });
     (u.idle, u.at) = (false, None);
     let found = place(&workholding, &setup.stock, stock_box).map(|p| p.findings).unwrap_or_default();
     let misses = |f: &SetupFinding| matches!(f, SetupFinding::JointMisses { fixture, miss: JointMiss::Above { .. } | JointMiss::UnderFloor { .. } } if fixture == use_id);
@@ -90,14 +90,16 @@ pub fn joined_at(setup: &Setup) -> Vec<(String, Point)> {
 
 /// `setup` with its joined vises where the points they are joined to are now, for everything that
 /// places its fixtures. One that can't be read stays where it last was, said in the findings
-/// ([`SetupFinding::JointLost`]). Read-only copy, never stored; a setup with nothing joined is
+/// ([`SetupFinding::JointLost`]). The ones that are components of the design are read from it
+/// ([`super::manufacture_fixture_piece`]). Read-only copy, never stored; a setup with neither is
 /// handed back as it is.
 #[must_use]
 pub fn follow<'a>(s: &Session, setup: &'a Setup) -> Cow<'a, Setup> {
-    if setup.workholding.iter().all(|u| u.joined.is_none()) {
+    if setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none() && u.jaws.is_none()) {
         return Cow::Borrowed(setup);
     }
     let mut now = setup.clone();
+    super::manufacture_fixture_piece::follow(s, &mut now);
     let lost = refresh(s, &mut now);
     now.findings.retain(|f| !matches!(f, SetupFinding::JointLost { .. }));
     now.findings.extend(lost);

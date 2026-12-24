@@ -55,7 +55,9 @@ impl Stamps {
 /// set is fitted depends on where it is placed; the key takes the fitted ones).
 pub(crate) fn model_paths(u: &FixtureUse) -> impl Iterator<Item = &str> {
     let jaws = u.def.jaw_sets.iter().filter_map(|j| j.model.as_ref());
-    std::iter::once(u.def.model.path.as_str()).chain(jaws.map(|m| m.path.as_str()))
+    // One that is a component of the design has no file: its name says what it is.
+    let own = Some(&u.def.model).filter(|m| !super::manufacture_fixture_piece::is_in_design(m));
+    own.into_iter().chain(jaws).map(|m| m.path.as_str())
 }
 
 /// The stamps of a file that isn't there, and of one that is but can't be read: no content's.

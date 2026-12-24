@@ -1725,3 +1725,126 @@ fn a_finishing_pass_through_stock_no_roughing_took_is_named_and_a_roughed_wall_i
         assert!(left.unroughed(&moves, R, || true).is_err(), "stopped, it says nothing is known");
     }
 }
+
+/// A 3 x 2 in dome of a 12 in ball and a casting .1 in over it all round, with a Flow finish as the
+/// shop runs one: a .375 ball, .0002 in scallops, .0004 in tolerance.
+fn casting_dome(x: f64, y: f64) -> (Session, String) {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    for (name, top, over) in [("Part", 2.0, 0.0), ("Casting", 2.1, 0.1)] {
+        let (length, width) = ((x + 2.0 * over) * IN, (y + 2.0 * over) * IN);
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": length, "width": width, "height": 3.0 * IN, "corner": [-over * IN, -over * IN, 0], "operation": "new", "body_name": name}),
+        );
+        run(
+            &mut s,
+            "solid.sphere",
+            json!({"radius": 12.0 * IN, "center": [0.5 * x * IN, 0.5 * y * IN, (top - 12.0) * IN], "operation": "intersect", "targets": [name]}),
+        );
+    }
+    run(&mut s, "document.units", json!({"units": "in"}));
+    let mut ball = end_mill();
+    for (k, v) in [
+        ("kind", json!("ball_end_mill")),
+        ("diameter", json!(0.375 * IN)),
+        ("shaft_diameter", json!(0.375 * IN)),
+        ("corner_radius", json!(0.1875 * IN)),
+    ] {
+        ball[k] = v;
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [ball]}));
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock": {"kind": "body", "body": "Casting"}}))["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let dome = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::face_names(b);
+        let round = (0..names.len()).find(|i| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Sphere { .. }))).unwrap();
+        format_geometry_ref("Part", &names[round])
+    };
+    let passes = json!({"top": 2.2 * IN, "bottom": 0.0, "stepdown": 1.0, "stepover": 0.0173 * IN, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                        "clearance_height": 3.0 * IN, "retract_height": 2.5 * IN, "ramp_angle": null, "lead_radius": 0.0});
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "flow3d", "faces": [dome], "along": "longer", "cusp": 0.0002 * IN,
+                                           "tolerance": 0.0004 * IN, "direction": "both", "passes": passes}),
+    );
+    (s, op)
+}
+
+/// George, 2026-12-24: "Stop still doesn't work." The part's facets are made to an eighth of the
+/// tolerance, seconds of work on a casting, and nothing in that listened: a stop set before the
+/// part is read ends the reading there, with no facets kept or taken for the part.
+#[test]
+fn a_stop_ends_the_reading_of_the_part() {
+    use std::time::{Duration, Instant};
+    let (s, _) = casting_dome(2.0, 1.0);
+    let st = s.world_state().unwrap();
+    let body = &st.body("Part").unwrap().body;
+    let frame = SurfaceFrame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    // As fine as a face's facets go, so the press comes while the kernel is still making them.
+    let read = || facets_of(&[(body, Vec::new())], &frame, 1.0e-5 * 25.4, None).map(|(f, ..)| f);
+    let stop = solidcraft_kernel::Stop::new();
+    let (refused, lag) = std::thread::scope(|scope| {
+        let reading = scope.spawn(|| (stop.within(read).err(), Instant::now()));
+        std::thread::sleep(Duration::from_millis(20));
+        let pressed = Instant::now();
+        stop.stop();
+        let (refused, ended) = reading.join().unwrap();
+        (refused, ended.saturating_duration_since(pressed))
+    });
+    // It is the kernel that ends, not the look at its facets once they are all made.
+    let ends = solidcraft_kernel::KernelError::Stopped("mesh cancelled".into()).to_string();
+    assert_eq!(refused, Some(ends));
+    assert!(lag < Duration::from_secs(1), "ended {lag:?} after the press");
+    // Nothing of it was kept.
+    assert!(read().is_ok());
+}
+
+#[test]
+#[ignore = "timing, prints only"]
+fn how_long_a_stop_takes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let v = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let mut at = v("FROM", 0.1);
+    loop {
+        // A session of its own each time: nothing kept from the last one.
+        let (mut s, op) = casting_dome(v("X", 6.0), v("Y", 4.0));
+        // Rounds on the part and the casting, which make many facets.
+        for (name, more) in [("Part", 0.0), ("Casting", 0.05)] {
+            for n in 0..v("ROUNDS", 0.0) as usize {
+                let at = [(0.5 + (n % 6) as f64) * 25.4, (0.5 + (n / 6) as f64) * 25.4, 2.0 * 25.4];
+                run(&mut s, "solid.sphere", json!({"radius": (0.4 + more) * 25.4, "center": at, "operation": "join", "targets": [name]}));
+            }
+        }
+        let stop = AtomicBool::new(false);
+        let job = crate::cmd::manufacture_toolpath::begin_generate(&s, &json!({"operation": op})).unwrap();
+        let began = Instant::now();
+        let (took, done) = std::thread::scope(|scope| {
+            let h = scope.spawn(|| {
+                let r = job.run(&stop, &|_, _| {});
+                (Instant::now(), r.stopped.len())
+            });
+            std::thread::sleep(Duration::from_secs_f64(at));
+            stop.store(true, Ordering::Relaxed);
+            let pressed = Instant::now();
+            let (end, n) = h.join().unwrap();
+            if n == 0 {
+                println!("LAG the whole of it: {:.2} s", (end - began).as_secs_f64());
+            }
+            (end.checked_duration_since(pressed).unwrap_or_default().as_secs_f64(), n == 0)
+        });
+        println!("LAG stop at {at:.2} s: ended {took:.2} s later{}", if done { ", made whole" } else { "" });
+        if done {
+            break;
+        }
+        at += v("STEP", 0.5);
+    }
+}

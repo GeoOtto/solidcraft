@@ -4055,6 +4055,7 @@ fn paint_product_kind(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, c
             moving: None,
             motions: Default::default(),
             ground: None,
+            play: None,
         };
         match (feedback, app.viewport.scene_slot()) {
             (true, tile) => {

@@ -11,6 +11,6 @@
     "ui.cam.warnings.problems_and_warnings": "Problems: {problems}, warnings: {warnings}",
     "ui.cam.warnings.show_tip": "Click to see where it is",
     "ui.cam.warnings.title": "Warnings: {name}",
-    "ui.cam.warnings.worst_of": "{text} (worst of {count})"
+    "ui.cam.warnings.worst_of": "{text} (and {count} more like it)"
   }
 }

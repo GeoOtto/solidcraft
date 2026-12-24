@@ -534,6 +534,26 @@ fn by_stock(
     // A centering vise holds the stock on the middle line between its jaws, where its seat's
     // origin is; else the stock is against the fixed jaw's face.
     let centering = def.slide.is_some_and(|sl| sl.centering);
+    let across = match &u.joined {
+        Some(j) => {
+            check_joint(id, j)?;
+            j.across.map(|d| s_dir.dot(v3(j.at)) + d)
+        }
+        None => None,
+    };
+    // A box is solid all the way across, so a jaw inside its sides is in it; a body can be
+    // narrower where the jaws are, which only the check of the models can tell.
+    let solid = matches!(stock, Stock::Box { .. });
+    let (lo, hi) = match across {
+        Some(line) => {
+            let (held, miss) = held_across(line, (lo, hi), centering, solid);
+            // A typed opening on a body says where self-centering jaws close, on what is there.
+            let typed = centering && !solid && matches!(u.config.opening, Opening::Value { .. });
+            findings.extend(miss.filter(|_| !typed).map(|miss| SetupFinding::JointMisses { fixture: id.to_string(), miss }));
+            held
+        }
+        None => (lo, hi),
+    };
     let mid = (lo + hi) / 2.0;
     // A set whose grip faces stand back from the jaw faces (gripper lips cut into the jaws): the
     // lips close on the stock, so each jaw face is `inset` inside the stock's side and the
@@ -543,17 +563,16 @@ fn by_stock(
     if let Some(cut) = &u.config.cut {
         crate::check_cut(cut).map_err(|e| PlaceError(format!("`{id}`: {e}")))?;
     }
-    if let Some(cut) = u.config.cut.filter(|c| 2.0 * c.into >= hi - lo) {
-        let what = SoftJawNote::TooFarIn { into: cut.into, width: hi - lo };
+    let inset = inset_of(u, set);
+    if u.config.cut.is_some() && 2.0 * inside_of(u, set) >= hi - lo {
+        let what = SoftJawNote::TooFarIn { into: inside_of(u, set), width: hi - lo };
         findings.push(SetupFinding::SoftJaws { fixture: id.to_string(), what });
     }
-    let inset = inset_of(u, set);
 
     let (mx_lo, mx_hi) = extent(b, x_t);
     // Its middle along the jaws: where it is joined to the stock, else the stock's own.
     let mx = match &u.joined {
         Some(j) => {
-            check_joint(id, j)?;
             let half = seat.jaw_width.filter(|w| w.is_finite() && *w > 0.0).unwrap_or(0.0) / 2.0;
             let mx = x_t.dot(v3(j.at)) + j.offset[0] - f64::from(j.point.end) * half;
             let clear = (mx - half - mx_hi).max(mx_lo - mx - half);
@@ -646,7 +665,8 @@ fn by_stock(
                 && mm >= 0.0
             {
                 let width = hi - lo - 2.0 * inset;
-                if mm < width - FRAME_TOL || mm > width + CLAMP_MARGIN {
+                let too_narrow = mm < width - FRAME_TOL && (across.is_none() || solid);
+                if too_narrow || mm > width + CLAMP_MARGIN {
                     findings.push(SetupFinding::OpeningNotOnStock { fixture: id.to_string(), opening: mm, stock: width });
                 }
             }
@@ -690,15 +710,44 @@ fn by_stock(
     Ok(ByStock { fixture, moving, fixed_jaw, opening, grip, parallels })
 }
 
+/// The sides the jaws close on when a joint puts them at `line` across the jaws (the fixed jaw's
+/// grip face, or the middle line of self-centering ones), with the stock from `lo` to `hi`, and
+/// how they miss it. Self-centering jaws move together, so they close until the farther side
+/// touches; the moving jaw of the others closes on the stock's far side.
+fn held_across(line: f64, (lo, hi): (f64, f64), centering: bool, solid: bool) -> ((f64, f64), Option<JointMiss>) {
+    if centering {
+        let half = (hi - line).max(line - lo);
+        let gap = 2.0 * half - (hi - lo);
+        return ((line - half, line + half), (gap > CLAMP_MARGIN).then_some(JointMiss::OffJaw { by: gap }));
+    }
+    let miss = if line >= hi {
+        Some(JointMiss::OffJaw { by: line - hi })
+    } else if lo - line > CLAMP_MARGIN {
+        Some(JointMiss::OffJaw { by: lo - line })
+    } else if solid && line - lo > FRAME_TOL {
+        Some(JointMiss::InStock { by: line - lo })
+    } else {
+        None
+    };
+    // Wholly past the stock: as wide open as the stock, so it is still drawn.
+    ((line, if line >= hi { line + (hi - lo) } else { hi }), miss)
+}
+
 /// How far each jaw face stands inside the side of the stock it holds: the set's own grip faces'
 /// set-back, and how far soft jaws cut to the part go into it.
 pub(crate) fn inset_of(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
     set.and_then(|s| s.grip_inset).unwrap_or(0.0) + u.config.cut.map_or(0.0, |c| c.into)
 }
 
+/// How far the foremost of each jaw stands inside the side of the stock it holds: as [`inset_of`],
+/// but faces standing forward of the jaws' own are up against the stock, not clear of it.
+pub(crate) fn inside_of(u: &FixtureUse, set: Option<&JawSet>) -> f64 {
+    set.and_then(|s| s.grip_inset).unwrap_or(0.0).max(0.0) + u.config.cut.map_or(0.0, |c| c.into)
+}
+
 /// A joint's numbers: a point and offsets that can be used, and an end the jaws have.
 fn check_joint(id: &str, j: &StockJoint) -> Result<(), PlaceError> {
-    if j.at.iter().chain(&j.offset).any(|v| !v.is_finite() || v.abs() > crate::MAX_LENGTH) {
+    if j.at.iter().chain(&j.offset).chain(&j.across).any(|v| !v.is_finite() || v.abs() > crate::MAX_LENGTH) {
         return bad(format!("`{id}`: the place it is joined at must be lengths of at most {} mm", crate::MAX_LENGTH));
     }
     if !(-1..=1).contains(&j.point.end) {
@@ -1160,4 +1209,18 @@ fn agree(a: &Rigid3, b: &Rigid3) -> bool {
 /// not numbers, so it is said once in the shop's unit), e.g. `0.0800"`.
 pub(crate) fn inch(mm: f64) -> String {
     format!("{:.4}\"", mm / 25.4)
+}
+
+/// How far a flat face may lie from a joint point and still be the one it is on, mm.
+const ON_FACE: f64 = 0.01;
+
+/// Whether one of `faces` (a point on each and the way it faces) is flat across `at`: square to its
+/// Z and through its origin. How far the face reaches is not looked at.
+#[must_use]
+pub fn on_a_flat_face(at: &Frame, faces: &[([f64; 3], [f64; 3])]) -> bool {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    faces.iter().any(|(point, normal)| {
+        let to = [point[0] - at.origin[0], point[1] - at.origin[1], point[2] - at.origin[2]];
+        dot(*normal, at.z_axis).abs() > 1.0 - 1e-9 && dot(to, at.z_axis).abs() < ON_FACE
+    })
 }

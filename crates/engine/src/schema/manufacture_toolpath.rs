@@ -195,8 +195,10 @@ pub struct ClearHeights {
     /// The highest fixture the operation ignores, when it stands over the retract's own height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ignored: Option<Highest>,
-    /// What could not be read, or stands at a guessed place, with why. The heights hold the rest.
+    /// What could not be read, with why. The heights hold the rest.
     pub unread: Vec<NotRead>,
+    /// The fixtures the heights are over where they are drawn, which is a guess, with why.
+    pub guessed: Vec<NotRead>,
 }
 
 /// The highest thing over an operation.

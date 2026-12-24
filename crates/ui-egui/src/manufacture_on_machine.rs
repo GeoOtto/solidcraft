@@ -1,6 +1,7 @@
-//! "On the machine" in the setup form's Fixture section: where the bottom fixture stands on the
-//! machine's table (George, 2026-12-22: "i would like to be able to select where it a fixture is on
-//! the machine"). Typed from the middle of the table where the machine's table is known, else as
+//! "Set its place on the machine", under More on the card of the bottom fixture: where it stands on
+//! the machine's table (George, 2026-12-22: "i would like to be able to select where it a fixture is
+//! on the machine"). Not ticked, the setup says nothing of it: a place nobody gave would be checked
+//! as if it were true. Typed from the middle of the table where the machine's table is known, else as
 //! machine coordinates. The engine works the work offset's place out from it.
 
 use egui::Stroke;
@@ -18,9 +19,11 @@ use crate::manufacture_workholding::WorkholdingFields;
 use crate::ui_kit;
 use crate::viewport::Proj;
 
-/// The section's rows.
+/// The rows on the card of the fixture on the table.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OnMachine {
+    /// Whether the place is given: the rows count only then.
+    pub set: bool,
     pub x: String,
     pub y: String,
     /// Asked only where the table is not known: machine Z.
@@ -51,10 +54,27 @@ impl OnMachine {
     fn put_on(&mut self, machine: Option<&str>, table: Option<TableTop>) {
         if self.table.is_some() != table.is_some() {
             let opened = self.was.as_ref().filter(|(_, on)| on.as_deref() == machine);
+            self.set = opened.is_some() && self.opened.is_some();
             [self.x, self.y, self.z] = opened.map(|(rows, _)| rows.clone()).unwrap_or_default();
         }
         self.table = table;
         self.machine = machine.map(str::to_string);
+    }
+
+    /// Gives the place or takes it off. A new one starts at the middle of the table; where the table
+    /// is not known, 0 is only the machine's own zero, so the rows ask for their numbers.
+    fn tick(&mut self, on: bool) {
+        self.set = on;
+        for row in [&mut self.x, &mut self.y, &mut self.z] {
+            if on && self.table.is_some() && row.trim().is_empty() {
+                *row = "0".into();
+            }
+        }
+    }
+
+    /// Whether the rows say where the fixture is: ticked, and with no number still asked for.
+    fn given(&self) -> bool {
+        self.set && (self.table.is_some() || self.rows().iter().all(|row| !row.is_empty()))
     }
 
     fn rows(&self) -> [String; 3] {
@@ -75,15 +95,16 @@ pub(crate) fn refresh(app: &SolveApp, f: &mut WorkholdingFields, machine: Option
             let from = rows.table.as_ref().map_or([0.0; 3], |t| t.middle);
             let shown = |k: usize| length_input::shown(doc, at[k] - from[k]);
             (rows.x, rows.y, rows.z) = (shown(0), shown(1), shown(2));
+            rows.set = true;
         }
         rows.was = Some((rows.rows(), rows.machine.clone()));
     }
 }
 
-/// The bottom fixture's id and name.
-fn bottom(doc: &Document, f: &WorkholdingFields) -> Option<(String, String)> {
+/// The bottom fixture's id.
+fn bottom(doc: &Document, f: &WorkholdingFields) -> Option<String> {
     let uses = crate::manufacture_workholding::uses_of(doc, f).ok()?;
-    engine::on_the_table(&uses).map(|u| (u.use_id().to_string(), u.def.name.clone()))
+    engine::on_the_table(&uses).map(|u| u.use_id().to_string())
 }
 
 /// The `offset_place` parameter the rows make: `None` when they are as the setup was opened.
@@ -93,12 +114,10 @@ fn bottom(doc: &Document, f: &WorkholdingFields) -> Option<(String, String)> {
 pub(crate) fn param(doc: &Document, f: &WorkholdingFields) -> Result<Option<Value>, String> {
     let rows = &f.build.on_machine;
     let now = rows.rows();
-    let blank = |r: &[String; 3]| r[0].is_empty() && r[1].is_empty() && (rows.table.is_some() || r[2].is_empty());
-    let had = rows.opened.is_some();
-    if blank(&now) {
-        return Ok(had.then(|| json!({ "at": null })));
+    if !rows.given() {
+        return Ok(rows.opened.is_some().then(|| json!({ "at": null })));
     }
-    let Some((id, _)) = bottom(doc, f) else { return Ok(None) };
+    let Some(id) = bottom(doc, f) else { return Ok(None) };
     if rows.opened.as_ref().is_some_and(|(was, _)| *was == id) && rows.was.as_ref().is_some_and(|(was, on)| *was == now && *on == rows.machine) {
         return Ok(None);
     }
@@ -113,28 +132,33 @@ pub(crate) fn param(doc: &Document, f: &WorkholdingFields) -> Result<Option<Valu
     Ok(Some(json!({ "fixture": id, "mount": mount })))
 }
 
-/// The rows, under the fixture's pieces.
-pub(crate) fn show_rows(ui: &mut egui::Ui, doc: &Document, f: &mut WorkholdingFields) {
-    let Some((_, name)) = bottom(doc, f) else { return };
-    let rows = &mut f.build.on_machine;
-    // With no machine there is no table to place it on.
-    if rows.machine.is_none() {
-        return;
-    }
+/// Whether fixture `i` is the one that stands on the machine's table, whose card has the rows.
+pub(crate) fn on_the_table(doc: &Document, f: &WorkholdingFields, i: usize) -> bool {
+    f.build.on_machine.machine.is_some() && f.uses.get(i).is_some_and(|u| bottom(doc, f).is_some_and(|id| id == u.use_id()))
+}
+
+/// The rows, under More on the card of the fixture called `name`, which stands on the table: a
+/// tick, and with it the place, which starts at the middle of the table.
+pub(crate) fn show_rows(ui: &mut egui::Ui, rows: &mut OnMachine, name: &str) {
     let known = rows.table.is_some();
-    let mut tip = if known { tr!("ui.cam.on_machine_middle", name = name.as_str()) } else { tr!("ui.cam.on_machine_typed", name = name.as_str()) };
+    let mut tip = if known { tr!("ui.cam.on_machine_middle", name = name) } else { tr!("ui.cam.on_machine_typed", name = name) };
     if rows.table.as_ref().is_some_and(|t| !t.measured) {
         tip = format!("{tip}\n{}", tr!("ui.cam.on_machine_nominal"));
     }
-    ui_kit::text(ui, tr!("ui.cam.on_machine"), ui_kit::Text::Heading("cam_on_machine")).on_hover_text(tip.as_ref() as &str);
-    let hint = tr!("ui.cam.on_machine_hint");
+    if ui_kit::checkbox_row_with_help(ui, "cam_on_machine", tr!("ui.cam.on_machine"), rows.set, &tip) {
+        rows.tick(!rows.set);
+    }
+    if !rows.set {
+        return;
+    }
     let (x, y) =
         if known { (tr!("ui.cam.on_machine_x"), tr!("ui.cam.on_machine_y")) } else { (tr!("ui.cam.on_machine_mx"), tr!("ui.cam.on_machine_my")) };
+    let empty = if known { "0" } else { tr!("ui.cam.on_machine_needed") };
     ui_kit::with_row_label_tooltip(ui, &tip, |ui| {
-        ui_kit::hint_row(ui, x, &mut rows.x, hint);
-        ui_kit::hint_row(ui, y, &mut rows.y, hint);
+        ui_kit::hint_row(ui, x, &mut rows.x, empty);
+        ui_kit::hint_row(ui, y, &mut rows.y, empty);
         if !known {
-            ui_kit::hint_row(ui, tr!("ui.cam.on_machine_mz"), &mut rows.z, hint);
+            ui_kit::hint_row(ui, tr!("ui.cam.on_machine_mz"), &mut rows.z, empty);
         }
     });
 }
