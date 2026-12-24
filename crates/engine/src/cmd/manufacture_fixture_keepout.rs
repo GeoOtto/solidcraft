@@ -163,7 +163,8 @@ pub(crate) fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<([f64; 3],
 /// What a warning calls `body` of fixture `fixture` of `setup` (`None`: its parallels): the name the
 /// library gives the fixture, never its id, and which jaw it is.
 fn piece_of(setup: &Setup, fixture: &str, body: Option<&str>) -> String {
-    let Some(def) = setup.workholding.iter().find(|u| u.use_id() == fixture).map(|u| &u.def) else { return fixture.to_string() };
+    let Some(u) = setup.workholding.iter().find(|u| u.use_id() == fixture) else { return fixture.to_string() };
+    let def = &u.def;
     let name = if def.name.trim().is_empty() { fixture } else { def.name.trim() };
     let Some(body) = body else { return format!("{name} parallels") };
     let is = |bodies: &[String]| bodies.iter().any(|b| b == body);
@@ -172,6 +173,8 @@ fn piece_of(setup: &Setup, fixture: &str, body: Option<&str>) -> String {
         format!("{name} fixed jaw")
     } else if role == Some(PartRole::MovingJaw) || def.jaw_sets.iter().any(|j| is(&j.moving_bodies)) {
         format!("{name} moving jaw")
+    } else if super::manufacture_soft_jaw_piece::changed(u) && super::manufacture_soft_jaw_piece::is_changed_jaw(body) {
+        format!("{name} soft jaws")
     } else {
         name.to_string()
     }
