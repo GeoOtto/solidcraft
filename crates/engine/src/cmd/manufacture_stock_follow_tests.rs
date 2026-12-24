@@ -18,6 +18,11 @@ fn plate() -> (Session, Value) {
     (s, feature)
 }
 
+/// The program, to change it behind the commands' backs.
+fn program(s: &mut Session) -> &mut solidcraft_doc::manufacture::Manufacture {
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture)
+}
+
 /// The stock's size, in.
 fn size(s: &Session, setup: usize) -> [f64; 3] {
     let (lo, hi) = match &s.doc.manufacture.setups[setup].stock {
@@ -113,10 +118,10 @@ fn typed_stock_stays_and_is_said_when_the_part_outgrows_it() {
 fn a_part_the_fixtures_cant_hold_is_still_changed() {
     let (mut s, feature) = plate();
     run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 0.125}}));
-    s.doc_mut().manufacture.setups[0].part_bodies = vec!["Gone".into()];
+    program(&mut s).setups[0].part_bodies = vec!["Gone".into()];
     run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"length": 15}}));
     assert!(close(size(&s, 0), [12.25, 4.25, 1.0]), "nothing to measure, so the stock stays");
-    s.doc_mut().manufacture.setups[0].part_bodies = vec!["Part".into()];
+    program(&mut s).setups[0].part_bodies = vec!["Part".into()];
     assert!(part_past_stock(&s, &s.doc.manufacture.setups[0]).is_some());
 }
 
@@ -134,7 +139,7 @@ fn at_heights(s: &Session, op: usize, want: [f64; 4]) -> bool {
 /// and retract over it, theirs nobody's or typed.
 fn set_heights(s: &mut Session, op: usize, top: f64, nobody_typed: bool) {
     use solidcraft_doc::manufacture::model::{HeightFrom, HeightRef, HeightRefs};
-    let kind = &mut s.doc_mut().manufacture.setups[0].operations[op].kind;
+    let kind = &mut program(s).setups[0].operations[op].kind;
     let p = super::super::manufacture_heights::passes_mut(kind).unwrap();
     let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows };
     p.height_refs = Some(Box::new(HeightRefs {
@@ -198,7 +203,7 @@ fn heights_go_up_with_the_stocks_top_and_typed_ones_are_said() {
 fn stock_an_older_design_left_behind_catches_up_and_says_so() {
     let (mut s, feature) = plate();
     run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 0.125}}));
-    if let Stock::Box { max, .. } = &mut s.doc_mut().manufacture.setups[0].stock {
+    if let Stock::Box { max, .. } = &mut program(&mut s).setups[0].stock {
         max[0] -= 25.4;
     }
     let behind = |s: &Session| stock_finding(s, &s.doc.manufacture.setups[0]);
