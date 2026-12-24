@@ -1378,6 +1378,42 @@ fn a_rapid_a_little_into_an_uncut_plates_side_is_a_hit_not_a_may_touch() {
 }
 
 #[test]
+fn a_rub_in_a_slots_wall_on_a_big_plate_is_red_wherever_the_wall_stands() {
+    // Verify Vera (2026-12-24): on a big plate the check's cells are wider than a .030 in rub, so
+    // one in a wall already cut could stand between two rows of them, and was only in the note.
+    let (mut s, setup, op) = session_with_setup("OP20");
+    let mut su = boxed(&mut s, &setup);
+    // 42 x 36 in: cells of about 2 mm.
+    su.stock = Stock::Box { min: [0.0, 0.0, -10.0], max: [1066.8, 914.4, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    let slot = |x: f64, rub: f64| {
+        let at = |kind, x: f64, y: f64, z: f64| mv(kind, [x, y, z], if kind == MoveKind::Rapid { 0.0 } else { 500.0 });
+        path_of(
+            &op,
+            "em10",
+            vec![
+                at(MoveKind::Rapid, x, 400.0, 5.0),
+                at(MoveKind::Linear, x, 400.0, -8.0),
+                at(MoveKind::Linear, x, 480.0, -8.0),
+                at(MoveKind::Rapid, x, 480.0, 5.0),
+                at(MoveKind::Rapid, x + rub, 470.0, 5.0),
+                at(MoveKind::Rapid, x + rub, 470.0, -8.0),
+                at(MoveKind::Rapid, x + rub, 410.0, -8.0),
+            ],
+        )
+    };
+    for k in 0..6 {
+        let x = 500.0 + 0.35 * f64::from(k);
+        let found = stock_of(&s, &su, vec![slot(x, 0.762)]);
+        let held = holding(&found);
+        assert!(held.iter().any(|i| i.kind == "rapid_into_stock" && !i.may_touch && i.move_index == Some(6)), "slot at {x}: {found:?}");
+        // Back along the slot without the rub: nothing red.
+        let found = stock_of(&s, &su, vec![slot(x, 0.0)]);
+        assert!(holding(&found).iter().all(|i| i.may_touch), "slot at {x}: {found:?}");
+    }
+}
+
+#[test]
 fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
     let (mut s, setup, op) = session_with_setup("OP20");
     let mut thin = end_mill();
@@ -2129,15 +2165,15 @@ fn moves_reaching_only_the_stock_checks_thin_layer_are_one_plain_note() {
     // about 0.333 mm, all in the thin layer the stock check keeps along cuts already made. That
     // layer is the check's own extra material: one plain note per operation, not a warning.
     use crate::cmd::manufacture_stock_check::thin_layer_note;
-    let moves: Vec<(usize, f64)> = (0..1000).map(|k| (14 + k, 0.1 + k as f64 * 1e-4)).collect();
+    let moves: Vec<usize> = (14..1014).collect();
     let note = thin_layer_note("BM 3.175 S&S", &moves, 0.333, DisplayUnits::Millimetres).unwrap();
-    assert!(note.starts_with("BM 3.175 S&S: the tool runs through the stock check's thin layer"), "{note}");
-    assert!(note.contains("on 1000 moves, from move 15") && note.ends_with("not counted"), "{note}");
-    let one = thin_layer_note("F", &[(2, 0.2)], 0.333, DisplayUnits::Millimetres).unwrap();
+    assert!(note.starts_with("BM 3.175 S&S: on 1000 moves, from move 15, the tool runs along a wall or floor already cut"), "{note}");
+    // How close it can tell, and never a wall's height as a depth (Bill, 2026-12-24: "at most
+    // 1.0000 in deep, not counted" read as a real hit passed over).
+    assert!(note.contains("(about 0.333 mm)") && note.ends_with("a rub there could be no deeper than that"), "{note}");
+    let one = thin_layer_note("F", &[2], 0.333, DisplayUnits::Millimetres).unwrap();
     assert!(one.contains("on 1 move, from move 3"), "{one}");
     assert!(thin_layer_note("F", &[], 0.333, DisplayUnits::Millimetres).is_none());
-    // A depth that is not a number does not poison the deepest.
-    assert!(thin_layer_note("F", &[(0, f64::NAN), (1, 0.2)], 0.333, DisplayUnits::Millimetres).is_some());
 }
 
 /// Integrator Iggy, 2026-12-23: a job saved with T5 renumbered to T9 and still on H5 and D5 posts as

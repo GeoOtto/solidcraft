@@ -822,8 +822,13 @@ mod tests {
         ]);
         assert!(run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0)).complete());
         // Z sent anywhere but home, or X with it, while X and Y are not known: still listed.
-        for (line1, why) in [(NcAxes { z: Some(-10.0), ..NcAxes::default() }, "below home"), (NcAxes { x: Some(-5.0), z: Some(0.0), ..NcAxes::default() }, "X too")] {
-            let p = program(vec![mv(1, NcMotionKind::Rapid, NcMode::Machine, line1, None), mv(2, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1))]);
+        for (line1, why) in
+            [(NcAxes { z: Some(-10.0), ..NcAxes::default() }, "below home"), (NcAxes { x: Some(-5.0), z: Some(0.0), ..NcAxes::default() }, "X too")]
+        {
+            let p = program(vec![
+                mv(1, NcMotionKind::Rapid, NcMode::Machine, line1, None),
+                mv(2, NcMotionKind::Rapid, work(G54), xyz(10.0, 20.0, 30.0), Some(1)),
+            ]);
             let r = run(&p, &vertical(), &opts(vec![(G54, [-400.0, -200.0, -500.0])], 100.0));
             assert_eq!(r.not_checked, vec![NotChecked { from: 1, to: 1, why: "not every axis has been placed yet".into() }], "{why}");
         }

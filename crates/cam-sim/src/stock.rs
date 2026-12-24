@@ -120,11 +120,31 @@ impl DexelStock {
     /// is in the ring; with `pad` the cell's half diagonal (cell/√2), when any point of its cell
     /// may be (its centre within `pad` of the ring), so the columns hold all the material.
     pub(crate) fn round(center: [f64; 3], radius: f64, inner: f64, z_min: f64, z_max: f64, cell: f64, pad: f64) -> Result<DexelStock, SimError> {
+        DexelStock::round_in(center, radius, inner, z_min, z_max, cell, pad, None)
+    }
+
+    /// [`DexelStock::round`], of the piece of it between two corners across X and Y alone.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn round_in(
+        center: [f64; 3],
+        radius: f64,
+        inner: f64,
+        z_min: f64,
+        z_max: f64,
+        cell: f64,
+        pad: f64,
+        window: Option<([f64; 2], [f64; 2])>,
+    ) -> Result<DexelStock, SimError> {
         let radius = crate::positive("radius", radius)?;
         if !(z_min.is_finite() && z_max.is_finite() && z_max > z_min) {
             return Err(SimError::Stock(format!("the round stock's Z extent {z_min} to {z_max} is empty")));
         }
-        let mut s = DexelStock::grid([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius], cell, z_max)?;
+        let (mut min, mut max) = ([center[0] - radius, center[1] - radius], [center[0] + radius, center[1] + radius]);
+        if let Some((lo, hi)) = window {
+            min = [min[0].max(lo[0]), min[1].max(lo[1])];
+            max = [max[0].min(hi[0]), max[1].min(hi[1])];
+        }
+        let mut s = DexelStock::grid(min, max, cell, z_max)?;
         for j in 0..s.ny {
             for i in 0..s.nx {
                 let (x, y) = s.center(i, j);
