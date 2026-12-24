@@ -110,6 +110,10 @@ impl Events {
             })
             .or_insert(e);
     }
+    /// The deepest found of a kind on a move so far, mm.
+    fn deepest(&self, move_index: usize, kind: &EventKind) -> Option<f64> {
+        self.found.get(&(move_index, kind.key())).map(|e| e.depth)
+    }
     /// Adds what a later run of poses found, as if its poses had been added here one by one.
     fn take(&mut self, later: Events) {
         for e in later.found.into_values() {
@@ -892,6 +896,41 @@ const WHOLE_POSE_STEP: f64 = 0.02;
 /// 0.01 tolerance.
 const WHOLE_POSE_SHRINKS: [(f64, f64); 3] = [(0.4, 0.9), (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2), (0.9, 0.43)];
 
+/// How far past the deepest of a move's gouges so far another must go to be measured, as a share of
+/// the tolerance (0.0001 in at 0.01 mm): the depth told of a move is within this of its deepest.
+const DEEPER_BY: f64 = 0.25;
+
+/// How deep a pose may be in a solid without a search of the tool's surface, and the ways a tool is
+/// shrunk by that to show it is no deeper.
+#[derive(Clone, Copy)]
+struct Allowed {
+    /// How deep, mm.
+    deep: f64,
+    /// How far in from a ball end's surface, mm: no more than `deep`.
+    ball: f64,
+    /// How far up from the tip and in from the side, mm: up² + in² ≤ `deep`².
+    shrinks: [(f64, f64); 3],
+}
+
+impl Allowed {
+    /// A pose no deeper than the tolerance `tol`: no gouge.
+    fn within(tol: f64) -> Allowed {
+        Allowed { deep: tol, ball: WHOLE_POSE_SHRINKS[0].1 * tol, shrinks: WHOLE_POSE_SHRINKS.map(|(up, inward)| (up * tol, inward * tol)) }
+    }
+
+    /// A pose no deeper, to [`DEEPER_BY`], than the `found` its move was already found to be. An
+    /// event is one a move, the deepest: such a pose adds nothing to it. Most of the way straight
+    /// up (along a floor cut too deep), most of it straight in (along a wall), or both alike.
+    fn past(found: f64, tol: f64) -> Allowed {
+        let deep = found + DEEPER_BY * tol;
+        let most = found + DEEPER_BY / 2.0 * tol;
+        // Under the whole by a hair, so that rounding never makes the two more than `deep`.
+        let rest = 0.999 * ((deep - most) * (deep + most)).max(0.0).sqrt();
+        let even = std::f64::consts::FRAC_1_SQRT_2 * deep;
+        Allowed { deep, ball: most, shrinks: [(most, rest), (rest, most), (even, even)] }
+    }
+}
+
 /// How many times [`PartPlan::part_misses_shrunk`] halves a band of the shank or holder a
 /// cylinder test did not clear, and [`PartPlan::cleared_whole`] a band of the flutes no wider at
 /// its top than at its foot (up to 16 bands).
@@ -1438,7 +1477,9 @@ impl PartPlan {
     /// far as the axis where it is nearer that), is no further than the tolerance from where it
     /// was. Were it deeper than the tolerance in the solid, the moved point would be in the solid
     /// too, and it is in the band that holds `h + up`, whose radius is at least its own.
-    fn cleared_whole(&self, obstacle: &dyn Obstacle, frame: &Frame, radial: f64, axial: f64, cells: &mut u64) -> bool {
+    ///
+    /// All of it holds for any depth in the tolerance's place: `allowed` says which.
+    fn cleared_whole(&self, obstacle: &dyn Obstacle, frame: &Frame, (radial, axial): (f64, f64), allowed: &Allowed, cells: &mut u64) -> bool {
         // Only for flutes that never narrow going up (not a lollipop's ball or a dovetail).
         if !self.cutter.flutes_widen() {
             return false;
@@ -1458,7 +1499,7 @@ impl PartPlan {
         if let Some(hc) = self.ball_end()
             && (radial - axial).abs() <= 1e-12
         {
-            let inward = WHOLE_POSE_SHRINKS[0].1 * self.tol;
+            let inward = allowed.ball;
             let rim = hc + radial;
             *cells += 1;
             let clear = rim > inward && matches!(obstacle.signed_distance_over(frame.tip + frame.axis * hc, rim - inward), Ok(d) if d > rim - inward);
@@ -1483,8 +1524,7 @@ impl PartPlan {
         // finishing pass whose arcs are walked as chords cuts their sag into a wall at no stock
         // to leave), then the even one (a tip a little below a floor).
         let grown = self.by_part.iter().find(|(k, _)| *k == ToolPart::Flutes).map_or(&[][..], |(_, s)| s.as_slice());
-        for (up, inward) in WHOLE_POSE_SHRINKS {
-            let (up, inward) = (up * self.tol, inward * self.tol);
+        for (up, inward) in allowed.shrinks {
             let h0 = up - axial.abs();
             if !(top > h0) {
                 continue;
@@ -1503,7 +1543,7 @@ impl PartPlan {
         }
         // From `e` above the lowest the grown tip can be to the top of the grown flutes (the
         // shank goes on above, so a point of the side there is `e` inside at its own height).
-        let e = self.tol / std::f64::consts::SQRT_2;
+        let e = allowed.deep / std::f64::consts::SQRT_2;
         let h0 = e - axial.abs();
         top > h0 && self.balls_cover(obstacle, frame, h0, top, &reach(e), cells)
     }
@@ -1592,8 +1632,9 @@ impl PartPlan {
     /// at a sharp corner of a shank or holder (Verify Vera on #547: shrunk by the whole
     /// tolerance both ways, a corner touching up to √2 times it deep went unseen). A band not
     /// missed is halved up to [`WHOLE_POSE_BANDS`] times. False when the solid cannot say, or
-    /// the part is too slim or short for the argument (a point near the axis).
-    fn part_misses_shrunk(&self, obstacle: &dyn Obstacle, frame: &Frame, part_kind: ToolPart, cells: &mut u64) -> bool {
+    /// the part is too slim or short for the argument (a point near the axis). `allowed` says how
+    /// deep, in the tolerance's place.
+    fn part_misses_shrunk(&self, obstacle: &dyn Obstacle, frame: &Frame, part_kind: ToolPart, allowed: &Allowed, cells: &mut u64) -> bool {
         let pieces: Vec<(f64, f64, f64)> = self
             .cutter
             .pieces()
@@ -1607,8 +1648,7 @@ impl PartPlan {
         let (Some(lo), Some(hi)) = (pieces.iter().map(|p| p.0).reduce(f64::min), pieces.iter().map(|p| p.1).reduce(f64::max)) else {
             return false;
         };
-        WHOLE_POSE_SHRINKS.iter().any(|&(up, inward)| {
-            let (up, inward) = (up * self.tol, inward * self.tol);
+        allowed.shrinks.iter().any(|&(up, inward)| {
             let widest = |a: f64, b: f64| pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up).map(|p| p.2).fold(0.0, f64::max) - inward;
             let mut bands = vec![(lo + up, hi - up, 0u32)];
             while let Some((a, b, depth)) = bands.pop() {
@@ -1713,6 +1753,14 @@ impl PartPlan {
                         // Shallow: the shank along deep walls, searched to the limit at every
                         // pose, took 68 of the check's 69 s).
                         let limit = if *part_kind == ToolPart::Flutes { limit } else { limit.min(tol) };
+                        let kind = if grow { EventKind::Gouge } else { EventKind::PartCollision { part: *part_kind } };
+                        // Once its move has a hit of this kind, only a deeper one changes what is
+                        // told (a floor cut 0.0109 mm too deep under 7000 in of path: each pose's
+                        // depth measured afresh, the check had no answer in half an hour).
+                        let known = found.events.deepest(pose.move_index, &kind);
+                        let allowed = known.map_or_else(|| Allowed::within(tol), |d| Allowed::past(d, tol));
+                        let shrunk = known.is_some() || limit <= tol;
+                        let touch = known.map_or(tol, |d| d.max(tol));
                         // The whole tool's box (grown by the stock to leave) held at least
                         // `limit` off the solid: the search could only answer `limit`.
                         let g = Vec3::new(grown, grown, grown);
@@ -1721,17 +1769,17 @@ impl PartPlan {
                         // Gouges only (Simulate's check): a pose whose flutes are cleared whole
                         // from a few points on the axis (along a wall at the stock to leave) needs
                         // no search of the tool's surface.
-                        let whole = near && grow && limit <= tol && self.cleared_whole(obstacle, &frame, r, a, &mut found.cells);
+                        let whole = near && grow && shrunk && self.cleared_whole(obstacle, &frame, (r, a), &allowed, &mut found.cells);
                         // The shank, the holder and a rapid's flutes are not grown, and here only
                         // whether they reach past the tolerance into the part is asked: none of
                         // them does where the part misses them shrunk by the tolerance (102936
                         // read from STEP: the shank along deep walls fell to the facets' slack band
                         // at every pose and took minutes per operation).
-                        let apart = near && !grow && limit <= tol && self.part_misses_shrunk(obstacle, &frame, *part_kind, &mut found.cells);
+                        let apart = near && !grow && shrunk && self.part_misses_shrunk(obstacle, &frame, *part_kind, &allowed, &mut found.cells);
                         let d = if whole || apart {
                             -tol
                         } else if near {
-                            match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells, cancel) {
+                            match least_distance(obstacle, surf, &frame, r, a, resolution, touch, limit, &mut found.cells, cancel) {
                                 Ok(Some(d)) => d,
                                 Ok(None) => {
                                     found.cancelled = true;
@@ -1750,14 +1798,15 @@ impl PartPlan {
                             *c = c.min(d);
                         }
                         if d < -tol {
-                            let kind = if grow { EventKind::Gouge } else { EventKind::PartCollision { part: *part_kind } };
                             found.events.add(&pose, kind, -d);
                         }
                     }
                     if let Some(obstacle) = fixtures
                         && overlaps(bounds, obstacle.bounds(), tol)
                     {
-                        let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, tol, limit, &mut found.cells, cancel) {
+                        let kind = EventKind::FixtureCollision { part: *part_kind };
+                        let touch = found.events.deepest(pose.move_index, &kind).map_or(tol, |d| d.max(tol));
+                        let d = match least_distance(obstacle, surf, &frame, 0.0, 0.0, resolution, touch, limit, &mut found.cells, cancel) {
                             Ok(Some(d)) => d,
                             Ok(None) => {
                                 found.cancelled = true;
@@ -1769,7 +1818,7 @@ impl PartPlan {
                             }
                         };
                         if d < -tol {
-                            found.events.add(&pose, EventKind::FixtureCollision { part: *part_kind }, -d);
+                            found.events.add(&pose, kind, -d);
                         }
                     }
                 }
