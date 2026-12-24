@@ -937,6 +937,11 @@ pub struct HeightRefs {
 pub struct HeightRef {
     pub from: HeightFrom,
     pub offset: f64,
+    /// Nobody typed this height: it was worked out. On a bore's bottom each hole goes to its own,
+    /// and `offset` is the deepest. The height itself is `from` and `offset`. Older files have
+    /// none: typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
 }
 
 /// What a height is measured from.

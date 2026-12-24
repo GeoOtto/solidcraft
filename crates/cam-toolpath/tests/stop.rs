@@ -371,7 +371,17 @@ fn bore_hears_stop() {
         spring_pass: true,
         direction: Default::default(),
     };
-    let round = |c| BoreHole { at: c, diameter: 0.25 * IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true };
+    let round = |c| BoreHole {
+        at: c,
+        diameter: 0.25 * IN,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+        bottom: None,
+        cone: None,
+    };
     let holes = Geometry { bores: grid(70).into_iter().map(round).collect(), ..Geometry::default() };
     both("bore", bores.clone(), &mill(), &holes);
     // Walls that are no round hole: the plate's own outline, ramped down.
