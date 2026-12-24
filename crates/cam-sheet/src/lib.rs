@@ -1089,6 +1089,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
                 length(*flutes, units, true)
             ),
         ),
+        FindingKind::StraightIntoStock { depth } => (
+            "straight_into_stock",
+            format!("Comes straight down into stock {place}, {} deep: drill there first, don't run it as it is", length(*depth, units, true)),
+        ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
         FindingKind::DrillsIntoFixture { fixture, depth } => (
             "drills_into_fixture",
