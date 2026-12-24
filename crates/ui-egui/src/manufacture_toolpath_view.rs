@@ -432,7 +432,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         }
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::DeeperThanFlutes { cut, flutes } => {
-            tr!("ui.cam.finding.deeper_than_flutes", cut = &write(*cut), flutes = &write(*flutes)).to_string()
+            tr!("ui.cam.finding.deeper_than_flutes", cut = &length(*cut), flutes = &length(*flutes)).to_string()
         }
         FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
