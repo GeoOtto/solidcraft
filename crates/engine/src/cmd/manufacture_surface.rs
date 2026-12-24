@@ -764,10 +764,12 @@ fn make_3d(
     // keeps its levels clear as it goes).
     let moves = match fixtures {
         Some(f) if !matches!(strategy, Strategy::Adaptive3d { .. }) => {
-            let (kept, taken) = solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&Solidcore, f, tool, moves, link_z, PLUNGE_FROM, feeds.plunge)
-                .map_err(|e| e.to_string())?;
+            let quit = stop.flag().map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
+            let (kept, taken) =
+                solidcraft_cam_toolpath::keep_clear::keep_moves_clear(&Solidcore, f, tool, moves, link_z, PLUNGE_FROM, feeds.plunge, quit)
+                    .map_err(|e| e.to_string())?;
             findings.extend(taken);
-            solidcraft_cam_toolpath::keep_clear::raise_low_hops(&Solidcore, f, tool, kept, link_z).map_err(|e| e.to_string())?
+            solidcraft_cam_toolpath::keep_clear::raise_low_hops(&Solidcore, f, tool, kept, link_z, quit).map_err(|e| e.to_string())?
         }
         _ => moves,
     };
