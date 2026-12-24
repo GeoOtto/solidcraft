@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+mod bite;
 mod blend;
 pub mod bore;
 pub mod bore_cone;
@@ -53,6 +54,7 @@ pub mod offset;
 mod open_floor;
 pub mod outline;
 pub mod open_chain;
+mod place;
 pub mod pocket;
 pub mod probe;
 pub mod remaining;
