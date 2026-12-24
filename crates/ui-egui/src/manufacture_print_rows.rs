@@ -1139,7 +1139,7 @@ fn measure_now(app: &mut SolveApp, card: &mut Card) {
         Err(e) => {
             measuring.faces.clear();
             card.measuring = Some(measuring);
-            app.set_status(e, true);
+            app.set_localized_status(crate::i18n::tr_engine_error(&e).to_string(), true);
         }
     }
     card.read = u64::MAX;

@@ -2585,6 +2585,27 @@ fn a_depth_to_a_step_in_a_bore_is_accepted_as_a_dimension() {
     }
 }
 
+/// A counterbore's own diameter, "Ø20.0" with no more said, is a dimension like any other bore's.
+#[test]
+fn a_counterbores_diameter_is_accepted_as_a_dimension() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 50}));
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 50, "base": [30, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 18, "base": [30, 20, 32], "axis": [0, 0, 1], "operation": "cut"}));
+    let params = json!({
+        "callouts": [{"number": 1, "page": 1, "kind": "dimension", "diameter_sign": true, "value": 20.0, "places": 1, "deviations": [0.1, -0.1], "lines": ["\u{00D8}20.0"]}],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99994"},
+        "print": {"file": "2-99994.pdf"},
+        "units": "mm",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    let row = run(&mut s, "print.rows", json!({}))["prints"][0]["rows"][0].clone();
+    assert!(row["sizes"][0]["what"] == "counterbore" && row["makes_dimension"] == true && row["confirmed"] == true, "{row}");
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    assert!(done["accepted"][0]["kept_as_note"].is_null() && done["left"] == json!([]), "{done}");
+}
+
 /// "1.0 [.04] x 45° TYP (4)" (George, 2026-12-24): each chamfer is one place, however many legs or
 /// halves it has.
 #[test]

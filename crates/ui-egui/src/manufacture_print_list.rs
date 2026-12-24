@@ -352,7 +352,6 @@ fn filters(ui: &mut egui::Ui, card: &mut Card, rows: &[&Value]) {
     let need: f32 = labels.iter().map(|l| width_of(ui, l) + dot + t.space_24).sum();
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(egui::RichText::new(tr!("ui.print_rows.show")).size(t.font_small).color(t.form_dim)));
-        ui.set_max_width(need.min(ui.available_width()));
         let paint = |painter: &egui::Painter, rect: egui::Rect, index: usize, ink: egui::Color32| {
             let Some((filter, label)) = shown.get(index) else { return };
             let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
@@ -365,7 +364,8 @@ fn filters(ui: &mut egui::Ui, card: &mut Card, rows: &[&Value]) {
             painter.galley(egui::pos2(left + mark, rect.center().y - text.size().y / 2.0), text, ink);
         };
         let look = ui_kit::Segments { targets: &targets, small: true, compact: true, proportional: true, glyphs: Some(&paint), ..Default::default() };
-        if ui_kit::segmented(ui, &mut selected, &labels, look)
+        let width = need.min(ui.available_width());
+        if ui.allocate_ui(egui::vec2(width, ui_kit::row_height()), |ui| ui_kit::segmented(ui, &mut selected, &labels, look)).inner
             && let Some((filter, _)) = shown.get(selected)
         {
             card.filter = *filter;
@@ -739,11 +739,15 @@ fn more(
         scan_picture(app, ui, card, print, row, plane, out);
     }
     let typed = typed_mm(&card.typed, key, unit);
-    if state == "waiting" {
+    let asks = row["asks_count"] == true;
+    if state == "waiting" && !(asks && row["looked"] == "found") {
         says(ui, row, typed.is_some(), len);
+    } else if asks {
+        // The one thing it waits for is said alone.
+        places_line(ui, row);
     }
     places_picked(ui, card, row, key, out);
-    if row["asks_count"] == true {
+    if asks {
         ask_places(ui, card, row, key, out);
     } else if check != Check::No {
         if needs_tolerance(row) {
@@ -810,7 +814,11 @@ fn measured_by(row: &Value) -> Option<(usize, &'static str, &'static str)> {
     if !matches!(row["looked"].as_str(), Some("found" | "not_found")) {
         return None;
     }
+    // A size printed with no diameter sign may have come nearest a hole: it is still a distance.
+    let text = row["text"].as_str().unwrap_or_default().to_uppercase();
+    let signed = text.contains(['\u{00D8}', '\u{2300}', '\u{2205}']) || text.contains("DIA");
     Some(match row["kind"].as_str()? {
+        "diameter" if !signed => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_two_tip")),
         "linear" => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_two_tip")),
         "angle" => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_angle_tip")),
         "diameter" | "radius" => (1, tr!("ui.print_rows.measure_round"), tr!("ui.print_rows.measure_round_tip")),
@@ -834,7 +842,7 @@ fn faces_buttons(ui: &mut egui::Ui, card: &Card, row: &Value, key: (u64, u64), s
         ui_kit::text(ui, line, ui_kit::Text::Note("print_rows_measure"));
         ui.horizontal_wrapped(|ui| {
             // The size may be one round face's own, printed with no diameter sign.
-            if row["kind"] == "linear" && m.faces.len() == 1 {
+            if m.need == 2 && row["kind"] != "angle" && m.faces.len() == 1 {
                 let one = ui_kit::icon_label_action(ui, tr!("ui.print_rows.measure_just_one"), Some("measure"), true, false);
                 if tip(one, tr!("ui.print_rows.measure_just_one_tip")).clicked() {
                     out.ask = Some(Ask::MeasureNow);
