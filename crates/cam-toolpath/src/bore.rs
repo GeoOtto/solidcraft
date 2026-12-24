@@ -753,7 +753,7 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
                     path.rapid([q[0], q[1], retract.max(q[2])]);
                 }
                 path.rapid([start.x, start.y, retract]);
-                path.line([start.x, start.y, top], feeds.plunge);
+                path.down_from(start, retract, top);
                 // Down round the loop at the pitch a lap, then once round flat at the bottom.
                 let rest = path.ramp_on_loop(&lp.segs, top, bottom, (pitch / len).det_atan());
                 path.segs_at(&rest, bottom);

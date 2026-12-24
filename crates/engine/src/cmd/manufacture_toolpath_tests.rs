@@ -2124,6 +2124,78 @@ fn a_bore_starts_over_a_counterbore_not_cut_yet() {
     assert!(lowest_rapid >= 1.04, "a rapid goes down to {lowest_rapid}, the stock's top is 1.04");
 }
 
+/// A countersink bored under a counterbore with .015 in left on its wall (Verify Vera): the ball
+/// sticks out past the countersink's edge into that stock, so no rapid ends beside it.
+#[test]
+fn a_countersink_s_rapid_ends_over_the_stock_left_on_the_counterbore_s_wall() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    run(&mut s, "solid.chamfer", json!({"edges": [[1.133 * IN, IN, 0.704 * IN]], "distance": 0.075, "body": "Part"}));
+    let cone = face_named(&s, |f| matches!(f, FaceSurface::Cone { .. }));
+    let mut ball = end_mill("ball");
+    ball["number"] = json!(5);
+    ball["kind"] = json!("ball_end_mill");
+    for (key, inches) in [
+        ("diameter", 0.25),
+        ("shaft_diameter", 0.25),
+        ("corner_radius", 0.125),
+        ("flute_length", 1.5),
+        ("shoulder_length", 1.6),
+        ("body_length", 2.0),
+        ("overall_length", 4.0),
+    ] {
+        ball[key] = json!(inches * IN);
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [ball]}));
+    let mut make = |tool: &str, face: &str, top: f64, bottom: f64, left: f64| {
+        let heights = json!({"top": top * IN, "bottom": bottom * IN, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": left * IN,
+            "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN, "retract_height": 1.2 * IN, "ramp_angle": null, "lead_radius": 0.0});
+        add_op_with(&mut s, &setup, tool, json!({"kind": "three_axis", "strategy": "bore", "holes": [face], "passes": heights}))
+    };
+    make("mill", &bore, 1.04, 0.704, 0.015);
+    make("mill", &hole, 0.704, 0.0, 0.0);
+    let op = make("ball", &cone, 0.704, 0.629, 0.0);
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let moves = moves_of(&mut s, &op);
+    assert!(moves.iter().any(|m| m.to[2] < 0.65 * IN), "the countersink is cut");
+    let lowest_rapid = moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
+    assert!(lowest_rapid >= 1.04, "a rapid goes down to {lowest_rapid}, beside stock standing to 1.04");
+}
+
+/// With the retract height 3 in up, a bore rapids on down to .2 over what stands over its hole and
+/// feeds only from there: over the stock's top before the counterbore is cut, down in it once it is
+/// (SurfCAM row 196, 2026-12-22: 5.8 minutes of feeding down through air over 10 holes).
+#[test]
+fn a_bore_feeds_from_just_over_the_material_not_from_the_retract_height() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    let kind = |face: &str, top: f64, bottom: f64| {
+        json!({"kind": "three_axis", "strategy": "bore", "holes": [face], "passes": {"top": top * IN, "bottom": bottom * IN, "stepdown": 2.5,
+            "stepover": 2.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0, "clearance_height": 3.5 * IN,
+            "retract_height": 3.0 * IN, "ramp_angle": null, "lead_radius": 0.0}})
+    };
+    let op = add_op_with(&mut s, &setup, "mill", kind(&hole, 0.704, 0.0));
+    let fed_from = |s: &mut Session| -> f64 {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        let moves = moves_of(s, &op);
+        let mut last = f64::NAN;
+        for m in moves.iter() {
+            if !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) {
+                break;
+            }
+            last = m.to[2] / IN;
+        }
+        last
+    };
+    let over_solid = fed_from(&mut s);
+    assert!((1.04 + 0.2 - 1e-6..1.04 + 0.23).contains(&over_solid), "over solid it feeds from {over_solid}");
+    let counterbore = json!({"setup": setup, "tool": "mill", "before": op, "kind": kind(&bore, 1.04, 0.704),
+        "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+    run(&mut s, "cam.operation.create", counterbore);
+    let down_in_it = fed_from(&mut s);
+    assert!((0.704 + 0.2 - 1e-6..0.704 + 0.23).contains(&down_in_it), "down in the counterbore it feeds from {down_in_it}");
+}
+
 /// Stock that is a body, or an earlier setup's result, and can't be read as it is left: hole work
 /// still starts above its box, with a note. With the body gone too, every rapid down is fed and the
 /// operation is red, never silent (Verify Vera).

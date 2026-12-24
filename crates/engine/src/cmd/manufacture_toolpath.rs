@@ -1185,7 +1185,8 @@ fn cone_reaches(
             }
             true
         };
-        let (low, high) = (cone.bottom.max(passes.bottom), cone.top.min(passes.top));
+        // To the cone's own top: stock over it may raise the operation's (`start_over_stock`).
+        let (low, high) = (cone.bottom.max(passes.bottom), cone.top);
         if high <= low {
             continue;
         }
@@ -2857,11 +2858,20 @@ fn start_over_stock<'a>(s: &Session, before: &'a HolesOver, setup: &Setup, op: &
     }
     let mut op = op.clone();
     if matches!(strategy_of(&op), Some(Strategy::Bore { internal: true, .. })) {
+        // Over the whole hole; on a cone the tool sticks out past the hole's edge.
+        let across = |b: &BoreHole| b.cone.as_ref().map_or(0.5 * b.diameter, |c| bore_cone::swept_radius(c, tool));
         let standing = g
             .bores
             .iter()
-            .filter_map(|b| over.tops().top_near(b.at.x, b.at.y, (0.5 * b.diameter - inside).max(0.0)).flatten().map(|top| (b.at, top)))
+            .filter_map(|b| over.tops().top_near(b.at.x, b.at.y, (across(b) - inside).max(0.0)).flatten().map(|top| (b.at, top)))
             .max_by(|a, b| a.1.total_cmp(&b.1));
+        // Where its rapid down may end: over all that stands anywhere over the holes, a ring of
+        // metal at the edge too. Slots' and pockets' walls are not read here, so with any of those
+        // the whole stock's top counts.
+        if !g.bores.is_empty() && g.wall_loops.is_empty() && g.open_slots.is_empty() {
+            let tops: Option<Vec<Option<f64>>> = g.bores.iter().map(|b| over.tops().top_near(b.at.x, b.at.y, across(b))).collect();
+            g.bore_material_top = tops.map(|t| t.into_iter().flatten().fold(f64::NEG_INFINITY, f64::max));
+        }
         if let (Some((at, top)), Some(p)) = (standing, super::manufacture_heights::passes_mut(&mut op.kind))
             && top > p.top + skin
         {
