@@ -1733,7 +1733,7 @@ fn shallow_passes(
         let inside = |a: [f64; 2], b: [f64; 2]| within(region, [a[0], a[1], 0.0], [b[0], b[1], 0.0]);
         without_dips(run, 2.0 * (roll.corner + roll.flat), s.tolerance, DIP_SHIFT * s.stepover, &rolls, &inside, stop)
     };
-    let mut edge = match &s.edge_band {
+    let edge = match &s.edge_band {
         Some(e) if e.width > 0.0 => {
             match band::plan(
                 region,
