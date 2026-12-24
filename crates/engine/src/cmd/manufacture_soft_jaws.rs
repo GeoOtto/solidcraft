@@ -16,7 +16,7 @@ use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_piece::PieceNow;
-use super::manufacture_fixture_solids::{FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs};
+use super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs};
 use crate::Session;
 
 /// Metal behind a pocket thinner than this is said, mm (1/8 in).
@@ -147,6 +147,17 @@ pub(super) fn jaws_of<'a>(u: &'a FixtureUse, fitted: Option<&str>) -> Vec<&'a st
 /// library model's any more.
 pub(super) fn is_cut(u: &FixtureUse, fitted: Option<&str>, body: &str) -> bool {
     u.config.cut.is_some() && !u.idle && u.at.is_none() && jaws_of(u, fitted).contains(&body)
+}
+
+/// Whether `solid` of `solids` is a soft jaw of `setup`, cut to the part or changed in the design.
+pub(super) fn is_cut_jaw(setup: &Setup, solids: &FixtureSolids, solid: &FixtureSolid) -> bool {
+    let fitted = solids.fitted.iter().find(|(f, _)| *f == solid.fixture).map(|(_, j)| j.as_str());
+    let Some(u) = setup.workholding.iter().find(|u| u.use_id() == solid.fixture) else { return false };
+    if super::manufacture_soft_jaw_piece::changed(u) {
+        super::manufacture_soft_jaw_piece::is_changed_jaw(&solid.body)
+    } else {
+        is_cut(u, fitted, &solid.body)
+    }
 }
 
 /// A cut that failed or left nothing leaves its fixture out of the check and the drawing, with why:
@@ -335,11 +346,9 @@ pub(super) fn pockets(solids: &FixtureSolids, setup: &Setup, held: &Held, cancel
     let Ok(bodies) = in_wcs(setup, held) else { return out };
     for u in &setup.workholding {
         let id = u.use_id();
-        let fitted = solids.fitted.iter().find(|(f, _)| f == id).map(|(_, j)| j.as_str());
         let Some(Ok(tools)) = u.config.cut.map(|cut| cutters(&bodies, cut)) else { continue };
         let changed = super::manufacture_soft_jaw_piece::changed(u);
-        let is_jaw = |body: &str| if changed { super::manufacture_soft_jaw_piece::is_changed_jaw(body) } else { is_cut(u, fitted, body) };
-        for s in solids.solids.iter().filter(|s| s.fixture == id && is_jaw(&s.body)) {
+        for s in solids.solids.iter().filter(|s| s.fixture == id && is_cut_jaw(setup, solids, s)) {
             if cancel() {
                 return out;
             }

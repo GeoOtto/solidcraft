@@ -36,7 +36,7 @@ fn with_advice(why: String, press: &str) -> String {
     if why == GONE { format!("{why}: open the setup and press \"{press}\" on it") } else { why }
 }
 
-/// How many pieces' bodies are kept between calls.
+/// How many pieces' bodies are kept between calls, more when a design has more pieces ([`follow`]).
 const KEPT: usize = 32;
 
 /// A piece's bodies as they were read, kept under a name made of their geometry.
@@ -135,9 +135,6 @@ pub(super) fn keep(bodies: Vec<Body>) -> std::result::Result<(String, Arc<StepIm
     let import = Arc::new(as_model(&bodies));
     if let Ok(mut kept) = PIECES.lock() {
         kept.push(Kept { bodies, digest: digest.clone(), import: import.clone() });
-        if kept.len() > KEPT {
-            kept.remove(0);
-        }
     }
     Ok((digest, import))
 }
@@ -173,11 +170,11 @@ pub fn piece_now(s: &Session, piece: &DesignPiece) -> PieceNow {
     }
 }
 
-/// Whether `piece`'s component shows in the design now, with any of its bodies.
-pub fn piece_shows(s: &Session, piece: &DesignPiece) -> bool {
+/// The names of the bodies in `piece`'s component.
+pub fn piece_bodies(s: &Session, piece: &DesignPiece) -> Vec<String> {
     let st = s.model.state();
     let owners = s.doc.model_body_components(&st);
-    st.bodies.iter().zip(owners).any(|(b, o)| o == piece.component && s.body_visible(&b.name))
+    st.bodies.iter().zip(owners).filter(|(_, o)| *o == piece.component).map(|(b, _)| b.name.clone()).collect()
 }
 
 /// [`piece_now`]'s answer.
@@ -203,6 +200,12 @@ pub(crate) fn kept(model: &ModelRef) -> Option<std::result::Result<Arc<StepImpor
 /// What a person's change means for the setup goes in its findings: that the piece is not the
 /// library's any more, and a face the setup stands something on that is gone.
 pub(crate) fn follow(s: &Session, setup: &mut Setup) {
+    // Room for each of the design's pieces as it is and as it was, so none a check is reading goes.
+    let pieces = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).flat_map(pieces_of).count();
+    if let Ok(mut kept) = PIECES.lock() {
+        let over = kept.len().saturating_sub(KEPT.max(4 * pieces));
+        kept.drain(..over);
+    }
     setup.findings.retain(|f| !matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceFaceGone { .. }));
     let stood_on: Vec<(String, u32)> =
         setup.workholding.iter().filter_map(|u| u.config.on.as_ref()).map(|m| (m.fixture.clone(), m.station)).collect();

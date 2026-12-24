@@ -267,3 +267,29 @@ fn a_plate_in_a_rolled_back_timeline_is_not_checked_until_it_is_rolled_on() {
     s.refresh();
     assert!(checked(&s, &setup, Some(dir.path())).0.unchecked.is_empty());
 }
+
+/// What toolpaths keep clear of is the plate as it is in the design, not the library's: metal
+/// added is kept clear of, and metal taken off is not.
+#[test]
+fn toolpaths_keep_clear_of_the_plate_as_it_was_changed() {
+    use super::super::manufacture_fixture_keepout::{SAME_FRAME, fixture_keepout};
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let id = component(&s, &setup);
+    let ends = |s: &Session| {
+        let now = manufacture_stock_joint::follow(s, s.doc.manufacture.setup(&setup).unwrap()).into_owned();
+        let out = fixture_keepout(&now, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+        assert!(out.unchecked.is_empty(), "{:?}", out.unchecked);
+        let most = |k: usize| out.boxes.iter().map(|b| b.max[k]).fold(f64::MIN, f64::max);
+        [most(0), most(2)]
+    };
+    let near = |a: [f64; 2], b: [f64; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+    let library = ends(&s);
+    run(&mut s, "component.activate", json!({"component": id}));
+    let body = bodies_named(&s, id).remove(0);
+    let end = json!({"length": 2.0 * IN, "width": 8.0 * IN, "height": 4.0 * IN, "corner": [3.0 * IN, -4.0 * IN, -IN], "operation": "cut", "targets": [body]});
+    run(&mut s, "solid.box", end);
+    assert!(near(ends(&s), [library[0] - IN, library[1]]), "{:?} against {library:?}", ends(&s));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 20, "corner": [0, 0, 1.5 * IN], "operation": "new", "body_name": "Clamp"}));
+    assert!(near(ends(&s), [library[0] - IN, library[1] + 20.0]), "{:?} against {library:?}", ends(&s));
+}

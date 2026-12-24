@@ -97,30 +97,55 @@ pub(super) fn settle(cmd: &str, s: &mut Session, setup: &Setup, u: &FixtureUse, 
     let Some((cut, opening)) = cut_now(s, setup, u) else { return Ok(()) };
     let Some(text) = step_of(&cut) else { return Ok(()) };
     let feature = u.jaws.as_ref().and_then(|j| import_of(s, j.component));
-    let component = match (&u.jaws, feature) {
-        // The same cut, open as it was: nothing to do.
-        (Some(jaws), Some((_, was))) if *was == *text && jaws.opening == Some(opening) => return Ok(()),
-        (Some(jaws), Some((feature, _))) if bodies_in(s, feature) == cut.len() => {
-            let id = jaws.component;
-            let mut doc = (*s.doc).clone();
-            if let Some(f) = doc.feature_mut(feature)
-                && let FeatureKind::Import { step, records, .. } = &mut f.kind
-            {
-                (*step, *records) = (Arc::from(text.as_str()), None);
+    // The same cut, open as it was: nothing to do.
+    if u.jaws.as_ref().is_some_and(|j| j.opening == Some(opening)) && feature.as_ref().is_some_and(|(_, was)| **was == *text) {
+        return Ok(());
+    }
+    // Typed work is never refused over the jaws' component: when it can't be made, the setup is
+    // saved with the jaws it had, which the checks go on cutting from the blank.
+    let Some(jaws) = or_as_it_was(s, |s| {
+        let component = match (&u.jaws, feature) {
+            (Some(jaws), Some((feature, _))) if bodies_in(s, feature) == cut.len() => {
+                write(s, feature, &text);
+                jaws.component
             }
-            s.set_doc(doc);
-            s.refresh();
-            id
-        }
-        _ => {
-            let new = in_the_design_itself(s, |s| bring_in(s, setup, u, &cut, &text, at))?;
-            set(s, None)?;
-            take_out(s, std::slice::from_ref(u));
-            new
-        }
+            _ => in_the_design_itself(s, |s| bring_in(s, setup, u, cut.len(), &text, at)).ok()?,
+        };
+        let (made, _) = bodies_of(s, component).and_then(keep).ok()?;
+        Some(DesignPiece { component, made, opening: Some(opening), read: None })
+    }) else {
+        return Ok(());
     };
-    let Ok((made, _)) = bodies_of(s, component).and_then(keep) else { return Err(bad(cmd, "the soft jaws did not come in as a component")) };
-    set(s, Some(DesignPiece { component, made, opening: Some(opening), read: None }))
+    let new = u.jaws.as_ref().is_none_or(|was| was.component != jaws.component);
+    set(s, Some(jaws))?;
+    if new {
+        take_out(s, std::slice::from_ref(u));
+    }
+    Ok(())
+}
+
+/// What `make` made; when it made nothing, the design is as it was before the try.
+fn or_as_it_was<T>(s: &mut Session, make: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
+    let (doc, visibility) = (s.doc.clone(), s.visibility.clone());
+    let made = make(s);
+    if made.is_none() {
+        s.visibility = visibility;
+        s.set_doc((*doc).clone());
+        s.refresh();
+    }
+    made
+}
+
+/// Puts `text` in the import `feature` for what it had.
+fn write(s: &mut Session, feature: u64, text: &str) {
+    let mut doc = (*s.doc).clone();
+    if let Some(f) = doc.feature_mut(feature)
+        && let FeatureKind::Import { step, records, .. } = &mut f.kind
+    {
+        (*step, *records) = (Arc::from(text), None);
+    }
+    s.set_doc(doc);
+    s.refresh();
 }
 
 /// The jaws of `u` cut to the part as it is now, in the vise's own frame, and how far it is open.
@@ -170,7 +195,7 @@ fn bodies_in(s: &Session, id: u64) -> usize {
 }
 
 /// A new component, named for the part, of the jaws in `text`, standing at `at` and hidden.
-fn bring_in(s: &mut Session, setup: &Setup, u: &FixtureUse, cut: &[Body], text: &str, at: [[f64; 4]; 4]) -> Result<u64> {
+fn bring_in(s: &mut Session, setup: &Setup, u: &FixtureUse, count: usize, text: &str, at: [[f64; 4]; 4]) -> Result<u64> {
     const CMD: &str = "cam.setup.update";
     let part = setup.part_bodies.first().map_or(u.def.name.as_str(), String::as_str);
     let mut doc = (*s.doc).clone();
@@ -183,7 +208,7 @@ fn bring_in(s: &mut Session, setup: &Setup, u: &FixtureUse, cut: &[Body], text: 
         o.transform = at;
     }
     let mut names: Vec<String> = Vec::new();
-    for _ in cut {
+    for _ in 0..count {
         let taken = |n: &str| s.model.state().body(n).is_some() || names.iter().any(|x| x == n);
         let wanted = format!("{part} soft jaw");
         names.push(if taken(&wanted) { solidcraft_doc::copy_name(&wanted, taken) } else { wanted });

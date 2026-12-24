@@ -13,7 +13,7 @@
 //! in the design" ticks pick those bodies (`fixture_bodies`), which are then never part of the part.
 
 use serde_json::{Value, json};
-use solidcraft_engine::cmd::manufacture_fixture_piece::{PieceNow, piece_now};
+use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
@@ -974,8 +974,8 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let was_hidden = hidden;
     let on_table = crate::manufacture_on_machine::on_the_table(doc, f, i);
     // What a person did to a piece that is a component of the design.
-    let changed = f.uses.get(i).and_then(|u| u.piece.as_ref()).map(|p| piece_now(&app.session, p)).filter(|now| *now != PieceNow::AsInLibrary);
-    let jaws_changed = f.uses.get(i).and_then(|u| u.jaws.as_ref()).map(|p| piece_now(&app.session, p)).filter(|now| *now != PieceNow::AsInLibrary);
+    let changed = f.uses.get(i).and_then(|u| u.piece.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
+    let jaws_changed = f.uses.get(i).and_then(|u| u.jaws.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u, stock_height);
     let remove = card_head(ui, u, on_name.as_deref(), &mut hidden);

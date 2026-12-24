@@ -238,3 +238,28 @@ fn only_a_change_to_the_jaws_puts_a_toolpath_out_of_date_and_their_pocket_stays_
     assert_ne!(key(&s), before);
     assert_eq!(pockets(&s), 2);
 }
+
+#[test]
+fn jaws_that_cant_be_made_dont_stop_the_setup_from_being_saved() {
+    let (_dir, mut s, setup) = job();
+    let piece = jaws(&s, &setup);
+    // The library's folder away: the jaws can't be cut again, and those there stay.
+    let folder = s.cam_fixture_folder.take();
+    let mut u = the_use(&s, &setup);
+    u.config.cut.as_mut().unwrap().into = 7.0;
+    save(&mut s, &setup, &u);
+    assert_eq!(the_use(&s, &setup).config.cut.unwrap().into, 7.0);
+    assert_eq!(jaws(&s, &setup), piece);
+    s.cam_fixture_folder = folder;
+    save(&mut s, &setup, &u);
+    assert!((metal(&s, piece.component) - 2.0 * (JAW - 4200.0)).abs() < 1e-3, "the next save makes them");
+    // A try that fails half way leaves nothing of itself.
+    let before = (s.doc.clone(), s.visibility.clone());
+    let none: Option<()> = or_as_it_was(&mut s, |s| {
+        run(s, "solid.box", json!({"length": 5, "width": 5, "height": 5, "operation": "new", "body_name": "Half made"}));
+        run(s, "browser.visibility", json!({"items": ["Half made"], "visible": false}));
+        None
+    });
+    assert!(none.is_none() && s.model.state().body("Half made").is_none());
+    assert_eq!((s.doc.features.len(), &s.visibility.hidden_bodies), (before.0.features.len(), &before.1.hidden_bodies));
+}
