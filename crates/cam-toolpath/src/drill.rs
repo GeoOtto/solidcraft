@@ -106,10 +106,10 @@ pub fn extra_depth(cycle: DrillCycle, tip_through: bool, break_through: f64, too
 /// - a hole whose floor is above `stock_bottom` and whose `open_depth` is less than `extra`:
 ///   the cycle goes on into the part under the floor. At the hole's floor; when some air runs
 ///   on under it, the note says how deep it is.
-/// - else a cycle bottom below `stock_bottom` with no workholding modelled (`has_workholding`
-///   false): it drills through into what is under the part, and nothing under it is modelled.
-///   At the cycle's bottom.
-pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workholding: bool) -> Vec<Finding> {
+///
+/// Out through the stock's bottom says nothing: whoever made the setup knows what is under the part
+/// (George, 2026-12-24). A fixture that is in the setup and is hit there has its own finding.
+pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64) -> Vec<Finding> {
     let mut found = Vec::new();
     // A flat-bottom (180°) tool's point length rounds to a hair above 0: not deeper.
     if extra <= THROUGH_TOL {
@@ -117,7 +117,6 @@ pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workh
     }
     for h in holes {
         let floor = h.top - h.depth;
-        let bottom = floor - extra;
         let open = if h.open_depth.is_finite() { h.open_depth.max(0.0) } else { 0.0 };
         if floor > stock_bottom + THROUGH_TOL && extra > open + THROUGH_TOL {
             let kind = if open > THROUGH_TOL {
@@ -126,12 +125,6 @@ pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64, has_workh
                 FindingKind::note("Drilled {} past the floor of a blind hole", &[extra])
             };
             found.push(Finding { at: [h.at.x, h.at.y, floor], kind });
-        } else if bottom < stock_bottom - THROUGH_TOL && !has_workholding {
-            let through = stock_bottom - bottom;
-            found.push(Finding {
-                at: [h.at.x, h.at.y, bottom],
-                kind: FindingKind::note("Drills {} through the bottom of the stock; nothing under the part is modelled", &[through]),
-            });
         }
     }
     found

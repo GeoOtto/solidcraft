@@ -738,6 +738,13 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 length(*modelled, units, true)
             ),
         ),
+        FindingKind::DrillsIntoFixture { fixture, depth } => (
+            "drills_into_fixture",
+            format!("The drill goes {} into {fixture} {place}: stop it higher or move the fixture", length(*depth, units, true)),
+        ),
+        FindingKind::FixtureBlocked { fixture, length: run } if *run <= 0.0 => {
+            ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place}"))
+        }
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
         }

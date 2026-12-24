@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam.finding.drills_into_fixture": "The drill goes {depth} into {fixture} here. Stop it higher, or move the fixture.",
+    "ui.cam.finding.fixture_in_the_way": "{fixture} is in the way here: this is not cut."
+  },
+  "ar": {
+    "ui.cam.finding.drills_into_fixture": "يدخل المثقاب {depth} في {fixture} هنا. أوقفه أعلى أو حرّك المثبّت.",
+    "ui.cam.finding.fixture_in_the_way": "{fixture} يعترض الطريق هنا: لم يُقطع هذا."
+  },
+  "de": {
+    "ui.cam.finding.drills_into_fixture": "Der Bohrer geht hier {depth} in {fixture} hinein. Höher anhalten oder das Spannmittel versetzen.",
+    "ui.cam.finding.fixture_in_the_way": "{fixture} ist hier im Weg: dies wird nicht bearbeitet."
+  },
+  "he": {
+    "ui.cam.finding.drills_into_fixture": "המקדח נכנס כאן {depth} לתוך {fixture}. עצרו אותו גבוה יותר או הזיזו את המתקן.",
+    "ui.cam.finding.fixture_in_the_way": "{fixture} מפריע כאן: זה לא נחתך."
+  },
+  "ja": {
+    "ui.cam.finding.drills_into_fixture": "ドリルがここで {fixture} に {depth} 入り込みます。もっと上で止めるか、治具を動かしてください。",
+    "ui.cam.finding.fixture_in_the_way": "ここは {fixture} が邪魔なため、切削されません。"
+  },
+  "ko": {
+    "ui.cam.finding.drills_into_fixture": "드릴이 여기서 {fixture} 안으로 {depth} 들어갑니다. 더 위에서 멈추거나 고정구를 옮기세요.",
+    "ui.cam.finding.fixture_in_the_way": "여기는 {fixture}이(가) 방해되어 가공하지 않습니다."
+  },
+  "vi": {
+    "ui.cam.finding.drills_into_fixture": "Mũi khoan đi vào {fixture} {depth} ở đây. Hãy dừng cao hơn hoặc dời đồ gá.",
+    "ui.cam.finding.fixture_in_the_way": "{fixture} cản đường ở đây: chỗ này không được cắt."
+  },
+  "zh": {
+    "ui.cam.finding.drills_into_fixture": "钻头在此处会钻入 {fixture} {depth}。请让它停得更高，或移动夹具。",
+    "ui.cam.finding.fixture_in_the_way": "{fixture} 在此处挡路：此处不切削。"
+  }
+}
