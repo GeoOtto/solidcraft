@@ -96,10 +96,10 @@ pub struct ManufactureWindow {
     opened: bool,
     /// How many operations the last Generate's Stop left unmade.
     pub(crate) stopped: usize,
-    /// The design's revision when Stop was last pressed on a toolpath being made: nothing is
+    /// The design and its revision when Stop was last pressed on a toolpath being made: nothing is
     /// made by itself until the design changes or a Generate is asked for (a toolpath started
     /// again 26 s after George's Stop, 2026-12-23).
-    pub(crate) stop_held: Option<u64>,
+    pub(crate) stop_held: Option<(u64, u64)>,
     /// A Generate asked from a menu, started on the worker once none is being made.
     pub(crate) queued_generate: Option<Value>,
     /// The open operation form's toolpath, made while it is open.
@@ -902,7 +902,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         // Stop is for the Generate waiting behind this one too, not just the one in hand.
         if job.take_press() {
             w.queued_generate = None;
-            w.stop_held = Some(app.session.doc_revision());
+            w.stop_held = Some((app.session.uid, app.session.doc_revision()));
         }
         if job.stopping() {
             // Looked at again soon, so one that doesn't hear the Stop is let go on time.
@@ -968,7 +968,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             // (Verify Vera): one a person asked for is never left out with nothing said.
             // One waiting behind another Generate stays until that one has started.
             let asks = !w.live_on;
-            let held = w.stop_held == Some(app.session.doc_revision());
+            let held = w.stop_held == Some((app.session.uid, app.session.doc_revision()));
             if let Some(op) = w.live.took_over.take_if(|_| !(held || asks && w.queued_generate.is_some())) {
                 w.live_saved = crate::manufacture_live::Saved::default();
                 if asks && app.session.doc.manufacture.find_operation(&op).is_some() {
@@ -1018,7 +1018,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if w.live_on
         && w.generating.is_none()
-        && w.stop_held != Some(revision)
+        && w.stop_held != Some((app.session.uid, revision))
         && fixture_files_ready(&app.session)
         && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time))
     {
@@ -1152,7 +1152,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     if let Some(Form::Operation(f)) = &w.form {
         let mut lines = w.live.lines(&app.session.doc);
         lines.extend(f.no_depth(&app.session.doc).map(|words| crate::manufacture_warnings::Line::words(words, false)));
-        checks = w.live.checks(ui.ctx(), &lines);
+        checks = w.live.checks(ui.ctx(), &lines, crate::length_input::unit(&app.session.doc));
         // Opened and unchanged while a Generate makes it: that one's progress.
         if checks.as_ref().is_none_or(|c| c.then != Then::Stop && c.tone != ui_kit::StatusTone::Error)
             && let (Some(job), Some(op)) = (&w.generating, f.editing.as_deref())
@@ -1198,7 +1198,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         // A slow toolpath need not be waited for.
         Some(Then::Stop) => {
             w.live.stop();
-            w.stop_held = Some(app.session.doc_revision());
+            w.stop_held = Some((app.session.uid, app.session.doc_revision()));
         }
         Some(Then::Show) => crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Draft),
         Some(Then::Nothing) | None => {}
@@ -1449,6 +1449,9 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
             if job.stopping() {
                 // For the moment it takes the worker to hear it, or the window to let it go.
                 ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
+            } else if job.held() {
+                // Not "0%": it says what it waits for.
+                ui_kit::text(ui, tr!("ui.cam.generate_held"), ui_kit::Text::Note("cam_generating"));
             } else if !now.working.is_empty() {
                 let line = crate::manufacture_generate::progress_text(&now, name);
                 let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
@@ -1841,6 +1844,7 @@ fn program_view(
     if matches!(&w.pick, Some(Pick::Operation(o)) if !order.contains(&o.as_str())) {
         w.pick = (!w.also.is_empty()).then(|| Pick::Operation(w.also.remove(0)));
     }
+    let made = crate::manufacture_toolpath_view::Made::of(app);
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
@@ -1850,7 +1854,7 @@ fn program_view(
         let mut eye = was;
         let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, Some(&mut eye));
         // Hovering a row says how long its toolpaths took to generate (a setup: all of its).
-        let row = match crate::manufacture_toolpath_view::generated_in(app, &ops) {
+        let row = match made.generated_in(&ops) {
             Some(took) => row.on_hover_text(took),
             None => row,
         };
@@ -1921,10 +1925,11 @@ fn program_view(
                 label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
             }
             let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
-            if !suppressed {
+            // No mark on one that cuts nothing: a green check would read as done.
+            if !suppressed && !made.cuts_nothing(&oid) {
                 check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
             }
-            let row = match crate::manufacture_toolpath_view::generated_in(app, &[oid.as_str()]) {
+            let row = match made.generated_in(&[oid.as_str()]) {
                 Some(took) if state.is_none() => row.on_hover_text(took),
                 _ => row,
             };

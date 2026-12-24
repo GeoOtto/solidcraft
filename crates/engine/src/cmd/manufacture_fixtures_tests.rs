@@ -155,10 +155,9 @@ fn parallels_asked_for_in_the_setup_come_back_as_boxes() {
     assert!((placed["fixtures"][0]["grip"].as_f64().unwrap() - 15.0).abs() < 1e-9, "{placed}");
     assert_eq!(placed["parallels"][0], json!({"fixture": "vise", "min": [0.0, 0.0, -55.0], "max": [60.0, 3.0, -30.0]}));
     assert_eq!(placed["parallels"][1], json!({"fixture": "vise", "min": [0.0, 44.0, -55.0], "max": [60.0, 50.0, -30.0]}));
-    // Taller than the jaws, or with a grip typed as well: refused, nothing changed.
+    // With a grip typed as well, or too thick to fit between the jaws: refused, nothing changed.
     let before = s.doc.manufacture.clone();
     for config in [
-        json!({"parallels": {"height": 45.0, "fixed_thickness": 3.0, "moving_thickness": 6.0}}),
         json!({"grip": 10.0, "parallels": {"height": 25.0, "fixed_thickness": 3.0, "moving_thickness": 6.0}}),
         json!({"parallels": {"height": 25.0, "fixed_thickness": 30.0, "moving_thickness": 30.0}}),
     ] {
@@ -167,6 +166,12 @@ fn parallels_asked_for_in_the_setup_come_back_as_boxes() {
         assert!(s.execute("cam.setup.update", &json!({"setup": setup, "workholding": [u]})).is_err());
         assert_eq!(s.doc.manufacture, before);
     }
+    // Taller than the jaws: placed all the same, and said (it was refused until 2026-12-24).
+    use_["config"]["parallels"]["height"] = json!(45.0);
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": [use_]}));
+    let placed = run(&mut s, "cam.setup.placement", json!({"setup": setup}));
+    let found: Vec<&str> = placed["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str()).collect();
+    assert!(found.contains(&"parallels_above_jaws"), "{placed}");
 }
 
 #[test]

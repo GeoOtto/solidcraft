@@ -245,6 +245,7 @@ fn comparison_frame(scene: GpuScene, cam: &Camera, width: u32, height: u32, key:
         moving: None,
         motions: Default::default(),
         ground: None,
+        play: None,
     }
 }
 

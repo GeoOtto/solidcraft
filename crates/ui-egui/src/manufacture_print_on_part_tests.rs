@@ -89,3 +89,20 @@ fn the_button_lays_the_views_and_the_slider_moves_them_before_it_lets_go() {
     let _ = std::fs::remove_dir_all(folder);
     manufacture_print_rows::close(&mut h.app);
 }
+
+#[test]
+fn a_print_being_worked_on_is_not_laid_until_that_is_done() {
+    let (mut h, plane, folder) = plate_with_print("busy");
+    // Something else is being done to it, with the step box's Stop its own.
+    let other = manufacture_print_rows::start_work(PrintStep::Tagging);
+    ask(Ask::Lay { plane });
+    h.frames(2);
+    assert!(LAYING.with(|l| l.borrow().is_none()) && laid(&h.app, plane).is_empty());
+    assert!(manufacture_print_rows::working() && other.step() == PrintStep::Tagging && !other.stopped());
+    manufacture_print_rows::end_work();
+    ask(Ask::Lay { plane });
+    settle(&mut h);
+    assert_eq!(laid(&h.app, plane).len(), 2, "{:?}", h.app.status);
+    assert!(!manufacture_print_rows::working());
+    let _ = std::fs::remove_dir_all(folder);
+}

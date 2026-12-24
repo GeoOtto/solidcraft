@@ -148,17 +148,17 @@ fn an_operation_says_how_long_its_toolpath_took_to_generate() {
     assert_eq!(time_text(72.4), "1 min 12 s");
     assert_eq!(time_text(f64::NAN), "0.00 s");
     let mut h = Harness::new();
-    assert!(generated_in(&h.app, &["none"]).is_none(), "nothing generated, no time");
+    assert!(Made::of(&h.app).generated_in(&["none"]).is_none(), "nothing generated, no time");
     let op = generated(&mut h);
     let took = generate_time(&h.app, &op).expect("a generated operation keeps its time");
     assert!(took > 0.0);
-    assert_eq!(generated_in(&h.app, &[op.as_str()]), Some(tr!("ui.cam.generated_in", time = &time_text(took)).to_string()));
+    assert_eq!(Made::of(&h.app).generated_in(&[op.as_str()]), Some(tr!("ui.cam.generated_in", time = &time_text(took)).to_string()));
     // Generated again with nothing changed, it keeps the time it was made in.
     h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
     assert_eq!(generate_time(&h.app, &op), Some(took));
     // Edited, its old toolpath and its time are gone until it is generated again.
     h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
-    assert!(generated_in(&h.app, &[op.as_str()]).is_none());
+    assert!(Made::of(&h.app).generated_in(&[op.as_str()]).is_none());
 }
 
 #[test]

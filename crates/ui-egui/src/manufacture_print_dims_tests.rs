@@ -52,12 +52,46 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
     h.frames(1);
     let tile = Rect::from_center_size(PLATE_CENTRE, vec2(100.0, 100.0));
     DRAWN.with(|d| *d.borrow_mut() = vec![(tile, keys[0], square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
-    assert!(!click(&h.app, pos2(40.0, 40.0)) && click(&h.app, PLATE_CENTRE));
+    let none = egui::Modifiers::NONE;
+    // Not while a form picks on the model, nor with a key held that adds to the selection.
+    h.app.start("cam.setup.create");
+    h.frames(1);
+    assert!(crate::manufacture_window::form_open(&h.app) && !click(&h.app, PLATE_CENTRE, none));
+    crate::manufacture_window::close_form(&mut h.app);
+    assert!(!click(&h.app, PLATE_CENTRE, egui::Modifiers::CTRL) && !click(&h.app, PLATE_CENTRE, egui::Modifiers::SHIFT));
+    assert!(!click(&h.app, pos2(40.0, 40.0), none));
+    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, keys[0], square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
+    assert!(click(&h.app, PLATE_CENTRE, none));
     h.frames(3);
     assert!(manufacture_print_rows::open(&h.app));
     assert_eq!(manufacture_print_rows::row_open(&h.app), Some(keys[0]));
     assert!(clicked().is_none(), "a click is told once");
     manufacture_print_rows::close(&mut h.app);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_dimension_the_model_no_longer_agrees_with_is_wrong_under_a_laid_view_too() {
+    let (mut h, plane, folder) = plate_with_print("wrong");
+    let accepted = h.app.run("print.accept", json!({"plane": plane, "confirmed": true})).unwrap();
+    assert_eq!(accepted["accepted"].as_array().map(Vec::len), Some(2), "{accepted}");
+    ask(Ask::Lay { plane });
+    settle(&mut h);
+    h.frames(2);
+    let wrong = |app: &SolveApp| -> Vec<Option<bool>> {
+        known(app, |k| {
+            assert!(k.dims.iter().all(|d| d.on_view.is_some()), "both sizes lie on a view");
+            k.dims.iter().map(|d| crate::model_annotations::wrong_now(app, d.annotation.as_ref().unwrap())).collect()
+        })
+    };
+    assert_eq!(wrong(&h.app), [Some(false); 2]);
+    // The plate made longer: its length is outside the limits accepted, its height is not.
+    let plate = h.app.session.doc.features.first().unwrap().id;
+    h.app.run("timeline.edit", json!({"feature": plate, "set": {"length": 80.0}})).unwrap();
+    h.frames(2);
+    let mut after = wrong(&h.app);
+    after.sort();
+    assert_eq!(after, [Some(false), Some(true)]);
     let _ = std::fs::remove_dir_all(folder);
 }
 
@@ -75,7 +109,8 @@ fn the_other_unit_keeps_the_prints_precision() {
     let of = |text: &str, mm: f64, unit: &str| other_unit("linear", mm, text, unit);
     assert_eq!(of("2.000", 50.8, "in").as_deref(), Some("[50.80]"));
     assert_eq!(of(".5", 12.7, "in").as_deref(), Some("[12.7]"));
-    assert_eq!(of("42.0", 42.0, "mm").as_deref(), Some("[1.65]"));
+    assert_eq!(of("42.0", 42.0, "mm").as_deref(), Some("[1.6535]"));
+    assert_eq!(of("42", 42.0, "mm").as_deref(), Some("[1.654]"));
     // One that gives both already, and one that is no length.
     assert_eq!(of("2.000 [50.80]", 50.8, "in"), None);
     assert_eq!(other_unit("angle", 30.0, "30°", "in"), None);

@@ -179,7 +179,7 @@ pub(crate) fn end_work_stopped(app: &mut SolveApp) -> bool {
 }
 
 /// Whether print work is running.
-fn working() -> bool {
+pub(crate) fn working() -> bool {
     WORK.with(|w| w.borrow().is_some())
 }
 
@@ -349,6 +349,11 @@ pub(crate) fn keep_print_pdf(app: &SolveApp, plane: u64, path: String) {
 /// The (plane, balloon) under the pointer in the list or on the print beside it.
 pub(crate) fn row_under_pointer(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.row.or(k.linked)))
+}
+
+/// Whether "Point at face" waits for a face of the model.
+pub(crate) fn pointing(app: &SolveApp) -> bool {
+    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && k.pointing.is_some()))
 }
 
 /// The (plane, balloon) whose line is open in the list.

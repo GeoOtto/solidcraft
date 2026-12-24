@@ -565,6 +565,7 @@ mod tests {
             moving: None,
             motions: Default::default(),
             ground: None,
+            play: None,
             occlusion: false,
             coarse_lod_px: None,
             edge_px: crate::view::EDGE_PX,

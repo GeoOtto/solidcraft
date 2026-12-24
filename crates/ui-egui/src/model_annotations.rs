@@ -24,6 +24,7 @@ use cad_values::{Vec2, Vec3};
 use egui::{Pos2, Rect, Stroke, pos2, vec2};
 use solidcraft_engine::doc::annotations::{AnnotationPlane, ModelControls};
 use solidcraft_engine::doc::drawing::dimension::Status;
+use solidcraft_engine::doc::manufacture_print::PrintAnnotation;
 use solidcraft_engine::doc::{Document, ModelState};
 use solidcraft_engine::drawing_scene;
 use solidcraft_engine::geom::gdt::{self, Style};
@@ -184,6 +185,20 @@ fn worked(app: &SolveApp) -> Arc<Worked> {
     let worked = Arc::new(Worked { all: Arc::new(all), shown, planes: Arc::new(planes) });
     WORKED.with(|c| *c.borrow_mut() = Some((key.0, key.1, worked.clone())));
     worked
+}
+
+/// Whether the model is wrong for annotation `a` as it is now: its geometry is gone, or it is outside
+/// the limits it carries. None for one whose geometry is not looked for (a note; one with no links).
+pub(crate) fn wrong_now(app: &SolveApp, a: &PrintAnnotation) -> Option<bool> {
+    let worked = worked(app);
+    match a {
+        PrintAnnotation::Dimension { plane, constraint } => {
+            let now = worked.planes.iter().find(|v| v.id == *plane)?.now.as_ref()?;
+            Some(now.is_lost(constraint) || now.outside.contains(constraint))
+        }
+        PrintAnnotation::Frame { id } | PrintAnnotation::Datum { id } => worked.all.iter().find(|p| p.id == *id).map(|p| p.lost),
+        PrintAnnotation::Note { .. } | PrintAnnotation::Unknown => None,
+    }
 }
 
 /// Every shown annotation, worked out again only when the design or the model changed.

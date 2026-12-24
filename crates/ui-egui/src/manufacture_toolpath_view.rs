@@ -12,6 +12,8 @@
 //! reads without hue too) from the slowest feed of the shown toolpaths to the fastest, with the
 //! key in the viewport's analysis legend corner. Rapids stay dashed.
 
+use std::collections::HashMap;
+
 use cad_geom::det::DetMath;
 use egui::{Color32, Pos2, Stroke};
 
@@ -657,8 +659,10 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::ScribeLineLeftOut { line, why } => tr!("ui.cam.finding.scribe_line_left_out", line = line, why = why).to_string(),
         // The strategy's own sentence (cam-model `FindingKind::Note`).
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, write),
-        // The strategy's own sentence for an operation that cut nothing.
-        FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write),
+        // The strategy's own sentence for an operation that cut nothing, or not all of it.
+        FindingKind::NotMade { why, lengths } | FindingKind::LeftUncut { why, lengths } => {
+            solidcraft_engine::doc::manufacture::model::note_text(why, lengths, write)
+        }
         FindingKind::ProbeEmptyFixture => tr!("ui.cam.finding.probe_empty_fixture").to_string(),
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
@@ -673,7 +677,9 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
             tr!("ui.cam.finding.drills_into_fixture", fixture = fixture, depth = &write(*depth)).to_string()
         }
         // No length: a hole or a piece of floor.
-        FindingKind::FixtureBlocked { fixture, length } if *length <= 0.0 => tr!("ui.cam.finding.fixture_in_the_way", fixture = fixture).to_string(),
+        FindingKind::FixtureBlocked { fixture, length } | FindingKind::PartBlocked { body: fixture, length } if *length <= 0.0 => {
+            tr!("ui.cam.finding.fixture_in_the_way", fixture = fixture).to_string()
+        }
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
         }
@@ -741,7 +747,7 @@ pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) ->
 }
 
 /// An operation's toolpath status for its row in a tree, drawn in `ui` as one line: why the last
-/// Generate could not make it, else how many warnings its toolpath has, else nothing. True when
+/// Generate could not make it or why it cuts nothing, else how many warnings its toolpath has, else nothing. True when
 /// the line was clicked (pick the operation then); a click on the warnings also opens their list.
 pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
     if let Some(error) = failure(ui.ctx(), operation) {
@@ -751,7 +757,11 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
         return r.interact(egui::Sense::click()).clicked();
     }
     let of = crate::manufacture_warnings::Of::Operation(operation.to_string());
-    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings_of(app, operation)))
+    let findings = findings_of(app, operation);
+    if let Some(why) = crate::manufacture_warnings::why_empty(&findings, crate::length_input::unit(&app.session.doc)) {
+        return crate::manufacture_warnings::summary_words(app, ui, of, &why, true);
+    }
+    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings))
 }
 
 /// The findings of `operation`'s current toolpath as the lines of their list, in the design's
@@ -779,17 +789,36 @@ pub(crate) fn time_text(seconds: f64) -> String {
     }
 }
 
-/// "Generated in 4.2 s" for the operations of `ops` that have a current toolpath: one
-/// operation's time, or a setup's total. None while none of them is generated.
-pub(crate) fn generated_in(app: &SolveApp, ops: &[&str]) -> Option<String> {
-    let times: Vec<f64> =
-        shown_toolpaths(&app.session).into_iter().filter(|tp| ops.contains(&tp.operation.as_str())).map(|tp| tp.generate_time_s).collect();
-    (!times.is_empty()).then(|| tr!("ui.cam.generated_in", time = &time_text(times.iter().sum())).to_string())
+/// What a tree's rows say of the current toolpaths, read once for all of them: how long each took
+/// to make, or that it cuts nothing.
+pub(crate) struct Made(HashMap<String, Option<f64>>);
+
+impl Made {
+    pub(crate) fn of(app: &SolveApp) -> Self {
+        let made = shown_toolpaths(&app.session).into_iter().map(|tp| {
+            let empty = tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
+            (tp.operation, (!empty).then_some(tp.generate_time_s))
+        });
+        Self(made.collect())
+    }
+
+    /// Whether `operation`'s current toolpath was made with nothing in it.
+    pub(crate) fn cuts_nothing(&self, operation: &str) -> bool {
+        self.0.get(operation) == Some(&None)
+    }
+
+    /// "Generated in 4.2 s" for the operations of `ops` that have a current toolpath: one
+    /// operation's time, or a setup's total. None while none of them is generated, and for one
+    /// that cuts nothing: its row says why instead.
+    pub(crate) fn generated_in(&self, ops: &[&str]) -> Option<String> {
+        let times: Vec<f64> = ops.iter().filter_map(|o| self.0.get(*o).copied().flatten()).collect();
+        (!times.is_empty()).then(|| tr!("ui.cam.generated_in", time = &time_text(times.iter().sum())).to_string())
+    }
 }
 
 /// The picked operation's time to generate, a line under the tree. Nothing until generated.
 pub(crate) fn generate_time_line(app: &SolveApp, ui: &mut egui::Ui, operation: &str) {
-    if let Some(text) = generated_in(app, &[operation]) {
+    if let Some(text) = Made::of(app).generated_in(&[operation]) {
         crate::ui_kit::text(ui, &text, crate::ui_kit::Text::Note("cam_generated_in"));
     }
 }

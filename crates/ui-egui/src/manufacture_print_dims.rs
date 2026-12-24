@@ -62,9 +62,9 @@ struct Dim {
     text: String,
     /// Its size in the other unit, `[50.80]`, when the print gives only one.
     other: Option<String>,
-    tag: Color32,
-    /// The model is outside the print's limits.
-    outside: bool,
+    /// Where its line stands, for its tag's colour: its state, and what the match said.
+    state: &'static str,
+    status: Option<String>,
     on_view: Option<OnView>,
     /// The note standing for it, while it waits or once it is accepted as a note.
     note: Option<u64>,
@@ -83,6 +83,8 @@ struct Known {
     revision: u64,
     /// The Browser's Canvases eye was off: no view shows.
     canvases_hidden: bool,
+    /// Sizes were given in the other unit too.
+    dual: bool,
     dims: Vec<Dim>,
     /// What the print's own notes are, all drawn here; and the dimensions and other annotations a
     /// laid view draws.
@@ -164,7 +166,9 @@ pub(crate) fn show(app: &mut SolveApp) {
     }
     let canvases_hidden = app.session.folder_hidden(crate::browser::CANVASES);
     let revision = app.session.revision;
-    if with_known(app, |k| k.revision == revision && k.canvases_hidden == canvases_hidden) == Some(true) {
+    if with_known(app, |k| k.revision == revision && k.canvases_hidden == canvases_hidden && k.dual == app.preferences.dimension_dual_units)
+        == Some(true)
+    {
         return;
     }
     let known = work_out(app, canvases_hidden);
@@ -177,6 +181,7 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
         document: app.session.document_id.clone(),
         revision: app.session.revision,
         canvases_hidden,
+        dual: app.preferences.dimension_dual_units,
         dims: Vec::new(),
         notes: HashSet::new(),
         dimensions: HashSet::new(),
@@ -225,8 +230,8 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                 key: (print.plane, number),
                 other: other.and_then(|z| other_unit(&z.kind, z.nominal?, &kept.text, unit)),
                 text: kept.text.clone(),
-                tag: manufacture_print_rows::state_colour(Some(state), status),
-                outside: status == Some("outside"),
+                state,
+                status: status.map(str::to_owned),
                 on_view,
                 note,
                 annotation,
@@ -261,15 +266,17 @@ fn stands(app: &SolveApp, a: &PrintAnnotation) -> bool {
 }
 
 /// The callout's size in the unit the print does not give, `[50.80]`: to one place fewer in mm
-/// and one more in inches than the print has, as prints that give both do.
+/// and in inches to 3, or 4 when the print has a decimal, so nothing of a metric size is lost.
 fn other_unit(kind: &str, mm: f64, text: &str, unit: &str) -> Option<String> {
     if text.contains('[') || !LENGTHS.contains(&kind) {
         return None;
     }
     let places = text.split_once('.').map(|(_, after)| after.chars().take_while(char::is_ascii_digit).count());
-    let (to, places) = if unit == "mm" { ("in", places.unwrap_or(0) + 1) } else { ("mm", places.unwrap_or(3).saturating_sub(1)) };
-    let places = places.clamp(if to == "in" { 2 } else { 1 }, 5);
-    // Not `length_number`, which never writes an inch size to fewer than 3 places.
+    let (to, places) = match (unit, places) {
+        ("mm", None) => ("in", 3),
+        ("mm", Some(n)) => ("in", (n + 1).clamp(4, 5)),
+        (_, n) => ("mm", n.unwrap_or(3).saturating_sub(1).clamp(1, 5)),
+    };
     Some(format!("[{:.places$}]", mm * crate::prefs::unit_scale(to).0))
 }
 
@@ -329,13 +336,21 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         let t = Tokens::get();
         for ((i, q), at) in drawn.iter().zip(&tags) {
             let Some(dim) = k.dims.get(*i) else { continue };
+            // As the model is now for one accepted, as it was matched for one waiting.
+            let now = dim.annotation.as_ref().and_then(|a| crate::model_annotations::wrong_now(app, a));
+            let wrong = now.unwrap_or_else(|| dim.status.as_deref() == Some("outside"));
             let picked = Some(dim.key) == lit || Some(dim.key) == open;
-            if picked || dim.outside {
+            if picked || wrong {
                 let colour = if picked { t.accent } else { t.error };
                 let fill = if picked { colour.gamma_multiply(0.18) } else { Color32::TRANSPARENT };
                 painter.add(egui::Shape::convex_polygon(q.to_vec(), fill, Stroke::new(if picked { 2.0 } else { 1.2 }, colour)));
             }
-            tag(painter, dim.key.1, *at, if picked { t.accent } else { dim.tag });
+            tag(
+                painter,
+                dim.key.1,
+                *at,
+                if picked { t.accent } else { manufacture_print_rows::state_colour(Some(dim.state), dim.status.as_deref()) },
+            );
             crate::scenario::publish_target(&format!("print_dim:{}", dim.key.1), Rect::from_points(q));
         }
         DRAWN.with(|d| {
@@ -349,8 +364,12 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
 }
 
 /// A click in the view with no tool running: true when it was on a callout, which its line in the
-/// list then shows.
-pub(crate) fn click(app: &SolveApp, p: Pos2) -> bool {
+/// list then shows. Not while a toolpath or setup form, or the list's "Point at face", picks on the
+/// model, nor with a key held that adds to the selection: the click is the model's then.
+pub(crate) fn click(app: &SolveApp, p: Pos2, held: egui::Modifiers) -> bool {
+    if held.shift || held.ctrl || held.command || crate::manufacture_window::form_open(app) || manufacture_print_rows::pointing(app) {
+        return false;
+    }
     let on = DRAWN.with(|d| d.borrow().iter().rev().find(|(tile, _, q)| tile.contains(p) && holds(q, p)).map(|(_, key, _)| *key));
     let Some(key) = on.filter(|_| with_known(app, |_| ()).is_some()) else { return false };
     CLICKED.with(|c| *c.borrow_mut() = Some(key));
