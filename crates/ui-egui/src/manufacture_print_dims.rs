@@ -143,6 +143,7 @@ const ALONG: f64 = 0.999_998;
 
 /// Which way the tool stands, from its tip to the spindle, for the picked toolpath (its own tilt
 /// when it has one), else the picked setup, else the only setup; none with nothing to go by.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn tool_axis(app: &SolveApp) -> Option<Vec3> {
     use crate::manufacture_window::Pick;
     let setups = &app.session.doc.manufacture.setups;
@@ -164,11 +165,14 @@ pub(crate) fn tool_axis(app: &SolveApp) -> Option<Vec3> {
 }
 
 /// The tool's axis while only what is in line with it shows.
+#[cfg(not(target_arch = "wasm32"))]
 fn only_along(app: &SolveApp) -> Option<Vec3> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return tool_axis(app).filter(|_| crate::manufacture_print_on_part::along_tool());
-    #[cfg(target_arch = "wasm32")]
-    return None;
+    tool_axis(app).filter(|_| crate::manufacture_print_on_part::along_tool())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn only_along(_app: &SolveApp) -> Option<Vec3> {
+    None
 }
 
 /// Whether a laid view, not a section, whose front looks along `out` is hidden for not looking down the tool.

@@ -125,24 +125,26 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
         }
     });
     let print = record(app, plane);
-    // Laid by an earlier build, the views only show whole.
-    if print.is_some_and(|r| r.laid.iter().any(|v| v.texts.is_some())) {
-        let on = print.is_some_and(|r| r.print_lines);
-        let chip = ui_kit::choice_chip(ui, "print_on_part:lines", tr!("ui.print_on_part.lines"), on);
-        if tip(chip, tr!("ui.print_on_part.lines_tip")).clicked() {
-            ask(Ask::Edit { params: json!({"plane": plane, "print_lines": !on}) });
+    ui.horizontal_wrapped(|ui| {
+        // Laid by an earlier build, the views only show whole.
+        if print.is_some_and(|r| r.laid.iter().any(|v| v.texts.is_some())) {
+            let on = print.is_some_and(|r| r.print_lines);
+            let chip = ui_kit::choice_chip(ui, "print_on_part:lines", tr!("ui.print_on_part.lines"), on);
+            if tip(chip, tr!("ui.print_on_part.lines_tip")).clicked() {
+                ask(Ask::Edit { params: json!({"plane": plane, "print_lines": !on}) });
+            }
         }
-    }
-    // Only for a design being programmed; with several setups, one is picked first.
-    if !app.session.doc.manufacture.setups.is_empty() {
-        let known = crate::manufacture_print_dims::tool_axis(app).is_some();
-        let chip = ui_kit::choice_chip(ui, "print_on_part:along_tool", tr!("ui.print_on_part.along_tool"), along_tool());
-        let hint = if known { tr!("ui.print_on_part.along_tool_tip") } else { tr!("ui.print_on_part.along_tool_pick") };
-        if tip(chip, hint).clicked() {
-            ALONG_TOOL.with(|a| a.set(!a.get()));
-            ui.ctx().request_repaint();
+        // Only for a design being programmed; with several setups, one is picked first.
+        if !app.session.doc.manufacture.setups.is_empty() {
+            let known = crate::manufacture_print_dims::tool_axis(app).is_some();
+            let chip = ui_kit::choice_chip(ui, "print_on_part:along_tool", tr!("ui.print_on_part.along_tool"), along_tool());
+            let hint = if known { tr!("ui.print_on_part.along_tool_tip") } else { tr!("ui.print_on_part.along_tool_pick") };
+            if tip(chip, hint).clicked() {
+                ALONG_TOOL.with(|a| a.set(!a.get()));
+                ui.ctx().request_repaint();
+            }
         }
-    }
+    });
     // Out to the biggest view's width: far enough to see round the part.
     let most = views.iter().map(|(_, _, c)| c.width).fold(1.0, f64::max);
     let now = views.iter().find_map(|(_, _, c)| solidcraft_engine::cmd::print_view_stands_off(&c.plane)).unwrap_or(0.0);
