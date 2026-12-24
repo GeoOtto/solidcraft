@@ -2378,6 +2378,8 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // The machine's fastest feed caps an adaptive's feed when not cutting.
+    machine_feed(s, setup).map(f64::to_bits).hash(&mut h);
     // What it reads of earlier operations (an inside bore, their drilling cycles): every earlier
     // operation and its tool, more than it reads, never less.
     if reads_earlier(setup, oi) {
@@ -2416,6 +2418,36 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     }
     Some((h.finish(), setup.id.clone()))
 }
+
+/// The fastest the setup's machine feeds, mm/min, when the program says which it is.
+fn machine_feed(s: &Session, setup: &Setup) -> Option<f64> {
+    let id = setup.machine.as_deref()?;
+    let machine = s.doc.manufacture.machines.iter().find(|m| m.id == id)?;
+    Some(machine.max_feed).filter(|f| f.is_finite() && *f > 0.0)
+}
+
+/// `op` with its feed when not cutting no faster than its machine goes, so the toolpath's time is
+/// what the machine takes, and the note saying so when a typed one was cut down.
+fn within_machine_feed(s: &Session, setup: &Setup, op: &Operation, tool: Option<&Tool>) -> Option<(Operation, Option<Finding>)> {
+    if !matches!(
+        &op.kind,
+        OperationKind::ThreeAxis(Strategy::Adaptive2d { .. }) | OperationKind::Positional { strategy: Strategy::Adaptive2d { .. }, .. }
+    ) {
+        return None;
+    }
+    let most = machine_feed(s, setup)?;
+    let asked = solidcraft_cam_toolpath::Feeds::of(op, tool?).ok()?.link;
+    if asked <= most {
+        return None;
+    }
+    let note = op
+        .free_feed
+        .map(|typed| Finding { at: [0.0; 3], kind: FindingKind::Note { text: FREE_FEED_CAPPED_NOTE.into(), lengths: vec![typed, most] } });
+    Some((Operation { free_feed: Some(most), ..op.clone() }, note))
+}
+
+/// Said when a typed feed when not cutting is faster than the setup's machine.
+pub(crate) const FREE_FEED_CAPPED_NOTE: &str = "The feed when not cutting is {} a minute, faster than this machine goes: {} a minute is used";
 
 /// Whether `op` is a Manual NC tool break check.
 fn is_break_check(op: &Operation) -> bool {
@@ -2837,6 +2869,8 @@ fn strategy_toolpath(
     match kept_raw {
         Some((raw, bodies)) => Ok((raw, Vec::new(), Some(bodies))),
         None => {
+            let capped = within_machine_feed(s, setup, op, tool);
+            let op = capped.as_ref().map_or(op, |(o, _)| o);
             // A pick that can't be read is left out and named; the rest is cut.
             let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, tool)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
@@ -2895,6 +2929,7 @@ fn strategy_toolpath(
                 raw.findings.extend(floors_not_cut(st, setup, frame, strategy, tool, &raw));
             }
             raw.findings.extend(left);
+            raw.findings.extend(capped.as_ref().and_then(|(_, note)| note.clone()));
             raw.findings.extend(not_kept);
             raw.findings.extend(named_notes);
             Ok((Arc::new(raw), used, None))

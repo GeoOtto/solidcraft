@@ -22,7 +22,7 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
-use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
+use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance, worked_out_free_feed};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent,
@@ -490,6 +490,10 @@ pub struct OperationForm {
     pub optimal_load: String,
     pub heavy_bite: usize,
     pub from_outside: bool,
+    /// 2D adaptive's feed when not cutting, in the design's unit per minute.
+    pub free_feed: String,
+    /// Whether `free_feed` was typed (or is the shop's default); else it follows the cutting feed.
+    pub free_feed_typed: bool,
     /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
     /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
     /// optional box is left to the thread or the hole.
@@ -786,6 +790,8 @@ impl OperationForm {
             optimal_load: len(1.0),
             heavy_bite: 0,
             from_outside: false,
+            free_feed: String::new(),
+            free_feed_typed: false,
             internal: true,
             thread_series: 0,
             thread: String::new(),
@@ -873,6 +879,10 @@ impl OperationForm {
         self.dwell = trim_number(d.drill_dwell);
         self.rigid = d.rigid_tap;
         self.heavy_bite = usize::from(d.heavy_bite.min(1));
+        self.free_feed_typed = d.free_feed > 0.0;
+        if self.free_feed_typed {
+            self.free_feed = mm_per_min(doc, d.free_feed);
+        }
         self.bore_finish = d.bore_finish_turns.to_string();
         self.spring_pass = d.spring_pass;
         self.slope = deg(d.steep_angle);
@@ -913,6 +923,8 @@ impl OperationForm {
         form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
+        form.free_feed_typed = o.free_feed.is_some();
+        form.free_feed = o.free_feed.map(|f| mm_per_min(doc, f)).unwrap_or_default();
         form.coolant = COOLANTS.iter().position(|c| *c == o.coolant).unwrap_or(0);
         form.compensation = COMPENSATIONS.iter().position(|c| *c == o.compensation).unwrap_or(0);
         let strategy = match &o.kind {
@@ -1331,6 +1343,15 @@ impl OperationForm {
         }
         if let Some(b) = bottom {
             refill(&mut self.bottom, &mut self.filled.bottom, len(b));
+        }
+    }
+
+    /// Show the feed when not cutting the cutting feed works out to, unless one was typed.
+    fn follow_cutting_feed(&mut self, doc: &Document) {
+        if !self.free_feed_typed
+            && let Ok(cutting) = eval_feed(doc, &self.cutting_feed)
+        {
+            self.free_feed = mm_per_min(doc, worked_out_free_feed(cutting));
         }
     }
 
@@ -1825,11 +1846,17 @@ impl OperationForm {
             (rpm, cutting, plunge, COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off))
         };
         let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
+        // 0: worked out from the cutting feed, so it follows it.
+        let free = match self.strategy == StrategyChoice::Adaptive && self.free_feed_typed && self.kept_kind.is_none() {
+            true => feed(&self.free_feed, tr!("ui.cam_op_free_feed").to_string())?,
+            false => 0.0,
+        };
         let mut p = json!({
             "tool": self.tool,
             "spindle_rpm": rpm,
             "cutting_feed": cutting,
             "plunge_feed": plunge,
+            "free_feed": free,
             "coolant": coolant,
             "kind": kind,
         });
@@ -3766,6 +3793,17 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm));
     tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed));
     tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed));
+    if form.strategy == StrategyChoice::Adaptive {
+        // Always a number: a typed one stays, else it follows the cutting feed (Verify Vera).
+        form.follow_cutting_feed(&app.session.doc);
+        let help = match form.free_feed_typed {
+            true => tr!("ui.cam_op_tip_free_feed_typed"),
+            false => tr!("ui.cam_op_tip_free_feed"),
+        };
+        if tip(ui, help, |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_free_feed_unit", unit = &unit), &mut form.free_feed)) {
+            form.free_feed_typed = !form.free_feed.trim().is_empty();
+        }
+    }
     let coolants = [
         tr!("ui.cam_op_coolant_off"),
         tr!("ui.cam_op_coolant_flood"),
