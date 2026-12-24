@@ -3931,14 +3931,25 @@ fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
                 ctx.run_ui(input, |ui| form_content(&mut app, ui)).textures_delta.clear();
             }
             let Some(pic) = solidcraft_ui_registry::rect_of("cam:op-picture") else { continue };
-            let rows = |r: egui::Rect| r.left() >= pic.right() && r.top() >= pic.top() - 1.0 && r.bottom() <= pic.bottom().max(pic.top() + 400.0);
+            // The rows beside the picture; over them, those the picture is just above.
+            let next_to = |r: egui::Rect| r.left() >= pic.right() && r.top() >= pic.top() - 1.0 && r.bottom() <= pic.bottom().max(pic.top() + 400.0);
             let mut any = false;
-            for (name, rect) in solidcraft_ui_registry::rects("dialog:label:").into_iter().filter(|(_, r)| r.is_positive() && rows(*r)) {
-                any = true;
+            for (name, rect) in
+                solidcraft_ui_registry::rects("dialog:label:").into_iter().filter(|(_, r)| r.is_positive() && r.top() >= pic.top() - 1.0)
+            {
+                any |= next_to(rect);
                 let words = name.trim_start_matches("dialog:label:").to_string();
-                let need = ctx.fonts_mut(|f| f.layout_no_wrap(words, egui::FontId::proportional(t.font_label), t.form_ink)).size().x;
-                // The widest column a row gets at any width.
-                if need <= t.form_label_width * 1.6 - t.space_4 && need > rect.width() {
+                let need = ctx
+                    .fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            words,
+                            egui::FontId::proportional(if rect.height() < t.control_height { t.font_small } else { t.font_label }),
+                            t.form_ink,
+                        )
+                    })
+                    .size()
+                    .x;
+                if need + t.form_icon_size + t.space_4 > rect.width() {
                     cut.push(format!("{kind:?} at {width}: {name} has {} of {need}", rect.width()));
                 }
             }
@@ -3977,7 +3988,7 @@ fn narrow_panel_evidence() {
                 solidcraft_ui_registry::clear_handles();
                 let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64 * 0.1), focused: true, events, ..Default::default() };
                 let mut out = ctx.run_ui(input, |ui| {
-                    ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().form_fill);
+                    ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().dialog_bg);
                     form_content(&mut app, ui);
                 });
                 crate::ui_kit::test_textures_update(&mut textures, &out.textures_delta);
