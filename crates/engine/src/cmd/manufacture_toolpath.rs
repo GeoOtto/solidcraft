@@ -206,6 +206,17 @@ impl Frame {
         }
     }
 
+    /// Whether its axes are the design's own, wherever its origin is.
+    pub(crate) fn along_design_axes(&self) -> bool {
+        self.x[0] > 1.0 - 1e-12 && self.z[2] > 1.0 - 1e-12
+    }
+
+    /// A design point as read from this frame's zero: [`Frame::point_in`] with what is only
+    /// rounding taken as 0, so a point at zero never reads "-0.000".
+    pub(crate) fn seen_from_zero(&self, p: Vec3) -> [f64; 3] {
+        self.point_in([p.x, p.y, p.z]).map(|v| if v.abs() < 1e-9 { 0.0 } else { v })
+    }
+
     /// A design point in this frame's coordinates.
     pub(crate) fn point_in(&self, p: [f64; 3]) -> [f64; 3] {
         let d = sub(p, self.origin);
@@ -662,7 +673,10 @@ fn probe_target(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> s
 /// tool axis, whose trace lies on the end sections' edges) or a sloped face (inside its box).
 /// Exact for a body of flat and upright faces (what 2.5D machines); a draft, a fillet or a dome
 /// is taken at its box, larger than it is, never smaller.
-fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Result<Vec<Obstacle>, String> {
+///
+/// The slabs that end at `floor` or below it (a height in `frame`) are left out: each costs two
+/// sections of the body, and a tool that stays above `floor` never meets those.
+fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind, floor: f64) -> std::result::Result<Vec<Obstacle>, String> {
     let all = b.body.edge_faces_and_points();
     let Some((lo, hi)) = span(all.iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))) else {
         return Ok(Vec::new());
@@ -704,9 +718,10 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
     levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-    let mut out = Vec::new();
-    for w in levels.windows(2) {
-        let [bottom, top] = [w[0], w[1]];
+    let slabs: Vec<[f64; 2]> = levels.windows(2).map(|w| [w[0], w[1]]).filter(|[_, top]| *top > floor).collect();
+    // Each slab on its own, so they are read on every core.
+    let read = solidcraft_cam_par::try_map(slabs.len(), |i| -> std::result::Result<_, String> {
+        let Some(&[bottom, top]) = slabs.get(i) else { return Ok(None) };
         // Just inside each end, so a flat face at the level is not cut edge-on.
         let inset = ((top - bottom) * 1e-3).min(1e-3);
         let mut regions = Vec::new();
@@ -715,11 +730,9 @@ fn prisms(frame: &Frame, b: &ModelBody, kind: ObstacleKind) -> std::result::Resu
             regions.extend(resolve::section_regions(&Solidcore, &b.body, &plane).map_err(|e| format!("body {:?}: {e}", b.name))?);
         }
         regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
-        if !regions.is_empty() {
-            out.push(Obstacle { kind, name: b.name.clone(), regions, bottom, top });
-        }
-    }
-    Ok(out)
+        Ok((!regions.is_empty()).then(|| Obstacle { kind, name: b.name.clone(), regions, bottom, top }))
+    })?;
+    Ok(read.into_iter().flatten().collect())
 }
 
 /// The geometry `strategy` cuts, in `frame`, the bodies it was read from, and a red finding for
@@ -732,6 +745,7 @@ fn geometry(
     setup: &Setup,
     frame: &Frame,
     strategy: &Strategy,
+    tool: Option<&Tool>,
 ) -> std::result::Result<(Geometry, Vec<String>, Vec<Finding>), String> {
     let bodies = &setup.part_bodies;
     let mut used = Vec::new();
@@ -924,13 +938,24 @@ fn geometry(
             // Every move of every cycle is checked against the part and the setup's fixture
             // bodies. Fixtures from the fixture library are not read here yet: the simulation
             // checks them on the program.
+            // Only what stands above the lowest the tip goes: the rest is never met. A cycle off
+            // the stock is checked against the stock, not the part, and planned later.
+            let floor = if p.from_stock {
+                None
+            } else {
+                let bands = tool.and_then(|t| solidcraft_cam_toolpath::probe::tool_bands(t).ok());
+                bands.and_then(|bands| solidcraft_cam_toolpath::probe::lowest_tip(&Solidcore, p, &g.probe_targets, &bands))
+            };
+            let floor = floor.unwrap_or(f64::NEG_INFINITY);
             for (names, kind) in [(bodies, ObstacleKind::Part), (&setup.fixture_bodies, ObstacleKind::Fixture)] {
                 for name in names {
                     let Some(b) = st.body(name) else { continue };
                     if b.body.is_mesh() {
                         return Err(format!("body {name:?} is a mesh, which has no exact faces to check a probe against"));
                     }
-                    g.obstacles.extend(prisms(frame, b, kind)?);
+                    if !(p.from_stock && kind == ObstacleKind::Part) {
+                        g.obstacles.extend(prisms(frame, b, kind, floor)?);
+                    }
                     used.push(b.name.clone());
                 }
             }
@@ -1615,6 +1640,23 @@ pub(crate) fn current_toolpath(s: &Session, op_id: &str) -> Option<Arc<Toolpath>
     cached(s, &st, op_id).map(|(t, _)| t)
 }
 
+/// The toolpath of `op_id` as made or kept, before the findings asked afresh at each hand-out. The
+/// same one is given until it is made again, so work kept by toolpath is found again. Stops
+/// ([`STOPPED`]) once `stop` is set.
+pub(super) fn toolpath_as_made(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<Arc<Toolpath>, String> {
+    made_toolpath(s, st, op_id, stop).map(|(t, _, _)| t)
+}
+
+/// [`toolpath_as_made`] when there is a current one; none is made.
+pub(super) fn kept_toolpath(s: &Session, st: &ModelState, op_id: &str) -> Option<Arc<Toolpath>> {
+    cached(s, st, op_id).map(|(t, _)| t)
+}
+
 /// What a setup's toolpaths are now, as one number, for work that follows them (Simulate run in
 /// the background): it changes whenever any of the setup's operations gets a different current
 /// toolpath (made again, edited, added, removed, suppressed or reordered), and it is `None` while
@@ -1682,21 +1724,22 @@ pub(crate) fn toolpath_of(s: &Session, st: &ModelState, op_id: &str) -> std::res
 
 /// A generate's error when its stop was set: the operation is simply not made yet (never kept,
 /// never a finding).
-const STOPPED: &str = "stopped";
+pub(super) const STOPPED: &str = "stopped";
 
-fn stopped(stop: Option<&AtomicBool>) -> bool {
+pub(super) fn stopped(stop: Option<&AtomicBool>) -> bool {
     stop.is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
 /// [`toolpath_of`], stopping ([`STOPPED`]) once `stop` is set.
-fn toolpath_with(
+pub(super) fn toolpath_with(
     s: &Session,
     st: &ModelState,
     op_id: &str,
     stop: Option<&AtomicBool>,
 ) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let (toolpath, stats, reused) = made_toolpath(s, st, op_id, stop)?;
-    Ok((with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_zero_finding(s, op_id, toolpath))), stats, reused))
+    let toolpath = with_original_finding(s, op_id, with_angle_order_finding(s, op_id, with_zero_finding(s, op_id, toolpath)));
+    Ok((super::manufacture_import_compare::with_stock_check(s, st, op_id, toolpath, stop)?, stats, reused))
 }
 
 /// A rebuilt operation's own findings ([`Operation::imported`]): one red line per gap, then what
@@ -1931,7 +1974,7 @@ fn strategy_toolpath(
         Some((raw, bodies)) => Ok((raw, Vec::new(), Some(bodies))),
         None => {
             // A pick that can't be read is left out and named; the rest is cut.
-            let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy)?;
+            let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, tool)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }
@@ -2035,6 +2078,7 @@ fn not_generated(op: &Operation, why: String) -> Toolpath {
         work_plane,
         moves: Vec::new(),
         findings: vec![Finding { at: [0.0; 3], kind: FindingKind::NotMade { why, lengths: Vec::new() } }],
+        control_profile: None,
     }
 }
 
@@ -2110,7 +2154,7 @@ pub(crate) fn asked_chamfer(
             None => 1.0,
         };
         let frame = Frame::of_operation(&setup.wcs, op)?;
-        let (g, _, _) = geometry(st, setup, &frame, strategy)?;
+        let (g, _, _) = geometry(st, setup, &frame, strategy, Some(tool))?;
         let top = match g.top {
             Some(z) => z,
             None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
@@ -2152,9 +2196,7 @@ pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
 /// The first move's end and the tool axis there, in design coordinates.
 fn tool_axis(wcs: &Frame, t: &Toolpath) -> Option<(Vec3, Vec3)> {
     let frame = toolpath_frame(wcs, t);
-    let m = t.moves.iter().find(|m| {
-        !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Section { .. } | solidcraft_doc::manufacture::model::MoveKind::Manual { .. })
-    })?;
+    let m = t.moves.iter().find(|m| !m.kind.is_marker() && !matches!(m.kind, solidcraft_doc::manufacture::model::MoveKind::Manual { .. }))?;
     let at = frame.point_out(m.to);
     let axis = unit(frame.dir_out(m.axis))?;
     Some((Vec3::new(at[0], at[1], at[2]), Vec3::new(axis[0], axis[1], axis[2])))
@@ -2202,6 +2244,21 @@ pub fn wcs_to_design(s: &Session, setup: &str, p: [f64; 3]) -> Option<Vec3> {
     let su = s.doc.manufacture.setup(setup)?;
     let d = Frame::of_wcs(&su.wcs).ok()?.point_out(p);
     Some(Vec3::new(d[0], d[1], d[2]))
+}
+
+/// The name and WCS of the setup `operation` is in. `None` for an unknown operation or a WCS that
+/// is not a frame.
+pub(crate) fn operation_setup_frame(s: &Session, operation: &str) -> Option<(String, Frame)> {
+    let (setup, _) = s.doc.manufacture.find_operation(operation)?;
+    let su = s.doc.manufacture.setups.get(setup)?;
+    Some((su.name.clone(), Frame::of_wcs(&su.wcs).ok()?))
+}
+
+/// The setup `operation` is in, by name, and a design point from its zero (its WCS), as X, Y and
+/// Z. `None` as [`operation_setup_frame`] gives it.
+pub fn design_to_operation_setup(s: &Session, operation: &str, p: Vec3) -> Option<(String, [f64; 3])> {
+    let (name, frame) = operation_setup_frame(s, operation)?;
+    Some((name, frame.seen_from_zero(p)))
 }
 
 /// Where a design ray (`origin`, `direction`, as the viewport's pick ray gives it) meets the plane
@@ -2573,6 +2630,7 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
     // The findings asked afresh at every hand-out (a moved zero, an original that is also on) are
     // never kept with the toolpath, so they are added here as in `toolpath_of`.
     let t = with_original_finding(s, &r.operation, with_angle_order_finding(s, &r.operation, with_zero_finding(s, &r.operation, t)));
+    let t = super::manufacture_import_compare::with_stock_check_as_kept(s, &st, &r.operation, t);
     let mut value = serde_json::to_value(&*t).map_err(|e| bad(CMD, e.to_string()))?;
     if r.moves == Some(false)
         && let Some(m) = value.get_mut("moves")

@@ -17,10 +17,10 @@ use serde_json::{Value, json};
 use solidcraft_cam_sheet::features::{
     self as fl, Feature, FeatureKind, FeatureList, FeatureSource, FeatureStatus, PartId, PrintFile, PrintPlace, PrintUnits,
 };
-use solidcraft_doc::manufacture_print::UnitsFrom;
+use solidcraft_doc::manufacture_print::{MAX_ORDINATES, PrintOrdinates, UnitsFrom};
 
 use super::CommandSpec;
-use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, callout_scale, print_match};
+use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, TOLERANCE_LEFT, callout_scale, print_match};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeatures, PrintFeaturesParams};
 use crate::schema::print_match::CalloutIn;
@@ -144,7 +144,7 @@ pub(super) fn tidy(v: f64) -> f64 {
 }
 
 fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
-    let (list, ..) = feature_list(s, p, "print.features")?;
+    let list = feature_list(s, p, "print.features")?.list;
     let part = list.part.clone();
     let count = |st: FeatureStatus| list.features.iter().filter(|f| f.status == st).count();
     let reply = PrintFeatures {
@@ -158,13 +158,60 @@ fn print_features(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The numbered feature list from `print.features`' parameters, and beside each row the
-/// model size it was matched to (the first candidate of a matched, several or outside row), then
-/// how the print's units were told.
-pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(FeatureList, Vec<Option<Matched>>, Option<UnitsFrom>)> {
-    let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
-    if params.part.number.trim().is_empty() {
-        return Err(bad(cmd, "`part.number` is empty"));
+/// model size it was matched to (the first candidate of a matched, several or outside row).
+pub(super) struct Listed {
+    pub(super) list: FeatureList,
+    pub(super) sizes: Vec<Option<Matched>>,
+    /// How the print's units were told.
+    pub(super) units_from: Option<UnitsFrom>,
+    /// The rows of ordinate dimensions counted from a printed 0.
+    pub(super) ordinates: Vec<PrintOrdinates>,
+}
+
+/// A match made ahead on a worker ([`match_ahead`]): the design and revision it was made on, what
+/// was asked, and the match.
+struct MatchAhead {
+    document: String,
+    doc: std::sync::Weak<solidcraft_doc::Document>,
+    revision: u64,
+    asked: Value,
+    matched: Value,
+}
+
+static MATCH_AHEAD: std::sync::Mutex<Option<MatchAhead>> = std::sync::Mutex::new(None);
+
+/// Matches a print to the model on `copy`, a scratch copy of the session on a worker thread, and
+/// keeps the match for the same request on the unchanged design: a big part can take seconds to
+/// match, and the window must keep drawing.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn match_ahead(copy: &mut Session, p: &Value) -> Result<()> {
+    if let Ok(mut last) = MATCH_AHEAD.lock() {
+        *last = None;
     }
+    let (document, doc, revision) = (copy.document_id.clone(), std::sync::Arc::downgrade(&copy.doc), copy.revision);
+    let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad("print.match", e.to_string()))?;
+    let asked = match_params(&params);
+    let matched = print_match(copy, &asked)?;
+    if let Ok(mut last) = MATCH_AHEAD.lock() {
+        *last = Some(MatchAhead { document, doc, revision, asked, matched });
+    }
+    Ok(())
+}
+
+/// The match made ahead for `asked`, when the design is the one it was made on, unchanged.
+fn matched_ahead(s: &Session, asked: &Value) -> Option<Value> {
+    let mut last = MATCH_AHEAD.lock().ok()?;
+    let same = |ahead: &mut MatchAhead| {
+        ahead.document == s.document_id
+            && ahead.revision == s.revision
+            && std::ptr::eq(ahead.doc.as_ptr(), std::sync::Arc::as_ptr(&s.doc))
+            && ahead.asked == *asked
+    };
+    last.take_if(same).map(|ahead| ahead.matched)
+}
+
+/// What `print.match` is asked for a feature list.
+fn match_params(params: &PrintFeaturesParams) -> Value {
     let mut mp = json!({"callouts": params.callouts});
     if let Some(u) = &params.units {
         mp["units"] = json!(u);
@@ -172,7 +219,20 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
     if let Some(b) = &params.bodies {
         mp["bodies"] = json!(b);
     }
-    let matched = print_match(s, &mp)?;
+    mp
+}
+
+/// [`Listed`] for `print.features`' parameters.
+pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<Listed> {
+    let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    if params.part.number.trim().is_empty() {
+        return Err(bad(cmd, "`part.number` is empty"));
+    }
+    let mp = match_params(&params);
+    let matched = match matched_ahead(s, &mp) {
+        Some(matched) => matched,
+        None => print_match(s, &mp)?,
+    };
     let units = if matched["units"] == "mm" { PrintUnits::Millimetres } else { PrintUnits::Inches };
     let units_from = serde_json::from_value(matched["units_from"].clone()).ok();
     let scale = if units == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };
@@ -196,6 +256,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
     let letters = view_letters(&params.callouts);
     let mut number = 0u32;
     let mut chosen_sizes = Vec::new();
+    let mut dims = Vec::new();
     for (raw, row) in params.callouts.iter().zip(&rows) {
         let c: CalloutIn = serde_json::from_value(raw.clone()).unwrap_or_default();
         let placed: Placed = serde_json::from_value(raw.clone()).unwrap_or_default();
@@ -235,6 +296,11 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
         } else {
             c.value.or(c.radius)
         };
+        let plain = c.kind == "dimension" && !c.diameter_sign && !angle;
+        if let (true, Some(value), Some(at)) = (plain, value, placed.box_mm) {
+            let zero = value == 0.0 && c.deviations.is_none();
+            dims.push(OnPage { page: placed.page, at, value, number: (!zero).then_some(number + 1) });
+        }
         // A zero ordinate is the origin of the others, not a size to inspect.
         if kind == FeatureKind::Linear && c.kind == "dimension" && value == Some(0.0) && c.deviations.is_none() {
             continue;
@@ -252,10 +318,12 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
         let model_value = chosen
             .filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside"))
             .map(|cand| if cand.what == "angle" { tidy(cand.size) } else { tidy(cand.size / scale) });
-        // A size won and a hole position fits too, or the other way: a person says which the print means.
-        let also_position = row.notes.iter().any(|n| n.starts_with(ALSO_POSITION) || n.starts_with(ALSO_ROUND));
+        // A size won and a hole position fits too, or the other way: a person says which the print
+        // means. The same for a printed tolerance the limits do not hold.
+        let also = [ALSO_POSITION, ALSO_ROUND, TOLERANCE_LEFT];
+        let for_a_person = row.notes.iter().any(|n| also.iter().any(|a| n.starts_with(a)));
         let (status, in_tolerance) = match row.status.as_str() {
-            "matched" if also_position => (FeatureStatus::NeedsReview, Some(true)),
+            "matched" if for_a_person => (FeatureStatus::NeedsReview, Some(true)),
             "matched" => (FeatureStatus::Confirmed, Some(true)),
             "several" => (FeatureStatus::NeedsReview, chosen.map(|c| c.within)),
             "outside" => (FeatureStatus::NeedsReview, Some(false)),
@@ -321,7 +389,73 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
             limits_mm: row.limits_mm,
         }));
     }
-    Ok((fl::checked(list), chosen_sizes, units_from))
+    Ok(Listed { list: fl::checked(list), sizes: chosen_sizes, units_from, ordinates: ordinates(&dims) })
+}
+
+/// A plain dimension where it stands on its page (mm), with its balloon; a printed 0 has none.
+struct OnPage {
+    page: u32,
+    at: [[f64; 2]; 2],
+    value: f64,
+    number: Option<u32>,
+}
+
+impl OnPage {
+    /// Its least and greatest place along page axis `k`.
+    fn span(&self, k: usize) -> [f64; 2] {
+        let (a, b) = (self.at[0][k], self.at[1][k]);
+        [a.min(b), a.max(b)]
+    }
+
+    fn middle(&self, k: usize) -> f64 {
+        let [a, b] = self.span(k);
+        a + (b - a) / 2.0
+    }
+
+    /// Whether the two stand in one row of the page (`k` = 1: the same height) or one column.
+    fn in_line(&self, other: &OnPage, k: usize) -> bool {
+        let ([a0, a1], [b0, b1]) = (self.span(k), other.span(k));
+        a1.min(b1) - a0.max(b0) >= 0.5 * (a1 - a0).min(b1 - b0)
+    }
+}
+
+/// Most dimensions looked at for ordinate rows, so a hostile list stays quick.
+const MAX_ON_PAGE: usize = 2_000;
+
+/// The rows of ordinate dimensions: from each printed 0, along the page and up it, the dimensions
+/// lined up with it whose values grow step by step away from it. The first that doesn't grow ends
+/// that side. Two or more make a row; a print with no 0 has none.
+fn ordinates(dims: &[OnPage]) -> Vec<PrintOrdinates> {
+    let dims = &dims[..dims.len().min(MAX_ON_PAGE)];
+    let mut out = Vec::new();
+    for zero in dims.iter().filter(|d| d.number.is_none()) {
+        for along in 0..2 {
+            let from = zero.middle(along);
+            let mut line: Vec<(f64, &OnPage)> = dims
+                .iter()
+                .filter(|d| !std::ptr::eq(*d, zero) && d.page == zero.page && d.in_line(zero, 1 - along))
+                .map(|d| (d.middle(along) - from, d))
+                .filter(|(away, _)| away.is_finite())
+                .collect();
+            line.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+            let side = |after: bool| -> Vec<u32> {
+                let mut last = 0.0;
+                line.iter()
+                    .filter(|(away, _)| if after { *away > 0.0 } else { *away < 0.0 })
+                    .map_while(|(_, d)| {
+                        let grows = d.value.abs() > last;
+                        last = d.value.abs();
+                        d.number.filter(|_| grows)
+                    })
+                    .collect()
+            };
+            let row = PrintOrdinates { before: side(false), after: side(true) };
+            if row.before.len() + row.after.len() >= 2 && out.len() < MAX_ORDINATES {
+                out.push(row);
+            }
+        }
+    }
+    out
 }
 
 /// The callout's lines as one line of print text, spaces tidied inside brackets.

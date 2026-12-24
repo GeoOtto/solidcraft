@@ -1137,6 +1137,12 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!(form.command(&app.session.doc).is_err(), "nothing to touch");
     form.from_stock = true;
     assert!(form.command(&app.session.doc).is_ok(), "the stock box needs no picks");
+    let kind = |k| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
+    form.probe_kind = kind(ProbeKind::WebX);
+    assert!(form.command(&app.session.doc).is_ok(), "nor does its width");
+    form.probe_kind = kind(ProbeKind::SurfaceX);
+    assert!(form.command(&app.session.doc).is_err(), "one side of it is a pick");
+    form.probe_kind = kind(ProbeKind::SurfaceZ);
     form.from_stock = false;
     let st = app.session.world_state().unwrap();
     form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs;
@@ -1361,6 +1367,33 @@ fn a_contour_takes_roughing_and_finishing_passes_and_reads_them_back() {
     assert!(form.command(&app.session.doc).unwrap_err().contains("two"));
 }
 
+/// Cutter comp at the control (G41/G42): Computer until chosen, saved and read back, and dropped
+/// when the operation turns into one that can't place it.
+#[test]
+fn cutter_comp_is_chosen_on_walls_and_read_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let edges = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), &[edge], Geometry::Edges).refs
+    };
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = edges;
+    assert_eq!(form.command(&app.session.doc).unwrap().1["compensation"], "computer");
+    form.compensation = 1;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["compensation"], "wear");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    assert_eq!(p["setups"][0]["operations"][0]["compensation"], "wear");
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(back.compensation, 1);
+    assert_eq!(StrategyChoice::Chamfer.compensations().len(), 3, "a chamfer has no Control");
+    back.switch_strategy(&app.session.doc, None, StrategyChoice::Face);
+    assert_eq!(back.compensation(), solidcraft_engine::doc::manufacture::model::Compensation::Computer);
+}
+
 #[test]
 fn faces_of_a_colour_are_picked_in_one_click_and_a_colour_filter_keeps_clicks_to_it() {
     let (mut app, setup) = job();
@@ -1424,6 +1457,43 @@ fn enter_saves_the_form_with_the_value_being_typed() {
     });
     h.frames(2);
     assert_eq!(h.app.session.doc.manufacture.setups[0].operations.len(), 1, "{:?}", h.app.manufacture.as_ref().and_then(|w| w.error.clone()));
+}
+
+/// Compensation waits in the More fold (George, 2026-12-23) on every operation that has a choice.
+/// Closed, the form still says a choice other than Computer.
+#[test]
+fn cutter_comp_waits_in_the_more_fold() {
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    // Tall enough for the whole form without scrolling.
+    h.call("ui.resize", json!({"width": 1400, "height": 2400}));
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let row = tr!("ui.cam_op_compensation");
+    let said = format!("{row}: {}", tr!("ui.cam_op_compensation_wear"));
+    let put = |h: &mut crate::scenario::Harness, strategy: StrategyChoice, compensation: usize| {
+        let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
+        form.compensation = compensation;
+        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+        h.settle();
+    };
+    let offered: Vec<_> = StrategyChoice::ALL.iter().copied().filter(|s| s.compensations().len() > 1).collect();
+    assert!(offered.contains(&StrategyChoice::Contour) && offered.contains(&StrategyChoice::Pocket) && offered.contains(&StrategyChoice::Chamfer));
+    for &strategy in &offered {
+        put(&mut h, strategy, 0);
+        assert!(h.widget(row).is_none(), "{strategy:?}: the row is in the closed fold");
+        assert!(h.widget(&said).is_none(), "{strategy:?}: Computer says nothing");
+        put(&mut h, strategy, 1);
+        assert!(h.widget(row).is_none(), "{strategy:?}: the row is still in the closed fold");
+        assert!(h.widget(&said).is_some(), "{strategy:?}: Wear is said with the fold closed");
+    }
+    h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
+    for &strategy in &offered {
+        put(&mut h, strategy, 1);
+        assert!(h.widget(row).is_some(), "{strategy:?}: the open fold has the row");
+    }
 }
 
 /// Enter in a box elsewhere in the window (a Browser rename, the command search) is not the form's:
