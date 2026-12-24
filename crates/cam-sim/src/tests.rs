@@ -4292,7 +4292,7 @@ fn sure_in_a_plate(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -
     let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
     let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
     let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
-    crate::sure_hits(&[], &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+    crate::sure_hits(&mut Earlier::new(&[]), &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
 }
 
 fn plate() -> SetupStockKind {
@@ -4394,7 +4394,7 @@ fn closer_in(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -> Vec<
     let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
     let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
     let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
-    crate::sure_hits_closer(&[], &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+    crate::sure_hits_closer(&mut Earlier::new(&[]), &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
 }
 
 #[test]
@@ -4460,18 +4460,64 @@ fn nothing_is_sure_past_an_operation_that_turns_or_on_another_setups_stock() {
 /// The sure hits of a setup on the plate turned over, `after`, whose stock is what `before` left
 /// of the plate less `cuts`: by the closer look too.
 fn sure_turned_over(before: &[(Toolpath, Tool)], cuts: Vec<solidcraft_cam_model::SawCut>, after: &(Toolpath, Tool)) -> usize {
-    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
     let second = setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts });
-    let earlier = SetupRun { setup: &first, operations: before.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
-    let after = std::slice::from_ref(after);
-    let run = SetupRun { setup: &second, operations: after.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
-    let asked = after.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
-    let seen = crate::sure_hits(std::slice::from_ref(&earlier), &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap();
-    let closer = crate::sure_hits_closer(std::slice::from_ref(&earlier), &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap();
-    assert_eq!(seen.len(), closer.len(), "{seen:?} {closer:?}");
-    // Without the setup it comes from nothing is known.
-    assert!(crate::sure_hits(&[], &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap().is_empty());
-    seen.len()
+    sure_after(before, &second, after, None).0
+}
+
+/// How many operations of `second` (made from the plate as `before` left it) have a sure hit, by
+/// the first look and by the closer one, and the work each took; with `work` to spend.
+fn sure_after(before: &[(Toolpath, Tool)], second: &Setup, after: &(Toolpath, Tool), work: Option<f64>) -> (usize, usize, [f64; 2]) {
+    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let before = [SetupRun { setup: &first, operations: before.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() }];
+    let run = SetupRun { setup: second, operations: vec![OperationRun { toolpath: &after.0, tool: &after.1 }] };
+    let asked = std::iter::once((after.0.operation.clone(), (0..after.0.moves.len()).collect())).collect();
+    let all = work.unwrap_or(1e9);
+    let mut earlier = Earlier::within(&before, all);
+    let seen = crate::sure_hits(&mut earlier, &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap();
+    let one = all - earlier.left();
+    let closer = crate::sure_hits_closer(&mut earlier, &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap();
+    let two = all - one - earlier.left();
+    if work.is_none() {
+        assert_eq!(seen.len(), closer.len(), "{seen:?} {closer:?}");
+        // Without the setup it comes from nothing is known.
+        assert!(crate::sure_hits(&mut Earlier::new(&[]), &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap().is_empty());
+    }
+    (seen.len(), closer.len(), [one, two])
+}
+
+#[test]
+fn what_a_flat_setup_left_is_known_to_one_that_holds_it_tilted() {
+    // Verify Vera (2026-12-24). The second setup's tool leans 30 degrees toward -Y.
+    let (s, c) = (0.5, 0.75_f64.sqrt());
+    let second = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    // A point of the plate as that setup reads it, `up` along its tool.
+    let at = |x: f64, y: f64, z: f64, up: f64| rapid([x, c * y + s * z, c * z - s * y + up]);
+    let into = |x: f64| (named("into", vec![at(x, 20.0, -6.0, 60.0), at(x, 20.0, -6.0, 0.0)]), flat(6.0));
+    let through = named("through", vec![rapid([50.0, -40.0, 50.0]), rapid([50.0, -40.0, -12.0]), line([50.0, 80.0, -12.0]), rapid([50.0, 80.0, 50.0])]);
+    let slot = [(through, flat(10.0))];
+    let sure = |x: f64| sure_after(&slot, &second, &into(x), None).0;
+    assert_eq!([sure(20.0), sure(50.0), sure(54.2)], [1, 0, 1], "never cut, down the slot, 2.2 mm into its side");
+}
+
+#[test]
+fn the_work_of_the_setups_before_is_counted_over_the_whole_second_look() {
+    // Verify Vera (2026-12-24): it was counted afresh for every window.
+    let second =
+        setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    let through = named("through", vec![rapid([50.0, -40.0, 50.0]), rapid([50.0, -40.0, -12.0]), line([50.0, 80.0, -12.0]), rapid([50.0, 80.0, 50.0])]);
+    let slot = [(through, flat(10.0))];
+    // Beside the slot, so the closer look's window meets it.
+    let after = (named("into", vec![rapid([57.5, 20.0, 5.0]), rapid([57.5, 20.0, -8.0])]), flat(6.0));
+    let look = |work: f64| sure_after(&slot, &second, &after, Some(work));
+    let (seen, closer, [one, two]) = look(1e9);
+    assert!(seen == 1 && closer == 1 && one > 0.0 && two > 0.0, "{seen} {closer} {one} {two}");
+    let found = |work: f64| {
+        let (seen, closer, _) = look(work);
+        (seen, closer)
+    };
+    assert_eq!(found(one + two), (1, 1));
+    assert_eq!(found(one + two - 1.0), (1, 0), "the first look's work counts for the closer one");
+    assert_eq!(found(one - 1.0), (0, 0), "nothing more once it is spent");
 }
 
 #[test]
@@ -4746,7 +4792,7 @@ fn a_shank_pushed_into_a_wall_the_level_above_left_proud_is_no_cut_skin() {
         assert!(shank_hits(r).iter().any(|e| e.move_index == 9 && !e.within_erosion), "wall at {y}: {:?}", r.events);
         // With wide ones the closer look is certain of it.
         let asked = std::collections::BTreeMap::from([("proud".to_string(), std::collections::BTreeSet::from([9]))]);
-        let seen = crate::sure_hits_closer(&[], &run(), &bodies, 1.0, 0.025, &asked, &|| false).unwrap().unwrap();
+        let seen = crate::sure_hits_closer(&mut Earlier::new(&[]), &run(), &bodies, 1.0, 0.025, &asked, &|| false).unwrap().unwrap();
         assert!(seen.iter().any(|(_, events)| events.iter().any(|e| e.move_index == 9)), "wall at {y}: {seen:?}");
     }
 }

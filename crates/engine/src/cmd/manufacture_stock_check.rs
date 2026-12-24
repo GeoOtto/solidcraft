@@ -316,14 +316,14 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         (Some(run), Some(d)) if !doubtful.is_empty() => {
             // The setups its stock comes from, when all that cuts in them was simulated: else what
             // they left is not known, and only the lines "may touch" are sure.
-            let before = earlier_runs(chain, &runs, &stock).unwrap_or_default();
+            let mut before = cam_sim::Earlier::new(earlier_runs(chain, &runs, &stock).unwrap_or_default());
             let proud = solids.iter().map(|r| r.proud).fold(0.0, f64::max);
             let cell = d.end.dexels.cell();
             // A body stock's columns end within a hundredth of a cell of its solid.
             let inside = SURE_INSIDE + proud + if solids.is_empty() { 0.0 } else { cell / 100.0 };
             // Stopped or not made: the lines stay "may touch", the safe side.
             let seen = |look: Result<Option<cam_sim::SureHits>, cam_sim::SimError>| look.ok().flatten().unwrap_or_default();
-            let mut hits = seen(cam_sim::sure_hits(before, run, &bodies, cell, inside, &doubtful, cancel));
+            let mut hits = seen(cam_sim::sure_hits(&mut before, run, &bodies, cell, inside, &doubtful, cancel));
             // The moves it is not certain of, with smaller cells just where they pass: a tool .030
             // in into a side can stand between two rows of a big plate's cells (Verify Vera,
             // 2026-12-24).
@@ -335,7 +335,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
             left.retain(|_, moves| !moves.is_empty());
             if !left.is_empty() && !cancel() {
-                for (op, events) in seen(cam_sim::sure_hits_closer(before, run, &bodies, cell, inside, &left, cancel)) {
+                for (op, events) in seen(cam_sim::sure_hits_closer(&mut before, run, &bodies, cell, inside, &left, cancel)) {
                     match hits.iter_mut().find(|(o, _)| *o == op) {
                         Some((_, all)) => all.extend(events),
                         None => hits.push((op, events)),
