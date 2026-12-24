@@ -3908,6 +3908,100 @@ fn every_row_of_every_toolpath_form_explains_itself_on_hover() {
     assert!(silent.is_empty(), "nothing on hover:\n{}", silent.join("\n"));
 }
 
+/// George, 2026-12-24, on a drill's form in a narrow panel: "text is overlapping here when the view
+/// is squished". Beside the picture the rows get two thirds of the panel; where that would cut a
+/// name short the picture goes over them instead. Every type, at every width a panel is dragged to.
+#[test]
+fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let t = solidcraft_theme::Tokens::get();
+    let (mut cut, mut beside, mut over) = (Vec::new(), 0, 0);
+    for kind in StrategyChoice::ALL {
+        for width in [300.0, 335.0, 350.0, 368.0, 390.0, 440.0, 520.0_f32] {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let ctx = egui::Context::default();
+            for step in 0..3 {
+                solidcraft_ui_registry::clear_handles();
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 3000.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64), focused: true, ..Default::default() };
+                ctx.run_ui(input, |ui| form_content(&mut app, ui)).textures_delta.clear();
+            }
+            let Some(pic) = solidcraft_ui_registry::rect_of("cam:op-picture") else { continue };
+            // The rows beside the picture; over them, those the picture is just above.
+            let next_to = |r: egui::Rect| r.left() >= pic.right() && r.top() >= pic.top() - 1.0 && r.bottom() <= pic.bottom().max(pic.top() + 400.0);
+            let mut any = false;
+            for (name, rect) in
+                solidcraft_ui_registry::rects("dialog:label:").into_iter().filter(|(_, r)| r.is_positive() && r.top() >= pic.top() - 1.0)
+            {
+                any |= next_to(rect);
+                let words = name.trim_start_matches("dialog:label:").to_string();
+                let need = ctx
+                    .fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            words,
+                            egui::FontId::proportional(if rect.height() < t.control_height { t.font_small } else { t.font_label }),
+                            t.form_ink,
+                        )
+                    })
+                    .size()
+                    .x;
+                if need + t.form_icon_size + t.space_4 > rect.width() {
+                    cut.push(format!("{kind:?} at {width}: {name} has {} of {need}", rect.width()));
+                }
+            }
+            *(if any { &mut beside } else { &mut over }) += 1;
+        }
+    }
+    assert!(cut.is_empty(), "cut short:\n{}", cut.join("\n"));
+    assert!(beside > 0 && over > 0, "both layouts are seen: {beside} beside, {over} over");
+}
+
+/// Pictures of the forms in narrow panels, for a person to look at: set the folder to write them to.
+#[test]
+fn narrow_panel_evidence() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let Some(dir) = std::env::var_os("SOLIDCRAFT_NARROW_FORM_EVIDENCE").map(std::path::PathBuf::from) else { return };
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    for (kind, lit) in [
+        (StrategyChoice::Drill, tr!("ui.cam_op_break_through")),
+        (StrategyChoice::Pocket, tr!("ui.cam_op_stepdown")),
+        (StrategyChoice::Face, tr!("ui.cam_op_top")),
+    ] {
+        for width in [300.0, 340.0, 368.0, 440.0_f32] {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let ctx = crate::fonts::test_context();
+            ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+            let mut textures = Default::default();
+            for step in 0..6 {
+                let mut events = Vec::new();
+                if let Some(at) = solidcraft_ui_registry::rect_of(&format!("dialog:label:{lit}")).filter(|_| step > 2) {
+                    events.push(egui::Event::PointerMoved(at.center()));
+                }
+                solidcraft_ui_registry::clear_handles();
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64 * 0.1), focused: true, events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().dialog_bg);
+                    form_content(&mut app, ui);
+                });
+                crate::ui_kit::test_textures_update(&mut textures, &out.textures_delta);
+                out.textures_delta.clear();
+                if step == 5 {
+                    let shot = crate::ui_kit::test_raster(&ctx, out.shapes, out.pixels_per_point, screen, &textures);
+                    shot.save(dir.join(format!("{kind:?}-{width}.png"))).unwrap();
+                }
+            }
+        }
+    }
+}
+
 /// The wheel turned far enough to reach any form's end.
 fn wheel_down() -> egui::Event {
     egui::Event::MouseWheel {

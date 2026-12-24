@@ -2921,7 +2921,9 @@ impl OperationForm {
             None => json!({"id": "draft", "name": "", "preset": null, "suppressed": false}),
         };
         let o = v.as_object_mut()?;
-        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "compensation", "speed_up_light_cuts", "both_ways", "kind", "name"] {
+        for key in
+            ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "compensation", "speed_up_light_cuts", "both_ways", "kind", "name"]
+        {
             if let Some(x) = p.get(key) {
                 o.insert(key.into(), x.clone());
             }
@@ -4550,7 +4552,7 @@ fn face_ends_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     let Some(text) = form.face_ends_text(doc) else { return };
     let help = if form.face_ends.is_some() { tr!("ui.cam_op_face_ends_own") } else { tr!("ui.cam_op_tip_face_ends") };
     tip(ui, help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_face_ends"), &text));
-    if form.face_ends.is_some() && ui_kit::action_row(ui, "cam_op_face_ends_cutter", tr!("ui.cam_op_face_ends_cutter")) {
+    if form.face_ends.is_some() && action(ui, "cam_op_face_ends_cutter", tr!("ui.cam_op_face_ends_cutter"), tr!("ui.cam_op_tip_face_ends_cutter")) {
         form.face_ends = None;
     }
 }
@@ -4754,7 +4756,7 @@ fn leave_on_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     let (wall, floor) = (read.wall == After::Nothing && left(&form.radial_stock), read.floor == After::Nothing && left(&form.axial_stock));
     if form.editing.is_some() && (wall || floor) {
         ui_kit::status_line(ui, tr!("ui.cam_op_nothing_after"), ui_kit::StatusTone::Dim);
-        if ui_kit::action_row(ui, "cam_op_cut_to_size", tr!("ui.cam_op_cut_to_size")) {
+        if action(ui, "cam_op_cut_to_size", tr!("ui.cam_op_cut_to_size"), tr!("ui.cam_op_tip_cut_to_size")) {
             let zero = length_input::shown(doc, 0.0);
             if wall {
                 form.radial_stock.clone_from(&zero);
@@ -5566,6 +5568,11 @@ pub(crate) fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::
     ui_kit::with_row_label_tooltip(ui, text, add)
 }
 
+/// A button on a row of its own, which says on hover what it does (George, 2026-12-05).
+fn action(ui: &mut egui::Ui, key: &str, label: &str, help: &str) -> bool {
+    tip(ui, help, |ui| ui_kit::action_row(ui, key, label))
+}
+
 /// A tick box with a long line (light cuts, stock left on another toolpath): in a narrow panel it wraps and never
 /// ends in "…" before the number (Verify Vera).
 pub(crate) fn light_cuts_row(ui: &mut egui::Ui, text: &str, on: &mut bool) -> egui::Response {
@@ -5832,7 +5839,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             }
         }
         form.hover_row = hover;
-        if form.geometry.len() > 1 && ui_kit::action_row(ui, "cam_op_clear", tr!("ui.cam_op_clear")) {
+        if form.geometry.len() > 1 && action(ui, "cam_op_clear", tr!("ui.cam_op_clear"), tr!("ui.cam_op_tip_clear")) {
             press = Press::Clear;
         }
         // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
@@ -5968,10 +5975,10 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     tip(ui, tr!("ui.cam_op_tip_blend_curve"), |ui| ui_kit::value_row(ui, label, &tr!("ui.cam_op_edges_picked", count = &count)));
                     if form.pick_into == PickInto::BlendCurve(i) {
                         ui_kit::status_line(ui, tr!("ui.cam_op_picking_blend_curve"), ui_kit::StatusTone::Dim);
-                        if ui_kit::action_row(ui, &format!("cam_op_blend_curve_done_{i}"), tr!("ui.cam_op_pick_done")) {
+                        if action(ui, &format!("cam_op_blend_curve_done_{i}"), tr!("ui.cam_op_pick_done"), tr!("ui.cam_op_tip_pick_done")) {
                             form.pick_into = PickInto::Geometry;
                         }
-                    } else if ui_kit::action_row(ui, &format!("cam_op_blend_curve_pick_{i}"), tr!("ui.cam_op_pick_edges")) {
+                    } else if action(ui, &format!("cam_op_blend_curve_pick_{i}"), tr!("ui.cam_op_pick_edges"), tr!("ui.cam_op_tip_pick_curve")) {
                         form.pick_into = PickInto::BlendCurve(i);
                     }
                 }
@@ -6190,7 +6197,7 @@ fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutD
     if picking {
         ui_kit::status_line(ui, tr!("ui.cam_op_height_picking"), ui_kit::StatusTone::Dim);
         let id = if which == HeightPick::Top { "cam_op_pick_top_cancel" } else { "cam_op_pick_bottom_cancel" };
-        return ui_kit::action_row(ui, id, tr!("ui.cam_op_height_pick_cancel")).then_some(Press::PickInto(PickInto::Geometry));
+        return action(ui, id, tr!("ui.cam_op_height_pick_cancel"), tr!("ui.cam_op_tip_pick_cancel")).then_some(Press::PickInto(PickInto::Geometry));
     }
     pressed.then_some(Press::PickInto(PickInto::Height(which)))
 }
@@ -6262,20 +6269,20 @@ fn orientation_rows(ui: &mut egui::Ui, form: &mut OperationForm) -> Option<Press
         tip(ui, tr!("ui.cam_op_tip_plane_face"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_face"), &face));
         if form.pick_into == PickInto::PlaneFace {
             ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_face"), ui_kit::StatusTone::Dim);
-        } else if ui_kit::action_row(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face")) {
+        } else if action(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face"), tr!("ui.cam_op_tip_plane_use_face")) {
             press = Some(Press::PickInto(PickInto::PlaneFace));
         }
         let x = if form.plane_x_edge.is_some() { tr!("ui.cam_op_plane_x_edge") } else { tr!("ui.cam_op_plane_x_wcs") };
         tip(ui, tr!("ui.cam_op_tip_plane_x"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_x"), x));
         if form.pick_into == PickInto::PlaneEdge {
             ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_edge"), ui_kit::StatusTone::Dim);
-        } else if ui_kit::action_row(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge")) {
+        } else if action(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge"), tr!("ui.cam_op_tip_plane_edge")) {
             press = Some(Press::PickInto(PickInto::PlaneEdge));
         }
-        if form.plane_x_edge.is_some() && ui_kit::action_row(ui, "cam_op_plane_wcs_x", tr!("ui.cam_op_plane_wcs_x")) {
+        if form.plane_x_edge.is_some() && action(ui, "cam_op_plane_wcs_x", tr!("ui.cam_op_plane_wcs_x"), tr!("ui.cam_op_tip_plane_wcs_x")) {
             press = Some(Press::Plane(PlaneChange::WcsX));
         }
-        if form.work_plane.is_some() && ui_kit::action_row(ui, "cam_op_plane_flip", tr!("ui.cam_op_plane_flip")) {
+        if form.work_plane.is_some() && action(ui, "cam_op_plane_flip", tr!("ui.cam_op_plane_flip"), tr!("ui.cam_op_tip_plane_flip")) {
             press = Some(Press::Plane(PlaneChange::Flip));
         }
         if let Some(info) = &form.plane_info {
@@ -6900,10 +6907,10 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off
             ui_kit::value_row(ui, "", &tr!("ui.cam_op_faces_picked", count = &count));
             if form.pick_into == PickInto::Boundary {
                 ui_kit::status_line(ui, tr!("ui.cam_op_picking_boundary"), ui_kit::StatusTone::Dim);
-                if ui_kit::action_row(ui, "cam_op_boundary_done", tr!("ui.cam_op_pick_done")) {
+                if action(ui, "cam_op_boundary_done", tr!("ui.cam_op_pick_done"), tr!("ui.cam_op_tip_pick_done")) {
                     press = Press::PickInto(PickInto::Geometry);
                 }
-            } else if ui_kit::action_row(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces")) {
+            } else if action(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces"), tr!("ui.cam_op_tip_pick_faces")) {
                 press = Press::PickInto(PickInto::Boundary);
             }
         }
@@ -6942,10 +6949,10 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off
         }
         if form.pick_into == PickInto::Group(i) {
             ui_kit::status_line(ui, tr!("ui.cam_op_picking_group"), ui_kit::StatusTone::Dim);
-            if ui_kit::action_row(ui, &format!("cam_op_group_done_{i}"), tr!("ui.cam_op_pick_done")) {
+            if action(ui, &format!("cam_op_group_done_{i}"), tr!("ui.cam_op_pick_done"), tr!("ui.cam_op_tip_pick_done")) {
                 press = Press::PickInto(PickInto::Geometry);
             }
-        } else if ui_kit::action_row(ui, &format!("cam_op_group_pick_{i}"), tr!("ui.cam_op_pick_faces")) {
+        } else if action(ui, &format!("cam_op_group_pick_{i}"), tr!("ui.cam_op_pick_faces"), tr!("ui.cam_op_tip_pick_faces")) {
             press = Press::PickInto(PickInto::Group(i));
         }
     }
@@ -7067,7 +7074,7 @@ fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         // Said as it is typed, not only at Save: the cycle has no letter for these.
         if let Some(bad) = cannot_engrave(&form.text) {
             ui_kit::status_line(ui, &tr!("ui.cam_op_engrave_bad_chars", chars = &bad), ui_kit::StatusTone::Error);
-            if ui_kit::action_row(ui, "cam_op_engrave_drop_chars", tr!("ui.cam_op_engrave_drop_chars")) {
+            if action(ui, "cam_op_engrave_drop_chars", tr!("ui.cam_op_engrave_drop_chars"), tr!("ui.cam_op_tip_drop_chars")) {
                 form.text.retain(solidcraft_cam_engrave::allowed);
             }
         }
