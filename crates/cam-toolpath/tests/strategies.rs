@@ -4705,6 +4705,23 @@ fn a_chamfer_on_a_modelled_chamfer_cuts_its_width_past_the_model() {
     // Width 0 on it cuts exactly the modelled 0.5.
     let as_modelled = generate(&K, &setup(), &op(chamfer(0.0)), &t, &modelled).unwrap();
     assert_eq!(generate(&K, &setup(), &op(chamfer(0.5)), &t, &sharp).unwrap().moves, as_modelled.moves);
+    // One edge alone along a modelled chamfer: the note stands on that edge, not at X0 Y0.
+    let edge = solidcraft_cam_toolpath::open_chain::OpenChain {
+        area: region(rect(10.0, 20.0, 60.0, 50.0), vec![]),
+        chain: vec![Seg2::Line { a: v(10.0, 20.0), b: v(60.0, 20.0) }],
+        outside_area: true,
+        on: false,
+    };
+    let run = Geometry { open_chains: vec![edge], chain_levels: vec![(0.0, 0.5)], top: Some(0.0), ..Default::default() };
+    let tp = generate(&K, &setup(), &op(chamfer(0.25)), &t, &run).unwrap();
+    assert_eq!(said(&tp), vec![vec![0.25, 0.75]]);
+    let at: Vec<[f64; 3]> = tp
+        .findings
+        .iter()
+        .filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == solidcraft_cam_toolpath::PAST_MODELLED_NOTE))
+        .map(|f| f.at)
+        .collect();
+    assert_eq!(at, vec![[10.0, 20.0, 0.0]]);
     // A sharp hole beside the modelled outline: its own depth, the plain width's.
     let hole = region(circle(v(0.0, 0.0), 5.0), vec![]);
     let both = Geometry { regions: vec![plate], region_chamfers: vec![0.5], openings: vec![hole], top: Some(0.0), ..Default::default() };
