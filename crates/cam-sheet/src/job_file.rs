@@ -270,7 +270,9 @@ pub fn from_json(text: &str) -> Result<JobFile, String> {
     if let Some(rows) = list(root, "ops", MAX_JOB_OPS, notes) {
         for (i, row) in rows.iter().enumerate() {
             match job_op(row, notes) {
-                Some(op) if out.ops.iter().any(|o| o.is_same_op(&op)) => notes.push(format!("OP{} is listed twice; the second is left out", op.number())),
+                Some(op) if out.ops.iter().any(|o| o.is_same_op(&op)) => {
+                    notes.push(format!("OP{} is listed twice; the second is left out", op.number()))
+                }
                 Some(op) => out.ops.push(op),
                 None => notes.push(format!("op row {} has no usable op number, so it is left out", i + 1)),
             }
@@ -314,7 +316,8 @@ pub fn merge_into(job: &mut JobContext, file: JobFile, now: Option<i64>) -> Resu
     agree(&mut job.link, file.link, "--job-link", "the Work Order link", |a, b| a == b)?;
     // A setup, its folder and its program number are kept by whole OP number, so a lettered op can't
     // fill them: OP50.a's machine must never be read as OP50's.
-    let lettered: Vec<String> = file.ops.iter().filter(|o| o.letter.is_some() && o.machining != Some(false)).map(|o| format!("OP{}", o.number())).collect();
+    let lettered: Vec<String> =
+        file.ops.iter().filter(|o| o.letter.is_some() && o.machining != Some(false)).map(|o| format!("OP{}", o.number())).collect();
     if !lettered.is_empty() {
         job.notes.push(format!("No setup is named from {}: an op with a letter can't name one yet", lettered.join(", ")));
     }
