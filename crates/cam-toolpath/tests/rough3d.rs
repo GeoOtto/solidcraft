@@ -2770,12 +2770,12 @@ fn the_holder_stays_off_stock_still_standing_and_what_it_leaves_is_said() {
 /// alone leaves uncut is said as well.
 #[test]
 fn the_holder_stays_off_what_a_bull_nose_leaves_at_the_foot_of_a_level() {
-    for lift in [20.5, 21.0, 45.5] {
+    for lift in [20.1, 20.5, 45.1] {
         let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 2.0, ..flat_tool(10.0) };
         let deep = Deep { tool: bull, ..Deep::new(lift) };
         let got = deep.rough(None);
         let hit = deep.hit(&got, 0.0);
-        assert!(hit < 0.2 && holder_red(&got).is_some(), "holder at {lift}: {hit}: {:?}", got.findings);
+        assert!(hit < 0.1 && holder_red(&got).is_some(), "holder at {lift}: {hit}: {:?}", got.findings);
     }
 }
 
