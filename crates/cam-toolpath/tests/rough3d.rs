@@ -2487,6 +2487,84 @@ fn a_blank_with_rounded_corners_is_cut_round_without_a_lift_every_step() {
     }
 }
 
+/// The tool rolls into the stock on an arc: at the way in it never takes more than the load and the
+/// half more a thin wall may add. Fed straight at an 8 x 5 in block and turned along it, it took .282
+/// for a load of .100 at a rounded corner (Bill, 2026-12-24).
+#[test]
+fn the_way_in_from_the_air_never_takes_more_than_the_load_allows() {
+    let i = 25.4;
+    let part = ok(solidcraft_kernel::box_solid(Vec3::new(-4.0 * i, -2.5 * i, 0.0), Vec3::new(4.0 * i, 2.5 * i, 1.5 * i)));
+    let part = Part3d::read(&[part.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(0.5 * i);
+    let (stack, cutter) = (Stack::of(&tool, 0.02 * i).unwrap(), Cutter::of(&tool).unwrap());
+    let tolerance = 0.004 * i;
+    // (rounded corners, stock past the part): in at a corner, and in along a straight wall.
+    for (corner, extra, ae) in [(0.4, 0.15, 0.1), (0.01, 0.15, 0.1)] {
+        let half = [(4.0 + extra) * i, (2.5 + extra) * i];
+        let stock = RoundCornered { half, corner: corner * i, top: 1.65 * i, cell: 0.337 };
+        let s = Rough3d {
+            top: 1.65 * i,
+            bottom: 1.15 * i,
+            stepdown: 0.5 * i,
+            ae: ae * i,
+            tolerance,
+            ramp_angle: None,
+            retract_height: 1.85 * i,
+            clearance_height: 2.25 * i,
+            style: FrontStyle::Sharp,
+            flats: vec![1.52 * i],
+            floors: vec![[1.5 * i, 1.52 * i]],
+            fine_stepdown: Some(0.1 * i),
+            ..settings()
+        };
+        let past = cutter.radius + tolerance;
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let area = [sides(half[0] + past, half[1] + past)];
+        let got = rough_outside(&K, &part, &stack, cutter, &area, &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+        // The blank as it is, in squares of `c`, each cut once by the tool's circle.
+        let c = 0.2;
+        let (nx, ny) = ((2.0 * half[0] / c) as usize, (2.0 * half[1] / c) as usize);
+        let mid = |k: usize, h: f64| -h + (k as f64 + 0.5) * c;
+        let round = |x: f64, y: f64| (x.abs() - half[0] + corner * i).max(0.0).hypot((y.abs() - half[1] + corner * i).max(0.0)) <= corner * i;
+        let mut left: Vec<bool> = (0..nx * ny).map(|k| round(mid(k % nx, half[0]), mid(k / nx, half[1]))).collect();
+        let (step, mut at, mut run, mut worst) = (0.25, got.moves[0].to, Vec::new(), (0.0f64, [0.0; 3]));
+        for m in &got.moves {
+            for p in samples(at, m, step) {
+                if p[2] > 1.53 * i {
+                    continue;
+                }
+                let span = |v: f64, h: f64, n: usize| {
+                    (((v - cutter.radius + h) / c).max(0.0) as usize)..(((v + cutter.radius + h) / c + 1.0).max(0.0) as usize).min(n)
+                };
+                let mut took = 0;
+                for y in span(p[1], half[1], ny) {
+                    for x in span(p[0], half[0], nx) {
+                        let cell = &mut left[y * nx + x];
+                        if *cell && (mid(x, half[0]) - p[0]).hypot(mid(y, half[1]) - p[1]) < cutter.radius {
+                            *cell = false;
+                            took += 1;
+                        }
+                    }
+                }
+                let flat = p[2] > 1.52 * i && (run.len() as f64) * step < 2.0 * i;
+                if flat && (took > 0 || !run.is_empty()) {
+                    run.push(f64::from(took) * c * c);
+                }
+                if flat && run.len() >= 10 {
+                    let wide = run[run.len() - 10..].iter().sum::<f64>() / (10.0 * step);
+                    if wide > worst.0 {
+                        worst = (wide, p);
+                    }
+                }
+            }
+            at = m.to;
+        }
+        let (x, y) = (worst.1[0] / i, worst.1[1] / i);
+        assert!(worst.0 > 0.5 * ae * i, "nothing was cut at the way in, corners of {corner}");
+        assert!(worst.0 < 1.5 * ae * i + 0.1, "{:.3} in at the way in, X{x:.2} Y{y:.2}, for a load of {ae}, corners of {corner}", worst.0 / i);
+    }
+}
+
 /// The first pass in from the air takes stock: the air stands off a bar by the stock to leave and a
 /// link's clearance more, so at a load under that the tool went once round beside it first, 3.3 in at
 /// the cutting feed (the 3/8 rougher on George's part 8, 2026-12-24).
@@ -2846,5 +2924,5 @@ fn passes_stay_beside_the_stock_that_is_left_and_do_not_go_round_the_part() {
     assert!(far > 30.0, "the lump's passes go out to x {far}");
     // Five levels of a lump 6 by 20: 1,721 when all the open air round the part was joined to it.
     let long = cut_length(&got.moves);
-    assert!(long < 1300.0, "{long:.0} of cutting moves for the lump");
+    assert!(long < 1350.0, "{long:.0} of cutting moves for the lump");
 }

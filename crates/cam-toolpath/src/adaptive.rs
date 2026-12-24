@@ -3044,6 +3044,41 @@ fn floor_side(back: bool) -> &'static [f64] {
     if back { &[-1.0] } else { &[1.0, -1.0] }
 }
 
+/// The way into the stock from `here`, in the air beside it, onto the pass that starts at `onto`
+/// (the point and the direction): the widest easing arc that fits in the `region` the tool may cut,
+/// the air beside the stock too, and a straight bit along its own
+/// start out to the air (`cleared`) where it begins in the stock.
+#[allow(clippy::too_many_arguments)]
+fn roll_in<K: Regions>(
+    kernel: &K,
+    region: &[Region2],
+    cleared: &[Region2],
+    here: Vec2,
+    (start, t): (Vec2, Vec2),
+    r: f64,
+    back: bool,
+) -> Result<Option<(Option<Seg2>, Seg2)>, ToolpathError> {
+    for k in LEAD_RADII {
+        for turn in floor_side(back) {
+            let Some(arc) = ease_arc(kernel, region, &[], start, t, k * r, false, &[*turn])? else { continue };
+            let (from, along) = (arc.start(), arc.start_tangent());
+            if link_inside(kernel, cleared, here, from)? {
+                return Ok(Some((None, arc)));
+            }
+            for out in ROLL_OUT {
+                let p = from - along * (out * r);
+                if link_inside(kernel, cleared, here, p)? && link_inside(kernel, region, p, from)? {
+                    return Ok(Some((Some(Seg2::Line { a: p, b: from }), arc)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// How far out before its arc a roll-in may start, in tool radii.
+const ROLL_OUT: [f64; 4] = [0.125, 0.25, 0.5, 1.0];
+
 /// [`ease_arc`] out of the cut at the largest of [`LEAD_RADII`] that fits.
 fn ease_arc_any<K: Regions>(
     kernel: &K,
@@ -4865,6 +4900,8 @@ fn cut_worked<K: Regions>(
                     // the front region; else straight as before.
                     let here0 = path.pos().map(|p| Vec2::new(p[0], p[1]));
                     let mut start_arc: Option<Seg2> = None;
+                    // The straight bit out to the air before it, where the arc begins in the stock.
+                    let mut rolled: Option<Seg2> = None;
                     // A pass that ends on an island's wall, the next starting on the same wall:
                     // round the island along its wall, over floor already cut, so the passes
                     // and links make rings round it (George 2026-12-16, "full rings round a
@@ -4918,10 +4955,28 @@ fn cut_worked<K: Regions>(
                         lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &out_arcs, z, split)?;
                         start_arc = Some(in_arc);
                     }
-                    let q = start_arc.map(|a| a.start()).unwrap_or(q);
+                    // The first pass in from the air rolls into the stock on an arc: fed straight at the
+                    // wall and turned along it, the front of the tool took .28 for a load of .10 at a
+                    // corner of an 8 x 5 in block (Bill, 2026-12-24).
+                    if last_end.is_none()
+                        && down
+                        && piece.seed.is_some()
+                        && let Some(h) = here0
+                        && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
+                    {
+                        if let Some((straight, arc)) =
+                            roll_in(kernel, std::slice::from_ref(&piece.region), cleared, h, (q, t1), cutter.radius, backs[1])?
+                        {
+                            (rolled, start_arc) = (straight, Some(arc));
+                        }
+                    }
+                    let q = rolled.or(start_arc).map(|a| a.start()).unwrap_or(q);
                     let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
                     let lead_in = |path: &mut Path| match start_arc {
-                        Some(a) => lead_moves(kernel, path, solidcraft_cam_model::MoveRole::LeadIn, &[a], z, split),
+                        Some(a) => {
+                            let into: Vec<Seg2> = rolled.into_iter().chain([a]).collect();
+                            lead_moves(kernel, path, solidcraft_cam_model::MoveRole::LeadIn, &into, z, split)
+                        }
                         None => Ok(()),
                     };
                     let prev_end = last_end;
