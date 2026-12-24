@@ -64,6 +64,11 @@ pub(crate) fn margin(cell: f64) -> f64 {
     2.0 * conservative_erosion(cell)
 }
 
+/// The shapes of a stock's bodies by name, for telling whether a kept stock still holds.
+pub(super) fn stock_shapes(st: &ModelState, stock: &Stock) -> Vec<(String, solidcraft_kernel::Body)> {
+    stock.bodies().into_iter().filter_map(|b| st.body(&b).map(|m| (b.clone(), m.body.clone()))).collect()
+}
+
 /// The exact solid of a body stock, all of its bodies as one, under the name the simulation finds
 /// it by; `None` for any other stock. `Err` names a body that is gone or can't be measured.
 pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<(String, solidcraft_cam_part::PartSolid)>, String> {
