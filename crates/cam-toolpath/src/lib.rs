@@ -31,6 +31,7 @@ mod build;
 pub mod chamfer;
 mod clip;
 mod close;
+pub mod comp;
 pub mod contour;
 mod dilate;
 pub mod drill;
@@ -67,8 +68,8 @@ pub use thread::ThreadHole;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
-    Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool,
-    Toolpath,
+    Compensation, Coolant, CutDirection, Finding, FindingKind, HeavyBite, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock,
+    Strategy, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -384,6 +385,7 @@ pub fn nothing_made(op: &Operation, tool: &Tool, geometry: &Geometry, why: Strin
         work_plane,
         moves: Vec::new(),
         findings: vec![Finding { at, kind: FindingKind::NotMade { why, lengths } }],
+        control_profile: None,
     }
 }
 
@@ -443,6 +445,7 @@ fn made<K: Regions>(
             work_plane,
             moves,
             findings,
+            control_profile: None,
         });
     }
     // INTERFACES: a setting this crate does not honour yet is refused, never ignored.
@@ -458,6 +461,9 @@ fn made<K: Regions>(
     let feeds = Feeds::of(op, tool)?;
     let cutter = Cutter::of(tool)?;
     let mut findings = Vec::new();
+    // Whether the strategy placed cutter compensation leads for a compensation at the control;
+    // elsewhere such an operation is cut as Computer and named (George's go-through rule).
+    let mut comp_placed = false;
     // The setup's fixtures (cam-plan "Plan - Fixture keep-out"): unchecked ones are named on
     // every operation; area clearing keeps out of the checked ones, and every other strategy
     // names them as not checked yet, so Post holds the program.
@@ -519,6 +525,8 @@ fn made<K: Regions>(
             }
         }
         Strategy::Contour2d { passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
+            let comp = comp::Comp::of(op.compensation, passes, cutter.radius);
+            comp_placed = true;
             let entry = entry.map(|p| {
                 let q = tabs::point_in_op_frame(p, &setup.wcs, work_plane.as_ref());
                 Vec2::new(q[0], q[1])
@@ -538,6 +546,7 @@ fn made<K: Regions>(
                 tabs.as_ref().map(|t| tabs::in_op_frame(t, &setup.wcs, work_plane.as_ref())).as_ref(),
                 entry,
                 keep.as_ref(),
+                comp.as_ref(),
                 &feeds,
                 stop,
             )?;
@@ -567,11 +576,13 @@ fn made<K: Regions>(
             let off = floors_run_off(kernel, geometry, setup, work_plane.as_ref(), cutter, passes, None)?;
             let regions = off.regions.as_slice();
             let rem = if *rest { remaining } else { None };
+            let comp = comp::Comp::of(op.compensation, passes, cutter.radius);
+            comp_placed = rem.is_none();
             let (moves, found) = match fixtures {
-                Some(fx) => clear_around(kernel, regions, cutter, passes, &feeds, Around::Pocket, rem, fx, tool, stop)?,
+                Some(fx) => clear_around(kernel, regions, cutter, passes, &feeds, Around::Pocket(comp.as_ref()), rem, fx, tool, stop)?,
                 None => match rem {
                     Some(rem) => rest::pocket_rest(kernel, regions, cutter, passes, &feeds, rem, stop)?,
-                    None => (pocket::pocket(kernel, regions, cutter, passes, &feeds, stop)?, Vec::new()),
+                    None => pocket::pocket_with(kernel, regions, cutter, passes, &feeds, false, comp.as_ref(), stop)?,
                 },
             };
             findings = found;
@@ -626,7 +637,7 @@ fn made<K: Regions>(
             }
             None => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         },
-        Strategy::Chamfer2d { width, tip_offset, profile, cusp, past_model, .. } => {
+        Strategy::Chamfer2d { width, tip_offset, profile, cusp, past_model, leads, .. } => {
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
             let levels = chamfer_levels(geometry, geometry.top.unwrap_or(stock_top));
             // Retract and clearance over the stock and over the highest picked edge.
@@ -641,6 +652,20 @@ fn made<K: Regions>(
                 clearance = clearance.max(retract);
                 fixtures::KeepOut::for_holes(fx, tool, retract)
             });
+            // Wear comp only, and only on a pointed tool's one pass (a stepped edge is cut as
+            // Computer, with the usual note): the chamfer's tool centre runs `d` off the edge, not
+            // the tool radius the control offsets by, so Control is cut as Computer with a note.
+            let one_pass = tool.tip_angle.is_some() && profile.is_chamfer();
+            let comp = match op.compensation {
+                Compensation::Wear | Compensation::InverseWear if one_pass => comp::Comp::with_leads(
+                    op.compensation,
+                    Some(leads.unwrap_or(solidcraft_cam_model::Leads::for_tool(tool.diameter))),
+                    0.0,
+                    tool.diameter / 2.0,
+                ),
+                _ => None,
+            };
+            comp_placed = one_pass && (comp.is_some() || op.compensation == Compensation::Control);
             let mut moves = Vec::new();
             // Highest level first, each picked loop at its own height; every level ends at
             // clearance, so the move to the next comes over everything.
@@ -652,8 +677,8 @@ fn made<K: Regions>(
                 let whole = solidcraft_cam_model::chamfer_whole_width(*width, *modelled, *past_model);
                 // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
                 // 2026-12-21: ball mills, and edge rounds).
-                let cut = if tool.tip_angle.is_some() && profile.is_chamfer() {
-                    chamfer::chamfer_around(kernel, regions, openings, tool, whole, *tip_offset, heights, keep.as_ref(), &feeds, stop)
+                let cut = if one_pass {
+                    chamfer::chamfer_around(kernel, regions, openings, tool, whole, *tip_offset, heights, keep.as_ref(), comp.as_ref(), &feeds, stop)
                 } else {
                     chamfer::chamfer_stepped(kernel, regions, openings, tool, *profile, whole, *cusp, heights, keep.as_ref(), &feeds, stop)
                 };
@@ -700,6 +725,12 @@ fn made<K: Regions>(
                 {
                     return Err(ToolpathError::TooNarrow { x: f.at[0], y: f.at[1], needs });
                 }
+            }
+            if one_pass
+                && op.compensation == Compensation::Control
+                && let Some(m) = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid))
+            {
+                findings.push(Finding { at: m.to, kind: FindingKind::note(solidcraft_cam_model::comp_notes::CHAMFER_CONTROL, &[]) });
             }
             moves
         }
@@ -840,7 +871,7 @@ fn made<K: Regions>(
                     // Stock given as a body (or carried from a setup) has no box to enter beside
                     // yet: entered by helix, and said so (George's rule: a toolpath, never a refusal).
                     if *from_outside && !all_floors {
-                        let at = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. })).map_or([0.0, 0.0, passes.top], |m| m.to);
+                        let at = moves.iter().find(|m| !m.kind.is_marker()).map_or([0.0, 0.0, passes.top], |m| m.to);
                         found.push(Finding {
                             at,
                             kind: FindingKind::note(
@@ -854,8 +885,7 @@ fn made<K: Regions>(
             };
             findings = found;
             if over {
-                let at =
-                    moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
+                let at = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
                 findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_RADIUS_NOTE, &[*optimal_load, cutter.radius]) });
             }
             moves
@@ -1056,8 +1086,7 @@ fn made<K: Regions>(
     // of its own); a checked fixture a strategy doesn't keep out of yet, at the fixture.
     let mut fixture_findings = Vec::new();
     if let Some(fx) = fixtures {
-        let at =
-            moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
+        let at = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).or(moves.first()).map(|m| m.to).unwrap_or([0.0; 3]);
         fixture_findings.extend(fixtures::unchecked_findings(fx, at));
         fixture_findings.extend(surroundings.not_kept_findings(at));
         if !keeps_out {
@@ -1065,6 +1094,23 @@ fn made<K: Regions>(
         } else if workholding.is_some() && !fixtures::Column::of(tool).holder && !moves.is_empty() {
             let text = "The tool has no holder: only its flutes and shank were kept out of the fixtures";
             fixture_findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+        }
+    }
+    // Compensation at the control (cam-plan "Plan - Cutter compensation"): named where the
+    // strategy places no leads for it; for Control, the part's edge the post writes.
+    let mut moves = moves;
+    let mut control_profile = None;
+    if op.compensation != Compensation::Computer {
+        let at = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).or(moves.first()).map_or([0.0; 3], |m| m.to);
+        if !comp_placed {
+            findings.push(comp::not_built(at));
+        } else if op.compensation == Compensation::Control {
+            let (kept, profile, left_out) = comp::control_profile(moves, cutter.radius);
+            moves = kept;
+            control_profile = profile;
+            if let Some(&at) = left_out.first() {
+                findings.push(Finding { at, kind: FindingKind::note(solidcraft_cam_model::comp_notes::TIGHT_CORNER, &[]) });
+            }
         }
     }
     Ok(Toolpath {
@@ -1075,6 +1121,7 @@ fn made<K: Regions>(
         work_plane,
         moves,
         findings: said_over(geometry, strategy, fixture_findings.into_iter().chain(findings).map(|f| in_the_way_of(f, &parts)).collect()),
+        control_profile,
     })
 }
 
@@ -1103,9 +1150,13 @@ fn in_the_way_of(f: Finding, parts: &[&str]) -> Finding {
 
 /// How [`clear_around`] clears each level.
 #[derive(Clone, Copy)]
-enum Around {
-    Pocket,
-    Adaptive { ae: f64, style: adaptive::FrontStyle },
+enum Around<'a> {
+    /// With cutter compensation at the control on the wall ring, where no fixture is in the way.
+    Pocket(Option<&'a comp::Comp>),
+    Adaptive {
+        ae: f64,
+        style: adaptive::FrontStyle,
+    },
 }
 
 /// The holes of a drilling or thread-milling operation clear of the fixtures (cam-plan "Plan -
@@ -1134,7 +1185,7 @@ fn holes_clear_of<K: Regions, H: Clone>(
         for m in &moves {
             let to = Vec2::new(m.to[0], m.to[1]);
             match &m.kind {
-                MoveKind::Section { .. } => continue,
+                MoveKind::Section { .. } | MoveKind::Compensation { .. } => continue,
                 // Every point of an arc lies within its radius of its centre.
                 MoveKind::Arc { center, .. } => {
                     let o = Vec2::new(center[0], center[1]);
@@ -1175,7 +1226,7 @@ fn clear_around<K: Regions>(
     cutter: Cutter,
     passes: &Passes,
     feeds: &Feeds,
-    how: Around,
+    how: Around<'_>,
     remaining: Option<&dyn remaining::Remaining>,
     fx: &dyn fixtures::Fixtures,
     tool: &Tool,
@@ -1183,16 +1234,24 @@ fn clear_around<K: Regions>(
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let lifted = fixtures::KeepOut::lift(fx, passes);
     let mut keep = fixtures::KeepOut::new(fx, tool, passes);
-    if matches!(how, Around::Pocket) {
+    if matches!(how, Around::Pocket(_)) {
         keep = keep.with_stock(passes.radial_stock_to_leave);
     }
     let centres = offset::offset_regions(kernel, floor, -(cutter.radius + passes.radial_stock_to_leave))?;
     let reaches = keep.reaches(kernel, &centres, &depth_levels(&lifted)?)?;
     let (keep, mut findings) = if reaches { (Some(&mut keep), Vec::new()) } else { (None, Vec::new()) };
     let (moves, found) = match (how, remaining, keep) {
-        (Around::Pocket, None, None) => (pocket::pocket(kernel, floor, cutter, &lifted, feeds, stop)?, Vec::new()),
+        (Around::Pocket(comp), None, None) => pocket::pocket_with(kernel, floor, cutter, &lifted, feeds, false, comp, stop)?,
         (Around::Adaptive { ae, style }, None, None) => adaptive::adaptive_with(kernel, floor, cutter, &lifted, ae, feeds, style, stop)?,
-        (Around::Pocket, rem, keep) => rest::pocket_levels(kernel, floor, cutter, &lifted, feeds, rem, keep, stop)?,
+        (Around::Pocket(comp), rem, keep) => {
+            let (moves, mut found) = rest::pocket_levels(kernel, floor, cutter, &lifted, feeds, rem, keep, stop)?;
+            // Rest machining is named by the caller, which places no compensation there.
+            if comp.is_some() && rem.is_none() {
+                let at = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).map_or([0.0, 0.0, passes.bottom], |m| m.to);
+                found.push(comp::round_fixtures(at));
+            }
+            (moves, found)
+        }
         (Around::Adaptive { ae, style }, rem, keep) => {
             rest::adaptive_levels(kernel, floor, cutter, &lifted, ae, feeds, style, rem, keep, None, stop)?
         }
@@ -1261,7 +1320,7 @@ fn face_around<K: Regions>(
     });
     // The rings start inside the stock, so each level goes in by a ramp, helix or plunge: a face
     // mill that can't do that needs a pocketing tool here (Bench Ben, #209).
-    if let Some(m) = moves.iter().find(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. })) {
+    if let Some(m) = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)) {
         let text = "Faced rings start inside the stock: each level goes in by a ramp or plunge, which a face mill can't do";
         findings.push(Finding { at: m.to, kind: FindingKind::note(text, &[]) });
     }
@@ -1276,7 +1335,7 @@ const RUNS_OUT_PAST: &str = "it runs off this floor's open sides, and the part o
 /// vise or fixture in the setup to check that against (George's card, 2026-12-09: "Yes, with a
 /// red warning"): at its first feed move.
 fn open_sides_unchecked(moves: &[Move], reason: &str) -> Option<Finding> {
-    let m = moves.iter().find(|m| !matches!(m.kind, MoveKind::Section { .. } | MoveKind::Rapid))?;
+    let m = moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid))?;
     Some(Finding { at: m.to, kind: FindingKind::FixtureUnchecked { fixture: fixtures::NO_WORKHOLDING.to_string(), reason: reason.to_string() } })
 }
 

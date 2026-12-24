@@ -173,6 +173,13 @@ fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
     assert_eq!(p["setups"][0]["operations"][0]["suppressed"], json!(true));
     assert_eq!(p["setups"][0]["operations"][0]["cutting_feed"], json!(1500.0));
 
+    // Cutter compensation: Computer unless asked for, kept by an update that doesn't name it.
+    assert_eq!(p["setups"][0]["operations"][0]["compensation"], json!("computer"));
+    run(&mut s, "cam.operation.update", json!({"operation": a, "compensation": "wear"}));
+    run(&mut s, "cam.operation.update", json!({"operation": a, "cutting_feed": 1400.0}));
+    assert_eq!(program(&mut s)["setups"][0]["operations"][0]["compensation"], json!("wear"));
+    assert!(s.execute("cam.operation.update", &json!({"operation": a, "compensation": "g41"})).is_err());
+
     // A tool in use can't be removed; once its operations are gone it can.
     assert!(s.execute("cam.tool.remove", &json!({"tool": "em10"})).is_err());
     run(&mut s, "cam.operation.delete", json!({"operation": a}));
