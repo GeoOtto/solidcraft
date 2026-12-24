@@ -161,7 +161,7 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
     let face = op(Strategy::Face { passes: passes(0.0, -1.0, 1.0, 5.0), ends: None });
     let mut thin = tool();
     thin.diameter = 0.0;
-    assert!(not_made(generate(&K, &setup(), &face, &thin, &geo)).starts_with("No toolpath made: the tool diameter"));
+    assert!(not_made(generate(&K, &setup(), &face, &thin, &geo)).starts_with("Nothing cut: check the tool diameter"));
     // Nothing picked, through generate: thread milling with no holes, further down.
     // Too narrow for the tool: the red finding first, its own kind kept at its place after it.
     let t = empty(&face, &tool(), &geo, &ToolpathError::TooNarrow { x: 3.0, y: 4.0, needs: 2.5 });
@@ -3591,7 +3591,7 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
         &geo,
     );
     // Thread milling is built: with no holes to thread there is nothing to cut.
-    assert!(not_made(e).starts_with("Nothing to cut"));
+    assert!(not_made(e).starts_with("Nothing cut: nothing is "));
     let engrave = Engrave {
         content: EngraveContent::Text { text: "A".into() },
         start: [0.0, 0.0],
@@ -3604,19 +3604,19 @@ fn generate_dispatches_and_names_what_is_not_built_yet() {
         sharp_corners: true,
     };
     let e = not_made(generate(&K, &setup(), &op(Strategy::Engrave(engrave)), &tool(), &geo));
-    assert_eq!(e, "No toolpath made: engraving here (the engraving crate makes it) is not built yet");
+    assert_eq!(e, "Nothing cut: this can't be made yet: engraving here (the engraving crate makes it)");
     // A tapered tool cuts nothing, naming it; a taper of exactly 0 is a straight tool.
     let mut tapered = tool();
     tapered.taper_angle = Some(1f64.to_radians());
     let e = generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo);
-    assert_eq!(not_made(e), "No toolpath made: tool 1 is tapered; this toolpath takes straight tools");
+    assert_eq!(not_made(e), "Nothing cut: tool 1 is tapered, and this toolpath needs a straight one");
     tapered.taper_angle = Some(0.0);
     assert!(
         generate(&K, &setup(), &op(Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }), &tapered, &geo).is_ok()
     );
     let mut with_preset = op(Strategy::Face { passes: passes(1.0, 0.0, 1.0, 8.0), ends: None });
     with_preset.preset = Some(3);
-    assert!(not_made(generate(&K, &setup(), &with_preset, &tool(), &geo)).starts_with("No toolpath made: tool t1 has no preset 4"));
+    assert!(not_made(generate(&K, &setup(), &with_preset, &tool(), &geo)).starts_with("Nothing cut: tool 1 no longer has the speeds and feeds"));
 }
 
 #[test]
@@ -3649,7 +3649,7 @@ fn adaptive_honours_a_set_helix_diameter_and_enters_by_helix_when_asked_from_out
         q.helix_diameter = Some(bad);
         let s =
             Strategy::Adaptive2d { faces: vec![], passes: q, optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: false };
-        assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).starts_with("No toolpath made: the helix diameter"), "{bad}");
+        assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).starts_with("Nothing cut: check the helix diameter"), "{bad}");
     }
     // A 16 mm hole with a 10 mm tool: the helix's centre path has radius 3.
     let mut q = p.clone();

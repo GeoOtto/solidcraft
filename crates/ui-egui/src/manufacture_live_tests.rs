@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use solidcraft_engine::doc::manufacture::model::{OperationKind, Strategy};
+
 use super::*;
 use crate::scenario::Harness;
 
@@ -38,7 +40,7 @@ fn faced(h: &mut Harness) -> (String, Operation) {
 
 /// What the form's bottom line says.
 fn checks(live: &Live, h: &Harness) -> Option<Checks> {
-    live.checks(&h.ctx, &live.lines(&h.app.session.doc))
+    live.checks(&h.ctx, &live.lines(&h.app.session.doc), crate::length_input::unit(&h.app.session.doc))
 }
 
 /// Ticks (the clock moving on `step` s each time) until `done` says so.
@@ -122,6 +124,30 @@ fn a_form_that_cannot_be_made_says_why_and_waits_for_a_change() {
     // Live updates off (or the form closed): everything is forgotten.
     live.clear();
     assert!(live.shown().is_none() && checks(&live, &h).is_none());
+}
+
+#[test]
+fn an_empty_toolpath_says_why_in_the_form_and_on_its_row_and_never_looks_made() {
+    // George, 2026-12-24: "i want toolpaths to be clear about why they are not generating when
+    // they fail". His empty Drill read "Generated in 0.22 s" and "Problems: 1".
+    let mut h = Harness::new();
+    let (setup, saved) = faced(&mut h);
+    let id = saved.id.clone();
+    let mut live = Live::default();
+    let mut draft = saved;
+    if let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &mut draft.kind {
+        passes.stepdown = 0.0;
+    }
+    let mut now = 0.0;
+    tick_until(&h, &mut live, &(setup, draft.clone()), &mut now, PAUSE_S, |l| l.shown().is_some_and(|(_, current)| current));
+    let said = checks(&live, &h).unwrap();
+    assert!(said.line.starts_with("Nothing cut: ") && said.line.contains("stepdown"), "{}", said.line);
+    assert_eq!((said.tone, said.then), (ui_kit::StatusTone::Error, Then::Show));
+    // Saved and made: the same on its row, with no time to generate.
+    h.app.run("cam.operation.update", json!({"operation": id, "kind": draft.kind})).unwrap();
+    h.app.run("cam.operation.generate", json!({"operation": id})).unwrap();
+    assert!(crate::manufacture_toolpath_view::cuts_nothing(&h.app, &id));
+    assert_eq!(crate::manufacture_toolpath_view::generated_in(&h.app, &[id.as_str()]), None);
 }
 
 #[test]
