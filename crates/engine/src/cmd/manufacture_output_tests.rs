@@ -1824,6 +1824,17 @@ fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     assert!(x.message.contains("(20.0000 in)") && x.message.ends_with(", 0.1000 in over"), "{}", x.message);
 }
 
+/// SurfCAM row 18: "the tool cuts into the part" five times over, and the model's .020 corner
+/// radius under a sharp end mill was why.
+#[test]
+fn a_corner_radius_bigger_than_the_tools_is_said_in_those_words() {
+    assert_eq!(
+        corner_words((0.508, 0.0), DisplayUnits::Inches),
+        "the part's corner radius here (0.0200 in) is bigger than the tool's (which is sharp), so the tool cuts into it"
+    );
+    assert!(corner_words((0.508, 0.254), DisplayUnits::Inches).contains("the tool's (0.0100 in), so"));
+}
+
 /// SurfCAM row 196, 2026-12-22: ten drill rapids into solid plate stood behind "15 places (the
 /// first: ... may touch)", and a careful reader missed them.
 #[test]

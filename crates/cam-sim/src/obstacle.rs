@@ -112,6 +112,14 @@ pub trait Obstacle {
         None
     }
 
+    /// Why a gouge of `depth` is there, where the solid can say: the radius of an inside corner
+    /// radius of its own that the tool's bottom corner, at `tip` and of `corner` on a tool of
+    /// `radius` along unit `axis`, is just that far into, being the smaller of the two. `None`
+    /// anywhere else, and from a solid that cannot say.
+    fn corner_radius_cut(&self, _tip: Vec3, _axis: Vec3, _radius: f64, _corner: f64, _depth: f64) -> Option<f64> {
+        None
+    }
+
     /// Whether no point of the solid lies in the round cylinder of `radius` about the line
     /// through `base` along unit `axis`, between `h0` and `h1` along it: `Some(Ok(true))` only
     /// when that is sure, `Some(Ok(false))` when it may not be, `None` when this solid cannot
@@ -1072,6 +1080,9 @@ impl<S: Obstacle + ?Sized, C: Obstacle + ?Sized> Obstacle for Less<'_, S, C> {
                 Some(Ok(true))
             }
         }
+    }
+    fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
+        self.solid.corner_radius_cut(tip, axis, radius, corner, depth)
     }
     fn bounds(&self) -> (Vec3, Vec3) {
         self.solid.bounds()

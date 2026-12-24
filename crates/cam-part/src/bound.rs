@@ -271,6 +271,17 @@ impl SurfaceBound {
         analytic(surface).or_else(|| spline_bound(surface)).unwrap_or(SurfaceBound::BoxOnly)
     }
 
+    /// The torus a face on `surface` lies on whose geometry is the B-spline `form`, where the form
+    /// is proved to lie on it ([`strays_off_ring`], within [`FORM_ON_CONE`]). `None` for any other
+    /// face. The form still bounds the distance, since it ends where the face's quarter of the
+    /// tube does; the torus says what no patch can ([`SurfaceBound::beside`],
+    /// [`SurfaceBound::crossing`]).
+    pub(crate) fn ring_of(surface: &Surface, bound: &SurfaceBound) -> Option<SurfaceBound> {
+        let (Surface::Torus { .. }, SurfaceBound::Patches(patches)) = (surface, bound) else { return None };
+        let ring = analytic(surface)?;
+        strays_off_ring(patches, &ring).is_some_and(|d| d <= FORM_ON_CONE).then_some(ring)
+    }
+
     /// A lower bound of the distance from `p` to the surface, as far as it lies in `lo..hi`;
     /// patches are split until under `tol` across, at most `budget` splits.
     pub(crate) fn lower(&self, p: Vec3, lo: Vec3, hi: Vec3, tol: f64, budget: usize) -> f64 {
@@ -404,7 +415,12 @@ impl SurfaceBound {
                     Profile::Circle { centre, radius } => {
                         let c = out * (rho - centre) + *axis * h;
                         let far = c.len();
-                        if !(far > clear && radius > clear) {
+                        // A ring's tube may be small beside `near`: all of the ring within `near`
+                        // of `p` is one sheet at any size. Going round the axis away from `p` only
+                        // takes a point of it further off, as does going round the tube, so every
+                        // point of it that near is joined to the nearest one through others.
+                        let ring = centre > radius && far > 1e-6;
+                        if !(ring || far > clear && radius > clear) {
                             return None;
                         }
                         (far - radius, c * (1.0 / far))
@@ -414,6 +430,59 @@ impl SurfaceBound {
             SurfaceBound::Patches(_) | SurfaceBound::BoxOnly => return None,
         };
         (d.is_finite() && normal.is_finite()).then_some((d, normal))
+    }
+
+    /// The radius of a corner radius this could be, of a tool along `axis`: a ring's own round,
+    /// or a cylinder lying square to the tool.
+    pub(crate) fn round_of(&self, axis: Vec3) -> Option<f64> {
+        match self {
+            SurfaceBound::Revolved { profile: Profile::Circle { centre, radius }, .. } if *centre > 0.0 => Some(*radius),
+            SurfaceBound::Revolved { axis: along, profile: Profile::Line { r0, slope }, .. } if *slope == 0.0 && along.dot(axis).abs() < 1e-3 => {
+                Some(r0.abs())
+            }
+            _ => None,
+        }
+    }
+
+    /// How much of the way along the surface from the foot of `p` on it counts towards the distance
+    /// from `p`, at least: with `s` the distance to the foot, no point of the surface `w` from the
+    /// foot is nearer `p` than √(s² + share × w²). 1 on a plane, less where the surface bends round
+    /// `p`. For a surface and a `p` that [`SurfaceBound::beside`] answers for.
+    ///
+    /// Round a circle of radius r from a point c off its middle, a chord w stands for w² × c / r
+    /// more of the distance squared; a surface of revolution is one such circle about its axis and
+    /// its profile, a line (all of w²) or a circle, and the two shares add up.
+    pub(crate) fn share_along(&self, p: Vec3) -> f64 {
+        let SurfaceBound::Revolved { origin, axis, profile } = self else {
+            return if matches!(self, SurfaceBound::Plane { .. }) { 1.0 } else { 0.0 };
+        };
+        let w = p - *origin;
+        let h = w.dot(*axis);
+        let rho = (w - *axis * h).len();
+        // The foot's own distance off the axis, and the share along the profile.
+        let (foot, along) = match *profile {
+            Profile::Line { r0, slope } => {
+                let r = r0 + h * slope;
+                let sheet = if r < 0.0 { -1.0 } else { 1.0 };
+                (rho - (rho - sheet * r) / (1.0 + slope * slope), 1.0)
+            }
+            Profile::Circle { centre, radius } => {
+                let far = ((rho - centre) * (rho - centre) + h * h).sqrt();
+                (centre + (rho - centre) * radius / far, far / radius)
+            }
+        };
+        let share = (rho / foot).min(along).min(1.0);
+        if foot > 0.0 && share.is_finite() { share.max(0.0) } else { 0.0 }
+    }
+
+    /// Whether a line that meets the surface at 25 degrees off square at most surely keeps off it
+    /// again for `by` past there: a small tube is soon through. For a `p` that
+    /// [`SurfaceBound::beside`] answers for within `by` (its other surfaces have the room).
+    pub(crate) fn met_once_in(&self, by: f64) -> bool {
+        match self {
+            SurfaceBound::Revolved { profile: Profile::Circle { radius, .. }, .. } => 1.6 * radius > by,
+            _ => true,
+        }
     }
 
     /// Whether this is a spline's patches: for tests.
@@ -596,9 +665,50 @@ fn strays(patches: &[Patch], cone: &SurfaceBound) -> Option<f64> {
     worst.is_finite().then_some(worst)
 }
 
+/// How far any point of `patches` can be from the whole of the torus `ring`, proved, as
+/// [`strays`] does for a cone: `None` where nothing is.
+///
+/// With ρ, h a point's place off and along the axis and s how far it is from the middle of the
+/// tube (at ρ = R), (ρ² + h² + R² − r²)² − 4R²ρ² is (s² − r²)((ρ + R)² + h² − r²), whose second
+/// factor is at least R² − r². So the point is at most that polynomial's size / (R² − r²) / r
+/// from the torus, and the polynomial times the weight to the fourth is again a Bézier net.
+fn strays_off_ring(patches: &[Patch], ring: &SurfaceBound) -> Option<f64> {
+    let SurfaceBound::Revolved { origin, axis, profile: Profile::Circle { centre, radius } } = ring else { return None };
+    let (big, small) = (*centre, *radius);
+    if !(small > 0.0 && big > small) {
+        return None;
+    }
+    let mut worst = 0.0_f64;
+    for patch in patches {
+        let coordinate = |f: &dyn Fn(Vec3, f64) -> f64| -> Vec<Vec<f64>> {
+            patch.net.iter().map(|row| row.iter().map(|q| f(Vec3::new(q[0], q[1], q[2]) - *origin * q[3], q[3])).collect()).collect()
+        };
+        let wide = 2 * patch.net.first()?.len().checked_sub(1)? + 1;
+        let rows = |net: Vec<f64>| -> Vec<Vec<f64>> { net.chunks(wide).map(<[f64]>::to_vec).collect() };
+        let square = |f: &dyn Fn(Vec3, f64) -> f64| squared(&coordinate(f));
+        let (xx, yy, zz) = (square(&|q, _| q.x)?, square(&|q, _| q.y)?, square(&|q, _| q.z)?);
+        let (hh, ww) = (square(&|q, _| q.dot(*axis))?, square(&|_, w| w)?);
+        let all = xx.iter().zip(&yy).zip(&zz).map(|((x, y), z)| x + y + z);
+        // ρ² + h² + R² − r², and 4R²ρ² as 2R × 2R × (all of it less h²) × 1.
+        let sum: Vec<f64> = all.clone().zip(&ww).map(|(a, w)| a + (big * big - small * small) * w).collect();
+        let off: Vec<f64> = all.zip(&hh).map(|(a, h)| 4.0 * big * big * (a - h)).collect();
+        let (sum, off) = (squared(&rows(sum))?, product(&rows(off), &rows(ww))?);
+        let most = sum.iter().zip(&off).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        let lightest = patch.net.iter().flatten().map(|q| q[3]).fold(f64::INFINITY, f64::min);
+        worst = worst.max(most / (lightest * lightest * lightest * lightest) / (big * big - small * small) / small);
+    }
+    worst.is_finite().then_some(worst)
+}
+
 /// The control values of the square of the Bézier polynomial with control values `net`, row by
 /// row; `None` past [`MAX_FORM_DEGREE`].
 fn squared(net: &[Vec<f64>]) -> Option<Vec<f64>> {
+    product(net, net)
+}
+
+/// The control values of the product of two Bézier polynomials of the same degrees, as
+/// [`squared`] gives them.
+fn product(net: &[Vec<f64>], other: &[Vec<f64>]) -> Option<Vec<f64>> {
     let (pu, pv) = (net.len().checked_sub(1)?, net.first()?.len().checked_sub(1)?);
     if pu > MAX_FORM_DEGREE || pv > MAX_FORM_DEGREE {
         return None;
@@ -610,7 +720,7 @@ fn squared(net: &[Vec<f64>]) -> Option<Vec<f64>> {
             let mut sum = 0.0;
             for i in k.saturating_sub(pu)..=k.min(pu) {
                 for j in l.saturating_sub(pv)..=l.min(pv) {
-                    let (a, b) = (net.get(i)?.get(j)?, net.get(k - i)?.get(l - j)?);
+                    let (a, b) = (net.get(i)?.get(j)?, other.get(k - i)?.get(l - j)?);
                     sum += choose(pu, i) * choose(pu, k - i) * choose(pv, j) * choose(pv, l - j) * a * b;
                 }
             }
@@ -1023,6 +1133,55 @@ mod tests {
             off = off.max(whole.lower(Vec3::new(q[0] / q[3], q[1] / q[3], q[2] / q[3]), lo, hi, 0.01, 10));
         }
         assert!(off > 1e-6 && proved >= off, "{proved} proved, {off} off");
+    }
+
+    /// A quarter round the axis z of a quarter round the tube of a torus of 0.5 at 100.5, about
+    /// (30, 20), as the kernel holds a corner radius.
+    fn quarter_ring(nudge: f64) -> Surface {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let tube = [[100.0, 5.0, 1.0], [100.0, 4.5, w], [100.5, 4.5, 1.0]];
+        let mut homogeneous: Vec<Vec<[f64; 4]>> = tube
+            .iter()
+            .map(|&[r, z, v]| {
+                let round = [[r, 0.0, 1.0], [r, r, w], [0.0, r, 1.0]];
+                round.iter().map(|&[x, y, u]| [(30.0 + x) * u * v, (20.0 + y) * u * v, z * u * v, u * v]).collect()
+            })
+            .collect();
+        homogeneous[1][1][0] += nudge;
+        let knots = || vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        Surface::RationalSpline { u_knots: knots(), v_knots: knots(), homogeneous }
+    }
+
+    #[test]
+    fn a_corner_radius_is_taken_for_its_ring_only_where_its_form_is_proved_to_lie_on_it() {
+        use solidcraft_kernel::api::record::brep::Frame;
+        let torus = |x: f64, major: f64, minor: f64| Surface::Torus {
+            frame: Frame { origin: [x, 20.0, 5.0], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0] },
+            major_radius: major,
+            minor_radius: minor,
+            tube_start: 0.0,
+        };
+        let taken = |s: &Surface, form: &Surface| SurfaceBound::ring_of(s, &SurfaceBound::of(s, Some(form))).is_some();
+        let own = torus(30.0, 100.5, 0.5);
+        assert!(taken(&own, &quarter_ring(0.0)));
+        assert!(!taken(&own, &quarter_ring(1e-6)), "a form a hair off it");
+        for other in [torus(30.0 + 1e-6, 100.5, 0.5), torus(30.0, 100.5 + 1e-6, 0.5), torus(30.0, 100.5, 0.5 + 1e-6)] {
+            assert!(!taken(&other, &quarter_ring(0.0)), "a ring the form is not on");
+        }
+        // What is proved is never less than the form is really off.
+        let nudged = quarter_ring(1e-3);
+        let (Some(SurfaceBound::Patches(patches)), Some(ring)) = (spline_bound(&nudged), analytic(&own)) else { panic!("a spline and a ring") };
+        let proved = strays_off_ring(&patches, &ring).unwrap();
+        let Surface::RationalSpline { homogeneous, .. } = &nudged else { panic!("a spline") };
+        let (lo, hi) = everywhere();
+        let share = |t: f64| [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t];
+        let mut off = 0.0_f64;
+        for (k, l) in (0..=40).flat_map(|k| (0..=40).map(move |l| (k, l))) {
+            let (a, b) = (share(f64::from(k) / 40.0), share(f64::from(l) / 40.0));
+            let q = [0, 1, 2, 3].map(|c| (0..9).map(|i| a[i / 3] * b[i % 3] * homogeneous[i / 3][i % 3][c]).sum::<f64>());
+            off = off.max(ring.lower(Vec3::new(q[0] / q[3], q[1] / q[3], q[2] / q[3]), lo, hi, 0.01, 10));
+        }
+        assert!(off > 1e-5 && proved >= off, "{proved} proved, {off} off");
     }
 
     /// What a search keeps of its splits changes no answer: the same with nothing kept, on the

@@ -64,10 +64,23 @@ struct FaceBound {
     lo: Vec3,
     hi: Vec3,
     surface: SurfaceBound,
+    /// The torus its B-spline is proved to lie on ([`SurfaceBound::ring_of`]).
+    ring: Option<SurfaceBound>,
     /// A cylinder's or cone's face: the heights along its axis it lies between, as its edges say
     /// ([`spans_along`]); `None` where only the box is known.
     along: Option<(f64, f64)>,
 }
+
+impl FaceBound {
+    /// The face's surface, in closed form where that is known of it.
+    fn closed(&self) -> &SurfaceBound {
+        self.ring.as_ref().unwrap_or(&self.surface)
+    }
+}
+
+/// How much less than the distance solved a torus may say of a face on it and still be the face's
+/// bound: what the solve itself is good to. Where it says less, its nearest point is off the face.
+const ON_A_RING: f64 = 1e-6;
 
 /// One body and what is measured of it once.
 struct Member {
@@ -333,8 +346,10 @@ impl PartSolid {
                 if !(flo.is_finite() && fhi.is_finite() && flo.x <= fhi.x && flo.y <= fhi.y && flo.z <= fhi.z) {
                     return Err(ObstacleError::Failed(format!("face {f}'s box is not a box")));
                 }
-                let surface = body.face_exact(f).map_or(SurfaceBound::BoxOnly, |e| SurfaceBound::of(&e.surface, e.form.as_ref()));
-                bounds.push(FaceBound { lo: flo, hi: fhi, surface, along: None });
+                let exact = body.face_exact(f);
+                let surface = exact.as_ref().map_or(SurfaceBound::BoxOnly, |e| SurfaceBound::of(&e.surface, e.form.as_ref()));
+                let ring = exact.and_then(|e| SurfaceBound::ring_of(&e.surface, &surface));
+                bounds.push(FaceBound { lo: flo, hi: fhi, surface, ring, along: None });
             }
             let tolerance = body.tolerance();
             if !(tolerance.is_finite() && tolerance >= 0.0) {
@@ -397,7 +412,7 @@ impl PartSolid {
         }
         let mut ask = Vec::new();
         for (i, f) in m.bounds.iter().enumerate() {
-            match f.surface.crossing(c, f.lo, f.hi, f.along) {
+            match f.closed().crossing(c, f.lo, f.hi, f.along) {
                 whole::Crossing::Misses => {}
                 whole::Crossing::Maybe(p) => ask.push((i, p)),
                 whole::Crossing::Unknown => return Err(Unsaid::Face(i)),
@@ -436,22 +451,35 @@ impl PartSolid {
     /// How far `p` is from the faces `faces` of body `member`, as the kernel solves it; `None`
     /// when it cannot.
     pub(crate) fn member_distance(&self, member: usize, faces: &[usize], p: Vec3) -> Option<f64> {
+        self.member_nearest(member, faces, p).map(|(d, _)| d)
+    }
+
+    /// [`PartSolid::member_distance`], with the point of the faces that near.
+    fn member_nearest(&self, member: usize, faces: &[usize], p: Vec3) -> Option<(f64, Vec3)> {
         let m = self.members.get(member)?;
         let lease = self.lease().ok()?;
         let near = lease.body(member, m).closest_to_point(faces, &[], [p.x, p.y, p.z]).ok()??;
-        near.distance.is_finite().then_some(near.distance)
+        near.distance.is_finite().then(|| (near.distance, Vec3::new(near.to[0], near.to[1], near.to[2])))
     }
 
     /// [`PartSolid::member_distance`] of each of `points`, through one set-up of the solve.
     pub(crate) fn member_distances(&self, member: usize, faces: &[usize], points: &[Vec3]) -> Vec<Option<f64>> {
-        let together = || -> Option<Vec<Option<f64>>> {
+        self.member_nearests(member, faces, points).into_iter().map(|n| n.map(|(d, _)| d)).collect()
+    }
+
+    /// [`PartSolid::member_distances`], with the points of the faces that near.
+    pub(crate) fn member_nearests(&self, member: usize, faces: &[usize], points: &[Vec3]) -> Vec<Option<(f64, Vec3)>> {
+        let together = || -> Option<Vec<Option<(f64, Vec3)>>> {
             let m = self.members.get(member)?;
             let at: Vec<[f64; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
             let near = self.lease().ok()?.body(member, m).closest_to_points(faces, &[], &at).ok()?;
-            (near.len() == points.len()).then(|| near.into_iter().map(|c| c.map(|c| c.distance).filter(|d| d.is_finite())).collect())
+            (near.len() == points.len()).then(|| {
+                let said = |c: solidcraft_kernel::api::MembersClosest| (c.distance, Vec3::new(c.to[0], c.to[1], c.to[2]));
+                near.into_iter().map(|c| c.map(said).filter(|(d, _)| d.is_finite())).collect()
+            })
         };
         // One point the solve fails on fails them all: then each is asked alone.
-        together().unwrap_or_else(|| points.iter().map(|&p| self.member_distance(member, faces, p)).collect())
+        together().unwrap_or_else(|| points.iter().map(|&p| self.member_nearest(member, faces, p)).collect())
     }
 
     /// The part as if its bodies were modelled to `mm` (an imported STEP's tolerance), its
@@ -617,7 +645,13 @@ impl PartSolid {
     /// A lower bound of the distance from `p` (outside) to the body's faces: the least over the
     /// faces of the larger of the box gap and the surface bound.
     fn outside(&self, m: &Member, p: Vec3) -> f64 {
-        let mut order: Vec<(f64, &FaceBound)> = m.bounds.iter().map(|f| (box_gap(p, f.lo, f.hi), f)).collect();
+        self.outside_of(m, m.bounds.iter(), p, f64::INFINITY)
+    }
+
+    /// [`PartSolid::outside`] of the faces `faces` alone, solved as `near` away. A face on a torus
+    /// that says no less than that is not bounded by its patches, a hundred times the work.
+    fn outside_of<'a>(&self, m: &Member, faces: impl Iterator<Item = &'a FaceBound>, p: Vec3, near: f64) -> f64 {
+        let mut order: Vec<(f64, &FaceBound)> = faces.map(|f| (box_gap(p, f.lo, f.hi), f)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut best = f64::INFINITY;
         for (gap, f) in order {
@@ -627,7 +661,9 @@ impl PartSolid {
             // The face's edges may stand off its surface by up to the body's tolerance, so the
             // surface's bound gives that much up (the box already holds the edges).
             // One no nearer than the best so far need not be bounded any finer.
-            let surface = f.surface.lower_to(p, f.lo, f.hi, self.spline_tolerance, SPLIT_BUDGET, Need::Fine(best + m.tolerance)) - m.tolerance;
+            let lower = |s: &SurfaceBound| s.lower_to(p, f.lo, f.hi, self.spline_tolerance, SPLIT_BUDGET, Need::Fine(best + m.tolerance));
+            let ring = f.ring.as_ref().map(lower).filter(|d| *d >= near - ON_A_RING);
+            let surface = ring.unwrap_or_else(|| lower(&f.surface)) - m.tolerance;
             let d = gap.max(surface);
             best = best.min(d);
         }
@@ -635,7 +671,54 @@ impl PartSolid {
     }
 }
 
+/// How near the depth found a corner radius must say the tool is in it, mm, to be why
+/// ([`Obstacle::corner_radius_cut`]): what a part check's depth and the turns looked at are good to.
+const SAME_DEPTH: f64 = 0.02;
+
+/// How far round the tool its corner is looked at: this many places in each quarter turn.
+const CORNER_TURNS: u32 = 64;
+
 impl Obstacle for PartSolid {
+    fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
+        let axis = axis.normalized()?;
+        let numbers = [radius, corner, depth].iter().all(|x| x.is_finite());
+        if !(tip.is_finite() && numbers && corner >= 0.0 && corner <= radius && depth > 0.0) {
+            return None;
+        }
+        // The middles of the tool's corner, all the way round: of a sharp one the corner itself.
+        let x = axis.any_perp();
+        let y = axis.cross(x);
+        let ring = (0..CORNER_TURNS).flat_map(|k| {
+            let t = f64::from(k) / f64::from(CORNER_TURNS);
+            let (c, s) = ((1.0 - t * t) / (1.0 + t * t), 2.0 * t / (1.0 + t * t));
+            [x * c + y * s, y * c - x * s, -(x * c + y * s), x * s - y * c]
+        });
+        let corners: Vec<Vec3> = ring.map(|out| tip + out * (radius - corner) + axis * corner).collect();
+        let mut found: Vec<(f64, f64, Vec3)> = Vec::new();
+        for f in self.members.iter().flat_map(|m| &m.bounds) {
+            let Some(r) = f.closed().round_of(axis).filter(|r| *r > corner) else { continue };
+            let size = f.hi - f.lo;
+            // Up the tool a corner radius is about as high as itself, its box a little more, and
+            // half a hole twice that.
+            let high = (size.x * axis.x).abs() + (size.y * axis.y).abs() + (size.z * axis.z).abs();
+            if high > 1.5 * r || box_gap(tip, f.lo, f.hi) > radius + r + depth {
+                continue;
+            }
+            for &c in &corners {
+                let Some((off, away)) = f.closed().beside(c, 0.0) else { continue };
+                let deep = off + corner;
+                let foot = c - away * off;
+                if (deep - depth).abs() <= SAME_DEPTH && box_gap(foot, f.lo, f.hi) <= SAME_DEPTH {
+                    found.push((deep, r, foot + away * (0.5 * deep)));
+                }
+            }
+        }
+        // The rest of the ring the round is a quarter of is in the air, and so is the tool beyond
+        // an outside round: only a corner in the material is why.
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        found.into_iter().find(|&(_, _, within)| self.signed_distance(within).is_ok_and(|d| d < 0.0)).map(|(_, r, _)| r)
+    }
+
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
         if !p.is_finite() {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));

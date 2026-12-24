@@ -126,9 +126,39 @@ impl SurfaceBound {
                 let (a, b) = along.unwrap_or((from, to));
                 line_crossing(c, *origin, *axis, *r0, *slope, (from.max(a), to.min(b)))
             }
+            SurfaceBound::Revolved { origin, axis, profile: Profile::Circle { centre, radius } } => {
+                ring_crossing(c, *origin, *axis, *centre, *radius)
+            }
             _ => Crossing::Unknown,
         }
     }
+}
+
+/// A torus of tube `radius` at `centre` from unit `axis` through `origin` (a ball at 0), about an
+/// axis along the tool's: [`Crossing::Misses`] when the tool's cylinder is all outside the tube or
+/// all inside it, else [`Crossing::Unknown`].
+fn ring_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, centre: f64, radius: f64) -> Crossing {
+    let sine = axis.cross(c.axis).len();
+    if !(sine <= 1e-6) {
+        return Crossing::Unknown;
+    }
+    let lean = ((c.p1 - c.p0).len() + c.radius) * sine + SPARE;
+    let from_axis = |p: Vec3| {
+        let w = p - origin;
+        let h = w.dot(axis);
+        ((w - axis * h).len(), h)
+    };
+    let ((d0, h0), (d1, h1)) = (from_axis(c.p0), from_axis(c.p1));
+    // Every point of the cylinder is between these distances off the axis, and these heights.
+    let wide = ((d0.min(d1) - c.radius - lean).max(0.0) - centre, d0.max(d1) + c.radius + lean - centre);
+    let high = (h0.min(h1) - lean, h0.max(h1) + lean);
+    let least = |(a, b): (f64, f64)| if a > 0.0 { a } else { (-b).max(0.0) };
+    let most = |(a, b): (f64, f64)| a.abs().max(b.abs());
+    let size = |x: f64, y: f64| (x * x + y * y).sqrt();
+    if size(least(wide), least(high)) > radius + SPARE || size(most(wide), most(high)) < radius - SPARE {
+        return Crossing::Misses;
+    }
+    Crossing::Unknown
 }
 
 /// The heights along unit `axis` from `origin` the box `lo..hi` lies between.
@@ -193,7 +223,6 @@ fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64, sp
         return Crossing::Misses;
     }
     let (r_lo, r_hi) = radii(b_lo, b_hi);
-    let (ra, rb) = (r0 + h_lo * slope, r0 + h_hi * slope);
     if !(d_lo.is_finite() && d_hi.is_finite() && r_hi.is_finite()) {
         return Crossing::Unknown;
     }
@@ -201,13 +230,20 @@ fn line_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, r0: f64, slope: f64, sp
     if d_hi + c.radius + SPARE < r_lo || d_lo - c.radius > r_hi + SPARE {
         return Crossing::Misses;
     }
-    // A point of the surface in the cylinder: at the middle height, on the side of the
-    // surface's axis the tool's is (any side, about the same axis).
-    let (centre, h) = ((q0 + q1) * 0.5, (h0 + h1) * 0.5);
-    let radius = (r0 + h * slope).abs();
+    // A point of the surface in the cylinder: at the height between those the face can be at where
+    // the surface is nearest the tool's axis, on the side of its own axis the tool's is (any
+    // side, about the same axis). Between those heights and off the apex, what of it is in the
+    // cylinder is in one piece: an arc about that side at each height from one to another.
+    let centre = (q0 + q1) * 0.5;
     let d = centre.len();
     let toward = if d > 1e-9 { centre * (1.0 / d) } else { across(axis) };
-    if (ra < 0.0) == (rb < 0.0) && (d - radius).abs() < c.radius - lean - (q1 - q0).len() {
+    let (ra, rb) = (r0 + b_lo * slope, r0 + b_hi * slope);
+    let sheet = if ra < 0.0 { -1.0 } else { 1.0 };
+    // Within the cylinder's own ends, not the grown ones.
+    let (from, to) = (b_lo.max(h0.min(h1)), b_hi.min(h0.max(h1)));
+    let h = if slope == 0.0 { (from + to) * 0.5 } else { ((d * sheet - r0) / slope).clamp(from.min(to), to.max(from)) };
+    let radius = (r0 + h * slope).abs();
+    if from <= to && (ra < 0.0) == (rb < 0.0) && (d - radius).abs() < c.radius - lean - (q1 - q0).len() {
         return Crossing::Maybe(origin + axis * h + toward * radius);
     }
     Crossing::Unknown
@@ -495,5 +531,71 @@ mod tests {
             }
             assert!(clear > 300 && near > 300, "{clear} clear, {near} near");
         }
+    }
+
+    /// A small part of the ring's own surface at `u` round the axis z and `v` round the tube.
+    fn on_ring(centre: f64, radius: f64, u: f64, v: f64) -> Vec3 {
+        let rho = centre + radius * v.cos();
+        Vec3::new(rho * u.cos(), rho * u.sin(), radius * v.sin())
+    }
+
+    #[test]
+    fn a_ring_is_missed_only_by_a_tool_that_holds_none_of_it() {
+        let (centre, radius) = (100.5, 0.5);
+        let (mut missed, mut inside) = (0, 0);
+        for i in 0..6000_u32 {
+            let at = |k: u32| {
+                let mixed = (u64::from(i) * 8 + u64::from(k) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                ((mixed ^ (mixed >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 32) as f64 / 4_294_967_296.0
+            };
+            // Small tools about the tube, in it, over it, and round the whole ring.
+            let wide = if i % 4 == 0 { 95.0 + at(1) * 10.0 } else { at(1) * 0.4 };
+            let off = if i % 4 == 0 { at(2) * 0.5 } else { 99.5 + at(2) * 2.0 };
+            let lean = if i % 7 == 0 { 1e-7 } else { 0.0 };
+            let axis = Vec3::new(lean, 0.0, 1.0).normalized().unwrap();
+            let from = at(3) * 1.6 - 0.9;
+            let c = Cylinder::new(Vec3::new(off, 0.0, 0.0), axis, from, from + at(4) * 0.5, wide);
+            if !matches!(ring_crossing(&c, Vec3::ZERO, Vec3::Z, centre, radius), Crossing::Misses) {
+                continue;
+            }
+            missed += 1;
+            let tube = |p: Vec3| (((p.x * p.x + p.y * p.y).sqrt() - centre).powi(2) + p.z * p.z).sqrt();
+            inside += usize::from(tube(c.p0) < radius);
+            for k in 0..60 {
+                for j in 0..60 {
+                    // Finely round the near side, where a small tool is, else all the way round.
+                    let u = if i % 4 == 0 { f64::from(k) * 0.105 } else { (f64::from(k) - 30.0) * 0.0002 };
+                    let p = on_ring(centre, radius, u, f64::from(j) * 0.105);
+                    let h = (p - c.p0).dot(c.axis);
+                    let held = h >= 0.0 && h <= (c.p1 - c.p0).len() && (p - c.p0 - c.axis * h).len() <= c.radius;
+                    assert!(!held, "tool {i} holds {p:?}");
+                }
+            }
+        }
+        assert!(missed > 1000 && inside > 200, "{missed} missed, {inside} of them inside the tube");
+    }
+
+    /// A long tool standing in a bore with a chamfer at its top: the cone, carried on past the
+    /// chamfer, closes to a point within the tool's length, but the face ends long before.
+    #[test]
+    fn a_long_tool_beside_a_chamfer_is_told_a_point_of_it() {
+        // 45 degrees, 52 across at z = 0 and 51 at z = -1, where the bore's wall starts.
+        let point = |d: f64, from: f64, wide: f64| {
+            let c = Cylinder::new(Vec3::new(d, 0.0, 0.0), Vec3::Z, from, from + 64.0, wide);
+            match line_crossing(&c, Vec3::ZERO, Vec3::Z, 52.0, 1.0, (-1.0, 0.0)) {
+                Crossing::Misses => None,
+                Crossing::Maybe(p) => {
+                    let (h, r) = (p.z, (p.x * p.x + p.y * p.y).sqrt());
+                    assert!((-1.0 - 1e-6..=1e-6).contains(&h) && (r - 52.0 - h).abs() < 1e-9, "{p:?} is on the chamfer");
+                    assert!((p.x - d).hypot(p.y) <= wide && h >= from && h <= from + 64.0, "{p:?} is in the tool");
+                    Some(Some(p))
+                }
+                Crossing::Unknown => Some(None),
+            }
+        };
+        assert_eq!(point(38.0, -60.0, 12.7), None, "clear of it by 0.3");
+        assert!(matches!(point(38.0, -60.0, 13.6), Some(Some(_))), "0.6 into it");
+        assert!(matches!(point(38.0, -0.5, 13.8), Some(Some(_))), "its end half way up the chamfer");
+        assert_eq!(point(38.0, 0.1, 20.0), None, "over it");
     }
 }

@@ -1261,7 +1261,12 @@ fn a_shank_beside_a_wall_of_an_imported_part_is_cleared_whole_and_one_into_it_st
 
 /// `body` written to STEP and read back as a file stating `uncertainty` mm would give it.
 fn through_step(body: &solidcraft_kernel::Body, uncertainty: &str) -> solidcraft_kernel::Body {
-    let text = solidcraft_kernel::step_export(&[body], "test").unwrap();
+    through_step_edited(body, uncertainty, |text| text)
+}
+
+/// [`through_step`], the file's text changed by `edit` before it is read.
+fn through_step_edited(body: &solidcraft_kernel::Body, uncertainty: &str, edit: impl Fn(String) -> String) -> solidcraft_kernel::Body {
+    let text = edit(solidcraft_kernel::step_export(&[body], "test").unwrap());
     let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
     let i = text.find(key).unwrap() + key.len();
     let j = i + text[i..].find(')').unwrap();
@@ -2567,4 +2572,194 @@ fn a_stock_with_a_loose_corner_keeps_all_its_material_off_the_facets() {
         }
         assert!(held > 1000, "{held}");
     }
+}
+
+/// A round flange with a hub standing on it, a small corner radius (0.5) where the hub meets the
+/// floor, read from a STEP 0.01 loose: SurfCAM's row 18 a quarter of the size.
+fn hub_on_a_flange() -> solidcraft_kernel::Body {
+    through_step(&hub(), "0.01")
+}
+
+fn hub() -> solidcraft_kernel::Body {
+    let round = |r: f64, z: f64, h: f64| cylinder(Vec3::new(0.0, 0.0, z), Vec3::Z, r, h).unwrap();
+    let body = solidcraft_kernel::boolean(&round(45.0, 0.0, 22.0), &round(25.0, 20.0, 8.0), solidcraft_kernel::BoolOp::Union).unwrap().unwrap();
+    solidcraft_kernel::fillet_radii(&body, &[(Vec3::new(25.0, 0.0, 22.0), 0.5)]).unwrap()
+}
+
+#[test]
+fn a_sharp_cutter_in_a_corner_radius_is_found_as_deep_as_it_goes_and_quickly() {
+    // SurfCAM's row 18: a .750 flat finishing round a hub whose model has a .020 corner radius cuts
+    // .0082 into it. The check took three minutes over that one pass.
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let part = PartSolid::new(vec![hub_on_a_flange()]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let rho = 25.0 + 9.525;
+    let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    let arc = |ccw: bool, to: [f64; 3]| m(MoveKind::Arc { center: [0.0, 0.0, 22.0], normal: [0.0, 0.0, 1.0], ccw }, to);
+    let moves = vec![m(MoveKind::Rapid, [rho, 0.0, 40.0]), m(MoveKind::Linear, [rho, 0.0, 22.0]), arc(true, [0.0, rho, 22.0])];
+    let asked = crate::exact_asked().0;
+    let t = std::time::Instant::now();
+    let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &flat(19.05), Some(&facets), None, &opts).unwrap();
+    println!("{:?}, the exact part asked {} times, {} cells", t.elapsed(), crate::exact_asked().0 - asked, r.cells_searched);
+    // The corner of the cutter is at the corner the radius rounds off: (√2 − 1) × 0.5 deep.
+    let deep = 0.5 * (2.0_f64.sqrt() - 1.0);
+    let hits: Vec<(usize, f64)> = r.events.iter().map(|e| (e.move_index, e.depth)).collect();
+    println!("{hits:?}, {deep} deep");
+    assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), [1, 2], "{:?}", r.events);
+    assert!(hits.iter().all(|h| (h.1 - deep).abs() < 0.012), "{hits:?} not {deep}");
+    // Why: the part's corner radius is bigger than the tool's.
+    for (e, end) in r.events.iter().zip([[rho, 0.0, 22.0], [0.0, rho, 22.0]]) {
+        let why = |corner: f64, depth: f64| facets.corner_radius_cut(Vec3::new(end[0], end[1], end[2]), Vec3::Z, 9.525, corner, depth);
+        assert!(why(0.0, e.depth).is_some_and(|r| (r - 0.5).abs() < 1e-6), "{e:?}");
+        assert_eq!((why(0.0, e.depth + 0.1), why(0.6, e.depth)), (None, None), "another depth, and a tool with the bigger corner");
+    }
+}
+
+#[test]
+fn points_about_a_part_are_as_far_off_the_faces_beside_them_as_off_all_of_it() {
+    let mut dice = Dice(18);
+    let mut parts = parts_of_every_face();
+    parts.push(("hub", hub_on_a_flange()));
+    // A cone to its tip, and walls 0.03 and 0.0127 thick: the nearest face can be the one behind.
+    parts.push(("cone", solidcraft_kernel::build::revolve_about_axis(Vec3::ZERO, Vec3::Z, &[[0.0, 0.0], [10.0, 0.0], [0.0, 12.0]]).remove(0)));
+    for (name, thick) in [("thin wall", 0.03), ("thinner wall", 0.0127)] {
+        let plate = box_solid(Vec3::ZERO, Vec3::new(20.0, 15.0, 10.0)).unwrap();
+        let pocket = box_solid(Vec3::new(thick, 1.0, 1.0), Vec3::new(18.0, 14.0, 20.0)).unwrap();
+        parts.push((name, solidcraft_kernel::boolean(&plate, &pocket, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap()));
+    }
+
+    for (name, body) in parts {
+        let part = PartSolid::new(vec![body.clone()]).unwrap();
+        let facets = crate::FacetSolid::from_part(part, 0.00125, 0.01).unwrap();
+        let faces: Vec<usize> = (0..body.face_count()).collect();
+        let (lo, hi) = facets.bounds();
+        let (mut asked, mut said) = (0, 0);
+        for k in 0..400 {
+            let mut p = Vec3::new(dice.between(lo.x, hi.x), dice.between(lo.y, hi.y), dice.between(lo.z, hi.z));
+            // On the hub's part, half of them about its corner radius.
+            if name == "hub" && k % 2 == 0 {
+                let a = dice.between(0.0, 6.28);
+                p = Vec3::new(a.cos(), a.sin(), 0.0) * dice.between(24.7, 25.6) + Vec3::Z * dice.between(21.7, 22.6);
+            }
+            let near = body.closest_to_point(&faces, &[], [p.x, p.y, p.z]).unwrap().unwrap().to;
+            let q = Vec3::new(near[0], near[1], near[2]);
+            for p in [p, q + (p - q).normalized().unwrap_or(Vec3::Z) * dice.between(0.0, 0.3)] {
+                let want = facets.exact().signed_distance(p).unwrap();
+                asked += 1;
+                if let Some(got) = facets.by_near_faces(p) {
+                    said += 1;
+                    // Within the body's tolerance of a face the kernel says it is on it, and faces in
+                    // closed form that run into one another say it to a thousandth.
+                    let deeper = want < 0.0 && got <= want + 1e-6 && got > want - 0.0011;
+                    // Outside, both are bounds: no more than the distance itself.
+                    let solved = || body.closest_to_point(&faces, &[], [p.x, p.y, p.z]).unwrap().unwrap().distance;
+                    let bound = want > 0.0 && got > want - 0.0011 && got < solved() + 1e-6;
+                    assert!((got - want).abs() < 1e-6 || deeper || bound || want == 0.0 && got.abs() < 0.011, "{name} {p:?}: {got} not {want}");
+                }
+                let by_one = facets.by_one_face(p);
+                assert!(by_one.is_none_or(|d| d >= 0.0 && want >= 0.0 || want == 0.0 && d > -0.011 || (d - want).abs() < 1e-6), "{name} {p:?}: {by_one:?} not {want}");
+            }
+        }
+        println!("{name}: {said} of {asked} points by the faces beside them");
+        assert!(2 * said > asked, "{name}: {said} of {asked}");
+    }
+}
+
+/// A file can state a face the wrong way round. Which side a point is on comes from the closed-up
+/// facets, so the depths about it are those of the part drawn right, or the whole part is asked.
+#[test]
+fn a_face_the_file_turns_round_moves_no_point_to_the_other_side() {
+    let right = PartSolid::new(vec![hub_on_a_flange()]).unwrap();
+    let mut dice = Dice(5);
+    for face in ["TOROIDAL_SURFACE", "PLANE", "CYLINDRICAL_SURFACE"] {
+        let turn = |text: String| {
+            let of = |line: &str| line.split('=').next().map(|n| n.trim().to_string()).unwrap_or_default();
+            let at = text.lines().filter(|l| l.contains(&format!("{face}("))).map(of).collect::<Vec<_>>();
+            let mut turned = 0;
+            let lines = text.lines().map(|l| {
+                let its = l.contains("ADVANCED_FACE(") && at.iter().any(|n| [".T.", ".F."].iter().any(|way| l.contains(&format!("{n},{way})"))));
+                if !its || turned > 0 {
+                    return l.to_string();
+                }
+                turned += 1;
+                if l.contains(",.T.)") { l.replace(",.T.)", ",.F.)") } else { l.replace(",.F.)", ",.T.)") }
+            });
+            let text = lines.collect::<Vec<_>>().join("\n");
+            assert_eq!(turned, 1, "{face}");
+            text
+        };
+        let part = PartSolid::new(vec![through_step_edited(&hub(), "0.01", turn)]).unwrap();
+        let facets = crate::FacetSolid::from_part(part, 0.00125, 0.01);
+        let facets = match facets {
+            Ok(facets) => facets,
+            Err(why) => {
+                println!("{face}: no facets, so the exact part answers as before: {}", why.1);
+                continue;
+            }
+        };
+        let (mut said, asked) = (0, 600);
+        for _ in 0..asked {
+            let a = dice.between(0.0, 6.28);
+            let p = Vec3::new(a.cos(), a.sin(), 0.0) * dice.between(24.5, 25.8) + Vec3::Z * dice.between(21.5, 22.8);
+            let want = right.signed_distance(p).unwrap();
+            if let Some(got) = facets.by_near_faces(p) {
+                said += 1;
+                let same = if want < 0.0 { got <= want + 1e-6 && got > want - 0.0011 } else { got <= want + 0.011 && got > want - 0.0111 };
+                assert!(same, "{face} {p:?}: {got} not {want}");
+            }
+        }
+        println!("{face} turned: {said} of {asked} points by the faces beside them");
+        assert!(said == asked || said == 0, "{face}: the facets are the part's, or the whole part is asked");
+    }
+}
+
+/// A round on an outside edge, and a hole across the tool, are no inside corner radius.
+#[test]
+fn only_an_inside_corner_radius_is_why_the_tool_cuts_in() {
+    let round = |r: f64, z: f64, h: f64| cylinder(Vec3::new(0.0, 0.0, z), Vec3::Z, r, h).unwrap();
+    let post = solidcraft_kernel::fillet_radii(&round(25.0, 0.0, 22.0), &[(Vec3::new(25.0, 0.0, 22.0), 2.0)]).unwrap();
+    let block = box_solid(Vec3::new(-20.0, -20.0, 0.0), Vec3::new(20.0, 20.0, 20.0)).unwrap();
+    let across = cylinder(Vec3::new(-30.0, 0.0, 10.0), Vec3::X, 4.0, 60.0).unwrap();
+    let drilled = solidcraft_kernel::boolean(&block, &across, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    for (name, body, at) in [("post", post, 24.0), ("drilled", drilled, 3.0)] {
+        let part = PartSolid::new(vec![body]).unwrap();
+        for k in 0..60 {
+            let tip = Vec3::new(at + 5.0 + 0.02 * f64::from(k), 0.0, if name == "post" { 21.0 } else { 8.0 });
+            for depth in [0.05, 0.2, 0.6] {
+                assert_eq!(part.corner_radius_cut(tip, Vec3::Z, 5.0, 0.0, depth), None, "{name} {tip:?} {depth}");
+            }
+        }
+    }
+}
+
+/// Row 18's bore rough, look-alike: a 1.0 flat going round a 4.0 bore .012 off its wall, level by
+/// level, past the chamfer at the bore's top.
+fn bore_with_a_chamfer() -> solidcraft_kernel::Body {
+    let round = |r: f64, z: f64, h: f64| cylinder(Vec3::new(0.0, 0.0, z), Vec3::Z, r, h).unwrap();
+    let body = solidcraft_kernel::boolean(&round(90.0, 0.0, 30.0), &round(51.0, -5.0, 40.0), solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let body = solidcraft_kernel::chamfer(&body, &[Vec3::new(51.0, 0.0, 30.0)], 1.0).unwrap();
+    through_step(&body, "0.01")
+}
+
+#[test]
+fn a_tool_going_round_a_chamfered_bore_is_cleared_whole() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let part = PartSolid::new(vec![bore_with_a_chamfer()]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let rho = 51.0 - 0.3 - 12.7;
+    let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    let mut moves = vec![m(MoveKind::Rapid, [0.0, 0.0, 40.0]), m(MoveKind::Linear, [0.0, 0.0, 29.6])];
+    for z in [29.6, 29.2, 28.8, 25.0] {
+        let arc = |to: [f64; 3]| m(MoveKind::Arc { center: [0.0, 0.0, z], normal: [0.0, 0.0, 1.0], ccw: true }, to);
+        let line = |x: f64| m(MoveKind::Linear, [x, 0.0, z]);
+        moves.extend([line(0.0), line(rho), arc([-rho, 0.0, z]), arc([rho, 0.0, z]), line(0.0)]);
+    }
+    let tool = Tool { flute_length: 63.5, shoulder_length: 63.5, body_length: 70.0, overall_length: 100.0, ..flat(25.4) };
+    crate::take_not_cleared();
+    let t = std::time::Instant::now();
+    let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &tool, Some(&facets), None, &opts).unwrap();
+    println!("{:?}, {} cells, {:?}", t.elapsed(), r.cells_searched, crate::take_not_cleared());
+    assert!(r.events.is_empty(), "{:?}", r.events);
 }

@@ -122,6 +122,10 @@ impl Obstacle for Stoppable<'_> {
         self.inner.box_bounds(min, max)
     }
 
+    fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
+        self.inner.corner_radius_cut(tip, axis, radius, corner, depth)
+    }
+
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<std::result::Result<bool, ObstacleError>> {
         if let Err(e) = self.go() {
             return Some(Err(e));
