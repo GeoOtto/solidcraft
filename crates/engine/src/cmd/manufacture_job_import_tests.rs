@@ -712,3 +712,132 @@ fn an_imported_jobs_tools_keep_their_offsets() {
     run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
     assert_eq!(offsets(&s), [[1, 1, 1], [2, 2, 2], [2, 22, 2]]);
 }
+
+/// A finished export in `<root>/PART-1/CAM_Data/Fusion export/<name>`: a plate's own STEP file, a
+/// pocket that can be rebuilt, one that can't, and one with a tool the job doesn't hold.
+fn export_of_a_plate(root: &std::path::Path, name: &str) -> std::path::PathBuf {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let pocket = json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5,
+                        "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15], [29, 11, 15]]}]}});
+    let moves = json!([mv("rapid", [20.0, 20.0, 25.0], 0.0), mv("linear", [20.0, 20.0, 15.0], 200.0), mv("linear", [25.0, 20.0, 15.0], 600.0)]);
+    let dir = plate_job(vec![
+        ("live", "em", moves.clone(), pocket.clone()),
+        ("held", "em", moves.clone(), Value::Null),
+        ("lost", "no-such-tool", moves, Value::Null),
+    ]);
+    let folder = root.join("PART-1").join("CAM_Data").join("Fusion export").join(name);
+    std::fs::create_dir_all(folder.join("moves")).unwrap();
+    for file in ["live", "held", "lost"].map(|id| format!("moves/{id}.json")) {
+        std::fs::copy(dir.path().join(&file), folder.join(&file)).unwrap();
+    }
+    let mut job: Value = serde_json::from_slice(&std::fs::read(dir.path().join("job.json")).unwrap()).unwrap();
+    job["model"] = json!("model.step");
+    job["bodies"] = json!([{"name": "Part", "role": "part", "source": "t"}]);
+    job["setups"][0]["part_bodies"] = json!(["Part"]);
+    let (mut plate, _) = plate();
+    run(&mut plate, "file.export_step", json!({"path": folder.join("model.step").to_string_lossy()}));
+    std::fs::write(folder.join("job.json"), serde_json::to_vec(&job).unwrap()).unwrap();
+    folder
+}
+
+/// The Fusion button's hand-over (George, 2026-12-24): the export opens as a new, unsaved design
+/// from its own model, and says what can be edited, what is locked and what was left out.
+#[test]
+fn an_export_opens_as_a_new_unsaved_design_with_its_model_and_its_toolpaths() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = export_of_a_plate(root.path(), "Plate v2");
+    // Newer, but still being written: never taken.
+    let unfinished = folder.with_file_name("Plate v3.partial");
+    std::fs::create_dir(&unfinished).unwrap();
+    std::fs::copy(folder.join("job.json"), unfinished.join("job.json")).unwrap();
+
+    let mut s = Session::default();
+    // The part's own folder finds its newest finished export.
+    let r = run(&mut s, "cam.job.open", json!({"path": root.path().join("PART-1").to_string_lossy()}));
+    assert_eq!((&r["path"], &r["name"], &r["part"]), (&json!(folder.to_string_lossy()), &json!("Plate v2"), &json!("PART-1")), "{r}");
+    assert!(r["sheet_folder"].is_null(), "that part has no G-Code folder: {r}");
+    assert_eq!(r["bodies"], json!(["Part"]), "the solid keeps the name the job knows it by");
+    let job = &r["job"];
+    assert_eq!((&job["editable"], &job["locked"]), (&json!(["live name"]), &json!(["held name"])), "{r}");
+    assert!(job["left_out"].as_array().is_some_and(|l| l.len() == 1 && l[0].as_str().unwrap().contains("lost")), "{r}");
+
+    let setup = &s.doc.manufacture.setups[0];
+    assert_eq!((setup.part_bodies.as_slice(), setup.operations.len()), (["Part".to_string()].as_slice(), 3), "live, its original, held");
+    assert!(s.path.is_none() && s.undo.is_empty() && s.is_dirty(), "a new design nobody has saved yet");
+    assert_eq!(s.doc.name, "Plate v2");
+
+    // The export's own folder, once the part has a G-Code folder.
+    std::fs::create_dir(root.path().join("PART-1").join("G-Code")).unwrap();
+    let again = run(&mut Session::default(), "cam.job.open", json!({"path": folder.to_string_lossy()}));
+    assert_eq!(again["sheet_folder"], json!(root.path().join("PART-1").join("G-Code").to_string_lossy()), "{again}");
+}
+
+#[test]
+fn an_export_that_cannot_be_opened_says_why_and_leaves_the_open_design_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = export_of_a_plate(root.path(), "Plate v2");
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Mine"}));
+    let before = s.doc.clone();
+    let mut refused = |path: &std::path::Path| s.execute("cam.job.open", &json!({"path": path.to_string_lossy()})).unwrap_err().to_string();
+
+    let empty = tempfile::tempdir().unwrap();
+    assert!(refused(empty.path()).contains("no export in this folder"));
+    assert!(refused(&empty.path().join("gone")).contains("can't be opened"));
+    let unfinished = folder.with_file_name("Plate v2.partial");
+    std::fs::rename(&folder, &unfinished).unwrap();
+    assert!(refused(&unfinished).contains("isn't finished"));
+    std::fs::rename(&unfinished, &folder).unwrap();
+
+    // A model outside the folder is never read, a missing one is named, and so is a job without one.
+    let job = folder.join("job.json");
+    let mut given: Value = serde_json::from_slice(&std::fs::read(&job).unwrap()).unwrap();
+    for (model, said) in [(json!("../model.step"), "model.step"), (json!("gone.step"), "gone.step"), (Value::Null, "no model")] {
+        given["model"] = model;
+        std::fs::write(&job, serde_json::to_vec(&given).unwrap()).unwrap();
+        let e = refused(&folder);
+        assert!(e.contains(said), "{said} not in {e}");
+    }
+    assert!(std::sync::Arc::ptr_eq(&s.doc, &before), "nothing of the open design changed");
+}
+
+/// A STEP file holds a solid once however often it is placed, so a job has one name for a vise jaw
+/// used at both ends (proshop-project #40): every placement is a fixture, and it is said.
+#[test]
+fn a_fixture_placed_more_than_once_is_a_fixture_at_every_place() {
+    use solidcraft_kernel::{ExportBody, ExportProduct, StepHeader, api::record::Vec3, box_solid, step_export_products};
+    let root = tempfile::tempdir().unwrap();
+    let folder = export_of_a_plate(root.path(), "Plate v2");
+    let part = box_solid(Vec3::ZERO, Vec3::new(60.0, 40.0, 20.0)).unwrap();
+    let jaw = box_solid(Vec3::ZERO, Vec3::new(60.0, 10.0, 15.0)).unwrap();
+    let at = |y: f64| [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, y, -10.0, 1.0]];
+    let product = |name: &str, solid: &str, body| ExportProduct {
+        name: name.into(),
+        bodies: vec![ExportBody { name: solid.into(), body, color: None }],
+        children: Vec::new(),
+    };
+    let mut here = at(0.0);
+    here[3][2] = 0.0;
+    let children = vec![(1, here, "Plate:1".into()), (2, at(-10.0), "Jaw:1".into()), (2, at(40.0), "Jaw:2".into()), (3, at(90.0), "Other:1".into())];
+    let products = vec![
+        ExportProduct { name: "Job".into(), bodies: Vec::new(), children },
+        product("Plate", "Part", &part),
+        product("Vise jaw", "Jaw", &jaw),
+        product("Bench", "Bench", &jaw),
+    ];
+    std::fs::write(folder.join("model.step"), step_export_products(&products, 0, &StepHeader::default()).unwrap()).unwrap();
+    let file = folder.join("job.json");
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    job["bodies"] = json!([{"name": "Part", "role": "part"}, {"name": "Jaw", "role": "fixture"}]);
+    job["setups"][0]["fixture_bodies"] = json!(["Jaw"]);
+    std::fs::write(&file, serde_json::to_vec(&job).unwrap()).unwrap();
+
+    let mut s = Session::default();
+    let r = run(&mut s, "cam.job.open", json!({"path": folder.to_string_lossy()}));
+    let setup = &s.doc.manufacture.setups[0];
+    let ys: Vec<f64> = setup.fixture_bodies.iter().map(|n| s.world_state().unwrap().body(n).unwrap().body.exact_bounds().unwrap().min.y).collect();
+    assert_eq!(ys, [-10.0, 40.0], "both jaws, and not the bench nobody listed: {:?}", setup.fixture_bodies);
+    assert_eq!(setup.part_bodies, ["Part"]);
+    let notes = r["job"]["notes"].to_string();
+    assert!(notes.contains("in the model 2 times"), "{notes}");
+}

@@ -28,6 +28,7 @@ pub const DOCUMENTED: &[&str] = &[
     "cam.fixtures.library",
     "cam.inspect.accessibility",
     "cam.inspect.min_radius",
+    "cam.job.open",
     "cam.job.work_order",
     "cam.operation.adaptive",
     "cam.operation.adaptive3d",

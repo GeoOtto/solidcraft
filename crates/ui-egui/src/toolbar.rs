@@ -806,6 +806,8 @@ pub(crate) fn file_rows(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     // A job's part by its number, from the jobs folder (`manufacture_job`); the browser has none.
     if !cfg!(target_arch = "wasm32") {
         rows.push(row("cam.job.find_part", &format!("{}…", tr!(app, "cmd.cam.job.find_part")), "", "open", true));
+        // A job handed over by the Fusion button (`manufacture_export`).
+        rows.push(row("cam.job.open", &format!("{}…", tr!(app, "cmd.cam.job.open")), "", "import", true));
     }
     if app.services.browser_files.is_some() {
         rows.push(row("browser_files", tr!(app, "file_menu.browser_files"), "", "open", true));
@@ -1012,7 +1014,7 @@ pub(crate) fn run_file_row(app: &mut SolveApp, id: &str) {
         "document.metadata" => FileAction::Command("document.metadata").run(app),
         "drawing.export" | "drawing.print" => app.start(id),
         "drawing.set" => FileAction::Command("drawing.set").run(app),
-        "pointcloud.insert" | "cam.job.find_part" | "file.send_to_slicer" | "file.send_to_app" => app.start(id),
+        "pointcloud.insert" | "cam.job.find_part" | "cam.job.open" | "file.send_to_slicer" | "file.send_to_app" => app.start(id),
         "save" => FileAction::Save.run(app),
         "save_as" => FileAction::SaveAs.run(app),
         "package" => crate::dialogs_package::open(app),
