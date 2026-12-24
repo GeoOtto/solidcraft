@@ -4935,11 +4935,15 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry, files: &Files) -
     let at = |(revision, folder, stamps): &(u64, Option<String>, Option<Arc<Stamps>>)| {
         *revision == s.doc_revision() && *folder == s.cam_fixture_folder && same_files(stamps, &files.stamps)
     };
+    // Asked each time, never remembered: the bodies can change while the document stands still (an
+    // imported part repaired after it was shown).
+    if !st.is_some_and(|st| bodies_unchanged(st, &e.bodies)) {
+        return false;
+    }
     if e.checked.as_ref().is_some_and(at) {
         return true;
     }
     let ok = matches_key(&key_kept(s, &e.operation, files), e)
-        && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
         && edits_of(s, &e.operation) == Some(e.edits);
     if ok && files.read {
         e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone(), files.stamps.clone()));
