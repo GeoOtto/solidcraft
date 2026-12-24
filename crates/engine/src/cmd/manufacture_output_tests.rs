@@ -1488,6 +1488,46 @@ fn the_stock_follows_the_setup_it_comes_from() {
 }
 
 #[test]
+fn a_rub_in_a_wall_the_setup_before_cut_is_red_only_when_all_that_setup_did_is_known() {
+    // Verify Vera (2026-12-24): stock from the setup before had no closer look, so a .030 in rub
+    // along a wall it had cut stayed in the note.
+    let (mut s, first, op) = session_with_setup("OP20");
+    let mut su = boxed(&mut s, &first);
+    // 42 x 36 in: cells of about 2 mm.
+    su.stock = Stock::Box { min: [0.0, 0.0, -10.0], max: [1066.8, 914.4, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP30"}))["setup"].as_str().unwrap().to_string();
+    let mut next = s.doc.manufacture.setup(&second).unwrap().clone();
+    next.stock = Stock::FromSetup { setup: first.clone(), cuts: Vec::new() };
+    next.wcs = su.wcs.clone();
+    put_setup(&mut s, &next);
+    let slot = |x: f64| {
+        let cut = |y: f64, z: f64| mv(MoveKind::Linear, [x, y, z], 500.0);
+        path_of(&op, "em10", vec![mv(MoveKind::Rapid, [x, 400.0, 5.0], 0.0), cut(400.0, -8.0), cut(480.0, -8.0), mv(MoveKind::Rapid, [x, 480.0, 5.0], 0.0)])
+    };
+    let along = |x: f64| path_of(&op, "em10", [(470.0, 5.0), (470.0, -8.0), (410.0, -8.0)].map(|(y, z)| mv(MoveKind::Rapid, [x, y, z], 0.0)).to_vec());
+    let check = |s: &Session, x: f64, rub: f64| {
+        let one = |t: Toolpath| vec![(t.operation.clone(), Arc::new(t))];
+        let chain = [(first.clone(), one(slot(x))), (second.clone(), one(along(x + rub)))];
+        crate::cmd::manufacture_stock_check::stock_check(s, &chain, &|| false, DisplayUnits::Millimetres.into())
+    };
+    let red = |found: &crate::cmd::manufacture_stock_check::StockCheck| holding(found).iter().any(|i| i.kind == "rapid_into_stock" && !i.may_touch);
+    let places = || (0..6).map(|k| 500.0 + 0.35 * f64::from(k));
+    for x in places() {
+        assert!(red(&check(&s, x, 0.762)), "slot at {x}");
+        assert!(!red(&check(&s, x, 0.0)), "slot at {x}, no rub");
+    }
+    // Another toolpath of the first setup that was not simulated: what it cut is not known.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let ops = &mut m.setups.iter_mut().find(|x| x.id == first).unwrap().operations;
+    let mut more = ops[0].clone();
+    more.id = "more".into();
+    ops.push(more);
+    let sure = places().filter(|&x| red(&check(&s, x, 0.762))).count();
+    assert!(sure < 6, "the check's own cells find some of them, never all");
+}
+
+#[test]
 fn a_saw_cut_between_setups_takes_away_the_stock_a_rapid_would_have_hit() {
     use solidcraft_doc::manufacture::model::SawCut;
     let (mut s, first, op) = session_with_setup("OP20");
