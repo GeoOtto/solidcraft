@@ -154,6 +154,33 @@ pub fn levels(top: f64, bottom: f64, stepdown: f64) -> Result<Vec<f64>, Rough3dE
 /// every wall at every step-up level would cut nothing.
 const STEP_SLIVER: f64 = 2.0;
 
+/// A thin piece no farther than this many of its least widths from what is cut is only the two
+/// levels' outlines differing on a wall ([`Job::step_left`]).
+const STEP_BESIDE: f64 = 2.0;
+
+/// What a step-up level has to cut ([`Job::step_left`]).
+struct StepLeft {
+    zone: Vec<Region2>,
+    air: Vec<Region2>,
+    /// The material there.
+    left: Vec<Region2>,
+    /// The places of its area it leaves, where stock stands all the same.
+    standing: Vec<Region2>,
+}
+
+/// Whether all of the edge of `piece`, looked at every quarter of `radius`, is within `reach` of the
+/// edge of one of `of`.
+fn beside_all(piece: &Region2, of: [&[Region2]; 2], reach: f64, radius: f64) -> bool {
+    let edges = || of.into_iter().flatten().flat_map(Region2::loops).flat_map(|lp| lp.segs.iter());
+    piece.loops().flat_map(|lp| lp.segs.iter()).all(|s| {
+        let n = (4.0 * s.length() / radius).ceil().clamp(1.0, 1e4) as usize;
+        (0..n).all(|k| {
+            let p = s.point_at(k as f64 / n as f64);
+            edges().any(|e| e.distance_to(p) <= reach)
+        })
+    })
+}
+
 /// Why a roughing with no cut said so, from what its `levels` levels found.
 fn nothing_cut(quiet: &[Quiet], levels: usize) -> String {
     let count = |q: Quiet| quiet.iter().filter(|&&k| k == q).count();
@@ -1349,9 +1376,13 @@ impl<K: Regions + Sync> Job<'_, K> {
             // From outside: the air beside the stock (and any fixture), joined to the area where it
             // touches it. Anything the kernel refuses here leaves the helix entry, as before.
             let full = area.clone();
+            let mut standing = Vec::new();
             let (area, air, material_here) = match (seed, outside) {
                 (Some(seed), _) => match self.step_left(&area, seed, material.as_deref()) {
-                    Ok(Some((zone, air, left))) => (zone, Some(air), Some(left)),
+                    Ok(Some(step)) => {
+                        standing = step.standing;
+                        (step.zone, Some(step.air), Some(step.left))
+                    }
                     // Nothing, or only slivers, to cut: done, but the seed stays the level below's
                     // (a sliver left here is still there for the next step-up level to see).
                     // One a finer outline found too tight to get into is still named: this outline
@@ -1395,7 +1426,8 @@ impl<K: Regions + Sync> Job<'_, K> {
                 air.as_deref(),
                 kept,
             ) {
-                Ok(Cleared { moves, findings, uncut }) => {
+                Ok(Cleared { moves, findings, mut uncut }) => {
+                    uncut.append(&mut standing);
                     sums.lap(&mut t, "clearing (2D adaptive)");
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched). A level that fails is tried again with the coarser
@@ -1532,15 +1564,16 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// wall. Gives the area to clear (the band's pieces kept, with the seed within a tool's width
     /// of them), the air
     /// in it the tool comes down into, and the material (the band grown by the tool's radius, a
-    /// superset of what is left there, inside `material` when given); `None` when nothing is
-    /// left. Few booleans, none on grown outlines, which the kernel refuses most.
+    /// superset of what is left there, inside `material` when given), and the pieces left that are
+    /// not beside what is cut (an opening a hair wider than the tool, that the level below could not
+    /// get into either): stock stands there; `None` when nothing is left. Few booleans, none on grown outlines, which the kernel refuses most.
     #[allow(clippy::type_complexity)]
     fn step_left(
         &self,
         area: &[Region2],
         seed: &[Region2],
         material: Option<&[Region2]>,
-    ) -> Result<Option<(Vec<Region2>, Vec<Region2>, Vec<Region2>)>, ToolpathError> {
+    ) -> Result<Option<StepLeft>, ToolpathError> {
         let kernel = self.kernel;
         let r = self.cutter.radius;
         let w = STEP_SLIVER * self.s.tolerance;
@@ -1554,17 +1587,17 @@ impl<K: Regions + Sync> Job<'_, K> {
             crate::remaining::combine(kernel, a, b, op)
         };
         let band = boolean(area, seed, BoolOp::Cut)?;
-        let kept: Vec<Region2> = band
-            .into_iter()
-            .filter(|piece| {
-                let size: f64 = piece.loops().map(solidcraft_math::Loop2Geom::signed_area).sum::<f64>().max(0.0);
-                let edge: f64 = piece.loops().map(|lp| crate::geom2::length(&lp.segs)).sum();
-                edge > 0.0 && 2.0 * size / edge >= 2.0 * w
-            })
-            .collect();
+        let (kept, thin): (Vec<Region2>, Vec<Region2>) = band.into_iter().partition(|piece| {
+            let size: f64 = piece.loops().map(solidcraft_math::Loop2Geom::signed_area).sum::<f64>().max(0.0);
+            let edge: f64 = piece.loops().map(|lp| crate::geom2::length(&lp.segs)).sum();
+            edge > 0.0 && 2.0 * size / edge >= 2.0 * w
+        });
         if kept.is_empty() {
             return Ok(None);
         }
+        // Called cut, the level above came straight down over one into the solid block (George's
+        // part 9, 2026-12-24).
+        let standing: Vec<Region2> = thin.into_iter().filter(|piece| !beside_all(piece, [seed, &kept], STEP_BESIDE * w, r)).collect();
         let mut left = match crate::grow::grow_exactly(&kept, r) {
             Some(g) => g,
             None => offset_regions(kernel, &kept, r)?,
@@ -1592,7 +1625,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         }
         let zone = boolean(&kept, &air, BoolOp::Union)?;
         let air = if air.is_empty() { air } else { boolean(&air, &zone, BoolOp::Intersect)? };
-        Ok(Some((zone, air, left)))
+        Ok(Some(StepLeft { zone, air, left, standing }))
     }
 
     /// `o`, the level at `z` coming down from the level at `from`, or, where a way in lies over stock
