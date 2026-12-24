@@ -112,7 +112,7 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
             None => None,
         };
         let mut theirs_stock = theirs.stock;
-        if let Some(model::Stock::Body { body }) = &theirs_stock {
+        if let Some(model::Stock::Body { body, .. }) = &theirs_stock {
             if !known.contains(body) {
                 // Under go-through the setup still comes in, with stock sized from the part.
                 notes.push(format!("Setup {name:?}: its stock body {body:?} is not in this design, so its stock is a box around the part"));

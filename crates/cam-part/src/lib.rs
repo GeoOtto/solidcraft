@@ -110,6 +110,20 @@ impl PartSolid {
     /// [`ObstacleError::Failed`] for no bodies, a body that is a sheet or a mesh the kernel cannot
     /// measure, or a body whose box the kernel cannot give.
     pub fn new(bodies: Vec<Body>) -> Result<PartSolid, ObstacleError> {
+        PartSolid::build(bodies, false)
+    }
+
+    /// [`PartSolid::new`] for a stock, which may also be a mesh body (an STL): one to read with
+    /// [`FacetSolid::for_stock`] on its own triangles. The kernel has no faces to measure a mesh
+    /// body by, so where that fails there is nothing to fall back on.
+    ///
+    /// # Errors
+    /// As [`PartSolid::new`].
+    pub fn for_stock(bodies: Vec<Body>) -> Result<PartSolid, ObstacleError> {
+        PartSolid::build(bodies, true)
+    }
+
+    fn build(bodies: Vec<Body>, meshes: bool) -> Result<PartSolid, ObstacleError> {
         if bodies.is_empty() {
             return Err(ObstacleError::Failed("a part solid needs at least one body".into()));
         }
@@ -125,7 +139,12 @@ impl PartSolid {
             lo = lo.min(blo);
             hi = hi.max(bhi);
             let faces: Vec<usize> = (0..body.face_count()).collect();
-            let boxes = body.face_boxes().ok_or_else(|| failed("the faces' boxes", "the kernel could not box them"))?;
+            let boxes = match body.face_boxes() {
+                Some(boxes) => boxes,
+                // A mesh body's faces are not boxed: each is somewhere in the body's own box.
+                None if meshes && body.is_mesh() => vec![b; faces.len()],
+                None => return Err(failed("the faces' boxes", "the kernel could not box them")),
+            };
             if boxes.len() != faces.len() {
                 return Err(ObstacleError::Failed(format!("the kernel gave {} face boxes for {} faces", boxes.len(), faces.len())));
             }
