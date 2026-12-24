@@ -1083,18 +1083,31 @@ fn a_cone_is_cut_to_its_wall_and_never_past_it() {
 }
 
 /// A cone beside a round hole in one compensated operation: the hole's wall ring is compensated,
-/// the cone is cut to the same moves as Computer's.
+/// the cone is cut to the same moves as Computer's and named at its place, so the post and a probe
+/// that corrects the tool know.
 #[test]
 fn a_cone_is_never_compensated_beside_a_hole_that_is() {
+    use solidcraft_cam_model::{comp_left_off, comp_notes};
     let c = cone_hole(cone(45.0, 2.0), Some(6.0));
     let round = BoreHole { at: Vec2::new(AT.x + 60.0, AT.y), ..hole(20.0, None) };
     let comp = wear(4.0, 0.0);
-    let cut = |holes: &[BoreHole], comp| bore(holes, &spec(true), &passes(), &ball(4.0), &FEEDS, comp, Stop::NEVER).unwrap().0;
-    assert_eq!(cut(&[c], Some(BoreComp::all(&comp))), cut(&[c], None));
-    let both = cut(&[c, round], Some(BoreComp::all(&comp)));
-    let found = spans(&both);
-    assert_eq!(found.len(), 1);
-    assert!((found[0].1[1][0] - round.at.x).abs() < 10.0, "{:?}", found[0].1);
+    let cut = |holes: &[BoreHole], comp| bore(holes, &spec(true), &passes(), &ball(4.0), &FEEDS, comp, Stop::NEVER).unwrap();
+    let named = |found: &[solidcraft_cam_model::Finding]| -> Vec<[f64; 3]> {
+        found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == comp_notes::CONE)).map(|f| f.at).collect()
+    };
+    let (_, found) = cut(&[c, round], None);
+    assert!(named(&found).is_empty() && !comp_left_off(&found), "{found:?}");
+    let (both, found) = cut(&[c, round], Some(BoreComp::all(&comp)));
+    assert_eq!(named(&found), [[AT.x, AT.y, passes().top]]);
+    assert!(comp_left_off(&found));
+    let on = spans(&both);
+    assert_eq!(on.len(), 1);
+    assert!((on[0].1[1][0] - round.at.x).abs() < 10.0, "{:?}", on[0].1);
+    let (alone, found) = cut(&[c], Some(BoreComp::all(&comp)));
+    assert_eq!((&alone, named(&found).len()), (&cut(&[c], None).0, 1));
+    // A cone the tool can't go down isn't cut, so nothing says how it was.
+    let (moves, found) = bore(&[c], &spec(true), &passes(), &ball(15.0), &FEEDS, Some(BoreComp::all(&wear(15.0, 0.0))), Stop::NEVER).unwrap();
+    assert!(moves.is_empty() && named(&found).is_empty() && !comp_left_off(&found), "{found:?}");
 }
 
 /// The default pitch on a 1/4 ball and a 45 degree wall: 2 sqrt(.001 (.25 - .001)) = .03156 in

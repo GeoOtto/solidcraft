@@ -368,7 +368,12 @@ pub fn bore(
                 findings.push(Finding { at: at3, kind: FindingKind::note("A cone is bored inside a hole only: it is left uncut", &[]) });
                 continue;
             }
+            let before = path.moves.len();
             bore_cone(&mut path, hole, cone, spec, passes, tool, Setting { step, ae_limit, retract, clearance }, &mut findings, stop)?;
+            // Short lines the control can't offset.
+            if comp.is_some() && path.moves.len() > before {
+                findings.push(Finding { at: at3, kind: FindingKind::note(comp_notes::CONE, &[]) });
+            }
             continue;
         }
         let bottom = finite("hole bottom", hole.down_to(passes))?;
