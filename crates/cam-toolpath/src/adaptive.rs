@@ -4802,9 +4802,13 @@ fn cut_worked<K: Regions>(
                         // floor the tool's centre has not crossed.
                         path.retract_and_land(q, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
                         path.segs_at_slowed(segs, z, slowed);
-                    } else if let Some(floor) =
-                        floor_beside(kernel, before, arcs_in, chain.segs.first().map_or(q, |s| s.start()), BESIDE_STEPOVERS * ae)?
-                    {
+                    } else if let Some(floor) = floor_beside(
+                        kernel,
+                        before,
+                        &[arcs_in, std::slice::from_ref(&piece.region)],
+                        chain.segs.first().map_or(q, |s| s.start()),
+                        BESIDE_STEPOVERS * ae,
+                    )? {
                         // Straight down on floor already cut (or in the air beside the stock) next
                         // to the pass, and across into it at the cutting feed. Ramped down along the
                         // pass, a round about the part was fed its whole way down outside the stock.
@@ -5266,11 +5270,19 @@ fn enter_above(path: &mut Path, p: Vec2, z_above: f64, cut_before: bool, passes:
 /// would be a cut of its own.
 const BESIDE_STEPOVERS: f64 = 1.5;
 
+/// The eight ways round a place that [`floor_beside`] looks for floor in.
+const ROUND_ABOUT: [(f64, f64); 8] = {
+    const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    [(1.0, 0.0), (D, D), (0.0, 1.0), (-D, D), (-1.0, 0.0), (-D, -D), (0.0, -1.0), (D, -D)]
+};
+
 /// Where the tool may come straight down beside a pass that starts at `q`: `q` itself where it lies
 /// in `cut` (floor the tool has cleared, or air), else the nearest point of `cut`, from which the
-/// straight way to `q` stays inside `within` and is no longer than `reach`. `None` when there is no
-/// such point.
-fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[Region2], q: Vec2, reach: f64) -> Result<Option<Vec2>, ToolpathError> {
+/// straight way to `q` stays inside one of `within` and is no longer than `reach`. `None` when
+/// there is no such point. Besides the pass's own front, the whole piece is such a `within`: a
+/// crumb in a corner is an island of its front, a hair off the floor beside it, and was ramped into
+/// from the top, to and fro over .005 in (a hole drilled small, 2026-12-24).
+fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[&[Region2]], q: Vec2, reach: f64) -> Result<Option<Vec2>, ToolpathError> {
     let on = |p: Vec2| -> Result<bool, ToolpathError> {
         for region in cut {
             if crate::place::place_of(kernel, region, p)? != RegionPlace::Outside {
@@ -5282,10 +5294,24 @@ fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[Region2], q: 
     if on(q)? {
         return Ok(Some(q));
     }
-    match crate::link::nearest_inside(cut, q) {
-        Some(p) if p.dist(q) <= reach && on(p)? && link_inside(kernel, within, p, q)? => Ok(Some(p)),
-        _ => Ok(None),
+    let Some(near) = crate::link::nearest_inside(cut, q).filter(|p| p.dist(q) <= reach) else { return Ok(None) };
+    // The straight way from the nearest floor can clip a corner of the wall by a hair where the way
+    // from the floor a little farther along does not.
+    let off = near.dist(q);
+    let round = [1.0, 2.0, 4.0].into_iter().flat_map(|far| ROUND_ABOUT.map(|(x, y)| q + Vec2::new(x, y) * (far * off)));
+    let mut others: Vec<Vec2> = round.filter_map(|p| crate::link::nearest_inside(cut, p)).filter(|p| p.dist(q) <= reach).collect();
+    others.sort_by(|a, b| a.dist(q).total_cmp(&b.dist(q)));
+    for p in std::iter::once(near).chain(others) {
+        if !on(p)? {
+            continue;
+        }
+        for area in within {
+            if link_inside(kernel, area, p, q)? {
+                return Ok(Some(p));
+            }
+        }
     }
+    Ok(None)
 }
 
 fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
@@ -6178,16 +6204,16 @@ mod tests {
         let one = |x0: f64, x1: f64| [Region2 { outer: rect(x0, -10.0, x1, 10.0), holes: vec![] }];
         let (cut, all) = (one(0.0, 10.0), one(0.0, 30.0));
         let on = Vec2::new(5.0, 1.0);
-        assert_eq!(floor_beside(&k, &cut, &all, on, 5.0).unwrap(), Some(on));
-        let beside = floor_beside(&k, &cut, &all, Vec2::new(12.0, 3.0), 5.0).unwrap().unwrap();
+        assert_eq!(floor_beside(&k, &cut, &[&all], on, 5.0).unwrap(), Some(on));
+        let beside = floor_beside(&k, &cut, &[&all], Vec2::new(12.0, 3.0), 5.0).unwrap().unwrap();
         // A hair inside the cut floor's edge (`nearest_inside`), not on it.
         assert!(beside.x <= 10.0 && beside.dist(Vec2::new(10.0, 3.0)) < 0.05, "{beside:?}");
         // A gap the way across would leave the area through: no way down there.
         let apart = [one(0.0, 11.0), one(11.5, 30.0)].concat();
-        assert_eq!(floor_beside(&k, &cut, &apart, Vec2::new(12.0, 3.0), 5.0).unwrap(), None);
-        assert_eq!(floor_beside(&k, &[], &all, on, 5.0).unwrap(), None);
+        assert_eq!(floor_beside(&k, &cut, &[&apart], Vec2::new(12.0, 3.0), 5.0).unwrap(), None);
+        assert_eq!(floor_beside(&k, &[], &[&all], on, 5.0).unwrap(), None);
         // Farther across than asked: the way there would be a cut of its own.
-        assert_eq!(floor_beside(&k, &cut, &all, Vec2::new(12.0, 3.0), 1.5).unwrap(), None);
+        assert_eq!(floor_beside(&k, &cut, &[&all], Vec2::new(12.0, 3.0), 1.5).unwrap(), None);
     }
 
     #[test]
