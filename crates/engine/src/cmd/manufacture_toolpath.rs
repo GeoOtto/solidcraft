@@ -3350,7 +3350,17 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
 /// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
 /// `false` when a toolpath it needs is not made and `make` is off: what is there is not known.
 #[allow(clippy::too_many_arguments)]
-fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, make: bool, g: &mut Geometry) -> bool {
+fn bore_starts(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    frame: &Frame,
+    strategy: &Strategy,
+    make: bool,
+    g: &mut Geometry,
+    stop: Option<&AtomicBool>,
+) -> bool {
     let op = &setup.operations[oi];
     let Strategy::Bore { internal, passes, radial_passes, .. } = strategy else { return true };
     let plane = match &op.kind {
@@ -3401,7 +3411,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             continue;
         }
         let toolpath = if make {
-            let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
+            let Ok((toolpath, _, _)) = toolpath_with(s, st, &earlier.id, stop) else { continue };
             toolpath
         } else {
             let Some((toolpath, _)) = cached(s, st, &earlier.id) else { return false };
@@ -3449,7 +3459,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         }
     }
     if make && radial_passes.is_some() {
-        loosen_cores(s, st, setup, oi, frame, passes, g);
+        loosen_cores(s, st, setup, oi, frame, passes, g, stop);
     }
     true
 }
@@ -3459,6 +3469,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
 /// the two meet and the core drops loose (Verify Vera on #694). Takes [`BoreHole::floor`] off where
 /// an operation before it, in this setup or one its stock comes from, gets there on that centre, or
 /// where that can't be told. The part's own floor under a bore is left as it is.
+#[allow(clippy::too_many_arguments)]
 fn loosen_cores(
     s: &Session,
     st: &ModelState,
@@ -3467,6 +3478,7 @@ fn loosen_cores(
     frame: &Frame,
     passes: &solidcraft_doc::manufacture::model::Passes,
     g: &mut Geometry,
+    stop: Option<&AtomicBool>,
 ) {
     let program = &s.doc.manufacture;
     let on_part = |b: &BoreHole| {
@@ -3491,7 +3503,7 @@ fn loosen_cores(
     let here = setup.operations.iter().take(oi).map(|o| (setup, o));
     for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
         let off = if from.id == setup.id { UNDER_FLOOR } else { PICKED_UP_AGAIN };
-        let read = Frame::of_operation(&from.wcs, earlier).ok().zip(toolpath_of(s, st, &earlier.id).ok());
+        let read = Frame::of_operation(&from.wcs, earlier).ok().zip(toolpath_with(s, st, &earlier.id, stop).ok());
         let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter.max(t.shaft_diameter) / 2.0);
         held.retain_mut(|b| {
             b.floor = read.as_ref().is_some_and(|(f, (toolpath, _, _))| {
@@ -3564,7 +3576,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
     }
     let st = s.world_state().ok()?;
     let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, Some(tool)).ok()?;
-    let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g);
+    let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g, None);
     let spec = solidcraft_cam_toolpath::bore::BoreSpec {
         internal: true,
         pitch: *pitch,
@@ -3800,8 +3812,29 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     key_in(s, &s.doc.manufacture, op_id)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many keys this test has worked out.
+    static KEYS_WORKED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `op` with only what its strategy's toolpath is made from: its hand edits left out, and what
+/// cuts nothing: what it is called, and which preset its speeds came from. A new
+/// operation's form makes its toolpath before it has a name ([`adopt_draft`]).
+fn what_it_cuts(op: &Operation) -> Operation {
+    let mut op = op.clone();
+    op.edits.clear();
+    op.id.clear();
+    op.name.clear();
+    op.preset = None;
+    op.feeds_source = Default::default();
+    op
+}
+
 /// [`key_of`] in the program `mfg` (the design's, or one with an open form's draft in it).
 fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option<(u64, String)> {
+    #[cfg(test)]
+    KEYS_WORKED_OUT.with(|n| n.set(n.get() + 1));
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
@@ -3810,8 +3843,7 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     let tool = mfg.tool(&op.tool).map(|t| solidcraft_doc::manufacture::model::Tool { source: None, ..t.clone() });
     let mut bare = setup.clone();
     bare.operations.clear();
-    let mut op = op.clone();
-    op.edits.clear();
+    let op = what_it_cuts(op);
     let mut h = DefaultHasher::new();
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
@@ -4371,6 +4403,50 @@ pub(super) fn stopped(stop: Option<&AtomicBool>) -> bool {
     stop.is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
+/// How often the kernel is told of a stop ([`kernel_hears`]).
+#[cfg(not(target_arch = "wasm32"))]
+const KERNEL_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// `f` with the kernel stopping on `stop` too: one offset or boolean over a whole plate can run
+/// for many seconds and looks only at the kernel's own stop. What the kernel answers once
+/// stopped may be cut short, so the caller asks [`stopped`] afterwards and keeps nothing (the
+/// flag is always set before the kernel hears).
+#[cfg(not(target_arch = "wasm32"))]
+fn kernel_hears<R>(stop: Option<&AtomicBool>, f: impl FnOnce() -> R) -> R {
+    let Some(flag) = stop else { return f() };
+    let kernel = solidcraft_kernel::Stop::new();
+    let ended = AtomicBool::new(false);
+    /// Lets the watching thread go whichever way `f` ends, a panic included.
+    struct End<'a>(&'a AtomicBool, Option<std::thread::Thread>);
+    impl Drop for End<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+            if let Some(t) = &self.1 {
+                t.unpark();
+            }
+        }
+    }
+    std::thread::scope(|scope| {
+        let watch = std::thread::Builder::new().name("cam-stop".into()).spawn_scoped(scope, || {
+            while !ended.load(Ordering::Acquire) {
+                if flag.load(Ordering::Relaxed) {
+                    kernel.stop();
+                    return;
+                }
+                std::thread::park_timeout(KERNEL_LOOK);
+            }
+        });
+        let _end = End(&ended, watch.ok().map(|w| w.thread().clone()));
+        kernel.within(f)
+    })
+}
+
+/// The browser has no second thread to watch with: only the strategies' own looks stop it.
+#[cfg(target_arch = "wasm32")]
+fn kernel_hears<R>(_: Option<&AtomicBool>, f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 /// [`toolpath_of`], stopping ([`STOPPED`]) once `stop` is set.
 pub(super) fn toolpath_with(
     s: &Session,
@@ -4472,6 +4548,17 @@ fn made_toolpath(
     if stopped(stop) {
         return Err(STOPPED.into());
     }
+    kernel_hears(stop, || make_and_keep(s, st, op_id, stop))
+}
+
+/// [`made_toolpath`] once nothing kept will do: made, and kept unless `stop` was set before it
+/// was done.
+fn make_and_keep(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
@@ -4527,7 +4614,8 @@ fn made_toolpath(
     let axis = tool_axis(&wcs, &toolpath);
     let findings = Arc::new(placed_findings(&wcs, &toolpath));
     let stats = stats_of(&toolpath);
-    let toolpath = Arc::new(toolpath);
+    // With no hand edits it is the strategy's own: held once, not twice.
+    let toolpath = if toolpath == *raw { raw.clone() } else { Arc::new(toolpath) };
     let bodies = match bodies_read {
         Some(b) => b,
         None => {
@@ -4537,6 +4625,10 @@ fn made_toolpath(
             used.into_iter().filter_map(|n| st.body(&n).map(|b| (n, b.body.clone()))).collect()
         }
     };
+    // Again after the hand edits: the kernel work in them hears the stop too.
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
     if let (Some((key, setup_id)), Some(edits)) = (key_of(s, op_id), edits_of(s, op_id)) {
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
@@ -4624,7 +4716,7 @@ fn strategy_toolpath(
             // A pick that can't be read is left out and named; the rest is cut.
             let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, tool)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
-                bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry);
+                bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry, stop);
                 if let (Strategy::Bore { passes, .. }, Ok(tool)) = (strategy, need_tool()) {
                     cone_reaches(st, &setup.part_bodies, frame, tool, passes, &mut geometry);
                 }
@@ -4672,18 +4764,22 @@ fn strategy_toolpath(
                 Strategy::DovetailFlanks { .. } => not_generated(op, "dovetail flanks are not made yet".into()),
                 // So has scribing: imported curves followed on the part's exact faces.
                 // It never refuses: what it can't scribe is named in its findings.
-                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, frame) {
-                    Some((toolpath, read)) => {
-                        used.extend(read);
-                        toolpath
+                Strategy::Scribe { .. } => {
+                    let stop = stop.map_or(solidcraft_cam_surface::Stop::NEVER, solidcraft_cam_surface::Stop::on);
+                    match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, frame, stop) {
+                        Some((toolpath, read)) => {
+                            used.extend(read);
+                            toolpath
+                        }
+                        None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
                     }
-                    None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
-                },
+                }
                 // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
                 // operation's avoid distances; a fixture it ignores is a note instead.
                 _ => {
+                    let fixtures = fixtures_of(s, st, setup, op, stop);
                     let stop = stop.map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
-                    match fixtures_of(s, st, setup, op) {
+                    match fixtures {
                         Some((fixtures, notes, bodies)) => {
                             used.extend(bodies);
                             let mut t =
@@ -5078,7 +5174,7 @@ fn surface_toolpath(
     };
     let fixtures = match strategy {
         Some(Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }) => {
-            fixtures_of(s, st, setup, op)
+            fixtures_of(s, st, setup, op, stop)
         }
         _ => None,
     };
@@ -5133,12 +5229,14 @@ fn surface_toolpath(
 /// The setup's fixtures as `op`'s strategy keeps out of them, the notes for the fixtures it
 /// ignores, and the design's fixture bodies read (so a change to one makes the toolpath out of
 /// date). `None` when the setup models no fixture at all: nothing is kept out, and nothing is
-/// claimed clear (the fixture findings say only what was checked).
+/// claimed clear (the fixture findings say only what was checked). Stopped part way, the fixtures
+/// are only partly read: the caller throws the toolpath away.
 fn fixtures_of(
     s: &Session,
     st: &ModelState,
     setup: &Setup,
     op: &Operation,
+    stop: Option<&AtomicBool>,
 ) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
     use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
     if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
@@ -5148,7 +5246,7 @@ fn fixtures_of(
     let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
     let stock_box = fixture_stock_box(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| false);
+    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| stopped(stop));
     let (keepout, notes) = keepout.for_operation(setup, op);
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
 }
@@ -5598,6 +5696,7 @@ impl GenerateJob {
     /// set, and tells `progress` when each operation is done (its index in
     /// [`Self::operations`], and 1.0). `progress` is called from several threads at once.
     pub fn run(self, stop: &AtomicBool, progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
+        let _easy = super::manufacture_memory::watch();
         let made = make_all(&self.session, &self.state, &self.operations, Flags::All(stop), progress);
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
@@ -5607,6 +5706,7 @@ impl GenerateJob {
     /// deleted or changed while it is being made is stopped alone, the others go on. An index
     /// past `stops` is never stopped.
     pub fn run_each(self, stops: &[AtomicBool], progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
+        let _easy = super::manufacture_memory::watch();
         let made = make_all(&self.session, &self.state, &self.operations, Flags::Each(stops), progress);
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
@@ -5741,6 +5841,80 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
     session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
     let params = GenerateParams { operation: Some(draft.id.clone()), setup: None, also: Vec::new() };
     Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()] })
+}
+
+/// The id an open form gives a new operation, which has none until it is saved.
+pub const NEW_OPERATION: &str = "draft";
+
+/// The saved operation whose toolpath is the one made (or being made) for an open form's `draft`
+/// in `setup`: the same operation, or the one a new operation's form was saved as. `None` when
+/// the form was closed without saving what it held.
+pub fn saved_as(s: &Session, setup: &str, draft: &Operation) -> Option<String> {
+    let mfg = &s.doc.manufacture;
+    // The operations themselves first: a key reads the vises' model files, and a form cancelled
+    // over a long program would work out one after another on the window's thread (Verify Vera).
+    let wanted = what_it_cuts(draft);
+    if let Some((si, oi)) = mfg.find_operation(&draft.id) {
+        if what_it_cuts(mfg.setups.get(si)?.operations.get(oi)?) != wanted {
+            return None;
+        }
+        let is = key_of(s, &draft.id)?;
+        return (key_in(s, &with_draft(mfg, setup, draft)?, &draft.id)? == is).then(|| draft.id.clone());
+    }
+    // The newest first: a copy of an earlier one is keyed the same.
+    let saved = mfg.setup(setup)?.operations.iter().rev().filter(|o| what_it_cuts(o) == wanted);
+    saved.map(|o| o.id.clone()).find(|id| {
+        let mut before = solidcraft_doc::manufacture::Manufacture::clone(mfg);
+        for su in &mut before.setups {
+            su.operations.retain(|o| o.id != *id);
+        }
+        let made = with_draft(&before, setup, draft).and_then(|m| key_in(s, &m, &draft.id));
+        made.is_some() && made == key_of(s, id)
+    })
+}
+
+/// Takes the toolpath a new operation's form made ([`NEW_OPERATION`]) as `op_id`'s, the operation
+/// it was saved as, when nothing it was made from is different (its place in the setup and what
+/// comes before it too). Whether it did.
+pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
+    let (Some((key, setup)), Some(edits), Ok(st)) = (key_of(s, op_id), edits_of(s, op_id), s.world_state()) else { return false };
+    let mut kept = store();
+    let Some(k) = kept.iter().rposition(|e| {
+        e.session == s.uid
+            && e.draft
+            && e.operation == NEW_OPERATION
+            && e.key == key
+            && e.edits == edits
+            && e.setup == setup
+            && bodies_unchanged(&st, &e.bodies)
+    }) else {
+        return false;
+    };
+    let mut e = kept.remove(k);
+    let named = |t: &Arc<Toolpath>| Arc::new(Toolpath { operation: op_id.to_string(), ..(**t).clone() });
+    let raw = named(&e.raw);
+    e.toolpath = if Arc::ptr_eq(&e.raw, &e.toolpath) { raw.clone() } else { named(&e.toolpath) };
+    e.raw = raw;
+    e.operation = op_id.to_string();
+    e.made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    e.checked = None;
+    e.draft = false;
+    kept.retain(|o| !(o.session == s.uid && o.operation == op_id && o.key == key && o.edits == edits));
+    kept.push(e);
+    true
+}
+
+/// Lets go of what is kept only to be quicker next time: the toolpaths open forms tried and moved
+/// on from (each form's newest stays). Any of it is made again when it is wanted. For a computer
+/// nearly out of memory; `only`: that session's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn let_go_of_kept(only: Option<u64>) {
+    let theirs = |session: u64| only.is_some_and(|o| o != session);
+    let mut kept = store();
+    let newest: Vec<bool> =
+        kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session && o.operation == e.operation)).collect();
+    let mut at = newest.into_iter();
+    kept.retain(|e| at.next().unwrap_or(true) || !e.draft || theirs(e.session));
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
