@@ -308,6 +308,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     };
     let config = FixtureConfig {
         name: "as is".into(),

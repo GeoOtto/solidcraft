@@ -183,6 +183,7 @@ fn vise_def() -> FixtureDef {
         configs: vec![],
         proshop: Some("https://example.com/fixtures/FX-1".into()),
         datums: vec![],
+        nickname: None,
     }
 }
 

@@ -1197,6 +1197,7 @@ fn with_library_vise(s: &mut Session, setup: &str) {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     };
     let config = FixtureConfig {
         name: "as is".into(),

@@ -58,6 +58,8 @@ pub struct Edit {
     /// Its entry's hash when editing began; `None` for a new fixture.
     pub was: Option<String>,
     pub name: String,
+    /// What the shop calls it; empty for none.
+    pub nickname: String,
     pub kind: usize,
     pub link: String,
     pub open_max: String,
@@ -223,6 +225,7 @@ impl Edit {
             def: def.clone(),
             was,
             name: def.name.clone(),
+            nickname: def.nickname.clone().unwrap_or_default(),
             kind: KINDS.iter().position(|k| *k == def.kind).unwrap_or(0),
             link: def.proshop.clone().unwrap_or_default(),
             open_max: def.slide.map(|s| crate::length_input::shown(&app.session.doc, s.open_max)).unwrap_or_default(),
@@ -257,6 +260,8 @@ impl Edit {
         if def.name.is_empty() {
             return Err(tr!("ui.cam.fixlib_need_name").to_string());
         }
+        let nickname = self.nickname.trim();
+        def.nickname = (!nickname.is_empty()).then(|| nickname.to_string());
         def.kind = KINDS.get(self.kind).copied().unwrap_or(FixtureKind::Custom);
         let link = self.link.trim();
         def.proshop = (!link.is_empty()).then(|| link.to_string());
@@ -444,6 +449,7 @@ fn new_from_model(app: &mut SolveApp, from: &str) {
             configs: Vec::new(),
             proshop: None,
             datums: Vec::new(),
+            nickname: None,
         };
         Edit::of(app, &def, None, None, false, &bodies)
     });
@@ -475,6 +481,7 @@ fn start_edit(app: &mut SolveApp, f: &mut LibraryForm, i: usize) {
 /// The edit rows. True while the fixture stays open.
 fn edit_rows(app: &mut SolveApp, ui: &mut egui::Ui, folder: &str, e: &mut Edit, saved: &mut Option<Result<String, String>>) -> bool {
     ui_kit::text(ui, &e.def.model.path, ui_kit::Text::Note("cam_fixlib_model"));
+    ui_kit::text_row(ui, tr!("ui.cam.fixlib_nickname"), &mut e.nickname, tr!("ui.cam.fixlib_nickname_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.fixlib_name"), &mut e.name, "");
     ui_kit::choice_row(ui, tr!("ui.cam.fixlib_kind"), "cam_fixlib_kind", &mut e.kind, &kind_names());
     let kind = KINDS.get(e.kind).copied().unwrap_or(FixtureKind::Custom);
@@ -621,7 +628,10 @@ fn list_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut LibraryForm) {
             let kind = KINDS.iter().position(|k| *k == def.kind).and_then(|k| names.get(k)).copied().unwrap_or_default();
             let is_default = f.default_fixture.as_deref() == Some(def.id.as_str());
             let what = if is_default { format!("{kind}, {}", tr!("ui.cam.fixlib_is_default")) } else { kind.to_string() };
-            ui_kit::value_row(ui, &def.name, &what);
+            ui_kit::value_row(ui, def.called(), &what);
+            if def.called() != def.name {
+                ui_kit::text(ui, &def.name, ui_kit::Text::Note("cam_fixlib_part"));
+            }
             if ui_kit::icon_label_button(ui, tr!("ui.cam.fixlib_edit"), "edit", true, false).clicked() {
                 edit = Some(i);
             }

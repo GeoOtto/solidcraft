@@ -2117,6 +2117,7 @@ mod tests {
             dovetail: None,
             configs: vec![],
             datums: vec![],
+            nickname: None,
         };
         let plain = || FixtureConfig {
             name: String::new(),
