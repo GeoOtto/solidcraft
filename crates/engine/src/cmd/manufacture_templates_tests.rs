@@ -234,3 +234,86 @@ fn hostile_template_calls_never_reach_a_path() {
     run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "../../escape"}));
     assert!(dir.path().join("templates/escape.json").is_file());
 }
+
+/// George (2026-12-07): the VF-2SS has three vises, one work offset each, and each vise's zero is
+/// "the fixed jaw face the vise surface and the center". A template keeps the vise, its offset
+/// and that zero by the vise's named places, so a new job on that vise starts zeroed.
+#[test]
+fn a_template_keeps_a_vises_zero_places_with_its_work_offset() {
+    use crate::cmd::manufacture_zero::{ZeroCheck, check_setup};
+    let dir = folder();
+    std::fs::write(dir.path().join("vise.step"), b"vise model").unwrap();
+    let mut def = serde_json::to_value(vise()).unwrap();
+    let seat = [0.0, 0.0, 50.0];
+    def["datums"] = json!([
+        {"id": "fixed-jaw", "name": "Fixed jaw face", "kind": "plane", "frame": {"origin": seat, "x_axis": [1, 0, 0], "z_axis": [0, 1, 0]}},
+        {"id": "bed", "name": "Vise bed (under the parallels)", "kind": "plane", "frame": {"origin": seat, "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}},
+        {"id": "center", "name": "Center of the jaws", "kind": "plane", "frame": {"origin": seat, "x_axis": [0, 1, 0], "z_axis": [1, 0, 0]}},
+    ]);
+    run(&mut Session::default(), "cam.fixtures.add", json!({"folder": path(&dir), "fixture": def}));
+    let library = run(&mut Session::default(), "cam.fixtures.library", json!({"folder": path(&dir)}))["fixtures"][0].clone();
+    let datum = |d: &str| json!({"on": "datum", "fixture": "vise-2", "datum": d});
+    let picks = json!([datum("fixed-jaw"), datum("bed"), datum("center")]);
+    let params = json!({
+        "wcs": {"offset": {"kind": "standard", "number": 55}, "origin_at": {"at": "picks", "picks": picks}},
+        "stock_around": {"side": 2, "top": 1, "bottom": 3, "round_to": 5},
+        "workholding": [{"id": "vise-2", "def": library, "config": {}}],
+    });
+    let mut a = with_part(40.0);
+    let made = run(&mut a, "cam.setup.create", params.clone())["setup"].as_str().unwrap().to_string();
+    run(&mut a, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "VF-2SS vise 2, G55"}));
+    let file = dir.path().join("templates/vf-2ss-vise-2-g55.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["zero_from"], picks);
+    assert_eq!(saved["workholding"][0]["id"], "vise-2");
+
+    // A longer part: the template and the same choices typed into the form make the same setup,
+    // zeroed on the vise.
+    let from = json!({"folder": path(&dir), "template": "vf-2ss-vise-2-g55"});
+    let mut b = with_part(70.0);
+    assert_eq!(run(&mut b, "cam.setup.from_template", from.clone())["findings"], json!([]));
+    let mut c = with_part(70.0);
+    run(&mut c, "cam.setup.create", params);
+    assert_eq!(only_setup(&b).wcs, only_setup(&c).wcs);
+    assert_eq!(only_setup(&b).zero_from, only_setup(&c).zero_from);
+    assert_eq!(only_setup(&b).zero_from.as_ref().map(Vec::len), Some(3));
+    assert_eq!(check_setup(&b, only_setup(&b)), ZeroCheck::Holds);
+    let fill = run(&mut Session::default(), "cam.setup.template_params", from.clone());
+    assert_eq!(fill["preview"]["zero_from"], picks);
+
+    // A zero typed for the job replaces the template's.
+    let mut d = with_part(70.0);
+    let mut typed = from.clone();
+    typed["setup"] = json!({"wcs": {"origin_at": {"at": "design"}}});
+    run(&mut d, "cam.setup.from_template", typed);
+    assert_eq!(only_setup(&d).zero_from, None);
+    assert_eq!(only_setup(&d).wcs.origin, [0.0; 3]);
+    assert_eq!(only_setup(&d).wcs.offset, only_setup(&b).wcs.offset);
+
+    // A zero picked on the part belongs to that job: the template keeps none.
+    let d_id = only_setup(&d).id.clone();
+    run(&mut d, "cam.setup.save_template", json!({"folder": path(&dir), "setup": d_id, "name": "Design zero"}));
+    let plain: Value = serde_json::from_slice(&std::fs::read(dir.path().join("templates/design-zero.json")).unwrap()).unwrap();
+    assert_eq!(plain.get("zero_from"), None);
+
+    // A named place the library's vise no longer has: the setup is still made, with the vise,
+    // and the job is told to set its zero.
+    let mut gone = saved.clone();
+    gone["zero_from"][2]["datum"] = json!("middle");
+    std::fs::write(&file, serde_json::to_vec(&gone).unwrap()).unwrap();
+    let mut e = with_part(70.0);
+    let findings = run(&mut e, "cam.setup.from_template", from)["findings"].clone();
+    assert!(findings[0].as_str().unwrap().contains("\"middle\" of fixture \"vise-2\""), "{findings}");
+    assert_eq!(only_setup(&e).zero_from, None);
+    assert_eq!(only_setup(&e).workholding.len(), 1);
+    // The setup itself says so, for the sheet and Post's warnings, until the job sets its zero.
+    let unset = |s: &Session| {
+        only_setup(s).findings.iter().any(|f| {
+            matches!(f, solidcraft_doc::manufacture::model::SetupFinding::ZeroNotFromTemplate { why } if why.contains("\"middle\" of fixture \"vise-2\""))
+        })
+    };
+    assert!(unset(&e), "{:?}", only_setup(&e).findings);
+    let id = only_setup(&e).id.clone();
+    run(&mut e, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [1.0, 2.0, 3.0]}}));
+    assert!(!unset(&e), "a zero typed for the job settles it: {:?}", only_setup(&e).findings);
+}

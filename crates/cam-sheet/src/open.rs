@@ -95,7 +95,9 @@ pub struct SetupNames {
 /// for, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order. A setup already set
 /// for an OP number or named from one of the job's ops, and a fixture setup, keeps its name (plan
 /// #201: "never touching a setup that already has an op"); every other setup takes the next op no
-/// setup has claimed, as `<part>_OP<op>-1A`. Nothing is proposed without a part number.
+/// setup has claimed, as `<part>_OP<op>-1A`. An op with a letter (OP50.a) can't name a setup, so
+/// once one comes next, that setup and those after it are left to the person: offered OP60, the
+/// setup for OP50.a would be posted as OP60's. Nothing is proposed without a part number.
 pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames {
     let mut out = SetupNames::default();
     let Some(part) = job.part_number.as_deref() else {
@@ -112,7 +114,19 @@ pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames 
     ops.dedup();
     let own_op = |name: &str| -> Option<u32> { parse_program_name(name).name.and_then(|n| n.op.parse::<u32>().ok()).filter(|op| ops.contains(op)) };
     let claimed: Vec<u32> = setups.iter().filter(|s| !is_fixture_program(&s.name)).filter_map(|s| s.op_number.or_else(|| own_op(&s.name))).collect();
-    let mut free = ops.iter().copied().filter(|op| !claimed.contains(op));
+    let mut free = ops.iter().copied().filter(|op| !claimed.contains(op)).peekable();
+    let named: Vec<String> = setups
+        .iter()
+        .filter(|s| !is_fixture_program(&s.name))
+        .filter_map(|s| parse_program_name(&s.name).name.map(|n| n.op.to_ascii_lowercase()))
+        .collect();
+    // The first op with a letter that no setup is named for yet.
+    let lettered = job
+        .ops
+        .iter()
+        .filter(|o| o.names_a_setup() && !named.contains(&o.number().to_ascii_lowercase()))
+        .map(|o| (o.op, o.number()))
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase())));
     for s in setups {
         let name = &s.name;
         if is_fixture_program(name) {
@@ -121,6 +135,10 @@ pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames 
             out.left_alone.push((name.clone(), format!("already set for OP{op}")));
         } else if let Some(op) = own_op(name) {
             out.left_alone.push((name.clone(), format!("already named for OP{op}")));
+        } else if let Some(op) = parse_program_name(name).name.map(|n| n.op).filter(|op| job.ops.iter().any(|o| o.is_lettered_op(op))) {
+            out.left_alone.push((name.clone(), format!("already named for OP{op}")));
+        } else if let Some((_, op)) = lettered.as_ref().filter(|(n, _)| free.peek().is_none_or(|next| n < next)) {
+            out.left_alone.push((name.clone(), format!("OP{op} comes next, and an op with a letter can't name a setup yet: name this one by hand")));
         } else if let Some(op) = free.next() {
             out.renames.push(Rename { setup_id: s.id.clone(), from: name.clone(), to: format!("{part}_OP{op}-1A"), op });
         } else {
@@ -131,7 +149,7 @@ pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames 
 }
 
 /// "DT" as a word, or "dovetail", in an op's description.
-fn is_dovetail(name: &str) -> bool {
+pub(crate) fn is_dovetail(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("dovetail") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "dt")
 }

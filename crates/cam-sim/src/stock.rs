@@ -185,6 +185,50 @@ impl DexelStock {
         self.columns.get(j * self.nx + i).map_or(&[], |c| c.as_slice())
     }
 
+    /// Rounds every height to a multiple of `step`, outward, so material is only added, and joins
+    /// the pieces of a column with nothing left between them. A height within a millionth of a
+    /// step of a multiple is that multiple.
+    pub(crate) fn round_heights_out(&mut self, step: f64) {
+        const NEAR: f64 = 1e-6;
+        for column in &mut self.columns {
+            for (lo, hi) in column.iter_mut() {
+                (*lo, *hi) = ((*lo / step + NEAR).floor() * step, (*hi / step - NEAR).ceil() * step);
+            }
+            column.dedup_by(|next, kept| {
+                let meet = next.0 <= kept.1;
+                if meet {
+                    kept.1 = kept.1.max(next.1);
+                }
+                meet
+            });
+            column.retain(|(lo, hi)| lo < hi);
+            if let Some((_, hi)) = column.last() {
+                self.top = self.top.max(*hi);
+            }
+        }
+    }
+
+    /// Puts material into column (i, j) over `span`, joined with what it meets there or comes
+    /// within a cell of: a thinner gap would be a hollow or a slit the material never had.
+    pub(crate) fn fill(&mut self, i: usize, j: usize, span: (f64, f64)) {
+        if i >= self.nx || span.0 >= span.1 {
+            return;
+        }
+        let cell = self.cell;
+        let Some(column) = self.columns.get_mut(j * self.nx + i) else { return };
+        let (mut lo, mut hi) = span;
+        column.retain(|&(a, b)| {
+            let apart = b + cell < lo || a > hi + cell;
+            if !apart {
+                (lo, hi) = (lo.min(a), hi.max(b));
+            }
+            apart
+        });
+        let at = column.partition_point(|c| c.0 < lo);
+        column.insert(at, (lo, hi));
+        self.top = self.top.max(hi);
+    }
+
     /// The material's volume, mm³ (each column standing for its cell).
     #[must_use]
     pub fn volume(&self) -> f64 {

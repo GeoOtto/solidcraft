@@ -106,7 +106,7 @@ pub(super) fn findings(c: &ImportCompare) -> Vec<Finding> {
         out.push(Finding { at: [0.0; 3], kind });
     }
     if let Some(air) = &c.in_air {
-        let text = "Leads and links differ in air, above the stock the operations before it leave: by up to {} within {} by {}, not counted";
+        let text = "Leads and links differ in air, above the stock the toolpaths before it leave: by up to {} within {} by {}, not counted";
         out.push(Finding { at: air.at, kind: FindingKind::note(text, &[air.most, air.hi[0] - air.lo[0], air.hi[1] - air.lo[1]]) });
     }
     if let Some(why) = &c.air_not_known {
@@ -384,7 +384,7 @@ pub(super) fn compare(
     original: &Toolpath,
     air: Option<&AirMap>,
 ) -> std::result::Result<ImportCompare, String> {
-    let (_, _, az_lo, _) = cut_extent(rebuilt).ok_or("the rebuilt operation cuts nothing")?;
+    let (_, _, az_lo, _) = cut_extent(rebuilt).ok_or("the rebuilt toolpath cuts nothing")?;
     let (_, _, bz_lo, bz_hi) = cut_extent(original).ok_or("the original toolpath cuts nothing")?;
     let (lo, hi) = area(tool, original_tool, rebuilt, original).ok_or("a toolpath cuts nothing")?;
     let top = match stock {
@@ -512,11 +512,11 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     let setup = s.doc.manufacture.setups[si].clone();
     let op = setup.operations[oi].clone();
     if op.imported.is_none() {
-        return Err(bad(CMD, "this operation was not rebuilt from an imported job, so there is nothing to compare it with"));
+        return Err(bad(CMD, "this toolpath was not rebuilt from an imported job, so there is nothing to compare it with"));
     }
     let original = original_of(&setup, &op).ok_or_else(|| bad(CMD, "its original imported toolpath is no longer in the setup"))?.clone();
     if !matches!(op.kind, OperationKind::ThreeAxis(_)) || !matches!(original.kind, OperationKind::ThreeAxis(_)) {
-        return Err(bad(CMD, "only 3-axis operations can be compared with their original yet"));
+        return Err(bad(CMD, "only 3-axis toolpaths can be compared with their original yet"));
     }
     let tool = s.doc.manufacture.tool(&op.tool).cloned().ok_or_else(|| bad(CMD, format!("its tool {:?} is not in the program", op.tool)))?;
     let original_tool = s.doc.manufacture.tool(&original.tool).cloned().ok_or_else(|| bad(CMD, "its original's tool is not in the program"))?;
@@ -594,7 +594,7 @@ fn air_map(
     }
     let done = stock.setups.iter().find(|x| x.setup == setup.id).ok_or("its setup was not simulated")?;
     if done.operations.iter().any(|o| o.report.is_err()) {
-        return Err("an operation before it could not be simulated".into());
+        return Err("a toolpath before it could not be simulated".into());
     }
     let end = done.end();
     let frame = toolpath_frame(&setup.wcs, rebuilt).map_err(|e| e.to_string())?;

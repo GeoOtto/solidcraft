@@ -386,16 +386,20 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         pick: None,
         form: None,
         error: None,
+        note: None,
         feed_colours: false,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
+        fixture_files: Default::default(),
         live_generating: false,
         also: Vec::new(),
         drag: None,
+        adopt: None,
         folded: Vec::new(),
         queued_generate: None,
     };
@@ -609,6 +613,22 @@ fn the_manufacture_tab_right_click_offers_setups_and_operations_and_program_togg
     assert!(crate::context_menu::radial_items(&h.app).iter().any(|i| i.id == "solid.extrude"));
 }
 
+#[test]
+fn a_folded_setup_part_says_what_it_holds_in_one_line() {
+    let stock = crate::manufacture_stock::StockFields { kind: 1, size: ["4.00".into(), "3.00".into(), "1.00".into()], ..Default::default() };
+    let line = stock_summary(&stock);
+    assert!(line.ends_with(": 4.00 x 3.00 x 1.00"), "{line}");
+    let place = crate::manufacture_setup::Placement { part: vec!["Plate".into(), "Boss".into()], z: Some(4), x: Some(0), ..Default::default() };
+    assert_eq!(part_summary(&place), "Plate, Boss");
+    let o = orientation_summary(&place);
+    assert!(o.starts_with("Z: ") && o.contains(" · X: "), "{o}");
+    let unset = crate::manufacture_setup::Placement::default();
+    assert_eq!(orientation_summary(&unset), tr!("ui.cam.as_set").to_string());
+    let mut m = crate::manufacture_material::MaterialFields::default();
+    m.text = " 6061-T6 ".into();
+    assert_eq!(material_summary(&m), "6061-T6");
+}
+
 /// The arrow before a setup in the tree folds its operations away and back (George, 2026-12-09:
 /// "i should be able to fold the setup in the panel").
 #[test]
@@ -787,6 +807,34 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
         c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
     });
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
+}
+
+/// Why Save was refused shows right over Save and Cancel, in view however long the form is and
+/// wherever it is scrolled to (a hands-on try, 2026-12-22: it was only at the form's top).
+#[test]
+fn a_refused_save_says_why_beside_the_buttons() {
+    crate::i18n::install();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let why = tr!("ui.cam.machine_pick_first").to_string();
+    let mut out = ctx.run_ui(input, |ui| {
+        with_pinned_checks(ui, "test_form", false, Some(&why), None, |ui| {
+            for _ in 0..80 {
+                ui.label("a field");
+            }
+            form_buttons(ui, || Err("never pressed".into()), &mut None, &mut None);
+        });
+    });
+    out.textures_delta.clear();
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let bounds = |text: &str| {
+        let found = nodes.iter().find(|(_, n)| n.value() == Some(text) || n.label() == Some(text));
+        found.unwrap_or_else(|| panic!("{text}")).1.bounds().unwrap()
+    };
+    let (reason, save) = (bounds(&why), bounds(tr!("ui.cam.save")));
+    assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
 }
 
 /// George (2026-12-17, again 12-22 on Box, fixed size): nothing starts blank. Picking a fixed-size

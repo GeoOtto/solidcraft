@@ -191,7 +191,7 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                 .map(|m| m.1)
                 .collect::<Vec<_>>()
                 .join(" and ");
-            notes.push(format!("Operation {:?} was {marks} in the other program", theirs.operation.name));
+            notes.push(format!("{:?} was {marks} in the other program", theirs.operation.name));
         }
         // An operation whose source toolpath was out of date has no moves to lock: it becomes the
         // live operation its rebuild block describes, with no original kept to compare against
@@ -204,7 +204,7 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                     rebuilt_operations.push(live.id.clone());
                     program.setups[at].operations.push(live);
                 }
-                Err(why) => notes.push(format!("Operation {name:?} was left out: {why}")),
+                Err(why) => notes.push(format!("{name:?} was left out: {why}")),
             }
             continue;
         }
@@ -245,14 +245,14 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                     Some(r) => match rebuilt_op(new_id(s, "op")?, &st, &program, at, &op, &theirs.moves, r, &job.source) {
                         Ok(live) => Some(live),
                         Err(why) => {
-                            notes.push(format!("Operation {name:?} came in as an imported toolpath only, not rebuilt: {why}"));
+                            notes.push(format!("{name:?} came in as an imported toolpath only, not rebuilt: {why}"));
                             None
                         }
                     },
                 };
                 if let Some(live) = live {
                     if program.setups[at].operations.len() + 2 > mfg::MAX_OPERATIONS {
-                        notes.push(format!("Operation {name:?} came in as an imported toolpath only, not rebuilt: its setup is full"));
+                        notes.push(format!("{name:?} came in as an imported toolpath only, not rebuilt: its setup is full"));
                     } else {
                         let mut live = live;
                         live.suppressed = op.suppressed;
@@ -266,17 +266,17 @@ fn job_import(s: &mut Session, p: &Value) -> Result<Value> {
                 made_operations.push(op.id.clone());
                 program.setups[at].operations.push(op);
             }
-            Err(why) => notes.push(format!("Operation {name:?} was left out: {why}")),
+            Err(why) => notes.push(format!("{name:?} was left out: {why}")),
         }
     }
     notes.extend(cleared.iter().map(|name| {
-        format!("Operation {name:?} said it was already checked; that was cleared, so it shows as not checked until this design's part check runs")
+        format!("{name:?} said it was already checked; that was cleared, so it shows as not checked until this design's part check runs")
     }));
     for p in &job.programs {
         let number = p.number.map(|n| format!(" (number {n})")).unwrap_or_default();
         let comment = if p.comment.trim().is_empty() { String::new() } else { format!(", \"{}\"", p.comment.trim()) };
         notes.push(format!(
-            "The other program posted {:?}{number}{comment} with {} operation(s); Millmold names and numbers its programs by its own rule",
+            "The other program posted {:?}{number}{comment} with {} toolpath(s); Millmold names and numbers its programs by its own rule",
             p.name,
             p.operations.len()
         ));
@@ -371,6 +371,7 @@ fn rebuilt_op(
         suppressed: false,
         edits: Vec::new(),
         feeds_source: model::FeedsSource::Typed,
+        feeds_filled: Vec::new(),
         imported: Some(model::ImportedFrom {
             source: words.chars().take(model::ImportedFrom::MAX_TEXT_CHARS).collect(),
             original: Some(locked.id.clone()),

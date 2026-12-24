@@ -69,7 +69,7 @@
 //! responsibility for what gets sent out"). What used to be refused is now one of two things,
 //! each listed in the program's warnings ([`crate::PostWarning`]):
 //! - Posted with a warning: spindle speed over the machine's, two tools with one T number, a
-//!   setup named for another machine, a drilling R plane below the hole's top, a tilted plane the kinematics
+//!   tool on another tool's length offset (T9 with H5), a setup named for another machine, a drilling R plane below the hole's top, a tilted plane the kinematics
 //!   cannot solve or with no kinematics given (posted without the `EXPECT` comment; the control
 //!   solves B and C itself and alarms if it cannot), and the options this control has no code for
 //!   (a smoothing corner tolerance, `park_at_end` other than stay, `home_xy_before_index`,
@@ -432,6 +432,14 @@ impl<'a> Mazak<'a> {
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
         }
+        // Before the tool list, where the operator reads first: a tool on another tool's length
+        // offset. This post writes no D word, so the diameter offset is not judged.
+        for w in tools.iter().filter_map(|t| crate::offset_warning(t, false)) {
+            if !self.warnings.contains(&w) {
+                self.w.long_comment(&format!("WARNING: {}", w.text));
+                self.warnings.push(w);
+            }
+        }
         let mut listed: Vec<u32> = Vec::new();
         for t in &tools {
             if !listed.contains(&t.number) {
@@ -698,11 +706,7 @@ impl<'a> Mazak<'a> {
     fn classify(&mut self, tp: &Toolpath) -> Result<Frame, PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         let up = Vec3::new(0.0, 0.0, 1.0);
-        let tilted = tp
-            .moves
-            .iter()
-            .filter(|m| !m.kind.is_marker())
-            .any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
+        let tilted = tp.moves.iter().filter(|m| !m.kind.is_marker()).any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
         if tilted {
             return Err(err(format!(
                 "the tool axis changes within the toolpath. That needs tool tip point control (G43.4), which is not confirmed on machine `{}`; \
@@ -899,7 +903,7 @@ impl<'a> Mazak<'a> {
             // Refused for the whole toolpath before any move is written (`toolpath`).
             MoveKind::Compensation { .. } => {
                 return Err(err(
-                    "cutter compensation (G41/G42) is not written for this machine yet; set the operation's compensation to Computer".into()
+                    "cutter compensation (G41/G42) is not written for this machine yet; set the toolpath's compensation to Computer".into()
                 ));
             }
             // Refused by `validate` before any line is written: the Mazak post does not write probing.
