@@ -6545,7 +6545,8 @@ fn fixtures_of(
 
 /// Where `t` (`op`'s toolpath, in its own frame) meets the setup's library fixtures, with no
 /// avoid distance: real contact only. The design's fixture bodies are left out (the part check
-/// measures them itself). With them, the library fixtures that could not be read.
+/// measures them itself). With them, the library fixtures that could not be read. Nothing is looked
+/// for where `reached` says no to the box they stand in, in the operation's frame.
 ///
 /// # Errors
 /// The operation's frame, a fixture section or the kernel refused, in words.
@@ -6555,6 +6556,7 @@ pub(crate) fn library_fixture_hits(
     op: &Operation,
     tool: &Tool,
     t: &Toolpath,
+    reached: &dyn Fn((Vec3, Vec3)) -> bool,
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
     use super::manufacture_fixture_keepout::{fixture_keepout_as_cut, wcs_to_operation};
@@ -6566,6 +6568,9 @@ pub(crate) fn library_fixture_hits(
     let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
     let mut keepout = fixture_keepout_as_cut(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
     keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
+    if !keepout.extent().is_some_and(reached) {
+        return Ok((Vec::new(), false, keepout.unchecked.clone()));
+    }
     let (hits, more) = solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &t.moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
     Ok((hits, more, keepout.unchecked.clone()))
 }

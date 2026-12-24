@@ -27,7 +27,7 @@ use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Fix
 use solidcraft_kernel::{Body, Solidcore};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
-use solidcraft_math::Vec3;
+use solidcraft_math::{Vec3, Vec3Geom};
 
 use super::manufacture_fixture_files::{Stamps, model_paths};
 use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex, stock_inside};
@@ -398,6 +398,12 @@ impl FixtureKeepout {
     /// The highest fixture point, if any fixture was read.
     pub fn top(&self) -> Option<f64> {
         self.boxes.iter().map(|b| b.max[2]).reduce(f64::max)
+    }
+
+    /// The box all of them stand in, if any fixture was read.
+    pub fn extent(&self) -> Option<(Vec3, Vec3)> {
+        let of = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+        self.boxes.iter().map(|b| (of(b.min), of(b.max))).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
     /// Every checked fixture's name, once, in the setup's order.
