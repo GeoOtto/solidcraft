@@ -629,9 +629,13 @@ mod desktop {
         let mut defs = Vec::new();
         let mut loose: Vec<&solidcraft_kernel::Body> = Vec::new();
         for b in bodies {
+            if given_up {
+                loose.push(b);
+                continue;
+            }
             match hlr::prepare_body_unless_freeform(b, &read, late) {
                 Ok(Some(def)) => defs.push(def),
-                _ if !given_up && late() => return None,
+                _ if late() => return None,
                 _ => loose.push(b),
             }
         }

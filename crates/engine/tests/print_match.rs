@@ -1997,3 +1997,62 @@ fn a_row_accepted_in_the_other_unit_keeps_its_size_in_the_saved_list() {
     let f = inch.features.iter().find(|f| u64::from(f.number) == number).unwrap();
     assert!(near(f.nominal, 1.575) && near(f.model_value, 40.0 / 25.4), "{f:?}");
 }
+
+#[test]
+fn a_prints_section_moves_to_the_prints_zero_with_the_part() {
+    use solidcraft_engine::doc::PlaneRef;
+    use solidcraft_engine::doc::canvas::Canvas;
+    use solidcraft_engine::doc::manufacture_print::LaidView;
+
+    // Its corner at x = 5; the holes 10 and 25 mm from its left face name the print's zero.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [5, 0, 0]}));
+    for x in [15.0, 30.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
+            {"number": 2, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
+            {"number": 3, "page": 1, "kind": "dimension", "value": 0.984, "places": 3, "lines": [".984"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99997", "revision": "A"},
+        "print": {"file": "2-99997_Rev_A.pdf"},
+        "units": "in",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    // A section laid through the first hole, just off its saved cut, which is on show.
+    run(&mut s, "inspect.section", json!({"plane": {"origin": [15, 0, 0], "normal": [1, 0, 0]}}));
+    run(&mut s, "inspect.section.save", json!({"name": "Print: Section A-A"}));
+    let stands = cad_values::Plane { origin: cad_values::Vec3::new(15.03, 0.0, 0.0), x: cad_values::Vec3::Y, y: cad_values::Vec3::Z };
+    let id = s.doc_mut().new_object_id().unwrap();
+    s.doc_mut().canvases.push(Canvas {
+        id,
+        name: "Print: Section A-A".into(),
+        format: "png".into(),
+        data: Vec::new().into(),
+        pixels: [1, 1],
+        orientation: 1,
+        plane: PlaneRef::Offset { base: Box::new(PlaneRef::Custom { plane: stands }), distance: "0 mm".into() },
+        center: cad_values::Vec2::new(0.0, 0.0),
+        width: 40.0,
+        angle: 0.0,
+        opacity: 1.0,
+        flip: false,
+        visible: true,
+        locked: false,
+        component: 0,
+        anchor: None,
+    });
+    let laid = LaidView { canvas: id.number().unwrap(), side: "section a-a".into(), page: 1, area: [0.1, 0.1, 0.4, 0.4] };
+    s.doc_mut().manufacture.prints[0].laid.push(laid);
+
+    let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert!((moved["moved_mm"][0].as_f64().unwrap() + 5.0).abs() < 1e-6, "{moved}");
+    assert!((s.doc.saved_sections[0].planes[0].origin.x - 10.0).abs() < 1e-6, "{:?}", s.doc.saved_sections);
+    assert!(s.section.len() == 1 && (s.section[0].origin.x - 10.0).abs() < 1e-6, "{:?}", s.section);
+    // Still its canvas's cut: hiding that makes the part whole.
+    run(&mut s, "print.edit_views", json!({"plane": plane, "visible": false}));
+    assert!(s.section.is_empty());
+}
