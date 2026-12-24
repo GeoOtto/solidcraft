@@ -5309,6 +5309,12 @@ fn a_short_or_bowed_free_form_wall_is_no_hole_and_gives_no_direction() {
     let flat_to_a_cut = |f: usize| matches!(true_shape::face_surface(&b.body, f), Some(FaceSurface::Plane { .. }));
     assert!(!matches!(held(bowed), Some(FaceSurface::Plane { .. })) && held(strip).is_none(), "{:?} {:?}", held(bowed), held(strip));
     assert!(flat_to_a_cut(bowed) && flat_to_a_cut(flat));
+    // Looked at along X, both are levels a section keeps clear of.
+    let along_x = Frame { origin: [0.0; 3], x: [0.0, 1.0, 0.0], y: [0.0, 0.0, 1.0], z: [1.0, 0.0, 0.0] };
+    let levels: Vec<f64> = flat_heights(&along_x, &b).map(|h| h / i).collect();
+    for x in [0.0, 4.0] {
+        assert!(levels.iter().any(|h| (h - x).abs() <= 0.0001), "{x}: {levels:?}");
+    }
 
     // The same face or edge as a pick for the setup's zero.
     let su = s.doc.manufacture.setup(&setup).unwrap().clone();
@@ -5368,8 +5374,7 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
         (0..all.len()).filter(|e| round(&all[*e].1, x, r) && all[*e].1.iter().all(|p| (p.z / i - z).abs() < 1e-6)).collect()
     };
     let walls = |x: f64, r: f64, top: f64, bottom: f64| -> Vec<String> {
-        let faces_on =
-            |z: f64| -> std::collections::BTreeSet<u32> { rim(x, r, z).into_iter().flat_map(|e| all[e].0.iter().copied()).collect() };
+        let faces_on = |z: f64| -> std::collections::BTreeSet<u32> { rim(x, r, z).into_iter().flat_map(|e| all[e].0.iter().copied()).collect() };
         faces_on(top).intersection(&faces_on(bottom)).map(|f| format_geometry_ref("Part", &faces[*f as usize])).collect()
     };
     let named = |es: Vec<usize>| -> Vec<String> { es.into_iter().map(|e| format_geometry_ref("Part", &edges[e])).collect() };
@@ -5422,6 +5427,11 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
         let g = geometry_of(&s, &op).unwrap();
         assert!(g.paths.len() == pieces && g.paths.iter().flatten().all(|q| matches!(q, Seg2::Arc { .. })), "{:?}", g.paths);
     }
+    // The section read for a loosely written file has the round holes as arcs too.
+    let halfway = solidcraft_math::Plane { origin: Vec3::new(0.0, 0.0, -0.7 * i), x: Vec3::X, y: Vec3::Y };
+    let joined = resolve::section_regions_joined(&Solidcore, &b.body, &halfway, 1e-4).unwrap();
+    let arcs = |h: &&Loop2| h.segs.iter().all(|q| matches!(q, Seg2::Arc { .. }));
+    assert_eq!((joined.len(), joined[0].holes.len(), joined[0].holes.iter().filter(arcs).count()), (1, 3, 2), "{joined:?}");
     // The counterbore cut whole: the 3/4 hole that is not round stops nothing beside it, and the
     // 10 mm cutter's center goes out to 5 mm from the wall and no further.
     let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": named(rim(1.0, 0.3125, -0.375)), "passes": heights(0.0, -0.375), "side": "inside"});

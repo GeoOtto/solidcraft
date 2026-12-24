@@ -1701,9 +1701,10 @@ fn section_joins(frame: &Frame, b: &ModelBody, z: f64) -> impl Iterator<Item = f
     [1e-4, 1e-3, 1e-2].into_iter().filter(move |join| *join <= most)
 }
 
-/// The height up `frame` of each of `b`'s flat faces square to the tool axis.
+/// The height up `frame` of each of `b`'s flat faces square to the tool axis, those drawn
+/// free-form among them, as [`prisms_read`] takes them for levels.
 fn flat_heights(frame: &Frame, b: &ModelBody) -> impl Iterator<Item = f64> {
-    (0..b.body.face_count()).filter_map(|f| match solidcraft_kernel::face_surface(&b.body, f) {
+    (0..b.body.face_count()).filter_map(|f| match true_shape::face_surface(&b.body, f) {
         Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-6 => Some(frame.height(point)),
         _ => None,
     })
@@ -2877,25 +2878,25 @@ fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std:
         return Err(format!("`{reference}` is not a wall along the tool axis: pick the slot's walls"));
     }
     let mut free = false;
-    let edges: Vec<Vec<Vec3>> = b
-        .body
-        .edge_faces_and_points()
-        .into_iter()
+    let all = b.edge_points();
+    let edges: Vec<&[Vec3]> = all
+        .iter()
         .enumerate()
         .filter(|(_, (fs, _))| fs.iter().any(|f| *f as usize == face))
         .map(|(i, (_, pts))| {
             free |= true_shape::is_free_form_edge(&b.body, i);
-            pts
+            pts.as_slice()
         })
         .collect();
-    let (lo, hi) =
-        span(edges.iter().flatten().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
+    let (lo, hi) = span(edges.iter().copied().flatten().map(|p| frame.height(*p)))
+        .ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
     if hi - lo <= 1e-6 {
         return Err(format!("`{reference}` has no height: pick the slot's walls"));
     }
     // The wall's level edges, seen from above, lie on its loop.
     let on: Vec<Vec2> = edges
         .iter()
+        .copied()
         .filter(|pts| span(pts.iter().map(|p| frame.height(*p))).is_some_and(|(a, z)| z - a <= 1e-6))
         .flatten()
         .map(|p| {

@@ -258,7 +258,7 @@ pub fn section_regions<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane) ->
 /// body's flat faces.
 pub fn section_regions_joined<K: Regions>(kernel: &K, body: &K::Form, plane: &Plane, join: f64) -> Result<Vec<Region2>, ToolpathError> {
     let regions = kernel.plane_section_regions(body, plane, join).map_err(ToolpathError::kernel)?;
-    Ok(crate::weld::welded(&regions).unwrap_or(regions))
+    Ok(lines_and_arcs(crate::weld::welded(&regions).unwrap_or(regions), TRUE_SHAPE))
 }
 
 /// A level edge as one segment in the frame's XY plane, for a trace: `points` are the edge's
