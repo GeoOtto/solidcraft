@@ -349,7 +349,8 @@ mod tests {
         let (_, op) = faced(&mut h);
         h.app.home.open = false;
         h.app.apply_off_thread = Some(std::time::Duration::ZERO);
-        let (req, reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": "cam.operation.generate", "params": {"operation": op}}));
+        let (req, reply) =
+            crate::control::ControlRequest::new("engine.execute", json!({"command": "cam.operation.generate", "params": {"operation": op}}));
         assert!(req.ticket.take());
         let ctx = h.ctx.clone();
         assert!(h.app.offload_control_into(&ctx, req, crate::control_job::JobTarget::App).is_none(), "it runs beside the window");
@@ -382,7 +383,8 @@ mod tests {
         let name = h.app.session.doc.manufacture.setups[0].operations[0].name.clone();
         let note = solidcraft_engine::cmd::manufacture_toolpath::stopped_note(&h.app.session, std::slice::from_ref(&op));
         assert!(note.ends_with(&format!("not generated: {name}")), "{note}");
-        let (req, _reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": "cam.operation.generate", "params": {"operation": op}}));
+        let (req, _reply) =
+            crate::control::ControlRequest::new("engine.execute", json!({"command": "cam.operation.generate", "params": {"operation": op}}));
         let worker = json!({"ok": false, "error": format!("cam.operation.generate: stopped: {note}")});
         assert_eq!(crate::control_job::generate_stop_note(&req, Some(&worker)).as_deref(), Some(note.as_str()));
         let (other, _reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": "inspect.measure", "params": {}}));
@@ -477,6 +479,54 @@ mod tests {
         assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
         assert!(until(&mut h, &|h| crate::manufacture_stock_view::status(&h.ctx).is_none()), "the stock follows the toolpath");
         assert_eq!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).len(), 1);
+    }
+
+    /// George, 2026-12-23: "when the setup stock is edited or a toolpath above it is edited it
+    /// should not show the old in process stock": it is gone from the view in the next frame, and
+    /// back once the new one is worked out. An open setup form draws its own stock alone.
+    #[test]
+    fn an_edited_blank_or_toolpath_takes_the_old_stock_out_of_the_view() {
+        use crate::manufacture_stock_view as stock;
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.live_on = false;
+        }
+        // The stock drawn, by its address; none is 0.
+        let drawn = |h: &Harness| stock::still(&h.app, &h.ctx).map_or(0, |s| std::sync::Arc::as_ptr(&s) as usize);
+        let settled = |h: &mut Harness, cut: bool| {
+            for _ in 0..3000 {
+                h.frame();
+                let busy = h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some() || w.queued_generate.is_some());
+                let says = stock::status(&h.ctx);
+                if !busy && drawn(h) != 0 && says.is_none() == cut && says.as_deref() != Some(tr!("ui.cam.stock_working")) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        };
+        assert!(settled(&mut h, true), "cut: {:?}", stock::status(&h.ctx));
+        // The blank is edited: the old stock is gone at once, then the new blank is drawn, uncut.
+        h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 6.0, "top": 1.0}})).unwrap();
+        h.frame();
+        assert_eq!(drawn(&h), 0, "the old stock stayed");
+        assert!(settled(&mut h, false), "the new blank: {:?}", stock::status(&h.ctx));
+        // The toolpath is made again: the blank stays until it is cut. Then the toolpath is edited.
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        assert!(settled(&mut h, true), "cut again: {:?}", stock::status(&h.ctx));
+        h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
+        h.frame();
+        assert_eq!(drawn(&h), 0, "the edited toolpath's cut stayed");
+        // An edit that changes neither leaves the stock where it is.
+        assert!(settled(&mut h, false));
+        let before = drawn(&h);
+        h.app
+            .run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [200, 0, 0], "operation": "new", "body_name": "Other"}))
+            .unwrap();
+        h.frame();
+        assert_eq!(drawn(&h), before);
     }
 
     #[test]
