@@ -55,8 +55,8 @@ pub use picture::StockPicture;
 pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
 pub use process::{
     ConservativeSkin, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd, SetupNotRun,
-    SetupRun, SetupStock, StockModel, StockView, conservative_erosion, conservative_skin, run_ends, run_from, same_cut, snapshot_growth, sure_hits,
-    sure_hits_closer,
+    SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from, same_cut, snapshot_growth,
+    sure_hits, sure_hits_closer,
 };
 pub use sim::{
     EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, check_part_cancellable, check_part_on_cores,
