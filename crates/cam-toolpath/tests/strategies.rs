@@ -8917,3 +8917,86 @@ fn a_contour_lifts_over_a_pass_that_was_left_out() {
     let entries = moves.windows(2).filter(|w| w[0].to[2] > -1.0 && (w[1].to[2] + 3.0).abs() < 1e-9).count();
     assert_eq!(entries, 2);
 }
+
+/// The form says when a tool is too big for the picks before anything is made (values that follow,
+/// 2026-12-23): the inside corners it can't reach into, a neck it can't pass, and no room at all.
+#[test]
+fn a_tool_too_big_for_a_corner_or_a_pocket_is_found() {
+    use solidcraft_cam_toolpath::fit::{ToolFit, tool_fit};
+    // Widths to the thousandth of a millimetre they are measured to.
+    let fit = |r: &[Region2], side: Side, radius: f64, stock: f64, open: &[Seg2]| {
+        let f = tool_fit(&K, r, side, radius, stock, open, Stop::NEVER).unwrap();
+        let near = |x: Option<(usize, f64)>| x.map(|(n, w)| (n, (w * 100.0).round() / 100.0));
+        ToolFit { shut: near(f.shut), necked: near(f.necked), ..f }
+    };
+    let inside = |r: &Region2, radius: f64, stock: f64| fit(std::slice::from_ref(r), Side::Inside, radius, stock, &[]);
+    let round = |r: f64| {
+        let (w, h) = (60.0, 40.0);
+        let arc = |c: Vec2, start: f64| Seg2::Arc { center: c, radius: r, start, sweep: PI / 2.0 };
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        region(
+            Loop2 {
+                segs: vec![
+                    line(v(r, 0.0), v(w - r, 0.0)),
+                    arc(v(w - r, r), -PI / 2.0),
+                    line(v(w, r), v(w, h - r)),
+                    arc(v(w - r, h - r), 0.0),
+                    line(v(w - r, h), v(r, h)),
+                    arc(v(r, h - r), PI / 2.0),
+                    line(v(0.0, h - r), v(0.0, r)),
+                    arc(v(r, r), PI),
+                ],
+            },
+            vec![],
+        )
+    };
+    let one = ToolFit { pockets: 1, ..Default::default() };
+    let sharp = |n: usize| ToolFit { sharp: n, cornered: 1, ..one };
+    assert_eq!(inside(&round(3.0), 6.0, 0.0), ToolFit { tight: Some((4, 3.0)), cornered: 1, ..one });
+    assert_eq!(inside(&round(6.35), 6.35, 0.0), one, "a .250 corner takes a .500 tool");
+    assert_eq!(inside(&round(6.35), 6.35, 0.254), ToolFit { tight: Some((4, 6.35)), cornered: 1, ..one }, "not with stock left");
+    let square = region(rect(0.0, 0.0, 60.0, 40.0), vec![]);
+    assert_eq!(inside(&square, 1.0, 0.0), sharp(4));
+    // Open to the right, the tool runs out: two corners, and only the walls' width counts.
+    let right = Seg2::Line { a: v(60.0, 0.0), b: v(60.0, 40.0) };
+    assert_eq!(fit(std::slice::from_ref(&square), Side::Inside, 1.0, 0.0, &[right]), sharp(2));
+    let step = region(rect(0.0, 0.0, 8.0, 40.0), vec![]);
+    let out = Seg2::Line { a: v(8.0, 0.0), b: v(8.0, 40.0) };
+    assert_eq!(inside(&step, 5.0, 0.0).shut, Some((1, 8.0)), "between two walls");
+    assert_eq!(fit(std::slice::from_ref(&step), Side::Inside, 5.0, 0.0, &[out]), sharp(2), "off its open side");
+    // A plain pocket too narrow all over: how wide it is, and no word of its corners.
+    let narrow = region(rect(0.0, 100.0, 60.0, 109.53), vec![]);
+    assert_eq!(inside(&narrow, 6.35, 0.0), ToolFit { shut: Some((1, 9.53)), ..one });
+    assert_eq!(inside(&narrow, 4.7, 0.254).shut, Some((1, 9.53)), "it fits only without the stock left");
+    // An hourglass: both ends take the tool, the 6 mm between them does not.
+    let pts = [
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 7.0),
+        (40.0, 7.0),
+        (40.0, 0.0),
+        (60.0, 0.0),
+        (60.0, 20.0),
+        (40.0, 20.0),
+        (40.0, 13.0),
+        (20.0, 13.0),
+        (20.0, 20.0),
+        (0.0, 20.0),
+    ];
+    let glass = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
+    assert_eq!(inside(&glass, 5.0, 0.0), ToolFit { necked: Some((1, 6.0)), ..sharp(8) });
+    assert_eq!(inside(&glass, 2.0, 0.0), sharp(8));
+    // Round an island 10 mm from one wall and more from the others.
+    let island = region(rect(0.0, 0.0, 60.0, 50.0), vec![rect(20.0, 10.0, 40.0, 30.0)]);
+    assert_eq!(inside(&island, 4.0, 0.0), sharp(4), "the island's own corners stand out");
+    assert_eq!(inside(&island, 6.0, 0.0).necked, Some((1, 10.0)));
+    // Several pockets are counted.
+    let all = fit(&[square, narrow, round(15.0)], Side::Inside, 6.35, 0.0, &[]);
+    assert_eq!(all, ToolFit { pockets: 3, shut: Some((1, 9.53)), sharp: 4, cornered: 1, ..one });
+    // Round the outside of a part only the inside corner of its notch counts.
+    let pts = [(0.0, 0.0), (60.0, 0.0), (60.0, 20.0), (30.0, 20.0), (30.0, 40.0), (0.0, 40.0)];
+    let ell = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
+    assert_eq!(fit(&[ell], Side::Outside, 5.0, 0.0, &[]), sharp(1));
+    // A round hole has no corner, whatever the tool.
+    assert_eq!(inside(&region(circle(v(0.0, 0.0), 10.0), vec![]), 9.0, 0.0), one);
+}
