@@ -15,6 +15,7 @@ pub(super) const FIXED_LABEL: &str = "sc_fixed_label_width";
 pub(super) const GROW_LABEL: &str = "sc_grow_label_column";
 const LABEL_TOOLTIP: &str = "sc_row_label_tooltip";
 const LABEL_ABOVE: &str = "sc_label_above";
+pub(super) const ROWS_MEASURED: &str = "sc_rows_measured";
 
 /// Marks the rows drawn inside [`with_steady_rows`], with where it counts their labels.
 const STEADY_ROWS: &str = "sc_steady_rows";
@@ -37,6 +38,21 @@ type RowsSeen = std::collections::HashMap<egui::Id, usize>;
 /// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
 pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
+}
+
+/// Measure the rows `add` draws: [`rows_need`] then says how wide they have to be for no label or
+/// check box name to be cut short, so a form can give them that room. The rows' controls are known
+/// by `key`, so rows moved elsewhere in the form for that room keep the cursor; use a key once a
+/// pass. Tokens: `font_label`.
+pub fn with_rows_measured<R>(ui: &mut Ui, key: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let known_by = egui::UiBuilder::new().scope_id(key);
+    ui.scope_builder(known_by.ui_stack_info(egui::UiStackInfo::default().with_tag_value(ROWS_MEASURED, key)), add).inner
+}
+
+/// The width the rows last drawn under `key` need ([`with_rows_measured`]); `None` before the
+/// first time. It does not depend on the width they were given. Tokens: `none`.
+pub fn rows_need(ui: &Ui, key: egui::Id) -> Option<f32> {
+    ui.data(|d| d.get_temp::<(u64, f32)>(key)).map(|(_, width)| width)
 }
 
 /// The id of the controls of the row labelled `text`, inside [`with_steady_rows`].
@@ -260,10 +276,30 @@ pub fn row<R>(ui: &mut Ui, text: &str, control: impl FnOnce(&mut Ui) -> R) -> R 
     sized_row(ui, text, row_height(), control)
 }
 
-/// Override row labels' hover text within `add` when a description is available.
-/// Controls retain their own tooltips. Tokens: the enclosed rows' tokens.
+/// Explain everything drawn within `add` on hover: a row's label and picture, and its control. A
+/// control with a tooltip of its own keeps it, and a box being typed in is not covered by one.
+/// Tokens: the enclosed rows' tokens.
 pub fn with_row_label_tooltip<R>(ui: &mut Ui, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_TOOLTIP, tip.to_owned())), add).inner
+    let tagged = egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(LABEL_TOOLTIP, tip.to_owned()));
+    let drawn = ui.scope_builder(tagged, add);
+    let rect = drawn.response.rect;
+    if !tip.is_empty() && rect.is_positive() {
+        // Over what was drawn, not under it: a label that drags its value, a box and a check box
+        // each stop the pointer before anything below them. It senses hovering only, so clicks and
+        // drags still reach them, and their own tooltips, asked for first, win.
+        let over = ui.interact(rect, drawn.response.id.with("sc_row_tip"), egui::Sense::hover());
+        let pointer = ui.ctx().pointer_hover_pos();
+        let typing = ui
+            .ctx()
+            .memory(|memory| memory.focused())
+            .filter(|id| egui::TextEdit::load_state(ui.ctx(), *id).is_some())
+            .and_then(|id| ui.ctx().read_response(id))
+            .is_some_and(|field| pointer.is_some_and(|at| field.rect.contains(at)));
+        if !typing {
+            over.backing_on_hover_text(tip);
+        }
+    }
+    drawn.inner
 }
 
 /// Aligned label/value row for read-only text (what a sketch is on now): the value wraps in the

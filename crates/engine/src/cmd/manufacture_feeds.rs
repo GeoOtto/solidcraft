@@ -36,7 +36,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.feeds.suggest", "S
     .noundo()
     .read_only()
     .doc_only()
-    .params("folder: the folder holding shop-feeds.json; operation?: id; or setup: id, tool: id or whole tool, strategy?: tag → material_group, band, tool_kind, cut, values: [{field, value, from, why?}], surface_speed m/min, chip mm, chip_is, feed_per_rev mm, notes: [text]")];
+    .params("folder?: the folder holding shop-feeds.json (none, or one that can't be reached: the tool's own or built-in values); operation?: id; or setup: id, tool: id or whole tool, strategy?: tag → material_group, band, tool_kind, cut, values: [{field, value, from, why?}], surface_speed m/min, chip mm, chip_is, feed_per_rev mm, folder: read|not_set|unreachable, notes: [text]")];
 
 const SPEEDS: [FeedField; 3] = [FeedField::SpindleRpm, FeedField::CuttingFeed, FeedField::PlungeFeed];
 
@@ -55,6 +55,7 @@ impl From<FillField> for FeedField {
 /// The shop's files as they read now. Never an error: without them, the values come from
 /// elsewhere and say why.
 pub(super) struct Shop {
+    folder: FolderIs,
     table: std::result::Result<Table, String>,
     materials: Option<Materials>,
 }
@@ -62,12 +63,51 @@ pub(super) struct Shop {
 /// A file's change time and size; `None` when it isn't there.
 type Stamp = Option<(Option<SystemTime>, u64)>;
 
+/// Whether the shop's folder could be looked in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FolderIs {
+    There,
+    NotSet,
+    Unreachable,
+}
+
+impl FolderIs {
+    fn now(folder: &str) -> FolderIs {
+        match folder.trim() {
+            "" => FolderIs::NotSet,
+            f if Path::new(f).is_dir() => FolderIs::There,
+            _ => FolderIs::Unreachable,
+        }
+    }
+
+    /// The answer's word for it.
+    fn word(self) -> &'static str {
+        match self {
+            FolderIs::There => "read",
+            FolderIs::NotSet => "not_set",
+            FolderIs::Unreachable => "unreachable",
+        }
+    }
+
+    /// Why a built-in value stands in for the shop's.
+    fn why(self) -> Option<&'static str> {
+        match self {
+            FolderIs::There => None,
+            FolderIs::NotSet => Some("no tool library folder is set"),
+            FolderIs::Unreachable => Some("the shop's folder can't be reached"),
+        }
+    }
+}
+
+/// The folder and its two files as they were when read.
+type Stamps = (FolderIs, [Stamp; 2]);
+
 /// The last folder read, kept so a form that asks as someone types does not read the shared drive
 /// each time.
 struct Kept {
     folder: String,
     checked: web_time::Instant,
-    stamps: [Stamp; 2],
+    stamps: Stamps,
     shop: Arc<Shop>,
 }
 
@@ -76,11 +116,16 @@ static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 /// How long an answer to a question may be old before the files are looked at again.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
-fn stamps(folder: &str) -> [Stamp; 2] {
-    [shop_feeds::FILE, MATERIALS_FILE].map(|name| {
+fn stamps(folder: &str) -> Stamps {
+    let is = FolderIs::now(folder);
+    if is != FolderIs::There {
+        return (is, [None, None]);
+    }
+    let files = [shop_feeds::FILE, MATERIALS_FILE].map(|name| {
         let m = std::fs::metadata(Path::new(folder).join(name)).ok()?;
         Some((m.modified().ok(), m.len()))
-    })
+    });
+    (is, files)
 }
 
 impl Shop {
@@ -96,27 +141,47 @@ impl Shop {
             k.checked = web_time::Instant::now();
             return k.shop.clone();
         }
-        let shop = Arc::new(Shop::read(folder));
+        let shop = Arc::new(Shop::read(folder, stamps.0));
         *slot() = Some(Kept { folder: folder.to_string(), checked: web_time::Instant::now(), stamps, shop: shop.clone() });
         shop
     }
 
-    fn read(folder: &str) -> Shop {
+    /// The shop to fill `fields` of an operation from. `away`: the caller found the folder out of
+    /// reach and shows the values that stand in for the shop's, so they are worked out without
+    /// looking at it (a drive that hangs would hold the window). A folder found gone only now
+    /// fills no number the call gives: a built-in one never takes the place of the shop's shown on
+    /// the form just before. `speeds` and `steps`: whether the call gave those.
+    pub(super) fn to_fill(folder: &str, away: bool, fields: &mut Vec<FeedField>, speeds: [bool; 3], steps: bool) -> Arc<Shop> {
+        if away {
+            return Arc::new(Shop::read(folder, FolderIs::Unreachable));
+        }
+        let shop = Shop::kept(folder, true);
+        if shop.folder == FolderIs::Unreachable {
+            fields.retain(|f| match SPEEDS.iter().position(|s| s == f) {
+                Some(i) => !speeds.get(i).copied().unwrap_or(false),
+                None => !steps,
+            });
+        }
+        shop
+    }
+
+    fn read(folder: &str, is: FolderIs) -> Shop {
+        if let Some(why) = is.why() {
+            return Shop { folder: is, table: Err(why.to_string()), materials: None };
+        }
         let dir = Path::new(folder);
         let path = dir.join(shop_feeds::FILE);
-        let table = if folder.trim().is_empty() || !path.exists() {
+        let table = if !path.exists() {
             Err("no shop speeds and feeds file in the tool library folder".to_string())
         } else {
             crate::slicer_icon::read_capped(&path, shop_feeds::MAX_FILE_BYTES as u64)
                 .ok_or_else(|| "the shop speeds and feeds file can't be read".to_string())
                 .and_then(|b| shop_feeds::read(&b))
         };
-        let materials = (!folder.trim().is_empty())
-            .then(|| crate::slicer_icon::read_capped(&dir.join(MATERIALS_FILE), materials::MAX_FILE_BYTES as u64))
-            .flatten()
+        let materials = crate::slicer_icon::read_capped(&dir.join(MATERIALS_FILE), materials::MAX_FILE_BYTES as u64)
             .and_then(|b| materials::read(&b).ok())
             .map(|r| r.materials);
-        Shop { table, materials }
+        Shop { folder: is, table, materials }
     }
 
     /// The setup's material in the materials file: the one chosen, else the one the job's words name.
@@ -381,6 +446,8 @@ pub(super) struct EditGave<'a> {
     pub kind: bool,
     pub speeds: [Option<f64>; 3],
     pub folder: Option<&'a str>,
+    /// The folder can't be reached.
+    pub away: bool,
     pub fill: &'a [FillField],
 }
 
@@ -431,7 +498,8 @@ pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGav
             }
         }
         if !fields.is_empty() {
-            fill(op, &fields, given.coolant, &Shop::kept(folder, true), m, setup);
+            let shop = Shop::to_fill(folder, given.away, &mut fields, given.speeds.map(|v| v.is_some()), given.kind);
+            fill(op, &fields, given.coolant, &shop, m, setup);
         }
     }
     settle_source(op);
@@ -439,13 +507,21 @@ pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGav
 
 /// Fills afresh every value the table filled in the operations of a setup whose material or
 /// machine changed; answers the operations that changed, and those that kept what they had because
-/// their checks refused the new values.
-pub(super) fn after_material(setup: &mut Setup, folder: &str, m: &Manufacture) -> (Vec<String>, Vec<String>) {
+/// their checks refused the new values. While the shop's folder can't be reached (`away`: the caller
+/// found it so, and it isn't looked at), only a `new_material` changes anything: for another machine
+/// alone nothing better is known than the shop's numbers (Verify Vera, 2026-12-23).
+pub(super) fn after_material(setup: &mut Setup, folder: &str, away: bool, new_material: bool, m: &Manufacture) -> (Vec<String>, Vec<String>) {
     let (mut changed, mut kept) = (Vec::new(), Vec::new());
     if setup.operations.iter().all(|o| o.feeds_filled.is_empty()) {
         return (changed, kept);
     }
-    let shop = Shop::kept(folder, true);
+    if away && !new_material {
+        return (changed, kept);
+    }
+    let shop = if away { Arc::new(Shop::read(folder, FolderIs::Unreachable)) } else { Shop::kept(folder, true) };
+    if shop.folder == FolderIs::Unreachable && !new_material {
+        return (changed, kept);
+    }
     for i in 0..setup.operations.len() {
         let Some(before) = setup.operations.get(i) else { break };
         let fields: Vec<FeedField> = before.feeds_filled.iter().map(|x| x.field).collect();
@@ -473,9 +549,6 @@ pub(super) fn after_material(setup: &mut Setup, folder: &str, m: &Manufacture) -
 fn ask(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.feeds.suggest";
     let r: FeedsSuggestParams = crate::schema::read(CMD, p)?;
-    if r.folder.trim().is_empty() || !Path::new(&r.folder).is_dir() {
-        return Err(bad(CMD, format!("{:?} is not a folder", r.folder)));
-    }
     let m = &s.doc.manufacture;
     let named = match &r.operation {
         Some(id) => Some(
@@ -540,6 +613,9 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
         chip = if g.chip_is == ChipIs::PerTooth { feed_per_rev / f64::from(tool.flutes.max(1)) } else { feed_per_rev };
     }
     let mut notes = g.notes;
+    if let Some(why) = shop.folder.why() {
+        notes.push(format!("{why}: these are the tool's own or built-in starting values, not the shop's"));
+    }
     if let Some((n, first)) = shop.table.as_ref().ok().and_then(|t| Some((t.left_out.len(), t.left_out.first()?))) {
         notes.push(format!("{n} rows of the shop's table could not be read; the first: {first}"));
     }
@@ -554,6 +630,7 @@ fn ask(s: &mut Session, p: &Value) -> Result<Value> {
         chip,
         chip_is: if g.chip_is == ChipIs::PerTooth { "per_tooth" } else { "per_rev" }.into(),
         feed_per_rev,
+        folder: shop.folder.word().into(),
         notes,
     };
     serde_json::to_value(answer).map_err(|e| bad(CMD, e.to_string()))

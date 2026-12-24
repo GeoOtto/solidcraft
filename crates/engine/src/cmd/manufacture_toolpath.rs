@@ -31,6 +31,8 @@ use solidcraft_cam_toolpath::bore_cone::{self, Cone};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::thread::ThreadHole;
+/// What a thread mill cuts when no depth is typed, for the form that shows it.
+pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH, PROFILE_ANGLE_TOLERANCE_DEG};
 use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{
@@ -72,7 +74,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<MeasureResult>)
         .noundo()
         .read_only()
-        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS)"),
+        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS); clear?: bool (also what its clearance and retract must stand over; before?: operation id, fixtures_ignored?: [name]) → clear {clearance, retract: {top, by: part|stock|fixture, fixture?}, stock: left|raw|raw_for_now|unread, ignored?, unread: [{name, why}]}"),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -3806,8 +3808,8 @@ struct Entry {
     raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
-    /// The design revision it was last found current at.
-    checked: Option<u64>,
+    /// The design revision and the fixture library folder it was last found current at.
+    checked: Option<(u64, Option<String>)>,
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
@@ -3835,6 +3837,12 @@ fn store() -> std::sync::MutexGuard<'static, Vec<Entry>> {
     STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many keys this thread worked out (tests).
+    static KEYS_WORKED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What an operation's toolpath depends on, besides the bodies' shapes.
 fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     key_in(s, &s.doc.manufacture, op_id)
@@ -3842,6 +3850,8 @@ fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
 
 /// [`key_of`] in the program `mfg` (the design's, or one with an open form's draft in it).
 fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &str) -> Option<(u64, String)> {
+    #[cfg(test)]
+    KEYS_WORKED_OUT.with(|n| n.set(n.get() + 1));
     let (si, oi) = mfg.find_operation(op_id)?;
     let setup = mfg.setups.get(si)?;
     let op = setup.operations.get(oi)?;
@@ -4016,12 +4026,14 @@ fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
 
 /// Whether `e` still matches the design as it is now (and remembers the answer for this revision).
 fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
-    if e.checked == Some(s.doc_revision()) {
+    if e.checked.as_ref().is_some_and(|(revision, folder)| *revision == s.doc_revision() && *folder == s.cam_fixture_folder) {
         return true;
     }
-    let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
+    let ok = matches_key(&key_kept(s, &e.operation), e)
+        && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+        && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
-        e.checked = Some(s.doc_revision());
+        e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone()));
         // Current for the design's own operation (OK saved the draft's values): it is that
         // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
         if !is_draft(s) {
@@ -4031,9 +4043,53 @@ fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
     ok
 }
 
+/// An operation's key as last worked out for the design at a revision and a fixture library
+/// folder ([`key_kept`]).
+struct KeyKept {
+    session: u64,
+    operation: String,
+    revision: u64,
+    folder: Option<String>,
+    key: Option<(u64, String)>,
+}
+
+static KEYS: Mutex<Vec<KeyKept>> = Mutex::new(Vec::new());
+
+/// How many operations' keys are kept; the oldest go first.
+const MAX_KEYS: usize = 1024;
+
+/// [`key_of`], worked out once per design revision and fixture library folder. A key reads the
+/// fixture library and every vise's model file whole, and the view asks for the current toolpaths
+/// on every repaint: each one kept that is out of date, an open form's older values among them,
+/// would read those files again each time (George's window stood still while a form was open,
+/// 2026-12-23). A draft's session is asked afresh: its revision is its own.
+fn key_kept(s: &Session, op_id: &str) -> Option<(u64, String)> {
+    if is_draft(s) {
+        return key_of(s, op_id);
+    }
+    let (revision, folder) = (s.doc_revision(), &s.cam_fixture_folder);
+    let keys = || KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(k) = keys().iter().find(|k| k.session == s.uid && k.operation == op_id && k.revision == revision && k.folder == *folder) {
+        return k.key.clone();
+    }
+    let key = key_of(s, op_id);
+    let mut keys = keys();
+    keys.retain(|k| !(k.session == s.uid && k.operation == op_id));
+    if keys.len() >= MAX_KEYS {
+        keys.remove(0);
+    }
+    keys.push(KeyKept { session: s.uid, operation: op_id.to_string(), revision, folder: folder.clone(), key: key.clone() });
+    key
+}
+
+/// Whether `e` was made under `key` (an operation's key and its setup).
+fn matches_key(key: &Option<(u64, String)>, e: &Entry) -> bool {
+    key.as_ref().is_some_and(|(k, setup)| *k == e.key && *setup == e.setup)
+}
+
 /// Whether the strategy's toolpath in `e` still matches the design (its hand edits aside).
 fn strategy_current(s: &Session, st: Option<&ModelState>, e: &Entry) -> bool {
-    key_of(s, &e.operation).is_some_and(|(k, setup)| k == e.key && setup == e.setup) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
+    matches_key(&key_of(s, &e.operation), e) && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
 }
 
 /// The current toolpath of `op_id` (hand edits run), when there is one.
@@ -4156,6 +4212,12 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     if !finish {
         return None;
     }
+    Some(stock_chain(mfg, si))
+}
+
+/// The setups whose operations make setup `si`'s stock, first to run first: itself, and before it
+/// each setup whose leftover stock that one starts from.
+fn stock_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize) -> Vec<usize> {
     let mut chain = vec![si];
     let mut k = si;
     while let Some(Stock::FromSetup { setup: earlier, .. }) = mfg.setups.get(k).map(|su| &su.stock) {
@@ -4169,8 +4231,12 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
         }
     }
     chain.reverse();
-    Some(chain)
+    chain
 }
+
+/// A setup of a chain by its place in the program, and the toolpaths made in it with their tools
+/// and operations' ids.
+type MadeOf<'a> = (usize, Vec<(Arc<Toolpath>, &'a Tool, &'a str)>);
 
 /// One answer of [`stock_before`] kept: everything it was made from, and each setup's stock at
 /// its end.
@@ -4256,12 +4322,11 @@ fn stock_before(
     oi: usize,
     stop: Option<&AtomicBool>,
 ) -> std::result::Result<(Arc<solidcraft_cam_sim::ProcessEnds>, Vec<(String, String)>, f64), String> {
-    use solidcraft_cam_sim::{OperationRun, ProcessOptions, SetupRun, StockModel};
     let mfg = &s.doc.manufacture;
     let asked = mfg.setups.get(si).ok_or("the setup is not in the program")?.id.clone();
     let mut skipped = Vec::new();
     let mut leftover: f64 = 0.0;
-    let mut made: Vec<(usize, Vec<(Arc<Toolpath>, &Tool, &str)>)> = Vec::new();
+    let mut made: Vec<MadeOf<'_>> = Vec::new();
     for &k in chain {
         let Some(su) = mfg.setups.get(k) else { continue };
         let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
@@ -4292,6 +4357,22 @@ fn stock_before(
         }
         made.push((k, runs));
     }
+    stock_of(s, st, chain, &asked, &made, &skipped, stop).map(|ends| (ends, skipped, leftover))
+}
+
+/// The conservative stock at the end of what is `made` of `chain`'s setups, up to setup `asked`,
+/// taken from the kept ones or gone on from one of them ([`STOCKS`]).
+fn stock_of(
+    s: &Session,
+    st: &ModelState,
+    chain: &[usize],
+    asked: &str,
+    made: &[MadeOf<'_>],
+    skipped: &[(String, String)],
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<Arc<solidcraft_cam_sim::ProcessEnds>, String> {
+    use solidcraft_cam_sim::{OperationRun, ProcessOptions, SetupRun, StockModel};
+    let mfg = &s.doc.manufacture;
     let mut solids = Vec::new();
     let mut shapes = Vec::new();
     for &k in chain {
@@ -4308,7 +4389,7 @@ fn stock_before(
     let from = (|| {
         let mut setups = Vec::new();
         let mut runs = Vec::new();
-        for (k, ops) in &made {
+        for (k, ops) in made {
             let mut bare = mfg.setups.get(*k)?.clone();
             bare.operations.clear();
             setups.push(serde_json::to_string(&bare).ok()?);
@@ -4340,7 +4421,7 @@ fn stock_before(
             let e = kept.remove(i);
             let ends = e.ends.clone();
             kept.push(e);
-            return Ok((ends, skipped, leftover));
+            return Ok(ends);
         }
     }
     // The kept stock that is the longest exact start of this job, to go on from.
@@ -4373,7 +4454,7 @@ fn stock_before(
     }
     let stock = stock.map_err(|e| e.to_string())?;
     // A run that did not finish, or did not reach the setup, is never kept.
-    if stock.after_setup(&asked).is_none() {
+    if stock.after_setup(asked).is_none() {
         return Err("the simulation did not reach this setup".into());
     }
     let stock = Arc::new(stock);
@@ -4387,9 +4468,63 @@ fn stock_before(
         {
             kept.remove(oldest);
         }
-        kept.push(KeptStock { session: s.uid, setup: asked, setups, bodies: shapes, runs, skipped: skipped.clone(), options, ends: stock.clone() });
+        kept.push(KeptStock {
+            session: s.uid,
+            setup: asked.to_string(),
+            setups,
+            bodies: shapes,
+            runs,
+            skipped: skipped.to_vec(),
+            options,
+            ends: stock.clone(),
+        });
     }
-    Ok((stock, skipped, leftover))
+    Ok(stock)
+}
+
+/// The highest point of the stock the operations before `oi` of setup `si` left, along the Z of
+/// `work_plane` (or the WCS). Makes no toolpath: `Ok(None)` while one of them has no current one,
+/// to be asked again when [`toolpaths_made`] moves. Else the stock's top and how much of it can be
+/// the conservative copy's own skin over a floor that was cut; `None` inside when nothing is left.
+///
+/// # Errors
+/// The simulation's refusal, or that it was stopped.
+pub(crate) fn stock_left_top(
+    s: &Session,
+    st: &ModelState,
+    si: usize,
+    oi: usize,
+    work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<Option<Option<(f64, f64)>>, String> {
+    let mfg = &s.doc.manufacture;
+    let setup = mfg.setups.get(si).ok_or("the setup is not in the program")?;
+    let chain = stock_chain(mfg, si);
+    let mut skipped = Vec::new();
+    let mut made: Vec<MadeOf<'_>> = Vec::new();
+    for &k in &chain {
+        let Some(su) = mfg.setups.get(k) else { continue };
+        let ops = if k == si { su.operations.get(..oi).unwrap_or_default() } else { &su.operations[..] };
+        let mut runs = Vec::new();
+        for o in ops.iter().filter(|o| !o.suppressed && !matches!(&o.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)))) {
+            let Some(tool) = mfg.tool(&o.tool) else {
+                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                continue;
+            };
+            let Some(t) = current_toolpath_in(s, st, &o.id) else { return Ok(None) };
+            match t.findings.iter().find_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why.clone()) } else { None }) {
+                Some(why) => skipped.push((o.name.clone(), why)),
+                None => runs.push((t, tool, o.id.as_str())),
+            }
+        }
+        made.push((k, runs));
+    }
+    let ends = stock_of(s, st, &chain, &setup.id, &made, &skipped, stop)?;
+    let stock = ends.after_setup(&setup.id).ok_or("the simulation did not reach this setup")?;
+    let left = super::manufacture_surface::StockLeft::new(stock, setup, work_plane)?;
+    Ok(Some(
+        solidcraft_cam_toolpath::remaining::Remaining::top(&left).map(|top| (top, solidcraft_cam_toolpath::remaining::Remaining::floor_skin(&left))),
+    ))
 }
 
 /// The toolpath of operation `op_id`, made now or taken from the session's toolpaths when nothing
@@ -4597,7 +4732,7 @@ fn made_toolpath(
             edits,
             raw,
             bodies,
-            checked: Some(s.doc_revision()),
+            checked: Some((s.doc_revision(), s.cam_fixture_folder.clone())),
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             paths,
@@ -5190,7 +5325,7 @@ fn fixtures_of(
 
 /// The stock's box the library fixtures are placed round, for a body stock or an earlier setup's
 /// result (a box, cylinder or tube stock is its own: `None`).
-fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
+pub(crate) fn fixture_stock_box(s: &Session, setup: &Setup) -> Option<solidcraft_cam_fixture::StockBox> {
     match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => super::manufacture::stock_box("cam.operation.generate", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
@@ -5779,7 +5914,9 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and
-/// the design: what the view draws for that operation while its form is open.
+/// the design: what the view draws for that operation while its form is open. Each call reads the
+/// fixture library and the vises' model files (the key), so ask it when the form, the design or
+/// [`toolpaths_made`] changes, not every frame.
 pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownToolpath> {
     let mfg = with_draft(&s.doc.manufacture, setup, draft)?;
     let (key, setup_id) = key_in(s, &mfg, &draft.id)?;
@@ -5888,7 +6025,12 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let (stock_top, stock_bottom) = if r.work_plane.is_some() { (None, None) } else { stock_heights(&setup.stock) };
-    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom }))
+    let clear = r.clear.then(|| {
+        let plane = r.work_plane.map(|w| (w.origin, w.x_axis, w.z_axis));
+        super::manufacture_clear_top::clear_heights(s, &r.setup, r.before.as_deref(), plane, &r.fixtures_ignored, None)
+    });
+    let clear = clear.transpose().map_err(|e| bad(CMD, e))?;
+    Ok(json!(MeasureResult { items, part_top, part_bottom, stock_top, stock_bottom, clear }))
 }
 
 /// Runs `job(0..n)` on the kernel's own threads, one for each core (adaptive clearing's separate

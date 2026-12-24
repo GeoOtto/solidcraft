@@ -25,6 +25,8 @@ pub enum Pick {
 pub struct SetupForm {
     /// The setup being edited; a new one when `None`.
     pub editing: Option<String>,
+    /// Whether the shop's speeds and feeds can be read on Save.
+    pub(crate) shop_reach: crate::manufacture_shop_feeds::Reach,
     pub name: String,
     pub op_number: String,
     pub offset: String,
@@ -509,6 +511,7 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
     let place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
     SetupForm {
         editing: None,
+        shop_reach: Default::default(),
         name: String::new(),
         op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
         offset: "G54".into(),
@@ -572,6 +575,7 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, Some(text(&s["id"])));
     SetupForm {
         editing: Some(text(&s["id"]).to_string()),
+        shop_reach: Default::default(),
         name: text(&s["name"]).to_string(),
         op_number: s["op_number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
         offset: offset_text(&s["wcs"]["offset"]),
@@ -761,7 +765,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let program = program(app);
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
-        (Some(Form::Operation(f)), true) => Some(f.draft(&app.session.doc, &program)),
+        (Some(Form::Operation(f)), true) => {
+            w.live.wait = f.wait_for_heights();
+            Some(f.draft(&app.session.doc, &program))
+        }
         _ => None,
     };
     match draft {
@@ -770,6 +777,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.is_some());
         }
         None => w.live.clear(),
+    }
+    let in_use = w.live.generating() || w.live.shown().is_some_and(|(_, current)| current);
+    if let Some(Form::Operation(f)) = &mut w.form {
+        f.clear.in_use = in_use;
     }
     // A pick the program no longer has (undone, deleted) is dropped.
     let known =
@@ -833,6 +844,7 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
+    crate::frame_watch::step(app, "Manufacture form");
 }
 
 /// A refusal as the Manufacture panels show it: what went wrong, without the engine's
@@ -1762,6 +1774,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         // Sizes the stock again around the part as it is now.
         *run = Some(("cam.setup.refit_stock", json!({ "setup": id })));
     }
+    let folder = app.preferences.cam_tool_library.trim();
+    let uses_folder = f.editing.is_some() && !folder.is_empty();
+    let away = uses_folder && f.shop_reach.away(Some(ui.ctx()), folder);
     form_buttons(
         ui,
         || {
@@ -1769,9 +1784,12 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
             setup_params(&app.session.doc, f).map(|mut p| {
                 // A changed material fills the shop's speeds and feeds afresh in the operations
                 // that took them.
-                let folder = app.preferences.cam_tool_library.trim();
-                if let (true, false, Some(p)) = (f.editing.is_some(), folder.is_empty(), p.as_object_mut()) {
+                if let (true, Some(p)) = (uses_folder, p.as_object_mut()) {
                     p.insert("feeds_folder".into(), json!(folder));
+                    // Save never waits on a shared drive that hangs.
+                    if away {
+                        p.insert("feeds_folder_away".into(), json!(true));
+                    }
                 }
                 (id, p)
             })

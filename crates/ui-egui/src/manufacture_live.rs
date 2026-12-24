@@ -33,6 +33,12 @@ pub(crate) struct Live {
     /// Why the form as it is now could not be made (its `seen` text, the reason): not tried again
     /// until the form or the design changes.
     failed: Option<(String, String)>,
+    /// The `seen` text a toolpath made already was last looked for, and how many had been made
+    /// then: looked for again only when one of those changes, since each look reads the vises'
+    /// model files.
+    looked: Option<(String, u64)>,
+    /// How much longer the form waits for its heights: nothing is made before.
+    pub(crate) wait: Option<std::time::Duration>,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -118,6 +124,12 @@ impl Live {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a toolpath made already was looked for (tests).
+    static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One frame of the open form's toolpath: `draft` is the form's unsaved operation and its setup
 /// (`None` while a value doesn't read), `now` egui's clock. Starts, stops and takes up the work,
 /// and asks for a repaint when the pause ends.
@@ -132,6 +144,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     {
         let for_seen = job.for_seen.clone();
         live.job = None;
+        live.looked = None;
         match done {
             Some(done) if done.stopped.is_empty() => {
                 if let Err(e) = done.answer {
@@ -144,6 +157,8 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     }
     // A value that doesn't read keeps the last toolpath, faded.
     let Some((setup, op)) = draft else {
+        // Typed back as it was, its toolpath is looked for again.
+        live.looked = None;
         if let Some((_, current)) = &mut live.shown {
             *current = false;
         }
@@ -174,10 +189,23 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     if live.failed.as_ref().is_some_and(|(f, _)| *f == seen) {
         return;
     }
-    // Made already (or saved unchanged): shown without making it again.
-    if let Some(t) = solidcraft_engine::cmd::manufacture_toolpath::shown_draft(&app.session, &setup, &op) {
-        live.shown = Some((t, true));
-        live.failed = None;
+    // Made already (or saved unchanged): shown without making it again. Looked for once, and
+    // again when another toolpath has been made: a form open on the operation a Generate is at
+    // waits here for minutes, on every repaint.
+    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made());
+    if live.looked.as_ref() != Some(&look) {
+        #[cfg(test)]
+        LOOKS.with(|n| n.set(n.get() + 1));
+        live.looked = Some(look);
+        if let Some(t) = solidcraft_engine::cmd::manufacture_toolpath::shown_draft(&app.session, &setup, &op) {
+            live.shown = Some((t, true));
+            live.failed = None;
+            return;
+        }
+    }
+    // Its heights are on their way: made now, it would be made again when they are in.
+    if let Some(left) = live.wait {
+        ctx.request_repaint_after(left);
         return;
     }
     // A Generate in hand goes first.
