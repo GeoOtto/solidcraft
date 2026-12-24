@@ -25,7 +25,7 @@ use solidcraft_kernel_api::Vec3;
 use serde_json::{Value, json};
 
 use super::CommandSpec;
-use super::manufacture_casting_feature::FeatureMap;
+use super::manufacture_casting_feature::{FeatureMap, plugs};
 use super::manufacture_toolpath::{RefKind, format_geometry_ref, locate, parse_geometry_ref};
 use crate::params::{bad, string_list};
 use crate::schema::manufacture_casting::*;
@@ -364,6 +364,45 @@ fn faces_along(clicked: Option<FaceSurface>, axis: Vec3) -> bool {
 struct Gone {
     faces: Vec<usize>,
     diameter: Option<f64>,
+    /// A hole's axis: a point on it, and its way.
+    axis: Option<(Vec3, Vec3)>,
+}
+
+/// What is said of a hole that was plugged because it could not be closed exactly (George,
+/// 2026-12-24: never smaller than the real casting without saying so).
+const PLUGGED: &str = "a solid plug, not exact: it can stand proud at a rounded or slanted edge, or be a little short where the hole opens through a bulging face, and it also fills whatever else opened into the hole";
+
+/// The whole hole of the wall `start`, round `axis` through `origin`.
+fn hole(st: &ModelState, b: &ModelBody, (start, origin, axis, radius): (usize, Vec3, Vec3, f64)) -> Gone {
+    Gone { faces: whole_hole(st, b, start, origin, axis, radius), diameter: Some(2.0 * radius), axis: Some((origin, axis)) }
+}
+
+/// [`plug`], leaving the copy as it was where that can't be done.
+fn plug_or_leave(scratch: &mut Session, body: &str, b: &ModelBody, gone: &Gone) -> bool {
+    let mut on = scratch.scratch();
+    on.active_component = scratch.active_component;
+    on.active_occurrence_path = scratch.active_occurrence_path.clone();
+    let made = plug(&mut on, body, b, gone).is_some();
+    if made {
+        *scratch = on;
+    }
+    made
+}
+
+/// Fills a hole that can't be closed with solid cylinders, joined to the copy.
+fn plug(scratch: &mut Session, body: &str, b: &ModelBody, gone: &Gone) -> Option<()> {
+    let (origin, axis) = gone.axis?;
+    let way = axis.normalize();
+    for p in plugs(&b.body, &gone.faces, origin, way)? {
+        let mm = |v: f64| format!("{v} mm");
+        let base = p.base.to_array().map(mm);
+        let solid = json!({"radius": mm(p.radius), "height": mm(p.height), "base": base, "axis": way.to_array(), "operation": "join", "targets": [body]});
+        if let Err(e) = scratch.execute("solid.cylinder", &solid) {
+            log::warn!("cam.stock.fill_holes: {body}: plug: {e}");
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// The hole, slot, pocket or notch that face `clicked` is on, whole; `None` when it is on none.
@@ -379,11 +418,11 @@ fn feature_of(st: &ModelState, b: &ModelBody, map: &FeatureMap, clicked: usize) 
         feature.iter().copied().chain(near).filter_map(wall).filter(|w| faces_along(surface, w.2)).max_by(|a, b| a.3.total_cmp(&b.3))
     };
     // A flat face outside a hole faces along it too, and is not of it.
-    let on_it = || along_it().map(|(f, o, a, r)| (whole_hole(st, b, f, o, a, r), r)).filter(|(faces, _)| faces.contains(&clicked));
-    if let Some((faces, radius)) = wall(clicked).map(|(f, o, a, r)| (whole_hole(st, b, f, o, a, r), r)).or_else(on_it) {
-        return Some(Gone { faces, diameter: Some(2.0 * radius) });
+    let on_it = || along_it().map(|w| hole(st, b, w)).filter(|g| g.faces.contains(&clicked));
+    if let Some(found) = wall(clicked).map(|w| hole(st, b, w)).or_else(on_it) {
+        return Some(found);
     }
-    (feature.len() > 1).then_some(Gone { faces: feature, diameter: None })
+    (feature.len() > 1).then_some(Gone { faces: feature, diameter: None, axis: None })
 }
 
 /// How the faces of the copy `body` join up, to ask [`feature_faces`] of.
@@ -438,13 +477,13 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some((origin, axis, radius)) = hole_wall(&st, b, f)
                 && sizes.iter().any(|r| (r - radius).abs() <= SAME_SIZE)
             {
-                gone.push(Gone { faces: whole_hole(&st, b, f, origin, axis, radius), diameter: Some(2.0 * radius) });
+                gone.push(hole(&st, b, (f, origin, axis, radius)));
             }
         }
     }
     others.retain(|f| !taken(&gone, *f));
     if !others.is_empty() {
-        gone.push(Gone { faces: others, diameter: None });
+        gone.push(Gone { faces: others, diameter: None, axis: None });
     }
     // Clicked as points: a face keeps its place while others go, not always its name.
     let points =
@@ -456,16 +495,20 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
     let all: Vec<[f64; 3]> = sets.iter().flat_map(|(p, _)| p.iter().copied()).collect();
     let mut left: Vec<String> = Vec::new();
     let mut filled: Vec<Option<f64>> = Vec::new();
+    let mut plugged: Vec<f64> = Vec::new();
     match scratch.execute("face.delete", &json!({"faces": all, "body": body})) {
         Ok(_) => filled.extend(sets.iter().map(|(_, d)| *d)),
         // One that cannot close does not keep the others from going.
         Err(first) => {
-            for (points, diameter) in &sets {
+            for ((points, diameter), one) in sets.iter().zip(&gone) {
                 if sets.len() > 1 && scratch.execute("face.delete", &json!({"faces": points, "body": body})).is_ok() {
                     filled.push(*diameter);
                 } else if scratch.execute("face.delete", &json!({"faces": points, "body": body, "grow": true})).is_ok() {
                     filled.push(*diameter);
                     push_once(&mut left, "faces beside the one you clicked had to go too, to close the gap: look it over");
+                } else if let Some(d) = diameter.filter(|_| plug_or_leave(&mut scratch, &body, b, one)) {
+                    plugged.push(d);
+                    push_once(&mut left, PLUGGED);
                 } else {
                     left.push(match diameter {
                         Some(d) => format!("a {} hole could not be filled: {NOT_CLOSED}", words(&units, *d)),
@@ -473,7 +516,7 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
                     });
                 }
             }
-            if filled.is_empty() {
+            if filled.is_empty() && plugged.is_empty() {
                 // The kernel's own words are for the log: they speak of a timeline an import has not.
                 log::warn!("{CMD}: {body}: {first}");
                 return Err(bad(CMD, format!("Nothing was changed: {NOT_CLOSED}")));
@@ -481,13 +524,26 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     sound(&scratch, &body, CMD)?;
-    let name = fill_name(&units, &filled);
+    let name = fill_name(&units, &filled, &plugged);
     let out = folder(&mut scratch, &before, &name, left, CMD)?;
     accept(s, scratch)?;
     reply(CMD, out)
 }
 
-fn fill_name(units: &str, filled: &[Option<f64>]) -> String {
+fn fill_name(units: &str, filled: &[Option<f64>], plugged: &[f64]) -> String {
+    let plugs = match plugged {
+        [] => None,
+        [d] => Some(format!("Plugged {} hole, not exact", words(units, *d))),
+        many => Some(format!("Plugged {} holes, not exact", many.len())),
+    };
+    match plugs {
+        Some(plugs) if filled.is_empty() => plugs,
+        Some(plugs) => format!("{}. {plugs}", closed_name(units, filled)),
+        None => closed_name(units, filled),
+    }
+}
+
+fn closed_name(units: &str, filled: &[Option<f64>]) -> String {
     let holes: Vec<f64> = filled.iter().filter_map(|d| *d).collect();
     let one_size = holes.first().filter(|d| holes.iter().all(|e| (*d - e).abs() <= 2.0 * SAME_SIZE));
     match (holes.len(), one_size) {

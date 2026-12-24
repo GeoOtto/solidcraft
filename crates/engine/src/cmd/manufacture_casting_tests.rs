@@ -4,6 +4,7 @@
 use cad_geom::det::DetMath;
 use serde_json::{Value, json};
 use solidcraft_kernel::{FaceSurface, face_surface};
+use solidcraft_kernel_api::Vec3;
 
 use crate::Session;
 
@@ -368,4 +369,46 @@ fn an_outside_face_is_no_feature_and_the_refusal_is_in_shop_words() {
     let end = face(&s, &copy, flat(0, 0.0));
     let said = s.execute("cam.stock.fill_holes", &json!({"faces": [end]})).unwrap_err().to_string();
     assert!(said.contains("Nothing was changed") && !said.contains("timeline") && !said.contains("SMLib"), "{said}");
+}
+
+/// A bore that breaks into a slot can't be closed by itself: it gets a solid plug, said to be not
+/// exact, and then the slot closes as it always did (George, 2026-12-24).
+#[test]
+fn a_bore_that_breaks_into_a_slot_is_plugged_and_says_so() {
+    let (mut s, copy) = featured();
+    let at = |x: f64, y: f64, z: f64| [x * IN, y * IN, z * IN];
+    let bore = json!({"radius": "0.5 in", "height": "2 in", "base": at(4.0, 2.0, 0.0), "axis": [0, 0, 1], "operation": "cut", "targets": [copy]});
+    run(&mut s, "solid.cylinder", bore);
+    let before = volume(&s, &copy);
+    let wall = |f: FaceSurface| matches!(f, FaceSurface::Cylinder { origin, radius, .. } if (radius - 0.5 * IN).abs() < 1e-6 && (origin.x - 4.0 * IN).abs() < 1e-6);
+    let on = face(&s, &copy, &wall);
+    let done = run(&mut s, "cam.stock.fill_holes", json!({"faces": [on]}));
+    // The bore runs to the block's top on one side of the slot's wall, so the plug fills the slot
+    // over the other half of it too.
+    let whole = PI * 0.25 * 1.5 + 0.5 * PI * 0.25 * 0.5;
+    let added = volume(&s, &copy) - before;
+    if done["name"] == json!("Plugged 1 in hole, not exact") {
+        assert!(added >= whole - 1e-3 && added <= PI * 0.25 * 2.0 + 1e-2, "{added} of {whole}");
+        assert!(done["notes"][0].as_str().unwrap().contains("not exact"), "{done}");
+    } else {
+        close(added, whole);
+    }
+}
+
+/// Plugs reach over the whole hole: past a mouth on a slanted face, to a drill's point.
+#[test]
+fn plugs_never_stop_short_of_the_hole() {
+    use super::super::manufacture_casting_feature::plugs;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 40, "height": 20, "corner": [0, 0, 0], "body_name": "Part"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[0, 20, 20]], "distance": 15}));
+    run(&mut s, "solid.cylinder", json!({"radius": 4, "height": 30, "base": [10, 20, 5], "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}));
+    let st = s.model.state();
+    let b = st.body("Part").unwrap();
+    let hole: Vec<usize> = (0..b.body.face_count()).filter(|f| matches!(face_surface(&b.body, *f), Some(FaceSurface::Cylinder { .. }))).collect();
+    let made = plugs(&b.body, &hole, Vec3::new(10.0, 20.0, 0.0), Vec3::Z).unwrap();
+    let lo = made.iter().map(|p| p.base.z).fold(f64::INFINITY, f64::min);
+    let hi = made.iter().map(|p| p.base.z + p.height).fold(f64::NEG_INFINITY, f64::max);
+    // The slope runs from z 5 at x 0 to z 20 at x 15: highest over the hole at x 14.
+    assert!((lo - 5.0).abs() < 1e-3 && (19.0..19.001).contains(&hi), "{lo} {hi}");
 }

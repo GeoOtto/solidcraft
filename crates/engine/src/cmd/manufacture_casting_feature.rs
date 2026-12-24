@@ -194,6 +194,73 @@ impl FeatureMap {
     }
 }
 
+/// A round solid that fills a stretch of a hole.
+#[derive(Clone, Copy, Debug)]
+pub struct Plug {
+    pub base: Vec3,
+    pub height: f64,
+    pub radius: f64,
+}
+
+/// How closely the edges of a cone or round are followed for how far it reaches, mm; added to
+/// what is read, so the plug is never short by it.
+const SAG: f64 = 0.002;
+
+/// The plugs that fill the hole whose faces are `hole`, round the axis `axis` (unit) through
+/// `origin`: one for each stretch of it, as far along the axis and as wide as that stretch comes
+/// anywhere. So they never leave part of the hole open, and stand proud where its mouth is on a
+/// slanted or round face. `None` where a stretch can't be read.
+pub fn plugs(body: &Body, hole: &[usize], origin: Vec3, axis: Vec3) -> Option<Vec<Plug>> {
+    let q = Query::of(body);
+    let fine = q.tolerance().max(1e-6);
+    let along = |p: Vec3| (p - origin).dot(axis);
+    let from_axis = |p: Vec3| (p - origin - axis * along(p)).length();
+    let mut out: Vec<Plug> = Vec::new();
+    for &f in hole {
+        let ([mut lo, mut hi], mut radius) = ([f64::INFINITY, f64::NEG_INFINITY], 0.0_f64);
+        let surface = face_surface(body, f);
+        match surface {
+            Some(FaceSurface::Plane { .. }) => continue,
+            Some(FaceSurface::Cylinder { origin: own, axis: way, radius: r }) => {
+                let reach = q.cylinder_axial_extent(f, fine)?;
+                for t in reach.range {
+                    // A hair more where the reach was read short of what was asked.
+                    let spare = if reach.within_tolerance { fine } else { 0.01 * r };
+                    let at = along(own + way.vec() * t);
+                    (lo, hi) = (lo.min(at - spare), hi.max(at + spare));
+                }
+                radius = r;
+            }
+            _ => {
+                for e in (0..body.edge_count()).filter(|e| q.edge_faces(*e).contains(&f)) {
+                    for (_, p) in q.edge_points(e, SAG)? {
+                        (lo, hi, radius) = (lo.min(along(p) - SAG), hi.max(along(p) + SAG), radius.max(from_axis(p) + SAG));
+                    }
+                }
+                // A drill's point and a ball's end reach past their edge.
+                let end = match surface {
+                    Some(FaceSurface::Cone { apex, .. }) if q.face_contains(f, apex, 10.0 * fine) => Some(along(apex)),
+                    Some(FaceSurface::Sphere { center, radius: r }) => {
+                        let c = along(center);
+                        Some(if 0.5 * (lo + hi) >= c { c - r } else { c + r })
+                    }
+                    _ => None,
+                };
+                if let Some(t) = end {
+                    (lo, hi) = (lo.min(t), hi.max(t));
+                }
+            }
+        }
+        if !(lo.is_finite() && hi.is_finite() && radius > 0.0) {
+            return None;
+        }
+        if hi - lo > fine {
+            out.push(Plug { base: origin + axis * lo, height: hi - lo, radius });
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// How face `face` lies in the metal, from the way out `n` at `p` on it.
 fn roundness(body: &Body, face: usize, p: Vec3, n: Vec3) -> Round {
     let off = |origin: Vec3, axis: Vec3| {
