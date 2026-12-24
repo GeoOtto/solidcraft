@@ -5907,11 +5907,8 @@ impl Session {
         // frames rely on `Arc::make_mut` updating `ModelState` in place (strong=1, weak=0).
         // The part as it was, for the stock that follows it. A sketch being edited has the history
         // rolled back, and a drag has moved the part already: what is built then is not it.
-        let whole = self.doc.marker.is_none()
-            && self.active_sketch.is_none()
-            && !self.live_drag
-            && !self.model.is_stale()
-            && !self.sketch_finish_pending;
+        let whole =
+            self.doc.marker.is_none() && self.active_sketch.is_none() && !self.live_drag && !self.model.is_stale() && !self.sketch_finish_pending;
         let part_before = (track_copy_appearances && whole && !spec.id.starts_with("cam.") && cmd::manufacture_stock_follow::any_follows(&self.doc))
             .then(|| self.world_state().ok())
             .flatten();
