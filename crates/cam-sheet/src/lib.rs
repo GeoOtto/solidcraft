@@ -687,6 +687,7 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::JointLost { fixture, .. }
         | SetupFinding::PieceEdited { fixture }
         | SetupFinding::PieceElsewhere { fixture }
+        | SetupFinding::LibraryDiffers { fixture }
         | SetupFinding::PieceFaceGone { fixture, .. }
         | SetupFinding::JawsAboveStock { fixture, .. }
         | SetupFinding::JawsAbovePart { fixture, .. }
@@ -816,6 +817,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::PieceElsewhere { fixture } => {
             ("piece_elsewhere", format!("{fixture}: its component stands somewhere else in the design than in this setup. The setup's place is used"))
         }
+        SetupFinding::LibraryDiffers { fixture } => (
+            "library_differs",
+            format!("{fixture}: the fixture library was changed since this setup was made, and the setup still has the old numbers. Open the setup and press \"Use the library's copy\" on it"),
+        ),
         SetupFinding::PieceFaceGone { fixture, point } => (
             "piece_face_gone",
             match point {
