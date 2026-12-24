@@ -528,7 +528,9 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "its original imported toolpath's moves are missing or damaged"));
     }
     let chain = chain_toolpaths(s, &st, &setup, &op, None);
-    let air = chain.as_ref().map_err(|e| e.clone()).and_then(|chain| air_map(s, &st, chain, &setup, &tool, &original_tool, &rebuilt, &theirs));
+    let mut notes = Vec::new();
+    let air =
+        chain.as_ref().map_err(|e| e.clone()).and_then(|chain| air_map(s, &st, chain, &setup, &tool, &original_tool, &rebuilt, &theirs, &mut notes));
     let mut result = compare(&setup.stock, &tool, &original_tool, &rebuilt, &theirs, air.as_ref().ok()).map_err(|e| bad(CMD, e))?;
     match (air, &chain) {
         (Ok(_), Ok(chain)) => result.stock_key = Some(stock_key(&s.doc.manufacture, chain)),
@@ -544,6 +546,7 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
         leaves: result.leaves,
         cell: result.cell,
         within_tolerance: result.deeper <= tol && result.leaves <= tol && result.cell <= tol,
+        notes,
     };
     let mut program = (*s.doc.manufacture).clone();
     if let Some(i) = program.setups[si].operations[oi].imported.as_mut() {
@@ -567,19 +570,18 @@ fn air_map(
     original_tool: &Tool,
     rebuilt: &Toolpath,
     original: &Toolpath,
+    notes: &mut Vec<String>,
 ) -> std::result::Result<AirMap, String> {
     let (lo, hi) = area(tool, original_tool, rebuilt, original).ok_or("a toolpath cuts nothing")?;
     let m = &s.doc.manufacture;
-    // Body stocks are read as exact solids, as the stock check reads them.
+    // Body stocks are read as the stock check reads them: never smaller than the body.
     let mut solids = Vec::new();
     for (id, _) in chain {
-        if let Some(Stock::Body { body }) = m.setup(id).map(|x| &x.stock) {
-            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-            let p = solidcraft_cam_part::PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?;
-            solids.push((body.clone(), p));
-        }
+        let Some(su) = m.setup(id) else { continue };
+        solids.extend(super::manufacture_stock_check::stock_solid(st, &su.stock)?);
     }
-    let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();
+    notes.extend(super::manufacture_stock_check::read_notes(&solids));
+    let bodies: Vec<(&str, &(dyn Obstacle + Sync))> = solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn Obstacle + Sync))).collect();
     let mut runs = Vec::new();
     for (id, paths) in chain {
         let su = m.setup(id).ok_or("a setup its stock comes from is not in the program")?;

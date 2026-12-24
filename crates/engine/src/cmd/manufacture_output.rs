@@ -17,9 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+pub use solidcraft_cam_sheet::JobContext;
 use solidcraft_cam_sheet::filing::ProgramName;
 use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
-use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, filing, naming};
+use solidcraft_cam_sheet::{self as sheet, DisplayUnits, SetupSheet, SheetInput, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
 
 use model::{FindingKind, Operation, Setup, Toolpath};
@@ -549,7 +550,10 @@ fn manual_note(tp: &Toolpath) -> Option<&'static str> {
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings.
     let m = &s.doc.manufacture;
-    m.setup(id).map(|x| x.with_pre_op_findings(&m.setups)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+    let setup = m.setup(id).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))?;
+    let mut setup = setup.with_pre_op_findings(&m.setups);
+    setup.findings.extend(super::manufacture_stock_follow::stock_finding(s, &setup));
+    Ok(setup)
 }
 
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
@@ -796,6 +800,21 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
 /// The setup's op number: its own, else `OP<n>` in its name, else the job's.
 pub(crate) fn op_number(setup: &Setup, job: &JobContext) -> Option<u32> {
     setup.op_number.or_else(|| sheet::op_number_in(&setup.name)).or(job.op_number)
+}
+
+/// The op number a new setup starts with. The first is the op the Work Order was opened on, else
+/// the first op it plans a machine for, else `first`. The next is the Work Order's next planned
+/// op, else the next ten after the last setup's (40, 50, 60), never one a setup has already.
+pub fn next_op_number(s: &Session, first: u32) -> u32 {
+    let own = |setup: &Setup| setup.op_number.or_else(|| sheet::op_number_in(&setup.name));
+    let used: Vec<u32> = s.doc.manufacture.setups.iter().filter_map(own).collect();
+    let mut planned: Vec<u32> = s.cam_job.machines.iter().filter_map(|machine| machine.op).collect();
+    planned.sort_unstable();
+    let Some(&last) = used.last() else {
+        return s.cam_job.op_number.or(planned.first().copied()).unwrap_or(first);
+    };
+    let tens = (1..).map_while(|n| (last / 10).checked_add(n)?.checked_mul(10));
+    planned.into_iter().filter(|op| *op > last).chain(tens).find(|op| !used.contains(op)).unwrap_or(first)
 }
 
 /// The folder in the job's sheet folder for programs of a setup with no op number, beside the
@@ -1111,6 +1130,19 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         alerts,
     };
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+}
+
+/// ProShop's stock sizes for a part, as the shop's tools leave them on the shop's drive.
+pub use solidcraft_cam_sheet::part_stock;
+
+/// The name the shop's tools put on the folder of stock files. Not the app's own name, which is
+/// another one in a preview build.
+const PART_STOCK_APP: &str = "Millmold";
+
+/// Where ProShop's stock sizes for the open part would be: by the job's folder, else the design's.
+/// `customers_folder` is the preference; blank, there is none to look by. Nothing is read here.
+pub fn part_stock_file(s: &Session, customers_folder: &str) -> Option<PathBuf> {
+    part_stock::find(&s.cam_job, s.path.as_deref(), customers_folder, PART_STOCK_APP)
 }
 
 fn job_value(job: &JobContext) -> Value {
