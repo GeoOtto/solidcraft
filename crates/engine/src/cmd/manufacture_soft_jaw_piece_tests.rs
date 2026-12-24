@@ -51,7 +51,7 @@ fn save(s: &mut Session, setup: &str, u: &FixtureUse) {
 
 fn names(s: &Session, component: u64) -> Vec<String> {
     let st = s.model.state();
-    let owners = s.doc.model_body_components(st);
+    let owners = s.doc.model_body_components(&st);
     st.bodies.iter().zip(owners).filter(|(_, o)| *o == component).map(|(b, _)| b.name.clone()).collect()
 }
 

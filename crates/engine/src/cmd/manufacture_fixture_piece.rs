@@ -61,7 +61,7 @@ pub(super) fn bodies_of(s: &Session, id: u64) -> std::result::Result<Vec<Body>, 
         return Err(GONE.into());
     }
     let st = s.model.state();
-    let owners = s.doc.model_body_components(st);
+    let owners = s.doc.model_body_components(&st);
     let mine: Vec<Body> = st.bodies.iter().zip(owners).filter(|(_, owner)| *owner == id).map(|(b, _)| b.body.clone()).collect();
     if mine.is_empty() {
         return Err("its component has no body left".into());
@@ -155,7 +155,7 @@ pub fn fixture_piece_bodies(s: &Session) -> HashSet<String> {
         return HashSet::new();
     }
     let st = s.model.state();
-    let owners = s.doc.model_body_components(st);
+    let owners = s.doc.model_body_components(&st);
     st.bodies.iter().zip(owners).filter(|(_, o)| pieces.contains(o)).map(|(b, _)| b.name.clone()).collect()
 }
 
@@ -171,7 +171,7 @@ pub fn piece_now(s: &Session, piece: &DesignPiece) -> PieceNow {
 /// Whether `piece`'s component shows in the design now, with any of its bodies.
 pub fn piece_shows(s: &Session, piece: &DesignPiece) -> bool {
     let st = s.model.state();
-    let owners = s.doc.model_body_components(st);
+    let owners = s.doc.model_body_components(&st);
     st.bodies.iter().zip(owners).any(|(b, o)| o == piece.component && s.body_visible(&b.name))
 }
 
