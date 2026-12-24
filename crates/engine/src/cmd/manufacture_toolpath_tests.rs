@@ -1509,7 +1509,7 @@ fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
     if !whys.is_empty() {
         return Err(whys.join("; "));
     }
-    bore_starts(s, &st, setup, oi, &frame, strategy_of(o).unwrap(), true, &mut g);
+    bore_starts(s, &st, setup, oi, &frame, strategy_of(o).unwrap(), true, &mut g, None);
     Ok(g)
 }
 
@@ -4624,6 +4624,101 @@ fn each_drawn_move_says_what_it_does_for_its_colour() {
     for (i, r) in ShownRole::ALL.iter().enumerate() {
         assert_eq!(r.index(), i);
     }
+}
+
+/// Low on memory, only what is quick to do without goes: an open form's older tries. The design's
+/// toolpaths and the form's newest stay, and are taken again, not made again.
+#[test]
+fn letting_go_of_what_is_kept_leaves_every_toolpath_in_use() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let saved = s.doc.manufacture.find_operation(&op).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = |feed: f64| Operation { id: NEW_OPERATION.into(), cutting_feed: feed, ..saved.clone() };
+    for feed in [1100.0, 1150.0] {
+        assert!(begin_generate_draft(&s, &setup, &draft(feed)).unwrap().run(&AtomicBool::new(false), &|_, _| {}).answer.is_ok());
+    }
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_some());
+    let_go_of_kept(Some(s.uid));
+    assert_eq!(shown_toolpaths(&s).len(), 1, "the design's own");
+    assert!(shown_draft(&s, &setup, &draft(1100.0)).is_none(), "an older try");
+    assert!(shown_draft(&s, &setup, &draft(1150.0)).is_some(), "the form's newest");
+}
+
+/// A new operation's form cancelled over other operations finds none it was saved as without
+/// working out a single key: each reads the vises' model files, on the window's thread.
+#[test]
+fn a_form_closed_without_saving_works_out_no_key() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let kind = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let ops: Vec<String> = (0..3).map(|_| add_op(&mut s, &setup, kind.clone())).collect();
+    let saved = s.doc.manufacture.find_operation(&ops[2]).map(|(si, oi)| s.doc.manufacture.setups[si].operations[oi].clone()).unwrap();
+    let draft = Operation { id: NEW_OPERATION.into(), name: String::new(), cutting_feed: saved.cutting_feed + 100.0, ..saved.clone() };
+    let before = KEYS_WORKED_OUT.with(std::cell::Cell::get);
+    assert_eq!(saved_as(&s, &setup, &draft), None);
+    assert_eq!(saved_as(&s, &setup, &Operation { cutting_feed: 1.0, ..saved.clone() }), None, "an edited one, cancelled");
+    assert_eq!(KEYS_WORKED_OUT.with(std::cell::Cell::get), before);
+    // Saved as it stood: the newest that is the same.
+    let same = Operation { cutting_feed: saved.cutting_feed, ..draft };
+    assert_eq!(saved_as(&s, &setup, &same), Some(ops[2].clone()));
+}
+
+/// The 2.5D strategies hear Stop themselves, with a fixture to keep clear of and without: asked
+/// with Stop already pressed they plan nothing.
+#[test]
+fn a_2d_strategy_hears_stop_with_a_fixture_and_without() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 10, "corner": [-10, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    for fixtures in [json!([]), json!(["Clamp"])] {
+        if fixtures != json!([]) {
+            run(&mut s, "cam.setup.update", json!({"setup": setup, "fixture_bodies": fixtures}));
+        }
+        let st = s.world_state().unwrap();
+        let mfg = &s.doc.manufacture;
+        let (si, oi) = mfg.find_operation(&op).unwrap();
+        let o = &mfg.setups[si].operations[oi];
+        let frame = Frame::of_operation(&mfg.setups[si].wcs, o).unwrap();
+        let moves = |pressed: bool| {
+            let flag = AtomicBool::new(pressed);
+            strategy_toolpath(&s, &st, &mfg.setups[si], o, mfg.tool(&o.tool), &frame, Some(&flag)).map_or(0, |(t, ..)| t.moves.len())
+        };
+        assert!(moves(false) > 0, "{fixtures}");
+        assert_eq!(moves(true), 0, "{fixtures}");
+    }
+}
+
+/// One offset over a whole plate can run for many seconds and looks only at the kernel's own
+/// stop: Generate's Stop reaches that, on the threads the kernel spreads work over too, and work
+/// with no stop has none.
+#[test]
+fn a_stop_reaches_kernel_work_already_running() {
+    use std::time::{Duration, Instant};
+    let kernel_stopped = || solidcraft_kernel::stop_token().is_some_and(|t| t.is_cancelled());
+    let flag = AtomicBool::new(false);
+    let waited = std::thread::scope(|scope| {
+        let set = scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Relaxed);
+            Instant::now()
+        });
+        let ended = kernel_hears(Some(&flag), || {
+            let begun = Instant::now();
+            let each = solidcraft_kernel::map_on_threads(&[0, 1, 2], 3, |_| {
+                while !kernel_stopped() && begun.elapsed() < Duration::from_secs(20) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Instant::now()
+            });
+            each.into_iter().flatten().max().unwrap()
+        });
+        ended.saturating_duration_since(set.join().unwrap())
+    });
+    assert!(waited < Duration::from_secs(1), "went on {waited:?} after the stop");
+    assert!(!kernel_hears(None, kernel_stopped));
 }
 
 /// One top edge of a 3 x 2 x .5 in block chamfered alone (Open chain ticked on a 2D Chamfer): only

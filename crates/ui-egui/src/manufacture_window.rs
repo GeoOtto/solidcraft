@@ -89,6 +89,9 @@ pub struct ManufactureWindow {
     /// Whether the Generate in hand was started by a live update (stopped by the next edit, and
     /// its Stop not counted as the machinist's).
     pub(crate) live_generating: bool,
+    /// The operation whose form was saved while its toolpath was being made: taken up as its own
+    /// when done.
+    adopt: Option<String>,
     /// More operations picked with Ctrl+click or Shift+click, besides `pick`; dragged together.
     pub also: Vec<String>,
     /// The operations being dragged in the tree, in the program's order (George, 2026-12-07:
@@ -148,11 +151,12 @@ pub fn open(app: &mut SolveApp) {
         generating: None,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
-        live_on: true,
+        live_on: app.preferences.cam_live_toolpaths,
         live_saved: crate::manufacture_live::Saved::default(),
         live_generating: false,
         also: Vec::new(),
         drag: None,
+        adopt: None,
         folded: Vec::new(),
         queued_generate: None,
     });
@@ -700,14 +704,25 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         // A live update stopped by a newer edit is started again; nothing to report.
         if std::mem::take(&mut w.live_generating) {
             w.stopped = 0;
+            // The toolpath a saved form was making: its own now, before a Generate waiting for it
+            // is run. Whatever else the save made out of date is looked for next, unless this was
+            // stopped: then nothing starts again until the next change.
+            if let Some(op) = w.adopt.take() {
+                solidcraft_engine::cmd::manufacture_toolpath::adopt_draft(&app.session, &op);
+                if stopped.is_empty() {
+                    w.live_saved = crate::manufacture_live::Saved::default();
+                }
+            }
         } else {
             w.stopped = stopped.len();
             w.error = result.err();
         }
     }
     // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
-    // for the one being made.
-    if w.queued_generate.is_some() && w.live_generating
+    // for the one being made, as for the toolpath a form was making when it was saved.
+    if w.queued_generate.is_some()
+        && w.live_generating
+        && w.adopt.is_none()
         && let Some(job) = &w.generating
     {
         job.stop();
@@ -716,6 +731,35 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         && let Some(params) = w.queued_generate.take()
     {
         apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)));
+    }
+    let program = program(app);
+    // The open operation form's toolpath, made while it is open.
+    let draft = match (&w.form, w.live_on) {
+        (Some(Form::Operation(f)), true) => Some(f.draft(&app.session.doc, &program)),
+        _ => None,
+    };
+    match draft {
+        Some(draft) => {
+            let now = ctx.input(|i| i.time);
+            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.is_some());
+        }
+        None => {
+            // Saved as it stood: the toolpath made for the form, or still being made, is the
+            // operation's. Live updates' own run gives way to it and is looked at again after;
+            // one a person asked for goes on, and this is made again after it.
+            if w.form.is_none() && w.live.has_work() {
+                let free = w.generating.is_none() || w.live_generating;
+                if let Some(job) = w.live.hand_over(app).filter(|_| free) {
+                    w.adopt = job.operation().map(str::to_string);
+                    w.generating = Some(job);
+                    w.live_generating = true;
+                    // As live updates' own run of this revision: an edit stops it and starts
+                    // over, a Stop pressed holds.
+                    w.live_saved = crate::manufacture_live::Saved::made_for(app.session.doc_revision(), ctx.input(|i| i.time));
+                }
+            }
+            w.live.clear();
+        }
     }
     // The saved operations: after an edit (and the pause), those generated before that the edit
     // made out of date are made again; a newer edit stops that work and starts it over. The
@@ -742,19 +786,6 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             w.generating = Some(job);
             w.live_generating = true;
         }
-    }
-    let program = program(app);
-    // The open operation form's toolpath, made while it is open.
-    let draft = match (&w.form, w.live_on) {
-        (Some(Form::Operation(f)), true) => Some(f.draft(&app.session.doc, &program)),
-        _ => None,
-    };
-    match draft {
-        Some(draft) => {
-            let now = ctx.input(|i| i.time);
-            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.is_some());
-        }
-        None => w.live.clear(),
     }
     // A pick the program no longer has (undone, deleted) is dropped.
     let known =
@@ -1404,6 +1435,7 @@ fn program_view(
                 ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
             } else if !now.working.is_empty() {
                 let line = crate::manufacture_generate::progress_text(&now, name);
+                let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
                 ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
             }
         });
@@ -1428,7 +1460,9 @@ fn program_view(
         }
         ui_kit::checkbox(ui, tr!("ui.cam.colour_by_feed"), &mut w.feed_colours);
         crate::manufacture_toolpath_view::colour_key(app, ui);
-        ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths"));
+        if ui_kit::checkbox(ui, tr!("ui.cam.live_toolpaths"), &mut w.live_on).on_hover_text(tr!("help.cam.live_toolpaths")).changed() {
+            app.preferences.cam_live_toolpaths = w.live_on;
+        }
         let mut stock = crate::manufacture_stock_view::shown(ui.ctx());
         if ui_kit::checkbox(ui, tr!("ui.cam.show_stock"), &mut stock).on_hover_text(tr!("help.cam.show_stock")).changed() {
             crate::manufacture_stock_view::set_shown(ui.ctx(), stock);
