@@ -6555,6 +6555,52 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
 }
 
 #[test]
+fn comp_leads_inside_a_hole_reach_no_farther_than_its_cut() {
+    // Why a hole by a fixture never gives its leads up, as a boss does: every tool center, and
+    // every point of an arc, stays within the wall's ring, the hole's radius less the tool's.
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    let mut leads = 0;
+    for diameter in (11..=80).map(f64::from) {
+        for (direction, passes_in) in [(CutDirection::Climb, None), (CutDirection::Conventional, Some(3))] {
+            let hole = BoreHole {
+                at: Vec2::new(0.0, 0.0),
+                diameter,
+                start_diameter: None,
+                start_bottom: None,
+                start_top: None,
+                floor: false,
+                full: true,
+                cone: None,
+                bottom: None,
+            };
+            let s = Strategy::Bore {
+                holes: vec![],
+                internal: true,
+                passes: passes(0.0, -10.0, 10.0, 2.0),
+                pitch: None,
+                radial_passes: passes_in,
+                finishing_passes: 1,
+                spring_pass: true,
+                direction,
+            };
+            let geo = Geometry { bores: vec![hole], ..Default::default() };
+            let tp = generate(&K, &setup(), &comp_op(s, Compensation::Wear), &tool(), &geo).unwrap();
+            leads += solidcraft_cam_model::compensation_spans(&tp.moves).unwrap().len();
+            let ring = (diameter - tool().diameter) / 2.0;
+            for m in tp.moves.iter().filter(|m| !m.kind.is_marker()) {
+                let reach = match &m.kind {
+                    MoveKind::Arc { center, .. } => center[0].hypot(center[1]) + (m.to[0] - center[0]).hypot(m.to[1] - center[1]),
+                    _ => m.to[0].hypot(m.to[1]),
+                };
+                assert!(reach <= ring + 1e-6, "{diameter} {direction:?}: {reach} past {ring}: {m:?}");
+            }
+        }
+    }
+    assert!(leads > 100, "{leads}");
+}
+
+#[test]
 fn a_boss_by_a_jaw_with_no_room_for_comp_leads_is_cut_without_them_and_named() {
     // Two 20 mm bosses, 10 deep, with the 10 mm mill: the ring's centre at 15, so Computer's moves
     // reach a little past that. Wear's arc is over the tool's radius and its straight 2.54 more, so
