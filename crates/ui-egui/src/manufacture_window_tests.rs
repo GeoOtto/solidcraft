@@ -538,8 +538,11 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     let picks = |h: &Harness| picked_operations(h.app.manufacture.as_ref().unwrap());
     let order = |h: &Harness| h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
 
+    // The rows are found again before each drag: the check's count under a toolpath comes when the
+    // check is done and pushes the rows below it down.
+    let beside_second_to_last = |h: &mut Harness| (at(h, format!("cam:{}:beside", ops[1])), at(h, format!("cam:{}", ops[3])));
     // Beside the second one's name down to the last: three picked, nothing moved.
-    let (second, last) = (at(&mut h, format!("cam:{}:beside", ops[1])), at(&mut h, format!("cam:{}", ops[3])));
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, true);
     assert_eq!(picks(&h), ops[1..]);
     assert_eq!(order(&h), ops, "a drag beside the names moves nothing");
@@ -558,6 +561,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()]);
     assert_eq!(order(&h), ops);
     // Esc while dragging puts the picks back.
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, false);
     assert_eq!(picks(&h), ops[1..]);
     let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: none };
@@ -568,6 +572,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()], "letting go after Esc picks nothing");
 
     // On a picked one's name the drag moves all the picked ones, as before.
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, true);
     let (name, top) = (at(&mut h, format!("cam:{}", ops[2])), at(&mut h, format!("cam:{}", ops[0])));
     drag(&mut h, name, top - egui::vec2(0.0, 4.0), none, true);
@@ -576,6 +581,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     h.frames(2);
 
     // One's eye turns all the picked ones' off, and the others' stay.
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, true);
     let eye = at(&mut h, format!("cam:{}:eye", ops[3]));
     h.frame_with(vec![egui::Event::PointerMoved(eye)]);
@@ -586,6 +592,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     assert_eq!(shown, [true, false, false, false]);
 
     // A right-click on a picked one keeps them all picked and offers what works on all of them.
+    let name = at(&mut h, format!("cam:{}", ops[2]));
     let right = |pressed| egui::Event::PointerButton { pos: name, button: egui::PointerButton::Secondary, pressed, modifiers: none };
     h.frame_with(vec![egui::Event::PointerMoved(name)]);
     h.frame_with(vec![right(true)]);
@@ -606,7 +613,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     // One picked is deleted some other way: only those still there are picked, and a drag with
     // Ctrl adds to them. The rows are found again: the undo made them anew.
     h.frames(2);
-    let (second, last) = (at(&mut h, format!("cam:{}:beside", ops[1])), at(&mut h, format!("cam:{}", ops[3])));
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, true);
     let now = at(&mut h, format!("cam:{}:beside", ops[1]));
     let w = h.app.manufacture.as_ref().unwrap();
@@ -621,7 +628,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(2);
     // From the space under the last row, up.
-    let under = at(&mut h, "cam:under".into());
+    let (under, name) = (at(&mut h, "cam:under".into()), at(&mut h, format!("cam:{}", ops[2])));
     drag(&mut h, under, name, none, false);
     assert_eq!(picks(&h), ops[2..]);
     // The button comes up unseen (another window took the pointer): the drag is over.
