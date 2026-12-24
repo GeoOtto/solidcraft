@@ -578,8 +578,17 @@ mod raw_stock {
             let m = moves(&mut s, &op);
             assert!(m.iter().any(|q| q.kind != MoveKind::Rapid), "{name} cuts");
             assert!(m[0].kind == MoveKind::Rapid && m[0].to[2] > 1.5 * IN, "{name}: comes in at {:?}", m[0].to);
-            for w in m.windows(2).filter(|w| w[1].kind == MoveKind::Rapid) {
-                let low = w[0].to[2].min(w[1].to[2]);
+            // A drill cycle is saved at its hole's top; the tool leaves it from its R plane or higher.
+            let ends = |q: &Move| if let MoveKind::Cycle { retract, .. } = &q.kind { *retract } else { q.to[2] };
+            for w in m.windows(2) {
+                let (from, to) = (ends(&w[0]), ends(&w[1]));
+                let up = to >= from && (0..2).all(|a| (w[0].to[a] - w[1].to[a]).abs() < 1e-9);
+                // A rapid straight up the way it came down is open; a cycle's own
+                // way to its R plane is a rapid too.
+                if up || !matches!(w[1].kind, MoveKind::Rapid | MoveKind::Cycle { .. }) {
+                    continue;
+                }
+                let low = from.min(to);
                 // Each hundredth of the rapid: over the pad, or beside it.
                 for k in 0..=100 {
                     let [x, y] = [0, 1].map(|a| (w[0].to[a] + f64::from(k) / 100.0 * (w[1].to[a] - w[0].to[a])) / IN);
