@@ -2339,9 +2339,8 @@ fn under_wall(frame: &Frame, b: &ModelBody, face: usize, points: &[[f64; 3]], bo
                 let r = [0, 1, 2].map(|i| r[i] - along * axis[i]);
                 [0, 1, 2].map(|i| r[i] / len(r))
             };
-            // Into a hole, away from a boss: one asked for the whole wall.
-            let on = points.iter().find_map(|p| Some((*p, arr(b.body.face_normal_at(face, Vec3::from(*p)).ok()??))))?;
-            let turn = if dot(on.1, out(on.0)) < 0.0 { -1.0 } else { 1.0 };
+            // Into a hole, away from a boss: a cylinder's own normal is away from its axis.
+            let turn = if b.body.face_sense(face)? { 1.0 } else { -1.0 };
             (0..4).filter_map(|k| low.get(k * low.len() / 4)).map(|p| (*p, out(*p).map(|x| turn * x))).collect()
         }
         _ => return None,
