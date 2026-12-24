@@ -127,7 +127,8 @@ mod tests {
         crate::i18n::install();
         let ctx = egui::Context::default();
         let urls: Vec<_> = LINKS.iter().map(|l| l.url).collect();
-        assert_eq!(urls, ["https://ko-fi.com/bherbruck", "https://discord.gg/FtU4NQNVDH"]);
+        let wanted: &[&str] = if crate::fork_options::SHOP_BUILD { &[] } else { &["https://ko-fi.com/bherbruck", "https://discord.gg/FtU4NQNVDH"] };
+        assert_eq!(urls, wanted);
         for link in LINKS {
             ctx.begin_pass(egui::RawInput::default());
             assert!(run(&ctx, link.id), "{}", link.id);
@@ -160,6 +161,10 @@ mod tests {
     #[test]
     fn both_buttons_are_on_by_default_and_the_switches_hide_only_their_own() {
         let mut app = SolveApp::new(Default::default(), Default::default());
+        if crate::fork_options::SHOP_BUILD {
+            assert!(LINKS.is_empty() && title_bar(&app).count() == 0, "the shop's build shows no links");
+            return;
+        }
         assert_eq!(title_bar(&app).map(|l| l.id).collect::<Vec<_>>(), ["kofi", "discord"]);
         (LINKS[0].hide)(&mut app.preferences);
         assert_eq!(title_bar(&app).map(|l| l.id).collect::<Vec<_>>(), ["discord"]);
