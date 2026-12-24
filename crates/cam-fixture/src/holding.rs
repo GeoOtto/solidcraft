@@ -233,7 +233,7 @@ fn jaws_on(u: &FixtureUse, stock: &Stock, b: &StockBox, placement: &Placement) -
         frame: frame_of(&Rigid3 { x, y, z: Vec3::Z, shift: origin }),
         rise: 0.0,
         width,
-        between: (width - 2.0 * inset).max(0.0),
+        between: (width - 2.0 * crate::place::inside_of(u, set)).max(0.0),
         jaw_width: seat.jaw_width,
         grip,
         to_bed: seat.jaw_height,

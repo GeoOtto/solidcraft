@@ -927,7 +927,9 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     {
         apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)));
     }
+    crate::frame_watch::step(app, "Manufacture files and Generate");
     let program = program(app);
+    crate::frame_watch::step(app, "the program read for the window");
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
         (Some(Form::Operation(f)), true) => {
@@ -940,7 +942,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     match draft {
         Some(draft) => {
             let now = ctx.input(|i| i.time);
-            crate::frame_watch::step(app, "window up to the open form's toolpath");
+            crate::frame_watch::step(app, "the form read for its toolpath");
             crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.as_ref());
             crate::frame_watch::step(app, "open form's toolpath");
         }
@@ -2757,7 +2759,6 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     crate::manufacture_on_machine::refresh(app, &mut f.workholding, f.machine.as_deref().filter(|m| !m.is_empty()));
     let mut fixture = |ui: &mut egui::Ui| {
         crate::manufacture_workholding::show(app, ui, &mut f.workholding);
-        crate::manufacture_on_machine::show_rows(ui, &app.session.doc, &mut f.workholding);
         crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
     };
     // With nothing in it there is no folding it away and forgetting it (George, 2026-12-23).

@@ -45,7 +45,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "In-Process Stock 
     .contract(&CONTRACT)
     .output(output_schema_for::<StockToBody>)
     .params(
-        "setup: id; operation?: id (the stock after it; else after the whole setup); cell?: mm (0.05, at least 0.01); name? → body, feature, cell, grown_by, fit, oversize (the most it stands outside the real stock, mm), triangles, faces, volume (mm³), stored (native | step). The material left as a solid body in design coordinates, never smaller than the real stock. A snapshot: it does not follow later edits. One undo step",
+        "setup: id; operation?: id (the stock after it; else after the whole setup); cell?: mm (0.05, at least 0.01); name? → body, feature, cell, grown_by, fit, oversize (the most it stands outside the real stock, mm), triangles, faces, volume (mm³), stored (native | step). The material left as a solid body in a component of its own named like it, in design coordinates, never smaller than the real stock. A snapshot: it does not follow later edits. One undo step",
     )];
 
 /// What a run up to the asked stock needs: each setup's toolpaths with their tools.
@@ -306,9 +306,14 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
         FeatureKind::Import { file: name.clone(), step, components: Vec::new(), skip: Vec::new(), records, body_index: None },
         Some(&name),
     )?;
+    // A component of its own, held where it is: placed on the design's origin, so the mesh made in
+    // design coordinates lies where the stock is.
+    let component = doc.add_component(Some(&name), 0)?;
+    if let Some(o) = doc.occurrences.iter_mut().find(|o| o.component == component) {
+        o.grounded = true;
+    }
     if let Some(f) = doc.feature_mut(feature) {
-        // The root component: the mesh was made in design coordinates.
-        f.component = 0;
+        f.component = component;
         f.body_names = vec![name.clone()];
     }
     s.set_doc(doc);

@@ -86,6 +86,24 @@ pub(super) fn header_column(ui: &Ui, text: &str) -> f32 {
     (label_width(ui, text) + t.space_4).clamp(base, base * LABEL_COLUMN_MAX).min(base * TABLE_COLUMN_BASIS * 0.5)
 }
 
+/// Rows are [`with_rows_measured`]: note that this one needs `width` for its words in full.
+pub(super) fn note_row_need(ui: &Ui, width: f32) {
+    if let Some(&key) = ui.stack().iter().find_map(|node| node.tags().get_downcast::<egui::Id>(super::layout::ROWS_MEASURED)) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| {
+            let (seen, widest) = d.get_temp::<(u64, f32)>(key).unwrap_or((pass, 0.0));
+            d.insert_temp(key, (pass, if seen == pass { widest.max(width) } else { width }));
+        });
+    }
+}
+
+/// [`note_row_need`] for a row whose label column has to be `label` wide: half the row, and a
+/// picture's room.
+fn note_label_need(ui: &Ui, label: f32) {
+    let room = if super::layout::has_label_icons(ui) { super::layout::label_icon_room() } else { 0.0 };
+    note_row_need(ui, (label - room) * 2.0);
+}
+
 /// Allocate exactly one control-height row. Long labels elide; controls cannot widen the card.
 /// The design's label column is `form_label_width` wide; a dialog with longer labels widens the
 /// column for all of its rows (up to 1.6 times that), so the controls still line up and labels
@@ -103,6 +121,7 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
     // for their existing controls. Both sizes derive from the same form/spacing tokens.
     let base = if row_width >= t.form_card_width + t.space_24 * 2.0 { t.form_label_width + t.space_24 + t.space_10 } else { t.form_label_width };
     let natural = label_width(ui, text) + if super::layout::label_icon(ui, text).is_some() { super::layout::label_icon_room() } else { 0.0 };
+    note_label_need(ui, natural + t.space_4);
     // The widest label the form's rows above this one were given room for in this pass; None
     // for its first row of the pass.
     let mut above = None;
@@ -128,9 +147,17 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
     // A form whose labels carry pictures gives the column the pictures' room on top, so a label
     // that fitted before still fits beside its picture.
     let room = if super::layout::has_label_icons(ui) { super::layout::label_icon_room() } else { 0.0 };
+    let measured = ui.stack().iter().any(|node| node.tags().contains(super::layout::ROWS_MEASURED));
     let column = |widest: f32| {
         let needed = widest + t.space_4;
-        if grow.is_some() { needed.max(base).min(row_width * 0.7) } else { needed.clamp(base, base * LABEL_COLUMN_MAX + room).min(row_width * 0.5 + room) }
+        if measured {
+            // The form gives these rows the width their labels need, so no label stops at the cap.
+            needed.max(base).min(row_width * 0.5 + room)
+        } else if grow.is_some() {
+            needed.max(base).min(row_width * 0.7)
+        } else {
+            needed.clamp(base, base * LABEL_COLUMN_MAX + room).min(row_width * 0.5 + room)
+        }
     };
     // #32529: this label widens the column, but the rows above it are already laid out with
     // the narrower one (a new window's first frame: Move's Object, Selection and Move Type

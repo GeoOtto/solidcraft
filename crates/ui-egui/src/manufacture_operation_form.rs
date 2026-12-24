@@ -831,6 +831,8 @@ pub struct OperationForm {
     pub(crate) mine: crate::manufacture_my_defaults::Mine,
     /// What the feed boxes were at which speed, for [`OperationForm::follow_speed`].
     speed_base: Option<SpeedBase>,
+    /// The exact values behind the rounded boxes, in the order of [`SpeedBox`].
+    exact: [Option<ExactSpeed>; 4],
 }
 
 /// The feeds as the form filled them and the speed they go with, so a typed speed moves them
@@ -929,53 +931,46 @@ fn program_of(program: &Value) -> Manufacture {
 /// row's label names, so the box holds no unit of its own (a length unit there read as a length).
 /// A unit typed into the box still counts (`15 in` is 381 mm/min).
 /// Shown to one decimal the way the shop reads a feed (George, 2026-12-07: "the rpms and
-/// feedrates can be rounded"); a box left as shown still saves the exact value (see [`exact`]).
+/// feedrates can be rounded"); a box left as shown still saves the exact value (see [`ExactSpeed`]).
 pub(crate) fn mm_per_min(doc: &Document, v: f64) -> String {
     let unit = length_input::unit(doc);
     let scale = if unit == "in" { 25.4 } else { 1.0 };
-    let text = trim_number((v / scale * 10.0).round() / 10.0);
-    remember(unit, &text, v)
+    trim_number((v / scale * 10.0).round() / 10.0)
 }
 
 /// A spindle speed shown whole, the way the shop reads it; saved exact when left as shown.
 pub(crate) fn shown_rpm(v: f64) -> String {
-    remember("rpm", &trim_number(v.round()), v)
+    trim_number(v.round())
 }
 
-/// Exact values behind rounded speeds and feeds: (what, shown text, exact value). A box whose
-/// text is still what was shown saves the exact value, so rounding is display only; a text shown
-/// for two different values is dropped, and the box then saves what it says.
-type ExactValues = Vec<(String, String, Option<f64>)>;
-thread_local! {
-    static EXACT: std::cell::RefCell<ExactValues> = const { std::cell::RefCell::new(Vec::new()) };
+/// The boxes shown rounder than they are saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpeedBox {
+    Rpm,
+    CuttingFeed,
+    PlungeFeed,
+    ProbeFeed,
 }
-/// How many rounded values [`EXACT`] keeps.
-const EXACT_KEPT: usize = 256;
 
-fn remember(what: &str, text: &str, exact: f64) -> String {
-    EXACT.with(|m| {
-        let mut m = m.borrow_mut();
-        match m.iter_mut().find(|(w, t, _)| w == what && t == text) {
-            Some((_, _, e)) => {
-                if e.is_some_and(|e| (e - exact).abs() > 1e-9 * exact.abs().max(1.0)) {
-                    *e = None;
-                }
-            }
-            None => {
-                if m.len() >= EXACT_KEPT {
-                    m.remove(0);
-                }
-                m.push((what.to_string(), text.to_string(), Some(exact)));
-            }
+impl SpeedBox {
+    fn of(field: ShopField) -> Option<SpeedBox> {
+        match field {
+            ShopField::Rpm => Some(SpeedBox::Rpm),
+            ShopField::CuttingFeed => Some(SpeedBox::CuttingFeed),
+            ShopField::PlungeFeed => Some(SpeedBox::PlungeFeed),
+            ShopField::Stepdown | ShopField::Stepover => None,
         }
-    });
-    text.to_string()
+    }
 }
 
-/// The exact value behind `text` when it is still a rounded value as shown.
-fn exact(what: &str, text: &str) -> Option<f64> {
-    let text = text.trim();
-    EXACT.with(|m| m.borrow().iter().find(|(w, t, _)| w == what && t == text).and_then(|(_, _, e)| *e))
+/// The value behind a rounded speed or feed, for the box it was put in: a box whose text is still
+/// what was shown saves it, so rounding is display only. Kept by the form for each box: two boxes,
+/// or two forms, may round different values to the same text.
+#[derive(Clone, Debug, PartialEq)]
+struct ExactSpeed {
+    unit: String,
+    text: String,
+    value: f64,
 }
 
 /// `text` read with `tool`'s sizes as words (`flute`, `dia`, ...: cam-library `tool_words`);
@@ -1002,14 +997,6 @@ pub(crate) fn eval_with_tool(doc: &Document, tool: Option<&Tool>, text: &str, ki
         defaults,
     )?
     .to_kind(kind)
-}
-
-/// A feed box read back: the exact feed when it still shows the rounded one, else as typed.
-pub(crate) fn eval_feed(doc: &Document, text: &str) -> solidcraft_engine::doc::Result<f64> {
-    match exact(length_input::unit(doc), text) {
-        Some(v) => Ok(v),
-        None => length_input::eval(doc, text, ValueKind::Length),
-    }
 }
 
 impl OperationForm {
@@ -1190,7 +1177,7 @@ impl OperationForm {
             probe_tool_offered: true,
             probe_stock_filled: (None, len(0.0)),
             overtravel: len(DEFAULT_OVERTRAVEL),
-            probe_feed: mm_per_min(doc, DEFAULT_PROBE_FEED),
+            probe_feed: String::new(),
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
             probe_on: Default::default(),
             probe_angle: AngleSettings::default(),
@@ -1215,7 +1202,9 @@ impl OperationForm {
             shop_as_saved: false,
             mine: Default::default(),
             speed_base: None,
+            exact: Default::default(),
         };
+        form.put_speed(doc, SpeedBox::ProbeFeed, DEFAULT_PROBE_FEED);
         form.filled = Filled {
             top: Some(form.top.clone()),
             bottom: Some(form.bottom.clone()),
@@ -1278,8 +1267,8 @@ impl OperationForm {
         self.depth = len(d.engrave_depth);
         self.engrave_clearance = len(d.engrave_clearance);
         if self.strategy == StrategyChoice::Engrave {
-            self.cutting_feed = mm_per_min(doc, d.engrave_feed);
-            self.plunge_feed = mm_per_min(doc, d.engrave_plunge);
+            self.put_speed(doc, SpeedBox::CuttingFeed, d.engrave_feed);
+            self.put_speed(doc, SpeedBox::PlungeFeed, d.engrave_plunge);
         }
         self.shop = Some(d);
         self
@@ -1346,9 +1335,9 @@ impl OperationForm {
 
         form.speed_up_light_cuts = o.speed_up_light_cuts;
         form.both_ways = o.both_ways;
-        form.spindle_rpm = shown_rpm(o.spindle_rpm);
-        form.cutting_feed = mm_per_min(doc, o.cutting_feed);
-        form.plunge_feed = mm_per_min(doc, o.plunge_feed);
+        form.put_speed(doc, SpeedBox::Rpm, o.spindle_rpm);
+        form.put_speed(doc, SpeedBox::CuttingFeed, o.cutting_feed);
+        form.put_speed(doc, SpeedBox::PlungeFeed, o.plunge_feed);
         form.coolant = COOLANTS.iter().position(|c| *c == o.coolant).unwrap_or(0);
         form.compensation = COMPENSATIONS.iter().position(|c| *c == o.compensation).unwrap_or(0);
         let strategy = match &o.kind {
@@ -1602,7 +1591,7 @@ impl OperationForm {
                 self.geometry = probe.target.clone();
                 self.probe_kind = PROBE_KINDS.iter().position(|k| *k == probe.probe).unwrap_or(0);
                 self.overtravel = len(probe.overtravel);
-                self.probe_feed = mm_per_min(doc, probe.feed);
+                self.put_speed(doc, SpeedBox::ProbeFeed, probe.feed);
                 self.probe_clearance = len(probe.clearance);
                 self.probe_on = crate::manufacture_probe_pick::ProbePicks::read(probe);
                 self.probe_print = probe.print;
@@ -1717,9 +1706,9 @@ impl OperationForm {
         self.tool = tool.id.clone();
         let preset = tool.presets.first();
         if let Some(p) = preset {
-            self.spindle_rpm = shown_rpm(p.spindle_rpm);
-            self.cutting_feed = mm_per_min(doc, p.cutting_feed);
-            self.plunge_feed = mm_per_min(doc, p.plunge_feed);
+            self.put_speed(doc, SpeedBox::Rpm, p.spindle_rpm);
+            self.put_speed(doc, SpeedBox::CuttingFeed, p.cutting_feed);
+            self.put_speed(doc, SpeedBox::PlungeFeed, p.plunge_feed);
         }
         self.coolant = COOLANTS.iter().position(|c| *c == tool.coolant).unwrap_or(self.coolant);
         if self.strategy.is_probe() {
@@ -1729,8 +1718,8 @@ impl OperationForm {
         }
         if self.strategy == StrategyChoice::Engrave {
             let (feed, plunge) = self.engrave_feeds();
-            self.cutting_feed = mm_per_min(doc, feed);
-            self.plunge_feed = mm_per_min(doc, plunge);
+            self.put_speed(doc, SpeedBox::CuttingFeed, feed);
+            self.put_speed(doc, SpeedBox::PlungeFeed, plunge);
         }
         let d = tool.diameter;
         if d > 0.0 {
@@ -1752,6 +1741,45 @@ impl OperationForm {
         self.shop_feeds = Default::default();
         self.shop_as_saved = false;
         self.speed_base = None;
+    }
+
+    fn speed_text(&self, which: SpeedBox) -> &String {
+        match which {
+            SpeedBox::Rpm => &self.spindle_rpm,
+            SpeedBox::CuttingFeed => &self.cutting_feed,
+            SpeedBox::PlungeFeed => &self.plunge_feed,
+            SpeedBox::ProbeFeed => &self.probe_feed,
+        }
+    }
+
+    /// Put a speed (rev/min) or feed (mm/min) in its box, shown rounded and saved as it is.
+    pub(crate) fn put_speed(&mut self, doc: &Document, which: SpeedBox, value: f64) {
+        let text = if which == SpeedBox::Rpm { shown_rpm(value) } else { mm_per_min(doc, value) };
+        let (slot, exact) = match which {
+            SpeedBox::Rpm => (&mut self.spindle_rpm, &mut self.exact[0]),
+            SpeedBox::CuttingFeed => (&mut self.cutting_feed, &mut self.exact[1]),
+            SpeedBox::PlungeFeed => (&mut self.plunge_feed, &mut self.exact[2]),
+            SpeedBox::ProbeFeed => (&mut self.probe_feed, &mut self.exact[3]),
+        };
+        slot.clone_from(&text);
+        *exact = Some(ExactSpeed { unit: length_input::unit(doc).to_string(), text, value });
+    }
+
+    /// A speed or feed box read back: the value put in it while it still shows that one rounded,
+    /// else as typed.
+    pub(crate) fn read_speed(&self, doc: &Document, which: SpeedBox) -> solidcraft_engine::doc::Result<f64> {
+        let text = self.speed_text(which);
+        let [rpm, cutting, plunge, probe] = &self.exact;
+        let (exact, kind) = match which {
+            SpeedBox::Rpm => (rpm, ValueKind::Unitless),
+            SpeedBox::CuttingFeed => (cutting, ValueKind::Length),
+            SpeedBox::PlungeFeed => (plunge, ValueKind::Length),
+            SpeedBox::ProbeFeed => (probe, ValueKind::Length),
+        };
+        match exact {
+            Some(e) if e.text == text.trim() && (which == SpeedBox::Rpm || e.unit == length_input::unit(doc)) => Ok(e.value),
+            _ => length_input::eval(doc, text, kind),
+        }
     }
 
     /// The box a table value goes in.
@@ -1786,8 +1814,20 @@ impl OperationForm {
         self.shop_text(self.feed_field())
     }
 
+    /// The feed the chip load goes with, mm/min, when it reads.
+    pub(crate) fn feed_value(&self, doc: &Document) -> Option<f64> {
+        self.read_speed(doc, SpeedBox::of(self.feed_field())?).ok()
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_feed_text(&mut self, text: String) {
         *self.shop_text_mut(self.feed_field()) = text;
+    }
+
+    pub(crate) fn put_feed(&mut self, doc: &Document, feed: f64) {
+        if let Some(which) = SpeedBox::of(self.feed_field()) {
+            self.put_speed(doc, which, feed);
+        }
     }
 
     /// The box that spaces the passes side by side: the stepover, or an adaptive's optimal load.
@@ -1836,6 +1876,7 @@ impl OperationForm {
         for (slot, field) in base.feeds.iter_mut().zip(FEEDS) {
             let at = ShopField::ALL.iter().position(|f| *f == field);
             let last = at.and_then(|i| self.shop_filled.get(i)).and_then(Option::as_ref);
+            let Some(which) = SpeedBox::of(field) else { continue };
             let text = self.shop_text(field).clone();
             if last != Some(&text) {
                 *slot = None;
@@ -1844,15 +1885,15 @@ impl OperationForm {
             match slot {
                 Some((feed, shown)) if *shown == text => {
                     // Also when the speed is back where it started: the box is at the last one's.
-                    let to = mm_per_min(doc, *feed * rpm / base.rpm);
-                    self.shop_text_mut(field).clone_from(&to);
+                    self.put_speed(doc, which, *feed * rpm / base.rpm);
+                    let to = self.shop_text(field).clone();
                     if let Some(last) = at.and_then(|i| self.shop_filled.get_mut(i)) {
                         *last = Some(to.clone());
                     }
                     *shown = to;
                 }
                 // Filled since: it goes with the speed there now.
-                _ => *slot = eval_feed(doc, &text).ok().map(|feed| (feed * base.rpm / rpm, text)),
+                _ => *slot = self.read_speed(doc, which).ok().map(|feed| (feed * base.rpm / rpm, text)),
             }
         }
         self.speed_base = Some(base);
@@ -1873,8 +1914,11 @@ impl OperationForm {
 
     /// Put the table's value in a box.
     pub(crate) fn use_shop(&mut self, doc: &Document, field: ShopField) {
-        let Some((_, shown)) = self.shop_value(doc, field) else { return };
-        self.shop_text_mut(field).clone_from(&shown);
+        let Some((value, shown)) = self.shop_value(doc, field) else { return };
+        match SpeedBox::of(field) {
+            Some(which) => self.put_speed(doc, which, value.value),
+            None => self.shop_text_mut(field).clone_from(&shown),
+        }
         match field {
             ShopField::Stepdown => self.wall_cusp_typed = false,
             ShopField::Stepover => self.cusp_typed = false,
@@ -2108,12 +2152,12 @@ impl OperationForm {
             match (choice, tool.and_then(|t| t.presets.first())) {
                 (StrategyChoice::Engrave, _) => {
                     let (feed, plunge) = self.engrave_feeds();
-                    self.cutting_feed = mm_per_min(doc, feed);
-                    self.plunge_feed = mm_per_min(doc, plunge);
+                    self.put_speed(doc, SpeedBox::CuttingFeed, feed);
+                    self.put_speed(doc, SpeedBox::PlungeFeed, plunge);
                 }
                 (_, Some(p)) => {
-                    self.cutting_feed = mm_per_min(doc, p.cutting_feed);
-                    self.plunge_feed = mm_per_min(doc, p.plunge_feed);
+                    self.put_speed(doc, SpeedBox::CuttingFeed, p.cutting_feed);
+                    self.put_speed(doc, SpeedBox::PlungeFeed, p.plunge_feed);
                 }
                 _ => {}
             }
@@ -2121,7 +2165,10 @@ impl OperationForm {
         } else if self.cutting_feed_unseen && was == StrategyChoice::Drill && choice != StrategyChoice::Drill {
             // A saved drill's cutting feed was never on the form: the tool's own, or blank for the
             // shop's table to fill, not one that looks typed (Vera, 2026-12-23).
-            self.cutting_feed = tool.and_then(|t| t.presets.first()).map(|p| mm_per_min(doc, p.cutting_feed)).unwrap_or_default();
+            match tool.and_then(|t| t.presets.first()) {
+                Some(p) => self.put_speed(doc, SpeedBox::CuttingFeed, p.cutting_feed),
+                None => self.cutting_feed.clear(),
+            }
             ours[1] = true;
         }
         self.cutting_feed_unseen &= choice == StrategyChoice::Drill;
@@ -2579,7 +2626,8 @@ impl OperationForm {
             probe,
             target,
             overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
-            feed: eval_feed(doc, &self.probe_feed)
+            feed: self
+                .read_speed(doc, SpeedBox::ProbeFeed)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
             clearance: len(&self.probe_clearance, tr!("ui.cam_op_probe_clearance"))?,
             from_stock: self.probe_on.whole_stock(),
@@ -2873,7 +2921,9 @@ impl OperationForm {
             None => json!({"id": "draft", "name": "", "preset": null, "suppressed": false}),
         };
         let o = v.as_object_mut()?;
-        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "compensation", "speed_up_light_cuts", "both_ways", "kind", "name"] {
+        for key in
+            ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "compensation", "speed_up_light_cuts", "both_ways", "kind", "name"]
+        {
             if let Some(x) = p.get(key) {
                 o.insert(key.into(), x.clone());
             }
@@ -2885,7 +2935,7 @@ impl OperationForm {
     /// the cutting feed reads.
     fn light_cuts_text(&self, doc: &Document) -> String {
         let up = solidcraft_engine::cmd::manufacture_toolpath::LIGHT_CUTS_UP_TO;
-        match eval_feed(doc, &self.cutting_feed) {
+        match self.read_speed(doc, SpeedBox::CuttingFeed) {
             Ok(feed) if self.speed_up_light_cuts && feed.is_finite() && feed > 0.0 => {
                 let unit = length_input::unit(doc);
                 let shown = feed * up / if unit == "in" { 25.4 } else { 1.0 };
@@ -2937,7 +2987,7 @@ impl OperationForm {
             return Some(tr!("ui.cam_op_tap_no_pitch").to_string());
         };
         let feed = pitch * self.typed_rpm(doc)?;
-        let typed = eval_feed(doc, &self.plunge_feed).ok()?;
+        let typed = self.read_speed(doc, SpeedBox::PlungeFeed).ok()?;
         ((typed - feed).abs() > 5e-3 * feed).then(|| {
             let (shown, unit) = (mm_per_min(doc, feed), length_input::unit(doc));
             tr!("ui.cam_op_tap_feed_is_pitch", feed = &format!("{shown} {unit}/min")).to_string()
@@ -3007,21 +3057,23 @@ impl OperationForm {
         {
             return Err(warning);
         }
-        let feed = |text: &str, label: String| eval_feed(doc, text).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()));
+        let feed = |which: SpeedBox, label: String| {
+            self.read_speed(doc, which).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
+        };
         let (rpm, cutting, plunge, coolant) = if self.strategy.is_probe() && self.kept_kind.is_none() {
             // A probe is never spun and never wet (the probing plan): its one feed is the probe's.
             // The boxes it does not show are not read, or Save would stop on one nobody can see.
-            let probe_feed = feed(&self.probe_feed, tr!("ui.cam_op_probe_feed").to_string())?;
+            let probe_feed = feed(SpeedBox::ProbeFeed, tr!("ui.cam_op_probe_feed").to_string())?;
             (0.0, probe_feed, probe_feed, Coolant::Off)
         } else {
-            let rpm = exact("rpm", &self.spindle_rpm)
-                .map_or_else(|| length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless), Ok)
+            let rpm = self
+                .read_speed(doc, SpeedBox::Rpm)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
-            let plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
+            let plunge = feed(SpeedBox::PlungeFeed, tr!("ui.cam_op_plunge_feed").to_string())?;
             // A drill shows one feed, the one down the hole; it stands in for a cutting feed that
             // nothing filled, or Save would stop on a box nobody can see (Vera, 2026-12-23).
             let one_feed = self.strategy == StrategyChoice::Drill && self.kept_kind.is_none() && self.cutting_feed.trim().is_empty();
-            let cutting = if one_feed { plunge } else { feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())? };
+            let cutting = if one_feed { plunge } else { feed(SpeedBox::CuttingFeed, tr!("ui.cam_op_cutting_feed").to_string())? };
             self.unread_link()?;
             (rpm, cutting, plunge, COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off))
         };
@@ -3260,8 +3312,12 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
                     Geometry::Floors | Geometry::Surface => level == FaceLevel::Facing,
                     _ => level == FaceLevel::Along || (at.walls && is_flat_wall(st, at.session, at.setup, at.plane, body, *index)),
                 };
-                if !fits && out.why.is_none() && want != Geometry::Holes {
-                    out.why = Some(floor_why(at, body, *index));
+                if !fits && out.why.is_none() {
+                    if want != Geometry::Holes {
+                        out.why = Some(floor_why(at, body, *index));
+                    } else if solidcraft_engine::cmd::manufacture_true_shape::face_surface(&b.body, *index).is_none() {
+                        out.why = Some(tr!("ui.cam_op_why_hole_not_round").to_string());
+                    }
                 }
                 if fits { naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)) } else { None }
             }),
@@ -4384,8 +4440,8 @@ pub(crate) struct PickRow {
 /// The count line over an edge list: loops, chains and single edges, each when there are any
 /// ("Loops: 2, Edges: 1").
 fn edge_counts(rows: &[PickRow]) -> String {
-    let n = |k: RowKind| rows.iter().filter(|r| r.kind == k).count().to_string();
-    let (loops, chains, edges) = (n(RowKind::Loop), n(RowKind::Chain), n(RowKind::Edge));
+    let n = |k: RowKind| rows.iter().filter(|r| r.kind == k).count();
+    let (loops, chains, edges) = (n(RowKind::Loop).to_string(), n(RowKind::Chain).to_string(), (n(RowKind::Edge) + n(RowKind::Ring)).to_string());
     let mut parts = Vec::new();
     if loops != "0" {
         parts.push(tr!("ui.cam_op_count_loops", count = &loops).to_string());
@@ -4405,6 +4461,8 @@ pub(crate) enum RowKind {
     Loop,
     Chain,
     Edge,
+    /// One edge that is a whole loop by itself, a hole's rim.
+    Ring,
     Hole,
     Face,
     Missing,
@@ -4494,7 +4552,7 @@ fn face_ends_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     let Some(text) = form.face_ends_text(doc) else { return };
     let help = if form.face_ends.is_some() { tr!("ui.cam_op_face_ends_own") } else { tr!("ui.cam_op_tip_face_ends") };
     tip(ui, help, |ui| ui_kit::value_row(ui, tr!("ui.cam_op_face_ends"), &text));
-    if form.face_ends.is_some() && ui_kit::action_row(ui, "cam_op_face_ends_cutter", tr!("ui.cam_op_face_ends_cutter")) {
+    if form.face_ends.is_some() && action(ui, "cam_op_face_ends_cutter", tr!("ui.cam_op_face_ends_cutter"), tr!("ui.cam_op_tip_face_ends_cutter")) {
         form.face_ends = None;
     }
 }
@@ -4698,7 +4756,7 @@ fn leave_on_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     let (wall, floor) = (read.wall == After::Nothing && left(&form.radial_stock), read.floor == After::Nothing && left(&form.axial_stock));
     if form.editing.is_some() && (wall || floor) {
         ui_kit::status_line(ui, tr!("ui.cam_op_nothing_after"), ui_kit::StatusTone::Dim);
-        if ui_kit::action_row(ui, "cam_op_cut_to_size", tr!("ui.cam_op_cut_to_size")) {
+        if action(ui, "cam_op_cut_to_size", tr!("ui.cam_op_cut_to_size"), tr!("ui.cam_op_tip_cut_to_size")) {
             let zero = length_input::shown(doc, 0.0);
             if wall {
                 form.radial_stock.clone_from(&zero);
@@ -4761,7 +4819,13 @@ pub(crate) struct BoreCount {
     /// The session, its revision, the toolpaths made so far (an earlier drill's may just have
     /// landed), the tool and the operation as the form had it.
     built_from: Option<(u64, u64, u64, String, Value)>,
+    /// How many times that came back with nothing: it is read again up to [`BORE_COUNT_TRIES`].
+    tries: u8,
 }
+
+/// How often a count that came back with nothing is read, so one failed read never leaves the row
+/// blank until the form changes, and a lasting one costs three reads and not one a frame.
+const BORE_COUNT_TRIES: u8 = 3;
 
 /// Count a bore's passes again when the design, a toolpath or the form's values changed. While a value can't
 /// be read, only the row stays as it was: a count of the old values would be wrong.
@@ -4778,9 +4842,11 @@ pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
         return;
     };
     let key = (app.session.uid, app.session.revision, toolpaths_made(), form.tool.clone(), kind);
-    if form.bore_count.built_from.as_ref() == Some(&key) {
+    let same = form.bore_count.built_from.as_ref() == Some(&key);
+    if same && (form.bore_count.read.is_some() || form.bore_count.tries >= BORE_COUNT_TRIES) {
         return;
     }
+    form.bore_count.tries = if same { form.bore_count.tries + 1 } else { 1 };
     form.bore_count.read = serde_json::from_value::<OperationKind>(key.4.clone())
         .ok()
         .and_then(|k| bore_passes(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
@@ -4862,6 +4928,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         };
         let mut members = vec![i];
         let mut chain = false;
+        let mut ring = false;
         // The pieces of one round face are one row, and light together.
         let pieces = if *is_edge || floors { Vec::new() } else { whole_of(st, body, *index) };
         if pieces.len() > 1 {
@@ -4882,6 +4949,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                 let level = form.strategy != StrategyChoice::Trace;
                 let ch = edge_chain(st, &app.session, &form.setup, form.plane(), body, *index, level);
                 let in_chain = found(&ch.edges);
+                ring = ch.closed && ch.edges.len() == 1;
                 if ch.edges.len() > 1 && in_chain.len() == ch.edges.len() {
                     members = in_chain;
                     // A smooth chain that closes keeps the loop meaning and reads as a loop.
@@ -4947,8 +5015,8 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                     (tr!("ui.cam_op_row_hole_d", n = &n, diameter = &length_input::shown(doc, *d)).to_string(), RowKind::Hole)
                 }
                 _ if holes => (tr!("ui.cam_op_row_hole", n = &n).to_string(), RowKind::Hole),
-                (_, Some(z)) if edges => (tr!("ui.cam_op_row_edge_z", n = &n, z = z).to_string(), RowKind::Edge),
-                _ if edges => (tr!("ui.cam_op_row_edge", n = &n).to_string(), RowKind::Edge),
+                (_, Some(z)) if edges => (tr!("ui.cam_op_row_edge_z", n = &n, z = z).to_string(), if ring { RowKind::Ring } else { RowKind::Edge }),
+                _ if edges => (tr!("ui.cam_op_row_edge", n = &n).to_string(), if ring { RowKind::Ring } else { RowKind::Edge }),
                 (_, Some(z)) => (tr!("ui.cam_op_row_floor_z", n = &n, z = z).to_string(), RowKind::Face),
                 _ => (tr!("ui.cam_op_row_face", n = &n).to_string(), RowKind::Face),
             }
@@ -5500,6 +5568,11 @@ pub(crate) fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::
     ui_kit::with_row_label_tooltip(ui, text, add)
 }
 
+/// A button on a row of its own, which says on hover what it does (George, 2026-12-05).
+fn action(ui: &mut egui::Ui, key: &str, label: &str, help: &str) -> bool {
+    tip(ui, help, |ui| ui_kit::action_row(ui, key, label))
+}
+
 /// A tick box with a long line (light cuts, stock left on another toolpath): in a narrow panel it wraps and never
 /// ends in "…" before the number (Verify Vera).
 pub(crate) fn light_cuts_row(ui: &mut egui::Ui, text: &str, on: &mut bool) -> egui::Response {
@@ -5766,7 +5839,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             }
         }
         form.hover_row = hover;
-        if form.geometry.len() > 1 && ui_kit::action_row(ui, "cam_op_clear", tr!("ui.cam_op_clear")) {
+        if form.geometry.len() > 1 && action(ui, "cam_op_clear", tr!("ui.cam_op_clear"), tr!("ui.cam_op_tip_clear")) {
             press = Press::Clear;
         }
         // Holes by size (George, 2026-12-07): every hole the size of those picked, or in a range.
@@ -5786,7 +5859,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 .rect
             });
             form.hole_boxes = Some(boxes);
-            if ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range")) {
+            if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range"))) {
                 press = Press::DiameterRange;
             }
         }
@@ -5902,10 +5975,10 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     tip(ui, tr!("ui.cam_op_tip_blend_curve"), |ui| ui_kit::value_row(ui, label, &tr!("ui.cam_op_edges_picked", count = &count)));
                     if form.pick_into == PickInto::BlendCurve(i) {
                         ui_kit::status_line(ui, tr!("ui.cam_op_picking_blend_curve"), ui_kit::StatusTone::Dim);
-                        if ui_kit::action_row(ui, &format!("cam_op_blend_curve_done_{i}"), tr!("ui.cam_op_pick_done")) {
+                        if action(ui, &format!("cam_op_blend_curve_done_{i}"), tr!("ui.cam_op_pick_done"), tr!("ui.cam_op_tip_pick_done")) {
                             form.pick_into = PickInto::Geometry;
                         }
-                    } else if ui_kit::action_row(ui, &format!("cam_op_blend_curve_pick_{i}"), tr!("ui.cam_op_pick_edges")) {
+                    } else if action(ui, &format!("cam_op_blend_curve_pick_{i}"), tr!("ui.cam_op_pick_edges"), tr!("ui.cam_op_tip_pick_curve")) {
                         form.pick_into = PickInto::BlendCurve(i);
                     }
                 }
@@ -6124,7 +6197,7 @@ fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutD
     if picking {
         ui_kit::status_line(ui, tr!("ui.cam_op_height_picking"), ui_kit::StatusTone::Dim);
         let id = if which == HeightPick::Top { "cam_op_pick_top_cancel" } else { "cam_op_pick_bottom_cancel" };
-        return ui_kit::action_row(ui, id, tr!("ui.cam_op_height_pick_cancel")).then_some(Press::PickInto(PickInto::Geometry));
+        return action(ui, id, tr!("ui.cam_op_height_pick_cancel"), tr!("ui.cam_op_tip_pick_cancel")).then_some(Press::PickInto(PickInto::Geometry));
     }
     pressed.then_some(Press::PickInto(PickInto::Height(which)))
 }
@@ -6196,20 +6269,20 @@ fn orientation_rows(ui: &mut egui::Ui, form: &mut OperationForm) -> Option<Press
         tip(ui, tr!("ui.cam_op_tip_plane_face"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_face"), &face));
         if form.pick_into == PickInto::PlaneFace {
             ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_face"), ui_kit::StatusTone::Dim);
-        } else if ui_kit::action_row(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face")) {
+        } else if action(ui, "cam_op_plane_use_face", tr!("ui.cam_op_plane_use_face"), tr!("ui.cam_op_tip_plane_use_face")) {
             press = Some(Press::PickInto(PickInto::PlaneFace));
         }
         let x = if form.plane_x_edge.is_some() { tr!("ui.cam_op_plane_x_edge") } else { tr!("ui.cam_op_plane_x_wcs") };
         tip(ui, tr!("ui.cam_op_tip_plane_x"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_plane_x"), x));
         if form.pick_into == PickInto::PlaneEdge {
             ui_kit::status_line(ui, tr!("ui.cam_op_plane_picking_edge"), ui_kit::StatusTone::Dim);
-        } else if ui_kit::action_row(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge")) {
+        } else if action(ui, "cam_op_plane_use_edge", tr!("ui.cam_op_plane_use_edge"), tr!("ui.cam_op_tip_plane_edge")) {
             press = Some(Press::PickInto(PickInto::PlaneEdge));
         }
-        if form.plane_x_edge.is_some() && ui_kit::action_row(ui, "cam_op_plane_wcs_x", tr!("ui.cam_op_plane_wcs_x")) {
+        if form.plane_x_edge.is_some() && action(ui, "cam_op_plane_wcs_x", tr!("ui.cam_op_plane_wcs_x"), tr!("ui.cam_op_tip_plane_wcs_x")) {
             press = Some(Press::Plane(PlaneChange::WcsX));
         }
-        if form.work_plane.is_some() && ui_kit::action_row(ui, "cam_op_plane_flip", tr!("ui.cam_op_plane_flip")) {
+        if form.work_plane.is_some() && action(ui, "cam_op_plane_flip", tr!("ui.cam_op_plane_flip"), tr!("ui.cam_op_tip_plane_flip")) {
             press = Some(Press::Plane(PlaneChange::Flip));
         }
         if let Some(info) = &form.plane_info {
@@ -6494,7 +6567,9 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         my_defaults::row(doc, ui, form, Own::LightCuts, |ui, form| {
             tip(ui, tr!("ui.cam_op_tip_light_cuts"), |ui| light_cuts_row(ui, &text, &mut form.speed_up_light_cuts))
         });
-        tip(ui, tr!("ui.cam_op_tip_both_ways"), |ui| light_cuts_row(ui, tr!("ui.cam_op_both_ways"), &mut form.both_ways));
+        my_defaults::row(doc, ui, form, Own::BothWays, |ui, form| {
+            tip(ui, tr!("ui.cam_op_tip_both_ways"), |ui| light_cuts_row(ui, tr!("ui.cam_op_both_ways"), &mut form.both_ways))
+        });
     }
     if let Some(why) = form.tap_feed_note(doc) {
         ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);
@@ -6832,10 +6907,10 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off
             ui_kit::value_row(ui, "", &tr!("ui.cam_op_faces_picked", count = &count));
             if form.pick_into == PickInto::Boundary {
                 ui_kit::status_line(ui, tr!("ui.cam_op_picking_boundary"), ui_kit::StatusTone::Dim);
-                if ui_kit::action_row(ui, "cam_op_boundary_done", tr!("ui.cam_op_pick_done")) {
+                if action(ui, "cam_op_boundary_done", tr!("ui.cam_op_pick_done"), tr!("ui.cam_op_tip_pick_done")) {
                     press = Press::PickInto(PickInto::Geometry);
                 }
-            } else if ui_kit::action_row(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces")) {
+            } else if action(ui, "cam_op_boundary_pick", tr!("ui.cam_op_pick_faces"), tr!("ui.cam_op_tip_pick_faces")) {
                 press = Press::PickInto(PickInto::Boundary);
             }
         }
@@ -6874,10 +6949,10 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off
         }
         if form.pick_into == PickInto::Group(i) {
             ui_kit::status_line(ui, tr!("ui.cam_op_picking_group"), ui_kit::StatusTone::Dim);
-            if ui_kit::action_row(ui, &format!("cam_op_group_done_{i}"), tr!("ui.cam_op_pick_done")) {
+            if action(ui, &format!("cam_op_group_done_{i}"), tr!("ui.cam_op_pick_done"), tr!("ui.cam_op_tip_pick_done")) {
                 press = Press::PickInto(PickInto::Geometry);
             }
-        } else if ui_kit::action_row(ui, &format!("cam_op_group_pick_{i}"), tr!("ui.cam_op_pick_faces")) {
+        } else if action(ui, &format!("cam_op_group_pick_{i}"), tr!("ui.cam_op_pick_faces"), tr!("ui.cam_op_tip_pick_faces")) {
             press = Press::PickInto(PickInto::Group(i));
         }
     }
@@ -6999,7 +7074,7 @@ fn draw_engrave(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         // Said as it is typed, not only at Save: the cycle has no letter for these.
         if let Some(bad) = cannot_engrave(&form.text) {
             ui_kit::status_line(ui, &tr!("ui.cam_op_engrave_bad_chars", chars = &bad), ui_kit::StatusTone::Error);
-            if ui_kit::action_row(ui, "cam_op_engrave_drop_chars", tr!("ui.cam_op_engrave_drop_chars")) {
+            if action(ui, "cam_op_engrave_drop_chars", tr!("ui.cam_op_engrave_drop_chars"), tr!("ui.cam_op_tip_drop_chars")) {
                 form.text.retain(solidcraft_cam_engrave::allowed);
             }
         }
