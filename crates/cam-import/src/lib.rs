@@ -189,6 +189,8 @@ pub struct ImportedSetup {
     pub machine: Option<String>,
     /// Body names from the job's `bodies`.
     pub part_bodies: Vec<String>,
+    /// Which placement of its part body the setup's part is, from 1 in the model file's order.
+    pub part_placement: u32,
     pub fixture_bodies: Vec<String>,
     /// Library fixtures, as the exporter mapped them; not checked to exist here.
     pub fixtures: Vec<ImportedFixture>,
@@ -392,6 +394,8 @@ struct SetupIn {
     #[serde(default)]
     part_bodies: Vec<String>,
     #[serde(default)]
+    part_placement: Option<u32>,
+    #[serde(default)]
     fixture_bodies: Vec<String>,
     #[serde(default)]
     fixtures: Vec<FixtureIn>,
@@ -585,6 +589,9 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
         };
         known(&s.part_bodies, "part body")?;
         known(&s.fixture_bodies, "fixture body")?;
+        if s.part_placement == Some(0) || (s.part_placement.is_some() && s.part_bodies.len() != 1) {
+            return refuse(format!("setup {}: a part placement counts from 1 and needs exactly one part body", s.name));
+        }
         if s.fixtures.len() > MAX_FIXTURES {
             return refuse(format!("setup {}: it uses more than {MAX_FIXTURES} fixtures", s.name));
         }
@@ -606,6 +613,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
             op_number: s.op_number,
             machine: s.machine,
             part_bodies: s.part_bodies,
+            part_placement: s.part_placement.unwrap_or(1),
             fixture_bodies: s.fixture_bodies,
             fixtures,
         });
