@@ -26,6 +26,14 @@ fn opened(app: &mut SolveApp) -> MakeSetups {
     app.manufacture_job.make.take().expect("the list is open")
 }
 
+/// The stock column as the open list draws it.
+fn stock_column(app: &mut SolveApp, list: &mut MakeSetups) -> Vec<(String, String)> {
+    manufacture_window::in_shop_unit(app, |app| {
+        let params = list.params(app).unwrap();
+        stocks(app, list, params.get("first"))
+    })
+}
+
 fn names(app: &SolveApp) -> Vec<String> {
     app.session.doc.manufacture.setups.iter().map(|s| s.name.clone()).collect()
 }
@@ -69,12 +77,11 @@ fn ok_makes_the_setups_new_setup_would_make() {
 fn an_unchecked_first_row_moves_the_first_stock_to_the_next() {
     let mut app = app(TWO_OPS);
     let mut list = opened(&mut app);
-    let shown = |app: &mut SolveApp, list: &MakeSetups| manufacture_window::in_shop_unit(app, |app| stocks(app, list));
-    let both = shown(&mut app, &list);
+    let both = stock_column(&mut app, &mut list);
     assert!(both[0].0.contains("4 x 3 x 1 in"), "{both:?}");
     assert!(both[1].0.contains("OP 50"), "{both:?}");
     list.rows[0].make = false;
-    let one = shown(&mut app, &list);
+    let one = stock_column(&mut app, &mut list);
     assert_eq!((one[0].0.as_str(), &one[1]), ("", &both[0]));
     make(&mut app, list);
     assert_eq!(names(&app), ["P-1_OP60-1A"]);
@@ -130,17 +137,68 @@ fn the_first_setup_takes_proshops_one_sure_size() {
         notes: Vec::new(),
     };
     let stock = |rows| Ok(Some(PartStock { part: "P-1".into(), part_rows: rows, ..PartStock::default() }));
-    for (rows, wanted) in [(vec![row(true)], "4.5 x 3.5 x 1.25 in"), (vec![row(true), row(true)], "4 x 3 x 1 in"), (vec![row(false)], "4 x 3 x 1 in")] {
+    for (rows, wanted) in [(vec![row(true)], "4.5 x 3.5 x 1.25 in"), (vec![row(true), row(true)], "4 x 3 x 1 in"), (vec![row(false)], "4 x 3 x 1 in")]
+    {
         let mut app = app(TWO_OPS);
         let mut list = opened(&mut app);
         let first = list.first.as_mut().unwrap();
         first.stock.proshop = crate::manufacture_part_stock::PartStockFields::as_read(stock(rows));
         let words = manufacture_window::in_shop_unit(&mut app, |app| {
             manufacture_window::settle_start(app, &egui::Context::default(), first);
-            manufacture_window::start_stock_words(app, first)
+            let params = manufacture_window::setup_params(&app.session.doc, first).unwrap();
+            manufacture_window::start_stock_words(app, first, &params)
         });
         assert!(words.0.contains(wanted), "{words:?}, not {wanted}");
         assert_eq!(words.0.contains("ProShop"), wanted.starts_with("4.5"), "{words:?}");
         assert!(words.1.contains("ProShop"), "the hover says why: {words:?}");
     }
+}
+
+#[test]
+fn a_fixtures_setup_is_passed_over() {
+    use solidcraft_engine::doc::manufacture::model::Stock;
+    // Soft jaws alone: OP50 is the part's first and starts from its own stock.
+    let mut app = app(TWO_OPS);
+    app.run("cam.setup.create", json!({ "name": "P-1-FX50_OP10-1A" })).unwrap();
+    let mut list = opened(&mut app);
+    let shown = stock_column(&mut app, &mut list);
+    assert!(shown[0].0.contains("4 x 3 x 1 in") && shown[1].0.contains("OP 50"), "{shown:?}");
+    list.rows[1].make = false;
+    make(&mut app, list);
+    assert!(!matches!(app.session.doc.manufacture.setups[1].stock, Stock::FromSetup { .. }));
+    // Soft jaws last: OP60 starts from what OP50 leaves.
+    app.run("cam.setup.create", json!({ "name": "P-1-FX60_OP10-1A" })).unwrap();
+    let mut list = opened(&mut app);
+    let shown = stock_column(&mut app, &mut list);
+    let at = list.listed().position(|(r, _)| r["op"] == 60).unwrap();
+    assert!(shown[at].0.contains("OP 50"), "{shown:?}");
+    make(&mut app, list);
+    let setups = &app.session.doc.manufacture.setups;
+    assert!(matches!(&setups[3].stock, Stock::FromSetup { setup, .. } if *setup == setups[1].id), "{:?}", setups[3].stock);
+}
+
+#[test]
+fn the_stock_says_it_is_being_read_until_the_drive_answers() {
+    use crate::manufacture_part_stock::PartStockFields;
+    let mut app = app(TWO_OPS);
+    let mut list = opened(&mut app);
+    list.first.as_mut().unwrap().stock.proshop = PartStockFields::still_reading();
+    let shown = stock_column(&mut app, &mut list);
+    assert!(shown[0].0.contains("Reading") && !shown[0].0.contains("around"), "{shown:?}");
+    assert_eq!(list.picks().len(), 2, "OK can still be pressed");
+    list.first.as_mut().unwrap().stock.proshop = PartStockFields::as_read(Ok(None));
+    assert!(stock_column(&mut app, &mut list)[0].0.contains("4 x 3 x 1 in, around"));
+}
+
+#[test]
+fn the_first_stock_is_worked_out_again_only_when_something_changed() {
+    let mut app = app(TWO_OPS);
+    let mut list = opened(&mut app);
+    let shown = stock_column(&mut app, &mut list);
+    // A mark in the kept answer stays as long as it is not worked out again.
+    list.first_stock.1.0.push('*');
+    assert_eq!(stock_column(&mut app, &mut list)[0].0, format!("{}*", shown[0].0));
+    list.first.as_mut().unwrap().stock.top = "1 in".into();
+    let grown = stock_column(&mut app, &mut list);
+    assert!(!grown[0].0.contains('*') && grown[0].0 != shown[0].0, "{grown:?}");
 }

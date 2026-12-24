@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
+use solidcraft_cam_sheet::filing::is_fixture_program;
 use solidcraft_cam_sheet::open::{self as job_open, FolderMatch, PartFolder, PlannedHold, SetupNow};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture};
 
@@ -77,7 +78,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .noundo()
         .read_only()
         .doc_only()
-        .params("machine_resources?: {machine id: [work cells]} → rows [{number, op, description, resource, name, machine, same_machines, hold: lettered|before|unnamed, hold_setup, after}] (the job's ops with no setup; nothing changes); setups: ids there now"),
+        .params("machine_resources?: {machine id: [work cells]} → rows [{number, op, description, resource, name, machine, same_machines, hold: lettered|before|unnamed, hold_setup, after}] (the job's ops with no setup; nothing changes); setups: ids of the part's setups there now (fixture setups left out)"),
     CommandSpec::new("cam.setups.from_job", "Make Setups from ProShop", crate::checked!("cam.setups.from_job", from_job))
         .icon("cam_setup")
         .contract(&FROM_JOB)
@@ -301,6 +302,12 @@ fn planned(s: &Session) -> Vec<job_open::PlannedSetup> {
     job_open::planned_setups(&s.cam_job, &setups_now(&s.doc.manufacture))
 }
 
+/// The ids of the setups that cut the part, in the design's order. A setup that cuts soft jaws or
+/// another fixture leaves no stock for the part's next op.
+fn part_setups(s: &Session) -> impl Iterator<Item = &str> {
+    s.doc.manufacture.setups.iter().filter(|x| !is_fixture_program(&x.name)).map(|x| x.id.as_str())
+}
+
 fn from_job_possible(s: &Session) -> std::result::Result<(), String> {
     if s.cam_job.part_number.is_none() {
         return Err("Open this part from ProShop to make its setups from the Work Order's ops.".to_string());
@@ -343,7 +350,7 @@ fn from_job_preview(s: &mut Session, p: &Value) -> Result<Value> {
             }
         })
         .collect();
-    let setups = s.doc.manufacture.setups.iter().map(|x| x.id.clone()).collect();
+    let setups = part_setups(s).map(str::to_string).collect();
     serde_json::to_value(JobSetupsPreview { rows, setups }).map_err(|e| bad(CMD, e.to_string()))
 }
 
@@ -364,7 +371,7 @@ fn from_job(s: &mut Session, p: &Value) -> Result<Value> {
     picks.sort_by_key(|x| x.op);
     let mut made = Vec::with_capacity(picks.len());
     for pick in picks {
-        let before = s.doc.manufacture.setups.last().map(|x| x.id.clone());
+        let before = part_setups(s).last().map(str::to_string);
         let start = if before.is_none() { &r.first } else { &r.next };
         let mut params = match start {
             None => serde_json::Map::new(),

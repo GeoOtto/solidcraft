@@ -211,3 +211,23 @@ fn two_machines_with_one_work_cell_are_named_and_neither_is_picked() {
     assert!(row["machine"].is_null());
     assert_eq!(row["same_machines"], json!([a.name, b.name]));
 }
+
+#[test]
+fn a_fixtures_setup_is_never_the_one_before() {
+    let pick = |op: u32| json!({"op": op, "name": format!("P-1_OP{op}-1A")});
+    let block = json!({"stock_fixed": {"shape": "box", "size": [50.0, 40.0, 25.0], "top": 0.0}});
+    let stock = |s: &Session, i: usize| serde_json::to_value(&s.doc.manufacture.setups[i].stock).unwrap();
+    // Soft jaws alone: the first new setup is the part's first, from its own stock.
+    let (mut s, _) = with_setups(&["P-1-FX50_OP10-1A"]);
+    s.cam_job = job(&["--part", "P-1", "--machine", "OP50=C-05", "--machine", "OP60=C-05"]);
+    assert_eq!(run(&mut s, "cam.setups.from_job.preview", json!({}))["setups"], json!([]));
+    run(&mut s, "cam.setups.from_job", json!({"setups": [pick(50), pick(60)], "first": block, "next": block}));
+    assert_eq!(stock(&s, 1)["kind"], "box");
+    assert_eq!(stock(&s, 2)["setup"], s.doc.manufacture.setups[1].id.as_str());
+    // Soft jaws last: the next one starts from the part's setup before them.
+    let (mut s, ids) = with_setups(&["P-1_OP50-1A", "P-1-FX60_OP10-1A"]);
+    s.cam_job = job(&["--part", "P-1", "--machine", "OP50=C-05", "--machine", "OP60=C-05"]);
+    assert_eq!(run(&mut s, "cam.setups.from_job.preview", json!({}))["setups"], json!([ids[0]]));
+    run(&mut s, "cam.setups.from_job", json!({"setups": [pick(60)], "next": block}));
+    assert_eq!(stock(&s, 2)["setup"], ids[0].as_str());
+}

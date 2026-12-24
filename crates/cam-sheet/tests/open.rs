@@ -222,12 +222,12 @@ fn an_op_with_a_setup_is_left_out_and_one_before_it_is_held() {
 #[test]
 fn an_op_with_a_letter_is_listed_but_held_and_the_next_one_says_so() {
     let cut = |op: &str| format!(r#"{{"op": "{op}", "machining": true, "resource": "C-05"}}"#);
-    let j = job_file(&[cut("60"), cut("50.a"), cut("50")].join(","));
+    let j = job_file(&[cut("70"), cut("60"), cut("50.a"), cut("50")].join(","));
     let rows = planned_setups(&j, &[]);
-    assert_eq!(rows.iter().map(|r| r.number.as_str()).collect::<Vec<_>>(), ["50", "50.a", "60"]);
+    assert_eq!(rows.iter().map(|r| r.number.as_str()).collect::<Vec<_>>(), ["50", "50.a", "60", "70"]);
     assert_eq!((rows[1].hold.clone(), rows[1].name.clone()), (Some(PlannedHold::Lettered), None));
-    assert_eq!((rows[0].after.as_deref(), rows[2].after.as_deref()), (None, Some("50.a")));
+    assert_eq!(rows.iter().map(|r| r.after.as_deref()).collect::<Vec<_>>(), [None, None, Some("50.a"), Some("50.a")]);
     // Made and named by hand: gone from the list, and nothing is missing before OP60.
     let rows = planned_setups(&j, &setups(&["P_OP50-1A", "P_OP50.A-1A"]));
-    assert_eq!(rows.iter().map(|r| (r.op, r.after.clone())).collect::<Vec<_>>(), [(60, None)]);
+    assert_eq!(rows.iter().map(|r| (r.op, r.after.clone())).collect::<Vec<_>>(), [(60, None), (70, None)]);
 }

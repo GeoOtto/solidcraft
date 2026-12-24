@@ -148,7 +148,8 @@ pub struct JobSetupRow {
 pub struct JobSetupsPreview {
     /// The ops with no setup yet, in op order.
     pub rows: Vec<JobSetupRow>,
-    /// The setups there now, by id. The first setup made starts from the last of them.
+    /// The part's setups there now, by id, fixture setups (soft jaws) left out. The first setup
+    /// made starts from the last of them.
     pub setups: Vec<String>,
 }
 

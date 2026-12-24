@@ -618,11 +618,15 @@ impl SetupForm {
     }
 }
 
-/// What Make Setups starts its setups with, as New Setup would start each: the design's first
-/// setup (none when it has setups already), and any later one, whose stock the command points at
-/// the setup before. No machine is picked for either; the list has its own.
-pub(crate) fn job_setup_starts(app: &mut SolveApp) -> (Option<SetupForm>, SetupForm) {
-    let p = program(app);
+/// What Make Setups starts its setups with, as New Setup would start each: the part's first setup
+/// (none when it has some already: `part`, their ids, without the setups that cut a fixture), and
+/// any later one, whose stock the command points at the setup before. No machine is picked for
+/// either; the list has its own.
+pub(crate) fn job_setup_starts(app: &mut SolveApp, part: &[&str]) -> (Option<SetupForm>, SetupForm) {
+    let mut p = program(app);
+    if let Some(setups) = p["setups"].as_array_mut() {
+        setups.retain(|s| part.contains(&text(&s["id"])));
+    }
     let shop = shop_defaults(app);
     let fresh = |app: &mut SolveApp, program: &Value| {
         let mut form = new_setup_form(app, program).seeded(&app.session.doc, shop.clone());
@@ -663,12 +667,13 @@ pub(crate) fn settle_start(app: &SolveApp, ctx: &egui::Context, f: &mut SetupFor
     follow_stock_sizes(app, f);
 }
 
-/// The stock a new setup's form starts with, in a few words, and what the size comes from.
-pub(crate) fn start_stock_words(app: &SolveApp, f: &SetupForm) -> (String, String) {
-    let stock = setup_params(&app.session.doc, f)
-        .ok()
-        .and_then(|p| solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, &p).ok())
-        .and_then(|s| serde_json::to_value(s).ok());
+/// The stock a new setup's form starts with (`params`, its [`setup_params`]), in a few words, and
+/// what the size comes from. It reads the part's size, so keep the answer.
+pub(crate) fn start_stock_words(app: &SolveApp, f: &SetupForm, params: &Value) -> (String, String) {
+    if f.stock.proshop.reading() {
+        return (tr!("manufacture.job.stock_reading").to_string(), String::new());
+    }
+    let stock = solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, params).ok().and_then(|s| serde_json::to_value(s).ok());
     let size = stock.as_ref().and_then(|s| crate::manufacture_stock::size_words(&app.session.doc, s)).unwrap_or_default();
     match f.stock.proshop.source(f.stock.stock_type()) {
         Some(source) => (tr!("manufacture.job.stock_proshop", size = &size).to_string(), source),
@@ -1414,7 +1419,9 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
         let mut lines = Vec::new();
         match zero {
             ZeroCheck::Holds => {}
-            ZeroCheck::Moved { by } => lines.push((tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")).to_string(), true)),
+            ZeroCheck::Moved { by } => {
+                lines.push((tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")).to_string(), true))
+            }
             ZeroCheck::Unresolved(why) => lines.push((tr!("ui.cam.zero_unread", why = &why).to_string(), true)),
         }
         match stock {
