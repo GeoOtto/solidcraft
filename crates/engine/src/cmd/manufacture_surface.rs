@@ -348,7 +348,7 @@ fn feed_finishing(
     };
     let unread = match finish {
         FinishFrom::Unread(why) => Some(why.clone()),
-        FinishFrom::Left { .. } if left.is_none() => Some("the stock can't be read in this operation's view".to_string()),
+        FinishFrom::Left { .. } if left.is_none() => Some("the stock can't be read in this toolpath's view".to_string()),
         FinishFrom::Left { .. } => None,
     };
     let fed = match (left, raw_top()) {
@@ -361,7 +361,7 @@ fn feed_finishing(
                 at: first,
                 kind: FindingKind::note(
                     format!(
-                        "The stock left by the operations before could not be read ({}): plunges feed from above the raw stock's top. Check that the roughing has run",
+                        "The stock left by the toolpaths before could not be read ({}): plunges feed from above the raw stock's top. Check that the roughing has run",
                         unread.unwrap_or_default()
                     ),
                     &[],

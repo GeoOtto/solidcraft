@@ -82,7 +82,7 @@ fn differences(held: &Setup, pre: &Setup) -> Option<String> {
     }
     // The tenon: the pre-op's dovetail flanks operation's own copy.
     let Some(cut) = pre_op_tenon(pre) else {
-        what.push("no dovetail flanks operation in the pre-op");
+        what.push("no dovetail flanks toolpath in the pre-op");
         return Some(what.join(", "));
     };
     if (want.width - cut.width).abs() > PRE_OP_LENGTH_TOL {

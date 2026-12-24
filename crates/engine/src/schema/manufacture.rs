@@ -248,6 +248,10 @@ pub struct SetupUpdateParams {
     /// material or machine fills afresh every value the table filled in this setup's operations.
     #[serde(default)]
     pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it. A changed material then fills from the
+    /// tool's own speeds or the built-in ones, marked so; a changed machine alone changes none.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -347,6 +351,10 @@ pub struct OperationCreateParams {
     /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
     #[serde(default)]
     pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it, fill from the tool's own speeds or the
+    /// built-in ones, marked so.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
     /// With `feeds_folder`: values given in this call that nobody typed (a form's own starting
     /// steps), so the table may fill them too.
     #[serde(default)]
@@ -418,6 +426,10 @@ pub struct OperationUpdateParams {
     /// kind of cut fills afresh every value that was filled before; typed values stay.
     #[serde(default)]
     pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it, fill from the tool's own speeds or the
+    /// built-in ones, marked so.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
     /// With `feeds_folder`: values to take from the shop's table again, typed or not.
     #[serde(default)]
     pub fill: Vec<FillField>,
