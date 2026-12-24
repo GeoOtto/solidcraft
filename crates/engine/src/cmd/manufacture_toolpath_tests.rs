@@ -7148,6 +7148,9 @@ fn a_contours_first_tabs_follow_the_plate_and_the_picks() {
     are(tabs(&[&opening], "inside"), 4);
     // Both picked: by the longest.
     are(tabs(&[&opening, &outside], "outside"), 22);
+    // A whole loop picked with Open chain on is cut round, with tabs, too.
+    let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": [opening], "passes": passes(IN, 0.0), "side": "outside", "open_chain": true});
+    are(picks_fit(&s, &setup, None, "T1", &serde_json::from_value(kind).unwrap()).and_then(|r| r.tabs), 4);
     assert_eq!(tabs(&[], "outside"), None);
     let pocket = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [opening], "passes": passes(IN, 0.0)});
     assert!(picks_fit(&s, &setup, None, "T1", &serde_json::from_value(pocket).unwrap()).is_none_or(|r| r.tabs.is_none()));

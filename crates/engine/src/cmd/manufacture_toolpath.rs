@@ -747,6 +747,11 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
     // Each area with the side its tool is on, and the heights its open sides are read at.
     let mut areas: Vec<(Region2, Side, Option<f64>)> = Vec::new();
     let mut tabs = None;
+    let starting_tabs = |used: &[String], loops: &mut dyn Iterator<Item = &Region2>| {
+        let tall = |id: &String| st.body(id).and_then(|b| span(b.edge_points().iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))));
+        let plate = used.iter().filter_map(tall).map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
+        Tabs::starting(plate, loops.map(|r| outline_length(&r.outer)).fold(0.0, f64::max))
+    };
     match strategy {
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
@@ -759,15 +764,15 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
         }
         Strategy::Contour2d { edges, side, open_chain: false, .. } if !edges.is_empty() => {
             let read = edge_loops(st, bodies, frame, edges, true).ok()?;
-            let tall = |id: &String| st.body(id).and_then(|b| span(b.edge_points().iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))));
-            let plate = read.used.iter().filter_map(tall).map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
-            let outline = read.loops.iter().map(|(r, _, _)| outline_length(&r.outer)).fold(0.0, f64::max);
-            tabs = Some(Tabs::starting(plate, outline));
+            tabs = Some(starting_tabs(&read.used, &mut read.loops.iter().map(|(r, _, _)| r)));
             areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
         }
         // Whole loops picked with Open chain on are cut round, each on its own air side.
         Strategy::Contour2d { edges, side, open_chain: true, .. } if !edges.is_empty() => {
             let read = edge_chains(st, bodies, frame, edges, *side, None).ok()?;
+            if !(read.closed.is_empty() && read.closed_openings.is_empty()) {
+                tabs = Some(starting_tabs(&read.used, &mut read.closed.iter().chain(&read.closed_openings)));
+            }
             let round = if *side == Side::On { Side::On } else { Side::Outside };
             areas.extend(read.closed.into_iter().map(|r| (r, round, None)));
             areas.extend(read.closed_openings.into_iter().map(|r| (r, Side::Inside, None)));
