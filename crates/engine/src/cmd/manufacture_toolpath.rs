@@ -4192,7 +4192,7 @@ impl ShownRole {
 /// move's own [`Move::shown_role`](solidcraft_doc::manufacture::model::Move::shown_role) (what the
 /// strategy tagged, else worked out from the move); `rapid` when the drawing made it a rapid (a
 /// cycle's moves to and from its R plane are, and stay the cycle's colour).
-fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64; 3]) -> ShownRole {
+pub(super) fn piece_role(m: &solidcraft_doc::manufacture::model::Move, rapid: bool, a: [f64; 3]) -> ShownRole {
     use solidcraft_doc::manufacture::model::ShownMove;
     match m.shown_role(a) {
         ShownMove::Drill => ShownRole::Cycle,

@@ -1806,7 +1806,9 @@ pub struct Frame {
 pub struct PlayLayer {
     /// The tool, opaque, in [`GpuScene::tris`], and the machine, see-through, in
     /// [`GpuScene::trans`]. The model hides them, and the tool hides what is behind it: the
-    /// stock's skin and the lines on top (a toolpath, the stock's edges) too.
+    /// stock's skin and the lines on top (a toolpath, the stock's edges) too. The lines just behind
+    /// the tool, which change with it, are its own, in [`GpuScene::overlay`] and
+    /// [`GpuScene::dashed`].
     pub tool_key: u64,
     pub tool_slot: SceneSlot,
     /// The stock as cut so far: its faces in [`GpuScene::skin`] and its edges in
@@ -6698,15 +6700,19 @@ impl Renderer {
                     Some(a) => a.overlay.iter().for_each(|p| lines(pass, p, b)),
                     None => lines(pass, &res.overlay, b),
                 };
+                let dashes = |pass: &mut wgpu::RenderPass<'static>, b: &Option<Batch>| match around {
+                    Some(a) => a.dashed.iter().for_each(|p| lines(pass, p, b)),
+                    None => lines(pass, &res.dashed, b),
+                };
                 skins(pass, &m.skin);
                 over(pass, &m.overlays);
-                match around {
-                    Some(a) => a.dashed.iter().for_each(|p| lines(pass, p, &m.dashed)),
-                    None => lines(pass, &res.dashed, &m.dashed),
-                }
+                dashes(pass, &m.dashed);
                 pass.set_bind_group(0, scene_bind(&play.stock, &res.bind), &[]);
                 skins(pass, &play.stock.skin);
                 over(pass, &play.stock.overlays);
+                pass.set_bind_group(0, scene_bind(&play.tool, &res.bind), &[]);
+                over(pass, &play.tool.overlays);
+                dashes(pass, &play.tool.dashed);
             }
         }
         if let Some(mv) = moving {

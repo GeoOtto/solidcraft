@@ -3203,7 +3203,7 @@ pub(crate) fn form_buttons(
 
 #[cfg(test)]
 #[path = "manufacture_window_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 /// The operation types the right-click menu offers: the ribbon's own buttons on the MANUFACTURE
 /// tab that open an operation form, in the ribbon's order, so a type added to the ribbon is in the
