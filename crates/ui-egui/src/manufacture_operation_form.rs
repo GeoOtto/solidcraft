@@ -76,6 +76,8 @@ impl StrategyChoice {
         matches!(self, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d)
     }
 
+    /// Every type (tests).
+    #[cfg(test)]
     pub(crate) const ALL: &[StrategyChoice] = &[
         StrategyChoice::Probe,
         StrategyChoice::Face,

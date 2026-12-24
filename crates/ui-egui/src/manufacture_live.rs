@@ -57,7 +57,7 @@ impl Live {
     }
 
     /// The line over the form's buttons: how far its toolpath has got while it is made, why it
-    /// could not be, what to check on it, or how long it took. `None` while there is nothing to say.
+    /// could not be, or what to check on it. `None` while there is nothing to say.
     pub(crate) fn checks(&self, doc: &Document) -> Option<Checks> {
         if let Some(job) = &self.job {
             let f = job.at.lock().map(|f| *f).unwrap_or(0.0);
@@ -87,7 +87,7 @@ impl Live {
         }
         let items: Vec<String> = found.into_iter().map(|(w, n)| if n > 1 { format!("{w} (x{n})") } else { w }).collect();
         let line = match items.len() {
-            0 => tr!("ui.cam.generated_in", time = &crate::manufacture_toolpath_view::time_text(path.generate_time_s)).to_string(),
+            0 => return None,
             1 => tr!("ui.cam_op_check_one").to_string(),
             n => tr!("ui.cam_op_check_many", count = &n.to_string()).to_string(),
         };

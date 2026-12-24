@@ -1,5 +1,6 @@
 //! The one-page operation form: linked speeds, the type picker and the one-line checks.
 
+use egui::vec2;
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 

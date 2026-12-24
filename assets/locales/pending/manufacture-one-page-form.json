@@ -1,6 +1,5 @@
 {
   "en": {
-    "ui.cam.generated_in": "Generated in {time}",
     "ui.cam_op_about_adaptive": "Roughs pockets and open areas at full depth with a steady, light cut.",
     "ui.cam_op_about_adaptive3d": "Roughs a whole 3D part level by level with a steady, light cut.",
     "ui.cam_op_about_bore": "Opens a hole or turns a boss to size with an end mill going around it. Also called helical or circle mill.",
@@ -59,7 +58,6 @@
     "ui.cam_op_tip_surface": "How fast the cutting edge moves past the metal. Typing it works out the spindle speed for this tool's diameter."
   },
   "ar": {
-    "ui.cam.generated_in": "تم التوليد في {time}",
     "ui.cam_op_about_adaptive": "يخشّن الجيوب والمناطق المفتوحة بالعمق الكامل بقطع خفيف منتظم.",
     "ui.cam_op_about_adaptive3d": "يخشّن قطعة ثلاثية الأبعاد كاملة مستوى بعد مستوى بقطع خفيف منتظم.",
     "ui.cam_op_about_bore": "يوسّع ثقبًا أو يضبط نتوءًا بمطحنة طرفية تدور حوله. يُسمى أيضًا التفريز الحلزوني.",
@@ -118,7 +116,6 @@
     "ui.cam_op_tip_surface": "سرعة مرور حافة القطع على المعدن. كتابتها تحسب سرعة عمود الدوران لقطر هذه الأداة."
   },
   "de": {
-    "ui.cam.generated_in": "Erzeugt in {time}",
     "ui.cam_op_about_adaptive": "Schruppt Taschen und offene Bereiche in voller Tiefe mit gleichmäßig leichtem Schnitt.",
     "ui.cam_op_about_adaptive3d": "Schruppt ein ganzes 3D-Teil Ebene für Ebene mit gleichmäßig leichtem Schnitt.",
     "ui.cam_op_about_bore": "Bringt eine Bohrung oder einen Zapfen mit einem umlaufenden Schaftfräser auf Maß. Auch Helixfräsen genannt.",
@@ -177,7 +174,6 @@
     "ui.cam_op_tip_surface": "Wie schnell die Schneide am Metall vorbeiläuft. Eine Eingabe berechnet die Drehzahl für diesen Durchmesser."
   },
   "he": {
-    "ui.cam.generated_in": "נוצר תוך {time}",
     "ui.cam_op_about_adaptive": "חיספוס כיסים ואזורים פתוחים בעומק מלא בחיתוך קל ואחיד.",
     "ui.cam_op_about_adaptive3d": "מחספס חלק תלת-ממדי שלם, מפלס אחר מפלס, בחיתוך קל ואחיד.",
     "ui.cam_op_about_bore": "מרחיב חור או מביא בליטה למידה בכרסום היקפי. נקרא גם כרסום לולייני.",
@@ -236,7 +232,6 @@
     "ui.cam_op_tip_surface": "המהירות שבה להב החיתוך עובר על המתכת. הקלדה מחשבת את מהירות הציר לקוטר הכלי."
   },
   "ja": {
-    "ui.cam.generated_in": "生成時間: {time}",
     "ui.cam_op_about_adaptive": "ポケットや開いた部分を、一定の軽い切込みで全深さ荒加工します。",
     "ui.cam_op_about_adaptive3d": "3D部品全体を一定の軽い切込みで段ごとに荒加工します。",
     "ui.cam_op_about_bore": "エンドミルを回して穴やボスを寸法に仕上げます。ヘリカル加工とも言います。",
@@ -295,7 +290,6 @@
     "ui.cam_op_tip_surface": "刃先が金属を通る速さです。入力すると、この工具径の回転数を計算します。"
   },
   "ko": {
-    "ui.cam.generated_in": "생성 시간: {time}",
     "ui.cam_op_about_adaptive": "포켓과 열린 영역을 일정하고 가벼운 절삭으로 전체 깊이까지 황삭합니다.",
     "ui.cam_op_about_adaptive3d": "3D 부품 전체를 일정하고 가벼운 절삭으로 층층이 황삭합니다.",
     "ui.cam_op_about_bore": "엔드밀이 원을 돌며 구멍이나 보스를 치수로 가공합니다. 헬리컬 밀링이라고도 합니다.",
@@ -354,7 +348,6 @@
     "ui.cam_op_tip_surface": "날이 금속을 지나는 속도입니다. 입력하면 이 공구 지름의 회전수를 계산합니다."
   },
   "vi": {
-    "ui.cam.generated_in": "Tạo trong {time}",
     "ui.cam_op_about_adaptive": "Phá thô hốc và vùng hở ở toàn bộ chiều sâu với lát cắt nhẹ, đều.",
     "ui.cam_op_about_adaptive3d": "Phá thô toàn bộ chi tiết 3D theo từng lớp với lát cắt nhẹ, đều.",
     "ui.cam_op_about_bore": "Mở rộng lỗ hoặc phay trụ đúng kích thước bằng dao phay ngón chạy vòng. Còn gọi là phay xoắn ốc.",
@@ -413,7 +406,6 @@
     "ui.cam_op_tip_surface": "Tốc độ lưỡi cắt đi qua kim loại. Nhập vào sẽ tính tốc độ trục chính cho đường kính dao này."
   },
   "zh": {
-    "ui.cam.generated_in": "生成用时：{time}",
     "ui.cam_op_about_adaptive": "以稳定的轻切削全深粗铣型腔和开放区域。",
     "ui.cam_op_about_adaptive3d": "以稳定的轻切削逐层粗铣整个 3D 零件。",
     "ui.cam_op_about_bore": "立铣刀绕圈把孔或凸台加工到尺寸，也叫螺旋铣。",

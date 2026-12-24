@@ -1781,19 +1781,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     )
 }
 
-/// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
+/// Where Save and Cancel go while a form is drawn by [`with_pinned_checks`].
 fn footer_id() -> egui::Id {
     egui::Id::unique("cam_form_footer")
-}
-
-/// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
-/// puts Save and Cancel, so they never move (George, 2026-12-07: "locked to the bottom of the
-/// window").
-///
-/// `error` is why the last Save was refused. It shows in the same strip, over the buttons, so it
-/// is in view wherever the form is scrolled to.
-pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, error: Option<&str>, add: impl FnOnce(&mut egui::Ui)) {
-    with_pinned_checks(ui, salt, false, error, None, add);
 }
 
 /// What a form's bottom strip says over its buttons, on one line; the line keeps its room while
@@ -1809,9 +1799,14 @@ pub(crate) struct Checks {
     pub busy: bool,
 }
 
-/// [`with_pinned_buttons`] with `checks` on one line over the buttons. The things to check open
-/// from it in a list that scrolls, so a long one never pushes the form away or locks it (George,
-/// 2026-12-22). `top` starts it at its top. Returns whether Stop was pressed.
+/// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
+/// puts Save and Cancel, so they never move (George, 2026-12-07: "locked to the bottom of the
+/// window").
+///
+/// `error` is why the last Save was refused. It shows in the same strip, over the buttons, so it
+/// is in view wherever the form is scrolled to. `checks` go on one line there; the things to check
+/// open from it in a list that scrolls, so a long one never pushes the form away or locks it
+/// (George, 2026-12-22). `top` starts the form at its top. Returns whether Stop was pressed.
 pub(crate) fn with_pinned_checks(
     ui: &mut egui::Ui,
     salt: &str,
@@ -1927,7 +1922,7 @@ pub(crate) fn form_buttons(
     error: &mut Option<String>,
 ) -> bool {
     let mut open = true;
-    // Inside [`with_pinned_buttons`] the buttons sit in its bottom strip, not after the fields.
+    // Inside [`with_pinned_checks`] the buttons sit in its bottom strip, not after the fields.
     let pinned = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id()));
     let mut child;
     let ui = match pinned {
