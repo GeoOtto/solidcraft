@@ -114,7 +114,7 @@ fn inside(regions: &[Region2], p: Vec2) -> bool {
 }
 
 /// A box round `s`: its ends, and for an arc its whole circle.
-fn seg_box(s: &Seg2) -> [f64; 4] {
+pub(crate) fn seg_box(s: &Seg2) -> [f64; 4] {
     match *s {
         Seg2::Arc { center, radius, .. } => [center.x - radius, center.y - radius, center.x + radius, center.y + radius],
         _ => {

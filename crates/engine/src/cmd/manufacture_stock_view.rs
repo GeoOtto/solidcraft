@@ -20,7 +20,7 @@ use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 
 use super::manufacture_stock_check::stock_solid;
-use super::manufacture_toolpath::toolpath_of;
+use super::manufacture_toolpath::{is_probing, toolpath_of};
 use crate::Session;
 
 /// The most triangles drawn for a stock; a finer stock is worked out again on a coarser grid.
@@ -133,6 +133,8 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
     for ss in &done.setups {
         for op in &ss.operations {
             match &op.report {
+                // A probe cuts nothing, so the stock lacks nothing of it.
+                Err(_) if mfg.find_operation(&op.operation).is_some_and(|(a, b)| is_probing(&mfg.setups[a].operations[b])) => {}
                 Err(_) => out.push(format!("'{}' could not be followed to its end, so the stock shows only part of its cut", op_name(&op.operation))),
                 Ok(r) => {
                     if let Some(first) = r.left_out.first() {
@@ -209,9 +211,9 @@ pub(crate) fn gather<'a>(
             };
             // An operation nothing could be made for has an empty toolpath saying why
             // (`FindingKind::NotMade`): it cuts nothing, so it is named like one with none.
-            let made = toolpath_of(s, st, &o.id).ok().filter(|(t, _, _)| {
-                !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotMade { .. }))
-            });
+            let made = toolpath_of(s, st, &o.id)
+                .ok()
+                .filter(|(t, _, _)| !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotMade { .. })));
             match made {
                 Some((t, _, _)) => runs.push((t, tool)),
                 // Why it has none is on the operation's own row; here it is said in shop words.

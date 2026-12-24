@@ -132,6 +132,11 @@ const OPEN_WINDOWS: &[OpenWindow] = &[
         open: crate::manufacture_inspect::accessibility_on,
         close: crate::manufacture_inspect::accessibility_off,
     },
+    OpenWindow {
+        commands: &[crate::manufacture_print_rows::PRINT_ROWS],
+        open: crate::manufacture_print_rows::open,
+        close: crate::manufacture_print_rows::close,
+    },
 ];
 
 /// The window of [`OPEN_WINDOWS`] that command `id` opened and that is open now.
@@ -808,6 +813,10 @@ pub(crate) fn file_rows(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     recent.push(Item::sep());
     recent.push(button("clear_recent", tr!(app, "ui.clear_recent"), "delete", None));
     rows.push(Item::submenu("file.open_recent", tr!(app, "ui.open_recent"), "open", recent));
+    // A job's part by its number, from the jobs folder (`manufacture_job`); the browser has none.
+    if !cfg!(target_arch = "wasm32") {
+        rows.push(row("cam.job.find_part", &format!("{}…", tr!(app, "cmd.cam.job.find_part")), "", "open", true));
+    }
     if app.services.browser_files.is_some() {
         rows.push(row("browser_files", tr!(app, "file_menu.browser_files"), "", "open", true));
     }
@@ -1013,7 +1022,7 @@ pub(crate) fn run_file_row(app: &mut SolveApp, id: &str) {
         "document.metadata" => FileAction::Command("document.metadata").run(app),
         "drawing.export" | "drawing.print" => app.start(id),
         "drawing.set" => FileAction::Command("drawing.set").run(app),
-        "pointcloud.insert" | "file.send_to_slicer" | "file.send_to_app" => app.start(id),
+        "pointcloud.insert" | "cam.job.find_part" | "file.send_to_slicer" | "file.send_to_app" => app.start(id),
         "save" => FileAction::Save.run(app),
         "save_as" => FileAction::SaveAs.run(app),
         "package" => crate::dialogs_package::open(app),
@@ -1106,7 +1115,9 @@ pub fn save(app: &mut SolveApp) {
         return;
     }
     if app.session.path.is_none() {
-        save_as(app);
+        if !crate::job_save::save_into_part_folder(app) {
+            save_as(app);
+        }
     } else if app.session.read_only {
         app.set_status(tr!("document.read_only_save"), false);
         save_copy(app);
@@ -1192,7 +1203,7 @@ pub(crate) fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
         app.tree.capture_prompt = Some(crate::browser::save_as_question(name, extension));
         return;
     }
-    let name = format!("{name}.{extension}");
+    let name = crate::job_save::save_as_offer(app, &format!("{name}.{extension}"));
     app.pick_save(&name, &solidcraft_engine::io::formats::DESIGN_SAVE_EXTS, |app, path| {
         // A save under way answers a closing tab when it ends.
         if let Some(path) = path

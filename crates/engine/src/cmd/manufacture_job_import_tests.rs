@@ -167,7 +167,7 @@ fn plate_job(ops: Vec<(&str, &str, Value, Value)>) -> tempfile::TempDir {
         "format": "solidcraft-cam-job/1", "units": "mm", "source": "hand-written test", "model": null,
         "setups": [{ "id": "s1", "name": "OP10", "origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1], "work_offset": "G54",
                      "stock": { "min": [-2, -2, 0], "max": [62, 42, 21] } }],
-        "tools": [tool("em", 1, 10.0), drill], "operations": listed
+        "tools": [tool("em", 1, 10.0), drill, chamfer_mill()], "operations": listed
     });
     std::fs::write(dir.path().join("job.json"), serde_json::to_vec(&job).unwrap()).unwrap();
     dir
@@ -192,16 +192,17 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
             "pocket",
             "em",
             pocket_moves.clone(),
-            json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5,
+            json!({"kind": "pocket2d", "source_type": "2D Pocket", "top": 20, "bottom": 15, "stepdown": 2.5, "feed_height": 5.08,
                    "picks": {"faces": [{"samples": [[20, 20, 15], [12, 28, 15], [29, 11, 15]]}]}}),
         ),
         (
             "contour",
             "em",
             contour_moves,
-            // The plate's top front edge, and a curve that is on nothing.
+            // The plate's top outline, and a loop that is on nothing (whole loops: an open chain
+            // stays an imported toolpath).
             json!({"kind": "contour2d", "top": 20, "bottom": 10, "side": "outside",
-                   "picks": {"edges": [{"kind": "line", "from": [0, 0, 20], "to": [60, 0, 20]}, {"kind": "line", "from": [0, 0, 50], "to": [10, 0, 50]}]}}),
+                   "picks": {"edges": rectangles(&[(0.0, 0.0, 60.0, 40.0, 20.0), (0.0, 0.0, 10.0, 10.0, 50.0)])}}),
         ),
         (
             "drill",
@@ -240,14 +241,17 @@ fn rebuilt_operations_find_their_picks_on_the_exact_model_and_keep_the_original_
     let OperationKind::ThreeAxis(Strategy::Pocket2d { faces, passes, .. }) = &ops[0].kind else { panic!("{:?}", ops[0].kind) };
     assert_eq!(faces, &vec![floor_face(&s)]);
     assert_eq!((passes.top, passes.bottom, passes.stepdown, passes.ramp_angle), (20.0, 15.0, 2.5, None));
+    // A feed height would leave the pocket empty (the strategies refuse one yet): left out, named.
+    assert_eq!(passes.feed_height, None);
+    assert!(ops[0].imported.as_ref().unwrap().gaps.iter().any(|g| g.contains("feed height (0.2000 in above the top) was left out")));
     assert_eq!(ops[0].imported.as_ref().unwrap().source, "hand-written test: 2D Pocket");
     // What the job didn't give is named once.
     assert!(ops[0].imported.as_ref().unwrap().gaps.iter().any(|g| g.contains("default was used for") && g.contains("step-over")));
 
-    // The contour takes the top front edge; the curve that is on nothing is a gap.
+    // The contour takes the top outline; the loop that is on nothing is a gap.
     let OperationKind::ThreeAxis(Strategy::Contour2d { edges, .. }) = &ops[2].kind else { panic!("{:?}", ops[2].kind) };
-    assert_eq!(edges.len(), 1, "{edges:?}");
-    assert!(ops[2].imported.as_ref().unwrap().gaps.iter().any(|g| g == "1 of 2 picked curves are not on this model"));
+    assert_eq!(edges.len(), 4, "{edges:?}");
+    assert!(ops[2].imported.as_ref().unwrap().gaps.iter().any(|g| g == "4 of 8 picked curves are not on this model"));
 
     // The drill takes the hole's wall, not anything wider above it; the drill fits.
     let hole = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 3.0).abs() < 1e-9));
@@ -294,6 +298,64 @@ fn a_rebuilt_cut_deeper_than_the_original_or_a_drill_too_big_for_its_hole_is_nam
     // The hole is 6 across here, 6.5 in the job; the end mill is not a drill, so no fit line.
     assert!(gaps(2).contains("across here") && !gaps(2).contains("does not fit"), "{}", gaps(2));
     assert!(gaps(2).contains("cycle"), "the cycle took Millmold's default: {}", gaps(2));
+}
+
+/// A 1/4 in 90 degree chamfer mill, sharp at the point.
+fn chamfer_mill() -> Value {
+    let mut t = tool("ch", 18, 6.35);
+    t["kind"] = json!("chamfer_mill");
+    t["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    t["tip_diameter"] = json!(0.0);
+    t
+}
+
+#[test]
+fn a_chamfer_is_rebuilt_on_its_picked_top_edges_with_its_width_and_tip_offset() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::{OperationKind, Strategy};
+    let (mut s, _) = plate();
+    // The tool's point 0.2 + 0.76 below the top, its axis 0.76 off the plate's outside edges
+    // (a 0.2 mm edge break with a 90 degree mill).
+    let (d, z) = (0.762, 20.0 - 0.2032 - 0.762);
+    let moves = round(-d, -d, 60.0 + d, 40.0 + d, z);
+    let block = json!({"kind": "chamfer2d", "source_type": "2D Chamfer", "chamfer_width": 0.2032, "tip_offset": 0.762,
+                       "picks": {"edges": rectangle(0.0, 0.0, 60.0, 40.0, 20.0)}});
+    let dir = plate_job(vec![
+        ("chamfer", "ch", moves.clone(), block.clone()),
+        // The end mill has no tip angle: it stays an imported toolpath, and says why.
+        ("flat", "em", moves.clone(), block),
+        // No width: the block is refused when read, and the toolpath stays locked.
+        ("nowidth", "ch", moves, json!({"kind": "chamfer2d", "picks": {"edges": rectangle(0.0, 0.0, 60.0, 40.0, 20.0)}})),
+    ]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(r["rebuilt"].as_array().unwrap().len(), 1, "{r}");
+    let notes = r["notes"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect::<Vec<_>>().join(" | ");
+    assert!(notes.contains("no tip angle"), "{notes}");
+    assert!(notes.contains("chamfer_width"), "{notes}");
+
+    let m = s.doc.manufacture.clone();
+    let ops = &m.setups.last().unwrap().operations;
+    // Rebuilt chamfer, its original (off), then the two left locked.
+    assert_eq!(ops.len(), 4);
+    let OperationKind::ThreeAxis(Strategy::Chamfer2d { edges, width, tip_offset, leads, past_model: true, .. }) = &ops[0].kind else {
+        panic!("{:?}", ops[0].kind)
+    };
+    assert_eq!(edges.len(), 4, "{edges:?}");
+    assert!((width - 0.2032).abs() < 1e-9 && (tip_offset - 0.762).abs() < 1e-9 && leads.is_some());
+    assert!(ops[1].suppressed && locked::locked_of(&ops[1].kind).is_some());
+    let gaps = ops[0].imported.as_ref().unwrap().gaps.join(" | ");
+    // Only the leads took Millmold's default; heights and step-downs don't apply to a chamfer.
+    assert!(gaps.contains("default was used for: leads") && !gaps.contains("step-down") && !gaps.contains("top"), "{gaps}");
+    for o in &ops[2..] {
+        assert!(o.imported.is_none() && !o.suppressed && locked::locked_of(&o.kind).is_some(), "{o:?}");
+    }
+
+    // The rebuilt chamfer generates as a live operation, red until compared.
+    run(&mut s, "cam.operation.generate", json!({"operation": ops[0].id}));
+    let t = run(&mut s, "cam.toolpath", json!({"operation": ops[0].id}));
+    let kinds: Vec<&str> = t["toolpath"]["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap_or("")).collect();
+    assert!(kinds.contains(&"import_not_compared"), "{t}");
+    assert!(t["toolpath"]["moves"].as_array().is_some_and(|m| !m.is_empty()), "{t}");
 }
 
 /// The four lines of a rectangle at height `z`, as picked curves.
@@ -378,6 +440,59 @@ fn a_contour_with_no_side_given_takes_it_from_the_original_toolpath_and_is_never
 }
 
 #[test]
+fn an_open_chain_contour_stays_an_imported_toolpath_and_says_why() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    let (mut s, _) = plate();
+    // The plate's front and back edges only: two open chains, not a loop.
+    let front_and_back = json!([
+        {"kind": "line", "from": [0.0, 0.0, 20.0], "to": [60.0, 0.0, 20.0]},
+        {"kind": "line", "from": [60.0, 40.0, 20.0], "to": [0.0, 40.0, 20.0]}
+    ]);
+    let along = json!([mv("rapid", [-5.0, -5.0, 30.0], 0.0), mv("linear", [-5.0, -5.0, 10.0], 200.0), mv("linear", [65.0, -5.0, 10.0], 600.0)]);
+    let mut block = contour_block(20.0, 10.0, front_and_back);
+    block["side"] = json!("outside");
+    // A whole loop beside it still rebuilds.
+    let mut closed = contour_block(20.0, 10.0, rectangles(&[(0.0, 0.0, 60.0, 40.0, 20.0)]));
+    closed["side"] = json!("outside");
+    let dir = plate_job(vec![("open", "em", along, block), ("closed", "em", round(-5.0, -5.0, 65.0, 45.0, 10.0), closed)]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    assert_eq!(r["rebuilt"].as_array().unwrap().len(), 1, "{r}");
+    let notes: Vec<&str> = r["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
+    assert!(notes.iter().any(|n| n.contains("\"open name\"") && n.contains("open-chain contour is not supported yet")), "{notes:?}");
+}
+
+#[test]
+fn open_chain_ends_are_counted_and_a_full_circle_closes_on_itself() {
+    use crate::cmd::manufacture_rebuild::open_ends;
+    use solidcraft_cam_import::PickCurve;
+    let line = |from: [f64; 3], to: [f64; 3]| PickCurve::Line { from, to };
+    let square = [
+        line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        line([1.0, 0.0, 0.0], [1.0, 1.0, 0.0]),
+        line([1.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+        line([0.0, 1.0, 0.0], [0.0, 0.0, 0.0]),
+    ];
+    assert_eq!(open_ends(&square), 0);
+    assert_eq!(open_ends(&square[..3]), 2);
+    // A side listed twice, the same way or reversed, closes nothing and opens nothing.
+    let doubled = |k: usize, reversed: bool| {
+        let PickCurve::Line { from, to } = square[k] else { panic!("a square has lines") };
+        if reversed { PickCurve::Line { from: to, to: from } } else { PickCurve::Line { from, to } }
+    };
+    for reversed in [false, true] {
+        assert_eq!(open_ends(&[doubled(0, false), doubled(0, reversed)]), 2);
+        let mut chain = square[..3].to_vec();
+        chain.push(doubled(2, reversed));
+        assert_eq!(open_ends(&chain), 2);
+        let mut closed = square.to_vec();
+        closed.push(doubled(1, reversed));
+        assert_eq!(open_ends(&closed), 0);
+    }
+    let circle = PickCurve::Arc { from: [1.0, 0.0, 0.0], to: [1.0, 0.0, 0.0], center: [0.0; 3], normal: [0.0, 0.0, 1.0] };
+    assert_eq!(open_ends(&[circle]), 0);
+}
+
+#[test]
 fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
     use crate::cmd::manufacture_toolpath::tests::plate;
     let (mut s, _) = plate();
@@ -409,6 +524,63 @@ fn a_compare_is_kept_on_the_operation_until_its_cut_changes() {
     kind["passes"]["stepover"] = json!(5.0);
     run(&mut s, "cam.operation.update", json!({"operation": op, "kind": kind}));
     assert!(kinds(&mut s).contains(&"import_not_compared".to_string()));
+}
+
+#[test]
+fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_again_unkeeps_it() {
+    use crate::cmd::manufacture_toolpath::tests::plate;
+    use solidcraft_doc::manufacture::model::ToolKind;
+    let (mut s, _) = plate();
+    let dir = plate_job(vec![
+        // An earlier imported toolpath, kept as it came: a drill down at (50, 30).
+        (
+            "pre",
+            "dr",
+            json!([mv("rapid", [50.0, 30.0, 30.0], 0.0), mv("linear", [50.0, 30.0, 15.0], 100.0), mv("rapid", [50.0, 30.0, 30.0], 0.0)]),
+            Value::Null,
+        ),
+        (
+            "face",
+            "em",
+            json!([mv("rapid", [-6.0, 5.0, 30.0], 0.0), mv("linear", [-6.0, 5.0, 20.0], 200.0), mv("linear", [66.0, 5.0, 20.0], 600.0)]),
+            json!({"kind": "face", "top": 21, "bottom": 20, "stepdown": 1, "stepover": 7}),
+        ),
+    ]);
+    let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
+    let op = r["rebuilt"][0].as_str().unwrap().to_string();
+    let kinds = |s: &mut Session| -> Vec<String> {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        let t = run(s, "cam.toolpath", json!({"operation": op}));
+        t["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str().map(str::to_string)).collect()
+    };
+    run(&mut s, "cam.operation.compare_import", json!({"operation": op}));
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    let c = s.doc.manufacture.setups[si].operations[oi].imported.as_ref().unwrap().compared.clone().unwrap();
+    assert!(c.stock_key.is_some() && c.air_not_known.is_none(), "{c:?}");
+    assert!(!kinds(&mut s).contains(&"import_not_compared".to_string()));
+    // The drill before it changes: its operation is the same, its toolpath is made again.
+    let mut p = (*s.doc.manufacture).clone();
+    let drill = p.tools.iter_mut().find(|t| t.kind == ToolKind::Drill).unwrap();
+    drill.diameter = 8.0;
+    s.doc_mut().manufacture = std::sync::Arc::new(p);
+    // Only reading the toolpath says so too, and makes nothing: the drill still has none.
+    let read = run(&mut s, "cam.toolpath", json!({"operation": op}));
+    let shown: Vec<&str> = read["toolpath"]["findings"].as_array().unwrap().iter().filter_map(|f| f["kind"].as_str()).collect();
+    assert!(shown.contains(&"import_not_compared") && !shown.contains(&"import_cuts_deeper"), "{shown:?}");
+    let before = s.doc.manufacture.setups[si].operations[0].id.clone();
+    assert!(s.execute("cam.toolpath", &json!({"operation": before})).is_err());
+    // A generate whose stop is set makes nothing before it either.
+    let st = s.world_state().unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let stopped = crate::cmd::manufacture_toolpath::toolpath_with(&s, &st, &op, Some(&stop));
+    assert_eq!(stopped.err().as_deref(), Some("stopped"));
+    assert!(crate::cmd::manufacture_toolpath::kept_toolpath(&s, &st, &before).is_none());
+    // Once made, the one before it is the same one at every ask, so its moves are read only once.
+    let made = |s: &Session| crate::cmd::manufacture_toolpath::toolpath_as_made(s, &st, &before, None).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&made(&s), &made(&s)));
+    let after = kinds(&mut s);
+    assert!(after.contains(&"import_not_compared".to_string()), "{after:?}");
+    assert!(!after.iter().any(|k| k == "import_cuts_deeper" || k == "import_leaves_more"), "{after:?}");
 }
 
 /// Fusion migration step 3: a second setup's stock is the first one's in-process stock, pointed

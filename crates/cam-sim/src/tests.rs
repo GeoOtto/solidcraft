@@ -64,7 +64,16 @@ fn line(to: [f64; 3]) -> Move {
     mv(MoveKind::Linear, to, 1000.0)
 }
 fn path(moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 10000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 10000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn near(a: f64, b: f64, tol: f64) -> bool {
@@ -387,6 +396,51 @@ fn a_horizontal_tool_cuts_its_cylinder_out_of_the_side() {
     let removed = s.cut_pose(&Cutter::from_tool(&flat(10.0)).unwrap(), Vec3::new(0.0, 20.0, 15.0), Vec3::X);
     let exact = PI * 25.0 * 20.0;
     assert!((removed - exact).abs() / exact < 0.01, "{removed} vs {exact}");
+}
+
+#[test]
+fn a_leaning_tool_cuts_and_meets_every_column_it_stands_in() {
+    // Cuts and overlaps look only at the band under the leaning tool: the answer is still each
+    // column's own line through the tool, whichever way it leans.
+    let flutes = |k: ToolPart| k == ToolPart::Flutes;
+    for t in [flat(10.0), tool(ToolKind::BallEndMill, 6.0, 3.0, 20.0, 30.0, 6.0)] {
+        let c = Cutter::from_tool(&t).unwrap();
+        for k in 0..48 {
+            let turn = f64::from(k) * std::f64::consts::TAU / 24.0;
+            let lean: f64 = if k % 2 == 0 { 0.9553 } else { 0.3 };
+            let axis = Vec3::new(lean.det_sin() * turn.det_cos(), lean.det_sin() * turn.det_sin(), lean.det_cos());
+            let tip = Vec3::new(50.0 + 0.37 * f64::from(k), 20.0 - 0.21 * f64::from(k), 14.0);
+            let mut s = block();
+            // Uneven material: an earlier upright cut.
+            s.cut_pose(&c, Vec3::new(55.0, 18.0, 16.0), Vec3::Z);
+            let (nx, ny) = s.dims();
+            let before = s.clone();
+            let deepest = s.overlap(&c, tip, axis, flutes);
+            let removed = s.cut_pose(&c, tip, axis);
+            let (mut most, mut taken) = (0.0f64, 0.0);
+            for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                let (x, y) = before.center(i, j);
+                let mut cut = Vec::new();
+                c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut cut);
+                let held: f64 = before.column(i, j).iter().map(|(a, b)| b - a).sum();
+                let left: f64 = s.column(i, j).iter().map(|(a, b)| b - a).sum();
+                // Halfway up each piece left, no cut may reach.
+                for &(a, b) in s.column(i, j) {
+                    let mid = (a + b) / 2.0;
+                    assert!(!cut.iter().any(|&(p, q)| p < mid && mid < q), "{k}: column {i}, {j} keeps {a}..{b} inside {cut:?}");
+                }
+                for &(p, q) in &cut {
+                    for &(a, b) in before.column(i, j) {
+                        most = most.max(q.min(b) - p.max(a));
+                    }
+                }
+                taken += held - left;
+            }
+            assert!(near(deepest.unwrap_or(0.0), most, 1e-9), "{k}: {deepest:?} for {most}");
+            // Each column stands for a 0.5 × 0.5 mm square.
+            assert!(taken > 1.0 && near(removed, taken * 0.25, 1e-6 * taken), "{k}: {taken} {removed}");
+        }
+    }
 }
 
 #[test]
@@ -767,6 +821,7 @@ fn three_axis_machine() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        table: None,
     }
 }
 
@@ -1447,6 +1502,24 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
     assert!(stock.view(&tilted).top_at(0.0, 0.0).is_err());
 }
 
+/// Over a tool's disc, not its bounding square (Verify Vera, 2026-12-10): beside the block's
+/// corner, on its diagonal, the material 5 away is read by a disc of 5 / 0.99 and not by one of
+/// 5 / 1.2 (whose square would reach it, 1.41 × its radius away).
+#[test]
+fn the_height_near_a_point_reads_the_tools_disc_not_its_square() {
+    let stock = InProcessStock { dexels: block(), frame: Rigid3::IDENTITY };
+    let v = stock.view(&Rigid3::IDENTITY);
+    // The corner column's grown square reaches the block's corner (0, 0) exactly.
+    let s = 5.0 / std::f64::consts::SQRT_2;
+    assert_eq!(v.top_near(-s, -s, 5.0 / 1.2).unwrap(), None, "a column at 1.2 r on the diagonal is read");
+    let t = v.top_near(-s, -s, 5.0 / 0.99).unwrap().unwrap();
+    assert!((20.0..=20.0 + 1e-9).contains(&t), "{t}");
+    // Along an edge the disc and the square agree: 5 straight out is read by 5, not by 4.9.
+    assert!(v.top_near(50.0, -5.0, 5.0).unwrap().is_some());
+    assert_eq!(v.top_near(50.0, -5.0, 4.9).unwrap(), None);
+    assert!(v.top_near(0.0, 0.0, -1.0).is_err() && v.top_near(0.0, 0.0, f64::NAN).is_err());
+}
+
 #[test]
 fn eroded_flutes_are_the_tools_exact_inward_offset() {
     let d = 1.0;
@@ -1547,6 +1620,20 @@ fn a_fin_thinner_than_a_cell_is_kept_by_the_conservative_stock() {
     assert!(vol < 60_000.0 + 4.0 * 1000.0 + 2.0 * 1000.0, "{vol}");
     // The findings are still made, with the whole tool.
     assert!(cons.operation("op1", "b").unwrap().report.is_ok());
+}
+
+#[test]
+fn compensation_markers_are_skipped_but_must_be_well_placed() {
+    use solidcraft_cam_model::CompSide;
+    let mk = |side| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [99.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let lin = |x: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [x, 0.0, 0.0], axis: [0.0, 0.0, 1.0], feed: 100.0 };
+    // The markers' own points mean nothing: the spans are the lines alone.
+    let good = path(vec![lin(0.0), mk(Some(CompSide::Left)), lin(5.0), lin(10.0), mk(None), lin(15.0)]);
+    let s = motion::spans(&good, None, 0.01).unwrap();
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert!(s.iter().all(|s| s.from.y == 0.0 && s.to.y == 0.0), "{s:?}");
+    let lone = path(vec![lin(0.0), mk(None), lin(5.0)]);
+    assert!(motion::spans(&lone, None, 0.01).is_err());
 }
 
 /// The widest radius any piece of `c` has at height `h` (0 outside the tool).
@@ -2525,7 +2612,9 @@ fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work(
         assert!(!full.events.is_empty(), "the passes inside the block gouge ({leave})");
         assert_eq!(quick.events, full.events, "stock to leave {leave}");
         eprintln!("{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
-        assert!(quick.cells_searched * 2 < full.cells_searched, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
+        // (The shank and holder are searched only to the tolerance either way, so the saving is
+        // the flutes' alone.)
+        assert!(quick.cells_searched * 3 < full.cells_searched * 2, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
     }
 }
 
@@ -2863,7 +2952,8 @@ fn a_pose_along_a_wall_at_the_stock_to_leave_is_cleared_whole_and_one_into_it_st
     let full = check_part(&along(53.5), &mill, Some(&part), None, &measured).unwrap();
     assert!(full.events.is_empty(), "{:?}", full.events);
     eprintln!("along the wall: {} cells gouges only, {} measuring clearance", touching.cells_searched, full.cells_searched);
-    assert!(touching.cells_searched * 4 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
+    // (The shank is searched only to the tolerance either way: the saving is the flutes'.)
+    assert!(touching.cells_searched * 2 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
     let into = check_part(&along(53.48), &mill, Some(&part), None, &gouges_only).unwrap();
     let into_full = check_part(&along(53.48), &mill, Some(&part), None, &measured).unwrap();
     assert!(!into.events.is_empty(), "0.02 into the stock to leave gouges");
@@ -3307,4 +3397,280 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
     let mut cut_short = run_ends(&runs, &[], &opts, &|| false).unwrap();
     cut_short.setups[0].operations.pop();
     assert!(refused(&cut_short));
+}
+
+// ---- A 2D chamfer checked against the part less the chamfer asked for ----
+
+/// A 1/4 in 90° chamfer mill.
+fn chamfer_mill() -> Tool {
+    let mut t = tool(ToolKind::ChamferMill, 6.35, 0.0, 10.0, 30.0, 6.35);
+    t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+    t
+}
+
+/// The MD995101S chamfer (the coordinator, 2026-12-22): 0.010 in wide, the tip 0.040 in below the
+/// wall leg, so the tip runs 1.27 mm under the top and the axis 1.016 mm off the edge.
+const CHAMFER_W: f64 = 0.254;
+const CHAMFER_TIP: f64 = 1.016;
+
+/// The chamfer mill along the block's y = 0 wall (top Z20), `extra` deeper than asked.
+fn chamfer_pass(extra: f64) -> Toolpath {
+    let (y, z) = (-CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP - extra);
+    path(vec![rapid([-10.0, y, 30.0]), rapid([-10.0, y, z]), line([60.0, y, z]), rapid([60.0, y, 30.0])])
+}
+
+fn gouges(r: &PartReport) -> Vec<f64> {
+    r.events.iter().filter(|e| e.kind == EventKind::Gouge).map(|e| e.depth).collect()
+}
+
+#[test]
+fn a_chamfer_on_a_sharp_edge_is_a_gouge_only_past_the_chamfer_asked_for() {
+    let opts = PartCheckOptions::default();
+    let block = part_block();
+    let outline = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
+    // Against the part as modelled (no chamfer on it): the cone is half the leg into both faces.
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&block), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| near(*d, CHAMFER_W / 2.0, 0.01)), "{g:?}");
+    // Against the part less the chamfer asked for: clear.
+    let asked = EdgeChamfer::new(std::slice::from_ref(&outline), &[], 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &block, cut: &asked };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&r).is_empty(), "{:?}", r.events);
+    // 0.1 mm deeper than asked: a gouge, about 0.1 / √2 square to the chamfer.
+    let r = check_part(&chamfer_pass(0.1), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| near(*d, 0.1 / std::f64::consts::SQRT_2, 0.01)), "{g:?}");
+    // Cut at twice the width asked for (the tip one width lower): still a gouge, w / √2 deep in
+    // the middle of the deeper chamfer (Theo, 2026-12-22).
+    let r = check_part(&chamfer_pass(CHAMFER_W), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| near(*d, CHAMFER_W / std::f64::consts::SQRT_2, 0.01)), "{g:?}");
+    // Asked for on a hole's edge only: the outside edge is still a gouge.
+    let hole = Region2 { outer: Loop2::circle(Vec2::new(25.0, 15.0), 5.0), holes: vec![] };
+    let elsewhere = EdgeChamfer::new(&[], std::slice::from_ref(&hole), 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &block, cut: &elsewhere };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(!gouges(&r).is_empty());
+}
+
+#[test]
+fn a_chamfer_tip_on_a_floor_beside_the_wall_is_still_a_gouge() {
+    let opts = PartCheckOptions::default();
+    // A step 1.1 mm under the top, 10 mm out from the y = 0 wall: the tip (1.27 under the top)
+    // goes 0.17 into its floor (found to within the search's resolution).
+    let wall = Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![] };
+    let step = Region2 { outer: rect(-20.0, -10.0, 70.0, 0.0), holes: vec![] };
+    let part = Union(vec![Box::new(Prism::new(&wall, 0.0, 20.0).unwrap()), Box::new(Prism::new(&step, 0.0, 18.9).unwrap())]);
+    let asked = EdgeChamfer::new(std::slice::from_ref(&wall), &[], 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    let less = Less { solid: &part, cut: &asked };
+    let r = check_part(&chamfer_pass(0.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    let g = gouges(&r);
+    assert!(g.iter().any(|d| (0.17 - opts.resolution..=0.17 + 1e-9).contains(d)), "{g:?}");
+}
+
+#[test]
+fn a_hole_edge_chamfered_from_inside_is_clear_and_the_chamfer_is_measured_exactly() {
+    let opts = PartCheckOptions::default();
+    let hole = Loop2::circle(Vec2::new(25.0, 15.0), 5.0);
+    let plate = Prism::new(&Region2 { outer: rect(0.0, 0.0, 50.0, 30.0), holes: vec![hole.clone()] }, 0.0, 20.0).unwrap();
+    let opening = Region2 { outer: hole, holes: vec![] };
+    let asked = EdgeChamfer::new(&[], std::slice::from_ref(&opening), 20.0, CHAMFER_W, CHAMFER_W).unwrap();
+    // Exact: on the chamfer's line 0, a point a quarter of the leg in from both faces a quarter
+    // of the leg inside it, the wall below it and the top beyond it outside.
+    let r = 5.0;
+    let at = |into: f64, below: f64| asked.signed_distance(Vec3::new(25.0 + r + into, 15.0, 20.0 - below)).unwrap();
+    assert!(near(at(CHAMFER_W / 2.0, CHAMFER_W / 2.0), 0.0, 1e-12));
+    assert!(near(at(CHAMFER_W / 4.0, CHAMFER_W / 4.0), -CHAMFER_W / 4.0, 1e-12));
+    assert!(at(0.0, CHAMFER_W + 0.1) > 0.0);
+    assert!(at(CHAMFER_W + 0.1, 0.0) > 0.0);
+    assert!(at(-1.0, 0.0) > 0.0, "the hole itself is not chamfer");
+    // A round of the same size takes off less: the corner, not the chamfer's middle.
+    let round = EdgeChamfer::rounded(&[], std::slice::from_ref(&opening), 20.0, CHAMFER_W).unwrap();
+    let on = |into: f64, below: f64| round.signed_distance(Vec3::new(25.0 + r + into, 15.0, 20.0 - below)).unwrap();
+    let k = CHAMFER_W * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    assert!(near(on(k, k), 0.0, 1e-12), "on the round's middle");
+    assert!(on(k * 0.5, k * 0.5) < 0.0 && on(CHAMFER_W / 2.0, CHAMFER_W / 2.0) > 0.0);
+    assert!(on(3.0 * CHAMFER_W, 3.0 * CHAMFER_W) > 0.0, "deep in the material is not the round");
+    // The tool round the hole, centre 1.016 inside the edge: clear against the plate less it.
+    let (rc, z) = (r - CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
+    let mut moves = vec![rapid([25.0 + rc, 15.0, 30.0]), rapid([25.0 + rc, 15.0, z])];
+    for k in 1..=360 {
+        let a = (k as f64).to_radians();
+        moves.push(line([25.0 + rc * a.det_cos(), 15.0 + rc * a.det_sin(), z]));
+    }
+    moves.push(rapid([25.0 + rc, 15.0, 30.0]));
+    let less = Less { solid: &plate, cut: &asked };
+    let report = check_part(&path(moves.clone()), &chamfer_mill(), Some(&less), None, &opts).unwrap();
+    assert!(gouges(&report).is_empty(), "{:?}", report.events);
+    let report = check_part(&path(moves), &chamfer_mill(), Some(&plate), None, &opts).unwrap();
+    assert!(!gouges(&report).is_empty());
+}
+
+/// The minimum of a convex function on `lo..=hi` by golden-section search.
+fn golden_min_reference(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
+    const G: f64 = 0.618_033_988_749_894_8;
+    let (mut a, mut b) = (lo, hi);
+    let mut c = b - G * (b - a);
+    let mut d = a + G * (b - a);
+    let (mut fc, mut fd) = (f(c), f(d));
+    for _ in 0..60 {
+        if (b - a).abs() < 1e-12 {
+            break;
+        }
+        if fc < fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - G * (b - a);
+            fc = f(c);
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + G * (b - a);
+            fd = f(d);
+        }
+    }
+    (a + b) / 2.0
+}
+
+/// The bottom of a vertical tool's sweep along a sloped line (cut_vertical) is the lowest of a
+/// few candidate points, never above the golden-section search it replaced or any of 4,000
+/// samples along the line, for every tool shape that widens (Sam's 3D speed measure
+/// 2026-12-21). Every candidate is a real height of the sweep, so it is never below either.
+#[test]
+fn a_vertical_sweeps_bottom_is_the_lowest_candidate_point() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 25.0, 40.0, 12.7),
+        tool(ToolKind::ChamferMill, 6.35, 0.0, 3.2, 20.0, 6.35),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let mut rng = Lcg(7);
+    let mut candidates = Vec::new();
+    for t in &tools {
+        let Ok(c) = Cutter::from_tool(t) else { continue };
+        if !c.flutes_widen() {
+            continue;
+        }
+        let radius = c.max_radius(|k| k == ToolPart::Flutes);
+        let flute = c.flute_length();
+        let profile = c.bottom_profile();
+        // The profile answers the cutter's own bottom, to the last bit, at every distance.
+        for k in 0..=20_000 {
+            let d = radius * 1.01 * k as f64 / 20_000.0;
+            assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+        }
+        for st in &profile {
+            for d in [st.from, st.to, st.to + 1e-13, st.to - 1e-13] {
+                assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+            }
+        }
+        for _ in 0..400 {
+            // A line `p` from the axis, the column's reach ±√(R² - p²) along it, a slope.
+            let p = rng.range(0.0, radius * 0.999);
+            let reach = (radius * radius - p * p).sqrt();
+            let (u0, u1) = (rng.range(-reach, reach), rng.range(-reach, reach));
+            let (u0, u1) = (u0.min(u1), u0.max(u1));
+            let s = [0.0, rng.range(-0.2, 0.2), rng.range(-3.0, 3.0), rng.range(-40.0, 40.0)][(rng.next() * 4.0) as usize % 4];
+            let f = |u: f64| s * u + c.flute_bottom(p.det_hypot(u).min(radius)).unwrap_or(flute);
+            candidates.clear();
+            crate::cutter::sweep_low_candidates(&profile, p, s, &mut candidates);
+            // A few points, however many pieces the corner is made of.
+            assert!(candidates.len() <= 3, "{:?}: {} candidates", t.kind, candidates.len());
+            let mut low = f(u0).min(f(u1));
+            for &u in &candidates {
+                if u > u0 && u < u1 {
+                    low = low.min(f(u));
+                }
+            }
+            let golden = f(golden_min_reference(f, u0, u1));
+            let sampled = (0..=4000).map(|k| f(u0 + (u1 - u0) * k as f64 / 4000.0)).fold(f64::INFINITY, f64::min);
+            assert!(
+                low <= golden + 1e-9 && low <= sampled + 1e-9,
+                "{:?}: p {p} s {s} u {u0}..{u1}: {low} vs golden {golden}, sampled {sampled}",
+                t.kind
+            );
+        }
+    }
+}
+
+/// A setup turned over cuts the stock with the tool pointing up from below: the same sweep as
+/// straight down, upside down, to the last bit, and what a tool stepped finely along the same
+/// lines takes (SurfCAM row 215, 2026-12-23: the stock of a flipped bar took 113 s stepped).
+#[test]
+fn a_cut_from_below_is_the_cut_from_above_upside_down() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 6.0, 40.0, 12.7),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let up = Vec3::Z;
+    let down = Vec3::new(0.0, 0.0, -1.0);
+    let turned = |v: Vec3| Vec3::new(v.x, v.y, -v.z);
+    let line = |from: Vec3, to: Vec3, axis: Vec3| crate::motion::Span {
+        move_index: 0,
+        from,
+        to,
+        axis_from: axis,
+        axis_to: axis,
+        rapid: false,
+        feed: 1000.0,
+    };
+    let mut rng = Lcg(11);
+    for t in &tools {
+        let c = Cutter::from_tool(t).unwrap();
+        assert!(c.flutes_widen(), "{:?}", t.kind);
+        let block = DexelStock::boxed([0.0, 0.0, -20.0], [40.0, 30.0, 0.0], 0.5).unwrap();
+        let mut above = block.clone();
+        let mut below = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+        let mut at = Vec3::new(5.0, 5.0, -3.0);
+        for k in 0..60 {
+            let to = Vec3::new(rng.range(-5.0, 45.0), rng.range(-5.0, 35.0), rng.range(-14.0, 2.0));
+            // Level, sloped, straight down and standing still.
+            let to = match k % 4 {
+                0 => Vec3::new(to.x, to.y, at.z),
+                1 => Vec3::new(at.x, at.y, to.z),
+                2 if k % 8 == 2 => at,
+                _ => to,
+            };
+            let part = |_: ToolPart| true;
+            assert_eq!(above.overlap(&c, to, up, part), below.overlap(&c, turned(to), down, part), "{:?} pose {k}", t.kind);
+            let (span, flipped) = (line(at, to, up), line(turned(at), turned(to), down));
+            let (took, took_below) = (above.cut_span(&c, &span), below.cut_span(&c, &flipped));
+            assert!(near(took, took_below, 1e-6), "{:?} cut {k}: {took} vs {took_below}", t.kind);
+            // Stepped finely from below, one cut on its own: never more than the sweep takes,
+            // and all of it but the slivers between the steps.
+            if k % 10 < 4 {
+                let fresh = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+                let (mut swept, mut stepped) = (fresh.clone(), fresh);
+                swept.cut_span(&c, &flipped);
+                let n = 1500;
+                for i in 0..=n {
+                    stepped.cut_pose(&c, flipped.at(i as f64 / n as f64).tip, down);
+                }
+                let (nx, ny) = swept.dims();
+                for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                    let long = |s: &DexelStock| s.column(i, j).iter().map(|(a, b)| b - a).sum::<f64>();
+                    let more = long(&stepped) - long(&swept);
+                    assert!((-1e-6..0.6).contains(&more), "{:?} cut {k} column {i},{j}: {more} mm", t.kind);
+                }
+                // On a slope a step stands up to one step's drop off the lowest place, anywhere
+                // over the block's 40 x 30 mm.
+                let drop = (span.to.z - span.from.z).abs() / n as f64 * 40.0 * 30.0;
+                let more = stepped.volume() - swept.volume();
+                assert!(more < 0.5 + drop, "{:?} cut {k}: {more} cubic mm against {drop}", t.kind);
+            }
+            at = to;
+        }
+        assert!(above.volume() < block.volume() * 0.95, "{:?} cut next to nothing", t.kind);
+        let (nx, ny) = above.dims();
+        for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+            let over: Vec<(f64, f64)> = below.column(i, j).iter().rev().map(|&(a, b)| (-b, -a)).collect();
+            assert_eq!(above.column(i, j), &over[..], "{:?} column {i},{j}", t.kind);
+        }
+    }
 }

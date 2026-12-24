@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>NC program</title>
+  <path d="M20 6L44 6A4 4 0 0 1 48 10L48 54A4 4 0 0 1 44 58L20 58A4 4 0 0 1 16 54L16 10A4 4 0 0 1 20 6Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M23 16L41 16L41 25L23 25L23 34L41 34L41 43L23 43L23 50" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

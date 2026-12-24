@@ -5,13 +5,19 @@
 //! (2026-12-07).md`, with Verify Vera's rulings.
 
 use cad_geom::det::DetMath;
-use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_doc::manufacture::model::zero::{self, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
 use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_math::Vec3;
+
+/// Said for a kind of geometry a newer version wrote.
+const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
+
+/// Said for a spot clicked on a face until the engine reads it (plan of 2026-12-21).
+const ON_FACE_NOT_YET: &str = "a spot clicked on a face can not be read in this version yet: pick a corner, a round edge or the face";
 
 use super::manufacture::{from_wcs, stock_box};
 use crate::Session;
@@ -105,6 +111,8 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             }
             Err(format!("no corner or round edge {name:?} on body {:?}", b.name))
         }
+        ZeroGeometry::OnFace { .. } => Err(ON_FACE_NOT_YET.into()),
+        ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
     }
 }
 
@@ -174,6 +182,8 @@ fn on_box(w: &Wcs, min: [f64; 3], max: [f64; 3], geometry: &ZeroGeometry) -> Res
         }
         ZeroGeometry::Point { name } => sides(name, 3).map(|s| ZeroRule::Point(at(s))),
         ZeroGeometry::Axis { .. } => Err("a box stock has no axis: pick its faces, edges or corners".into()),
+        ZeroGeometry::OnFace { .. } => Err(ON_FACE_NOT_YET.into()),
+        ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
     }
 }
 
@@ -212,6 +222,8 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
                 ZeroGeometry::Axis { .. } => Ok(ZeroRule::Line { point: end(false), direction: z }),
                 ZeroGeometry::Point { name } => face(name).map(ZeroRule::Point),
                 ZeroGeometry::Edge { .. } => Err("a round stock has no straight edge: pick its axis or a flat end".into()),
+                ZeroGeometry::OnFace { .. } => Err(ON_FACE_NOT_YET.into()),
+                ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
             }
         }
     }
@@ -272,6 +284,11 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
             } else {
                 Err(format!("fixture {fixture:?} is no longer in this setup"))
             }
+        }
+        // The engine reads these with the per-axis engine change (plan "Zero set axis by axis");
+        // until then they do not resolve, so the zero counts as not checked.
+        ZeroPick::Axes { .. } | ZeroPick::Side { .. } | ZeroPick::Setup { .. } => {
+            Err("a pick for some axes or of another setup can not be read in this version yet".into())
         }
         ZeroPick::Unknown => Err("this pick was made by a newer version and can not be read here".into()),
     }
