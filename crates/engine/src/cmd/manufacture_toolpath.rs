@@ -2273,6 +2273,7 @@ fn geometry(
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
             let depth = passes.bottom + passes.axial_stock_to_leave;
             let mut stays = false;
+            let mut floors_cut_into = 0;
             let mut edges_left: Vec<String> = Vec::new();
             for reference in faces {
                 if names_edge(st, bodies, reference) {
@@ -2321,7 +2322,12 @@ fn geometry(
                                 under / MM_PER_INCH
                             );
                             read_notes.push(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: b.name.clone(), why } });
+                            floors_cut_into += 1;
                         }
+                        let sides = |r: &Region2| match sides(r) {
+                            FloorSides::Open if into.is_some() => FloorSides::CutInto,
+                            sides => sides,
+                        };
                         stays |= from_outside && over && regions.iter().any(|r| walls_beside(frame, b, i, r));
                         g.floor_heights.extend(regions.iter().map(|_| z.filter(|_| into.is_none())));
                         g.floors.extend(regions.iter().map(sides));
@@ -2378,7 +2384,7 @@ fn geometry(
             // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
             // its levels reach.
             // A floor with open sides is run off them up to the same prisms.
-            let open = g.floors.contains(&FloorSides::Open);
+            let open = g.floors.iter().any(|f| f.run_off());
             if (from_outside || open) && !faces.is_empty() {
                 let instead = match open {
                     true => "so its open sides were cut as walls",
@@ -2398,9 +2404,10 @@ fn geometry(
                         Err(e) => read_notes.push(not_kept(name, format!("{name}'s shape could not be read ({e}), {instead}"))),
                     }
                 }
-                // Nothing to say where the part stands: no floor is run off its open sides.
-                if read_notes.iter().any(|f| matches!(f.kind, FindingKind::PartNotKept { .. })) {
-                    for f in g.floors.iter_mut().filter(|f| **f == FloorSides::Open) {
+                // Nothing to say where the part stands: no floor is run off its open sides. A floor
+                // cut into on purpose is said the same way, but the part was read.
+                if read_notes.iter().filter(|f| matches!(f.kind, FindingKind::PartNotKept { .. })).count() > floors_cut_into {
+                    for f in g.floors.iter_mut().filter(|f| f.run_off()) {
                         *f = FloorSides::Closed;
                     }
                 }
@@ -3809,8 +3816,8 @@ struct Entry {
     raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
-    /// The design revision, the fixture library folder and its files it was last found current at.
-    checked: Option<(u64, Option<String>, Option<Arc<Stamps>>)>,
+    /// What it was last found current at.
+    checked: Option<Checked>,
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
@@ -4060,6 +4067,29 @@ impl Files {
     }
 }
 
+/// What an answer that a toolpath is current was worked out from. The model stands beside the
+/// design's revision: a repaired import, or a rebuild taken in, gives other bodies from the same
+/// document, while a view-only change (the active component, a move not captured) keeps it.
+struct Checked {
+    revision: u64,
+    model: std::sync::Weak<ModelState>,
+    folder: Option<String>,
+    stamps: Option<Arc<Stamps>>,
+}
+
+impl Checked {
+    fn now(s: &Session, stamps: Option<Arc<Stamps>>) -> Checked {
+        Checked { revision: s.doc_revision(), model: Arc::downgrade(&s.model.state()), folder: s.cam_fixture_folder.clone(), stamps }
+    }
+
+    fn holds(&self, s: &Session, stamps: &Option<Arc<Stamps>>) -> bool {
+        self.revision == s.doc_revision()
+            && std::ptr::eq(self.model.as_ptr(), Arc::as_ptr(&s.model.state()))
+            && self.folder == s.cam_fixture_folder
+            && same_files(&self.stamps, stamps)
+    }
+}
+
 /// Whether two answers were worked out from the same reading of the files: files found to hold what
 /// they did keep their stamps (`manufacture_fixture_files`).
 fn same_files(a: &Option<Arc<Stamps>>, b: &Option<Arc<Stamps>>) -> bool {
@@ -4070,21 +4100,18 @@ fn same_files(a: &Option<Arc<Stamps>>, b: &Option<Arc<Stamps>>) -> bool {
     }
 }
 
-/// Whether `e` still matches the design as it is now. Remembered on it for this revision and
-/// fixture library folder once `files` were read for them: an answer from the files held before is
+/// Whether `e` still matches the design as it is now. Remembered on it for this revision, model
+/// and fixture library folder once `files` were read for them: an answer from the files held before is
 /// for drawing, and Post never takes it.
 fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry, files: &Files) -> bool {
-    let at = |(revision, folder, stamps): &(u64, Option<String>, Option<Arc<Stamps>>)| {
-        *revision == s.doc_revision() && *folder == s.cam_fixture_folder && same_files(stamps, &files.stamps)
-    };
-    if e.checked.as_ref().is_some_and(at) {
+    if e.checked.as_ref().is_some_and(|c| c.holds(s, &files.stamps)) {
         return true;
     }
     let ok = matches_key(&key_kept(s, &e.operation, files), e)
         && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
         && edits_of(s, &e.operation) == Some(e.edits);
     if ok && files.read {
-        e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone(), files.stamps.clone()));
+        e.checked = Some(Checked::now(s, files.stamps.clone()));
         // Current for the design's own operation (OK saved the draft's values): it is that
         // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
         if !is_draft(s) {
@@ -4804,7 +4831,7 @@ fn made_toolpath(
             edits,
             raw,
             bodies,
-            checked: Some((s.doc_revision(), s.cam_fixture_folder.clone(), files)),
+            checked: Some(Checked::now(s, files)),
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             paths,
