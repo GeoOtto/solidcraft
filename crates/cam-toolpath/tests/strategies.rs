@@ -8481,16 +8481,18 @@ fn a_tool_too_big_for_a_corner_or_a_pocket_is_found() {
         let arc = |c: Vec2, start: f64| Seg2::Arc { center: c, radius: r, start, sweep: PI / 2.0 };
         let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
         region(
-            Loop2 { segs: vec![
-                line(v(r, 0.0), v(w - r, 0.0)),
-                arc(v(w - r, r), -PI / 2.0),
-                line(v(w, r), v(w, h - r)),
-                arc(v(w - r, h - r), 0.0),
-                line(v(w - r, h), v(r, h)),
-                arc(v(r, h - r), PI / 2.0),
-                line(v(0.0, h - r), v(0.0, r)),
-                arc(v(r, r), PI),
-            ] },
+            Loop2 {
+                segs: vec![
+                    line(v(r, 0.0), v(w - r, 0.0)),
+                    arc(v(w - r, r), -PI / 2.0),
+                    line(v(w, r), v(w, h - r)),
+                    arc(v(w - r, h - r), 0.0),
+                    line(v(w - r, h), v(r, h)),
+                    arc(v(r, h - r), PI / 2.0),
+                    line(v(0.0, h - r), v(0.0, r)),
+                    arc(v(r, r), PI),
+                ],
+            },
             vec![],
         )
     };
@@ -8513,7 +8515,20 @@ fn a_tool_too_big_for_a_corner_or_a_pocket_is_found() {
     assert_eq!(inside(&narrow, 6.35, 0.0), ToolFit { shut: Some((1, 9.53)), ..one });
     assert_eq!(inside(&narrow, 4.7, 0.254).shut, Some((1, 9.53)), "it fits only without the stock left");
     // An hourglass: both ends take the tool, the 6 mm between them does not.
-    let pts = [(0.0, 0.0), (20.0, 0.0), (20.0, 7.0), (40.0, 7.0), (40.0, 0.0), (60.0, 0.0), (60.0, 20.0), (40.0, 20.0), (40.0, 13.0), (20.0, 13.0), (20.0, 20.0), (0.0, 20.0)];
+    let pts = [
+        (0.0, 0.0),
+        (20.0, 0.0),
+        (20.0, 7.0),
+        (40.0, 7.0),
+        (40.0, 0.0),
+        (60.0, 0.0),
+        (60.0, 20.0),
+        (40.0, 20.0),
+        (40.0, 13.0),
+        (20.0, 13.0),
+        (20.0, 20.0),
+        (0.0, 20.0),
+    ];
     let glass = region(Loop2::polygon(&pts.map(|(x, y)| v(x, y))), vec![]);
     assert_eq!(inside(&glass, 5.0, 0.0), ToolFit { necked: Some((1, 6.0)), ..sharp(8) });
     assert_eq!(inside(&glass, 2.0, 0.0), sharp(8));
