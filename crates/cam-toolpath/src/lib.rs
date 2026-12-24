@@ -1209,7 +1209,8 @@ fn made<K: Regions>(
                         // never a surprise and Simulate's check knows it was asked for (Verify
                         // Vera): the width past it, and the whole chamfer from the sharp edge.
                         if *modelled > 0.0 && !m.is_empty() {
-                            let at = regions.iter().chain(openings).find_map(|r| r.outer.segs.first().and_then(probe::seg_start));
+                            let outlines = regions.iter().chain(openings).filter_map(|r| r.outer.segs.first());
+                            let at = outlines.chain(chains.iter().filter_map(|c| c.chain.first())).find_map(probe::seg_start);
                             let at = at.map_or([0.0, 0.0, *top], |p| [p.x, p.y, *top]);
                             let kind = match past_model {
                                 true => FindingKind::note(PAST_MODELLED_NOTE, &[*width, whole]),
@@ -2068,7 +2069,7 @@ fn floors_run_off<K: Regions>(
 ) -> Result<FloorsRunOff, ToolpathError> {
     let outline = face::stock_outline(&setup.stock, work_plane).ok();
     let as_picked = |note| FloorsRunOff { regions: geometry.regions.clone(), ran_off: false, outline, note };
-    if !geometry.floors.contains(&FloorSides::Open) {
+    if !geometry.floors.iter().any(|f| f.run_off()) {
         return Ok(as_picked(None));
     }
     // What stands over the depth being cut (the tool's column passes through every height above
