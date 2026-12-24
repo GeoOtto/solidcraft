@@ -8,7 +8,7 @@
 //! many?" for a TYP with no number.
 
 use serde_json::Value;
-use solidcraft_doc::manufacture_print::{MAX_PLACES, PrintAnnotation, PrintFace, PrintPlace, PrintRow};
+use solidcraft_doc::manufacture_print::{MAX_PLACES, PrintAnnotation, PrintCandidate, PrintFace, PrintPlace, PrintRow};
 use solidcraft_kernel::api::record::Vec3;
 use solidcraft_kernel::{Body, EdgeCurveKind, FaceSurface, affine};
 
@@ -184,6 +184,33 @@ fn axis_of(body: &Body, face: usize) -> Option<([f64; 3], [f64; 3])> {
         FaceSurface::Torus { center, axis, .. } => Some((arr(center), arr(axis.into()))),
         _ => None,
     }
+}
+
+/// One place's own size on the model as it is now, mm: its hole's or round's, or the leg of its
+/// chamfer that the row's size is. None when its faces are gone or don't give it.
+pub(super) fn own_size(s: &Session, size: &PrintCandidate, place: &PrintPlace) -> Option<f64> {
+    let st = s.world_state().ok()?;
+    place.faces.iter().find_map(|f| {
+        let b = st.body(&f.body)?;
+        let index = match &f.name {
+            Some(name) => solidcraft_doc::naming::face_names(b).iter().position(|n| n == name)?,
+            None => f.index,
+        };
+        if size.what == "chamfer" {
+            let legs = chamfer_of(&b.body, index)?.legs.map(|(leg, _)| leg);
+            return legs.into_iter().min_by(|x, y| (x - size.size).abs().total_cmp(&(y - size.size).abs()));
+        }
+        let radius = match solidcraft_kernel::face_surface(&b.body, index)? {
+            FaceSurface::Cylinder { radius, .. } => radius,
+            FaceSurface::Torus { minor, .. } if size.what == "radius" => minor,
+            FaceSurface::Cone { .. } => {
+                let rims = edges_of(&b.body, index).into_iter().filter_map(|(p, round)| round.map(|(c, _)| apart(p, c)));
+                rims.reduce(f64::max)?
+            }
+            _ => return None,
+        };
+        Some(if size.what == "radius" { radius } else { 2.0 * radius })
+    })
 }
 
 /// A hole at each centre: its wall faces and the way its open end faces. Two holes from opposite

@@ -429,8 +429,9 @@ fn a_contour_with_no_side_given_takes_it_from_the_original_toolpath_and_is_never
     let m = s.doc.manufacture.clone();
     let ops = &m.setups.last().unwrap().operations;
     let side = |i: usize, loops: usize| match &ops[i].kind {
-        OperationKind::ThreeAxis(Strategy::Contour2d { side, edges, .. }) => {
+        OperationKind::ThreeAxis(Strategy::Contour2d { side, edges, passes, .. }) => {
             assert_eq!(edges.len(), 4 * loops, "{edges:?}");
+            assert_eq!(passes.stepdown, 0.0, "nobody typed one, so it stays left alone");
             *side
         }
         k => panic!("{k:?}"),

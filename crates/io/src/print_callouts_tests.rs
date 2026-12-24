@@ -376,6 +376,40 @@ fn a_views_title_and_its_scale_are_not_a_size() {
 }
 
 #[test]
+fn a_size_on_a_view_titles_line_is_kept() {
+    let sizes = |c: &[Callout]| c.iter().filter(|c| c.kind != CalloutKind::Note).map(|c| (c.kind, c.value, c.count)).collect::<Vec<_>>();
+    let hole = |count| (CalloutKind::Hole, Some(0.25), count);
+    for (title, size, want) in [
+        ("DETAIL C SCALE 2:1", ".250 THRU", hole(None)),
+        ("DETAIL C SCALE 2:1", "4X \u{00D8}.250 THRU", hole(Some(4))),
+        ("SECTION A-A (2 : 1)", "\u{00D8}.250 THRU", hole(None)),
+        ("SCALE 1 : 1", "2.000", (CalloutKind::Dimension, Some(2.0), None)),
+        ("VIEW A ROTATED 90\u{00B0} CCW", "2.000", (CalloutKind::Dimension, Some(2.0), None)),
+    ] {
+        let line = format!("{title} {size}");
+        assert!(is_view_title(title) && !is_view_title(&line), "{line}");
+        // As one piece, along the sheet and up it.
+        for angle in [0.0, 90.0] {
+            let c = read(vec![span(&line, 100.0, 100.0, 3.0, angle)]);
+            assert_eq!((c.len(), sizes(&c)), (2, vec![want]), "{line}: {c:#?}");
+            let (title, size) = if c[0].kind == CalloutKind::Note { (&c[0], &c[1]) } else { (&c[1], &c[0]) };
+            let k = usize::from(angle > 0.0);
+            assert!(title.box_mm[1][k] <= size.box_mm[0][k] + 1e-9, "each where its words are: {c:#?}");
+        }
+        // As two pieces, the size either side of the title.
+        let long = 3.0 * title.chars().count() as f64;
+        for x in [100.0 + long, 100.0 - 0.7 * 3.0 * size.chars().count() as f64] {
+            let c = read(vec![span(title, 100.0, 100.0, 3.0, 0.0), span(size, x, 100.0, 3.0, 0.0)]);
+            assert_eq!((c.len(), sizes(&c)), (2, vec![want]), "{line} at {x}: {c:#?}");
+        }
+    }
+    // A scale printed in pieces is still one title.
+    let pieces = [("DETAIL C", 100.0), ("SCALE", 114.0), (".5", 123.0), (":", 127.5), ("1", 130.5)];
+    let c = read(pieces.iter().map(|(t, x)| span(t, *x, 100.0, 3.0, 0.0)).collect());
+    assert_eq!((c.len(), c[0].kind), (1, CalloutKind::Note), "{c:#?}");
+}
+
+#[test]
 fn title_block_and_border_text_is_not_a_size() {
     let mut spans = vec![span("2.000", 150.0, 150.0, 3.0, 0.0)];
     // A title block in the lower right corner.

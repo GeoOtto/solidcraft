@@ -158,6 +158,9 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
     issue_on(operation, name, e, rapid, units)
 }
 
+/// The kind of a hit of the machine's spindle on the stock.
+pub(crate) const SPINDLE_HITS: &str = "spindle_hits_stock";
+
 /// What a red line of a hit on a rapid starts with, so it stands out from every other.
 pub(crate) const RAPID: &str = "RAPID ";
 
@@ -180,8 +183,11 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         ToolPart::Flutes => "the flutes",
         ToolPart::Shank => "the shank",
         ToolPart::Holder => "the holder",
+        ToolPart::Spindle => "the machine's spindle",
     };
     let (kind, what) = match e.kind {
+        K::RapidIntoStock { part: p @ ToolPart::Spindle } => (SPINDLE_HITS, part(p).to_string()),
+        K::StockCollision { part: p @ ToolPart::Spindle } => (SPINDLE_HITS, format!("{} hits the stock", part(p))),
         K::RapidIntoStock { part: p } => ("rapid_into_stock", part(p).to_string()),
         K::StockCollision { part: p } => ("holder_hits_stock", format!("{} rubs material on a feed move", part(p))),
         K::Gouge => ("gouge", CUTS_IN.to_string()),
@@ -207,7 +213,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         _ => format!("{} deep", length_words(e.depth, units)),
     };
     let into = match kind {
-        "rapid_into_stock" => "through stock",
+        "rapid_into_stock" | SPINDLE_HITS => "through stock",
         "fixture" => "into a fixture",
         _ => "into the part",
     };
@@ -335,6 +341,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let kind_of = |k: &cam_sim::EventKind| match k {
         cam_sim::EventKind::Gouge => 0u8,
         cam_sim::EventKind::PartCollision { .. } => 1,
+        cam_sim::EventKind::FixtureCollision { part: cam_sim::ToolPart::Spindle } => 3,
         _ => 2,
     };
     let mut said = std::collections::BTreeSet::new();
@@ -351,6 +358,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
                 in_cut_skin: false,
+                in_earlier_cut_skin: false,
                 went_in: h.went_in,
             };
             let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
@@ -396,6 +404,10 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             operations.extend(loose.operations.into_iter().map(|op| (op, line.clone())));
             unchecked.push(line);
         }
+    }
+    if let Some(why) = super::manufacture_stock_check::no_spindle(&s.doc.manufacture, setup).filter(|_| !check.spindle_low.is_empty()) {
+        let names: Vec<String> = check.spindle_low.iter().map(|op| name_of(op)).collect();
+        warnings.push(format!("{why}, and a fixture near the tool stands higher than it comes in {}", names.join(", ")));
     }
     if !check.on_exact_faces.is_empty() {
         warnings.push(slow_check_line(&check.on_exact_faces));
@@ -1165,7 +1177,8 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.unchecked_whole = whole;
     out.unchecked.splice(0..0, unchecked);
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
-    let listed: std::collections::BTreeSet<&str> = ["gouge", "part_collision", "fixture", "rapid_into_stock", "holder_hits_stock"].into();
+    let listed: std::collections::BTreeSet<&str> =
+        ["gouge", "part_collision", "fixture", "rapid_into_stock", "holder_hits_stock", SPINDLE_HITS].into();
     let (hit, other): (Vec<_>, Vec<_>) = hits.into_iter().chain(std::mem::take(&mut out.issues)).partition(|i| listed.contains(i.kind.as_str()));
     out.issues = worst_first(hit);
     out.issues.extend(other);

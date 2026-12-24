@@ -537,7 +537,9 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
     let full_depth = (top - bottom).max(MATCH_TOL);
     let stepdown_default = match r.kind {
         // One full-depth pass for a contour or a face unless the tool says otherwise (George, 2026-12-07).
-        RebuildKind::Contour2d | RebuildKind::Face => preset.and_then(|p| p.stepdown).unwrap_or(full_depth),
+        // A contour's is left alone (0), so it is held to the flutes and never read as typed.
+        RebuildKind::Contour2d => preset.and_then(|p| p.stepdown).unwrap_or(0.0),
+        RebuildKind::Face => preset.and_then(|p| p.stepdown).unwrap_or(full_depth),
         _ => preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5),
     };
     let share = if r.kind == RebuildKind::Face { 0.7 } else { 0.4 };

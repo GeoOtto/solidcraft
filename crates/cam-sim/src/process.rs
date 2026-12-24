@@ -18,10 +18,11 @@ use solidcraft_cam_model::{Move, MoveKind, Setup, Stock, Tool, Toolpath, Wcs};
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
-use crate::cutter::Cutter;
+use crate::cutter::{Cutter, SpindleRing};
+use crate::head::{Head, SpindleLow, SpindleShape};
 use crate::motion::spans_through;
 use crate::obstacle::Obstacle;
-use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked, simulate_eroded_from};
+use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked};
 use crate::stock::{DexelStock, First, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
@@ -181,6 +182,10 @@ pub struct ProcessOptions {
     /// ([`snapshot_growth`]).
     #[serde(default)]
     pub grow: f64,
+    /// The spindle of each setup's machine (setup id): checked over the tool, against the stock as
+    /// it is cut, in the setups named here.
+    #[serde(default)]
+    pub spindles: BTreeMap<String, SpindleShape>,
 }
 
 /// The growth ([`ProcessOptions::grow`]) for a stock that becomes a solid body fitted within
@@ -360,6 +365,9 @@ pub struct OperationEnd {
 pub struct SetupEnd {
     pub setup: String,
     pub end: InProcessStock,
+    /// The box its first stock was in (least and greatest corner), in `end`'s frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<(Vec3, Vec3)>,
     pub operations: Vec<OperationEnd>,
 }
 
@@ -583,6 +591,70 @@ fn start_stock_in<'a>(
     }
 }
 
+/// The setup whose own stock `setup`'s comes from, itself for one with its own, and every saw cut
+/// on the way; `None` where a setup between is not among `setups`.
+fn first_setup<'a>(setups: &[SetupRun<'a>], setup: &'a Setup) -> Option<(&'a Setup, Vec<&'a solidcraft_cam_model::SawCut>)> {
+    let mut at = setup;
+    let mut sawn = Vec::new();
+    // No more steps than there are setups: a chain that comes round on itself has no first one.
+    for _ in 0..setups.len() {
+        let Stock::FromSetup { setup: earlier, cuts } = &at.stock else { break };
+        sawn.extend(cuts);
+        at = setups.iter().map(|s| s.setup).find(|s| s.id == *earlier)?;
+    }
+    Some((at, sawn))
+}
+
+/// [`first_certain`] was asked to stop.
+struct Stopped;
+
+/// What was certainly material of the stock that `setup`'s own comes from, through every setup
+/// between, before any toolpath cut it, on the grid of `current`: a box above its dovetail tenon,
+/// round stock and bodies without their padding, and past every saw cut on the way nothing a
+/// blade's width and two cells from it. `None` for a setup with its own stock, for a stock made
+/// bigger ([`ProcessOptions::grow`]) and where it can't be made.
+fn first_certain(
+    setups: &[SetupRun<'_>],
+    setup: &Setup,
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    options: &ProcessOptions,
+    current: &InProcessStock,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<DexelStock>, Stopped> {
+    let Some((at, sawn)) = first_setup(setups, setup) else { return Ok(None) };
+    if std::ptr::eq(at, setup) || options.grow > 0.0 {
+        return Ok(None);
+    }
+    let cell = current.dexels.cell();
+    let Some(from) = certain_stock(at) else { return Ok(None) };
+    let made = match &from.stock {
+        stock @ Stock::Body { .. } => {
+            let name = stock.solid_name().unwrap_or_default();
+            let Some((_, solid)) = bodies.iter().find(|(n, _)| *n == name) else { return Ok(None) };
+            current.dexels.regrown(*solid, &current.frame, cancel)
+        }
+        _ => {
+            let centre = ProcessOptions { cell: Some(cell), model: StockModel::Centre, ..options.clone() };
+            start_stock(&from, &|_| None, bodies, &centre, cancel).map(|s| s.map(|s| s.dexels))
+        }
+    };
+    let mut stock = match made {
+        Ok(Some(stock)) if stock.same_grid(&current.dexels) => stock,
+        Ok(None) => return Err(Stopped),
+        _ => return Ok(None),
+    };
+    let back = current.frame.inverse();
+    for c in sawn {
+        let n = back.vector(Vec3::new(c.normal[0], c.normal[1], c.normal[2]));
+        let Some(u) = n.normalized() else { return Ok(None) };
+        let p = back.point(Vec3::new(c.point[0], c.point[1], c.point[2])) - u * (SAW_KERF + 2.0 * cell);
+        if stock.saw_cut(p, u).is_err() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(stock))
+}
+
 /// How much a body taken as the stock is padded all round over the body itself, mm: a Conservative
 /// stock's columns hold all the material of their cells, and a body is sampled at their centres.
 /// None for the other stocks, whose tops are exact, nor said of one from another setup: some of
@@ -679,14 +751,18 @@ impl Obstacle for Grown<'_> {
 /// Its depth is how much material the tool meets along the stock's Z on the deepest column.
 ///
 /// Only what can be certain is answered, by operation in program order; the rest is left as the
-/// Conservative run has it. Nothing is answered for a setup that starts from an earlier setup's
-/// stock, nor below the top of a dovetail tenon, and the run ends at the first operation that turns
-/// the tool while it cuts (that cut is sampled, which can leave material the tool really took; one
-/// that only stands tilted is cut exactly) or that cannot be simulated, and at the first move that could not be followed. `None` when `cancel` answered.
+/// Conservative run has it. A setup that starts from an earlier setup's stock is given the setups
+/// it comes from in `earlier` ([`Earlier`]): they are taken out of the first one's own stock, in
+/// its own frame, so nothing is read off a grid twice. Nothing is answered without them, nor below
+/// the top of a dovetail tenon, and the run ends at the first operation that turns the tool while
+/// it cuts (that cut is sampled, which can leave material the tool really took; one that only
+/// stands tilted is cut exactly) or that cannot be simulated, and at the first move that could not
+/// be followed. `None` when `cancel` answered.
 ///
 /// # Errors
 /// [`SimError`] for a stock that cannot be made at `cell`, or an `inside` that is not a length.
 pub fn sure_hits(
+    earlier: &mut Earlier<'_>,
     setup: &SetupRun<'_>,
     bodies: &[(&str, &(dyn Obstacle + Sync))],
     cell: f64,
@@ -694,8 +770,8 @@ pub fn sure_hits(
     asked: &BTreeMap<String, BTreeSet<usize>>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<SureHits>, SimError> {
-    let Some(from) = certain_stock(setup.setup) else { return Ok(Some(Vec::new())) };
-    sure_hits_in(setup, &from, bodies, cell, inside, asked, None, cancel)
+    let Some(from) = first_stock(earlier.runs, setup) else { return Ok(Some(Vec::new())) };
+    sure_hits_in(earlier, setup, &from, bodies, cell, inside, asked, None, cancel)
 }
 
 /// Each operation's hits that are certain, by operation in program order.
@@ -723,6 +799,7 @@ const CLOSER_WINDOWS: usize = 8;
 /// # Errors
 /// [`SimError`] for an `inside` that is not a length or a setup that is no frame.
 pub fn sure_hits_closer(
+    earlier: &mut Earlier<'_>,
     setup: &SetupRun<'_>,
     bodies: &[(&str, &(dyn Obstacle + Sync))],
     cell: f64,
@@ -732,9 +809,9 @@ pub fn sure_hits_closer(
 ) -> Result<Option<SureHits>, SimError> {
     crate::finite("inside", inside)?;
     let mut found: BTreeMap<&str, Vec<SimEvent>> = BTreeMap::new();
-    let Some(from) = certain_stock(setup.setup) else { return Ok(Some(Vec::new())) };
+    let Some(from) = first_stock(earlier.runs, setup) else { return Ok(Some(Vec::new())) };
     for (window, closer) in closer_windows(setup, &from, bodies, cell, asked)? {
-        let hits = match sure_hits_in(setup, &from, bodies, closer, inside, asked, Some(&window), cancel) {
+        let hits = match sure_hits_in(earlier, setup, &from, bodies, closer, inside, asked, Some(&window), cancel) {
             Ok(Some(hits)) => hits,
             Ok(None) => return Ok(None),
             Err(_) => continue,
@@ -881,9 +958,101 @@ fn certain_stock(setup: &Setup) -> Option<Setup> {
     Some(from)
 }
 
+/// The stock the chain `earlier` then `setup` starts from ([`certain_stock`]); `None` too where
+/// the setups are not each made from the one before.
+fn first_stock(earlier: &[SetupRun<'_>], setup: &SetupRun<'_>) -> Option<Setup> {
+    let after = earlier.iter().skip(1).chain([setup]);
+    let linked = earlier.iter().zip(after).all(|(a, b)| matches!(&b.setup.stock, Stock::FromSetup { setup, .. } if *setup == a.setup.id));
+    let first = earlier.first().unwrap_or(setup);
+    if linked { certain_stock(first.setup) } else { None }
+}
+
+/// The most work the moves of the earlier setups may be ([`DexelStock::work_of`]) in one second
+/// look, [`sure_hits`] and every window of [`sure_hits_closer`] together: at most about 10 s on 4
+/// cores. A longer job's "may touch" lines stay as they are. Counted, never timed, so the answer
+/// is the same on every computer.
+const MOST_EARLIER_WORK: f64 = 1e9;
+
+/// The setups a setup's stock comes from, for one second look at it ([`sure_hits`], then
+/// [`sure_hits_closer`]): first to run first, with every operation of theirs that cuts. None for a
+/// setup with its own stock.
+#[derive(Debug)]
+pub struct Earlier<'a> {
+    runs: &'a [SetupRun<'a>],
+    /// The work their moves may still be; below 0, nothing more is looked at.
+    left: f64,
+}
+
+impl<'a> Earlier<'a> {
+    /// For one look at the setup after the last of `runs`.
+    #[must_use]
+    pub fn new(runs: &'a [SetupRun<'a>]) -> Earlier<'a> {
+        Earlier::within(runs, MOST_EARLIER_WORK)
+    }
+
+    /// With at most `work` ([`DexelStock::work_of`]) for their moves.
+    pub(crate) fn within(runs: &'a [SetupRun<'a>], work: f64) -> Earlier<'a> {
+        Earlier { runs, left: work }
+    }
+
+    /// What is left of the work.
+    #[cfg(test)]
+    pub(crate) fn left(&self) -> f64 {
+        self.left
+    }
+}
+
+/// How many of their moves are taken out between asking to stop.
+const EARLIER_BATCH: usize = 4096;
+
+/// The width of a saw blade, mm (1/8 in), taken off what is kept beside a saw cut: the side of its
+/// line the blade ran on is not known.
+const SAW_KERF: f64 = 3.175;
+
+/// Takes out of `stock` (of a [`Window`] or whole) all that the setups `earlier` may have, and the
+/// saw cuts on the way to `setup` (Verify Vera, 2026-12-24: every doubt counts as cut away): the
+/// whole tool on every move, rapids too. `false` where that is not known (a toolpath that turns
+/// the tool or can't be followed whole), is too much work ([`Earlier`]) or was stopped:
+/// then nothing is certain.
+fn take_earlier(earlier: &mut Earlier<'_>, setup: &SetupRun<'_>, stock: &mut InProcessStock, cancel: &dyn Fn() -> bool) -> bool {
+    let after = earlier.runs.iter().skip(1).chain([setup]);
+    for (run, next) in earlier.runs.iter().zip(after) {
+        for op in &run.operations {
+            if cancel() {
+                return false;
+            }
+            let Ok(tp) = into_stock(op.toolpath, &run.setup.wcs, &stock.frame) else { return false };
+            let Ok(cutter) = Cutter::from_tool(op.tool) else { return false };
+            let Ok((spans, left_out)) = spans_through(&tp, None, SimOptions::default().chord_tol) else { return false };
+            earlier.left -= stock.dexels.work_of(&cutter, &spans);
+            if !left_out.is_empty() || !(earlier.left >= 0.0) {
+                return false;
+            }
+            for some in spans.chunks(EARLIER_BATCH) {
+                if cancel() || !stock.dexels.take_all(&cutter, some) {
+                    return false;
+                }
+            }
+        }
+        let Stock::FromSetup { cuts, .. } = &next.setup.stock else { return false };
+        let back = stock.frame.inverse();
+        for c in cuts {
+            let n = back.vector(Vec3::new(c.normal[0], c.normal[1], c.normal[2]));
+            let Some(u) = n.normalized() else { return false };
+            // The cells it leaves whole for the sides it only touches are taken too.
+            let p = back.point(Vec3::new(c.point[0], c.point[1], c.point[2])) - u * (SAW_KERF + 2.0 * stock.dexels.cell());
+            if stock.dexels.saw_cut(p, u).is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// [`sure_hits`] on the stock `from` ([`certain_stock`]), of a [`Window`] of it alone.
 #[allow(clippy::too_many_arguments)]
 fn sure_hits_in(
+    earlier: &mut Earlier<'_>,
     setup: &SetupRun<'_>,
     from: &Setup,
     bodies: &[(&str, &(dyn Obstacle + Sync))],
@@ -900,6 +1069,9 @@ fn sure_hits_in(
     };
     let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
     let Some(mut stock) = start_stock_in(from, &|_| None, bodies, &options, window, cancel)? else { return Ok(None) };
+    if !take_earlier(earlier, setup, &mut stock, cancel) {
+        return Ok(if cancel() { None } else { Some(out) });
+    }
     let none = BTreeSet::new();
     for op in setup.operations.iter().take(last + 1) {
         if cancel() {
@@ -911,7 +1083,7 @@ fn sure_hits_in(
             break;
         }
         let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
-        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }));
+        let run = simulate_asked(&tp, op.tool, &mut stock.dexels, &options.sim, Erosion::default(), None, Some(Asked { moves, inside }), None);
         let Ok(report) = run else { break };
         // A move that could not be followed cut nothing here: what comes after it may meet
         // material that move takes away.
@@ -939,6 +1111,28 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
     let m = toolpath_frame(wcs, toolpath)?.then(&stock_frame.inverse());
     let a = |v: Vec3| [v.x, v.y, v.z];
     Ok(Toolpath { work_plane: Some((a(m.shift), a(m.x), a(m.z))), ..toolpath.clone() })
+}
+
+/// Whether the face of a spindle holding `tool` (the top of its holder, or of the tool without one)
+/// comes below the highest of a stock within the box `first` ([`SetupEnd::first`]) of `frame`, along
+/// the tool's axis, anywhere on `toolpath`: only then can a machine's spindle meet it. Which way a
+/// square head is turned over a tilted tool isn't known ([`SpindleLow::square`]).
+///
+/// # Errors
+/// A tool that is not simulated, or a toolpath whose frame or options cannot be followed.
+pub fn spindle_comes_below(
+    (frame, first): (&Rigid3, Option<(Vec3, Vec3)>),
+    wcs: &Wcs,
+    toolpath: &Toolpath,
+    tool: &Tool,
+    options: &SimOptions,
+) -> Result<SpindleLow, SimError> {
+    let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 1.0, radius: 100.0 }], boxes: Vec::new() };
+    let placed = into_stock(toolpath, wcs, frame)?;
+    let head = Head::over(tool, &shape, toolpath, &placed)?;
+    let (spans, _) = spans_through(&placed, options.start, options.chord_tol)?;
+    let Some(stands) = first else { return Ok(SpindleLow { below: false, square: true }) };
+    Ok(SpindleLow { below: spans.iter().any(|s| head.reaches(s, stands)), square: spans.iter().all(|s| head.sweeps(s).is_some()) })
 }
 
 /// Simulates every setup in order and keeps the stock before and after each operation.
@@ -1121,7 +1315,7 @@ fn run_core(
                 if let Some(k) = kept.as_mut() {
                     k.push((start.clone(), Vec::new()));
                 }
-                ends.setups.push(SetupEnd { setup: s.setup.id.clone(), end: start.clone(), operations: Vec::new() });
+                ends.setups.push(SetupEnd { setup: s.setup.id.clone(), first: start.dexels.bounds(), end: start.clone(), operations: Vec::new() });
                 (start, 0)
             }
         };
@@ -1145,6 +1339,20 @@ fn run_core(
         } else {
             None
         };
+        // What was certainly there before any setup it comes from cut it: a wall one of them cut is
+        // no stock that no cut has reached (Verify Vera, 2026-12-24).
+        let certain = if options.model == StockModel::Conservative && s.operations.len() > skip {
+            match first_certain(setups, s.setup, bodies, options, &current, cancel) {
+                Ok(certain) => certain,
+                Err(Stopped) => {
+                    ends.complete = false;
+                    return Ok(ends);
+                }
+            }
+        } else {
+            None
+        };
+        let shaped = first_setup(setups, s.setup).is_none_or(|(at, _)| matches!(at.stock, Stock::Body { .. }));
         for op in s.operations.iter().skip(skip) {
             if cancel() {
                 if let Some(e) = ends.setups.last_mut() {
@@ -1169,8 +1377,9 @@ fn run_core(
                     let origin =
                         if within.is_some() && i == first { again.as_ref().map(|a| &a.dexels) } else { ends.setups.last().map(|e| &e.end.dexels) };
                     let padded = padding(&s.setup.stock, options.model, current.dexels.cell());
-                    let origin = origin.map(|stock| First { stock, padded });
-                    simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
+                    let origin = origin.map(|stock| First { stock, padded, certain: certain.as_ref(), shaped });
+                    let spindle = options.spindles.get(&s.setup.id).map(|shape| Head::over(op.tool, shape, op.toolpath, &tp)).transpose()?;
+                    simulate_asked(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin, None, spindle.as_ref())
                 })
                 .map_err(|e| e.to_string());
             if let Some((_, afters)) = kept.as_mut().and_then(|k| k.last_mut()) {

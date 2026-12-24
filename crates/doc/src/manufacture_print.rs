@@ -166,6 +166,11 @@ pub struct PrintRow {
     /// the print was read again in the other unit (Verify Vera, 2026-12-23).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_units: Option<PrintUnits>,
+    /// Whether the print shows a diameter sign on it (a hole callout counts as one). `false`: a plain
+    /// number taken for a diameter because a round size is what it is nearest, so it may be a
+    /// distance. None on a row read before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_sign: Option<bool>,
     /// How many places a person said it covers, where the print says TYP and gives no number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_said: Option<u32>,
@@ -192,6 +197,11 @@ pub struct PrintPlace {
     pub faces: Vec<PrintFace>,
 }
 
+/// Whether a callout says TYP or TYPICAL.
+pub fn says_typical(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("TYP") || w.eq_ignore_ascii_case("TYPICAL"))
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -208,9 +218,15 @@ impl PrintRow {
 
     /// The print says TYP and gives no number of places, and nobody has said it.
     pub fn count_unknown(&self) -> bool {
-        let typical = |w: &str| w.eq_ignore_ascii_case("TYP") || w.eq_ignore_ascii_case("TYPICAL");
         let one = self.listed.as_ref().map_or(1, |f| f.count).max(self.size.as_ref().map_or(1, |z| z.count)) <= 1;
-        self.count_said.is_none() && one && !self.never_looked_for() && self.text.split(|c: char| !c.is_alphanumeric()).any(typical)
+        self.count_said.is_none() && one && !self.never_looked_for() && says_typical(&self.text)
+    }
+
+    /// A place's number as it is shown everywhere: 24.3, and in two digits from ten places on
+    /// (24.03 to 24.16), so a list sorted by number keeps them in order (ProShop's does).
+    pub fn place_label(&self, sub: u32) -> String {
+        let two = self.places.len() >= 10 || self.places.iter().any(|p| p.sub >= 10);
+        if two { format!("{}.{sub:02}", self.number) } else { format!("{}.{sub}", self.number) }
     }
 
     /// Nothing was found for it because nothing on the model is ever looked for: a note, a GD&T
@@ -274,6 +290,9 @@ pub struct PrintSize {
     /// How many places it applies to (2 for "2X").
     #[serde(default = "one")]
     pub count: u32,
+    /// Measured between faces a person picked: reading the print again measures the same faces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
     /// The sizes of the model it could be, best first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<PrintCandidate>,

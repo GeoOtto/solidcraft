@@ -56,7 +56,41 @@ pub struct StockPicture {
     pub lines: Vec<[[f64; 3]; 2]>,
 }
 
+/// How far inside material a point counts as in it, mm: past what two heights of one cut differ by.
+const IN_MATERIAL: f64 = 1e-3;
+
 impl StockPicture {
+    /// Which of the triangles (still in the stock's own frame, [`DexelStock::picture`]) face where
+    /// `untouched` has material and `stock`, the one drawn, has none: the faces something that ran
+    /// into the stock left. One is such a face when a point just in front of it, at its middle or
+    /// near one of its corners, is in that material.
+    #[must_use]
+    pub fn facing(&self, stock: &DexelStock, untouched: &DexelStock) -> Vec<bool> {
+        let cell = untouched.cell();
+        let inside = |s: &DexelStock, p: [f64; 3]| {
+            let (cell, (x0, y0)) = (s.cell(), s.center(0, 0));
+            let (i, j) = (((p[0] - x0) / cell).round(), ((p[1] - y0) / cell).round());
+            let on = i >= 0.0 && j >= 0.0;
+            on && s.column(i as usize, j as usize).iter().any(|&(a, b)| p[2] > a + IN_MATERIAL && p[2] < b - IN_MATERIAL)
+        };
+        each(&self.triangles, |t| {
+            let p = t.map(|k| self.positions.get(k as usize).copied().unwrap_or_default());
+            let (axis, sign) = facing(p);
+            let middle: [f64; 3] = std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.0);
+            let in_front = |c: [f64; 3]| {
+                // A fifth of the way in from a corner, so it isn't on the edge to the next face.
+                let p: [f64; 3] = std::array::from_fn(|k| c[k] + (middle[k] - c[k]) * 0.2);
+                // Close by too: what was taken off the top can be thin.
+                [cell / 2.0, cell / 20.0].into_iter().any(|off| {
+                    let mut q = p;
+                    q[axis] += sign * off;
+                    inside(untouched, q) && !inside(stock, q)
+                })
+            };
+            in_front(middle) || p.into_iter().any(in_front)
+        })
+    }
+
     /// The picture moved by `frame`.
     #[must_use]
     pub fn moved(mut self, frame: &Rigid3) -> StockPicture {

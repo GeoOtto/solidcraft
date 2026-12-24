@@ -4805,6 +4805,13 @@ impl KeptStock {
         self.runs.iter().map(Vec::len).sum()
     }
 
+    /// Whether it was made as `now` asks, its own setups' spindles alone compared: a chain gone on
+    /// from it has those of the setups after it too.
+    fn same_options(&self, now: &ProcessOptions) -> bool {
+        let rest = |o: &ProcessOptions| ProcessOptions { spindles: Default::default(), ..o.clone() };
+        rest(&self.options) == rest(now) && self.ends.setups.iter().all(|e| self.options.spindles.get(&e.setup) == now.spindles.get(&e.setup))
+    }
+
     /// Whether it is the start of a job of `setups`, `shapes` and `runs`, exactly: its setups
     /// the first of them, each whole and the same; its stock bodies the first of them, the same
     /// shapes; every operation it simulated the same (id, tool, toolpath), all of each setup's
@@ -5019,7 +5026,9 @@ pub(crate) fn kept_process(
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<Arc<ProcessEnds>, String> {
     let mfg = &s.doc.manufacture;
-    let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
+    let setups: Vec<usize> = made.iter().map(|(k, _)| *k).collect();
+    let spindles = super::manufacture_stock_check::spindles(mfg, &setups);
+    let options = ProcessOptions { model: StockModel::Conservative, spindles, ..ProcessOptions::default() };
     // What this stock is made from, whole, for keeping it. A part of it that cannot be written
     // out keeps nothing.
     let from = (|| {
@@ -5068,7 +5077,7 @@ pub(crate) fn kept_process(
         let (i, _) = kept
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.session == s.uid && e.options == options && e.starts(setups, shapes, runs))
+            .filter(|(_, e)| e.session == s.uid && e.same_options(&options) && e.starts(setups, shapes, runs))
             .max_by_key(|(_, e)| e.ran())?;
         // Used now, so the last to be let go.
         let e = kept.remove(i);

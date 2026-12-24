@@ -1475,6 +1475,103 @@ fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
     assert!(holding(&stock_of(&s, &su, vec![shallow])).is_empty());
 }
 
+/// George, 2026-12-24: with a machine picked, its spindle ran into the stock and nothing said so. A
+/// tool 40 mm out of its holder cuts beside a box stock 60 mm deep.
+#[test]
+fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checked() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let (mut s, setup, op) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(solidcraft_cam_kinematics::vf_2ss());
+    let mut su = boxed(&mut s, &setup);
+    su.stock = Stock::Box { min: [-5.0, -5.0, -40.0], max: [45.0, 35.0, 20.0], tenon: None };
+    put_setup(&mut s, &su);
+    // 20 mm off the stock's side, down to 25 mm under the spindle's reach.
+    let down = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [70.0, 15.0, 60.0], 0.0), mv(MoveKind::Linear, [70.0, 15.0, -45.0], 300.0)]);
+    // With no holder on the tool how low a spindle would come isn't known, so nothing is said of it.
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(holding(&found).is_empty() && !found.notes.iter().chain(&found.unchecked).any(|n| n.contains("spindle")), "{found:?}");
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+    let holder = Holder { description: "h".into(), product_id: None, segments };
+    let hold = |s: &mut Session, h: Option<Holder>| std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].holder = h;
+    hold(&mut s, Some(holder.clone()));
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(holding(&found).is_empty() && found.unchecked.is_empty(), "{found:?}");
+    assert!(found.notes.iter().any(|n| n.contains("no machine is picked") && n.contains("spindle")), "{found:?}");
+    // Where the spindle stays over the stock there is nothing to say.
+    let above = stock_of(&s, &su, vec![hand_path(&op)]);
+    assert!(!above.notes.iter().chain(&above.unchecked).any(|n| n.contains("spindle")), "{above:?}");
+    su.machine = Some(s.doc.manufacture.machines[0].id.clone());
+    put_setup(&mut s, &su);
+    // With a machine, a tool with no holder may be in the stock: said, not measured.
+    hold(&mut s, None);
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(holding(&found).is_empty() && found.unchecked.iter().any(|w| w.contains("no holder") && w.contains("spindle")), "{found:?}");
+    // On a holder 10 mm high it comes 15 mm into the stock.
+    hold(&mut s, Some(holder));
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    let hits = holding(&found);
+    assert_eq!(hits.len(), 1, "{found:?}");
+    assert_eq!((hits[0].kind.as_str(), hits[0].move_index, hits[0].may_touch), ("spindle_hits_stock", Some(1), false));
+    assert!(hits[0].message.contains("the machine's spindle hits the stock"), "{found:?}");
+    assert!(hits[0].depth.is_some_and(|d| (d - 15.0).abs() < 0.01), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.contains("is a guess")) && found.unchecked.is_empty(), "{found:?}");
+    // One whose head nobody has measured says its size is a guess.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0] = solidcraft_cam_kinematics::vm_6();
+    su.machine = Some("haas-vm-6".into());
+    put_setup(&mut s, &su);
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(found.notes.iter().any(|n| n.contains("is a guess")) && holding(&found)[0].message.contains("is a guess"), "{found:?}");
+    // A machine whose spindle has no shape: a plain note where it matters, and nothing where it doesn't.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models.clear();
+    let found = stock_of(&s, &su, vec![down]);
+    assert!(holding(&found).is_empty() && found.unchecked.is_empty(), "{found:?}");
+    assert!(found.notes.iter().any(|w| w.contains("has no spindle shape")), "{found:?}");
+    let above = stock_of(&s, &su, vec![hand_path(&op)]);
+    assert!(!above.notes.iter().chain(&above.unchecked).any(|n| n.contains("spindle")), "{above:?}");
+}
+
+/// Verify Vera (2026-12-24): a hit stays red, move for move, when Simulate goes on from kept stock.
+#[test]
+fn a_spindle_and_a_holder_in_the_stock_read_the_same_from_kept_stock_as_from_the_start() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let made = || {
+        let (mut s, setup, op) = session_with_setup("OP20");
+        let vf2 = solidcraft_cam_kinematics::vf_2ss();
+        let mut su = boxed(&mut s, &setup);
+        su.stock = Stock::Box { min: [-5.0, -5.0, -40.0], max: [45.0, 35.0, 20.0], tenon: None };
+        su.machine = Some(vf2.id.clone());
+        let mut more = su.operations[0].clone();
+        more.id = "more".into();
+        su.operations.push(more);
+        put_setup(&mut s, &su);
+        let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        m.machines.push(vf2);
+        let segments = vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+        m.tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
+        (s, su, op)
+    };
+    let cut = |op: &str| {
+        let to = |kind: MoveKind, x: f64, z: f64| {
+            let feed = if kind == MoveKind::Rapid { 0.0 } else { 500.0 };
+            mv(kind, [x, 15.0, z], feed)
+        };
+        path_of(op, "em10", vec![to(MoveKind::Rapid, -20.0, 40.0), to(MoveKind::Linear, -20.0, 12.0), to(MoveKind::Linear, 60.0, 12.0)])
+    };
+    // Down in the middle, holder and all, then beside the stock where only the spindle reaches it.
+    let down = path_of(
+        "more",
+        "em10",
+        [(20.0, 60.0), (20.0, -25.0), (20.0, 60.0), (70.0, 60.0), (70.0, -45.0)].map(|(x, z)| mv(MoveKind::Linear, [x, 15.0, z], 300.0)).to_vec(),
+    );
+    let (s, su, op) = made();
+    let whole = stock_of(&s, &su, vec![cut(&op), down.clone()]);
+    let kinds: Vec<&str> = holding(&whole).iter().map(|i| i.kind.as_str()).collect();
+    assert!(kinds.contains(&"spindle_hits_stock") && kinds.contains(&"holder_hits_stock"), "{whole:?}");
+    let (s, su, op) = made();
+    assert!(holding(&stock_of(&s, &su, vec![cut(&op)])).is_empty());
+    assert_eq!(format!("{:?}", stock_of(&s, &su, vec![cut(&op), down])), format!("{whole:?}"));
+}
+
 #[test]
 fn a_stopped_stock_check_holds() {
     let (mut s, setup, op) = session_with_setup("OP20");
@@ -1551,6 +1648,52 @@ fn the_stock_follows_the_setup_it_comes_from() {
     put_setup(&mut s, &back);
     let fi = s.doc.manufacture.setups.iter().position(|x| x.id == first).unwrap();
     assert!(crate::cmd::manufacture_stock_check::stock_chain(&s.doc.manufacture, fi).unwrap_err().contains("does not run before"));
+}
+
+#[test]
+fn a_rub_in_a_wall_the_setup_before_cut_is_red_only_when_all_that_setup_did_is_known() {
+    // Verify Vera (2026-12-24): stock from the setup before had no closer look, so a .030 in rub
+    // along a wall it had cut stayed in the note.
+    let (mut s, first, op) = session_with_setup("OP20");
+    let mut su = boxed(&mut s, &first);
+    // 42 x 36 in: cells of about 2 mm.
+    su.stock = Stock::Box { min: [0.0, 0.0, -10.0], max: [1066.8, 914.4, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP30"}))["setup"].as_str().unwrap().to_string();
+    let mut next = s.doc.manufacture.setup(&second).unwrap().clone();
+    next.stock = Stock::FromSetup { setup: first.clone(), cuts: Vec::new() };
+    next.wcs = su.wcs.clone();
+    put_setup(&mut s, &next);
+    let slot = |x: f64| {
+        let cut = |y: f64, z: f64| mv(MoveKind::Linear, [x, y, z], 500.0);
+        path_of(&op, "em10", vec![mv(MoveKind::Rapid, [x, 400.0, 5.0], 0.0), cut(400.0, -8.0), cut(480.0, -8.0), mv(MoveKind::Rapid, [x, 480.0, 5.0], 0.0)])
+    };
+    let along = |x: f64| path_of(&op, "em10", [(470.0, 5.0), (470.0, -8.0), (410.0, -8.0)].map(|(y, z)| mv(MoveKind::Rapid, [x, y, z], 0.0)).to_vec());
+    let check = |s: &Session, x: f64, rub: f64| {
+        let one = |t: Toolpath| vec![(t.operation.clone(), Arc::new(t))];
+        let chain = [(first.clone(), one(slot(x))), (second.clone(), one(along(x + rub)))];
+        crate::cmd::manufacture_stock_check::stock_check(s, &chain, &|| false, DisplayUnits::Millimetres.into())
+    };
+    let red = |found: &crate::cmd::manufacture_stock_check::StockCheck| holding(found).iter().any(|i| i.kind == "rapid_into_stock" && !i.may_touch);
+    let places = || (0..6).map(|k| 500.0 + 0.35 * f64::from(k));
+    for x in places() {
+        assert!(red(&check(&s, x, 0.762)), "slot at {x}");
+        // Back along the wall it cut: in the note on walls already cut, no line of its own.
+        let along = check(&s, x, 0.0);
+        assert!(along.issues.is_empty() && along.unchecked.is_empty(), "slot at {x}, no rub: {along:?}");
+        assert!(along.notes.iter().any(|n| n.contains("wall or floor already cut")), "slot at {x}, no rub: {along:?}");
+    }
+    // Another toolpath of the first setup that was not simulated: what it cut is not known.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let ops = &mut m.setups.iter_mut().find(|x| x.id == first).unwrap().operations;
+    let mut more = ops[0].clone();
+    more.id = "more".into();
+    ops.push(more);
+    let sure = places().filter(|&x| red(&check(&s, x, 0.762))).count();
+    assert!(sure < 6, "the check's own cells find some of them, never all");
+    // Nor is a wall it did cut told from uncut stock then.
+    let along = check(&s, 500.0, 0.0);
+    assert!(along.issues.iter().any(|i| i.may_touch), "{along:?}");
 }
 
 #[test]
@@ -1808,7 +1951,7 @@ fn a_height_that_could_not_be_worked_out_is_said_and_posted_end_to_end() {
 
 #[test]
 fn an_issue_at_a_move_carries_the_move_for_the_playback() {
-    let e = cam_sim::SimEvent { move_index: 6, kind: cam_sim::EventKind::Gouge, depth: 0.2, at: [1.0, 2.0, 3.0], within_erosion: false, in_cut_skin: false, went_in: false };
+    let e = cam_sim::SimEvent { move_index: 6, kind: cam_sim::EventKind::Gouge, depth: 0.2, at: [1.0, 2.0, 3.0], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
     let issue = issue_of("op1", "Face", &e, DisplayUnits::Millimetres);
     assert_eq!((issue.move_index, issue.kind.as_str()), (Some(6), "gouge"));
     assert!(issue.message.contains("move 7"), "{}", issue.message);
@@ -1916,7 +2059,7 @@ fn time_a_post_with_and_without_pictures() {
 #[test]
 fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     use cam_sim::{EventKind, SimEvent, ToolPart};
-    let ev = |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, went_in: false };
+    let ev = |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
     assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, at least 0.0100 in deep");
     assert!(gouge.at_least);
@@ -1953,7 +2096,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
     use crate::schema::manufacture_output::SimulationIssue;
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let hit = |op: &str, move_index, depth, may_touch| {
-        let e = SimEvent { move_index, kind: EventKind::RapidIntoStock { part: ToolPart::Flutes }, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, went_in: false };
+        let e = SimEvent { move_index, kind: EventKind::RapidIntoStock { part: ToolPart::Flutes }, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
         SimulationIssue { may_touch, ..issue_of(op, op, &e, DisplayUnits::Inches) }
     };
     // The edge pass first in the program and its "may touch" the deeper figure; then the drill.
@@ -1968,7 +2111,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
     let unknown = SimulationIssue { depth: None, ..hit("Tap", 9, 1.0, false) };
     assert_eq!(super::worst_first([stock.clone(), vec![unknown]].concat())[0].operation, "Tap");
 
-    let gouge = SimEvent { move_index: 0, kind: EventKind::Gouge, depth: 0.01, at: [0.0; 3], within_erosion: false, in_cut_skin: false, went_in: false };
+    let gouge = SimEvent { move_index: 0, kind: EventKind::Gouge, depth: 0.01, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
     let part = vec![issue_of("Drill", "Drill", &gouge, DisplayUnits::Inches)];
     let lines = super::alerts_of(&part, &stock, &["not checked".into()], &["left out".into()], &["travel".into()]);
     assert_eq!(
@@ -1992,7 +2135,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
     use crate::schema::manufacture_output::SimulationIssue;
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let hit = |op: &str, move_index, kind, depth| {
-        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, went_in: false };
+        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
         issue_of(op, op, &e, DisplayUnits::Inches)
     };
     let rub = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Shank }, 5.64642);
@@ -2028,6 +2171,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         at: [0.0; 3],
         within_erosion: false,
         in_cut_skin: false,
+        in_earlier_cut_skin: false,
         went_in: false,
     };
     let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
@@ -2054,6 +2198,7 @@ fn rapids_that_may_touch_fold_into_a_line_that_says_rapid() {
         at: [0.0; 3],
         within_erosion: false,
         in_cut_skin: false,
+        in_earlier_cut_skin: false,
         went_in: false,
     };
     let lines = (3..6).map(|m| (issue_of("op", "Slot", &e(m), DisplayUnits::Inches), false)).collect();
@@ -2068,7 +2213,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let lines: Vec<_> = (0..1200)
         .map(|k| {
-            let e = SimEvent { move_index: 10 + k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.01 + k as f64 * 1e-5, at: [0.0; 3], within_erosion: true, in_cut_skin: false, went_in: false };
+            let e = SimEvent { move_index: 10 + k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.01 + k as f64 * 1e-5, at: [0.0; 3], within_erosion: true, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
             (issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches), true)
         })
         .collect();
@@ -2085,7 +2230,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     assert!(one.message.contains(&super::length_words(0.01 + 1199.0 * 1e-5, DisplayUnits::Inches)), "{}", one.message);
     assert_eq!(one.kind, "holder_hits_stock");
     // A lone one stays as it was.
-    let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true, in_cut_skin: false, went_in: false };
+    let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
     let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
     assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, may_touch: true, ..lone }));
@@ -2095,7 +2240,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     // Within the cells' margin only: said as the margin, with a real depth.
     let margin: Vec<_> = (0..3)
         .map(|k| {
-            let e = SimEvent { move_index: k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.1, at: [0.0; 3], within_erosion: false, in_cut_skin: false, went_in: false };
+            let e = SimEvent { move_index: k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.1, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
             (issue_of("op", "F", &e, DisplayUnits::Millimetres), false)
         })
         .collect();

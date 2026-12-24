@@ -74,9 +74,9 @@ fn vertical(
         tool_change_position: None,
         tcpc: false,
         dynamic_work_offset: false,
-        // Nominal head bodies for the machine check (see `bodies`). No table body: `table` below
+        // The head for the machine check, measured or nominal (see `bodies`). No table body: `table` below
         // is nominal, and the vise or fixture on it is checked as the job's own body.
-        models: crate::bodies::haas_head(),
+        models: crate::bodies::haas_head(id),
         rapid: Default::default(),
         spindle_gauge: [0.0; 3],
         // Nothing to measure: no rotary pivot.

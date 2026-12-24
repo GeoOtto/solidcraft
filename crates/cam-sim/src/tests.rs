@@ -612,6 +612,185 @@ fn a_shank_wider_than_the_flutes_or_a_holder_in_material_collides() {
     assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_none());
 }
 
+/// George, 2026-12-24: with a machine picked its spindle went right into the stock, and nothing said
+/// so. The spindle here is 80 mm round over a tool 30 long with a 40 mm holder on it: its face is 70
+/// over the tip.
+#[test]
+fn the_machines_spindle_in_the_stock_collides_on_feeds_and_rapids_wherever_it_reaches() {
+    let mut held = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 30.0, 10.0);
+    held.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 20.0, upper_diameter: 20.0 }],
+    });
+    let rings = [SpindleRing { from: 0.0, to: 50.0, radius: 40.0 }, SpindleRing { from: 50.0, to: 100.0, radius: 60.0 }];
+    let shape = SpindleShape { rings: rings.to_vec(), boxes: Vec::new() };
+    let straight = path(vec![]);
+    let spindle = crate::head::Head::over(&held, &shape, &straight, &Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], Z)), ..path(vec![]) });
+    let spindle = spindle.unwrap();
+    assert!(near(spindle.round.length(), 170.0, 1e-12));
+    let run = |moves: Vec<Move>, spindle: Option<&crate::head::Head>| {
+        let options = SimOptions::default();
+        let r = crate::sim::simulate_asked(&path(moves), &held, &mut block(), &options, crate::sim::Erosion::default(), None, None, spindle);
+        r.unwrap()
+    };
+    let hits = |r: &SimReport| {
+        use {EventKind as K, ToolPart::Spindle};
+        let of = |e: &&SimEvent| matches!(e.kind, K::RapidIntoStock { part: Spindle } | K::StockCollision { part: Spindle });
+        r.events.iter().filter(of).copied().collect::<Vec<_>>()
+    };
+    // Beside the 100 x 40 x 20 block, 30 off its end, where neither tool nor holder reaches it:
+    // the tip at -60 puts the spindle's face at 10, half way down the block, and 40 out it is over it.
+    let beside = || vec![rapid([130.0, 20.0, 60.0]), line([130.0, 20.0, -60.0]), rapid([130.0, 20.0, 60.0]), rapid([130.0, 20.0, -55.0])];
+    let r = run(beside(), Some(&spindle));
+    let found = hits(&r);
+    let feed = found.iter().find(|e| e.move_index == 1).unwrap();
+    assert!(matches!(feed.kind, EventKind::StockCollision { .. }) && near(feed.depth, 10.0, 1e-9) && near(feed.at[2], -60.0, 1e-9), "{feed:?}");
+    let fast = found.iter().find(|e| e.move_index == 3).unwrap();
+    assert!(matches!(fast.kind, EventKind::RapidIntoStock { .. }) && near(fast.depth, 5.0, 1e-9), "{fast:?}");
+    assert_eq!(r.events.len(), found.len(), "nothing else touches: {:?}", r.events);
+    // Not asked for, nothing is said; and the stock is cut the same either way.
+    let without = run(beside(), None);
+    assert!(without.events.is_empty() && near(without.removed_volume, r.removed_volume, 0.0));
+    // Past the block with its ends clear of it: found on the way.
+    let past = vec![rapid([50.0, -200.0, -55.0]), rapid([50.0, 200.0, -55.0])];
+    assert!(hits(&run(past, Some(&spindle))).iter().any(|e| e.move_index == 1 && near(e.depth, 5.0, 1e-9)));
+    // Its face just over the top, and beside the block further off than it is wide: clear.
+    let over = vec![rapid([130.0, 20.0, 60.0]), line([130.0, 20.0, -49.9])];
+    assert!(hits(&run(over, Some(&spindle))).is_empty());
+    let away = vec![rapid([141.0, 20.0, 60.0]), line([141.0, 20.0, -65.0])];
+    assert!(hits(&run(away, Some(&spindle))).is_empty());
+    // A size that is no length is refused, never read as clear.
+    assert!(Cutter::spindle_over(&held, &[SpindleRing { from: 0.0, to: f64::NAN, radius: 40.0 }]).is_err());
+}
+
+/// A machine's head is a box, with more behind the spindle than in front of it (sizes made up): it is
+/// checked as it stands over the part, in a setup turned a quarter round or turned over too, and on
+/// a tilted plane only as the round that fits inside.
+#[test]
+fn a_square_head_is_checked_as_it_stands_over_the_part() {
+    let mut held = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 30.0, 10.0);
+    held.holder =
+        Some(Holder { description: "h".into(), product_id: None, segments: vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }] });
+    // From 10 over the spindle's face: 25 to the front, 30 to the left, 35 to the right, 90 to the back.
+    let head = SpindleBox { from: 10.0, to: 200.0, min: [-30.0, -25.0], max: [35.0, 90.0] };
+    let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 10.0, radius: 12.0 }], boxes: vec![head] };
+    assert_eq!(shape.round()[1], SpindleRing { from: 10.0, to: 200.0, radius: 25.0 });
+    assert!(near(shape.around()[1].radius, (35.0_f64 * 35.0 + 90.0 * 90.0).sqrt(), 1e-9));
+    // The block is 100 x 40 x 20; the head's underside is 50 over the tip.
+    let stock = || SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None };
+    let depth = |su: &Setup, at: [f64; 2], tip: f64, plane: Option<([f64; 3], [f64; 3], [f64; 3])>| {
+        let t = Toolpath { work_plane: plane, ..path(vec![rapid([at[0], at[1], 300.0]), line([at[0], at[1], tip])]) };
+        let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock());
+        let mut runs = vec![SetupRun { setup: su, operations: vec![OperationRun { toolpath: &t, tool: &held }] }];
+        if su.id == "op2" {
+            runs.insert(0, SetupRun { setup: &first, operations: Vec::new() });
+        }
+        let options = ProcessOptions { cell: Some(0.5), spindles: [(su.id.clone(), shape.clone())].into(), ..ProcessOptions::default() };
+        let done = process::run(&runs, &[], &options, &|| false).unwrap();
+        let report = done.setups.last().unwrap().operations[0].report.clone().unwrap();
+        let mut depths = report.events.iter().filter(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle })).map(|e| e.depth);
+        let deepest = depths.next();
+        assert!(depths.next().is_none(), "one line for the move");
+        deepest
+    };
+    let su = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock());
+    let met = |d: Option<f64>| d.is_some_and(|d| near(d, 5.0, 1e-9));
+    // The tip at -35 puts its underside at Z 15. In front of the block it hangs over it with its back.
+    assert!(met(depth(&su, [50.0, -88.0], -35.0, None)) && depth(&su, [50.0, -92.0], -35.0, None).is_none());
+    assert!(met(depth(&su, [50.0, 63.0], -35.0, None)) && depth(&su, [50.0, 67.0], -35.0, None).is_none());
+    assert!(met(depth(&su, [-33.0, 20.0], -35.0, None)) && depth(&su, [-37.0, 20.0], -35.0, None).is_none());
+    assert!(met(depth(&su, [128.0, 20.0], -35.0, None)) && depth(&su, [132.0, 20.0], -35.0, None).is_none());
+    // Its corner reaches past the round that fits inside.
+    assert!(met(depth(&su, [-33.0, 63.0], -35.0, None)));
+    assert!(depth(&su, [50.0, -88.0], -29.9, None).is_none(), "its underside just over the top");
+    // The part a quarter round on the table: the machine's X along the block's Y, its back towards -X.
+    let after = |x: [f64; 3], z: [f64; 3]| setup("op2", [0.0; 3], x, z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![] });
+    let turned = after([0.0, 1.0, 0.0], Z);
+    let (over, clear) = (depth(&turned, [20.0, -188.0], -35.0, None), depth(&turned, [20.0, -192.0], -35.0, None));
+    assert!(met(over) && clear.is_none(), "{over:?} {clear:?}");
+    assert!(met(depth(&turned, [68.0, -50.0], -35.0, None)) && depth(&turned, [72.0, -50.0], -35.0, None).is_none());
+    // Turned over: the block's underside is its top now, at Z 0, and it stands from Y -40 to 0.
+    let over_it = after([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+    assert!(met(depth(&over_it, [50.0, -128.0], -55.0, None)) && depth(&over_it, [50.0, -132.0], -55.0, None).is_none());
+    assert!(met(depth(&over_it, [50.0, 23.0], -55.0, None)) && depth(&over_it, [50.0, 27.0], -55.0, None).is_none());
+    // On a tilted plane only the round inside is certain.
+    let tilted = Some(([0.0; 3], [0.0, 1.0, 0.0], Z));
+    assert!(depth(&su, [20.0, -188.0], -35.0, tilted).is_none());
+}
+
+/// What the spindle runs into stays in the stock every later check reads: gone, the first hit would
+/// hide all after it (Verify Vera, 2026-12-24).
+#[test]
+fn a_spindle_hit_changes_no_stock_an_operation_or_a_setup_hands_on() {
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let next = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![] });
+    let cutting = tool(ToolKind::FlatEndMill, 10.0, 0.0, 30.0, 30.0, 10.0);
+    let along = |y: f64| path(vec![rapid([-60.0, y, 60.0]), rapid([-60.0, y, -20.0]), line([160.0, y, -20.0]), rapid([160.0, y, 60.0])]);
+    let (a, b, c) = (along(0.0), along(40.0), along(0.0));
+    let one = |toolpath| OperationRun { toolpath, tool: &cutting };
+    let runs = [SetupRun { setup: &block, operations: vec![one(&a), one(&b)] }, SetupRun { setup: &next, operations: vec![one(&c)] }];
+    let done = |spindle: bool| {
+        let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }], boxes: Vec::new() };
+        let spindles = if spindle { [("op1".to_string(), shape.clone()), ("op2".to_string(), shape)].into() } else { Default::default() };
+        process::run(&runs, &[], &ProcessOptions { cell: Some(0.5), spindles, ..ProcessOptions::default() }, &|| false).unwrap()
+    };
+    let (clear, hit) = (done(false), done(true));
+    for (was, is) in clear.setups.iter().zip(&hit.setups) {
+        assert_eq!(was.start.dexels, is.start.dexels);
+        for (was, is) in was.operations.iter().zip(&is.operations) {
+            assert_eq!(was.after.dexels, is.after.dexels);
+            let of_spindle = |e: &SimEvent| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle });
+            assert!(is.report.as_ref().unwrap().events.iter().any(of_spindle), "every pass over the block is said, not the first alone");
+            assert!(!was.report.as_ref().unwrap().events.iter().any(of_spindle));
+        }
+    }
+    assert_eq!(hit.setups.len(), 2);
+    // Where the spindle's face stays over the top there is nothing to ask of it.
+    let low = |z: f64| {
+        let t = path(vec![rapid([-60.0, 0.0, 60.0]), rapid([-60.0, 0.0, z])]);
+        let low = {
+            let start = &hit.setups[0].start;
+            spindle_comes_below((&start.frame, start.dexels.bounds()), &block.wcs, &t, &cutting, &SimOptions::default()).unwrap()
+        };
+        assert!(low.square);
+        low.below
+    };
+    assert!(low(-20.0) && !low(-9.9));
+}
+
+#[test]
+fn a_spindle_beside_a_tool_in_from_the_side_is_only_low_where_it_comes_past_the_stock_s_side() {
+    // The tool lies along X, 40 long with its 10 high holder, into a block that ends at x = 0: the
+    // spindle's face is 40 out from the tip. Its rim is far below the block's top all the while.
+    let mut cutting = tool(ToolKind::FlatEndMill, 6.0, 0.0, 20.0, 30.0, 6.0);
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+    cutting.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let length = Cutter::from_tool(&cutting).unwrap().length();
+    let block = (Vec3::new(-50.0, -20.0, -20.0), Vec3::new(0.0, 20.0, 0.0));
+    let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 50.0, radius: 30.0 }], boxes: Vec::new() };
+    let into = |deep: f64| {
+        let m = |x: f64| Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
+            kind: MoveKind::Linear,
+            to: [x, 0.0, -10.0],
+            axis: [1.0, 0.0, 0.0],
+            feed: 500.0,
+        };
+        let t = path(vec![m(60.0), m(-deep)]);
+        let head = crate::head::Head::over(&cutting, &shape, &t, &t).unwrap();
+        let (spans, _) = crate::motion::spans_through(&t, None, 0.01).unwrap();
+        let low = spans.iter().any(|s| head.reaches(s, block));
+        // And the check itself agrees: nothing is found where it says nothing can be.
+        let mut stock = DexelStock::boxed([block.0.x, block.0.y, block.0.z], [block.1.x, block.1.y, block.1.z], 0.5).unwrap();
+        let r = crate::sim::simulate_asked(&t, &cutting, &mut stock, &SimOptions::default(), crate::sim::Erosion::default(), None, None, Some(&head));
+        let hit = r.unwrap().events.iter().any(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle }));
+        assert!(low || !hit);
+        (low, hit)
+    };
+    assert_eq!((into(length - 1.0), into(length + 2.0)), ((false, false), (true, true)));
+}
+
 // ---- The part and fixtures ----
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
@@ -2640,6 +2819,63 @@ fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock
     }
 }
 
+/// George, 2026-12-24: the spindle "straight up collides", and the simulation "doesn't even remove the
+/// stock where it's colliding". A slot along the side of a block, the machine's spindle over it 10 mm
+/// down in the block and 40 mm out.
+#[test]
+fn a_playback_takes_away_what_a_spindle_runs_into_and_tells_which_faces_it_left() {
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    // 25 mm long on a thread of holder 5 high: its spindle's face is at Z 10 with the tip at -20.
+    let bare = tool(ToolKind::FlatEndMill, 10.0, 0.0, 25.0, 25.0, 10.0);
+    let segments = vec![HolderSegment { height: 5.0, lower_diameter: 0.2, upper_diameter: 0.2 }];
+    let cutting = Tool { holder: Some(Holder { description: "h".into(), product_id: None, segments }), ..bare.clone() };
+    let side = path(vec![rapid([-60.0, 0.0, 60.0]), rapid([-60.0, 0.0, -20.0]), line([160.0, 0.0, -20.0]), rapid([160.0, 0.0, 60.0])]);
+    let runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &side, tool: &cutting }] }];
+    let bare_runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &side, tool: &bare }] }];
+    let play_of = |runs: &[SetupRun<'_>], spindle: bool, keyframe_bytes: usize| {
+        let mut process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+        if spindle {
+            let rings = vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }];
+            process.spindles.insert("op1".into(), SpindleShape { rings, boxes: Vec::new() });
+        }
+        Playback::build(runs, &[], &PlaybackOptions { process, keyframe_bytes, ..PlaybackOptions::default() }, &|| false).unwrap().unwrap()
+    };
+    let play = |spindle: bool, keyframe_bytes: usize| play_of(&runs, spindle, keyframe_bytes);
+    let never = || false;
+    let (clear, hit) = (play(false, 1 << 20), play(true, 1 << 20));
+    let end = clear.duration();
+    let clean = clear.played_stock(end, &never).unwrap();
+    assert!(clean.untouched.is_none(), "nothing but the flutes was in the stock");
+    let struck = hit.played_stock(end, &never).unwrap();
+    assert_eq!(struck.untouched.as_ref(), Some(&clean.stock.dexels), "what the flutes alone leave is kept beside it");
+    // The top 10 mm gone 20 mm in from the side; the flutes reach only up to there.
+    let gone = clean.stock.volume() - struck.stock.volume();
+    assert!((gone - 100.0 * 20.0 * 10.0).abs() < 100.0 * 10.0, "{gone}");
+    assert_eq!(play(true, 1).played_stock(end, &never).unwrap().stock.dexels, struck.stock.dexels, "the same whatever copies are kept");
+    // Halfway, asked after the end (a jump back) and from other kept copies, it is the same picture.
+    let half = hit.played_stock(end * 0.5, &never).unwrap();
+    assert!(half.untouched.is_some() && half.stock.volume() > struck.stock.volume());
+    let fresh = play(true, 1).played_stock(end * 0.5, &never).unwrap();
+    assert!(fresh.stock.dexels == half.stock.dexels && fresh.untouched == half.untouched);
+    let again = hit.played_stock(end, &never).unwrap();
+    assert!(again.stock.dexels == struck.stock.dexels && again.untouched == struck.untouched);
+    // With no holder nobody knows how low the spindle comes, so it is not shown to cut.
+    let unknown = play_of(&bare_runs, true, 1 << 20).played_stock(end, &never).unwrap();
+    assert!(unknown.untouched.is_none());
+    // Before the tool comes down there is nothing gone.
+    assert!(hit.played_stock(0.0, &never).unwrap().untouched.is_none());
+    // The faces it left, and no others: the floor at Z 10 and the wall 20 mm in.
+    let picture = struck.stock.dexels.picture(200_000).unwrap();
+    let red = picture.facing(&struck.stock.dexels, struck.untouched.as_ref().unwrap());
+    assert!(red.len() == picture.triangles.len() && red.iter().any(|r| *r), "{red:?}");
+    for (t, red) in picture.triangles.iter().zip(&red) {
+        let p = t.map(|k| picture.positions[k as usize]);
+        let floor = p.iter().all(|p| near(p[2], 10.0, 1e-6));
+        let wall = p.iter().all(|p| near(p[1], 20.0, 0.6) && p[2] >= 10.0 - 1e-6);
+        assert_eq!(*red, floor || wall, "{p:?}");
+    }
+}
+
 #[test]
 fn a_stock_is_meshed_the_same_every_time_and_from_any_kept_copy() {
     // A budget of one byte keeps only the start, so every stock is cut from it; a large one keeps
@@ -3705,6 +3941,29 @@ fn a_holder_s_step_passing_just_over_the_part_is_cleared_without_a_search() {
 }
 
 #[test]
+fn a_holder_s_nose_passing_just_over_an_edge_is_cleared_without_a_search() {
+    // The holder's nose is a 45 degree cone, 12 across at the 30 stick-out and 24 across 6 above it.
+    // The wall's side is 8 from the axis and its top 0.3 under the cone there: taken as wide as the
+    // cone's top all through (12), every pose was searched (George's 3D Adaptive, 8 minutes).
+    let mut mill = tool(ToolKind::FlatEndMill, 12.0, 0.0, 20.0, 30.0, 12.0);
+    let segment = |height: f64, lower: f64, upper: f64| HolderSegment { height, lower_diameter: lower, upper_diameter: upper };
+    mill.holder = Some(Holder { description: "h".into(), product_id: None, segments: vec![segment(6.0, 12.0, 24.0), segment(40.0, 24.0, 24.0)] });
+    let wall = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(300.0, 20.0, 70.0));
+    let part = Posts { solid: Union(vec![Box::new(BoxSolid { min: wall.0, max: wall.1 })]), boxes: vec![wall], says: true };
+    let options = PartCheckOptions { clearance_limit: 0.01, ..PartCheckOptions::default() };
+    let at = |gap: f64| {
+        let z = 70.0 + gap - 32.0;
+        check_part(&path(vec![rapid([10.0, -8.0, 90.0]), line([10.0, -8.0, z]), line([290.0, -8.0, z])]), &mill, Some(&part), None, &options).unwrap()
+    };
+    let over = at(0.3);
+    assert!(over.events.is_empty(), "{:?}", over.events);
+    assert!(over.cells_searched < 60_000, "{} cells", over.cells_searched);
+    // A few hundredths into it, it is still found.
+    let struck = at(-0.05);
+    assert!(struck.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })), "{:?}", struck.events);
+}
+
+#[test]
 fn a_tilted_tool_along_a_wall_and_a_v_bit_in_a_corner_are_cleared_or_gouge_as_the_full_search_finds() {
     // Vera on #397. A 6 mm flat tilted 20° in Y-Z (3+2) down the block's x = 50 wall at the stock
     // to leave, then 0.02 into it; and a 30° V-bit dragged along the corner of a floor and a
@@ -4290,7 +4549,15 @@ fn a_hit_within_the_erosion_is_a_cuts_skin_only_where_a_cut_has_been() {
     let erode = crate::sim::Erosion::round(0.6);
     let run = |moves: Vec<Move>, origin: Option<&DexelStock>| {
         let mut stock = first.clone();
-        crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, origin.map(|stock| crate::stock::First { stock, padded: 0.0 })).unwrap()
+        crate::sim::simulate_eroded_from(
+            &path(moves),
+            &flat(10.0),
+            &mut stock,
+            &SimOptions::default(),
+            erode,
+            origin.map(|stock| crate::stock::First { stock, padded: 0.0, certain: None, shaped: false }),
+        )
+        .unwrap()
     };
     let rapid_hits = |r: &SimReport| -> Vec<(usize, bool, bool)> {
         r.events
@@ -4984,7 +5251,7 @@ fn sure_in_a_plate(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -
     let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
     let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
     let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
-    crate::sure_hits(&run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+    crate::sure_hits(&mut Earlier::new(&[]), &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
 }
 
 fn plate() -> SetupStockKind {
@@ -5086,7 +5353,7 @@ fn closer_in(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -> Vec<
     let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
     let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
     let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
-    crate::sure_hits_closer(&run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+    crate::sure_hits_closer(&mut Earlier::new(&[]), &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
 }
 
 #[test]
@@ -5147,6 +5414,109 @@ fn nothing_is_sure_past_an_operation_that_turns_or_on_another_setups_stock() {
     assert!(sure_in_a_plate(plate(), 1.0, &[(turn, tool.clone()), (into(), tool.clone())]).is_empty());
     let from = SetupStockKind::FromSetup { setup: "op0".into(), cuts: Vec::new() };
     assert!(sure_in_a_plate(from, 1.0, &[(into(), tool)]).is_empty());
+}
+
+/// The sure hits of a setup on the plate turned over, `after`, whose stock is what `before` left
+/// of the plate less `cuts`: by the closer look too.
+fn sure_turned_over(before: &[(Toolpath, Tool)], cuts: Vec<solidcraft_cam_model::SawCut>, after: &(Toolpath, Tool)) -> usize {
+    let second = setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts });
+    sure_after(before, &second, after, None).0
+}
+
+/// How many operations of `second` (made from the plate as `before` left it) have a sure hit, by
+/// the first look and by the closer one, and the work each took; with `work` to spend.
+fn sure_after(before: &[(Toolpath, Tool)], second: &Setup, after: &(Toolpath, Tool), work: Option<f64>) -> (usize, usize, [f64; 2]) {
+    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let before = [SetupRun { setup: &first, operations: before.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() }];
+    let run = SetupRun { setup: second, operations: vec![OperationRun { toolpath: &after.0, tool: &after.1 }] };
+    let asked = std::iter::once((after.0.operation.clone(), (0..after.0.moves.len()).collect())).collect();
+    let all = work.unwrap_or(1e9);
+    let mut earlier = Earlier::within(&before, all);
+    let seen = crate::sure_hits(&mut earlier, &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap();
+    let one = all - earlier.left();
+    let closer = crate::sure_hits_closer(&mut earlier, &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap();
+    let two = all - one - earlier.left();
+    if work.is_none() {
+        assert_eq!(seen.len(), closer.len(), "{seen:?} {closer:?}");
+        // Without the setup it comes from nothing is known.
+        assert!(crate::sure_hits(&mut Earlier::new(&[]), &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap().is_empty());
+    }
+    (seen.len(), closer.len(), [one, two])
+}
+
+#[test]
+fn what_a_flat_setup_left_is_known_to_one_that_holds_it_tilted() {
+    // Verify Vera (2026-12-24). The second setup's tool leans 30 degrees toward -Y.
+    let (s, c) = (0.5, 0.75_f64.sqrt());
+    let second = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    // A point of the plate as that setup reads it, `up` along its tool.
+    let at = |x: f64, y: f64, z: f64, up: f64| rapid([x, c * y + s * z, c * z - s * y + up]);
+    let into = |x: f64| (named("into", vec![at(x, 20.0, -6.0, 60.0), at(x, 20.0, -6.0, 0.0)]), flat(6.0));
+    let through =
+        named("through", vec![rapid([50.0, -40.0, 50.0]), rapid([50.0, -40.0, -12.0]), line([50.0, 80.0, -12.0]), rapid([50.0, 80.0, 50.0])]);
+    let slot = [(through, flat(10.0))];
+    let sure = |x: f64| sure_after(&slot, &second, &into(x), None).0;
+    assert_eq!([sure(20.0), sure(50.0), sure(54.2)], [1, 0, 1], "never cut, down the slot, 2.2 mm into its side");
+}
+
+#[test]
+fn the_work_of_the_setups_before_is_counted_over_the_whole_second_look() {
+    // Verify Vera (2026-12-24): it was counted afresh for every window.
+    let second =
+        setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+    let through =
+        named("through", vec![rapid([50.0, -40.0, 50.0]), rapid([50.0, -40.0, -12.0]), line([50.0, 80.0, -12.0]), rapid([50.0, 80.0, 50.0])]);
+    let slot = [(through, flat(10.0))];
+    // Beside the slot, so the closer look's window meets it.
+    let after = (named("into", vec![rapid([57.5, 20.0, 5.0]), rapid([57.5, 20.0, -8.0])]), flat(6.0));
+    let look = |work: f64| sure_after(&slot, &second, &after, Some(work));
+    let (seen, closer, [one, two]) = look(1e9);
+    assert!(seen == 1 && closer == 1 && one > 0.0 && two > 0.0, "{seen} {closer} {one} {two}");
+    let found = |work: f64| {
+        let (seen, closer, _) = look(work);
+        (seen, closer)
+    };
+    assert_eq!(found(one + two), (1, 1));
+    assert_eq!(found(one + two - 1.0), (1, 0), "the first look's work counts for the closer one");
+    assert_eq!(found(one - 1.0), (0, 0), "nothing more once it is spent");
+}
+
+#[test]
+fn what_the_setup_before_left_for_certain_is_sure_and_all_it_may_have_taken_is_not() {
+    // Verify Vera (2026-12-24): stock from the setup before had no second look.
+    let thin = flat(6.0);
+    // From below, 8 mm in, at `x` along the middle.
+    let into = |x: f64| (named("into", vec![rapid([x, 20.0, 5.0]), rapid([x, 20.0, -8.0])]), thin.clone());
+    let through = |x: f64, z: f64| named("through", vec![rapid([x, -40.0, 50.0]), rapid([x, -40.0, z]), line([x, 80.0, z]), rapid([x, 80.0, 50.0])]);
+    let slot = [(through(50.0, -12.0), flat(10.0))];
+    assert_eq!(sure_turned_over(&slot, vec![], &into(20.0)), 1, "into what was never cut");
+    assert_eq!(sure_turned_over(&slot, vec![], &into(50.0)), 0, "down the slot");
+    assert_eq!(sure_turned_over(&slot, vec![], &into(57.5)), 1, "half a mm into its side");
+    // A rapid of that setup through the stock may have taken it.
+    let mut fast = through(20.0, -12.0);
+    for m in &mut fast.moves {
+        m.kind = MoveKind::Rapid;
+    }
+    assert_eq!(sure_turned_over(&[(fast, flat(10.0))], vec![], &into(20.0)), 0, "where a rapid passed");
+    // So may the holder: 30 mm across, 20 above the tip, low enough to pass the whole plate.
+    let mut held = flat(10.0);
+    let low = held.overall_length + 12.0;
+    held.holder = Some(solidcraft_cam_model::Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 30.0 }],
+    });
+    assert_eq!(sure_turned_over(&[(through(50.0, -low), held)], vec![], &into(60.0)), 0, "where the holder passed");
+    assert_eq!(sure_turned_over(&[(through(50.0, -low), flat(10.0))], vec![], &into(60.0)), 1, "and not without it");
+    // Sawn off at x 70, blade and all.
+    let saw = || vec![solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: String::new() }];
+    assert_eq!(sure_turned_over(&slot, saw(), &into(80.0)), 0, "the offcut");
+    assert_eq!(sure_turned_over(&slot, saw(), &into(71.0)), 0, "the blade's own side");
+    assert_eq!(sure_turned_over(&slot, saw(), &into(20.0)), 1);
+    // A toolpath that turns the tool, or with a move that can't be followed, ends it.
+    let mut turn = through(50.0, -12.0);
+    turn.moves[2].axis = [0.0, 0.6, 0.8];
+    assert_eq!(sure_turned_over(&[(turn, flat(10.0))], vec![], &into(20.0)), 0);
 }
 
 /// Tilted work planes on the plate, each with a slot along X its tool can cut: leaning 30° each
@@ -5252,7 +5622,15 @@ fn a_faced_top_is_no_cut_skin_ten_millimetres_down() {
     // Back down onto the faced top is no hit but the skin at most.
     moves.push(rapid([50.0, 20.0, 19.0]));
     let mut stock = first.clone();
-    let r = crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(crate::stock::First { stock: &first, padded: 0.0 })).unwrap();
+    let r = crate::sim::simulate_eroded_from(
+        &path(moves),
+        &flat(10.0),
+        &mut stock,
+        &SimOptions::default(),
+        erode,
+        Some(crate::stock::First { stock: &first, padded: 0.0, certain: None, shaped: false }),
+    )
+    .unwrap();
     let hit = r.events.iter().find(|e| e.move_index == down).unwrap_or_else(|| panic!("{:?}", r.events));
     assert!(hit.within_erosion && !hit.in_cut_skin, "{hit:?}");
     assert!(r.events.iter().filter(|e| e.move_index == down + 2).all(|e| e.in_cut_skin), "{:?}", r.events);
@@ -5274,7 +5652,17 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
     let run = |cores: usize| {
         let mut stock = first.clone();
         let erode = crate::sim::Erosion::round(0.7072);
-        with_threads(cores, || crate::sim::simulate_eroded_from(&t, &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(crate::stock::First { stock: &first, padded: 0.0 }))).unwrap()
+        with_threads(cores, || {
+            crate::sim::simulate_eroded_from(
+                &t,
+                &flat(10.0),
+                &mut stock,
+                &SimOptions::default(),
+                erode,
+                Some(crate::stock::First { stock: &first, padded: 0.0, certain: None, shaped: false }),
+            )
+        })
+        .unwrap()
     };
     let one = run(1);
     assert!(one.truncated && one.events.len() == 1000, "{} events", one.events.len());
@@ -5908,7 +6296,7 @@ fn a_shank_pushed_into_a_wall_the_level_above_left_proud_is_no_cut_skin() {
         assert!(shank_hits(r).iter().any(|e| e.move_index == 9 && !e.within_erosion), "wall at {y}: {:?}", r.events);
         // With wide ones the closer look is certain of it.
         let asked = std::collections::BTreeMap::from([("proud".to_string(), std::collections::BTreeSet::from([9]))]);
-        let seen = crate::sure_hits_closer(&run(), &bodies, 1.0, 0.025, &asked, &|| false).unwrap().unwrap();
+        let seen = crate::sure_hits_closer(&mut Earlier::new(&[]), &run(), &bodies, 1.0, 0.025, &asked, &|| false).unwrap().unwrap();
         assert!(seen.iter().any(|(_, events)| events.iter().any(|e| e.move_index == 9)), "wall at {y}: {seen:?}");
     }
 }
@@ -5944,5 +6332,149 @@ fn a_run_gone_on_with_tells_a_cut_wall_from_uncut_stock_as_a_whole_run_does() {
     for n in 0..2 {
         let prior = process::run_ends(&[job(n)], &bodies, &options, &|| false).unwrap();
         assert_eq!(process::run_from(&prior, &[job(2)], &bodies, &options, &|| false).unwrap(), whole, "gone on after {n}");
+    }
+}
+
+/// How `second` (its stock the one `first` leaves) meets the stock on its move 1, `[within the
+/// erosion, in its own cut's skin, in the skin of any cut since the first stock]`.
+fn met_after(
+    first: &Setup,
+    before: &[(Toolpath, Tool)],
+    second: &Setup,
+    after: &(Toolpath, Tool),
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
+    cell: f64,
+) -> [bool; 3] {
+    let options = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let job = |all: bool| {
+        let mut runs = vec![SetupRun { setup: first, operations: before.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() }];
+        runs.extend(all.then(|| SetupRun { setup: second, operations: vec![OperationRun { toolpath: &after.0, tool: &after.1 }] }));
+        runs
+    };
+    let whole = process::run_ends(&job(true), bodies, &options, &|| false).unwrap();
+    // The same on one core, and gone on with after the first setup.
+    let one = solidcraft_cam_par::with_threads(1, || process::run_ends(&job(true), bodies, &options, &|| false)).unwrap();
+    let prior = process::run_ends(&job(false), bodies, &options, &|| false).unwrap();
+    assert_eq!(process::run_from(&prior, &job(true), bodies, &options, &|| false).unwrap(), whole);
+    assert_eq!(one, whole);
+    let r = whole.operation(&second.id, &after.0.operation).unwrap().report.as_ref().unwrap();
+    let hits: Vec<_> = r.events.iter().filter(|e| e.move_index == 1).collect();
+    assert!(!hits.is_empty(), "nothing met: this shows nothing");
+    [hits.iter().all(|e| e.within_erosion), hits.iter().all(|e| e.in_cut_skin), hits.iter().all(|e| e.in_earlier_cut_skin)]
+}
+
+/// The plate turned over, made from what `op1` leaves.
+fn turned_over(cuts: Vec<solidcraft_cam_model::SawCut>) -> Setup {
+    setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts })
+}
+
+#[test]
+fn a_wall_the_setup_before_cut_is_no_stock_that_no_cut_has_reached() {
+    // Verify Vera (2026-12-24): "cut" was measured from the start of the setup, so the tool back
+    // in a slot the setup before cut read as beside uncut stock, 477 moves on a 30 in block.
+    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let through = |tool: f64| {
+        let slot =
+            named("through", vec![rapid([50.0, -40.0, 50.0]), rapid([50.0, -40.0, -12.0]), line([50.0, 80.0, -12.0]), rapid([50.0, 80.0, 50.0])]);
+        (slot, flat(tool))
+    };
+    // From below, 8 mm in, at `x` along the middle.
+    let into = |x: f64| (named("into", vec![rapid([x, 20.0, 5.0]), rapid([x, 20.0, -8.0])]), flat(10.0));
+    for cell in [0.3, 0.5, 1.0] {
+        let met = |slot: &(Toolpath, Tool), second: &Setup, after: &(Toolpath, Tool)| {
+            met_after(&first, std::slice::from_ref(slot), second, after, &[], cell)
+        };
+        assert_eq!(met(&through(10.0), &turned_over(Vec::new()), &into(50.0)), [true, false, true], "back in the slot, cell {cell}");
+        // The slot .1 mm narrower a side: within the erosion, so said in the gray note, and the
+        // second look is certain of it.
+        let narrow = through(9.8);
+        assert_eq!(met(&narrow, &turned_over(Vec::new()), &into(50.0)), [true, false, true], "a proud wall, cell {cell}");
+        assert_eq!(sure_after(std::slice::from_ref(&narrow), &turned_over(Vec::new()), &into(50.0), Some(1e9)).1, 1);
+        // A little into the end of the plate, which nothing cut.
+        assert_eq!(met(&through(10.0), &turned_over(Vec::new()), &into(0.6 * cell - 5.0)), [true, false, false], "the uncut end, cell {cell}");
+        // And into the side a saw left between the setups, as before.
+        let sawn = vec![solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: String::new() }];
+        assert_eq!(met(&through(10.0), &turned_over(sawn), &into(75.0 - 0.6 * cell)), [true, false, false], "the sawn side, cell {cell}");
+        // Held 30 degrees over, along the slot.
+        let (s, c) = (0.5, 0.75_f64.sqrt());
+        let tilted = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], [0.0, -s, c], SetupStockKind::FromSetup { setup: "op1".into(), cuts: Vec::new() });
+        let at = |x: f64, up: f64| rapid([x, c * 20.0 - s * 6.0, -c * 6.0 - s * 20.0 + up]);
+        let leaning = |x: f64| (named("into", vec![at(x, 60.0), at(x, 0.0)]), flat(10.0));
+        assert_eq!(met(&through(10.0), &tilted, &leaning(50.0)), [true, false, true], "tilted, cell {cell}");
+        assert_eq!(met(&through(10.0), &tilted, &leaning(0.6 * cell - 5.0)), [true, false, false], "tilted, the uncut end, cell {cell}");
+    }
+}
+
+#[test]
+fn a_castings_own_pocket_is_uncut_stock_though_the_setup_before_faced_it() {
+    // A plate cast with a 10 mm wide pocket from below, 5 deep; the first setup faces the top off.
+    let block = Prism::new(&Region2 { outer: rect(0.0, 0.0, 100.0, 40.0), holes: vec![] }, -10.0, 0.0).unwrap();
+    let pocket = Prism::new(&Region2 { outer: rect(45.0, 5.0, 55.0, 35.0), holes: vec![] }, -20.0, -5.0).unwrap();
+    let solid = Less { solid: &block, cut: &pocket };
+    let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
+    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let mut moves = vec![rapid([-20.0, 0.0, 20.0])];
+    for k in 0..6 {
+        let y = 8.0 * f64::from(k);
+        moves.extend([rapid([-20.0, y, -1.0]), line([120.0, y, -1.0]), rapid([120.0, y, 20.0]), rapid([-20.0, y, 20.0])]);
+    }
+    let faced = (named("faced", moves), flat(12.0));
+    let into = (named("into", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -4.0])]), flat(9.9));
+    let solid_plate = Prism::new(&Region2 { outer: rect(0.0, 0.0, 100.0, 40.0), holes: vec![] }, -10.0, 0.0).unwrap();
+    for cell in [0.3, 0.5, 1.0] {
+        let met = |before: &[(Toolpath, Tool)]| met_after(&first, before, &turned_over(Vec::new()), &into, &bodies, cell);
+        assert_eq!(met(std::slice::from_ref(&faced)), [true, false, false], "cell {cell}");
+        // The same place in solid metal that the first setup cut through.
+        let through = (
+            named("through", vec![rapid([50.0, -40.0, 50.0]), rapid([50.0, -40.0, -12.0]), line([50.0, 80.0, -12.0]), rapid([50.0, 80.0, 50.0])]),
+            flat(10.0),
+        );
+        let cut = met_after(&first, &[through], &turned_over(Vec::new()), &into, &[("b", &solid_plate)], cell);
+        assert_eq!(cut, [true, false, true], "cut, cell {cell}");
+    }
+}
+
+#[test]
+fn a_castings_own_pocket_is_uncut_stock_though_the_same_setup_faced_it() {
+    // Verify Vera (2026-12-24): a plate cast with a core 10 mm wide inside it. The setup faces the plate, opens the
+    // skin above the core and goes down into it: its walls no cut has reached.
+    let block = Prism::new(&Region2 { outer: rect(0.0, 0.0, 100.0, 40.0), holes: vec![] }, -10.0, 0.0).unwrap();
+    let pocket = Prism::new(&Region2 { outer: rect(45.0, 5.0, 55.0, 35.0), holes: vec![] }, -8.0, -2.0).unwrap();
+    let cast = Less { solid: &block, cut: &pocket };
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let mut moves = vec![rapid([-20.0, 0.0, 20.0])];
+    for k in 0..6 {
+        let y = 8.0 * f64::from(k);
+        moves.extend([rapid([-20.0, y, -1.0]), line([120.0, y, -1.0]), rapid([120.0, y, 20.0]), rapid([-20.0, y, 20.0])]);
+    }
+    let faced = (named("faced", moves), flat(12.0));
+    // A smaller tool opens the skin above the core; the rapid then passes down into it, its side
+    // along the cast walls.
+    let around = |x: f64| [line([x, 11.0, -3.0]), line([x, 29.0, -3.0])];
+    let mut open = vec![rapid([47.0, 11.0, 20.0])];
+    open.extend(around(48.0).into_iter().chain(around(50.0)).chain(around(52.0)));
+    open.push(rapid([50.0, 20.0, 20.0]));
+    let open = (named("open", open), flat(6.0));
+    let into = |tool: f64| (named("into", vec![rapid([50.0, 20.0, 5.0]), rapid([50.0, 20.0, -7.0])]), flat(tool));
+    // The same three in solid metal, opened right down.
+    let mut deep = open.0.clone();
+    for m in &mut deep.moves {
+        if m.to[2] < 0.0 {
+            m.to[2] = -9.0;
+        }
+    }
+    let deep = (named("open", deep.moves), flat(6.0));
+    // Cells with a column in the layer kept along the walls.
+    for cell in [0.3, 0.5] {
+        let options = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
+        let met = |solid: &(dyn Obstacle + Sync), open: &(Toolpath, Tool), into: (Toolpath, Tool)| {
+            let operations = [&faced, open, &into].map(|(toolpath, tool)| OperationRun { toolpath, tool }).to_vec();
+            let done = process::run_ends(&[SetupRun { setup: &s, operations }], &[("b", solid)], &options, &|| false).unwrap();
+            let r = done.operation("op1", "into").unwrap().report.as_ref().unwrap();
+            assert!(!r.events.is_empty(), "nothing met: this shows nothing");
+            r.events.iter().map(|e| (e.within_erosion, e.in_cut_skin)).collect::<Vec<_>>()
+        };
+        assert!(met(&cast, &open, into(9.9)).iter().all(|e| *e == (true, false)), "cell {cell}: {:?}", met(&cast, &open, into(9.9)));
+        assert!(met(&block, &deep, into(10.0)).iter().all(|e| *e == (true, true)), "cell {cell}: {:?}", met(&block, &deep, into(10.0)));
     }
 }

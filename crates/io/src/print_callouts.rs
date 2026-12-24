@@ -21,6 +21,7 @@
 use serde::Serialize;
 
 use crate::print_read::{PrintPage, TextSpan};
+use crate::print_titles::{holds_size, is_view_title, title_end};
 
 /// Pieces on one baseline closer than this many ems join into one line.
 const LINE_GAP_EMS: f64 = 1.5;
@@ -173,8 +174,8 @@ impl Line {
     }
 }
 
-fn join(pieces: &[Piece]) -> String {
-    let mut sorted: Vec<&Piece> = pieces.iter().collect();
+fn join<'a>(pieces: impl IntoIterator<Item = &'a Piece>) -> String {
+    let mut sorted: Vec<&Piece> = pieces.into_iter().collect();
     sorted.sort_by(|a, b| a.u0.total_cmp(&b.u0));
     let mut out = String::new();
     let mut end = f64::NEG_INFINITY;
@@ -193,7 +194,8 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
     // Spans by reading direction, in whole degrees, and by the callout a scan's reader put them
     // in: a numbered group is one callout, whatever lies near it.
     let mut directions: Vec<((i64, Option<u32>), Vec<&TextSpan>)> = Vec::new();
-    for s in &page.spans {
+    let spans = apart_from_title(&page.spans);
+    for s in &spans {
         let key = (s.angle.round() as i64, s.group);
         match directions.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(s),
@@ -630,7 +632,11 @@ fn lines_of(mut singles: Vec<Line>) -> Vec<Line> {
             let s = l.size().max(size);
             // A title block's tolerance line keeps its value across the room a drawn sign leaves.
             let gap = if is_tolerance_note(&l.text()) || is_tolerance_note(&line_text) { TOLERANCE_GAP_EMS } else { LINE_GAP_EMS };
-            (l.v() - line.v()).abs() <= 0.3 * s && line.u0() - l.u1() <= gap * s && l.u0() - line.u1() <= gap * s
+            let near = (l.v() - line.v()).abs() <= 0.3 * s && line.u0() - l.u1() <= gap * s && l.u0() - line.u1() <= gap * s;
+            // A size beside a view's title is not the title's.
+            let of_title = |title: &str, other: &str| title_end(title).is_some() && holds_size(other);
+            near && (!(of_title(&l.text(), &line_text) || of_title(&line_text, &l.text()))
+                || is_view_title(&join(l.pieces.iter().chain(&line.pieces))))
         });
         match joined {
             Some(l) => {
@@ -668,45 +674,34 @@ fn no_value(text: &str) -> bool {
 /// The words a count line under a callout may carry besides its number.
 const COUNT_WORDS: [&str; 8] = ["HOLES", "HOLE", "PLACES", "PLCS", "PL", "TYP", "TYPICAL", "THRU"];
 
-/// A view's title or its scale: `SECTION B-B`, `DETAIL C (2 : 1)`, `VIEW A-A SCALE 1/2`,
-/// `SCALE 1 : 1`. It names what is drawn over it: nothing in it is a size.
-#[must_use]
-pub fn is_view_title(line: &str) -> bool {
-    let upper = line.to_uppercase().replace(['(', ')', '[', ']', ',', '='], " ");
-    let words: Vec<&str> = upper.split_whitespace().collect();
-    let letters =
-        |w: &str| (1..=2).contains(&w.len()) && w.starts_with(|c: char| c.is_ascii_alphabetic()) && w.chars().all(|c| c.is_ascii_alphanumeric());
-    let twice = |w: &str| w.split_once(['-', '\u{2013}']).is_some_and(|(a, b)| a == b && letters(a));
-    let mut at = 0;
-    let named = words.first().is_some_and(|w| matches!(w.trim_end_matches('.'), "SECTION" | "SECT" | "DETAIL" | "VIEW"));
-    let mut lettered = false;
-    if named {
-        at = 1;
+/// A span that holds a view's title and then a size ("SCALE 1 : 1 2.000") as two, each where its
+/// words are: the size was lost with the title (Vera, 2026-12-24).
+fn apart_from_title(spans: &[TextSpan]) -> Vec<TextSpan> {
+    let mut out = Vec::with_capacity(spans.len());
+    for s in spans {
+        let cut = title_end(&s.text).filter(|end| holds_size(s.text.get(*end..).unwrap_or_default()));
+        let Some((title, size)) = cut.and_then(|end| s.text.split_at_checked(end)) else {
+            out.push(s.clone());
+            continue;
+        };
+        let size = size.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | ','));
+        let all = s.text.chars().count().max(1) as f64;
+        let ends = s.length * title.chars().count() as f64 / all;
+        let starts = s.length * (all - size.chars().count() as f64) / all;
+        let (sin, cos) = cad_geom::det::sin_cos(s.angle.to_radians());
+        let part = |text: &str, from: f64, to: f64| {
+            let mut part = TextSpan { text: text.to_owned(), at: [s.at[0] + cos * from, s.at[1] + sin * from], length: to - from, ..s.clone() };
+            for p in &mut part.corners {
+                let run = (p[0] - s.at[0]) * cos + (p[1] - s.at[1]) * sin;
+                let by = run.clamp(from, to) - run;
+                *p = [p[0] + cos * by, p[1] + sin * by];
+            }
+            part
+        };
+        out.push(part(title, 0.0, ends));
+        out.push(part(size, starts, s.length));
     }
-    match words.get(at) {
-        Some(w) if twice(w.trim_end_matches(':')) => (lettered, at) = (true, at + 1),
-        // "B - B".
-        Some(w) if letters(w) && matches!(words.get(at + 1), Some(&("-" | "\u{2013}"))) && words.get(at + 2) == Some(w) => {
-            (lettered, at) = (true, at + 3);
-        }
-        Some(w) if named && letters(w.trim_end_matches(':')) => (lettered, at) = (true, at + 1),
-        _ => {}
-    }
-    let Some(next) = words.get(at) else { return lettered };
-    // "SCALE", "SCALE:" and "SCALE:2:1", then the scale itself.
-    let (scale, first) = match next.strip_prefix("SCALE") {
-        Some(rest) if rest.is_empty() || rest.starts_with([':', '.']) => (true, rest.trim_start_matches([':', '.'])),
-        _ => (false, *next),
-    };
-    let rest = std::iter::once(first).chain(words.get(at + 1..).unwrap_or_default().iter().copied()).collect::<String>();
-    let rest = rest.trim_start_matches(':');
-    let figure = |t: &str| t.parse::<f64>().is_ok_and(|v| v > 0.0);
-    let ratio = rest.split_once([':', '/']).is_some_and(|(a, b)| figure(a) && figure(b));
-    if named || lettered {
-        // Named, whatever stands after the scale ("(2 PLACES)") or the turn is the title's too.
-        return scale || ratio || (lettered && first.starts_with("ROTATED"));
-    }
-    scale && (ratio || figure(rest.trim_end_matches('X')) || matches!(rest, "" | "FULL" | "NONE" | "NTS" | "N.T.S."))
+    out
 }
 
 /// A line just under another continues it when it carries words.

@@ -5,7 +5,10 @@
 //! The clock is a display clock: a feed span takes its length over its feed, a rapid its length
 //! over the rapid rate, and dwells and tool changes take no time. The stock is cut with the tool
 //! as it is ([`StockModel::Centre`](crate::StockModel)), span by span in order, so the stock at
-//! the end is the one [`process::run`](crate::process::run) leaves after the setup.
+//! the end is the one [`process::run`](crate::process::run) leaves after the setup, less what ran
+//! into it: where the shank, the holder, the machine's spindle or any of them on a rapid goes
+//! through material, the picture has it gone, and [`PlayedStock::untouched`] tells which that was
+//! (George, 2026-12-24: "It doesn't even remove the stock where it's colliding").
 //!
 //! Going back in time never cuts again from the start: copies of the stock (keyframes) are kept
 //! along the way, and [`Playback::stock_at`] copies the nearest one before the asked time and cuts
@@ -17,6 +20,7 @@ use std::sync::{Mutex, PoisonError, RwLock};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::cutter::Cutter;
+use crate::head::Head;
 use crate::motion::{Pose, Span, spans_through};
 use crate::process::{InProcessStock, ProcessOptions, SetupRun, StockModel, into_stock, run, start_stock};
 use crate::stock::DexelStock;
@@ -64,6 +68,76 @@ pub struct PlayedOp {
     last: usize,
     /// The tool as it cuts and is drawn.
     cutter: Cutter,
+    /// What runs into the stock without cutting ([`Cutter::as_struck`]): on a feed, on a rapid.
+    struck: [Option<Cutter>; 2],
+    /// The machine's spindle and head over the tool.
+    head: Option<Head>,
+}
+
+/// The stock at a moment of the playback.
+#[derive(Clone, Debug)]
+pub struct PlayedStock {
+    /// The material left, less what ran into it.
+    pub stock: InProcessStock,
+    /// The same stock had only the flutes on feeds cut it; `None` while nothing else has.
+    pub untouched: Option<DexelStock>,
+}
+
+/// The stock while it is cut: as [`PlayedStock`], in the stock's own frame.
+#[derive(Clone, Debug)]
+struct Cut {
+    stock: DexelStock,
+    untouched: Option<DexelStock>,
+}
+
+/// Less than this taken out by a part that doesn't cut is rounding, mm³.
+const STRUCK: f64 = 1e-6;
+
+impl Cut {
+    /// Cuts `spans`, all of `op`. What is left is the start less everything any of them takes, so
+    /// the order the two kinds of cut are made in changes nothing.
+    fn cut(&mut self, op: &PlayedOp, spans: &[Span]) {
+        let never = || false;
+        self.stock.cut_spans(&op.cutter, spans, &never);
+        if let Some(u) = &mut self.untouched {
+            u.cut_spans(&op.cutter, spans, &never);
+        }
+        // The stock less only what the flutes took, copied once and only where another part of the
+        // tool comes down to the stock: what takes nothing out leaves it as it was.
+        let mut before: Option<DexelStock> = None;
+        let mut hit = |stock: &mut DexelStock, take: &dyn Fn(&mut DexelStock) -> f64| {
+            if self.untouched.is_none() && before.is_none() {
+                before = Some(stock.clone());
+            }
+            if take(stock) > STRUCK && self.untouched.is_none() {
+                self.untouched = before.take();
+            }
+        };
+        let top = self.stock.top();
+        if let Some(head) = &op.head
+            && let Some(stands) = self.stock.bounds()
+        {
+            let spans: Vec<Span> = spans.iter().filter(|s| head.reaches(s, stands)).map(|s| Span { rapid: false, ..*s }).collect();
+            if !spans.is_empty() {
+                hit(&mut self.stock, &|stock| stock.cut_by_head(head, &spans));
+            }
+        }
+        for (struck, rapid) in op.struck.iter().zip([false, true]) {
+            let Some(struck) = struck else { continue };
+            // Only the moves that bring it down to the stock's top; as feeds, since a rapid cuts nothing.
+            let low = |s: &&Span| {
+                !s.fixed_axis() || [s.from, s.to].into_iter().filter_map(|tip| struck.lowest_z(tip, s.axis_from, |_| true)).any(|z| z < top)
+            };
+            let spans: Vec<Span> = spans.iter().filter(|s| s.rapid == rapid).filter(low).map(|s| Span { rapid: false, ..*s }).collect();
+            if !spans.is_empty() {
+                hit(&mut self.stock, &|stock| stock.cut_spans(struck, &spans, &never));
+            }
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        stock_bytes(&self.stock).saturating_add(self.untouched.as_ref().map_or(0, stock_bytes))
+    }
 }
 
 /// Where the tool is at a time, in the design's coordinates.
@@ -81,7 +155,7 @@ pub struct PlayedPose {
 #[derive(Clone, Debug)]
 struct Keys {
     /// The stock after this many spans, in rising order; the first is the uncut stock (0 spans).
-    list: Vec<(usize, DexelStock)>,
+    list: Vec<(usize, Cut)>,
     /// The estimated size of the copies after the first, bytes.
     kept_bytes: usize,
     /// Whether every copy that will be kept is kept ([`Playback::prepare`] has run to the end).
@@ -217,6 +291,7 @@ impl Playback {
         if !before.complete || cancel() {
             return Ok(None);
         }
+        let shape = options.process.spindles.get(&played.setup.id);
         let earlier_end = |id: &str| before.after_setup(id);
         let Some(start) = start_stock(played.setup, &earlier_end, bodies, &process, cancel)? else { return Ok(None) };
         let frame = start.frame;
@@ -240,9 +315,14 @@ impl Playback {
             let made = Cutter::from_tool(op.tool).and_then(|cutter| {
                 let tp = into_stock(op.toolpath, &played.setup.wcs, &frame)?;
                 let (spans, skipped) = spans_through(&tp, process.sim.start, process.sim.chord_tol)?;
-                Ok((cutter, spans, skipped))
+                // With no holder nothing says how far over the tool the spindle starts, so it is
+                // not shown to cut (the stock check says it isn't checked).
+                let held = op.tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty());
+                let head = shape.filter(|_| held).map(|s| Head::over(op.tool, s, op.toolpath, &tp)).transpose()?;
+                let struck = [false, true].map(|whole| cutter.as_struck(whole));
+                Ok((cutter, struck, head, spans, skipped))
             });
-            let (cutter, these, skipped) = match made {
+            let (cutter, struck, head, these, skipped) = match made {
                 Ok(x) => x,
                 Err(e) => {
                     notes.push(format!("{name}: left out of the playback ({e})"));
@@ -279,14 +359,14 @@ impl Playback {
             if replaced > 0 {
                 notes.push(format!("{name}: {replaced} feed moves have no usable feed and are played at the rapid rate"));
             }
-            ops.push(PlayedOp { operation: name.clone(), start: begins, end: now, first, last: all.len(), cutter });
+            ops.push(PlayedOp { operation: name.clone(), start: begins, end: now, first, last: all.len(), cutter, struck, head });
         }
         stop(now);
         // Copies of the stock are kept evenly by span, as many as the memory is likely to allow,
         // and at each operation's start while that still fits (see `prepare`).
         let room = (options.keyframe_bytes / stock_bytes(&start.dexels)).clamp(1, 4096);
         let plan = KeyPlan { every: all.len().div_ceil(room).max(1), at_ops: ops.len() * 2 <= room, budget: options.keyframe_bytes };
-        let keys = Keys { list: vec![(0usize, start.dexels)], kept_bytes: 0, done: false };
+        let keys = Keys { list: vec![(0usize, Cut { stock: start.dexels, untouched: None })], kept_bytes: 0, done: false };
         Ok(Some(Playback { frame, spans: all, ends, ops, keys: RwLock::new(keys), plan, preparing: Mutex::new(()), notes, left_out, stops }))
     }
 
@@ -313,7 +393,6 @@ impl Playback {
         // gives, so the copies and the playback are the same on any number of cores.
         // In batches of at most CUT_BATCH spans, so `cancel` (asked on this thread) is heard soon.
         // A call that comes back after a stop carries on from the last copy kept.
-        let never = || false;
         for op in self.ops.iter().filter(|o| o.last > from_key) {
             let mut from = op.first.max(from_key);
             let places = (from..op.last).filter(|&k| k > from_key && (k % every == 0 || (at_ops && k == op.first)));
@@ -322,13 +401,13 @@ impl Playback {
                     if cancel() {
                         return None;
                     }
-                    stock.cut_spans(&op.cutter, batch, &never);
+                    stock.cut(op, batch);
                 }
                 from = k;
                 if k == op.last {
                     break;
                 }
-                let size = stock_bytes(&stock);
+                let size = stock.bytes();
                 if kept_bytes.saturating_add(size) <= budget {
                     let mut keys = self.keys_mut();
                     if keys.list.last().is_some_and(|(n, _)| *n < k) {
@@ -340,13 +419,13 @@ impl Playback {
             }
         }
         self.keys_mut().done = true;
-        Some(InProcessStock { dexels: stock, frame: self.frame })
+        Some(InProcessStock { dexels: stock.stock, frame: self.frame })
     }
 
     /// The stock's grid, mm.
     #[must_use]
     pub fn cell(&self) -> f64 {
-        self.keys().list.first().map_or(0.0, |(_, k)| k.cell())
+        self.keys().list.first().map_or(0.0, |(_, k)| k.stock.cell())
     }
 
     /// Whether every copy [`Playback::prepare`] keeps is kept.
@@ -530,6 +609,12 @@ impl Playback {
     /// and then; once it answers true the answer is `None`.
     #[must_use]
     pub fn stock_at(&self, t: f64, cancel: &dyn Fn() -> bool) -> Option<InProcessStock> {
+        self.played_stock(t, cancel).map(|p| p.stock)
+    }
+
+    /// [`Playback::stock_at`], with the stock as it would be had nothing run into it.
+    #[must_use]
+    pub fn played_stock(&self, t: f64, cancel: &dyn Fn() -> bool) -> Option<PlayedStock> {
         // Asked once before anything, so a stop is honoured even where the stock is a keyframe
         // as it stands (no span to cut, so the check inside the loop is never reached).
         if cancel() {
@@ -545,7 +630,6 @@ impl Playback {
         };
         // The whole spans since the copy, each operation's on every core at once: the stock
         // `cut_spans` leaves is the one cutting them one by one leaves, as in `build`.
-        let never = || false;
         let mut k = done;
         while k < whole {
             if cancel() {
@@ -556,27 +640,20 @@ impl Playback {
                 continue;
             };
             let to = whole.min(op.last).min(k + CUT_BATCH).max(k + 1);
-            stock.cut_spans(&op.cutter, self.spans.get(k..to).unwrap_or(&[]), &never);
+            stock.cut(op, self.spans.get(k..to).unwrap_or(&[]));
             k = to;
         }
         if let Some((k, f)) = part.filter(|(_, f)| *f > 0.0) {
             self.cut(&mut stock, k, f);
         }
-        Some(InProcessStock { dexels: stock, frame: self.frame })
+        Some(PlayedStock { stock: InProcessStock { dexels: stock.stock, frame: self.frame }, untouched: stock.untouched })
     }
 
     /// Cuts span `k` from its start to the fraction `f` of it.
-    fn cut(&self, stock: &mut DexelStock, k: usize, f: f64) {
+    fn cut(&self, stock: &mut Cut, k: usize, f: f64) {
         let (Some(span), Some(op)) = (self.spans.get(k), self.op_of(k).and_then(|i| self.ops.get(i))) else { return };
-        if span.rapid {
-            return;
-        }
-        if f >= 1.0 {
-            stock.cut_span(&op.cutter, span);
-        } else {
-            let to = span.at(f);
-            stock.cut_span(&op.cutter, &Span { to: to.tip, axis_to: to.axis, ..*span });
-        }
+        let to = span.at(f);
+        stock.cut(op, &[if f >= 1.0 { *span } else { Span { to: to.tip, axis_to: to.axis, ..*span } }]);
     }
 
     /// The stock's frame as a motion to the design's.
