@@ -398,7 +398,8 @@ pub fn contour_passes_around<K: Regions>(
     {
         let at = edge.loops.first().and_then(|l| l.segs.first()).map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]);
         let were = if roughing == 1 { "pass was" } else { "passes were" };
-        let text = format!("{no_stock} of {roughing} roughing {were} left out: {NO_STOCK_THERE}");
+        let text =
+            format!("{no_stock} of {roughing} roughing {were} left out: the setup's stock, less what the toolpaths before cut, doesn't reach there");
         findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
     }
     if let Some(&z) = levels.last()
@@ -678,9 +679,6 @@ struct Met {
     air: bool,
     cut: bool,
 }
-
-/// How the note on passes left out for want of stock ends.
-pub(crate) const NO_STOCK_THERE: &str = "the setup's stock, less what the toolpaths before cut, doesn't reach there";
 
 /// How one pass is entered: from `z_above` to `z`, by a ramp, or a lead arc of at most
 /// `lead_radius` (tried first when `lead_first`), or straight down; kept out of `fence`.

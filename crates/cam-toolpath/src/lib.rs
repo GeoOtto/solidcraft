@@ -400,11 +400,7 @@ fn say_nothing_cut(t: &mut Toolpath) {
     let mut names: Vec<&str> = in_the_way.iter().map(|(_, what)| what.as_str()).collect();
     names.sort_unstable();
     names.dedup();
-    let no_stock = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.ends_with(contour::NO_STOCK_THERE));
     let why = match names.as_slice() {
-        [] if t.findings.iter().any(no_stock) => {
-            "Nothing cut: no stock is there. It is outside the setup's stock, or the toolpaths before already cut it".to_string()
-        }
         [] => "Nothing cut: no moves are left to make".to_string(),
         [one] => format!("Nothing cut: {one} is in the way"),
         [most @ .., last] => format!("Nothing cut: {} and {last} are in the way", most.join(", ")),
@@ -417,9 +413,6 @@ fn say_nothing_cut(t: &mut Toolpath) {
     // A name's own braces would read as a length.
     let why = why.replace(['{', '}'], "");
     let at = in_the_way.first().map(|(f, _)| f.at).or(t.findings.first().map(|f| f.at)).unwrap_or_default();
-    // Said once: the red line stands for the note.
-    let said = names.is_empty();
-    t.findings.retain(|f| !(said && no_stock(f)));
     t.findings.insert(0, Finding { at, kind: FindingKind::NotMade { why, lengths: Vec::new() } });
 }
 
