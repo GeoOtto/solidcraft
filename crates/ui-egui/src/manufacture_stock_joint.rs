@@ -246,11 +246,6 @@ fn dot_at(dots: &[(JawPoint, Pos2)], p: Pos2) -> Option<JawPoint> {
     near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(point, _)| point)
 }
 
-/// Whether a press at `p` is for the joint: the view then neither orbits nor selects.
-pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
-    joining(app).is_some_and(|j| j.point.is_some()) || dot_at(&dots(app, proj), p).is_some()
-}
-
 /// What a point of the jaws is called.
 fn point_name(point: JawPoint) -> &'static str {
     match (point.end == 0, point.floor) {
@@ -275,13 +270,15 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
         None => {
             let dots = dots(app, proj);
             let hot = ui.input(|i| i.pointer.hover_pos()).and_then(|p| dot_at(&dots, p));
-            let mut next = None;
+            // Under the points: a click beside them is said, and does nothing to the setup.
+            let beside = ui.interact(painter.clip_rect(), ui.scope_id().with("cam_join_vise"), egui::Sense::click());
+            let missed = beside.clicked().then(|| beside.interact_pointer_pos()).flatten().filter(|p| !crate::shell::covered(app, *p));
+            let mut next = missed.map(|_| Joining { wrong: Some(tr!("ui.cam.fix_join_missed_jaw").to_string()), ..j.clone() });
             for (k, (point, at)) in dots.iter().enumerate() {
                 let lit = hot == Some(*point);
                 painter.circle_filled(*at, 6.5, if lit { tk.accent } else { tk.dialog_body });
                 painter.circle_stroke(*at, 6.5, Stroke::new(if lit { 2.5 } else { 1.8 }, tk.accent));
                 crate::scenario::publish_handle(&format!("cam-jaw-{}-{}", point.end, if point.floor { "bed" } else { "top" }), *at);
-                // Only the one under the pointer is a widget, so the rest of the view keeps its clicks.
                 if lit {
                     let rect = egui::Rect::from_center_size(*at, egui::vec2(2.0 * GRAB_RADIUS, 2.0 * GRAB_RADIUS));
                     let spot = ui.interact(rect, ui.scope_id().with(("cam_jaw_point", k)), egui::Sense::click()).on_hover_text(point_name(*point));

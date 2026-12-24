@@ -200,6 +200,46 @@ fn a_click_on_the_vise_and_one_on_the_part_join_it() {
     }
 }
 
+/// A click beside the jaws' points, with the part's edge behind it, says so and turns nothing, in a
+/// setup still waiting for its tool axis too. Asking for the tool axis then puts the vise down.
+#[test]
+fn a_click_beside_the_jaws_points_never_turns_the_setup() {
+    use crate::manufacture_setup::PickFor;
+    fn open(h: &mut crate::scenario::Harness) -> &mut crate::manufacture_window::SetupForm {
+        let Some(Form::Setup(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) else { panic!("the setup form") };
+        f
+    }
+    for (saved, joins) in [(false, true), (true, true), (false, false)] {
+        let mut h = setup_open(saved);
+        typed(&mut h, |doc, f| {
+            add(doc, &mut f.workholding, &vise());
+            f.place.pick = Some(PickFor::ToolAxis);
+        });
+        h.frames(3);
+        let was = (open(&mut h).place.z, open(&mut h).place.x);
+        if joins {
+            open(&mut h).workholding.build.joining = Some(Joining { id: "vise".into(), point: None, wrong: None });
+            at_rest(&mut h, "cam-jaw-0-top");
+            assert_eq!(open(&mut h).place.pick, None);
+        }
+        // The part's top edge, well away from the jaws' points.
+        h.step(&json!({"click": {"world": [40, 8, 20]}})).unwrap();
+        h.frames(3);
+        let f = open(&mut h);
+        let now = (f.place.z, f.place.x);
+        // Without a vise being joined this same click does turn it, so it is one that matters.
+        assert_eq!(now == was && f.place.z_free.is_none(), joins, "saved: {saved}, {was:?} {now:?}");
+        if joins {
+            let j = f.workholding.build.joining.as_ref().expect("still asks for a point of the jaws");
+            assert!(j.point.is_none() && j.wrong.is_some());
+            f.place.pick = Some(PickFor::ToolAxis);
+            h.frames(2);
+            assert_eq!(open(&mut h).workholding.build.joining, None);
+            assert_eq!(open(&mut h).place.pick, Some(PickFor::ToolAxis));
+        }
+    }
+}
+
 /// A drag on the handle of a vise placed by itself joins it where it stood and slides it; a second
 /// drag goes on from there, and a press that goes nowhere leaves it placed by itself.
 #[test]
