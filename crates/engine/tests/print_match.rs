@@ -2738,8 +2738,11 @@ fn each_place_of_a_4x_callout_has_its_sub_number() {
     assert_eq!(done["accepted"].as_array().unwrap().len() + done["left"].as_array().unwrap().len(), 2, "{done}");
     assert_eq!(rows(&mut s)[0]["places_listed"].as_array().unwrap().len(), 4);
     // Accepted with every place listed; the three stay a person's to check even once accepted.
-    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 3}]}));
-    assert!(s.doc.manufacture.prints[0].rows[2].accepted);
+    // A chamfer is kept as a note, so each is accepted by itself.
+    for number in [2, 3] {
+        run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number}]}));
+        assert!(s.doc.manufacture.prints[0].rows[number - 1].accepted);
+    }
     let file = saved(&mut s);
     let row = |i: usize| (file["features"][i]["accepted_by_person"].clone(), file["features"][i]["places_list"].as_array().map_or(0, Vec::len));
     assert_eq!((row(0), row(1), row(2)), ((json!(true), 4), (json!(true), 4), (json!(false), 0)), "{file}");
