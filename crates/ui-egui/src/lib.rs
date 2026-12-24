@@ -216,6 +216,7 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
+mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
 mod manufacture_generate;
@@ -225,6 +226,7 @@ pub mod manufacture_job;
 mod manufacture_live;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
+mod manufacture_operation_layout;
 mod manufacture_playback_view;
 mod manufacture_post_as;
 pub mod manufacture_print_rows;
