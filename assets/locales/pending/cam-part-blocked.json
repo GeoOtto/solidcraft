@@ -1,5 +1,5 @@
 {
   "en": {
-    "ui.cam.finding.part_blocked": "Part body {body} is in the way: {length} of cutting is left out here."
+    "ui.cam.finding.part_blocked": "{body}, another part body, is in the way: {length} is not cut here."
   }
 }
