@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Probe</title>
+  <path d="M4.84 34.12L32 49.8L32 63.24L4.84 47.56Z" fill="#b8c3cf"/>
+  <path d="M59.16 34.12L32 49.8L32 63.24L59.16 47.56Z" fill="#8e9faf"/>
+  <path d="M32 18.44L59.16 34.12L32 49.8L4.84 34.12Z" fill="#e2e8ef"/>
+  <path d="M32 18.44L59.16 34.12L59.16 47.56L32 63.24L4.84 47.56L4.84 34.12Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M4.84 34.12L32 49.8L59.16 34.12" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 49.8L32 63.24" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 31.76L32 14.76" fill="none" stroke="#ffffff" stroke-width="6.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 31.76L32 14.76" fill="none" stroke="#34465b" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28 0.76L36 0.76A3 3 0 0 1 39 3.76L39 12.76A3 3 0 0 1 36 15.76L28 15.76A3 3 0 0 1 25 12.76L25 3.76A3 3 0 0 1 28 0.76Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="32" cy="31.76" r="4.6" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

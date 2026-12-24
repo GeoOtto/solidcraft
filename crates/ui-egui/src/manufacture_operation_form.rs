@@ -22,12 +22,12 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
-use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
+use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance, worked_out_free_feed};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes,
-    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind,
-    TraceChamfer, WorkOffset,
+    AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent,
+    HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole,
+    ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -114,6 +114,17 @@ impl StrategyChoice {
             StrategyChoice::Drill | StrategyChoice::ThreadMill | StrategyChoice::Bore => Geometry::Holes,
             StrategyChoice::Adaptive3d | StrategyChoice::Parallel | StrategyChoice::SteepShallow | StrategyChoice::Probe => Geometry::Surfaces,
         }
+    }
+
+    /// The cutter compensation choices the strategy offers: the ones that place G41/G42 on their
+    /// walls (contour, pocket and chamfer), and Computer alone on every other.
+    fn compensations(self) -> &'static [Compensation] {
+        let n = match self {
+            StrategyChoice::Contour | StrategyChoice::Pocket => 4,
+            StrategyChoice::Chamfer => 3,
+            _ => 1,
+        };
+        COMPENSATIONS.get(..n).unwrap_or(&COMPENSATIONS)
     }
 
     /// Whether the strategy cuts in passes (depths, stepdown, linking).
@@ -242,6 +253,9 @@ const BORE_DIRECTIONS: [CutDirection; 2] = [CutDirection::Climb, CutDirection::C
 
 /// The drilling cycles, in the Cycle list's order.
 const CYCLES: [&str; 5] = ["drill", "peck", "chip_break", "tap", "bore"];
+/// The cutter compensation choices, in the list's order. A chamfer isn't offered the last (its
+/// tool runs closer to the edge than its radius, so the control can't work the path out).
+const COMPENSATIONS: [Compensation; 4] = [Compensation::Computer, Compensation::Wear, Compensation::InverseWear, Compensation::Control];
 /// The coolant choices, in the Coolant list's order.
 const COOLANTS: [Coolant; 5] = [Coolant::Off, Coolant::Flood, Coolant::Mist, Coolant::ThroughTool, Coolant::Air];
 /// What 2D adaptive does where a cut would bite harder than its load, in the list's order.
@@ -391,6 +405,8 @@ pub struct OperationForm {
     pub cutting_feed: String,
     pub plunge_feed: String,
     pub coolant: usize,
+    /// The place in [`COMPENSATIONS`]; Computer unless the programmer asks for G41/G42.
+    pub compensation: usize,
     /// The picked geometry, as references.
     pub geometry: Vec<String>,
     pub top: String,
@@ -428,7 +444,15 @@ pub struct OperationForm {
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
     pub chamfer_width: String,
+    /// The Width (mm) of a 2D chamfer saved before Width meant the extra past a modelled chamfer
+    /// (2026-12-22): saved with the same length, however typed, it keeps that meaning (cut as
+    /// before, red until checked); a new Width, or a modelled chamfer picked, gives the new one.
+    pub(crate) chamfer_width_saved_old: Option<f64>,
     pub tip_offset: String,
+    /// 2D chamfer: chamfer or round, and the stepped cut's cusp (mm), carried as read until the
+    /// form shows them (Fern).
+    pub chamfer_profile: EdgeProfile,
+    pub chamfer_cusp: f64,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
@@ -466,6 +490,10 @@ pub struct OperationForm {
     pub optimal_load: String,
     pub heavy_bite: usize,
     pub from_outside: bool,
+    /// 2D adaptive's feed when not cutting, in the design's unit per minute.
+    pub free_feed: String,
+    /// Whether `free_feed` was typed (or is the shop's default); else it follows the cutting feed.
+    pub free_feed_typed: bool,
     /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
     /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
     /// optional box is left to the thread or the hole.
@@ -483,6 +511,8 @@ pub struct OperationForm {
     pub radial_passes: String,
     pub spring_pass: bool,
     pub direction: usize,
+    /// Where a thread mill's cutting feed is measured, kept as it was read until it has a row.
+    pub thread_feed_at: ThreadFeed,
     /// 3D: how far the path may stand from the exact one, the finishing direction (index into
     /// [`CUT_DIRECTIONS`]), Parallel's angle, Steep and Shallow's slope (George's 30° from
     /// flat for a new operation).
@@ -511,10 +541,15 @@ pub struct OperationForm {
     /// An angle probing's settings (P9843), kept as the operation has them until the form shows
     /// them, so an edit never drops them.
     pub probe_angle: AngleSettings,
+    /// Whether each measuring cycle prints its result (the manual's W), kept as the operation has
+    /// it; the form has no row for it yet.
+    pub probe_print: solidcraft_engine::doc::manufacture::model::ProbePrint,
     /// The saved operation's passes, when editing: what the form does not show (a helical
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
     pub saved_passes: Option<Passes>,
+    /// The operation being edited, as it was saved: what [`keep_saved`] goes by.
+    pub as_saved: Option<AsSaved>,
     /// While the text's box is dragged in the view: where in the box it was grabbed (WCS X and
     /// Y from the start).
     pub drag_grab: Option<[f64; 2]>,
@@ -573,7 +608,7 @@ fn program_of(program: &Value) -> Manufacture {
 /// A unit typed into the box still counts (`15 in` is 381 mm/min).
 /// Shown to one decimal the way the shop reads a feed (George, 2026-12-07: "the rpms and
 /// feedrates can be rounded"); a box left as shown still saves the exact value (see [`exact`]).
-fn mm_per_min(doc: &Document, v: f64) -> String {
+pub(crate) fn mm_per_min(doc: &Document, v: f64) -> String {
     let unit = length_input::unit(doc);
     let scale = if unit == "in" { 25.4 } else { 1.0 };
     let text = trim_number((v / scale * 10.0).round() / 10.0);
@@ -581,7 +616,7 @@ fn mm_per_min(doc: &Document, v: f64) -> String {
 }
 
 /// A spindle speed shown whole, the way the shop reads it; saved exact when left as shown.
-fn shown_rpm(v: f64) -> String {
+pub(crate) fn shown_rpm(v: f64) -> String {
     remember("rpm", &trim_number(v.round()), v)
 }
 
@@ -698,6 +733,7 @@ impl OperationForm {
             cutting_feed: String::new(),
             plunge_feed: String::new(),
             coolant: 1,
+            compensation: 0,
             geometry: Vec::new(),
             top: len(top),
             bottom: len(bottom),
@@ -735,7 +771,10 @@ impl OperationForm {
             contour_tabs: None,
             contour_entry: None,
             chamfer_width: len(0.5),
+            chamfer_width_saved_old: None,
             tip_offset: len(0.5),
+            chamfer_profile: EdgeProfile::Chamfer,
+            chamfer_cusp: DEFAULT_CHAMFER_CUSP,
             rest: false,
             serial: false,
             text: String::new(),
@@ -751,6 +790,8 @@ impl OperationForm {
             optimal_load: len(1.0),
             heavy_bite: 0,
             from_outside: false,
+            free_feed: String::new(),
+            free_feed_typed: false,
             internal: true,
             thread_series: 0,
             thread: String::new(),
@@ -765,6 +806,7 @@ impl OperationForm {
             radial_passes: "1".into(),
             spring_pass: false,
             direction: 0,
+            thread_feed_at: ThreadFeed::default(),
             tolerance: len(strategy.tolerance()),
             cut_direction: 0,
             parallel_angle: "45 deg".into(),
@@ -782,7 +824,9 @@ impl OperationForm {
             probe_clearance: len(DEFAULT_PROBE_CLEARANCE),
             from_stock: false,
             probe_angle: AngleSettings::default(),
+            probe_print: Default::default(),
             saved_passes: None,
+            as_saved: None,
             drag_grab: None,
             ask_again: None,
             measured: false,
@@ -831,9 +875,14 @@ impl OperationForm {
         self.ramp_angle = deg(d.ramp_angle);
         self.finish_stepover = len(d.finish_stepover);
         self.tip_offset = len(d.chamfer_tip_offset);
+        self.chamfer_cusp = d.chamfer_cusp;
         self.dwell = trim_number(d.drill_dwell);
         self.rigid = d.rigid_tap;
         self.heavy_bite = usize::from(d.heavy_bite.min(1));
+        self.free_feed_typed = d.free_feed > 0.0;
+        if self.free_feed_typed {
+            self.free_feed = mm_per_min(doc, d.free_feed);
+        }
         self.bore_finish = d.bore_finish_turns.to_string();
         self.spring_pass = d.spring_pass;
         self.slope = deg(d.steep_angle);
@@ -874,7 +923,10 @@ impl OperationForm {
         form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
+        form.free_feed_typed = o.free_feed.is_some();
+        form.free_feed = o.free_feed.map(|f| mm_per_min(doc, f)).unwrap_or_default();
         form.coolant = COOLANTS.iter().position(|c| *c == o.coolant).unwrap_or(0);
+        form.compensation = COMPENSATIONS.iter().position(|c| *c == o.compensation).unwrap_or(0);
         let strategy = match &o.kind {
             OperationKind::ThreeAxis(s) => Some(s),
             OperationKind::Positional { origin, x_axis, z_axis, strategy } => {
@@ -900,6 +952,7 @@ impl OperationForm {
         if form.kept_kind.is_none() && made_name(doc, p.tool(&o.tool), form.strategy, &o.name) {
             form.auto_name = o.name.clone();
         }
+        form.as_saved = serde_json::to_value(o).ok().map(|op| AsSaved { op, speeds: form.speeds_shown() });
         Some(form)
     }
 
@@ -968,7 +1021,9 @@ impl OperationForm {
                 radial_passes,
                 spring_pass,
                 direction,
+                feed_at,
             } => {
+                self.thread_feed_at = *feed_at;
                 let some = |v: &Option<f64>| v.map(len).unwrap_or_default();
                 self.geometry = holes.clone();
                 self.internal = *internal;
@@ -992,10 +1047,13 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset, .. } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
+                self.chamfer_width_saved_old = (!*past_model).then_some(*width);
                 self.tip_offset = len(*tip_offset);
+                self.chamfer_profile = *profile;
+                self.chamfer_cusp = *cusp;
             }
             Strategy::Drill { holes, cycle, chamfer } => {
                 self.geometry = holes.clone();
@@ -1042,6 +1100,7 @@ impl OperationForm {
                 self.probe_feed = mm_per_min(doc, probe.feed);
                 self.probe_clearance = len(probe.clearance);
                 self.from_stock = probe.from_stock;
+                self.probe_print = probe.print;
                 match &probe.update {
                     ProbeUpdate::WorkOffset => self.probe_update = 0,
                     ProbeUpdate::ToolOffset { tool, null_band } => {
@@ -1287,6 +1346,15 @@ impl OperationForm {
         }
     }
 
+    /// Show the feed when not cutting the cutting feed works out to, unless one was typed.
+    fn follow_cutting_feed(&mut self, doc: &Document) {
+        if !self.free_feed_typed
+            && let Ok(cutting) = eval_feed(doc, &self.cutting_feed)
+        {
+            self.free_feed = mm_per_min(doc, worked_out_free_feed(cutting));
+        }
+    }
+
     /// The operation's kind as the program takes it, or why it cannot be made.
     /// A typed value, which may use the operation's tool's sizes: `-flute + .02` is .020 above the
     /// end of the flutes (George, 2026-12-09). Bare numbers beside a tool word are in the design's
@@ -1302,7 +1370,8 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        if self.strategy == StrategyChoice::Probe && !self.from_stock && self.geometry.is_empty() {
+        let alone = self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock());
+        if self.strategy == StrategyChoice::Probe && !alone && self.geometry.is_empty() {
             return Err(tr!("ui.cam_op_need_probe_target").to_string());
         }
         if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
@@ -1443,12 +1512,21 @@ impl OperationForm {
                 Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
-            StrategyChoice::Chamfer => Strategy::Chamfer2d {
-                edges: geometry,
-                width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
-                tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
-                leads: None,
-            },
+            StrategyChoice::Chamfer => {
+                let width = len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?;
+                Strategy::Chamfer2d {
+                    // Saved before Width meant the extra past a modelled chamfer: kept so unless the
+                    // length itself changed (retyping it, in other units, or as the form shows it to six
+                    // places of an inch, is no change).
+                    past_model: self.chamfer_width_saved_old.is_none_or(|old| (old - width).abs() > SAME_WIDTH_MM),
+                    edges: geometry,
+                    width,
+                    tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
+                    leads: None,
+                    profile: self.chamfer_profile,
+                    cusp: self.chamfer_cusp,
+                }
+            }
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
             StrategyChoice::Drill => {
                 let peck = || len(&self.peck, tr!("ui.cam_op_peck").to_string());
@@ -1507,7 +1585,7 @@ impl OperationForm {
         };
         Ok(Probe {
             probe,
-            target: if self.from_stock { Vec::new() } else { target },
+            target,
             overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
             feed: eval_feed(doc, &self.probe_feed)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
@@ -1515,6 +1593,7 @@ impl OperationForm {
             from_stock: self.from_stock,
             update,
             angle: self.probe_angle,
+            print: self.probe_print,
         })
     }
 
@@ -1603,6 +1682,7 @@ impl OperationForm {
             radial_passes: whole(&self.radial_passes, tr!("ui.cam_op_radial_passes"))?,
             spring_pass: self.spring_pass,
             direction: DIRECTIONS.get(self.direction).copied().unwrap_or_default(),
+            feed_at: self.thread_feed_at,
         })
     }
 
@@ -1705,7 +1785,6 @@ impl OperationForm {
     /// the operation open"). `None` while a value doesn't read or no tool is picked. An operation
     /// being edited starts from its saved self (id, edits, preset), so OK keeps the same toolpath
     /// key; a new one is `draft`. Nothing is written to the design.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the window calls it once live toolpaths land (Generate thread)"))]
     pub(crate) fn draft(&self, doc: &Document, program: &Value) -> Option<(String, Operation)> {
         let mut form = self.clone();
         // A depth or size warning that asks again on Save doesn't stop the preview.
@@ -1721,12 +1800,23 @@ impl OperationForm {
             None => json!({"id": "draft", "name": "", "preset": null, "suppressed": false}),
         };
         let o = v.as_object_mut()?;
-        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "kind", "name"] {
+        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "compensation", "kind", "name"] {
             if let Some(x) = p.get(key) {
                 o.insert(key.into(), x.clone());
             }
         }
         serde_json::from_value::<Operation>(v).ok().map(|op| (self.setup.clone(), op))
+    }
+
+    /// The compensation the form asks for: Computer on a strategy that isn't offered the choice.
+    fn compensation(&self) -> Compensation {
+        let offered = self.strategy.compensations();
+        offered.get(self.compensation).copied().unwrap_or_default()
+    }
+
+    /// The speed and feed boxes as they read.
+    fn speeds_shown(&self) -> [String; 3] {
+        [self.spindle_rpm.clone(), self.cutting_feed.clone(), self.plunge_feed.clone()]
     }
 
     /// The command and parameters OK runs: `cam.operation.create` for a new operation, else
@@ -1741,33 +1831,58 @@ impl OperationForm {
         {
             return Err(warning);
         }
-        let rpm = exact("rpm", &self.spindle_rpm)
-            .map_or_else(|| length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless), Ok)
-            .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
         let feed = |text: &str, label: String| eval_feed(doc, text).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()));
-        let mut cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
-        let mut plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
-        let mut coolant = COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off);
-        let mut rpm = rpm;
-        if self.strategy == StrategyChoice::Probe && self.kept_kind.is_none() {
+        let (rpm, cutting, plunge, coolant) = if self.strategy == StrategyChoice::Probe && self.kept_kind.is_none() {
             // A probe is never spun and never wet (the probing plan): its one feed is the probe's.
+            // The boxes it does not show are not read, or Save would stop on one nobody can see.
             let probe_feed = feed(&self.probe_feed, tr!("ui.cam_op_probe_feed").to_string())?;
-            (rpm, cutting, plunge, coolant) = (0.0, probe_feed, probe_feed, Coolant::Off);
-        }
+            (0.0, probe_feed, probe_feed, Coolant::Off)
+        } else {
+            let rpm = exact("rpm", &self.spindle_rpm)
+                .map_or_else(|| length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless), Ok)
+                .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
+            let cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
+            let plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
+            (rpm, cutting, plunge, COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off))
+        };
         let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
+        // 0: worked out from the cutting feed, so it follows it.
+        let free = match self.strategy == StrategyChoice::Adaptive && self.free_feed_typed && self.kept_kind.is_none() {
+            true => feed(&self.free_feed, tr!("ui.cam_op_free_feed").to_string())?,
+            false => 0.0,
+        };
         let mut p = json!({
             "tool": self.tool,
             "spindle_rpm": rpm,
             "cutting_feed": cutting,
             "plunge_feed": plunge,
+            "free_feed": free,
             "coolant": coolant,
             "kind": kind,
         });
+        // An imported toolpath keeps the compensation it came with.
+        if self.kept_kind.is_none()
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("compensation".into(), serde_json::to_value(self.compensation()).map_err(|e| e.to_string())?);
+        }
         let name = self.name.trim();
         if !name.is_empty()
             && let Some(o) = p.as_object_mut()
         {
             o.insert("name".into(), json!(name));
+        }
+        if let Some(saved) = &self.as_saved {
+            keep_saved(&saved.op, &mut p);
+            // Speeds and feeds are shown rounder than they are saved, so these go by the text.
+            for ((key, was), now) in ["spindle_rpm", "cutting_feed", "plunge_feed"].into_iter().zip(&saved.speeds).zip(self.speeds_shown()) {
+                if *was == now
+                    && self.strategy != StrategyChoice::Probe
+                    && let (Some(v), Some(o)) = (saved.op.get(key), p.as_object_mut())
+                {
+                    o.insert(key.into(), v.clone());
+                }
+            }
         }
         match &self.editing {
             Some(op) => {
@@ -1783,6 +1898,44 @@ impl OperationForm {
                 Ok(("cam.operation.create", p))
             }
         }
+    }
+}
+
+/// An operation as the form was opened on it, and what its speed and feed boxes read then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AsSaved {
+    op: Value,
+    speeds: [String; 3],
+}
+
+/// Half of the last decimal place a length box shows (a millionth of an inch), in mm, and a hair.
+const SHOWN_TO: f64 = 1.3e-5;
+
+/// Puts back each number of `now` that is the saved one but for the box's rounding. Without it,
+/// opening a finished toolpath and changing nothing makes it all over again (ShopPC-01,
+/// 2026-12-23).
+fn keep_saved(saved: &Value, now: &mut Value) {
+    match (saved, now) {
+        (Value::Object(saved), Value::Object(now)) => {
+            for (key, v) in now.iter_mut() {
+                if let Some(was) = saved.get(key) {
+                    keep_saved(was, v);
+                }
+            }
+        }
+        (Value::Array(saved), Value::Array(now)) if saved.len() == now.len() => {
+            for (was, v) in saved.iter().zip(now.iter_mut()) {
+                keep_saved(was, v);
+            }
+        }
+        (Value::Number(was), now) => {
+            if let (Some(a), Some(b)) = (was.as_f64(), now.as_f64())
+                && (a - b).abs() <= SHOWN_TO
+            {
+                *now = Value::Number(was.clone());
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1946,7 +2099,7 @@ pub(crate) fn named_thread(text: &str) -> Option<ScrewThread> {
         {
             return read.clone();
         }
-        let read = threads::read_thread(text).ok();
+        let read = threads::read_shop_thread(text).ok();
         *kept = Some((text.to_string(), read.clone()));
         read
     })
@@ -2565,6 +2718,7 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
             let keep: Vec<&Sel> = of.iter().filter(|(c, _)| *c == colour).flat_map(|(_, faces)| faces).collect();
             items.retain(|i| !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)));
         }
+        let items = whole_faces(&st, form, &items, picking_into(form));
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane, walls: form.strategy == StrategyChoice::Bore };
         let mut picked = refs_from_selection(&at, &items, want);
         if rims {
@@ -2591,13 +2745,76 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     }
 }
 
-/// A modelled chamfer's size into the form: its width (with a note saying so) and its angle,
-/// which [`chamfer_angle_off`] checks against the chosen tool.
-fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
-    form.chamfer_width = length_input::shown(&app.session.doc, size.width);
-    form.modelled_chamfer_angle = Some(size.angle);
-    form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.chamfer_width).to_string());
+/// The faces among `items` as the round faces they stand for, in the order picked. A hole, cone
+/// or boss often comes in as two half faces, and one click means the whole of it: a list of faces
+/// to cut gets every piece; a list of holes, or of what a probe measures, gets one piece for the
+/// whole wall. Where `listed` holds some of its pieces already (an older job may name one half,
+/// or both), it is those, so a click anywhere on it takes it out whole.
+fn whole_faces(st: &solidcraft_engine::doc::ModelState, form: &OperationForm, items: &[Sel], listed: &[String]) -> Vec<Sel> {
+    use solidcraft_engine::doc::naming;
+    let into_geometry = form.pick_into == PickInto::Geometry;
+    let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let one = want == Geometry::Holes || (into_geometry && form.strategy == StrategyChoice::Probe);
+    if !one && want != Geometry::Surfaces {
+        return items.to_vec();
+    }
+    let mut out: Vec<Sel> = Vec::new();
+    // The faces each kept piece stands for, by body.
+    let mut covered: Vec<(&str, usize)> = Vec::new();
+    for item in items {
+        let Sel::Face { body, index, point } = item else {
+            out.push(item.clone());
+            continue;
+        };
+        if covered.contains(&(body.as_str(), *index)) {
+            continue;
+        }
+        let pieces = whole_of(st, body, *index);
+        covered.extend(pieces.iter().map(|p| (body.as_str(), *p)));
+        let face = |index: usize| Sel::Face { body: body.clone(), index, point: *point };
+        let in_list: Vec<usize> = st.body(body).map_or_else(Vec::new, |b| {
+            let names = naming::face_names(b);
+            pieces.iter().copied().filter(|p| names.get(*p).is_some_and(|n| listed.contains(&format_geometry_ref(body, n)))).collect()
+        });
+        if !in_list.is_empty() {
+            out.extend(in_list.into_iter().map(face));
+        } else if one {
+            out.push(face(*index));
+        } else {
+            out.extend(pieces.into_iter().map(face));
+        }
+    }
+    out
 }
+
+/// Every piece of the round face `index` is part of, itself first; a flat face is itself alone.
+fn whole_of(st: &solidcraft_engine::doc::ModelState, body: &str, index: usize) -> Vec<usize> {
+    st.body(body).map_or_else(|| vec![index], |b| solidcraft_engine::cmd::manufacture_plane::whole_round_faces(b, &[index]))
+}
+
+/// The list a pick goes into.
+fn picking_into(form: &OperationForm) -> &[String] {
+    match form.pick_into {
+        PickInto::Boundary => &form.boundary_faces,
+        PickInto::Group(i) => form.groups.get(i).map_or(&[], |g| &g.faces),
+        _ => &form.geometry,
+    }
+}
+
+/// A modelled chamfer picked: Width becomes what is cut past it, 0 to cut it as modelled
+/// (George, 2026-12-22, like Fusion), with a note giving the modelled chamfer's own width; and
+/// its angle, which [`chamfer_angle_off`] checks against the chosen tool.
+fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
+    form.chamfer_width = length_input::shown(&app.session.doc, 0.0);
+    form.chamfer_width_saved_old = None;
+    form.modelled_chamfer_angle = Some(size.angle);
+    let modelled = length_input::shown(&app.session.doc, size.width);
+    form.note = Some(tr!("ui.cam_op_chamfer_past_model", width = &modelled).to_string());
+}
+
+/// Two Width lengths closer than this (mm) are the same Width: above the form's own rounding
+/// (six places of the design's unit, 0.0000005 in = 0.0000127 mm), far below a width anyone types.
+const SAME_WIDTH_MM: f64 = 1e-4;
 
 /// Chamfer mill sides this far (radians) from the modelled chamfer's slope don't cut it as modelled.
 const CHAMFER_ANGLE_OFF: f64 = 0.5 * std::f64::consts::PI / 180.0;
@@ -2620,6 +2837,7 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
     let want = if form.pick_into == PickInto::Geometry { form.strategy.geometry() } else { Geometry::Surfaces };
     let faces: Vec<Sel> = colours_of(app, form).iter().filter(|(c, _)| *c == colour).flat_map(|(_, f)| f.iter().cloned()).collect();
     let picked = {
+        let faces = whole_faces(&st, form, &faces, picking_into(form));
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
         refs_from_selection(&at, &faces, want)
     };
@@ -2763,6 +2981,14 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             continue;
         };
         let mut members = vec![i];
+        // The pieces of one round face are one row, and light together.
+        let pieces = if *is_edge || form.strategy.geometry() == Geometry::Floors { Vec::new() } else { whole_of(st, body, *index) };
+        if pieces.len() > 1 {
+            members = (0..resolved.len())
+                .filter(|&j| !used[j] || j == i)
+                .filter(|&j| resolved[j].as_ref().is_some_and(|(b, f, edge)| !edge && b == body && pieces.contains(f)))
+                .collect();
+        }
         if edges {
             let lp = edge_loop(st, &app.session, &form.setup, form.plane(), body, *index);
             let found: Vec<usize> =
@@ -2774,7 +3000,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         for &j in &members {
             used[j] = true;
         }
-        let label = if members.len() > 1 {
+        let label = if edges && members.len() > 1 {
             loops += 1;
             tr!("ui.cam_op_row_loop", n = &loops.to_string(), count = &members.len().to_string()).to_string()
         } else {
@@ -2789,7 +3015,11 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             }
         };
         let label = if several { format!("{body}: {label}") } else { label };
-        let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect();
+        let sels = if pieces.len() > 1 {
+            pieces.iter().map(|&f| sel(body, f, false)).collect()
+        } else {
+            members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect()
+        };
         rows.push(PickRow { label, refs: members, sels });
     }
     rows
@@ -2940,7 +3170,14 @@ pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String
         .collect();
     let refs = {
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: false };
-        refs_from_selection(&at, &faces, Geometry::Holes).refs
+        let walls: Vec<Sel> = faces
+            .into_iter()
+            .filter(|f| {
+                matches!(f, Sel::Face { body, index, .. } if face_level(&st, &app.session, &form.setup, form.plane(), body, *index) == FaceLevel::Along)
+            })
+            .collect();
+        // A wall in two halves is one hole.
+        refs_from_selection(&at, &whole_faces(&st, form, &walls, &form.geometry), Geometry::Holes).refs
     };
     if refs.is_empty() || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return Vec::new();
@@ -3144,6 +3381,18 @@ fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> R) -
     ui_kit::with_row_label_tooltip(ui, text, add)
 }
 
+/// The names of the compensations `strategy` offers, in the list's order; Computer alone (or
+/// none) where there is nothing to choose.
+fn compensation_names(strategy: StrategyChoice) -> Vec<&'static str> {
+    let names = [
+        tr!("ui.cam_op_compensation_computer"),
+        tr!("ui.cam_op_compensation_wear"),
+        tr!("ui.cam_op_compensation_inverse"),
+        tr!("ui.cam_op_compensation_control"),
+    ];
+    names.into_iter().take(strategy.compensations().len()).collect()
+}
+
 /// The form: what to cut and how deep up front, the rarely changed settings in one closed fold.
 fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut OperationForm) -> Press {
     let doc = &app.session.doc;
@@ -3202,7 +3451,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                             ui_kit::text(ui, heading, ui_kit::Text::Note(id));
                         }
                         for t in group.iter() {
-                            if ui.selectable_label(t.id == form.tool, tool_label(doc, t)).clicked() {
+                            if ui_kit::list_picker(ui, &format!("cam_op_tool:{}", t.id), &tool_label(doc, t), t.id == form.tool).clicked() {
                                 picked = Some(t.id.clone());
                             }
                         }
@@ -3210,7 +3459,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     if !lib_all.is_empty() {
                         ui_kit::text(ui, tr!("ui.cam_op_tools_library"), ui_kit::Text::Note("cam_op_tools_library"));
                         for t in &lib_all {
-                            if ui.selectable_label(false, tool_label(doc, t)).clicked() {
+                            if ui_kit::list_picker(ui, &format!("cam_op_library_tool:{}", t.id), &tool_label(doc, t), false).clicked() {
                                 from_library = serde_json::to_value(t).ok();
                             }
                         }
@@ -3284,7 +3533,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     // Geometry.
     let geometry = form.strategy.geometry();
     if geometry != Geometry::None {
-        let count = form.geometry.len().to_string();
+        // A round face in two halves is one row, and counts once.
+        let whole = geometry != Geometry::Edges && !form.shown.rows.is_empty();
+        let count = if whole { form.shown.rows.len() } else { form.geometry.len() }.to_string();
         let what = match geometry {
             Geometry::Edges => tr!("ui.cam_op_edges_picked", count = &count),
             Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
@@ -3459,12 +3710,6 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         _ => {}
     }
 
-    // Cutter compensation (Paul, George 2026-12-06): computer on finishing walls; the control's
-    // choices come once the post writes them.
-    if matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Pocket) {
-        tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| ui_kit::value_row(ui, tr!("ui.cam_op_compensation"), tr!("ui.cam_op_compensation_computer")));
-    }
-
     if form.strategy.has_passes() {
         tip(ui, tr!("ui.cam_op_tip_top"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_top"), &mut form.top));
         if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Top) {
@@ -3519,9 +3764,26 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         draw_feeds(app, ui, form);
     }
 
+    // Its row waits in the fold below, so a choice other than Computer is said here.
+    let compensations = compensation_names(form.strategy);
+    if compensations.len() > 1 {
+        form.compensation = form.compensation.min(compensations.len() - 1);
+    }
+    if form.compensation > 0
+        && let Some(name) = compensations.get(form.compensation)
+    {
+        ui_kit::status_line(ui, &format!("{}: {name}", tr!("ui.cam_op_compensation")), ui_kit::StatusTone::Dim);
+    }
+
     // Everything else: heights, entry. Closed until opened.
     ui_kit::section(ui, "cam_op_more", tr!("ui.cam_op_more"), false, |ui| {
         ui_kit::status_line(ui, tr!("ui.cam_op_tip_more"), ui_kit::StatusTone::Dim);
+        // Under the fold (George, 2026-12-23: "Cutter comp should be under the fold").
+        if compensations.len() > 1 {
+            tip(ui, tr!("ui.cam_op_tip_compensation"), |ui| {
+                ui_kit::choice_row(ui, tr!("ui.cam_op_compensation"), "cam_op_compensation", &mut form.compensation, &compensations)
+            });
+        }
         if form.strategy == StrategyChoice::Probe {
             tip(ui, tr!("ui.cam_op_tip_probe_clearance"), |ui| {
                 ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_clearance"), &mut form.probe_clearance)
@@ -3610,6 +3872,17 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm));
     tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed));
     tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed));
+    if form.strategy == StrategyChoice::Adaptive {
+        // Always a number: a typed one stays, else it follows the cutting feed (Verify Vera).
+        form.follow_cutting_feed(&app.session.doc);
+        let help = match form.free_feed_typed {
+            true => tr!("ui.cam_op_tip_free_feed_typed"),
+            false => tr!("ui.cam_op_tip_free_feed"),
+        };
+        if tip(ui, help, |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_free_feed_unit", unit = &unit), &mut form.free_feed)) {
+            form.free_feed_typed = !form.free_feed.trim().is_empty();
+        }
+    }
     let coolants = [
         tr!("ui.cam_op_coolant_off"),
         tr!("ui.cam_op_coolant_flood"),

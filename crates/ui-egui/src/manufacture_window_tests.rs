@@ -99,7 +99,7 @@ fn the_manufacture_tab_docks_the_tree_and_its_rows_act_from_their_menus() {
     assert!(replaces_browser(&h.app), "the program tree stands in the Browser's place");
     // Neither the tree nor the form pops out to a window of its own: a pop-out lost them (George).
     let registry = h.app.panel_runtime().unwrap().layout().registry();
-    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form"] {
+    for kind in ["solidcraft.manufacture", "solidcraft.manufacture_form", "solidcraft.print_callouts"] {
         let spec = registry.get(&solidcraft_engine::panels::PanelKind::new(kind).unwrap()).unwrap();
         assert!(!spec.features.popout && !spec.allowed_zones.contains(&solidcraft_engine::panels::Zone::Window), "{kind}");
     }
@@ -387,9 +387,17 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         form: None,
         error: None,
         feed_colours: false,
+        sweep: None,
+        generating: None,
+        stopped: 0,
+        live: crate::manufacture_live::Live::default(),
+        live_on: true,
+        live_saved: crate::manufacture_live::Saved::default(),
+        live_generating: false,
         also: Vec::new(),
         drag: None,
         folded: Vec::new(),
+        queued_generate: None,
     };
     let order = ["a", "b", "c", "d", "e"];
     pick_operation(&mut w, "a", PickHow::One, &order);
@@ -406,6 +414,145 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
     assert_eq!(picked_operations(&w), ["b", "a"], "a range the other way, from the same first pick");
     pick_operation(&mut w, "d", PickHow::One, &order);
     assert_eq!(picked_operations(&w), ["d"], "a plain click picks one");
+}
+
+/// A drag that starts beside the names picks every operation it crosses, one that starts on a
+/// name moves that operation, and what is picked is acted on together (George, 2026-12-23: "i
+/// cant drag select toolpaths").
+#[test]
+fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    h.app.session.doc_mut().units = "in".into();
+    h.app.run("solid.box", json!({"length": 4, "width": 3, "height": 1})).unwrap();
+    h.app.ui.tab = TAB.into();
+    let mill = json!({
+        "id": "em", "number": 1, "length_offset": 1, "diameter_offset": 1, "kind": "flat_end_mill",
+        "description": "", "vendor": null, "product_id": null, "diameter": 12.7, "corner_radius": 0.0,
+        "tip_angle": null, "flute_length": 25.4, "shoulder_length": 30.0, "body_length": 40.0,
+        "overall_length": 76.2, "shaft_diameter": 12.7, "flutes": 3, "thread_pitch": null, "material": "carbide",
+        "coolant": "flood", "holder": null, "presets": []
+    });
+    h.app.run("cam.tools.add", json!({"tools": [mill]})).unwrap();
+    let setup = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    let ops: Vec<String> = (0..4)
+        .map(|_| {
+            let passes = json!({"top": 25.4, "bottom": 24.4, "stepdown": 1.0, "stepover": 6.0, "radial_stock_to_leave": 0.0,
+                "axial_stock_to_leave": 0.0, "clearance_height": 45.0, "retract_height": 35.0, "ramp_angle": null, "lead_radius": 0.0});
+            let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+            let p = json!({"setup": setup, "tool": "em", "kind": kind, "spindle_rpm": 5000.0, "cutting_feed": 500.0, "plunge_feed": 200.0});
+            h.app.run("cam.operation.create", p).unwrap()["operation"].as_str().unwrap().to_string()
+        })
+        .collect();
+    h.frames(3);
+    let at = |h: &mut Harness, name: String| h.at(&json!({"handle": name})).map(|[x, y]| egui::pos2(x as f32, y as f32)).unwrap();
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    let none = egui::Modifiers::NONE;
+    let drag = |h: &mut Harness, from: egui::Pos2, to: egui::Pos2, held: egui::Modifiers, let_go: bool| {
+        h.frame_with_modifiers(vec![egui::Event::PointerMoved(from)], held);
+        h.frame_with_modifiers(vec![button(from, true, held)], held);
+        for k in 1..=4 {
+            h.frame_with_modifiers(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 4.0))], held);
+        }
+        h.frame_with_modifiers(vec![], held);
+        if let_go {
+            h.frame_with_modifiers(vec![button(to, false, held)], held);
+            h.frame();
+        }
+    };
+    let picks = |h: &Harness| picked_operations(h.app.manufacture.as_ref().unwrap());
+    let order = |h: &Harness| h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
+
+    // Beside the second one's name down to the last: three picked, nothing moved.
+    let (second, last) = (at(&mut h, format!("cam:{}:beside", ops[1])), at(&mut h, format!("cam:{}", ops[3])));
+    drag(&mut h, second, last, none, true);
+    assert_eq!(picks(&h), ops[1..]);
+    assert_eq!(order(&h), ops, "a drag beside the names moves nothing");
+    // From the setup's row, up or down, the operations crossed alone.
+    let (top, first) = (at(&mut h, format!("cam:{setup}")), at(&mut h, format!("cam:{}", ops[1])));
+    drag(&mut h, top, first, none, true);
+    assert_eq!(picks(&h), ops[..2]);
+    // Upwards, and back down off the rows again before letting go: only what is under it counts.
+    let up = at(&mut h, format!("cam:{}", ops[2]));
+    let low = at(&mut h, format!("cam:{}:beside", ops[3]));
+    drag(&mut h, low, up, none, true);
+    assert_eq!(picks(&h), ops[2..]);
+    // With Ctrl held a drag adds, from a name too.
+    let (a, b) = (at(&mut h, format!("cam:{}", ops[0])), at(&mut h, format!("cam:{}:beside", ops[0])));
+    drag(&mut h, a, b, egui::Modifiers::COMMAND | egui::Modifiers::CTRL, true);
+    assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()]);
+    assert_eq!(order(&h), ops);
+    // Esc while dragging puts the picks back.
+    drag(&mut h, second, last, none, false);
+    assert_eq!(picks(&h), ops[1..]);
+    let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: none };
+    h.frame_with(vec![esc]);
+    assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()]);
+    h.frame_with(vec![button(last, false, none)]);
+    h.frame();
+    assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()], "letting go after Esc picks nothing");
+
+    // On a picked one's name the drag moves all the picked ones, as before.
+    drag(&mut h, second, last, none, true);
+    let (name, top) = (at(&mut h, format!("cam:{}", ops[2])), at(&mut h, format!("cam:{}", ops[0])));
+    drag(&mut h, name, top - egui::vec2(0.0, 4.0), none, true);
+    assert_eq!(order(&h), [&ops[1..], &ops[..1]].concat(), "the three moved above the first");
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+
+    drag(&mut h, second, last, none, true);
+    // A right-click on a picked one keeps them all picked and offers what works on all of them.
+    let right = |pressed| egui::Event::PointerButton { pos: name, button: egui::PointerButton::Secondary, pressed, modifiers: none };
+    h.frame_with(vec![egui::Event::PointerMoved(name)]);
+    h.frame_with(vec![right(true)]);
+    h.frame_with(vec![right(false)]);
+    h.frame();
+    assert_eq!(picks(&h), ops[1..]);
+    let delete = format!("{} (3)", tr!("ui.cam.delete"));
+    let [x, y] = h.widget(&delete).unwrap_or_else(|| panic!("no {delete} in the menu"));
+    let on = egui::pos2(x as f32, y as f32);
+    h.frame_with(vec![egui::Event::PointerMoved(on)]);
+    h.frame_with(vec![button(on, true, none)]);
+    h.frame_with(vec![button(on, false, none)]);
+    h.frames(2);
+    assert_eq!(order(&h), ops[..1], "all three deleted");
+    assert!(picks(&h).is_empty(), "nothing gone stays picked");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(order(&h), ops, "in one undo step");
+    // One picked is deleted some other way: only those still there are picked, and a drag with
+    // Ctrl adds to them.
+    h.frames(2);
+    drag(&mut h, second, last, none, true);
+    h.app.run("cam.operation.delete", json!({"operation": ops[1]})).unwrap();
+    h.frames(2);
+    assert_eq!(picks(&h), ops[2..]);
+    let (a, b) = (at(&mut h, format!("cam:{}", ops[0])), at(&mut h, format!("cam:{}:beside", ops[0])));
+    drag(&mut h, a, b, egui::Modifiers::COMMAND | egui::Modifiers::CTRL, true);
+    assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()]);
+    h.app.run("edit.undo", json!({})).unwrap();
+    h.frames(2);
+    // From the space under the last row, up.
+    let under = at(&mut h, "cam:under".into());
+    drag(&mut h, under, name, none, false);
+    assert_eq!(picks(&h), ops[2..]);
+    // The button comes up unseen (another window took the pointer): the drag is over.
+    h.frame_with(vec![egui::Event::PointerGone]);
+    h.frame_with(vec![button(second, false, none)]);
+    h.frame_with(vec![egui::Event::PointerMoved(second)]);
+    assert!(h.app.manufacture.as_ref().unwrap().sweep.is_none());
+
+    let menu = several_menu(&ops[1..], &setup, &ops[1], false);
+    let also = json!([ops[2], ops[3]]);
+    assert_eq!(
+        menu.into_iter().map(|(_, a)| a).collect::<Vec<_>>(),
+        [
+            RowAction::Run(crate::manufacture_toolpath_view::GENERATE_COMMAND, json!({"operation": ops[1], "also": also})),
+            RowAction::Simulate { setup, operation: Some(ops[1].clone()) },
+            RowAction::Run("cam.operation.update", json!({"operation": ops[1], "also": also, "suppressed": true})),
+            RowAction::Run("cam.operation.delete", json!({"operation": ops[1], "also": also})),
+        ]
+    );
 }
 
 /// On the MANUFACTURE tab the right-click ring and list offer setups and operations, not the
@@ -676,4 +823,99 @@ fn a_refused_save_says_why_beside_the_buttons() {
     };
     let (reason, save) = (bounds(&why), bounds(tr!("ui.cam.save")));
     assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
+}
+
+/// A job opened while the MANUFACTURE tab is already up has its toolpaths generated on open, as
+/// when the tab is entered (Bill's look at the Preview, 2026-12-19: none drawn until Generate).
+#[test]
+fn a_design_opened_on_the_manufacture_tab_generates_its_toolpaths() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let before = h.app.session.document_id.clone();
+    assert!(h.app.manufacture.as_ref().is_some_and(|w| w.is_on(&before)));
+    h.app.run("file.new", json!({})).unwrap();
+    assert_ne!(h.app.session.document_id, before, "another design");
+    h.app.ui.tab = TAB.into();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    h.app
+        .run(
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )
+        .unwrap();
+    for _ in 0..1200 {
+        h.frames(1);
+        if solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty() {
+            assert!(h.app.manufacture.as_ref().is_some_and(|w| w.is_on(&h.app.session.document_id)));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the opened design's toolpaths were never generated");
+}
+
+#[test]
+fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
+    let tags = [
+        "face",
+        "contour2d",
+        "pocket2d",
+        "adaptive2d",
+        "slot",
+        "chamfer2d",
+        "drill",
+        "thread_mill",
+        "bore",
+        "trace",
+        "adaptive3d",
+        "parallel3d",
+        "scallop3d",
+        "pencil3d",
+        "contour3d",
+        "steep_shallow3d",
+        "engrave",
+        "probe",
+        "scribe",
+        "dovetail_flanks",
+        "locked",
+        "manual_nc",
+    ];
+    // Every strategy the contract has, as serde names it (its "expected one of" list), is in the
+    // table: a new strategy fails here instead of quietly showing the Generate picture (Vera).
+    let unknown = serde_json::from_value::<solidcraft_engine::doc::manufacture::model::Strategy>(json!({"strategy": "not a strategy"}))
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    let listed: Vec<&str> = unknown.split('`').skip(3).step_by(2).collect();
+    assert!(listed.len() >= tags.len(), "serde's list of strategies: {unknown}");
+    for tag in &listed {
+        assert!(tags.contains(tag), "strategy `{tag}` has no picture in strategy_icon");
+    }
+    let mut seen = std::collections::HashSet::new();
+    for tag in tags {
+        let icon = strategy_icon(tag);
+        assert!(icon != "cam_generate" && seen.insert(icon), "{tag}: {icon}");
+        assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "{tag}: no artwork for {icon}");
+    }
+    for icon in ["cam_setup", "cam_tool", "cam_stock", "cam_fixture", "cam_simulate", "cam_post", "cam_generate", "cam_program", "cam_template"] {
+        assert!(!solidcraft_look::icons::SET.resolve(icon).placeholder, "no artwork for {icon}");
+    }
+    // A 3-axis operation names its strategy beside its kind; a 3+2 one inside it.
+    assert_eq!(operation_icon(&json!({"kind": {"kind": "three_axis", "strategy": "pocket2d"}})), "cam_pocket");
+    assert_eq!(operation_icon(&json!({"kind": {"kind": "positional", "strategy": {"strategy": "drill"}}})), "cam_drill");
+    assert_eq!(operation_icon(&json!({"kind": "garbled"})), "cam_generate");
 }

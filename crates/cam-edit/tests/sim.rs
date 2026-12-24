@@ -62,7 +62,34 @@ fn slot() -> Toolpath {
         m.push(mv(MoveKind::Rapid, [0.0, 0.0, 2.0], 0.0));
     }
     m.push(mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0));
-    Toolpath { operation: "op".into(), tool: "t".into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves: m, findings: vec![] }
+    Toolpath {
+        operation: "op".into(),
+        tool: "t".into(),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves: m,
+        findings: vec![],
+        control_profile: None,
+    }
+}
+
+/// [`slot`] as the strategies write it since they rapid down over floor already cut: from the
+/// second level on, down to 0.5 over the level before.
+fn slot_rapided_down() -> Toolpath {
+    let mut t = slot();
+    let mut moves: Vec<Move> = Vec::new();
+    for m in t.moves {
+        if let (Some(last), MoveKind::Linear) = (moves.last().cloned(), &m.kind)
+            && last.kind == MoveKind::Rapid
+            && m.to[2] < 0.0
+        {
+            moves.push(mv(MoveKind::Rapid, [m.to[0], m.to[1], m.to[2] + 0.5], 0.0));
+        }
+        moves.push(m);
+    }
+    t.moves = moves;
+    t
 }
 
 fn ctx() -> Context {
@@ -93,12 +120,43 @@ fn edit(id: &str, kind: EditKind) -> ToolpathEdit {
 #[test]
 fn the_strategys_own_toolpath_is_clean() {
     clean(&slot());
+    clean(&slot_rapided_down());
+}
+
+#[test]
+fn a_rapid_down_over_floor_whose_pass_was_deleted_is_fed() {
+    // Verify Vera, 2026-12-23: a slot in depths, each entered at rapid to just over the one
+    // before. With the first depth deleted that rapid would run into stock.
+    let t = slot_rapided_down();
+    let low = |t: &Toolpath| {
+        let down = t.moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 0.0);
+        down.map(|w| w[1].to[2]).collect::<Vec<_>>()
+    };
+    assert_eq!(low(&t).len(), 3);
+    let refs = pass_refs(&t);
+    let e = apply(&t, &[edit("e", EditKind::DeletePasses { passes: vec![refs[0].clone()] })], &ctx());
+    assert_eq!(e.applied.len(), 1, "{:?}", e.toolpath.findings);
+    assert_eq!(low(&e.toolpath), Vec::<f64>::new());
+    clean(&e.toolpath);
+    // An edit made before the strategies went down at rapid still finds its pass.
+    let e = apply(&t, &[edit("e", EditKind::DeletePasses { passes: vec![pass_refs(&slot())[2].clone()] })], &ctx());
+    assert_eq!(e.applied.len(), 1, "{:?}", e.toolpath.findings);
+    clean(&e.toolpath);
+    // The last depth deleted leaves the rapids over depths well above it.
+    let e = apply(&t, &[edit("e", EditKind::DeletePasses { passes: vec![refs[3].clone()] })], &ctx());
+    assert!(!low(&e.toolpath).is_empty());
+    clean(&e.toolpath);
 }
 
 #[test]
 fn trimmed_deleted_split_reversed_and_moved_toolpaths_stay_clean() {
-    let t = slot();
-    let refs = pass_refs(&t);
+    for t in [slot(), slot_rapided_down()] {
+        stays_clean(&t);
+    }
+}
+
+fn stays_clean(t: &Toolpath) {
+    let refs = pass_refs(t);
     let window = Boundary::Drawn {
         loops: vec![vec![
             BoundarySeg::Line { a: [10.0, -5.0], b: [30.0, -5.0] },
@@ -120,7 +178,7 @@ fn trimmed_deleted_split_reversed_and_moved_toolpaths_stay_clean() {
         ],
     ];
     for (i, edits) in cases.iter().enumerate() {
-        let e = apply(&t, edits, &ctx());
+        let e = apply(t, edits, &ctx());
         assert_eq!(e.applied.len(), edits.len(), "case {i}: {:?}", e.toolpath.findings);
         clean(&e.toolpath);
     }
