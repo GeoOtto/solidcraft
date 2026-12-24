@@ -4013,6 +4013,72 @@ pub(crate) fn stats_of(t: &Toolpath) -> ToolpathStats {
     }
 }
 
+/// The material a 2D chamfer operation is asked to take off the part, in its toolpath's frame,
+/// read as the strategy reads it (the same regions, openings and top): each picked loop at its
+/// own height (`region_tops`/`opening_tops`), `width` across the top face and, down the wall,
+/// `width / tan(half the tool's tip angle)` for a pointed tool (45°, `width` down, for a 90°
+/// one) or `width` for a chamfer cut in steps; an edge round is the corner outside a `width`
+/// radius (Theo, 2026-12-22). The part check
+/// measures the chamfer against the part less this, so the chamfer asked for is no gouge (the
+/// coordinator, 2026-12-22, MD995101S). `None` for any other operation; `Some(Err)` says why a
+/// chamfer's could not be read (the part is then checked as modelled, as before).
+pub(crate) fn asked_chamfer(
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+) -> Option<std::result::Result<solidcraft_cam_sim::EdgeChamfer, String>> {
+    use solidcraft_cam_sim::EdgeChamfer;
+    let (strategy, plane) = match &op.kind {
+        OperationKind::ThreeAxis(s) => (s, None),
+        OperationKind::Positional { strategy, origin, x_axis, z_axis } => (strategy, Some((*origin, *x_axis, *z_axis))),
+        OperationKind::MultiAxis(_) => return None,
+    };
+    let Strategy::Chamfer2d { width, profile, past_model, .. } = strategy else { return None };
+    Some((|| {
+        // Down the wall per unit across: a pointed tool's chamfer runs at its own angle, one cut in
+        // steps at 45°.
+        let down = match tool.tip_angle {
+            Some(tip) => {
+                let half = tip / 2.0;
+                if !(half.is_finite() && half > 1e-3 && half < std::f64::consts::FRAC_PI_2 - 1e-3) {
+                    return Err(format!("its tool's tip angle {:.1}° is not one a chamfer can be cut with", tip.to_degrees()));
+                }
+                1.0 / half.det_tan()
+            }
+            None => 1.0,
+        };
+        let frame = Frame::of_operation(&setup.wcs, op)?;
+        let (g, _, _) = geometry(st, setup, &frame, strategy, Some(tool))?;
+        let top = match g.top {
+            Some(z) => z,
+            None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
+        };
+        // The whole chamfer from the sharp edge a modelled one replaced, by the strategy's own
+        // rule (an operation saved before Width meant past the model is its Width alone).
+        let picks = g.regions.iter().enumerate().map(|(i, r)| (r, false, g.region_tops.get(i), g.region_chamfers.get(i)));
+        let picks = picks.chain(g.openings.iter().enumerate().map(|(i, r)| (r, true, g.opening_tops.get(i), g.opening_chamfers.get(i))));
+        let mut all: Option<EdgeChamfer> = None;
+        for (r, opening, z, modelled) in picks {
+            let z = z.copied().filter(|z| z.is_finite()).unwrap_or(top);
+            let modelled = modelled.copied().filter(|m| m.is_finite()).unwrap_or(0.0);
+            let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, modelled, *past_model);
+            let (regions, openings) = if opening { (&[][..], std::slice::from_ref(r)) } else { (std::slice::from_ref(r), &[][..]) };
+            let c = if profile.is_chamfer() {
+                EdgeChamfer::new(regions, openings, z, whole, whole * down)
+            } else {
+                EdgeChamfer::rounded(regions, openings, z, whole)
+            };
+            let c = c.map_err(|e| e.to_string())?;
+            all = Some(match all {
+                Some(a) => a.join(c).map_err(|e| e.to_string())?,
+                None => c,
+            });
+        }
+        all.ok_or_else(|| "no edge was read".to_string())
+    })())
+}
+
 /// The toolpath's moves as polylines in design coordinates, rapids apart from feed moves.
 /// The frame a toolpath's moves are in, in design coordinates: its work plane, else the WCS.
 pub(crate) fn toolpath_frame(wcs: &Frame, t: &Toolpath) -> Frame {
