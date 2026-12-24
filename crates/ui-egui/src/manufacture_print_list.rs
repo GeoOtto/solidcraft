@@ -386,16 +386,19 @@ fn work(ui: &mut egui::Ui, ask: &mut Option<Ask>) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.add(egui::Spinner::new().size(t.form_icon_size));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let stop = ui_kit::icon_label_action(ui, tr!("ui.print_rows.work_stop"), Some("stop"), !stopping, false);
-                if tip(stop, tr!("ui.print_rows.work_stop_tip")).clicked() {
-                    *ask = Some(Ask::Stop);
-                }
-                ui_kit::text(ui, &tr!("ui.print_rows.work_seconds", seconds = &seconds.to_string()), ui_kit::Text::Cell);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(text).color(t.text)).wrap());
-                });
+            let stop = tr!("ui.print_rows.work_stop");
+            // The step keeps to the width Stop leaves it, and wraps in a narrow panel.
+            let width = ui.available_width() - ui_kit::icon_label_width(ui, stop, Some("stop"), false) - ui.spacing().item_spacing.x;
+            ui.vertical(|ui| {
+                ui.set_width(width.max(t.control_height));
+                ui.add(egui::Label::new(egui::RichText::new(text).color(t.text)).wrap());
+                let so_far = tr!("ui.print_rows.work_seconds", seconds = &seconds.to_string());
+                ui.add(egui::Label::new(egui::RichText::new(so_far).size(t.font_small).color(t.form_dim)));
             });
+            let button = ui_kit::icon_label_action(ui, stop, Some("stop"), !stopping, false);
+            if tip(button, tr!("ui.print_rows.work_stop_tip")).clicked() {
+                *ask = Some(Ask::Stop);
+            }
         });
     });
 }
