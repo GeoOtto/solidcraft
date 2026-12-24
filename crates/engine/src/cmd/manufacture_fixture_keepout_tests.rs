@@ -351,3 +351,26 @@ fn v_jaws_on_a_bar_and_a_pin_in_a_tube_are_not_in_the_stock() {
     assert!(!inside(tube(), [-5.0, -5.0, -30.0], [5.0, 5.0, 0.0]), "a pin in the bore");
     assert!(inside(tube(), [-5.0, -20.0, -30.0], [5.0, 5.0, 0.0]));
 }
+
+#[test]
+fn a_look_at_the_stock_stopped_in_its_last_body_is_not_kept() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let solid = solidcraft_kernel::box_solid(v([10.0, 0.0, -20.0]), v([40.0, 10.0, -5.0])).unwrap();
+    let solids = FixtureSolids {
+        solids: vec![FixtureSolid { fixture: "vise".into(), body: "Jaw".into(), solid }],
+        parallels: Vec::new(),
+        findings: Vec::new(),
+        unchecked: Vec::new(),
+        fitted: Vec::new(),
+    };
+    // No other test has this bar, so nothing of it is kept from one.
+    let bar = Stock::Cylinder { center: [0.0; 3], radius: 23.5, z_min: -30.0, z_max: 0.0 };
+    let st = setup(bar, vise(&hash), plain());
+    let looks = std::cell::Cell::new(0);
+    let stop = || looks.replace(looks.get() + 1) > 0;
+    assert!(stock_inside(&st, &solids, &[], &stop).is_empty());
+    assert_eq!(looks.get(), 2, "once before the only body and once after it");
+    assert_eq!(stock_inside(&st, &solids, &[], &|| false).as_slice(), [("vise".to_string(), "Jaw".to_string())]);
+}

@@ -758,6 +758,10 @@ pub(crate) fn stock_inside(
             found.push((s.fixture.clone(), s.body.clone()));
         }
     }
+    // Stopped inside the last boolean, that body reads as clear: nothing of it is kept.
+    if cancel() {
+        return Inside::default();
+    }
     let found = Inside::new(found);
     if let Ok(mut kept) = INSIDE.lock() {
         kept.push(KeptInside { key, stock: bodies.iter().map(|(_, b)| b.clone()).collect(), found: found.clone() });
