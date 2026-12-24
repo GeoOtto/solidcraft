@@ -2383,6 +2383,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
+        free_feed: None,
     };
     let frame = Frame::of_operation(&setup.wcs, &op).ok()?;
     match setup.operations.get_mut(oi) {
