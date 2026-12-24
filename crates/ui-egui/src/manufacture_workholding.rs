@@ -1148,7 +1148,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         }
         if u.def.seat.is_some() {
             let was = f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
-            back = joint::show_rows(ui, u, &mut f.build.joining);
+            back = joint::show_rows(ui, u, &mut f.build.joining, f.build.not_drawn.is_none());
             // The points to click are on its jaws: it has to be seen.
             hidden &= was || !f.build.joining.as_ref().is_some_and(|j| j.id == u.use_id());
         }

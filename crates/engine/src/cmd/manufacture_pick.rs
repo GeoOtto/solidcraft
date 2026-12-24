@@ -178,6 +178,9 @@ pub struct Preview {
     /// What is wrong with where vises are joined to the part or stock: jaws that miss it, or a
     /// point that is gone.
     pub joined: Vec<SetupFinding>,
+    /// Bodies the kernel can't measure (a damaged face), taken as big as their picture here: the
+    /// setup can't be saved with one as its stock until it is mended.
+    pub off_picture: Vec<String>,
 }
 
 /// A joint point of a fixture in the setup, to draw and click.
@@ -199,6 +202,11 @@ const ROUND_SIDES: usize = 48;
 /// The setup the form's `cam.setup.create` or `cam.setup.update` parameters `p` would make, as
 /// [`Preview`] draws it; nothing changes. Errors are the command's own words.
 pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
+    let (drawn, off_picture) = super::manufacture::picture::allowed(|| drawn(s, p));
+    drawn.map(|out| Preview { off_picture, ..out })
+}
+
+fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
     let setup = setup_preview(s, p).map_err(|e| e.to_string())?;
     let setup = super::manufacture_stock_joint::follow(s, &setup).into_owned();
     let w = &setup.wcs;

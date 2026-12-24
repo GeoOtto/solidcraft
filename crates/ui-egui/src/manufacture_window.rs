@@ -2760,7 +2760,7 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
             Some((was, Some(p))) if p.made.as_ref().is_some_and(|m| same_bodies(&m.0.part_bodies, &f.place.part)) => *was = Value::Null,
             drawn => *drawn = None,
         }
-        f.workholding.build.not_drawn = None;
+        (f.workholding.build.not_drawn, f.workholding.build.off_picture) = (None, None);
         return;
     };
     // A fixture added to stand on the table gets its place from the setup the rest makes.
@@ -2787,6 +2787,7 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
     }
     // Why no fixture is drawn, for the Fixture section to say: drawn without the picks, they are.
     f.workholding.build.not_drawn = why.filter(|_| made.is_none());
+    f.workholding.build.off_picture = made.as_ref().and_then(|p| p.off_picture.first().cloned());
     f.preview = Some((params, made));
 }
 
