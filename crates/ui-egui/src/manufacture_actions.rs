@@ -29,6 +29,7 @@ use solidcraft_engine::cmd::manufacture_output::OutputStep;
 use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
 
 use crate::manufacture_playback_view::PlayMark;
+use crate::manufacture_stopping::{Ends, Work};
 use crate::{SolveApp, tr, ui_kit};
 
 /// What the last press of either button gave, for the setup it was pressed on, and the one
@@ -168,18 +169,30 @@ pub(crate) struct Running {
     done: mpsc::Receiver<Result<Value, String>>,
     /// What it is doing now, as the worker last said.
     step: Arc<Mutex<Option<OutputStep>>>,
+    /// A post has begun writing its files ([`OutputStep::Writing`]).
+    writing: Arc<AtomicBool>,
+    /// The worker's work, followed to its end after the window has let it go.
+    work: Arc<Work>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
+        self.work.asked("told to stop");
+        self.work.let_go();
     }
 }
 
 impl Running {
     /// Asks it to stop; the checks it has not finished then hold a post.
     pub(crate) fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a post had begun writing its files. Asked after [`Running::stop`]: `false` and it
+    /// never will, as the worker says it is writing before it looks for a stop the last time.
+    fn writing(&self) -> bool {
+        self.writing.load(Ordering::SeqCst)
     }
 
     /// Whether Stop was pressed.
@@ -202,20 +215,29 @@ pub(crate) fn step_words(step: &OutputStep) -> String {
             tr!("manufacture.output.step_part", operation = operation, number = &done.saturating_add(1).min(*of).to_string(), count = &of.to_string())
                 .to_string()
         }
+        OutputStep::Writing => String::new(),
     }
 }
 
-/// Stop pressed on `r`. A simulation is let go at once: its worker ends by itself and writes
-/// nothing, and the window says it stopped. A post is waited for, since only its answer says
-/// whether anything was written; until then the line says which check it waits on.
+/// Stop pressed on what runs. It is let go at once: its worker ends by itself and writes nothing,
+/// and the window says it stopped, however long the worker takes to hear it (George, 2026-12-24:
+/// "Stop still doesn't work"). Only a post already writing its files is waited for, since then
+/// its answer alone says what was written.
 pub(crate) fn stop_pressed(state: &mut State) {
     let Some(r) = state.running.as_ref() else { return };
+    r.work.asked("Stop pressed");
     r.stop();
-    if r.command == "cam.post" {
+    let post = r.command == "cam.post";
+    if post && r.writing() {
         return;
     }
     if let Some(r) = state.running.take() {
-        state.last = Some(Outcome { tone: Tone::Warning, ..failed(&r.setup, tr!("manufacture.output.stopped").to_string()) });
+        state.last = Some(if post {
+            // As the worker's own answer to a stop says it: nothing was written.
+            posted(&r.setup, &json!({ "held": true }))
+        } else {
+            Outcome { tone: Tone::Warning, ..failed(&r.setup, tr!("manufacture.output.stopped").to_string()) }
+        });
     }
 }
 
@@ -507,22 +529,37 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
         use solidcraft_engine::cmd::manufacture_output::begin_output;
         let job = begin_output(&app.session, command, params).map_err(|e| e.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
+        let what = match (command, quiet) {
+            ("cam.post", _) => "Post",
+            (_, true) => "The check in the background",
+            _ => "Simulate",
+        };
+        let name = app.session.doc.manufacture.setup(setup).map_or(setup, |s| s.name.as_str());
+        let work = Work::new(format!("{what} of setup {name}"));
+        let ends = Ends::of(&work);
         let (tx, rx) = mpsc::channel();
         let worker_stop = stop.clone();
         let step = Arc::new(Mutex::new(None));
         let worker_step = step.clone();
+        let writing = Arc::new(AtomicBool::new(false));
+        let worker_writing = writing.clone();
         let name = if command == "cam.post" { "post program" } else { "simulate setup" };
         let worker = std::thread::Builder::new().name(name.into()).spawn(move || {
             let said = |s: OutputStep| {
+                if s == OutputStep::Writing {
+                    worker_writing.store(true, Ordering::SeqCst);
+                }
                 if let Ok(mut now) = worker_step.lock() {
                     *now = Some(s);
                 }
             };
             let answer = if quiet { job.run_quietly(&worker_stop, &said) } else { job.run(&worker_stop, &said) };
+            // Ended before it answers: the window that takes the answer has nothing to follow.
+            drop(ends);
             let _ = tx.send(answer.map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
-            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step }));
+            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step, writing, work }));
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -831,6 +868,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         // and the playback sat on "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
         && crate::manufacture_playback_view::check_may_start(ctx)
     {
+        log::info!("the check in the background started by itself: the design and its toolpaths have been still for {CHECK_AFTER} s");
         check_now(app, ctx, id);
         app.manufacture_actions.check.asked = false;
     } else if !c.off && c.all_made && c.running.is_none() && has_operations {
@@ -844,6 +882,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp) {
     let at = revision(app);
     let c = &mut app.manufacture_actions.check;
     let Some(started) = c.running.take() else { return };
+    started.run.work.asked("Stop pressed");
     let (setup, every) = (started.run.setup.clone(), started.every);
     let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, tr!("manufacture.output.check_stopped").to_string()) };
     let toolpaths = c.now.clone();
@@ -990,8 +1029,8 @@ pub(crate) fn running_words(r: &Running, setup: &str) -> String {
     }
     let doing = if r.command == "cam.post" { tr!("manufacture.output.posting") } else { tr!("manufacture.output.simulating") };
     match step {
+        Some(OutputStep::Writing) | None => doing.to_string(),
         Some(s) => format!("{doing} {}", step_words(&s)),
-        None => doing.to_string(),
     }
 }
 
@@ -1012,16 +1051,29 @@ pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>
     let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
-        let mut simulate_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.simulate"), "cam_simulate", has_operations, false)
-            .on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
-        crate::scenario::publish_target("cam:simulate", simulate_button.rect);
-        if let Some(why) = &pick_first {
-            simulate_button = simulate_button.on_disabled_hover_text(why.to_string());
-        }
-        if let Some(id) = setup
-            && simulate_button.clicked()
-        {
-            simulate(app, ui.ctx(), id);
+        // While a simulation is open the same button is the way out of it (George, 2026-12-24),
+        // whatever is picked by then. It is as wide either way, so Post beside it stays put.
+        let (simulate_words, exit_words) = (tr!("manufacture.output.simulate"), tr!("ui.cam.playback_close"));
+        let wide = |words: &str, icon: &str| ui_kit::icon_label_width(ui, words, Some(icon), false);
+        let width = wide(simulate_words, "cam_simulate").max(wide(exit_words, "close"));
+        if crate::manufacture_playback_view::active(ui.ctx()) {
+            let exit = ui_kit::icon_label_button_at_least(ui, exit_words, "close", true, width).on_hover_text(tr!("help.cam.playback_close"));
+            crate::scenario::publish_target("cam:simulate-exit", exit.rect);
+            if exit.clicked() {
+                crate::manufacture_playback_view::exit(ui.ctx());
+            }
+        } else {
+            let mut simulate_button = ui_kit::icon_label_button_at_least(ui, simulate_words, "cam_simulate", has_operations, width)
+                .on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
+            crate::scenario::publish_target("cam:simulate", simulate_button.rect);
+            if let Some(why) = &pick_first {
+                simulate_button = simulate_button.on_disabled_hover_text(why.to_string());
+            }
+            if let Some(id) = setup
+                && simulate_button.clicked()
+            {
+                simulate(app, ui.ctx(), id);
+            }
         }
         let mut post_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.post"), "cam_post", has_operations && !busy && !making, false);
         if let Some(why) = &pick_first {

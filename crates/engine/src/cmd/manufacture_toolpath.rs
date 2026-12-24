@@ -5138,41 +5138,58 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
 
 /// The operations whose toolpath a thread is making now, by session: [`Making::start`] holds one
 /// while it is made, and a thread asking for the same one waits for it ([`made_toolpath`]).
-static MAKING: (Mutex<Vec<(u64, String)>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
+static MAKING: (Mutex<Vec<Making>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
 
 /// How long a thread waiting for another's toolpath sleeps before it looks again (at the kept
 /// toolpaths, and at its own stop).
 const MAKING_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// An operation's toolpath being made by this thread: no other starts it meanwhile, and those
-/// waiting are woken when it is dropped (made, failed or stopped alike).
+/// An operation's toolpath being made by a thread: no other starts it meanwhile, and those waiting
+/// are woken when its [`Claim`] is dropped (made, failed or stopped alike).
 struct Making {
     session: u64,
     operation: String,
+    /// Which claim it is: one let go ([`let_go_of`]) may have been taken by another thread since.
+    claim: u64,
 }
+
+/// A thread's own hold on the toolpath it makes ([`Making`]).
+struct Claim(u64);
 
 impl Making {
     /// Marks `operation` of `session` as being made here, or (another thread making it) waits a
     /// little and gives `None`: the caller looks at the kept toolpaths and its stop again.
-    fn start(session: u64, operation: &str) -> Option<Making> {
+    fn start(session: u64, operation: &str) -> Option<Claim> {
+        static CLAIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let (list, woken) = &MAKING;
         let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
-        if making.iter().any(|(s, o)| *s == session && o == operation) {
+        if making.iter().any(|m| m.session == session && m.operation == operation) {
             let _ = woken.wait_timeout(making, MAKING_LOOK);
             return None;
         }
-        making.push((session, operation.to_string()));
-        Some(Making { session, operation: operation.to_string() })
+        let claim = CLAIMS.fetch_add(1, Ordering::Relaxed);
+        making.push(Making { session, operation: operation.to_string(), claim });
+        Some(Claim(claim))
     }
 }
 
-impl Drop for Making {
+impl Drop for Claim {
     fn drop(&mut self) {
         let (list, woken) = &MAKING;
         let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
-        making.retain(|(s, o)| !(*s == self.session && *o == self.operation));
+        making.retain(|m| m.claim != self.0);
         woken.notify_all();
     }
+}
+
+/// The toolpaths of `operations` that a stopped worker of session `uid` may still hold are free
+/// to be made again: the next Generate doesn't wait for a worker that is minutes from hearing its
+/// stop (George, 2026-12-24). Whatever that worker makes after its stop is never kept.
+pub fn let_go_of(uid: u64, operations: &[String]) {
+    let (list, woken) = &MAKING;
+    let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
+    making.retain(|m| !(m.session == uid && operations.contains(&m.operation)));
+    woken.notify_all();
 }
 
 /// [`toolpath_with`] before the setup's zero is looked at. Every operation gives a toolpath
