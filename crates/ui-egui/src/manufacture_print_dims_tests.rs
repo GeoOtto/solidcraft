@@ -73,7 +73,8 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
 #[test]
 fn a_dimension_the_model_no_longer_agrees_with_is_wrong_under_a_laid_view_too() {
     let (mut h, plane, folder) = plate_with_print("wrong");
-    let accepted = h.app.run("print.accept", json!({"plane": plane, "confirmed": true})).unwrap();
+    let rows: Vec<_> = [1, 2].map(|n| json!({"number": n, "plus_mm": 0.1, "minus_mm": 0.1})).into();
+    let accepted = h.app.run("print.accept", json!({"plane": plane, "rows": rows})).unwrap();
     assert_eq!(accepted["accepted"].as_array().map(Vec::len), Some(2), "{accepted}");
     ask(Ask::Lay { plane });
     settle(&mut h);
