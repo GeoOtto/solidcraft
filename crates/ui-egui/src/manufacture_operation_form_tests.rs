@@ -1008,6 +1008,106 @@ fn a_click_in_the_view_picks_straight_into_the_form() {
     assert!(app.session.selection.is_empty());
 }
 
+/// George (2026-12-23): "rgh stratigies should already have stock to leave". Only a new roughing
+/// type opens with it, by its tool's size, in the design's unit; a typed amount stays, and another
+/// type starts at 0.
+#[test]
+fn a_new_roughing_operation_leaves_stock_by_its_tool() {
+    for (units, zero) in [("mm", "0 mm"), ("in", "0 in")] {
+        let (mut app, setup) = job();
+        run(&mut app, "document.units", json!({"units": units}));
+        let p = program(&mut app);
+        let doc = &app.session.doc;
+        let mut half = doc.manufacture.tools[0].clone();
+        half.diameter = 12.7;
+        let mut quarter = half.clone();
+        quarter.diameter = 6.35;
+        let stock = |form: &OperationForm| (form.radial_stock.clone(), form.axial_stock.clone());
+        let left = |inches: f64| {
+            let text = crate::length_input::shown(doc, inches * 25.4);
+            (text.clone(), text)
+        };
+        assert_eq!(left(0.0).0, zero);
+        for &choice in StrategyChoice::ALL {
+            let mut form = OperationForm::new(doc, &p, &setup, choice);
+            form.take_tool(doc, &half);
+            let roughs = matches!(choice, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d);
+            assert_eq!(stock(&form), left(if roughs { 0.020 } else { 0.0 }), "{units} {choice:?}");
+        }
+        if units == "in" {
+            assert_eq!(left(0.020).0, "0.02 in");
+        }
+
+        // It follows the tool and the type.
+        let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive3d);
+        form.take_tool(doc, &half);
+        form.take_tool(doc, &quarter);
+        assert_eq!(stock(&form), left(0.010));
+        form.switch_strategy(doc, Some(&quarter), StrategyChoice::Pocket);
+        assert_eq!(stock(&form), left(0.0));
+        form.switch_strategy(doc, Some(&quarter), StrategyChoice::Adaptive);
+        assert_eq!(stock(&form), left(0.010));
+
+        // Typed, 0 too, it stays with any tool and type.
+        form.radial_stock = "0".into();
+        form.axial_stock = "0.3 mm".into();
+        form.take_tool(doc, &half);
+        form.switch_strategy(doc, Some(&half), StrategyChoice::Pocket);
+        assert_eq!(stock(&form), ("0".into(), "0.3 mm".into()));
+    }
+}
+
+/// An operation opened to edit keeps the stock it was saved with, whatever tool or type it takes.
+#[test]
+fn a_saved_operation_keeps_its_stock_to_leave() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    form.radial_stock = "0".into();
+    form.axial_stock = "0".into();
+    form.geometry = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&top(&app)), Geometry::Floors).refs
+    };
+    form.bottom = "12 mm".into();
+    let (command, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, command, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::edit(doc, &p, &op).unwrap();
+    form.take_tool(doc, &doc.manufacture.tools[0].clone());
+    form.switch_strategy(doc, None, StrategyChoice::Pocket);
+    form.switch_strategy(doc, None, StrategyChoice::Adaptive);
+    let zero = crate::length_input::shown(doc, 0.0);
+    assert_eq!((&form.radial_stock, &form.axial_stock), (&zero, &zero));
+}
+
+/// A face group set to Cut starts with what the rest of the operation leaves; the same number
+/// never becomes the clearance of a group set back to Avoid.
+#[test]
+fn a_group_set_to_cut_leaves_what_the_operation_leaves() {
+    let stock = ["0.02 in", "0.01 in"];
+    let mut g = GroupForm { role: 1, faces: Vec::new(), first: "0 in".into(), second: String::new() };
+    g.role_changed(0, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0.02 in", "0.01 in"));
+    g.role = 0;
+    g.role_changed(1, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0 in", "0 in"));
+    // A typed amount stays.
+    g.first = "0.1 in".into();
+    g.role = 1;
+    g.role_changed(0, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0.1 in", "0.01 in"));
+}
+
+#[test]
+fn a_roughing_operation_leaves_four_percent_of_its_tool_within_limits() {
+    // Diameter and what is left, both in inches.
+    for (d, leaves) in [(0.5, 0.020), (0.375, 0.015), (0.25, 0.010), (0.2, 0.008), (0.0625, 0.005), (2.0, 0.020), (0.0, 0.020), (f64::NAN, 0.020)] {
+        assert!((rough_leaves(d * 25.4) - leaves * 25.4).abs() < 1e-9, "{d}: {}", rough_leaves(d * 25.4) / 25.4);
+    }
+}
+
 #[test]
 fn an_adaptive_clear_takes_a_tenth_of_the_tool_and_keeps_its_heavy_cut_choice() {
     let (mut app, setup) = job();
