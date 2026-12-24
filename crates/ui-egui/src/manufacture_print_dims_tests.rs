@@ -1,0 +1,172 @@
+//! The callouts on the part, run through the app, on a made-up plate and its print.
+
+use serde_json::json;
+
+use super::*;
+use crate::manufacture_print_on_part::{Ask, ask, tests::plate_with_print, tests::settle};
+
+const PLATE_CENTRE: Pos2 = pos2(0.0, 0.0);
+
+fn known<R>(app: &SolveApp, f: impl FnOnce(&Known) -> R) -> R {
+    with_known(app, f).expect("the callouts are worked out")
+}
+
+#[test]
+fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
+    let (mut h, plane, folder) = plate_with_print("dims");
+    h.app.preferences.dimension_dual_units = true;
+    h.frames(2);
+    // Read, not laid: each callout stands as its note, drawn here and not as a note.
+    let notes: Vec<u64> = h.app.session.doc.notes.iter().map(|n| n.id).collect();
+    known(&h.app, |k| {
+        assert_eq!(k.dims.len(), 2);
+        assert!(k.dims.iter().all(|d| d.on_view.is_none()));
+        assert_eq!(k.dims.iter().filter_map(|d| d.other.clone()).collect::<HashSet<_>>(), ["[76.20]", "[19.05]"].map(str::to_owned).into());
+    });
+    let own: Vec<bool> = notes.iter().map(|n| hides_note(&h.app, *n)).collect();
+    assert!(!own.is_empty() && own.iter().all(|o| *o), "{own:?}");
+    // A callout whose note is taken away is nowhere on the part, and its line says so.
+    let gone = known(&h.app, |k| k.dims.iter().map(|d| (d.key, d.note)).next()).unwrap();
+    h.app.run("note.delete", json!({"note": gone.1})).unwrap();
+    h.frames(2);
+    assert_eq!(on_part(&h.app, gone.0), Some(false));
+
+    ask(Ask::Lay { plane });
+    manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
+    h.frames(1);
+    settle(&mut h);
+    h.frames(2);
+    let keys = known(&h.app, |k| {
+        assert!(k.dims.iter().all(|d| d.on_view.is_some()), "both sizes lie on a view");
+        k.dims.iter().map(|d| d.key).collect::<Vec<_>>()
+    });
+    assert!(keys.iter().all(|key| on_part(&h.app, *key) == Some(true)));
+    // The eye over the canvases shut, the notes are back.
+    crate::browser::toggle_folder(&mut h.app, crate::browser::CANVASES);
+    h.frames(1);
+    assert!(known(&h.app, |k| k.dims.iter().all(|d| d.on_view.is_none())));
+    crate::browser::toggle_folder(&mut h.app, crate::browser::CANVASES);
+
+    // A click with the list shut opens it, at the callout's line.
+    manufacture_print_rows::close(&mut h.app);
+    h.frames(1);
+    let tile = Rect::from_center_size(PLATE_CENTRE, vec2(100.0, 100.0));
+    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, keys[0], square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
+    let none = egui::Modifiers::NONE;
+    // Not while a form picks on the model, nor with a key held that adds to the selection.
+    h.app.start("cam.setup.create");
+    h.frames(1);
+    assert!(crate::manufacture_window::form_open(&h.app) && !click(&h.app, PLATE_CENTRE, none));
+    crate::manufacture_window::close_form(&mut h.app);
+    assert!(!click(&h.app, PLATE_CENTRE, egui::Modifiers::CTRL) && !click(&h.app, PLATE_CENTRE, egui::Modifiers::SHIFT));
+    assert!(!click(&h.app, pos2(40.0, 40.0), none));
+    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, keys[0], square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
+    assert!(click(&h.app, PLATE_CENTRE, none));
+    h.frames(3);
+    assert!(manufacture_print_rows::open(&h.app));
+    assert_eq!(manufacture_print_rows::row_open(&h.app), Some(keys[0]));
+    assert!(clicked().is_none(), "a click is told once");
+    manufacture_print_rows::close(&mut h.app);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_dimension_the_model_no_longer_agrees_with_is_wrong_under_a_laid_view_too() {
+    let (mut h, plane, folder) = plate_with_print("wrong");
+    let rows: Vec<_> = [1, 2].map(|n| json!({"number": n, "plus_mm": 0.1, "minus_mm": 0.1})).into();
+    let accepted = h.app.run("print.accept", json!({"plane": plane, "rows": rows})).unwrap();
+    assert_eq!(accepted["accepted"].as_array().map(Vec::len), Some(2), "{accepted}");
+    ask(Ask::Lay { plane });
+    settle(&mut h);
+    h.frames(2);
+    let wrong = |app: &SolveApp| -> Vec<Option<bool>> {
+        known(app, |k| {
+            assert!(k.dims.iter().all(|d| d.on_view.is_some()), "both sizes lie on a view");
+            k.dims.iter().map(|d| crate::model_annotations::wrong_now(app, d.annotation.as_ref().unwrap())).collect()
+        })
+    };
+    assert_eq!(wrong(&h.app), [Some(false); 2]);
+    // The plate made longer: its length is outside the limits accepted, its height is not.
+    let plate = h.app.session.doc.features.first().unwrap().id;
+    h.app.run("timeline.edit", json!({"feature": plate, "set": {"length": 80.0}})).unwrap();
+    h.frames(2);
+    let mut after = wrong(&h.app);
+    after.sort();
+    assert_eq!(after, [Some(false), Some(true)]);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_box_faces_us_only_as_its_reader_sees_it() {
+    let q = [[10.0, 40.0], [50.0, 40.0], [50.0, 20.0], [10.0, 20.0]].map(|[x, y]| pos2(x, y));
+    assert!(toward_us(&q) && holds(&q, pos2(30.0, 30.0)) && !holds(&q, pos2(60.0, 30.0)));
+    let mut behind = q;
+    behind.reverse();
+    assert!(!toward_us(&behind));
+}
+
+#[test]
+fn the_other_unit_keeps_the_prints_precision() {
+    let of = |text: &str, mm: f64, unit: &str| other_unit("linear", mm, text, unit);
+    assert_eq!(of("2.000", 50.8, "in").as_deref(), Some("[50.80]"));
+    assert_eq!(of(".5", 12.7, "in").as_deref(), Some("[12.7]"));
+    assert_eq!(of("42.0", 42.0, "mm").as_deref(), Some("[1.6535]"));
+    assert_eq!(of("42", 42.0, "mm").as_deref(), Some("[1.654]"));
+    // One that gives both already, and one that is no length.
+    assert_eq!(of("2.000 [50.80]", 50.8, "in"), None);
+    assert_eq!(other_unit("angle", 30.0, "30°", "in"), None);
+}
+
+#[test]
+fn a_callout_running_up_the_sheet_is_known_from_its_box() {
+    let at = |w: f64, h: f64| [[0.0, 0.0, 0.0], [w, 0.0, 0.0], [w, h, 0.0], [0.0, h, 0.0]];
+    assert_eq!(set_of("3.000", at(28.0, 10.0)), (false, 1.0));
+    assert_eq!(set_of("3.000", at(10.0, 28.0)), (true, 1.0));
+    assert_eq!(set_of("4X .250 THRU EQ SPACED", at(60.0, 20.0)), (false, 2.0));
+}
+
+#[test]
+fn a_click_anywhere_on_a_line_opens_it() {
+    let (mut h, plane, folder) = plate_with_print("line");
+    manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
+    h.frames(3);
+    assert_eq!(manufacture_print_rows::row_open(&h.app), None);
+    let number = known(&h.app, |k| k.dims.iter().find(|d| d.text.contains("3.000")).unwrap().key.1);
+    let [x, y] = h.widget("3.000").expect("the callout's words on its line");
+    h.call("ui.click", json!({"x": x, "y": y}));
+    h.frames(3);
+    assert_eq!(manufacture_print_rows::row_open(&h.app), Some((plane, number)));
+    manufacture_print_rows::close(&mut h.app);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_callout_goes_with_its_picture_where_a_section_cuts_it_away() {
+    let _one = one_at_a_time();
+    let (mut h, plane, folder) = plate_with_print("cut");
+    ask(Ask::Lay { plane });
+    settle(&mut h);
+    h.frames(2);
+    let gone = |app: &SolveApp| -> Vec<bool> {
+        let cuts = crate::viewport::section_planes(app);
+        known(app, |k| k.dims.iter().map(|d| d.on_view.as_ref().unwrap().cut_away(Vec3::ZERO, &cuts)).collect())
+    };
+    assert_eq!(gone(&h.app), [false; 2]);
+    // The front view stands before the part: a cut through its middle takes that half or the other.
+    let mut seen = Vec::new();
+    for flip in [false, true] {
+        h.app.run("inspect.section", json!({"plane": "XZ", "at": "25 mm", "flip": flip})).unwrap();
+        let front_goes = crate::viewport::section_planes(&h.app)[0].normal.y < 0.0;
+        assert_eq!(gone(&h.app), [front_goes; 2], "flip {flip}");
+        seen.push(front_goes);
+        if front_goes {
+            let whole =
+                |on: bool| KNOWN.with(|k| k.borrow_mut().as_mut().unwrap().dims.iter_mut().for_each(|d| d.on_view.as_mut().unwrap().on_section = on));
+            whole(true);
+            assert_eq!(gone(&h.app), [false; 2], "a section's own picture is drawn whole");
+            whole(false);
+        }
+    }
+    assert!(seen.contains(&true) && seen.contains(&false), "{seen:?}");
+    let _ = std::fs::remove_dir_all(folder);
+}
