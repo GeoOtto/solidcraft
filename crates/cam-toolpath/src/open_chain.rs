@@ -22,6 +22,7 @@
 //! tool's right with M03): the tool lifts at each pass's end and comes back to the next start.
 //! Among fixtures each pass is cut where it is clear of `K(z)` and named where it is not.
 
+use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, Passes};
 use solidcraft_kernel_api::regions::Regions;
@@ -164,7 +165,7 @@ fn beside_alone(oc: &OpenChain, d: f64) -> Option<Vec<Seg2>> {
         let mut next = moved_right(s, by)?;
         let along = s.start_tangent().normalized()?;
         if let (Some((at, before)), Some(last)) = (corner, out.last().copied()) {
-            let turn = before.cross(along).atan2(before.dot(along));
+            let turn = before.cross(along).det_atan2(before.dot(along));
             if turn * by < 0.0 && last.end().dist(next.start()) > PART_TOUCH {
                 let x = curves_meet(&last, &next).into_iter().min_by(|p, q| p.dist(at).total_cmp(&q.dist(at)))?;
                 *out.last_mut()? = ending_at(&last, x)?;
