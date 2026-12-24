@@ -361,7 +361,7 @@ fn clearance_goes_over_a_joined_vise_where_the_part_took_it() {
     s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
     let to = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap();
     let point = JawPoint { end: 0, floor: true };
-    let joined = Some(StockJoint { point, to: to.to, at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: false });
+    let joined = Some(StockJoint { point, to: to.to, at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: false, across: None });
     let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
     let id = setup(&s).id.clone();
     run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
