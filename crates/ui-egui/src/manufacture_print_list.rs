@@ -597,6 +597,7 @@ fn list(
     }
     let empty = if card.filter == Filter::ToCheck { tr!("ui.print_rows.all_checked") } else { tr!("ui.print_rows.nothing_here") };
     let sizes_faces = |row: &Value| -> Vec<Sel> { sizes_shown(row, len).into_iter().flat_map(|k| size_faces(row, k, len)).collect() };
+    let mut jump = None;
     ui_kit::table_fitted(ui, "print_rows", &columns, empty, |ui, table| {
         table.headers(ui, |_, _| false);
         let filter = card.filter;
@@ -626,7 +627,7 @@ fn list(
                 });
             });
             if scroll_to == Some(key) {
-                line.scroll_to_me(Some(egui::Align::Center));
+                jump = Some(line.rect);
             }
             if ui.rect_contains_pointer(line.rect) {
                 out.hovered = sizes_faces(row);
@@ -646,6 +647,10 @@ fn list(
             }
         }
     });
+    // Asked for out here: inside, the table's own sideways scrolling takes the jump and drops it.
+    if let Some(rect) = jump {
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+    }
 }
 
 enum RowPress {
