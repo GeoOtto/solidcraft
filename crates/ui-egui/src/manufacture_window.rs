@@ -169,7 +169,7 @@ pub(crate) fn in_shop_unit<R>(app: &mut SolveApp, f: impl FnOnce(&mut SolveApp) 
 pub(crate) fn dragging_in_view(app: &SolveApp) -> bool {
     let of_form = match app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
         Some(Form::Operation(f)) => f.drag_grab.is_some(),
-        Some(Form::Setup(f)) => f.stock.drag.is_some() || f.workholding.table_drag.is_some(),
+        Some(Form::Setup(f)) => f.stock.drag.is_some() || f.workholding.table_drag.is_some() || f.workholding.build.sliding.is_some(),
         _ => false,
     };
     of_form || crate::manufacture_height_view::dragging()
@@ -364,46 +364,44 @@ pub(crate) fn new_manual_form(app: &SolveApp, program: &Value) -> Result<crate::
     Ok(crate::manufacture_manual_form::ManualForm::new(&app.session.doc, program, &setup, after.as_deref()))
 }
 
-/// How long a read of the shop's file serves the forms before it is read again: the file sits on
-/// the shared drive, which can be slow to answer on the window thread (Bench Ben, #459).
-const SHOP_DEFAULTS_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
-
-type ShopRead = (String, web_time::Instant, Option<solidcraft_cam_library::shop_defaults::ShopDefaults>);
+type ShopValues = Option<solidcraft_cam_library::shop_defaults::ShopDefaults>;
 
 thread_local! {
-    /// The last read of the shop's file: the folder, when, and what it gave.
-    static SHOP_DEFAULTS: std::cell::RefCell<Option<ShopRead>> = const { std::cell::RefCell::new(None) };
+    /// The shop's starting values as last read, looked at again beside the window once a minute.
+    static SHOP_DEFAULTS: std::cell::RefCell<crate::manufacture_shop_file::Kept<ShopValues>> = std::cell::RefCell::default();
 }
 
-/// Forget the last read of the shop's file, so the next form reads it again (after a save on
-/// Preferences > Manufacture).
+/// Forget the last read of the shop's file, and one under way, so the next form reads it again
+/// (after a save on Preferences > Manufacture).
 pub(crate) fn forget_shop_defaults() {
-    SHOP_DEFAULTS.with(|c| *c.borrow_mut() = None);
+    SHOP_DEFAULTS.with(|c| *c.borrow_mut() = Default::default());
+}
+
+/// Reads the shop's file: `None` when the folder doesn't answer, `Some(None)` when there is no
+/// file, or one that can't be read.
+fn read_shop_file(session: &mut solidcraft_engine::Session, folder: &str) -> Option<ShopValues> {
+    let answer = session.execute("cam.shop_defaults", &json!({ "folder": folder })).ok()?;
+    let broken = answer["bad"].as_array().is_some_and(|b| b.iter().any(|x| x["field"] == "file"));
+    if answer["found"] != true || broken {
+        return Some(None);
+    }
+    Some(serde_json::from_value(answer["defaults"].clone()).ok())
 }
 
 /// The shop's starting values for a new operation or setup (`shop-defaults.json` in the tool
-/// library folder), read at most once a minute for the same folder; `None` when there is no
-/// folder, no file, or a file that can't be read (the forms' built-in values are then the same
-/// numbers).
-pub(crate) fn shop_defaults(app: &mut SolveApp) -> Option<solidcraft_cam_library::shop_defaults::ShopDefaults> {
+/// library folder), as last read beside the window; read here only when nothing is kept for the
+/// folder yet. `None` when there is no folder, no file, or a file that can't be read (the forms'
+/// built-in values are then the same numbers).
+pub(crate) fn shop_defaults(app: &mut SolveApp) -> ShopValues {
     let folder = app.preferences.cam_tool_library.trim().to_string();
     if folder.is_empty() {
         return None;
     }
-    let cached = SHOP_DEFAULTS
-        .with(|c| c.borrow().as_ref().filter(|(f, at, _)| *f == folder && at.elapsed() < SHOP_DEFAULTS_FRESH).map(|(_, _, d)| d.clone()));
-    if let Some(d) = cached {
-        return d;
+    if let Some(values) = SHOP_DEFAULTS.with(|c| c.borrow_mut().last(&folder)) {
+        return values;
     }
-    let read = (|| {
-        let answer = app.session.execute("cam.shop_defaults", &json!({ "folder": folder })).ok()?;
-        let broken = answer["bad"].as_array().is_some_and(|b| b.iter().any(|x| x["field"] == "file"));
-        if answer["found"] != true || broken {
-            return None;
-        }
-        serde_json::from_value(answer["defaults"].clone()).ok()
-    })();
-    SHOP_DEFAULTS.with(|c| *c.borrow_mut() = Some((folder, web_time::Instant::now(), read.clone())));
+    let read = read_shop_file(&mut app.session, &folder).flatten();
+    SHOP_DEFAULTS.with(|c| c.borrow_mut().put(&folder, read.clone()));
     read
 }
 
@@ -886,6 +884,8 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     // The workers below copy the session as it is now, so it has the fixture folder first; another
     // folder makes the toolpaths out of date without an edit, so live updates look again.
     let folder_changed = crate::manufacture_workholding::sync_fixture_folder(&mut app.session, &app.preferences);
+    // The forms' starting values are at hand before one opens.
+    SHOP_DEFAULTS.with(|c| c.borrow_mut().refresh(app.preferences.cam_tool_library.trim(), read_shop_file));
     // So does a vise's model file found changed.
     if w.fixture_files.tick(app, ctx) || folder_changed {
         w.live_saved = crate::manufacture_live::Saved::default();
@@ -932,6 +932,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let draft = match (&w.form, w.live_on) {
         (Some(Form::Operation(f)), true) => {
             w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+            w.live.wait = f.wait_for_heights();
             Some(f.draft(&app.session.doc, &program))
         }
         _ => None,
@@ -973,7 +974,16 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             let waits = w.live.took_over.take();
             w.live.clear();
             w.live.took_over = waits;
+            // Live updates off, a form open: another type picked in it still takes the saved
+            // toolpath off the screen.
+            if let Some(Form::Operation(f)) = &w.form {
+                w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+            }
         }
+    }
+    let in_use = w.live.generating() || w.live.shown().is_some_and(|(_, current)| current);
+    if let Some(Form::Operation(f)) = &mut w.form {
+        f.clear.in_use = in_use;
     }
     // The saved operations: after an edit (and the pause), those generated before that the edit
     // made out of date are made again; a newer edit stops that work and starts it over.
@@ -2727,10 +2737,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
                 // that took them.
                 if let (true, Some(p)) = (uses_folder, p.as_object_mut()) {
                     p.insert("feeds_folder".into(), json!(folder));
-                    // Save never waits on a shared drive that hangs.
-                    if away {
-                        p.insert("feeds_folder_away".into(), json!(true));
-                    }
+                    // Save never waits on the shared drive: it was read beside the window.
+                    let how = if away { "feeds_folder_away" } else { "feeds_folder_as_read" };
+                    p.insert(how.into(), json!(true));
                 }
                 (id, p)
             })
@@ -2848,7 +2857,11 @@ fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks) -> Option<Then> {
     if c.line.is_empty() {
         return None;
     }
-    let button = match c.then {
+    // A warning too long for its line is read whole in the list.
+    let font = egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label);
+    let cut_off = || ui.painter().layout_no_wrap(c.line.clone(), font, egui::Color32::WHITE).size().x > at.width();
+    let then = if c.then == Then::Nothing && c.tone == ui_kit::StatusTone::Warning && cut_off() { Then::Show } else { c.then };
+    let button = match then {
         Then::Nothing => None,
         Then::Stop => Some((tr!("ui.cam.stop_generate"), "cam:draft-stop")),
         Then::Show => Some((tr!("ui.cam_op_checks_show"), "cam:checks-show")),
@@ -2862,7 +2875,7 @@ fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks) -> Option<Then> {
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui_kit::status_line_short(ui, &c.line, c.tone));
     });
-    pressed.then_some(c.then)
+    pressed.then_some(then)
 }
 
 /// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and

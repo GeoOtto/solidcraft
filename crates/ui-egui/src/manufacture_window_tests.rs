@@ -1078,6 +1078,49 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The shop's starting values are read beside the window while the workspace is up, so a form that
+/// opens has them without looking at the shared drive; a drive that drops out leaves them.
+#[test]
+fn the_shops_defaults_are_read_beside_the_window() {
+    let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-shop-defaults-beside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_tool_library = folder.to_string_lossy().into_owned();
+    let text = h.app.preferences.cam_tool_library.clone();
+    let d = solidcraft_cam_library::shop_defaults::ShopDefaults { stock_round_to: 0.125 * 25.4, ..Default::default() };
+    h.app.run("cam.shop_defaults.save", json!({"folder": text, "defaults": d, "base": null})).unwrap();
+    forget_shop_defaults();
+    h.app.ui.tab = TAB.into();
+    let kept = |h: &mut Harness| {
+        for _ in 0..500 {
+            h.frames(1);
+            if SHOP_DEFAULTS.with(|c| c.borrow().settled()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the shop's file was not read beside the window");
+    };
+    kept(&mut h);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(shop_defaults(&mut h.app).as_ref(), Some(&d), "kept: the folder is gone and the form still has them");
+
+    // A minute on, the read finds no folder: the values stay.
+    let read_at = || SHOP_DEFAULTS.with(|c| c.borrow().read_at());
+    SHOP_DEFAULTS.with(|c| c.borrow_mut().age(crate::manufacture_shop_file::FRESH));
+    let before = read_at();
+    h.frames(1);
+    kept(&mut h);
+    assert!(read_at() != before, "it was looked at again");
+    assert_eq!(shop_defaults(&mut h.app).as_ref(), Some(&d));
+
+    // A save on Preferences forgets them.
+    forget_shop_defaults();
+    assert!(shop_defaults(&mut h.app).is_none());
+}
+
 /// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the
 /// check it starts finishes beside it (Bill's test of Preview 3d7bb0a4 on 102936, 2026-12-10:
 /// the playback sat on "Getting the simulation ready" for good). Ported from Gus's

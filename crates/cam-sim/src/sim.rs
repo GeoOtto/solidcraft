@@ -936,9 +936,6 @@ const MAX_CELLS: usize = 400_000;
 /// How many cells' centres are asked of the solid at once.
 const BATCH: usize = 32;
 
-/// How many batches one pose's search measures between asking whether to stop.
-const CANCEL_EVERY_BATCHES: usize = 8;
-
 /// The least signed distance from the surfaces to `obstacle`, found to within `tol` (never below
 /// the true least distance, at most `tol` above it; `tol` is the search's resolution) by branch and
 /// bound (a cell is opened only while it could hold a point nearer than the best so far), and
@@ -958,7 +955,6 @@ fn least_distance(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<f64>, SimError> {
     let mut best = limit;
-    let mut batches = 0usize;
     // (surface, s0, s1, θ0, θ1, the least the cell can hold as far as known)
     let mut stack: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::new();
     for (k, surface) in surfaces.iter().enumerate() {
@@ -1006,9 +1002,9 @@ fn least_distance(
                 break;
             }
             // One pose can open many cells (a tool lying along a wall of a kernel-backed part):
-            // a stop is heard inside it, not only between poses.
-            batches += 1;
-            if batches.is_multiple_of(CANCEL_EVERY_BATCHES) && cancel() {
+            // a stop is heard inside it, not only between poses. Asked before every batch: beside a
+            // face without facets one batch alone can take a good part of a second.
+            if cancel() {
                 return Ok(None);
             }
             // The points asked: each cell's centre, then its probes (a flat of the tool on a flat

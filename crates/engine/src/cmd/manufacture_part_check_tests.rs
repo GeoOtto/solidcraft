@@ -897,3 +897,52 @@ fn a_thread_given_only_by_its_name_is_cut_and_checked_at_its_own_size() {
     let (made, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
     assert!(gouges(&made) > 0, "the name is what told its size: {made:?}");
 }
+
+/// A block read from a STEP file that states `off` mm for its corners and edges, with two facing
+/// operations over it, as Simulate answers.
+fn simulate_a_block_loose_by(off: f64) -> (serde_json::Value, Vec<String>) {
+    let block = solidcraft_kernel::build::box_solid(solidcraft_math::Vec3::ZERO, solidcraft_math::Vec3::new(60.0, 40.0, 20.0)).unwrap();
+    let text = solidcraft_kernel::step_export(&[&block], "block").unwrap();
+    let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
+    let start = text.find(key).unwrap() + key.len();
+    let end = start + text[start..].find(')').unwrap();
+    let dir = std::env::temp_dir().join(format!("solidcraft-loose-{off}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("block.step");
+    std::fs::write(&path, format!("{}{off:E}{}", &text[..start], &text[end..])).unwrap();
+    let mut s = crate::Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let _ = std::fs::remove_dir_all(&dir);
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [name], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.5)});
+    let ops = vec![add_op(&mut s, &setup, face.clone()), add_op(&mut s, &setup, face)];
+    (run(&mut s, "cam.simulate", json!({"setup": setup})), ops)
+}
+
+#[test]
+fn a_part_with_loose_corners_says_so_once_and_marks_its_operations_only_past_two_thousandths() {
+    let lines = |v: &serde_json::Value, key: &str| -> Vec<String> {
+        let all = v[key].as_array().cloned().unwrap_or_default();
+        let words = |l: &serde_json::Value| l.as_str().or_else(|| l["why"].as_str()).unwrap_or_default().to_string();
+        all.iter().map(words).filter(|l| l.contains("corners or edges of")).collect()
+    };
+    // .0016 in, looser than the check but not by enough to hold an operation: a plain note.
+    let (v, _) = simulate_a_block_loose_by(0.04);
+    let said = lines(&v, "warnings");
+    assert!(said.len() == 1 && said[0].contains("0.0016 in"), "{said:?} {v}");
+    assert!(lines(&v, "unchecked").is_empty() && lines(&v, "unchecked_operations").is_empty(), "{v}");
+    // .0024 in: one line, and both operations marked.
+    let (v, ops) = simulate_a_block_loose_by(0.06);
+    let said = lines(&v, "unchecked");
+    assert!(said.len() == 1 && said[0].contains("0.0024 in"), "{said:?} {v}");
+    assert!(lines(&v, "warnings").is_empty(), "{v}");
+    let marked: Vec<String> = v["unchecked_operations"].as_array().unwrap().iter().map(|u| u["operation"].as_str().unwrap().to_string()).collect();
+    assert!(ops.iter().all(|o| marked.contains(o)) && lines(&v, "unchecked_operations").len() == 2, "{v}");
+    // No looser than the check: nothing said.
+    let (v, _) = simulate_a_block_loose_by(0.005);
+    assert!(["warnings", "unchecked", "unchecked_operations"].iter().all(|k| lines(&v, k).is_empty()), "{v}");
+}
