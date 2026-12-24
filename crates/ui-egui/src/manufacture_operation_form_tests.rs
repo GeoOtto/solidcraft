@@ -2209,8 +2209,17 @@ fn contour_tabs_stand_where_the_part_is_clicked() {
     assert_eq!(click(&mut app, &mut form, [20.0, 0.0, 10.0]), at(json!([[5.0, 0.0, 10.0], [20.0, 0.0, 10.0]])));
     // Inside the first tab's .25 in, and lower down the wall.
     assert_eq!(click(&mut app, &mut form, [8.0, 0.0, 1.0]), at(json!([[20.0, 0.0, 10.0]])));
-    assert_eq!(click(&mut app, &mut form, [20.0, 0.0, 10.0]), json!({"kind": "even", "count": 4}));
+    let even = json!({"kind": "even", "count": 4});
+    assert_eq!(click(&mut app, &mut form, [20.0, 0.0, 10.0]), even);
     assert_eq!(form.geometry, cut);
+    // Unticked with a place picked: ticked again, they start evenly spaced, and clicks pick edges.
+    click(&mut app, &mut form, [20.0, 0.0, 10.0]);
+    form.contour_tabs.on = false;
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| crate::manufacture_contour_tabs::draw(ui, &mut form)).textures_delta.clear();
+    assert_eq!(form.pick_into, PickInto::Geometry);
+    form.contour_tabs.on = true;
+    assert_eq!(form.kind(&app.session.doc).unwrap()["tabs"]["placement"], even);
 }
 
 /// Cutter comp at the control (G41/G42): Computer until chosen, saved and read back, and dropped
@@ -4179,7 +4188,8 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
     for kind in kinds {
         app.start("cam.setup.create");
         if let Some(choice) = kind {
-            let form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            form.contour_tabs.on = true;
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
         }
         let ctx = egui::Context::default();

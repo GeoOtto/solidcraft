@@ -116,7 +116,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewp
     }
     let colour = solidcraft_theme::Tokens::get().accent;
     for (i, p) in form.contour_tabs.picked.iter().flatten().enumerate() {
-        let Some(at) = proj.to_screen(solidcraft_kernel::Vec3::new(p[0], p[1], p[2])) else { continue };
+        let Some(at) = proj.to_screen(solidcraft_kernel::api::Vec3::new(p[0], p[1], p[2])) else { continue };
         painter.circle_filled(at, 4.5, colour);
         let beside = at + egui::vec2(10.0, 0.0);
         crate::manufacture_height_view::halo_text(painter, beside, egui::Align2::LEFT_CENTER, (i + 1).to_string(), colour);
@@ -128,6 +128,8 @@ pub(crate) fn draw(ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_tabs"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tabs"), &mut form.contour_tabs.on));
     let picking = form.pick_into == PickInto::Tabs;
     if !form.contour_tabs.on {
+        // Ticked again, they start evenly spaced.
+        form.contour_tabs.picked = None;
         if picking {
             form.pick_into = PickInto::Geometry;
         }
