@@ -408,13 +408,29 @@ fn folder_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
     let tip = help(app, label);
     let text = app.tr_by_id(label).to_string();
     ui_kit::settings_row_help(ui, &text, &tip, |ui| {
-        let hint = app.tr_by_id("prefs.manufacture.folder_none").to_string();
-        let (_, response) = ui_kit::text_field_reserving(ui, field(&mut app.preferences), &hint, 0.0);
-        crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
-        // Only the tool library folder holds the shop defaults file.
-        if key == "cam_tool_library" {
-            app.prefs_window.cam_defaults.typing = response.has_focus();
-        }
+        // With no folder of its own the fixture library can be the shop's: that one is shown.
+        let shop = if key == "cam_fixture_library" { crate::manufacture_fixture_view::folder_of(&app.preferences, false) } else { String::new() };
+        let hint = if shop.is_empty() { app.tr_by_id("prefs.manufacture.folder_none").to_string() } else { shop };
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if app.services.pick_folder.is_some() {
+                let browse = ui_kit::button(ui, tr!(app, "prefs.folder_browse").to_string(), ui_kit::Button::Normal);
+                crate::scenario::publish_target(&format!("prefs:{key}:browse"), browse.rect);
+                if browse.clicked() {
+                    let current = field(&mut app.preferences).clone();
+                    app.pick_folder(&current, move |app, path| {
+                        if let Some(path) = path {
+                            *field(&mut app.preferences) = path;
+                        }
+                    });
+                }
+            }
+            let (_, response) = ui_kit::text_field_reserving(ui, field(&mut app.preferences), &hint, 0.0);
+            crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
+            // Only the tool library folder holds the shop defaults file.
+            if key == "cam_tool_library" {
+                app.prefs_window.cam_defaults.typing = response.has_focus();
+            }
+        });
     });
 }
 
