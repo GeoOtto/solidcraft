@@ -12,6 +12,7 @@ use serde_json::Value;
 use solidcraft_engine::cmd::manufacture_toolpath::GenerateDone;
 
 use crate::SolveApp;
+use crate::manufacture_stopping::{Ends, Work};
 
 /// How soon after a progress tick from a worker the window draws again: the bar moves ten times
 /// a second at most.
@@ -31,8 +32,10 @@ pub(crate) struct Generating {
     operations: Vec<String>,
     /// Stop was pressed (or the window closed): every operation stops.
     stop: Arc<AtomicBool>,
-    /// When it was first asked to stop.
-    stopped_at: std::cell::Cell<Option<web_time::Instant>>,
+    /// The worker's work, followed to its end after the window has let it go.
+    work: Arc<Work>,
+    /// The design it makes them in ([`solidcraft_engine::Session::uid`]).
+    session: u64,
     /// A person pressed Stop, rather than an edit or another Generate.
     pressed: std::cell::Cell<bool>,
     /// That press not taken up by the window yet.
@@ -57,6 +60,10 @@ pub(crate) struct Generating {
 impl Drop for Generating {
     fn drop(&mut self) {
         self.stop();
+        // Not at its end yet: what it holds is free for the next Generate.
+        if self.work.let_go() {
+            solidcraft_engine::cmd::manufacture_toolpath::let_go_of(self.session, &self.operations);
+        }
     }
 }
 
@@ -110,6 +117,16 @@ pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[Strin
     }
 }
 
+/// `operations`' own names, for the app's log.
+pub(crate) fn names(app: &SolveApp, operations: &[String]) -> String {
+    let mfg = &app.session.doc.manufacture;
+    let name = |id: &String| {
+        let op = mfg.find_operation(id).and_then(|(si, oi)| mfg.setups.get(si)?.operations.get(oi));
+        op.map_or_else(|| "the open form's".to_string(), |o| o.name.clone())
+    };
+    operations.iter().map(name).collect::<Vec<_>>().join(", ")
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params: Value, ctx: &egui::Context) -> Option<Generating> {
     let operations = job.operations().to_vec();
@@ -118,6 +135,8 @@ pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_too
     let each: Arc<Vec<AtomicBool>> = Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect());
     let at = Arc::new(Mutex::new(vec![None::<f64>; operations.len()]));
     let began = Arc::new(Mutex::new(vec![None; operations.len()]));
+    let work = Work::new(format!("Generate of {} toolpath(s): {}", operations.len(), names(app, &operations)));
+    let ends = Ends::of(&work);
     let (tx, rx) = mpsc::channel();
     let (worker_each, worker_at, worker_began, worker_ctx) = (each.clone(), at.clone(), began.clone(), ctx.clone());
     std::thread::Builder::new()
@@ -143,11 +162,12 @@ pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_too
             progress(0, 0.0);
             let _turn = Turn::take(&worker_each);
             let done = job.run_each(&worker_each, &progress);
+            drop(ends);
             let _ = tx.send(done);
             worker_ctx.request_repaint();
         })
         .ok()?;
-    Some(Generating { params, operations, stop, stopped_at: Default::default(), pressed: Default::default(), just_pressed: Default::default(), each, started_as, looked_at: Some(app.session.doc_revision()), at, began, asked: web_time::Instant::now(), done: rx })
+    Some(Generating { params, operations, stop, work, session: app.session.uid, pressed: Default::default(), just_pressed: Default::default(), each, started_as, looked_at: Some(app.session.doc_revision()), at, began, asked: web_time::Instant::now(), done: rx })
 }
 
 /// The workers making toolpaths now, each by its operations' stops.
@@ -198,7 +218,7 @@ pub(crate) fn tick(job: &mut Option<Generating>) -> Option<(Value, Result<Value,
     let g = job.as_ref()?;
     let done = match g.done.try_recv() {
         Ok(done) => (done.answer.map_err(|e| e.to_string()), done.stopped),
-        Err(mpsc::TryRecvError::Empty) if g.stopped_at.get().is_some_and(|t| t.elapsed() >= LET_GO) => (Ok(Value::Null), g.unmade()),
+        Err(mpsc::TryRecvError::Empty) if g.work.since_asked().is_some_and(|s| s >= LET_GO.as_secs_f64()) => (Ok(Value::Null), g.unmade()),
         Err(mpsc::TryRecvError::Empty) => return None,
         Err(mpsc::TryRecvError::Disconnected) => (Err(tr!("ui.cam.generate_lost").to_string()), Vec::new()),
     };
@@ -235,7 +255,8 @@ impl Generating {
             params: Value::Null,
             operations: operations.iter().map(|o| o.to_string()).collect(),
             stop: Arc::default(),
-            stopped_at: Default::default(),
+            work: Work::new("a pretended Generate".into()),
+            session: 0,
             pressed: Default::default(),
             just_pressed: Default::default(),
             each: Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect()),
@@ -260,6 +281,7 @@ impl Generating {
     pub(crate) fn press_stop(&self) {
         self.pressed.set(true);
         self.just_pressed.set(true);
+        self.work.asked("Stop pressed");
         self.stop();
     }
 
@@ -275,9 +297,7 @@ impl Generating {
 
     /// Asks the worker to stop; it does between pieces of work, keeping what it finished.
     pub(crate) fn stop(&self) {
-        if self.stopped_at.get().is_none() {
-            self.stopped_at.set(Some(web_time::Instant::now()));
-        }
+        self.work.asked("told to stop");
         self.stop.store(true, Ordering::Relaxed);
         for f in self.each.iter() {
             f.store(true, Ordering::Relaxed);

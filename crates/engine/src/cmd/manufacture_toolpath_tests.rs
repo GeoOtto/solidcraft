@@ -911,6 +911,25 @@ fn one_operations_stop_stops_it_alone() {
     assert!(shown_toolpaths(&s).iter().all(|t| t.operation != a));
 }
 
+/// A stopped worker minutes from hearing its stop doesn't hold up the next Generate of the same
+/// toolpath (George, 2026-12-24), and its end frees only what it still holds itself.
+#[test]
+fn a_toolpath_let_go_of_can_be_made_by_the_next() {
+    const UID: u64 = u64::MAX - 7;
+    let ops = ["one".to_string()];
+    let (deaf, other) = (Making::start(UID, "one").unwrap(), Making::start(UID, "two").unwrap());
+    assert!(Making::start(UID, "one").is_none(), "made once at a time");
+    let_go_of(UID - 1, &ops);
+    assert!(Making::start(UID, "one").is_none(), "another design's");
+    let_go_of(UID, &ops);
+    let next = Making::start(UID, "one").expect("free");
+    assert!(Making::start(UID, "two").is_none(), "not let go of");
+    drop(deaf);
+    assert!(Making::start(UID, "one").is_none(), "the next one's own");
+    drop((next, other));
+    assert!(Making::start(UID, "one").is_some());
+}
+
 #[test]
 fn two_threads_asking_for_one_toolpath_at_once_make_it_once() {
     // Opening a file starts Generate and the in-process stock view together, and both asked

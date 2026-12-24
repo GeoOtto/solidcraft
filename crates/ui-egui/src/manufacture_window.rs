@@ -96,6 +96,10 @@ pub struct ManufactureWindow {
     opened: bool,
     /// How many operations the last Generate's Stop left unmade.
     stopped: usize,
+    /// The design's revision when Stop was last pressed on a toolpath being made: nothing is
+    /// made by itself until the design changes or a Generate is asked for (a toolpath started
+    /// again 26 s after George's Stop, 2026-12-23).
+    pub(crate) stop_held: Option<u64>,
     /// A Generate asked from a menu, started on the worker once none is being made.
     pub(crate) queued_generate: Option<Value>,
     /// The open operation form's toolpath, made while it is open.
@@ -193,6 +197,7 @@ pub fn open(app: &mut SolveApp) {
         generating: None,
         opened: false,
         stopped: 0,
+        stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: app.preferences.cam_live_toolpaths,
         live_saved: crate::manufacture_live::Saved::default(),
@@ -888,6 +893,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     SHOP_DEFAULTS.with(|c| c.borrow_mut().refresh(app.preferences.cam_tool_library.trim(), read_shop_file));
     // So does a vise's model file found changed.
     if w.fixture_files.tick(app, ctx) || folder_changed {
+        log::info!("the fixture files or their folder changed: live updates look at the toolpaths again");
         w.live_saved = crate::manufacture_live::Saved::default();
     }
     // An operation deleted or changed while it is being made stops at once.
@@ -896,6 +902,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         // Stop is for the Generate waiting behind this one too, not just the one in hand.
         if job.take_press() {
             w.queued_generate = None;
+            w.stop_held = Some(app.session.doc_revision());
         }
         if job.stopping() {
             // Looked at again soon, so one that doesn't hear the Stop is let go on time.
@@ -905,11 +912,6 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let pressed = w.generating.as_ref().is_some_and(|job| job.pressed());
     if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
         crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
-        // Stopped by a person, it stays stopped until something changes: live updates would start
-        // it again a moment later (an edit just before a Generate, or a fixture's file looked at).
-        if pressed {
-            w.live_saved = crate::manufacture_live::Saved::made_for(app.session.doc_revision(), ctx.input(|i| i.time));
-        }
         // A live update stopped by a newer edit is started again; nothing to report.
         if std::mem::take(&mut w.live_generating) {
             w.stopped = if pressed { stopped.len() } else { 0 };
@@ -918,7 +920,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             // stopped: then nothing starts again until the next change.
             if let Some(op) = w.adopt.take() {
                 solidcraft_engine::cmd::manufacture_toolpath::adopt_draft(&app.session, &op);
-                if stopped.is_empty() && !pressed {
+                if stopped.is_empty() {
                     w.live_saved = crate::manufacture_live::Saved::default();
                 }
             }
@@ -966,7 +968,8 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             // (Verify Vera): one a person asked for is never left out with nothing said.
             // One waiting behind another Generate stays until that one has started.
             let asks = !w.live_on;
-            if let Some(op) = w.live.took_over.take_if(|_| !(asks && w.queued_generate.is_some())) {
+            let held = w.stop_held == Some(app.session.doc_revision());
+            if let Some(op) = w.live.took_over.take_if(|_| !(held || asks && w.queued_generate.is_some())) {
                 w.live_saved = crate::manufacture_live::Saved::default();
                 if asks && app.session.doc.manufacture.find_operation(&op).is_some() {
                     w.queued_generate = Some(json!({"operation": op}));
@@ -1015,6 +1018,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if w.live_on
         && w.generating.is_none()
+        && w.stop_held != Some(revision)
         && fixture_files_ready(&app.session)
         && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time))
     {
@@ -1029,6 +1033,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         if !ops.is_empty()
             && let Some(job) = crate::manufacture_generate::start_operations(app, ctx, &ops, picked_id(&w).as_deref())
         {
+            log::info!(
+                "Generate started by itself (live updates, design revision {revision}, not made yet or out of date): {}",
+                crate::manufacture_generate::names(app, &ops)
+            );
             w.generating = Some(job);
             w.live_generating = true;
         }
@@ -1188,7 +1196,10 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     });
     match pressed {
         // A slow toolpath need not be waited for.
-        Some(Then::Stop) => w.live.stop(),
+        Some(Then::Stop) => {
+            w.live.stop();
+            w.stop_held = Some(app.session.doc_revision());
+        }
         Some(Then::Show) => crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Draft),
         Some(Then::Nothing) | None => {}
     }
@@ -1292,6 +1303,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
             return;
         }
         w.stopped = 0;
+        w.stop_held = None;
         match crate::manufacture_generate::start(app, ctx, params.clone(), picked_id(w).as_deref()) {
             crate::manufacture_generate::Started::Working(job) => {
                 w.generating = Some(job);
@@ -1429,6 +1441,13 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
         });
     } else if w.stopped > 0 {
         ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    }
+    if crate::manufacture_stopping::any() {
+        if let Some(s) = crate::manufacture_stopping::still() {
+            let line = tr!("ui.cam.still_ending", time = &crate::manufacture_toolpath_view::time_text(s.floor()));
+            ui_kit::text(ui, &line, ui_kit::Text::Note("cam_still_ending"));
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     }
     if w.live_on
         && let Some(line) = crate::manufacture_fixture_read::away_line(&app.session)

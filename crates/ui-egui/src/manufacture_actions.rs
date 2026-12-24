@@ -29,6 +29,7 @@ use solidcraft_engine::cmd::manufacture_output::OutputStep;
 use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
 
 use crate::manufacture_playback_view::PlayMark;
+use crate::manufacture_stopping::{Ends, Work};
 use crate::{SolveApp, tr, ui_kit};
 
 /// What the last press of either button gave, for the setup it was pressed on, and the one
@@ -170,11 +171,15 @@ pub(crate) struct Running {
     step: Arc<Mutex<Option<OutputStep>>>,
     /// A post has begun writing its files ([`OutputStep::Writing`]).
     writing: Arc<AtomicBool>,
+    /// The worker's work, followed to its end after the window has let it go.
+    work: Arc<Work>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
+        self.work.asked("told to stop");
+        self.work.let_go();
     }
 }
 
@@ -220,6 +225,7 @@ pub(crate) fn step_words(step: &OutputStep) -> String {
 /// its answer alone says what was written.
 pub(crate) fn stop_pressed(state: &mut State) {
     let Some(r) = state.running.as_ref() else { return };
+    r.work.asked("Stop pressed");
     r.stop();
     let post = r.command == "cam.post";
     if post && r.writing() {
@@ -523,6 +529,14 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
         use solidcraft_engine::cmd::manufacture_output::begin_output;
         let job = begin_output(&app.session, command, params).map_err(|e| e.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
+        let what = match (command, quiet) {
+            ("cam.post", _) => "Post",
+            (_, true) => "The check in the background",
+            _ => "Simulate",
+        };
+        let name = app.session.doc.manufacture.setup(setup).map_or(setup, |s| s.name.as_str());
+        let work = Work::new(format!("{what} of setup {name}"));
+        let ends = Ends::of(&work);
         let (tx, rx) = mpsc::channel();
         let worker_stop = stop.clone();
         let step = Arc::new(Mutex::new(None));
@@ -540,10 +554,12 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
                 }
             };
             let answer = if quiet { job.run_quietly(&worker_stop, &said) } else { job.run(&worker_stop, &said) };
+            // Ended before it answers: the window that takes the answer has nothing to follow.
+            drop(ends);
             let _ = tx.send(answer.map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
-            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step, writing }));
+            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step, writing, work }));
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -852,6 +868,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         // and the playback sat on "Getting ready" for minutes (Bill's test on 102936, 2026-12-10).
         && crate::manufacture_playback_view::check_may_start(ctx)
     {
+        log::info!("the check in the background started by itself: the design and its toolpaths have been still for {CHECK_AFTER} s");
         check_now(app, ctx, id);
         app.manufacture_actions.check.asked = false;
     } else if !c.off && c.all_made && c.running.is_none() && has_operations {
@@ -865,6 +882,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp) {
     let at = revision(app);
     let c = &mut app.manufacture_actions.check;
     let Some(started) = c.running.take() else { return };
+    started.run.work.asked("Stop pressed");
     let (setup, every) = (started.run.setup.clone(), started.every);
     let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, tr!("manufacture.output.check_stopped").to_string()) };
     let toolpaths = c.now.clone();

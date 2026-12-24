@@ -288,6 +288,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             done: rx,
             step: Arc::default(),
             writing: Arc::default(),
+            work: Work::new("a test's".into()),
         }),
         ..State::default()
     };
@@ -301,7 +302,8 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
 fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, String>>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
-    (Running { setup: "s".into(), command: command.into(), stop, done: rx, step: Arc::default(), writing: Arc::default() }, tx)
+    let work = Work::new("a test's".into());
+    (Running { setup: "s".into(), command: command.into(), stop, done: rx, step: Arc::default(), writing: Arc::default(), work }, tx)
 }
 
 #[test]
