@@ -6595,6 +6595,11 @@ fn holes_close_inside_the_jaws_of_a_vise_are_drilled_and_say_nothing() {
     t.kind = ToolKind::Drill;
     t.tip_angle = Some(118.0_f64.to_radians());
     (t.diameter, t.shaft_diameter, t.flute_length, t.body_length) = (0.1875 * IN, 0.1875 * IN, 2.0 * IN, 2.5 * IN);
+    t.holder = Some(solidcraft_cam_model::Holder {
+        description: "collet".into(),
+        product_id: None,
+        segments: vec![solidcraft_cam_model::HolderSegment { height: 3.0 * IN, lower_diameter: 1.5 * IN, upper_diameter: 1.5 * IN }],
+    });
     let run = |fixtures: Vec<(&'static str, [f64; 3], [f64; 3])>, break_through: f64| {
         let s = Strategy::Drill {
             holes: vec![],
