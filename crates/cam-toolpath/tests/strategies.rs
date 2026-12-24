@@ -5431,8 +5431,8 @@ fn a_contour_cuts_its_wall_right_up_to_the_part_standing_beside_it() {
     let g = Geometry { regions: vec![region(rect(0.0, 0.0, IN, IN), vec![])], own_part: vec![own], ..Default::default() };
     // Below the part's side at y .15 the centre may come to y .15 - r, on the arc round the floor's
     // corner (1, 0): left out are the end and that much of the arcs at both its corners.
-    let meet = v(IN + (r * r - (0.1 * IN).powi(2)).sqrt(), -0.1 * IN);
-    let through = IN + 2.0 * r * (0.1 * IN / r).asin();
+    let meet = v(IN + (r * r - (0.1 * IN).det_powi(2)).sqrt(), -0.1 * IN);
+    let through = IN + 2.0 * r * (0.1 * IN / r).det_asin();
     for lead in [0.0, 0.05, 0.125] {
         let mut p = passes(0.0, a[2], 0.2 * IN, 4.0);
         p.lead_radius = lead * IN;
