@@ -175,7 +175,7 @@ fn a_toolpaths_row_and_its_setup_say_how_long_it_cuts() {
     let row = made.cut_time(&[op.as_str()]).expect("a made toolpath has a cut time");
     assert_eq!(row.short, clock);
     // No machine on this setup: the hover says rapids are not in it and what to do about it.
-    assert_eq!(row.words, tr!("ui.cam.cut_time_hint_no_machine", time = &clock));
+    assert_eq!(row.words, format!("{}\n{}", tr!("ui.cam.cut_time_hint_no_machine", time = &clock), tr!("ui.cam.cut_time_longer")));
     // A setup with one not made yet says its total is not the whole of it.
     let total = made.cut_time(&[op.as_str(), "not-made"]).unwrap();
     assert_eq!(total.short, format!("{clock}+"));
