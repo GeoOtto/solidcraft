@@ -1,6 +1,8 @@
 //! The SolidCraft side of the shop's Open Work Order, open-part and Name Setups commands.
 
-use solidcraft_cam_sheet::open::{FolderMatch, PartFolder, Rename, SetupNow, find_part_folder, newest_design, propose_setup_names};
+use solidcraft_cam_sheet::open::{
+    FolderMatch, PartFolder, PlannedHold, Rename, SetupNow, find_part_folder, newest_design, planned_setups, propose_setup_names,
+};
 use solidcraft_cam_sheet::{JobContext, take_job_args};
 
 fn args(v: &[&str]) -> Vec<String> {
@@ -169,4 +171,63 @@ fn a_setup_set_for_an_op_is_left_alone() {
     let p = propose_setup_names(&j, &s);
     assert_eq!(p.renames, vec![Rename { setup_id: "s0".into(), from: "Setup1".into(), to: "P_OP60-1A".into(), op: 60 }]);
     assert_eq!(p.left_alone, vec![("Roughing".to_string(), "already set for OP50".to_string())]);
+}
+
+fn job_file(ops: &str) -> JobContext {
+    use solidcraft_cam_sheet::job_file::{from_json, merge_into};
+    let mut j = JobContext::default();
+    let file = format!(r#"{{"format": "solidcraft-job", "version": 1, "part": {{"number": "P"}}, "ops": [{ops}]}}"#);
+    merge_into(&mut j, from_json(&file).unwrap(), None).unwrap();
+    j
+}
+
+const FIVE_OPS: &str = r#"{"op": 100, "description": "Final inspection", "machining": false, "resource": "BENCH"},
+    {"op": 60, "description": "Side 2", "machining": true, "resource": "C-Small"},
+    {"op": 40, "description": "DT Dovetail", "machining": false},
+    {"op": 50, "description": "Side 1", "resource": "C-05"},
+    {"op": 30, "description": "Saw", "machining": false}"#;
+
+#[test]
+fn setups_are_planned_for_the_machining_ops_in_op_order() {
+    let rows = planned_setups(&job_file(FIVE_OPS), &[]);
+    let read: Vec<_> = rows.iter().map(|r| (r.number.as_str(), r.name.as_deref().unwrap(), r.resource.as_deref())).collect();
+    assert_eq!(read, [("40", "P_OP40-1A", None), ("50", "P_OP50-1A", Some("C-05")), ("60", "P_OP60-1A", Some("C-Small"))]);
+    assert!(rows.iter().all(|r| r.hold.is_none() && r.after.is_none()));
+    assert_eq!(rows[2].description.as_deref(), Some("Side 2"));
+    let mut no_part = job_file(FIVE_OPS);
+    no_part.part_number = None;
+    assert!(planned_setups(&no_part, &[]).is_empty());
+}
+
+#[test]
+fn an_op_with_a_setup_is_left_out_and_one_before_it_is_held() {
+    let j = job_file(FIVE_OPS);
+    // By its op number, by the shop's name, and by a plain "OP50".
+    for (name, op) in [("Roughing", Some(50)), ("P_OP50-1A", None), ("OP50", None)] {
+        let mut s = setups(&[name]);
+        s[0].op_number = op;
+        let rows = planned_setups(&j, &s);
+        assert_eq!(rows.iter().map(|r| r.op).collect::<Vec<_>>(), [40, 60], "{name}");
+        assert_eq!(rows[0].hold, Some(PlannedHold::Before(name.into())));
+        assert_eq!(rows[1].hold, None);
+    }
+    // A setup with no op is the first op's, by Name Setups' order: never made a second time.
+    let rows = planned_setups(&j, &setups(&["Setup 1"]));
+    assert_eq!(rows[0].hold, Some(PlannedHold::Unnamed("Setup 1".into())));
+    assert_eq!(rows[1].hold, None);
+    // A fixture's own setup is no op's.
+    assert!(planned_setups(&j, &setups(&["P-FX50_OP10-1A"])).iter().all(|r| r.hold.is_none()));
+}
+
+#[test]
+fn an_op_with_a_letter_is_listed_but_held_and_the_next_one_says_so() {
+    let cut = |op: &str| format!(r#"{{"op": "{op}", "machining": true, "resource": "C-05"}}"#);
+    let j = job_file(&[cut("60"), cut("50.a"), cut("50")].join(","));
+    let rows = planned_setups(&j, &[]);
+    assert_eq!(rows.iter().map(|r| r.number.as_str()).collect::<Vec<_>>(), ["50", "50.a", "60"]);
+    assert_eq!((rows[1].hold.clone(), rows[1].name.clone()), (Some(PlannedHold::Lettered), None));
+    assert_eq!((rows[0].after.as_deref(), rows[2].after.as_deref()), (None, Some("50.a")));
+    // Made and named by hand: gone from the list, and nothing is missing before OP60.
+    let rows = planned_setups(&j, &setups(&["P_OP50-1A", "P_OP50.A-1A"]));
+    assert_eq!(rows.iter().map(|r| (r.op, r.after.clone())).collect::<Vec<_>>(), [(60, None)]);
 }

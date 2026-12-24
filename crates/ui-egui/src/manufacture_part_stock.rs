@@ -105,6 +105,26 @@ impl PartStockFields {
         self.read().and_then(|r| r.as_ref().err()).map(String::as_str)
     }
 
+    /// Whether ProShop has any stock row for the job.
+    pub fn has_rows(&self) -> bool {
+        matches!(self.read(), Some(Ok(Some(stock))) if !stock.rows_for(&self.job).1.is_empty())
+    }
+
+    /// The type of a stock of ProShop's size, when it has one row and is sure of it. `None` leaves
+    /// the choice to the person.
+    pub fn only_type(&self) -> Option<StockType> {
+        let Some(Ok(Some(stock))) = self.read() else { return None };
+        match stock.rows_for(&self.job).1 {
+            [only] if only.sure => match only.shape {
+                StockShape::Box { .. } => Some(StockType::FixedBox),
+                StockShape::Round { .. } => Some(StockType::FixedCylinder),
+                StockShape::Tube { .. } => Some(StockType::FixedTube),
+                StockShape::Other => None,
+            },
+            _ => None,
+        }
+    }
+
     /// ProShop's rows of the shape `t` is.
     pub fn rows(&self, t: StockType) -> Vec<&StockRow> {
         let Some(Ok(Some(stock))) = self.read() else { return Vec::new() };

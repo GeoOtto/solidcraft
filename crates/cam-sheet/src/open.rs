@@ -104,14 +104,7 @@ pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames 
         out.left_alone = setups.iter().map(|s| (s.name.clone(), "no part number: open the part from ProShop".to_string())).collect();
         return out;
     };
-    let mut ops: Vec<u32> = job.machines.iter().filter_map(|m| m.op).collect();
-    for o in &job.op_names {
-        if is_dovetail(&o.name) {
-            ops.push(o.op);
-        }
-    }
-    ops.sort_unstable();
-    ops.dedup();
+    let ops = setup_ops(job);
     let own_op = |name: &str| -> Option<u32> { parse_program_name(name).name.and_then(|n| n.op.parse::<u32>().ok()).filter(|op| ops.contains(op)) };
     let claimed: Vec<u32> = setups.iter().filter(|s| !is_fixture_program(&s.name)).filter_map(|s| s.op_number.or_else(|| own_op(&s.name))).collect();
     let mut free = ops.iter().copied().filter(|op| !claimed.contains(op)).peekable();
@@ -143,6 +136,98 @@ pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames 
             out.renames.push(Rename { setup_id: s.id.clone(), from: name.clone(), to: format!("{part}_OP{op}-1A"), op });
         } else {
             out.left_alone.push((name.clone(), "no op left for it on the Work Order".to_string()));
+        }
+    }
+    out
+}
+
+/// The whole-number ops of the job that a setup is made or named for, in op order: the ones it
+/// plans a machine for, and a dovetail op on any resource.
+fn setup_ops(job: &JobContext) -> Vec<u32> {
+    let mut ops: Vec<u32> = job.machines.iter().filter_map(|m| m.op).collect();
+    ops.extend(job.op_names.iter().filter(|o| is_dovetail(&o.name)).map(|o| o.op));
+    ops.sort_unstable();
+    ops.dedup();
+    ops
+}
+
+/// An op of the job that has no setup yet, for Make Setups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedSetup {
+    /// The op as the shop writes it: `50`, or `50.a`.
+    pub number: String,
+    pub op: u32,
+    pub description: Option<String>,
+    /// The machine or group of machines the Work Order plans, as written.
+    pub resource: Option<String>,
+    /// The name its setup gets, `<part>_OP<op>-1A`; none for an op with a letter.
+    pub name: Option<String>,
+    /// Why no setup can be made for it here.
+    pub hold: Option<PlannedHold>,
+    /// An op with a letter that comes first and has no setup yet. The setup can be made, but its
+    /// stock would not have that op's cuts.
+    pub after: Option<String>,
+}
+
+/// Why an op's setup has to be made by hand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlannedHold {
+    /// An op with a letter can't name a setup yet.
+    Lettered,
+    /// It comes before this setup, whose stock would not start from the new one.
+    Before(String),
+    /// This setup has no op number, and by Name Setups' order it is this op's.
+    Unnamed(String),
+}
+
+/// The job's ops that have no setup yet, in op order, by the rules Name Setups has: the ops a
+/// machine is planned for or that are a dovetail op, named `<part>_OP<op>-1A`. Fixture setups are
+/// passed over. Empty without a part number.
+pub fn planned_setups(job: &JobContext, setups: &[SetupNow]) -> Vec<PlannedSetup> {
+    let Some(part) = job.part_number.as_deref() else { return Vec::new() };
+    let setups: Vec<&SetupNow> = setups.iter().filter(|s| !is_fixture_program(&s.name)).collect();
+    // The op a setup's name gives, as written: `50`, or `50.a`.
+    let written = |s: &SetupNow| parse_program_name(&s.name).name.map(|n| n.op);
+    let op_of = |s: &SetupNow| s.op_number.or_else(|| crate::op_number_in(&s.name));
+    let last = setups.iter().filter_map(|s| op_of(s).map(|op| (op, &s.name))).max_by_key(|(op, _)| *op);
+    let unnamed = propose_setup_names(job, &setups.iter().map(|s| (*s).clone()).collect::<Vec<_>>()).renames;
+    let place = |op: u32| {
+        if let Some((_, name)) = last.filter(|(at, _)| op < *at) {
+            return Some(PlannedHold::Before(name.clone()));
+        }
+        unnamed.iter().find(|r| r.op == op).map(|r| PlannedHold::Unnamed(r.from.clone()))
+    };
+    let mut out: Vec<PlannedSetup> = setup_ops(job)
+        .into_iter()
+        .filter(|op| !setups.iter().any(|s| op_of(s) == Some(*op) && written(s).is_none_or(|w| w.parse::<u32>().is_ok())))
+        .map(|op| PlannedSetup {
+            number: op.to_string(),
+            op,
+            description: job.op_names.iter().find(|o| o.op == op).map(|o| o.name.clone()),
+            resource: job.planned_machine(Some(op)).map(str::to_string),
+            name: Some(format!("{part}_OP{op}-1A")),
+            hold: place(op),
+            after: None,
+        })
+        .collect();
+    out.extend(job.ops.iter().filter(|o| o.names_a_setup() && !setups.iter().any(|s| written(s).is_some_and(|w| o.is_lettered_op(&w)))).map(|o| {
+        PlannedSetup {
+            number: o.number(),
+            op: o.op,
+            description: o.description.clone(),
+            resource: o.resource.clone(),
+            name: None,
+            hold: Some(PlannedHold::Lettered),
+            after: None,
+        }
+    }));
+    out.sort_by(|a, b| a.op.cmp(&b.op).then_with(|| a.number.to_ascii_lowercase().cmp(&b.number.to_ascii_lowercase())));
+    let mut letter: Option<String> = None;
+    for row in &mut out {
+        if row.hold == Some(PlannedHold::Lettered) {
+            letter = Some(row.number.clone());
+        } else if row.hold.is_none() {
+            row.after.clone_from(&letter);
         }
     }
     out

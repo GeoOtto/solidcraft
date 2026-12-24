@@ -149,3 +149,65 @@ fn name_setups_refuses_what_the_preview_did_not_show() {
     assert!(refused(&mut s, "cam.setups.name", json!({"renames": shown["renames"].clone()})).contains("changed"));
     assert_eq!(s.doc.manufacture.setups[0].name, "Setup1");
 }
+
+#[test]
+fn setups_from_the_job_are_shown_then_made_each_from_the_one_before() {
+    let (mut s, _) = with_setups(&[]);
+    assert!(refused(&mut s, "cam.setups.from_job.preview", json!({})).contains("ProShop"));
+    s.cam_job = job(&["--part", "P-1", "--machine", "OP60=C-Small", "--machine", "OP50=C-05_Mill A", "--op-name", "OP50=Side 1"]);
+    let id = solidcraft_cam_kinematics::vf_2ss().id;
+    let cells = json!({ "machine_resources": { id.as_str(): ["c-05"] } });
+    let shown = run(&mut s, "cam.setups.from_job.preview", cells);
+    let rows = shown["rows"].as_array().unwrap();
+    assert_eq!((rows[0]["name"].as_str(), rows[0]["description"].as_str()), (Some("P-1_OP50-1A"), Some("Side 1")));
+    assert_eq!(rows[0]["machine"].as_str(), Some(id.as_str()));
+    assert_eq!((rows[1]["op"].as_u64(), &rows[1]["machine"]), (Some(60), &Value::Null), "a group is no machine");
+    assert!(s.doc.manufacture.setups.is_empty(), "the preview makes nothing");
+    let picks = json!([{"op": 60, "name": "P-1_OP60-1A"}, {"op": 50, "name": "P-1_OP50-1A", "machine": id}]);
+    let first = json!({"stock_fixed": {"shape": "box", "size": [50.0, 40.0, 25.0], "top": 0.0}});
+    let made = run(&mut s, "cam.setups.from_job", json!({"setups": picks, "first": first, "next": first}));
+    let setups = &s.doc.manufacture.setups;
+    assert_eq!(setups.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["P-1_OP50-1A", "P-1_OP60-1A"]);
+    assert_eq!(setups.iter().map(|x| x.op_number).collect::<Vec<_>>(), [Some(50), Some(60)]);
+    assert_eq!((setups[0].machine.as_deref(), setups[1].machine.as_deref()), (Some(id.as_str()), None));
+    assert_eq!(made["setups"][1], setups[1].id.as_str());
+    // The first is the size given; the second is what the first leaves, whatever was given.
+    let stock = |i: usize| serde_json::to_value(&setups[i].stock).unwrap();
+    assert_eq!((stock(0)["kind"].as_str(), stock(1)["kind"].as_str()), (Some("box"), Some("from_setup")));
+    assert_eq!(stock(1)["setup"], setups[0].id.as_str());
+    assert!(refused(&mut s, "cam.setups.from_job.preview", json!({})).contains("has its setup"));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.manufacture.setups.is_empty(), "one undo takes all of them off");
+    assert!(s.doc.manufacture.machines.is_empty(), "with the machine they brought");
+}
+
+#[test]
+fn setups_from_the_job_are_all_made_or_none() {
+    let (mut s, _) = with_setups(&[]);
+    s.cam_job = job(&["--part", "P-1", "--machine", "OP50=C-05", "--machine", "OP60=C-05"]);
+    let pick = |op: u32, name: &str| json!({"op": op, "name": name});
+    let (a, b) = (pick(50, "P-1_OP50-1A"), pick(60, "P-1_OP60-1A"));
+    // Not what the list shows, one op twice, or nothing.
+    for bad in [json!([pick(70, "P-1_OP70-1A")]), json!([a, pick(60, "Mine")]), json!([a, a]), json!([])] {
+        refused(&mut s, "cam.setups.from_job", json!({"setups": bad}));
+    }
+    // The second can't be made, so the first isn't either.
+    let gone = json!({"op": 60, "name": "P-1_OP60-1A", "machine": "no such machine"});
+    refused(&mut s, "cam.setups.from_job", json!({"setups": [a, gone]}));
+    refused(&mut s, "cam.setups.from_job", json!({"setups": [a, b], "next": {"part_bodies": ["Not here"]}}));
+    refused(&mut s, "cam.setups.from_job", json!({"setups": [a, b], "first": 5}));
+    assert!(s.doc.manufacture.setups.is_empty() && s.doc.manufacture.machines.is_empty());
+    s.cam_job = job(&["--part", "P-2", "--machine", "OP50=C-05"]);
+    assert!(refused(&mut s, "cam.setups.from_job", json!({"setups": [a]})).contains("changed"));
+}
+
+#[test]
+fn two_machines_with_one_work_cell_are_named_and_neither_is_picked() {
+    let (mut s, _) = with_setups(&[]);
+    s.cam_job = job(&["--part", "P-1", "--machine", "OP50=C-05"]);
+    let (a, b) = (solidcraft_cam_kinematics::vf_2ss(), solidcraft_cam_kinematics::vm_6());
+    let cells = json!({ "machine_resources": { a.id.as_str(): ["C-05"], b.id.as_str(): ["C-05_other"] } });
+    let row = run(&mut s, "cam.setups.from_job.preview", cells)["rows"][0].clone();
+    assert!(row["machine"].is_null());
+    assert_eq!(row["same_machines"], json!([a.name, b.name]));
+}

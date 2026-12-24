@@ -226,6 +226,7 @@ mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
 pub mod manufacture_job;
+mod manufacture_job_setups;
 mod manufacture_live;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;

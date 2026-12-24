@@ -618,6 +618,71 @@ impl SetupForm {
     }
 }
 
+/// What Make Setups starts its setups with, as New Setup would start each: the design's first
+/// setup (none when it has setups already), and any later one, whose stock the command points at
+/// the setup before. No machine is picked for either; the list has its own.
+pub(crate) fn job_setup_starts(app: &mut SolveApp) -> (Option<SetupForm>, SetupForm) {
+    let p = program(app);
+    let shop = shop_defaults(app);
+    let fresh = |app: &mut SolveApp, program: &Value| {
+        let mut form = new_setup_form(app, program).seeded(&app.session.doc, shop.clone());
+        load_machines(app, &mut form);
+        form.machine = Some(String::new());
+        form
+    };
+    if p["setups"].as_array().is_some_and(|s| !s.is_empty()) {
+        return (None, fresh(app, &p));
+    }
+    let first = fresh(app, &p);
+    // A setup before it, so it starts as a later one does.
+    let next = fresh(app, &json!({ "setups": [{ "id": "", "name": "" }] }));
+    (Some(first), next)
+}
+
+/// The setup form that is open, for tests that compare with it.
+#[cfg(test)]
+pub(crate) fn open_setup_form(app: &SolveApp) -> Option<SetupForm> {
+    match &app.manufacture.as_ref()?.form {
+        Some(Form::Setup(f)) => Some((**f).clone()),
+        _ => None,
+    }
+}
+
+/// What an open setup form fills in by itself while it is drawn: the shop's material the part's
+/// text names, and for the design's first setup ProShop's stock, when it has one sure size.
+pub(crate) fn settle_start(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
+    crate::manufacture_material::refresh(app, Some(ctx), &mut f.material);
+    f.material.follow_text();
+    if !f.place.earlier.is_empty() {
+        return;
+    }
+    f.stock.proshop.start(app, ctx);
+    if let Some(t) = f.stock.proshop.only_type() {
+        f.stock.kind = crate::manufacture_stock::index_of(t);
+    }
+    follow_stock_sizes(app, f);
+}
+
+/// The stock a new setup's form starts with, in a few words, and what the size comes from.
+pub(crate) fn start_stock_words(app: &SolveApp, f: &SetupForm) -> (String, String) {
+    let stock = setup_params(&app.session.doc, f)
+        .ok()
+        .and_then(|p| solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, &p).ok())
+        .and_then(|s| serde_json::to_value(s).ok());
+    let size = stock.as_ref().and_then(|s| crate::manufacture_stock::size_words(&app.session.doc, s)).unwrap_or_default();
+    match f.stock.proshop.source(f.stock.stock_type()) {
+        Some(source) => (tr!("manufacture.job.stock_proshop", size = &size).to_string(), source),
+        None => {
+            let why = match f.stock.proshop.error() {
+                Some(why) => tr!("ui.cam.stock_proshop_error", why = why).to_string(),
+                None if f.stock.proshop.has_rows() => tr!("manufacture.job.stock_not_sure").to_string(),
+                None => String::new(),
+            };
+            (tr!("manufacture.job.stock_around", size = &size).to_string(), why)
+        }
+    }
+}
+
 /// The stock shows as it was made, and is sent only when it is changed.
 fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, Some(text(&s["id"])));
