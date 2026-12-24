@@ -243,7 +243,8 @@ pub fn cut_to_part(solids: &mut FixtureSolids, setup: &Setup, held: &Held, cance
             Ok(cut) => {
                 for (k, jaw) in cut {
                     if let Some(s) = solids.solids.get_mut(k) {
-                        s.solid = jaw;
+                        let color = s.solid.color();
+                        s.solid = jaw.with_color(color);
                     }
                 }
                 out.done.push(id.to_string());
