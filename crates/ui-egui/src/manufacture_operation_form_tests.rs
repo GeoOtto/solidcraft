@@ -3907,6 +3907,16 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
         .collect();
     let line = tr!("ui.cam_op_fit_shut", needs = "10 mm", width = "8 mm").to_string();
     assert!(!shut.is_empty() && shut.iter().all(|l| *l == [line.clone()]), "{shut:?}");
+    // In inches too: a measured width reads as a shop number.
+    let e = rims.iter().find(|e| {
+        form.geometry = refs(e);
+        refresh_tool_fit(&app, &mut form);
+        form.tool_fit.read.is_some_and(|f| f.shut.is_some())
+    });
+    assert!(e.is_some());
+    crate::length_input::with_unit("in", || {
+        assert!(said(&form)[0].contains("0.315 in"), "{:?}", said(&form));
+    });
     // Round the block from outside its corners stand out: nothing to say.
     form.side = 0;
     refresh_tool_fit(&app, &mut form);
