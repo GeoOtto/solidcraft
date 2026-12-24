@@ -284,12 +284,16 @@ pub(crate) struct FaceMeasures {
     /// Each face's area and centroid ([`Body::face_centroid`]). A moved copy's centroids are
     /// elsewhere, so it starts with none.
     centroids: std::sync::Mutex<Vec<Option<(f64, Vec3)>>>,
+    /// What each spline face follows within a tolerance ([`crate::face_surface_within`]), by the
+    /// face and the tolerance's bits: a fit reads the whole face, and callers ask it of every
+    /// face of a part at once, again and again. A moved copy starts with none, as above.
+    pub(crate) followed: std::sync::Mutex<std::collections::HashMap<(usize, u64), Option<crate::FaceSurface>>>,
 }
 
 impl FaceMeasures {
     /// What a rigidly moved copy of the body starts with.
     fn moved(&self) -> FaceMeasures {
-        FaceMeasures { areas: self.areas.clone(), centroids: std::sync::Mutex::default() }
+        FaceMeasures { areas: self.areas.clone(), centroids: std::sync::Mutex::default(), followed: std::sync::Mutex::default() }
     }
 }
 
