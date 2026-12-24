@@ -963,6 +963,7 @@ fn operations_the_post_refused_count_with_those_a_program_left_out() {
         work_plane: None,
         moves: Vec::new(),
         findings: Vec::new(),
+        control_profile: None,
     };
     let both = [toolpath("a"), toolpath("b")];
     let program = cam_post::Program {
@@ -1660,6 +1661,7 @@ fn simulate_says_plainly_what_a_manual_nc_entry_does_instead_of_simulating_it() 
             feed: 0.0,
         }],
         findings: Vec::new(),
+        control_profile: None,
     };
     assert_eq!(manual_note(&entry(ManualAction::Comment { text: "x".into() })), None);
     assert!(manual_note(&entry(ManualAction::OptionalStop)).is_some_and(|n| n.contains("stops")));
