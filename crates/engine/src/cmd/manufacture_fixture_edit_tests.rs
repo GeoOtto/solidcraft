@@ -451,6 +451,9 @@ fn the_workholding_key_changes_with_any_part_of_a_fixture() {
     for other in [link, source] {
         assert_ne!(a, crate::cmd::manufacture_fixture_solids::workholding_key(&setup_holding(&other)));
     }
+    // What the shop calls it moves no metal: no toolpath goes out of date.
+    let called = FixtureDef { nickname: Some("Big blue".into()), ..def.clone() };
+    assert_eq!(a, crate::cmd::manufacture_fixture_solids::workholding_key(&setup_holding(&called)));
 }
 
 #[test]
