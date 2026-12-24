@@ -1616,16 +1616,6 @@ fn edge_points_a_hair_off_their_loop_still_lie_on_it() {
     assert!(!edge_on_loop(&alone, &[v(10.0, 0.01), v(50.0, 0.01)]));
 }
 
-/// The edge of `Part` whose read points all pass `on`.
-fn part_edge(s: &Session, on: impl Fn(&Vec3) -> bool) -> String {
-    let st = s.world_state().unwrap();
-    let b = st.body("Part").unwrap();
-    let names = solidcraft_doc::naming::edge_names(b);
-    let edges = b.body.edge_faces_and_points();
-    let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(&on)).expect("the edge");
-    format_geometry_ref("Part", &names[i])
-}
-
 #[test]
 fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_edge_it_replaced() {
     let (mut s, setup) = plate();
