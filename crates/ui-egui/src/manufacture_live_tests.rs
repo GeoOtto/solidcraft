@@ -321,30 +321,32 @@ fn save_in_a_new_form_keeps_its_toolpath(choice: crate::manufacture_operation_fo
 /// The saved toolpaths wait while the open form's own is being made, then are made (Verify Vera,
 /// 2026-12-24): both at once are both slower.
 #[test]
-fn the_open_forms_toolpath_is_made_before_the_saved_ones() {
+fn the_saved_toolpaths_wait_while_the_open_forms_is_being_made() {
     use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
-    use crate::manufacture_window::Form;
+    use crate::manufacture_window::{Form, tests::wait_for};
+    use solidcraft_engine::cmd::manufacture_toolpath as mt;
     let mut h = Harness::new();
     let (setup, saved) = faced(&mut h);
     crate::manufacture_window::open(&mut h.app);
     let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
-    let form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    let mut form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    form.cutting_feed = "1234".into();
+    let revision = h.app.session.doc_revision();
     let w = h.app.manufacture.as_mut().unwrap();
-    (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
-    let mut form_first = false;
-    for _ in 0..3000 {
-        h.frame();
-        let w = h.app.manufacture.as_ref().unwrap();
-        form_first |= w.live.generating();
-        if w.generating.is_some() {
-            assert!(form_first && !w.live.generating(), "the saved one started while the form's was being made");
-        }
-        if solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == saved.id) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    panic!("the saved one is never made");
+    // The saved ones count as tried, until the form's is being made.
+    (w.live_on, w.form, w.live_saved) = (true, Some(Form::Operation(Box::new(form))), Saved::made_for(revision, 0.0));
+    wait_for(&mut h, "the form's toolpath", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_some_and(|(_, current)| current)));
+    let made = |h: &Harness| mt::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == saved.id);
+    assert!(!made(&h));
+    let (tx, work) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
+    let w = h.app.manufacture.as_mut().unwrap();
+    w.live.job = Some(DraftJob { for_seen: w.live.seen.as_ref().unwrap().0.clone(), work });
+    w.live_saved = Saved::default();
+    h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(w.live.generating() && w.generating.is_none(), "one at a time");
+    tx.send(mt::GenerateDone { answer: Ok(json!({})), stopped: Vec::new() }).unwrap();
+    wait_for(&mut h, "the saved toolpath", &made);
 }
 
 /// A new operation saved while its form is making the toolpath, in the window: the setup, the
