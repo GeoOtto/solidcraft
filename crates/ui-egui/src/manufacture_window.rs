@@ -1363,7 +1363,7 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
     };
     let end_space = solidcraft_theme::Tokens::get().space_10;
     // The label stops before the eye, cut short with an ellipsis, never running under it.
-    // Room too for the background check's mark or count just before the eye ([`check_mark`]).
+    // Room too for the background check's mark or count just before the eye ([`found_mark`]).
     let eye_width = if eye.is_some() { ui_kit::row_height() * 2.0 + end_space } else { 0.0 };
     let response = ui.horizontal(|ui| {
         ui.add_space(indent);
@@ -1491,7 +1491,7 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
 /// now; while it is checked again the count `before` that stays, faded. The count is in the row, not on a line under it, which pushed every row
 /// below down as the check finished (Wren, 2026-12-24). True when a count of now was clicked: its
 /// list is asked for.
-fn check_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_actions::OpCheck, (found, before): (usize, usize), key: &str) -> bool {
+fn found_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_actions::OpCheck, (found, before): (usize, usize), key: &str) -> bool {
     use crate::manufacture_actions::OpCheck;
     const R: f32 = 3.5;
     let t = solidcraft_theme::Tokens::get();
@@ -1960,7 +1960,7 @@ fn program_view(
             if !suppressed && !made.cuts_nothing(&oid) {
                 let found = crate::manufacture_actions::operation_problems(app, &oid);
                 let counts = (found, crate::manufacture_actions::problems_before(app, &oid));
-                if check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), counts, &oid) {
+                if found_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), counts, &oid) {
                     w.pick = Some(Pick::Operation(oid.clone()));
                     crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
                 }
