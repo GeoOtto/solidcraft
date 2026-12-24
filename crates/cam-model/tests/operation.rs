@@ -80,6 +80,29 @@ fn passes_saved_before_leads_read_with_none_and_tool_defaults_round_trip() {
 }
 
 #[test]
+fn a_chamfer_saved_before_profile_and_cusp_reads_as_a_chamfer_and_a_radius_round_trips() {
+    use solidcraft_cam_model::{DEFAULT_CHAMFER_CUSP, EdgeProfile};
+    let old: Strategy = serde_json::from_str(r#"{"strategy":"chamfer2d","edges":["e1"],"width":0.5,"tip_offset":0.2}"#).unwrap();
+    assert!(matches!(old, Strategy::Chamfer2d { profile: EdgeProfile::Chamfer, cusp, .. } if cusp == DEFAULT_CHAMFER_CUSP), "{old:?}");
+    // Saved before Width meant the extra past a modelled chamfer (2026-12-22): read as before.
+    assert!(matches!(old, Strategy::Chamfer2d { past_model: false, .. }), "{old:?}");
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("profile") && text.contains("\"cusp\":0.0254"), "{text}");
+    let round = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec!["e1".into()],
+        width: 1.524,
+        tip_offset: 0.0,
+        leads: None,
+        profile: EdgeProfile::Radius,
+        cusp: 0.01,
+    };
+    let text = serde_json::to_string(&round).unwrap();
+    assert!(text.contains("\"profile\":\"radius\"") && text.contains("\"past_model\":true"), "{text}");
+    assert_eq!(serde_json::from_str::<Strategy>(&text).unwrap(), round);
+}
+
+#[test]
 fn a_thread_mill_saved_before_its_thread_fields_reads_with_their_defaults() {
     let json = r#"{"strategy":"thread_mill","holes":["h1"],"internal":true,"pitch":1.5}"#;
     let s: Strategy = serde_json::from_str(json).unwrap();

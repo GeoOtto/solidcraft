@@ -70,6 +70,12 @@ impl Live {
         self.job.is_some()
     }
 
+    /// As while the form's toolpath is being made (or not), without making one.
+    #[cfg(test)]
+    pub(crate) fn pretend_generating(&mut self, on: bool) {
+        self.job = on.then(|| DraftJob { for_seen: String::new(), stop: Arc::default(), at: Arc::default(), done: mpsc::channel().1 });
+    }
+
     /// Stops the form's toolpath being made: not started again until a value changes.
     pub(crate) fn stop(&mut self) {
         if let Some(job) = self.job.take() {
