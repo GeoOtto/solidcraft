@@ -1612,7 +1612,7 @@ fn a_part_with_a_face_left_bare_measures_as_with_all_its_facets() {
             let part = crate::FacetSolid::with_bare_faces(solid(), chord, gate, &[face]).unwrap_or_else(|e| panic!("{name} face {face}: {e}"));
             assert_eq!(part.bare_faces(), 1);
             // Only a body with a bare face has the kernel's word on a side held against another.
-            assert!(part.exact().members.iter().all(|m| m.doubtful) && !whole.exact().members.iter().any(|m| m.doubtful));
+            assert!(part.exact().members.iter().all(|m| m.doubtful.is_some()) && whole.exact().members.iter().all(|m| m.doubtful.is_none()));
             let (mut asked, mut told) = (0, 0);
             for k in 0..600 {
                 // Anywhere round the part, and hard against its surface.
@@ -1648,6 +1648,60 @@ fn a_part_with_a_face_left_bare_measures_as_with_all_its_facets() {
             }
             println!("{name} face {face}: the exact part asked at {asked} of {told}");
         }
+    }
+}
+
+#[test]
+fn a_side_read_off_its_cube_is_the_side_asked_at_the_point() {
+    let mut dice = Dice(41);
+    for (name, body) in parts_of_every_face() {
+        let plain = PartSolid::new(vec![body.clone()]).unwrap();
+        let mut doubted = PartSolid::new(vec![body.clone()]).unwrap();
+        // One corner far looser than the body, where the kernel may say a point is on the part.
+        let loose = body.vertex_point(0).map(|v| crate::facets::Loose::at_corner(v, 0.8)).into_iter().collect();
+        doubted.members[0].doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose });
+        let (lo, hi) = plain.bounds();
+        let size = hi - lo;
+        let at = |d: &mut Dice, a: f64, l: f64| d.between(a - 0.1 * l, a + 1.1 * l);
+        let points: Vec<Vec3> =
+            (0..1500).map(|_| Vec3::new(at(&mut dice, lo.x, size.x), at(&mut dice, lo.y, size.y), at(&mut dice, lo.z, size.z))).collect();
+        let want = plain.signed_distances(&points).unwrap();
+        assert!(want.iter().any(|d| *d < -0.5) && want.iter().any(|d| *d > 0.5), "{name}");
+        assert_eq!(doubted.signed_distances(&points).unwrap(), want, "{name}");
+        // And one by one, off the cubes already told.
+        for (p, want) in points.iter().zip(&want).take(200) {
+            assert_eq!(doubted.signed_distance(*p).unwrap(), *want, "{name} {p:?}");
+        }
+        assert!(doubted.members[0].doubtful.as_ref().unwrap().settled.count() > 0, "{name}: no cube was asked");
+    }
+}
+
+#[test]
+#[ignore = "timing, run by hand"]
+fn time_the_sides_of_points_beside_a_doubted_body() {
+    use std::time::Instant;
+    for (name, body) in parts_of_every_face() {
+        let plain = PartSolid::new(vec![body.clone()]).unwrap();
+        let mut part = PartSolid::new(vec![body.clone()]).unwrap();
+        part.members[0].doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose: Vec::new() });
+        let (lo, hi) = part.bounds();
+        let mut dice = Dice(5);
+        let c = (lo + hi) * 0.5;
+        // As a tool's: many close together, 0.8 off the top.
+        let points: Vec<Vec3> =
+            (0..2000).map(|_| Vec3::new(c.x + dice.between(-9.0, 9.0), c.y + dice.between(-9.0, 9.0), hi.z + dice.between(0.6, 3.0))).collect();
+        let took = |f: &dyn Fn()| {
+            let t = Instant::now();
+            f();
+            t.elapsed().as_secs_f64() * 1e6 / points.len() as f64
+        };
+        let m = &part.members[0];
+        let one = took(&|| drop(m.body.classify_points(&points).unwrap()));
+        let beyond = took(&|| points.iter().for_each(|p| assert!(part.beyond(m, *p) > 0.0)));
+        let old = took(&|| drop(plain.signed_distances(&points).unwrap()));
+        let first = took(&|| drop(part.signed_distances(&points).unwrap()));
+        let again = took(&|| drop(part.signed_distances(&points).unwrap()));
+        println!("{name}, us a point: a side {one:.1}, the faces' bound {beyond:.1}; asked once {old:.1}, by cubes {first:.1}, again {again:.1}");
     }
 }
 

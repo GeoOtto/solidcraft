@@ -188,6 +188,8 @@ struct Facets {
     past_edges: Vec<f64>,
     /// The body's faces with no facets, by their index in it.
     bare: Vec<usize>,
+    /// The body's corners and edges looser than the body, until the exact part takes them.
+    loose: Vec<Loose>,
     /// Each triangle's piece: bare faces may cut the mesh into several, each turned one way
     /// throughout (its edges say so) but not tied to the others' by any edge.
     piece: Vec<u32>,
@@ -259,7 +261,7 @@ struct Nearest {
 /// An edge, or a piece of one, that the mesh may stand further off than the body's tolerance says;
 /// a corner is one of no length.
 #[derive(Clone, Copy, Debug)]
-struct Loose {
+pub(crate) struct Loose {
     line: [Vec3; 2],
     /// The tolerance at each end; between them, its share of both.
     at: [f64; 2],
@@ -276,6 +278,12 @@ impl Reading {
 }
 
 impl Loose {
+    /// A corner at `p`: for tests.
+    #[cfg(test)]
+    pub(crate) fn at_corner(p: Vec3, tolerance: f64) -> Loose {
+        Loose { line: [p, p], at: [tolerance; 2] }
+    }
+
     /// How much further than `slack` allows the mesh may stand off the true surface at its node
     /// `p`, on a body of `tolerance`: twice what this is looser by, as `slack` counts the body's
     /// own; 0 where `p` is not on it (within its tolerance and the walk's chord).
@@ -288,6 +296,11 @@ impl Loose {
     /// The looser of its ends.
     fn widest(&self) -> f64 {
         self.at[0].max(self.at[1])
+    }
+
+    /// Whether `p` is within its tolerance of it, where the kernel says a point is on the part.
+    pub(crate) fn holds(&self, p: Vec3) -> bool {
+        off_segment(p, self.line[0], self.line[1]).0 <= self.reach()
     }
 
     /// How far from it a node of the mesh on it may be.
@@ -339,8 +352,10 @@ impl FacetSolid {
                 Err(why) => return Err((Box::new(exact), why)),
             }
         }
-        for (m, f) in exact.members.iter_mut().zip(&bodies) {
-            m.doubtful = !f.bare.is_empty();
+        for (m, f) in exact.members.iter_mut().zip(&mut bodies) {
+            if !f.bare.is_empty() {
+                m.doubtful = Some(crate::Doubt { settled: crate::sides::Settled::default(), loose: std::mem::take(&mut f.loose) });
+            }
         }
         Ok(FacetSolid { exact, bodies, gate })
     }
@@ -817,6 +832,7 @@ impl Facets {
                     took.sides += began.elapsed().as_secs_f64() - joined;
                     if turned.is_empty() {
                         f.took = took;
+                        f.loose = loose;
                         return Ok(f);
                     }
                     Broken { why: "the facets are turned the wrong way, or tell no side".into(), on: turned }
@@ -1083,6 +1099,7 @@ impl Facets {
             extra: Vec::new(),
             past_edges: Vec::new(),
             bare: Vec::new(),
+            loose: Vec::new(),
             piece,
             on: faces,
             took: Took::default(),
