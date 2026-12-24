@@ -2279,7 +2279,9 @@ fn bored_into_the_part(frame: &Frame, walls: &[Option<(&ModelBody, usize)>], bot
             .flat_map(|(d, (_, u))| u.starts.iter().filter(|p| p.air && p.deepest).map(move |p| (d, p.reach, Vec3::from(p.at))))
             .collect();
         let rays: Vec<(Vec3, Vec3)> = asked.iter().map(|(_, _, from)| (*from, down)).collect();
-        for ((d, reach, _), hit) in asked.into_iter().zip(b.body.fire_rays(&rays)) {
+        // The kernel reads the whole body for a call, one with no rays too.
+        let hits = if rays.is_empty() { Vec::new() } else { b.body.fire_rays(&rays) };
+        for ((d, reach, _), hit) in asked.into_iter().zip(hits) {
             digs[d].1.into |= matches!(hit, Ok(Some(hit)) if hit.depth + OFF_THE_WALL < reach);
         }
         for (n, u) in digs.into_iter().filter(|(_, u)| u.into) {
