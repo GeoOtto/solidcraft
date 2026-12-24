@@ -12,6 +12,7 @@
 //! design ([`begin_read`]) and draws what follows from the new ones. With no window doing that
 //! ([`Session::cam_fixture_files_beside`]) the view reads them where it stands, as before.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -40,7 +41,7 @@ impl Stamps {
             if solidcraft_cam_fixture::model_path_is_valid(m) { stamp(&folder.join(m), MODEL_HASH_BYTES) } else { MISSING.to_string() }
         };
         Stamps {
-            library: stamp(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE), solidcraft_cam_fixture::MAX_FILE_BYTES as u64),
+            library: library_stamp(&folder.join(solidcraft_cam_fixture::LIBRARY_FILE)),
             models: models.into_iter().map(|m| (m.to_string(), model(m))).collect(),
         }
     }
@@ -68,6 +69,35 @@ const UNREADABLE: &str = "can't be read";
 /// Whether `stamp` names a file nothing could be read from.
 fn is_blank(stamp: &str) -> bool {
     [MISSING, UNREADABLE].contains(&stamp)
+}
+
+/// The stamp of the library file at `path`, the same whatever nicknames its fixtures have: a name
+/// moves no metal, and one typed must not make every toolpath held in a library fixture again
+/// (Verify Vera, 2026-12-24).
+fn library_stamp(path: &Path) -> String {
+    let whole = solidcraft_cam_fixture::MAX_FILE_BYTES as u64;
+    let named = std::fs::metadata(path).is_ok_and(|m| m.len() <= whole).then(|| crate::slicer_icon::read_capped(path, whole)).flatten();
+    named.and_then(|b| String::from_utf8(b).ok()).map_or_else(|| stamp(path, whole), |text| sha256_hex(without_nicknames(&text).as_bytes()))
+}
+
+/// The library's text as it would be with no nickname in it. The library is written one key to a
+/// line, and a line in it that starts with a key is that key: no text in JSON runs over a line.
+fn without_nicknames(text: &str) -> Cow<'_, str> {
+    const KEY: &str = "\"nickname\":";
+    if !text.contains(KEY) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if !line.trim_start().starts_with(KEY) {
+            out.push_str(line);
+        } else if !line.trim_end().ends_with(',') && out.trim_end().ends_with(',') {
+            // It was the last of its fixture: the one before it is now.
+            let comma = out.trim_end().len() - 1;
+            out.remove(comma);
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// A file up to `whole` bytes is known by what it holds (a copy tool can keep the time: Verify
