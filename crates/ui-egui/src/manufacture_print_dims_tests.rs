@@ -270,14 +270,17 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         let proj = Proj { cam: app.cam, vp: app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
         let mut sight = Sight::of(app, &proj, tile, &[]);
         let found = place_tags(&proj, &known, axis, &mut sight, open, &[], &[]);
+        for (i, a) in found.iter().enumerate() {
+            assert!(found[..i].iter().all(|b| !b.rect.intersects(a.rect)), "{} on another tag", a.label);
+        }
         found.into_iter().map(|t| (t.dim, t.label.to_owned())).collect()
     };
-    let named = |dim: usize, labels: &[&str]| labels.iter().map(|l| (dim, (*l).to_owned())).collect::<Vec<_>>();
-    // From above the two on top, from below the one there; two callouts' tags never on each other,
-    // the open one's going first.
-    assert_eq!(tags(&mut h.app, 1.2, None, None), named(0, &["24.1", "24.2"]));
-    assert_eq!(tags(&mut h.app, 1.2, None, Some((1, 25))), named(1, &["24.1", "24.2"]));
-    assert_eq!(tags(&mut h.app, -1.2, None, None), named(0, &["24.2", "24.3"]), "the one through is tagged from behind too");
+    let named = |dims: [usize; 2], labels: &[&str]| -> Vec<_> { dims.iter().flat_map(|d| labels.iter().map(|l| (*d, (*l).to_owned()))).collect() };
+    // From above the two on top, from below the one there; two callouts at the same places keep off
+    // each other, the open one's going first.
+    assert_eq!(tags(&mut h.app, 1.2, None, None), named([0, 1], &["24.1", "24.2"]));
+    assert_eq!(tags(&mut h.app, 1.2, None, Some((1, 25))), named([1, 0], &["24.1", "24.2"]));
+    assert_eq!(tags(&mut h.app, -1.2, None, None), named([0, 1], &["24.2", "24.3"]), "the one through is tagged from behind too");
     // Off a callout's words when there is room beside them.
     let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
     let mut sight = Sight::of(&h.app, &proj, tile, &[]);
@@ -285,8 +288,8 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
     let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, corners_of(first))], &[])[0].rect;
     assert!(!moved.intersects(first), "{first:?} {moved:?}");
     // Along the tool: only what the tool looks at.
-    assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::new(1.0, 0.0, 0.0)), None), named(0, &[]));
-    assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::from(up)), None).len(), 2);
+    assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::new(1.0, 0.0, 0.0)), None), named([0, 1], &[]));
+    assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::from(up)), None).len(), 4);
 
     // A click on one says which.
     DRAWN.with(|d| {
