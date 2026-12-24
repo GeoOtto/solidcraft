@@ -208,6 +208,7 @@ fn a_3d_operation_cuts_to_its_resolved_bottom_and_follows_a_face_that_moves() {
 /// Vera and Iggy (2026-12-23): with raw stock standing over the part, the moves between two
 /// pockets ran through it at rapid, at the form's own heights (.400 and .200 in over the part).
 mod raw_stock {
+    use cad_geom::det::DetMath;
     use solidcraft_cam_toolpath::finish_feed::RawTop;
     use solidcraft_doc::manufacture::model::compensation_spans;
     use solidcraft_doc::manufacture::model::{CompSide, Move, MoveKind};
@@ -360,13 +361,13 @@ mod raw_stock {
         let under = |p: [f64; 3], r: f64| {
             let (x, y, r) = (p[0] / IN / CELL, p[1] / IN / CELL, r / CELL);
             let span = move |c: f64, n: f64| (c - r).clamp(0.0, n) as usize..(c + r + 1.0).clamp(0.0, n) as usize;
-            let inside = move |&(i, j): &(usize, usize)| (i as f64 + 0.5 - x).hypot(j as f64 + 0.5 - y) <= r;
+            let inside = move |&(i, j): &(usize, usize)| (i as f64 + 0.5 - x).det_hypot(j as f64 + 0.5 - y) <= r;
             span(y, 200.0).flat_map(move |j| span(x, WIDE as f64).map(move |i| (i, j))).filter(inside).map(|(i, j)| j * WIDE + i)
         };
         let mut open = Vec::new();
         for (i, q) in m.iter().enumerate().skip(1) {
             let (from, z) = (m[i - 1].to, q.to[2] / IN);
-            let along = (q.to[0] - from[0]).hypot(q.to[1] - from[1]) / IN;
+            let along = (q.to[0] - from[0]).det_hypot(q.to[1] - from[1]) / IN;
             let turn = match &q.kind {
                 MoveKind::Rapid => {
                     if along < 1e-6 && q.to[2] < from[2] && z < top {
@@ -380,11 +381,11 @@ mod raw_stock {
                 MoveKind::Linear => None,
                 MoveKind::Arc { center, normal, ccw } => {
                     assert!(normal[2].abs() > 0.99, "an arc seen from above");
-                    let at = |p: [f64; 3]| (p[1] - center[1]).atan2(p[0] - center[0]);
+                    let at = |p: [f64; 3]| (p[1] - center[1]).det_atan2(p[0] - center[0]);
                     let left = if *ccw == (normal[2] > 0.0) { 1.0 } else { -1.0 };
                     let turn = (left * (at(q.to) - at(from))).rem_euclid(std::f64::consts::TAU);
                     let turn = if turn < 1e-9 { std::f64::consts::TAU } else { turn };
-                    Some((*center, (from[0] - center[0]).hypot(from[1] - center[1]), at(from), left * turn))
+                    Some((*center, (from[0] - center[0]).det_hypot(from[1] - center[1]), at(from), left * turn))
                 }
                 _ => continue,
             };
@@ -395,7 +396,7 @@ mod raw_stock {
                 let mut p: [f64; 3] = std::array::from_fn(|c| from[c] + t * (q.to[c] - from[c]));
                 if let Some((center, r, start, turn)) = turn {
                     let a = start + t * turn;
-                    (p[0], p[1]) = (center[0] + r * a.cos(), center[1] + r * a.sin());
+                    (p[0], p[1]) = (center[0] + r * a.det_cos(), center[1] + r * a.det_sin());
                 }
                 for c in under(p, across / 2.0) {
                     tops[c] = tops[c].min(p[2] / IN);
@@ -465,7 +466,7 @@ mod raw_stock {
     /// The first rapid that goes across and up or down at once.
     fn slant(moves: &[Move]) -> Option<[Move; 2]> {
         let real: Vec<&Move> = moves.iter().filter(|m| !m.kind.is_marker()).collect();
-        let slants = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-3 && (a[2] - b[2]).abs() > 1e-3;
+        let slants = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).det_hypot(a[1] - b[1]) > 1e-3 && (a[2] - b[2]).abs() > 1e-3;
         let found = real.windows(2).find(|w| matches!(w[1].kind, MoveKind::Rapid) && slants(w[0].to, w[1].to))?;
         Some([found[0].clone(), found[1].clone()])
     }
@@ -617,7 +618,8 @@ mod raw_stock {
     /// the control leaves the tool at its R plane.
     fn lowest_across(m: &[Move]) -> f64 {
         let end = |q: &Move| if let MoveKind::Cycle { retract, .. } = q.kind { retract } else { q.to[2] };
-        let across = m.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]) > 1e-6);
+        let across =
+            m.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && (w[1].to[0] - w[0].to[0]).det_hypot(w[1].to[1] - w[0].to[1]) > 1e-6);
         across.map(|w| w[1].to[2].min(end(&w[0])) / IN).fold(f64::INFINITY, f64::min)
     }
 
