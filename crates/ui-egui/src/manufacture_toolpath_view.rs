@@ -685,6 +685,9 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
         }
         FindingKind::PartBlocked { body, length } => tr!("ui.cam.finding.part_blocked", body = body, length = &write(*length)).to_string(),
+        FindingKind::FixtureUnchecked { fixture, reason } if solidcraft_engine::doc::manufacture::model::kept_off_as_drawn(reason) => {
+            tr!("ui.cam.finding.fixture_doubted", fixture = fixture, reason = reason).to_string()
+        }
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
         FindingKind::RestSkipped { operation, .. } => tr!("ui.cam.finding.rest_skipped", operation = operation).to_string(),
         FindingKind::HeightUnresolved { height, why } => tr!("ui.cam.finding.height_unresolved", height = height, why = why).to_string(),

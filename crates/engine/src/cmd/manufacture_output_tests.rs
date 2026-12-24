@@ -1587,6 +1587,12 @@ fn a_toolpath_made_without_an_unchecked_fixture_is_said_in_red() {
     let found = finding_holds(&su, &[(op.clone(), Arc::new(t))], DisplayUnits::Millimetres);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("clamp-1") && found[0].contains("its model is missing"), "{found:?}");
+    // One kept off all the same, whose place only is in doubt, is not one the toolpath was made without.
+    let mut doubted = hand_path(&op);
+    let reason = format!("{}Jaw 1, so where it is drawn is wrong", model::STOCK_STANDS_IN);
+    doubted.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::FixtureUnchecked { fixture: "vise".into(), reason } }];
+    let found = finding_holds(&su, &[(op.clone(), Arc::new(doubted))], DisplayUnits::Millimetres);
+    assert!(found.len() == 1 && found[0].contains("keeps off vise where it is drawn") && !found[0].contains("made without"), "{found:?}");
     // A height given as a reference that could not be worked out is said too.
     let mut lost = hand_path(&op);
     lost.findings = vec![Finding {

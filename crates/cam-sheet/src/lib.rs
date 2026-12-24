@@ -1107,6 +1107,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::PartBlocked { body, length: run } => {
             ("part_blocked", format!("Not cut: part body {body} is in the way {place} ({} left out)", length(*run, units, true)))
         }
+        FindingKind::FixtureUnchecked { fixture, reason } if solidcraft_cam_model::kept_off_as_drawn(reason) => {
+            ("fixture_unchecked", format!("The toolpath keeps off {fixture} where it is drawn, but {reason}"))
+        }
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }

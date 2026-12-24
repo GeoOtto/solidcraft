@@ -992,7 +992,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     if only_here {
         match &changed {
             Some(PieceNow::Lost(why)) => {
-                ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Note("cam_fix_piece_lost"));
+                ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Error("cam_fix_piece_lost"));
                 // It is made from its sizes again when the setup is saved.
                 if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_again"), "plus", true, false).clicked() {
                     u.piece = None;
@@ -1013,7 +1013,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     {
         match &changed {
             Some(PieceNow::Lost(why)) => {
-                ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Note("cam_fix_piece_lost"));
+                ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Error("cam_fix_piece_lost"));
             }
             Some(_) => {
                 ui_kit::text(ui, tr!("ui.cam.fix_piece_edited"), ui_kit::Text::Note("cam_fix_piece_edited"));
@@ -1092,7 +1092,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         }
         if let Some(now) = jaws_changed.filter(|_| u.cut && u.jaws.is_some()) {
             match &now {
-                PieceNow::Lost(why) => ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Note("cam_fix_jaws_lost")),
+                PieceNow::Lost(why) => ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Error("cam_fix_jaws_lost")),
                 _ => ui_kit::text(ui, tr!("ui.cam.fix_jaws_edited"), ui_kit::Text::Note("cam_fix_jaws_edited")),
             };
             let again = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_jaws_again"), "cam_fixture", true, false);
