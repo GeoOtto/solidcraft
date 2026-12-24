@@ -669,6 +669,13 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
             tr!("ui.cam.finding.deeper_than_flutes", cut = &write(*cut), flutes = &write(*flutes)).to_string()
         }
         FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
+        FindingKind::DrillsIntoFixture { fixture, depth } => {
+            tr!("ui.cam.finding.drills_into_fixture", fixture = fixture, depth = &write(*depth)).to_string()
+        }
+        // No length: a hole or a piece of floor.
+        FindingKind::FixtureBlocked { fixture, length } if *length <= 0.0 => {
+            tr!("ui.cam.finding.fixture_in_the_way", fixture = fixture).to_string()
+        }
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
         }
