@@ -730,6 +730,11 @@ impl PartSolid {
                 // ring is that near is no part of the round.
                 let into = away.dot(axis) < 0.0 && away.dot(out) > 0.0;
                 let there = into && miss <= SAME_DEPTH && box_gap(foot, f.lo, f.hi) <= SAME_DEPTH;
+                // A tool whose corner is the round's own must be clear here: past the round's middle,
+                // out or down, it is in the wall or the floor whatever its corner is.
+                let theirs = c + (axis - out) * (r - corner);
+                let past = f.closed().beside(theirs, 0.0).map_or(Vec3::ZERO, |(off, away)| away * (off + r));
+                let there = there && past.dot(out) <= SAME_DEPTH && past.dot(axis) >= -SAME_DEPTH;
                 there.then(|| (miss, r, foot + away * (0.5 * depth).max(BEHIND)))
             });
             found.extend(at.min_by(|a, b| a.0.total_cmp(&b.0)));

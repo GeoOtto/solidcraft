@@ -11,7 +11,7 @@ use std::sync::Arc;
 use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores, check_part_with_cuts};
 use solidcraft_doc::manufacture::model::{
-    MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+    MoveKind, MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel_api::Vec3;
 
@@ -209,7 +209,11 @@ fn corners_of(part: &dyn Obstacle, t: &Toolpath, tool: &Tool, (radial, axial): (
     // The tool the check looks at is grown by the stock to leave. A plunge is deepest in at its
     // end, which the check's own place on the move may be a step short of.
     let at = |tip: [f64; 3]| part.corner_radius_cut(v(tip) - axis * axial, axis, tool.diameter / 2.0 + radial, tool.corner_radius, e.depth);
-    let theirs = at(e.at).or_else(|| at(m.to))?;
+    // One along a wall is told at the first place it is met, which may be before the tool is at the
+    // corner radius all the way: then places on the way from there.
+    let part_way = |k: f64| std::array::from_fn(|i| e.at[i] + (m.to[i] - e.at[i]) * k);
+    let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
+    let theirs = at(e.at).or_else(|| at(m.to)).or_else(|| straight.then(|| [0.5, 0.25, 0.75, 0.1].into_iter().find_map(|k| at(part_way(k))))?)?;
     Some((theirs, tool.corner_radius))
 }
 
