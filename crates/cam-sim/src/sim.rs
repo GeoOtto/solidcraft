@@ -80,6 +80,13 @@ pub struct SimEvent {
     /// uncut stock is within the erosion too, and stays a problem (Verify Vera, 2026-12-19).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_cut_skin: bool,
+    /// Only with `within_erosion`, in a setup whose stock comes from another: as `in_cut_skin`,
+    /// but of a column any cut has lowered since the first of those setups' own stock was made,
+    /// where that stock was certainly material. True only of the toolpaths this run was given:
+    /// whoever reads it must know that they are all of them, and up to date (Verify Vera,
+    /// 2026-12-24).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_earlier_cut_skin: bool,
     /// Of the flutes in the part or a fixture on a move down the tool's axis: `depth` is how far
     /// the tool's center went into it along that move (with the stock to leave), not only how far
     /// it is from the nearest face.
@@ -97,12 +104,21 @@ struct Events {
 
 impl Events {
     fn add(&mut self, pose: &Pose, kind: EventKind, depth: f64) {
-        self.add_within(pose, kind, depth, false, false);
+        self.add_within(pose, kind, depth, false, Skin::default());
     }
     /// `within`: this pose's overlap is within the erosion (every pose must be for the event).
-    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: bool) {
+    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: Skin) {
         let at = [pose.tip.x, pose.tip.y, pose.tip.z];
-        self.put(SimEvent { move_index: pose.move_index, kind, depth, at, within_erosion: within, in_cut_skin: within && skin, went_in: false });
+        self.put(SimEvent {
+            move_index: pose.move_index,
+            kind,
+            depth,
+            at,
+            within_erosion: within,
+            in_cut_skin: within && skin.own,
+            in_earlier_cut_skin: within && skin.earlier,
+            went_in: false,
+        });
     }
     /// A move and kind already found keeps its first place and the deepest depth.
     fn put(&mut self, e: SimEvent) {
@@ -112,6 +128,7 @@ impl Events {
                 mine.depth = mine.depth.max(e.depth);
                 mine.within_erosion &= e.within_erosion;
                 mine.in_cut_skin &= e.in_cut_skin;
+                mine.in_earlier_cut_skin &= e.in_earlier_cut_skin;
             })
             .or_insert(e);
     }
@@ -399,14 +416,17 @@ pub(crate) fn simulate_asked(
                 let inner = thin_columns.get(k).and_then(Option::as_ref);
                 if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner, first_stock) {
                     let within = inner.is_some() && inner_clear;
-                    let skin = within && own_cuts.as_mut().is_some_and(|o| o.in_skin(strip, k, column, top, span.axis_from, |_| true));
+                    let skin = match own_cuts.as_mut() {
+                        Some(o) if within => o.in_skin(strip, k, column, top, span.axis_from, |_| true),
+                        _ => Skin::default(),
+                    };
                     let p = PARTS.iter().position(|&q| q == part).unwrap_or(PARTS.len() - 1);
                     found
                         .entry((span.move_index, true, p))
                         .and_modify(|h| {
                             h.depth = h.depth.max(depth);
                             h.within &= within;
-                            h.skin &= skin;
+                            h.skin.and(skin);
                         })
                         .or_insert(Hit { first: (k, 0), depth, within, own: false, skin });
                 }
@@ -457,14 +477,17 @@ pub(crate) fn simulate_asked(
                                     _ => false,
                                 };
                             // Asked only where it can count: within, with the setup's first stock known.
-                            let skin = within && own_cuts.as_mut().is_some_and(|o| o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part));
+                            let skin = match own_cuts.as_mut() {
+                                Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
+                                _ => Skin::default(),
+                            };
                             found
                                 .entry((span.move_index, span.rapid, p))
                                 .and_modify(|h| {
                                     h.depth = h.depth.max(depth);
                                     h.within &= within;
                                     h.own |= own;
-                                    h.skin &= skin;
+                                    h.skin.and(skin);
                                 })
                                 .or_insert(Hit { first: (k, i), depth, within, own, skin });
                         }
@@ -488,7 +511,7 @@ pub(crate) fn simulate_asked(
                     h.depth = h.depth.max(hit.depth);
                     h.within &= hit.within;
                     h.own |= hit.own;
-                    h.skin &= hit.skin;
+                    h.skin.and(hit.skin);
                 })
                 .or_insert(hit);
         }
@@ -509,7 +532,8 @@ pub(crate) fn simulate_asked(
                 depth: hit.depth,
                 at,
                 within_erosion: true,
-                in_cut_skin: hit.skin,
+                in_cut_skin: hit.skin.own,
+                in_earlier_cut_skin: hit.skin.earlier,
                 went_in: false,
             });
             continue;
@@ -518,6 +542,21 @@ pub(crate) fn simulate_asked(
     }
     let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
     Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes })
+}
+
+/// Whether what a tool met is the skin of a cut this setup made, and of one made since the first
+/// stock of the setups its own comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Skin {
+    own: bool,
+    earlier: bool,
+}
+
+impl Skin {
+    fn and(&mut self, o: Skin) {
+        self.own &= o.own;
+        self.earlier &= o.earlier;
+    }
 }
 
 /// Whether what a tool met in a strip is the skin of a cut ([`Strip::in_cut_skin`]), the cuts just
@@ -538,10 +577,31 @@ struct OwnCuts<'a> {
 
 impl OwnCuts<'_> {
     /// Asked of the pieces `part` accepts at a pose of span `k`, which has been cut.
-    fn in_skin(&mut self, strip: &Strip<'_>, k: usize, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> bool {
+    fn in_skin(&mut self, strip: &Strip<'_>, k: usize, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Skin {
+        let own = self.in_skin_since(self.origin, strip, k, cutter, tip, axis, part);
+        // What this setup cut was certainly there only where the first stock was: asked apart.
+        let earlier = match self.origin.certain {
+            Some(_) if own => true,
+            Some(stock) => self.in_skin_since(First { stock, padded: 0.0, certain: Some(stock), shaped: true }, strip, k, cutter, tip, axis, part),
+            None => false,
+        };
+        Skin { own, earlier }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn in_skin_since(
+        &mut self,
+        origin: First<'_>,
+        strip: &Strip<'_>,
+        k: usize,
+        cutter: &Cutter,
+        tip: Vec3,
+        axis: Vec3,
+        part: impl Fn(ToolPart) -> bool + Copy,
+    ) -> bool {
         // Rows cut less than they are only ever say no.
         let known = self.beside.as_ref().map_or(&[][..], |(rows, _)| rows);
-        if strip.in_cut_skin(cutter, tip, axis, part, self.band, self.origin, self.at_start, known) {
+        if strip.in_cut_skin(cutter, tip, axis, part, self.band, origin, self.at_start, known) {
             return true;
         }
         let (rows, done) = self.beside.get_or_insert_with(|| (strip.beside(self.at_start, self.band), 0));
@@ -561,7 +621,7 @@ impl OwnCuts<'_> {
             }
         }
         *done = k + 1;
-        strip.in_cut_skin(cutter, tip, axis, part, self.band, self.origin, self.at_start, rows)
+        strip.in_cut_skin(cutter, tip, axis, part, self.band, origin, self.at_start, rows)
     }
 }
 
@@ -666,7 +726,7 @@ struct Hit {
     own: bool,
     /// At every pose, every column the part met lay within the skin band of a column a cut had
     /// lowered (see [`SimEvent::in_cut_skin`]).
-    skin: bool,
+    skin: Skin,
 }
 
 /// How [`check_part`] samples and what it allows.
