@@ -224,7 +224,7 @@ pub(super) struct Drawn {
 pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn {
     let mut out = Drawn::default();
     let t = solidcraft_theme::Tokens::get();
-    let busy = reading() || finding();
+    let busy = working();
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     let len = |mm: f64| format_length(mm, &unit, PLACES);
     let prints = match &card.reply {
@@ -235,6 +235,7 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
     let print = prints.iter().find(|p| p["plane"].as_u64() == card.print).or_else(|| prints.first());
     let plane = print.and_then(|p| p["plane"].as_u64());
     tools(app, ui, plane, busy, &mut out.ask);
+    work(ui, &mut out.ask);
     if !card.choices.is_empty() {
         ui_kit::text(ui, &tr!("ui.print_rows.choices", why = card.choices_why.as_str()), ui_kit::Text::Note("print_rows_choices"));
         for (n, path) in card.choices.iter().enumerate() {
@@ -364,6 +365,69 @@ fn tools(app: &SolveApp, ui: &mut egui::Ui, plane: Option<u64>, busy: bool, ask:
             _ => {}
         }
     });
+}
+
+/// The box saying what is being done to a print right now (George, 2026-12-23: "maybe a wheel and
+/// like a little box that says finding the print, reading the print"): a turning wheel, the step
+/// it is really on with its counts, the seconds so far, and Stop.
+fn work(ui: &mut egui::Ui, ask: &mut Option<Ask>) {
+    let Some((step, stopping, seconds)) = WORK.with(|w| {
+        w.borrow().as_ref().map(|w| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let seconds = w.started.elapsed().as_secs();
+            #[cfg(target_arch = "wasm32")]
+            let seconds = 0;
+            (w.progress.step(), w.progress.stopped(), seconds)
+        })
+    }) else {
+        return;
+    };
+    let t = solidcraft_theme::Tokens::get();
+    let text = if stopping { tr!("ui.print_rows.work_stopping").to_string() } else { step_text(step) };
+    egui::Frame::new().stroke(egui::Stroke::new(1.0, t.border)).corner_radius(t.radius_md).inner_margin(t.space_8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(t.form_icon_size));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let stop = ui_kit::icon_label_action(ui, tr!("ui.print_rows.work_stop"), Some("stop"), !stopping, false);
+                if tip(stop, tr!("ui.print_rows.work_stop_tip")).clicked() {
+                    *ask = Some(Ask::Stop);
+                }
+                ui_kit::text(ui, tr!("ui.print_rows.work_seconds", seconds = &seconds.to_string()), ui_kit::Text::Cell);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(text).color(t.text)).wrap());
+                });
+            });
+        });
+    });
+}
+
+/// A step in shop words, with its counts where there are any.
+fn step_text(step: PrintStep) -> String {
+    let counted = |done: usize, total: usize| (done.min(total).to_string(), total.to_string());
+    match step {
+        PrintStep::Finding { total: 0, .. } => tr!("ui.print_rows.work_finding").to_string(),
+        PrintStep::Finding { done, total } => {
+            let (done, total) = counted(done, total);
+            tr!("ui.print_rows.work_finding_count", done = &done, total = &total).to_string()
+        }
+        PrintStep::Opening => tr!("ui.print_rows.work_opening").to_string(),
+        PrintStep::Page { page, of } => {
+            let (page, of) = counted(page, of);
+            tr!("ui.print_rows.work_page", page = &page, of = &of).to_string()
+        }
+        PrintStep::Measuring { total: 0, .. } => tr!("ui.print_rows.work_measuring").to_string(),
+        PrintStep::Measuring { done, total } => {
+            let (done, total) = counted(done, total);
+            tr!("ui.print_rows.work_measuring_count", done = &done, total = &total).to_string()
+        }
+        PrintStep::Matching { done, total } => {
+            let (done, total) = counted(done, total);
+            tr!("ui.print_rows.work_matching", done = &done, total = &total).to_string()
+        }
+        PrintStep::Laying => tr!("ui.print_rows.work_laying").to_string(),
+        PrintStep::Tagging => tr!("ui.print_rows.work_tagging").to_string(),
+    }
 }
 
 /// The unit the print was read in, why when the print doesn't say, and the press that reads it in

@@ -168,12 +168,50 @@ pub(super) struct Listed {
     pub(super) ordinates: Vec<PrintOrdinates>,
 }
 
-/// [`Listed`] for `print.features`' parameters.
-pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<Listed> {
-    let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
-    if params.part.number.trim().is_empty() {
-        return Err(bad(cmd, "`part.number` is empty"));
+/// A match made ahead on a worker ([`match_ahead`]): the design and revision it was made on, what
+/// was asked, and the match.
+struct MatchAhead {
+    document: String,
+    doc: std::sync::Weak<solidcraft_doc::Document>,
+    revision: u64,
+    asked: Value,
+    matched: Value,
+}
+
+static MATCH_AHEAD: std::sync::Mutex<Option<MatchAhead>> = std::sync::Mutex::new(None);
+
+/// Matches a print to the model on `copy`, a scratch copy of the session on a worker thread, and
+/// keeps the match for the same request on the unchanged design: a big part can take seconds to
+/// match, and the window must keep drawing.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn match_ahead(copy: &mut Session, p: &Value) -> Result<()> {
+    if let Ok(mut last) = MATCH_AHEAD.lock() {
+        *last = None;
     }
+    let (document, doc, revision) = (copy.document_id.clone(), std::sync::Arc::downgrade(&copy.doc), copy.revision);
+    let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad("print.match", e.to_string()))?;
+    let asked = match_params(&params);
+    let matched = print_match(copy, &asked)?;
+    if let Ok(mut last) = MATCH_AHEAD.lock() {
+        *last = Some(MatchAhead { document, doc, revision, asked, matched });
+    }
+    Ok(())
+}
+
+/// The match made ahead for `asked`, when the design is the one it was made on, unchanged.
+fn matched_ahead(s: &Session, asked: &Value) -> Option<Value> {
+    let mut last = MATCH_AHEAD.lock().ok()?;
+    let same = |ahead: &mut MatchAhead| {
+        ahead.document == s.document_id
+            && ahead.revision == s.revision
+            && std::ptr::eq(ahead.doc.as_ptr(), std::sync::Arc::as_ptr(&s.doc))
+            && ahead.asked == *asked
+    };
+    last.take_if(same).map(|ahead| ahead.matched)
+}
+
+/// What `print.match` is asked for a feature list.
+fn match_params(params: &PrintFeaturesParams) -> Value {
     let mut mp = json!({"callouts": params.callouts});
     if let Some(u) = &params.units {
         mp["units"] = json!(u);
@@ -181,7 +219,20 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
     if let Some(b) = &params.bodies {
         mp["bodies"] = json!(b);
     }
-    let matched = print_match(s, &mp)?;
+    mp
+}
+
+/// [`Listed`] for `print.features`' parameters.
+pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<Listed> {
+    let params: PrintFeaturesParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    if params.part.number.trim().is_empty() {
+        return Err(bad(cmd, "`part.number` is empty"));
+    }
+    let mp = match_params(&params);
+    let matched = match matched_ahead(s, &mp) {
+        Some(matched) => matched,
+        None => print_match(s, &mp)?,
+    };
     let units = if matched["units"] == "mm" { PrintUnits::Millimetres } else { PrintUnits::Inches };
     let units_from = serde_json::from_value(matched["units_from"].clone()).ok();
     let scale = if units == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };

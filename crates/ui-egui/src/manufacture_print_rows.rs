@@ -31,6 +31,7 @@ use solidcraft_engine::io::print_read::PagePicture;
 /// No PDF pictures are read in the browser build.
 #[cfg(target_arch = "wasm32")]
 type PagePicture = ();
+use solidcraft_engine::cmd::print_progress::{PrintProgress, PrintStep};
 use solidcraft_kernel::api::record::Vec3;
 
 use crate::{SolveApp, ui_kit};
@@ -107,10 +108,11 @@ thread_local! {
     static SPANS_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
     /// A print picked for a tagged copy, waiting for where the copy goes: its plane and PDF.
     static TAGGED_FOR: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
-    /// A print being read on a worker thread (so the window keeps drawing): its PDF, its spans
-    /// file, and the worker's answer.
+    /// The print work running beside the window, for the box that says what it is doing.
+    static WORK: RefCell<Option<Work>> = const { RefCell::new(None) };
+    /// A print being read on a worker thread (so the window keeps drawing).
     #[cfg(not(target_arch = "wasm32"))]
-    static READING: RefCell<Option<(String, Option<String>, std::sync::mpsc::Receiver<Result<(), String>>)>> = const { RefCell::new(None) };
+    static READING: RefCell<Option<Reading>> = const { RefCell::new(None) };
     /// The unit a person asked the print being read to be read in (its PDF, `in` or `mm`).
     static READ_IN: RefCell<Option<(String, &'static str)>> = const { RefCell::new(None) };
     /// A tagged copy being written on a worker: its file, how many tags it has and how many were
@@ -121,6 +123,76 @@ thread_local! {
     /// the design it was asked on.
     #[cfg(not(target_arch = "wasm32"))]
     static FINDING: RefCell<Option<(String, std::sync::mpsc::Receiver<Found>)>> = const { RefCell::new(None) };
+}
+
+/// A print being read on a worker: the design it is for, its PDF, its spans file, and the
+/// worker's answer.
+#[cfg(not(target_arch = "wasm32"))]
+struct Reading {
+    document: String,
+    path: String,
+    spans: Option<String>,
+    done: std::sync::mpsc::Receiver<Result<(), String>>,
+}
+
+/// Print work running on a worker thread: the step it is on, and how long it has been going.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) struct Work {
+    progress: std::sync::Arc<PrintProgress>,
+    #[cfg(not(target_arch = "wasm32"))]
+    started: std::time::Instant,
+}
+
+/// Starts the box that says what is being done to a print (the wheel, the step, the seconds so
+/// far, Stop). The worker runs inside the returned progress' `run`, and says its steps with
+/// `solidcraft_engine::cmd::print_progress::step`. Work that follows on from work still showing
+/// (reading a print just found) keeps counting the same seconds. [`end_work`] takes the box away.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn start_work(first: PrintStep) -> std::sync::Arc<PrintProgress> {
+    let progress = PrintProgress::new(first);
+    WORK.with(|w| {
+        let mut w = w.borrow_mut();
+        #[cfg(not(target_arch = "wasm32"))]
+        let started = w.as_ref().map_or_else(std::time::Instant::now, |was| was.started);
+        *w = Some(Work {
+            progress: std::sync::Arc::clone(&progress),
+            #[cfg(not(target_arch = "wasm32"))]
+            started,
+        });
+    });
+    progress
+}
+
+/// Takes the box away: the work is done.
+pub(crate) fn end_work() {
+    WORK.with(|w| *w.borrow_mut() = None);
+}
+
+/// Whether print work is running.
+fn working() -> bool {
+    WORK.with(|w| w.borrow().is_some())
+}
+
+/// Stop pressed: the work is told, and its answer is not waited for (a folder on the server that
+/// never answers must not hold the panel). A tagged copy is waited for, since its file may be
+/// written already.
+fn stop_work(app: &mut SolveApp) {
+    WORK.with(|w| {
+        if let Some(work) = w.borrow().as_ref() {
+            work.progress.stop();
+        }
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !(finding() || reading()) {
+            return;
+        }
+        FINDING.with(|f| *f.borrow_mut() = None);
+        READING.with(|r| *r.borrow_mut() = None);
+    }
+    READ_IN.with(|r| r.borrow_mut().take());
+    end_work();
+    app.set_localized_status(tr!("ui.print_rows.work_stopped").to_string(), false);
 }
 
 /// Looks for the part's approved print (Vera: on a worker on the desktop, so a slow share never
@@ -135,14 +207,15 @@ fn start_find(app: &mut SolveApp) -> Option<Found> {
     }
     let (tx, rx) = std::sync::mpsc::channel();
     let (sent, keep) = (look.clone(), look);
+    let progress = start_work(PrintStep::Finding { done: 0, total: 0 });
     let started = std::thread::Builder::new().name("print-find".into()).spawn(move || {
-        let _ = tx.send(sent());
+        let _ = tx.send(progress.run(sent));
     });
     if started.is_ok() {
-        app.set_localized_status(tr!("ui.print_rows.finding").to_string(), false);
         FINDING.with(|f| *f.borrow_mut() = Some((app.session.document_id.clone(), rx)));
         return None;
     }
+    end_work();
     Some(keep())
 }
 
@@ -170,7 +243,11 @@ fn finish_find(app: &SolveApp, ctx: &egui::Context) -> Option<Found> {
         };
         f.take().map(|(document, _)| (document, answer))
     });
-    done.filter(|(document, _)| *document == app.session.document_id).map(|(_, answer)| answer)
+    let answer = done.as_ref()?.0 == app.session.document_id;
+    if !answer {
+        end_work();
+    }
+    done.filter(|_| answer).map(|(_, answer)| answer)
 }
 
 /// Whether the approved print is being looked for.
@@ -190,6 +267,10 @@ fn finding() -> bool {
 fn found(app: &mut SolveApp, card: &mut Card, answer: Found) {
     card.choices.clear();
     card.choices_why.clear();
+    // One found is read on under the same box; else the looking is over.
+    if !matches!(answer, Ok((Some(_), ..))) {
+        end_work();
+    }
     match answer {
         Ok((Some(path), _, why)) => {
             if let Some(why) = why {
@@ -227,16 +308,18 @@ fn start_read(app: &mut SolveApp, path: String, spans: Option<String>) {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let (p, sp) = (path.clone(), spans.clone());
+        // Matched to the model there too, on a copy: a big part takes a while to match.
+        let units = READ_IN.with(|r| r.borrow().as_ref().filter(|(of, _)| *of == path).map(|(_, units)| *units));
+        let copy = app.session.scratch();
+        let progress = start_work(PrintStep::Opening);
         let started = std::thread::Builder::new().name("print-read".into()).spawn(move || {
-            let _ = tx.send(solidcraft_engine::cmd::print_read_ahead(&p, sp.as_deref()));
+            let _ = tx.send(progress.run(|| solidcraft_engine::cmd::print_read_ahead_for(copy, &p, sp.as_deref(), units)));
         });
         if started.is_ok() {
-            let file = std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
-            // The text carries the file's name: shown as built.
-            app.set_localized_status(tr!("ui.print_rows.reading", file = &file).to_string(), false);
-            READING.with(|r| *r.borrow_mut() = Some((path, spans, rx)));
+            READING.with(|r| *r.borrow_mut() = Some(Reading { document: app.session.document_id.clone(), path, spans, done: rx }));
             return;
         }
+        end_work();
     }
     read_print(app, &path, spans.as_deref());
 }
@@ -285,16 +368,23 @@ fn finish_read(app: &mut SolveApp, ctx: &egui::Context) {
     use std::sync::mpsc::TryRecvError;
     let done = READING.with(|r| {
         let mut r = r.borrow_mut();
-        let answer = match r.as_ref().map(|(_, _, rx)| rx.try_recv()) {
+        let answer = match r.as_ref().map(|reading| reading.done.try_recv()) {
             None | Some(Err(TryRecvError::Empty)) => return None,
             Some(Ok(answer)) => answer,
             Some(Err(TryRecvError::Disconnected)) => Err("the print could not be read".to_owned()),
         };
-        r.take().map(|(path, spans, _)| (path, spans, answer))
+        r.take().map(|reading| (reading, answer))
     });
+    if done.is_some() {
+        end_work();
+    }
     match done {
-        Some((path, spans, Ok(()))) => read_print(app, &path, spans.as_deref()),
-        Some((_, _, Err(e))) => {
+        // Another design was opened meanwhile: the print was not read for this one.
+        Some((of, _)) if of.document != app.session.document_id => {
+            READ_IN.with(|r| r.borrow_mut().take());
+        }
+        Some((of, Ok(()))) => read_print(app, &of.path, of.spans.as_deref()),
+        Some((_, Err(e))) => {
             // The unit asked for was for this reading only.
             READ_IN.with(|r| r.borrow_mut().take());
             app.set_status(e, true);
@@ -495,6 +585,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
 
 /// What a click in the card asks for, run after the card is drawn.
 enum Ask {
+    /// Stop pressed in the box saying what is being done to a print.
+    Stop,
     Accept {
         plane: u64,
         row: Value,
@@ -606,6 +698,7 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
 
 fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     let reply = match ask {
+        Ask::Stop => return stop_work(app),
         Ask::ReadPrint => {
             // The part's approved print where ProShop keeps it; a person picks only when none
             // was found or two could be it (George, 2026-12-21).
@@ -832,16 +925,17 @@ fn write_tagged(app: &mut SolveApp, plane: u64, pdf: &str, out: &str) {
         Err(e) => return app.set_status(e.to_string(), true),
     };
     let (tx, rx) = std::sync::mpsc::channel();
+    let progress = start_work(PrintStep::Tagging);
     let started = std::thread::Builder::new().name("print-tagged".into()).spawn(move || {
-        let made = job.write().map(|made| (made.file, made.drawn as u64, made.skipped.len()));
+        let made = progress.run(|| job.write()).map(|made| (made.file, made.drawn as u64, made.skipped.len()));
         let _ = tx.send(made.map_err(|e| e.to_string()));
     });
     match started {
-        Ok(_) => {
-            app.set_localized_status(tr!("ui.print_rows.tagged_writing").to_string(), false);
-            TAGGING.with(|t| *t.borrow_mut() = Some(rx));
+        Ok(_) => TAGGING.with(|t| *t.borrow_mut() = Some(rx)),
+        Err(e) => {
+            end_work();
+            app.set_status(e.to_string(), true);
         }
-        Err(e) => app.set_status(e.to_string(), true),
     }
 }
 
@@ -855,7 +949,10 @@ fn finish_tagged(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     TAGGING.with(|t| *t.borrow_mut() = None);
+    let stopped = WORK.with(|w| w.borrow().as_ref().is_some_and(|w| w.progress.stopped()));
+    end_work();
     match answer {
+        Ok(Err(_)) if stopped => app.set_localized_status(tr!("ui.print_rows.work_stopped").to_string(), false),
         Ok(Ok((out, drawn, skipped))) => {
             let file = std::path::Path::new(&out).file_name().map_or_else(|| out.clone(), |f| f.to_string_lossy().into_owned());
             app.set_status(tr!("ui.print_rows.tagged_done", file = &file, count = &drawn.to_string()).to_string(), skipped > 0);
