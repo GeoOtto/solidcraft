@@ -1,0 +1,5 @@
+{
+  "en": {
+    "ui.cam.finding.hole_not_open": "The hole is not open here: {stands} of material may still stand in it where the tool comes down. Drill it first."
+  }
+}

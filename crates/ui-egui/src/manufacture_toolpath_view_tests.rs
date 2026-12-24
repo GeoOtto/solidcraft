@@ -156,6 +156,9 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     );
     assert_eq!(finding_text(&FindingKind::NoEntry { helix_diameter: 3.0 }), tr!("ui.cam.finding.no_entry", diameter = "3.00").to_string());
     assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00").to_string());
+    let core = |loose| finding_text(&FindingKind::CoreLeft { diameter: 1.5, loose });
+    assert_eq!(core(true), tr!("ui.cam.finding.core_loose", diameter = "1.50 mm (0.0591 in)").to_string());
+    assert_eq!(core(false), tr!("ui.cam.finding.core_left", diameter = "1.50 mm (0.0591 in)").to_string());
     assert_eq!(finding_text(&FindingKind::Unreached), tr!("ui.cam.finding.unreached").to_string());
     assert_eq!(finding_text(&FindingKind::Other), tr!("ui.cam.finding.other").to_string());
     // A Manual NC entry's typed lines: the moving kind tells the operator to single-block them.
@@ -182,13 +185,7 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
 fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
     let t = Tokens::get();
-    let path = |rapid: bool, feed: f64| DisplayPath {
-        rapid,
-        role: if rapid { ShownRole::Rapid } else { ShownRole::Cut },
-        feed,
-        points: Vec::new(),
-        moves: Vec::new(),
-    };
+    let path = |rapid: bool, feed: f64| DisplayPath { rapid, role: if rapid { ShownRole::Rapid } else { ShownRole::Cut }, feed, points: Vec::new(), moves: Vec::new() };
     let tp = ShownToolpath {
         operation: "op".into(),
         setup: "s".into(),

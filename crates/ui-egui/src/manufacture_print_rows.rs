@@ -116,6 +116,9 @@ thread_local! {
     /// A print being read on a worker thread (so the window keeps drawing).
     #[cfg(not(target_arch = "wasm32"))]
     static READING: RefCell<Option<Reading>> = const { RefCell::new(None) };
+    /// A print just read, or that couldn't be: its PDF and the plane it went on. The card is out
+    /// of its slot while it is worked on, so it takes this up itself ([`take_up_read`]).
+    static JUST_READ: RefCell<Option<(String, Option<u64>)>> = const { RefCell::new(None) };
     /// The unit a person asked the print being read to be read in (its PDF, `in` or `mm`).
     static READ_IN: RefCell<Option<(String, &'static str)>> = const { RefCell::new(None) };
     /// A tagged copy being written on a worker: its file, how many tags it has and how many were
@@ -397,7 +400,8 @@ fn finish_read(app: &mut SolveApp, ctx: &egui::Context) {
             READ_IN.with(|r| r.borrow_mut().take());
         }
         Some((of, Ok(()))) => read_print(app, &of.path, of.spans.as_deref()),
-        Some((_, Err(e))) => {
+        Some((of, Err(e))) => {
+            JUST_READ.with(|r| *r.borrow_mut() = Some((of.path, None)));
             // The unit asked for was for this reading only.
             READ_IN.with(|r| r.borrow_mut().take());
             app.set_status(e, true);
@@ -645,6 +649,17 @@ enum Ask {
     },
 }
 
+/// What the card shows of a print just read: its pictures are cut afresh, and "a newer print may
+/// be there" goes once that print couldn't be read or another one was.
+fn take_up_read(card: &mut Card) {
+    let Some((path, plane)) = JUST_READ.with(|r| r.borrow_mut().take()) else { return };
+    card.unsure.take_if(|(of, _)| plane.is_none() || *of != path);
+    if let Some(plane) = plane {
+        card.pages.retain(|(p, _), _| *p != plane);
+        card.pictures.retain(|(p, _), _| *p != plane);
+    }
+}
+
 fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -653,6 +668,7 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
             found(app, card, answer);
         }
     }
+    take_up_read(card);
     refresh(app, card);
     // "Point at face" waiting for a face: the first face clicked on the model takes the note.
     // Esc gives up "Point at face" (Vera): a face picked after it does nothing.
@@ -706,7 +722,13 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
 
 fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
     let reply = match ask {
-        Ask::Stop => return stop_work(app),
+        Ask::Stop => {
+            // Only a print still being read is dropped; a tagged copy's stays as it is.
+            if reading() {
+                card.unsure = None;
+            }
+            return stop_work(app);
+        }
         Ask::ReadPrint => {
             // The part's approved print where ProShop keeps it; a person picks only when none
             // was found or two could be it (George, 2026-12-21).
@@ -1000,23 +1022,15 @@ fn read_print(app: &mut SolveApp, path: &str, spans: Option<&str>) {
     if let Some((_, units)) = READ_IN.with(|r| r.borrow_mut().take()).filter(|(of, _)| of == path) {
         params["units"] = json!(units);
     }
-    match app.run(READ, params) {
+    let read = app.run(READ, params);
+    let plane = read.as_ref().ok().and_then(|v| v["plane"].as_u64());
+    JUST_READ.with(|r| *r.borrow_mut() = Some((path.to_owned(), plane)));
+    match read {
         Err(e) => app.set_status(e, true),
         Ok(v) => {
-            CARD.with(|c| {
-                if let Some(card) = c.borrow_mut().as_mut() {
-                    card.unsure.take_if(|(of, _)| of != path);
-                }
-            });
-            if let Some(plane) = v["plane"].as_u64() {
+            if let Some(plane) = plane {
                 let document = app.session.document_id.clone();
                 PDFS.with(|c| c.borrow_mut().insert((document, plane), path.to_owned()));
-                CARD.with(|c| {
-                    if let Some(card) = c.borrow_mut().as_mut() {
-                        card.pages.retain(|(p, _), _| *p != plane);
-                        card.pictures.retain(|(p, _), _| *p != plane);
-                    }
-                });
             }
             let mut text = tr!(
                 "ui.print_rows.read_done",
