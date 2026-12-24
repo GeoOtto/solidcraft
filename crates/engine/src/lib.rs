@@ -1663,6 +1663,10 @@ pub struct Session {
     /// setups' library fixtures to keep the tool clear of them. `None`: library fixtures are not
     /// read and are named as unchecked. Not saved; kept when another design is opened.
     pub cam_fixture_folder: Option<String>,
+    /// Whether a window reads the fixture library's files beside itself after each change
+    /// (`cmd::manufacture_fixture_files::begin_read`), so what only draws never reads them. Off in
+    /// a copy of the session: work off the window's thread reads them itself.
+    pub cam_fixture_files_beside: bool,
     /// Host preferences; never saved in a design.
     pub disabled_plugins: std::collections::BTreeSet<String>,
     /// User resource ceilings; never loaded from or saved in a design.
@@ -2790,6 +2794,7 @@ impl Session {
             project_construction: false,
             cam_job: Default::default(),
             cam_fixture_folder: None,
+            cam_fixture_files_beside: false,
             disabled_plugins: Default::default(),
             plugin_limits: plugin::default_host_limits(),
             plugin_state: plugin::AppState::for_process(),
@@ -3416,8 +3421,9 @@ impl Session {
         self.refreshed_doc = None;
     }
 
-    /// Monotonic counter that changes whenever `self.doc` is mutated or replaced, without changing
-    /// on view-only updates such as selection, visibility or active component changes (#24011).
+    /// Monotonic counter that changes whenever `self.doc` is mutated or replaced, or evaluated
+    /// again for parts an import's checks healed ([`Self::evaluate_shared`]), without changing on
+    /// view-only updates such as selection, visibility or active component changes (#24011).
     pub fn doc_revision(&self) -> u64 {
         self.doc_generation
     }
@@ -3996,9 +4002,21 @@ impl Session {
     /// what a motion study needs after each drive to rebuild the features that read where a part
     /// is placed (a cable's), where a solve would move floating chains the drive kept in place.
     pub(crate) fn evaluate_in_place(&mut self) {
-        if self.model.evaluate_shared(&self.doc) {
+        if self.evaluate_shared() {
             self.evaluations = self.evaluations.saturating_add(1);
         }
+    }
+
+    /// [`solidcraft_doc::Model::evaluate_shared`] on this session's design. One that brings in the
+    /// parts an import's checks healed ([`Self::settle_import_checks`]) gives other bodies from
+    /// the same document, so what is kept by [`Self::doc_revision`] is worked out again.
+    fn evaluate_shared(&mut self) -> bool {
+        let healed = self.model.owes_import_heals();
+        let evaluated = self.model.evaluate_shared(&self.doc);
+        if healed && evaluated {
+            self.doc_generation = self.doc_generation.wrapping_add(1);
+        }
+        evaluated
     }
 
     /// Builds the design again from its first feature, every result made anew and none reused:
@@ -4329,7 +4347,7 @@ impl Session {
     fn refresh_with_joint_report(&mut self, want_joint_report: bool) -> Option<solidcraft_doc::joints::Solution> {
         let mut solved = None;
         self.model.set_background_checks(self.background_checks && !self.is_copy);
-        let evaluated = self.model.evaluate_shared(&self.doc);
+        let evaluated = self.evaluate_shared();
         self.model.set_background_checks(false);
         // A weld change alone does not evaluate the timeline: its beads are laid here.
         if !evaluated {
@@ -6631,6 +6649,7 @@ impl Session {
             project_construction: self.project_construction,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_fixture_files_beside: false,
             disabled_plugins: self.disabled_plugins.clone(),
             plugin_limits: self.plugin_limits,
             plugin_state: {
@@ -6826,6 +6845,7 @@ impl Session {
             deferred_dirty: false,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_fixture_files_beside: false,
             doc: Arc::clone(&self.doc),
             model: Model::default(),
             undo: Vec::new(),

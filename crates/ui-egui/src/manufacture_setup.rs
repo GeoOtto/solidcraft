@@ -288,15 +288,15 @@ pub enum PickFor {
     /// A body clicked anywhere is added to the part to machine, or taken out when it is in
     /// (George, 2026-12-07: picked for him, but his to change). Stays armed for the next body.
     Part,
+    /// A body or component clicked in the view or the Browser joins the stock, or is taken out
+    /// when it is in (George, 2026-12-22). Stays armed for the next one.
+    Stock,
     /// A flat face, a straight edge, the wall of a bore or a corner joins the zero picks, or
     /// leaves them when it is in already. Stays armed for the next one.
     Zero,
     /// A spot for the ticked axes of an axis-by-axis zero: an edge clicked near its end gives
     /// that corner, a round edge its center, a face the spot clicked.
     Spot,
-    /// A body or component clicked in the view or the Browser joins the stock, or is taken out
-    /// when it is in (George, 2026-12-22). Stays armed for the next one.
-    Stock,
 }
 
 /// The form's model, orientation and origin choices.
@@ -773,9 +773,9 @@ pub(crate) fn pick_row(ui: &mut egui::Ui, f: &mut Placement, what: PickFor) {
         PickFor::X => (tr!("ui.cam.pick_x"), tr!("ui.cam.pick_x_tip")),
         PickFor::Origin => (tr!("ui.cam.pick_origin"), tr!("ui.cam.pick_origin_tip")),
         PickFor::Part => (tr!("ui.cam.pick_part"), tr!("ui.cam.pick_part_tip")),
+        PickFor::Stock => (tr!("ui.cam.pick_stock"), tr!("ui.cam.pick_stock_tip")),
         PickFor::Zero => (tr!("ui.cam.pick_zero"), tr!("ui.cam.pick_zero_tip")),
         PickFor::Spot => (tr!("ui.cam.pick_spot"), tr!("ui.cam.pick_spot_tip")),
-        PickFor::Stock => (tr!("ui.cam.pick_stock"), tr!("ui.cam.pick_stock_tip")),
     };
     let armed = f.pick == Some(what);
     ui.horizontal(|ui| {
@@ -1100,6 +1100,11 @@ pub fn origin_words(f: &Placement, st: Option<&solidcraft_engine::doc::ModelStat
             None => r.clone(),
         }),
     }
+}
+
+/// Whether an open setup form has a stock of its own to draw ([`paint`]).
+pub(crate) fn draws_stock(app: &crate::SolveApp) -> bool {
+    matches!(app.manufacture.as_ref().and_then(|w| w.form.as_ref()), Some(crate::manufacture_window::Form::Setup(f)) if matches!(&f.preview, Some((_, Some(_)))))
 }
 
 /// The setup the open form would make, drawn in the view: the stock as a see-through box (or

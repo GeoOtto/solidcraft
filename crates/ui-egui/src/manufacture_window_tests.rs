@@ -386,16 +386,20 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         pick: None,
         form: None,
         error: None,
+        note: None,
         feed_colours: false,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
+        fixture_files: Default::default(),
         live_generating: false,
         also: Vec::new(),
         drag: None,
+        adopt: None,
         folded: Vec::new(),
         queued_generate: None,
     };
@@ -805,6 +809,34 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
 }
 
+/// Why Save was refused shows right over Save and Cancel, in view however long the form is and
+/// wherever it is scrolled to (a hands-on try, 2026-12-22: it was only at the form's top).
+#[test]
+fn a_refused_save_says_why_beside_the_buttons() {
+    crate::i18n::install();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let why = tr!("ui.cam.machine_pick_first").to_string();
+    let mut out = ctx.run_ui(input, |ui| {
+        with_pinned_checks(ui, "test_form", false, Some(&why), None, |ui| {
+            for _ in 0..80 {
+                ui.label("a field");
+            }
+            form_buttons(ui, || Err("never pressed".into()), &mut None, &mut None);
+        });
+    });
+    out.textures_delta.clear();
+    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+    let bounds = |text: &str| {
+        let found = nodes.iter().find(|(_, n)| n.value() == Some(text) || n.label() == Some(text));
+        found.unwrap_or_else(|| panic!("{text}")).1.bounds().unwrap()
+    };
+    let (reason, save) = (bounds(&why), bounds(tr!("ui.cam.save")));
+    assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
+}
+
 /// George (2026-12-17, again 12-22 on Box, fixed size): nothing starts blank. Picking a fixed-size
 /// stock starts its sizes at the stock around the part; a typed size stays; a tube's bore starts
 /// at half its outside and a dovetail's tenon at two thirds of the blank across it.
@@ -1051,34 +1083,6 @@ fn a_stock_body_gone_from_the_design_can_be_unticked() {
     h.app.run("cam.setup.update", json!({"setup": setup["id"], key: stock})).unwrap();
     let saved = h.app.run("cam.program", json!({})).unwrap();
     assert_eq!(saved["program"]["setups"][0]["stock"], json!({"kind": "body", "body": "Blank"}));
-}
-
-/// Why Save was refused shows right over Save and Cancel, in view however long the form is and
-/// wherever it is scrolled to (a hands-on try, 2026-12-22: it was only at the form's top).
-#[test]
-fn a_refused_save_says_why_beside_the_buttons() {
-    crate::i18n::install();
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
-    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-    let why = tr!("ui.cam.machine_pick_first").to_string();
-    let mut out = ctx.run_ui(input, |ui| {
-        with_pinned_buttons(ui, "test_form", Some(&why), |ui| {
-            for _ in 0..80 {
-                ui.label("a field");
-            }
-            form_buttons(ui, || Err("never pressed".into()), &mut None, &mut None);
-        });
-    });
-    out.textures_delta.clear();
-    let nodes = out.platform_output.accesskit_update.unwrap().nodes;
-    let bounds = |text: &str| {
-        let found = nodes.iter().find(|(_, n)| n.value() == Some(text) || n.label() == Some(text));
-        found.unwrap_or_else(|| panic!("{text}")).1.bounds().unwrap()
-    };
-    let (reason, save) = (bounds(&why), bounds(tr!("ui.cam.save")));
-    assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
 }
 
 /// A job opened while the MANUFACTURE tab is already up has its toolpaths generated on open, as
