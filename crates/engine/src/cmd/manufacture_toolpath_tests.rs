@@ -363,6 +363,140 @@ fn adaptive_from_outside_names_a_mesh_part_body_it_cannot_keep_off_in_red() {
 }
 
 #[test]
+fn two_picked_floors_at_two_heights_are_each_cut_to_their_own() {
+    // The bottom is one height for every pick: the higher floor was cut out down to it.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 12, "corner": [35, 10, 8], "operation": "cut", "targets": ["Part"]}));
+    let up = |z: f64| move |f: &FaceSurface| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - z).abs() < 1e-9);
+    let picks = [face_named(&s, up(15.0)), face_named(&s, up(8.0))];
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": picks, "passes": passes(20.0, 8.0)}));
+    let found = findings_of(&mut s, &op);
+    assert_eq!(
+        found.iter().map(|(kind, _)| kind.as_str()).filter(|k| ["left_uncut", "pick_left_out", "not_made"].contains(k)).count(),
+        1,
+        "{found:?}"
+    );
+    let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    let at =
+        |z: f64| cuts.iter().filter(|m| (m.to[2] - z).abs() < 1e-9).map(|m| m.to[0]).fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+    let (low, high) = (at(8.0), at(15.0));
+    // The two are 25 apart; the deep one is passed at 15 on no level of its own.
+    assert!((low.0 - high.0 - 25.0).abs() < 1e-3 && (low.1 - high.1 - 25.0).abs() < 1e-3, "{low:?} {high:?}");
+}
+
+#[test]
+fn a_picked_floor_over_the_bottom_is_never_cut_below() {
+    // SurfCAM row 215 (2026-12-24): the floor in the middle of the part picked for a 2D Adaptive
+    // from outside, the bottom below it. That cleared the middle opening to the bottom, .75 in
+    // under the finished floor, and left the outside. Such a floor is the part that stays: the
+    // same cut as with the part's top picked. Cleared from inside, it stops at the floor, in red.
+    let closed = plate();
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 20, "width": 50, "height": 5, "corner": [20, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    for (mut s, setup) in [closed, (s, setup)] {
+        let up = |z: f64| move |f: &FaceSurface| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - z).abs() < 1e-9);
+        let (floor, top) = (face_named(&s, up(15.0)), face_named(&s, up(20.0)));
+        let mut cut = |strategy: &str, face: &str, bottom: f64, outside: bool| -> (Vec<Finding>, Vec<Move>) {
+            let mut kind = json!({"kind": "three_axis", "strategy": strategy, "faces": [face], "passes": passes(20.0, bottom)});
+            if strategy == "adaptive2d" {
+                kind["optimal_load"] = json!(1.0);
+                kind["from_outside"] = json!(outside);
+            }
+            let op = add_op(&mut s, &setup, kind);
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let found = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+            (found, moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect())
+        };
+        let low = |cuts: &[Move]| cuts.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+        let (found, round_floor) = cut("adaptive2d", &floor, 5.0, true);
+        let (_, round_top) = cut("adaptive2d", &top, 5.0, true);
+        assert!(!round_floor.is_empty() && low(&round_floor) == 5.0, "the outside is cut to the bottom");
+        // Nowhere over the part, but for what the top picked cuts as well.
+        let spread = |cuts: &[Move], axis: usize| cuts.iter().map(|m| m.to[axis]).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let inner: Vec<_> = (0..2).map(|a| spread(&round_top, a)).map(|(a, b)| (a + 14.0, b - 14.0)).collect();
+        let over = |cuts: &[Move]| cuts.iter().filter(|m| m.to[2] < 20.0 && (0..2).all(|a| m.to[a] > inner[a].0 && m.to[a] < inner[a].1)).count();
+        assert_eq!((over(&round_top), over(&round_floor)), (0, 0));
+        let red: Vec<_> = found.iter().filter(|f| matches!(f.kind, FindingKind::PickLeftOut { .. } | FindingKind::LeftUncut { .. })).collect();
+        assert!(red.is_empty(), "{red:?}");
+        let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("leaves that floor"));
+        assert_eq!(found.iter().filter(|f| said(f)).count(), 1, "{found:?}");
+        // From inside: to the floor and no deeper, however deep the bottom.
+        for strategy in ["adaptive2d", "pocket2d"] {
+            let (at_floor, on) = cut(strategy, &floor, 15.0, false);
+            let (below, deep) = cut(strategy, &floor, 5.0, false);
+            assert_eq!((low(&on), low(&deep)), (15.0, 15.0), "{strategy}");
+            assert_eq!(on.len(), deep.len(), "{strategy}: the same cut");
+            let held = |found: &[Finding]| {
+                found.iter().filter(|f| matches!(&f.kind, FindingKind::LeftUncut { lengths, .. } if *lengths == [5.0, 15.0])).count()
+            };
+            assert_eq!((held(&at_floor), held(&below)), (0, 1), "{strategy}: {below:?}");
+        }
+    }
+}
+
+#[test]
+fn a_floor_is_cut_into_only_where_the_bottom_is_set_from_it() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let absolute = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    // Each way to say how deep, and how low it cuts, with the red lines it gives.
+    let mut cut = |bottom: f64, stock: f64, from: Option<f64>| -> (f64, usize, usize) {
+        let mut p = passes(20.0, bottom);
+        p["axial_stock_to_leave"] = json!(stock);
+        if let Some(offset) = from {
+            let bottom = json!({"from": {"kind": "face", "face": floor}, "offset": offset});
+            p["height_refs"] = json!({"top": absolute(20.0), "bottom": bottom, "clearance": absolute(35.0), "retract": absolute(25.0)});
+        }
+        let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}));
+        let found = findings_of(&mut s, &op);
+        let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+        let count = |k: &str| found.iter().filter(|(kind, _)| kind == k).count();
+        assert!(count("pick_left_out") + count("not_made") == 0, "{found:?}");
+        (low, count("left_uncut"), count("part_not_kept"))
+    };
+    assert_eq!(cut(14.75, 0.0, None), (15.0, 1, 0), "typed below it: stops at the floor");
+    assert_eq!(cut(14.75, 0.0, Some(-0.25)), (14.75, 0, 1), "set below that very floor: cut, and said");
+    // With stock left on the floor, what counts is where the cut ends.
+    assert_eq!(cut(15.0, 0.5, None), (15.5, 0, 0));
+    assert_eq!(cut(14.5, 0.5, None), (15.0, 0, 0));
+    assert_eq!(cut(14.0, 0.5, None), (15.5, 1, 0));
+
+    // On a tilted plane the floor and the bottom are both heights in that plane.
+    run(&mut s, "solid.box", json!({"length": 20, "width": 5, "height": 12, "corner": [20, 0, 2], "operation": "cut", "targets": ["Part"]}));
+    let side = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.y < -0.99 && (point.y - 5.0).abs() < 1e-9));
+    let op = add_op(&mut s, &setup, positional(json!({"strategy": "pocket2d", "faces": [side], "passes": passes(0.0, -8.0)})));
+    let found = findings_of(&mut s, &op);
+    assert_eq!(found.iter().filter(|(kind, _)| kind == "left_uncut").count(), 1, "{found:?}");
+    assert_eq!(moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), -5.0);
+}
+
+#[test]
+fn from_outside_each_picked_floor_is_judged_by_its_own_height() {
+    // A step on the part's side at the bottom, and the middle pocket's floor over it: the step is
+    // cleared with the outside, the middle floor stays.
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 15, "width": 50, "height": 15, "corner": [50, -5, 5], "operation": "cut", "targets": ["Part"]}));
+    let step = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 5.0).abs() < 1e-9));
+    let middle = floor_face(&s);
+    for faces in [[&step, &middle], [&middle, &step]] {
+        let kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": faces, "optimal_load": 1.0, "from_outside": true, "passes": passes(20.0, 5.0)});
+        let op = add_op(&mut s, &setup, kind);
+        let found = findings_of(&mut s, &op);
+        assert!(!found.iter().any(|(k, _)| ["pick_left_out", "left_uncut", "not_made"].contains(&k.as_str())), "{found:?}");
+        let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+        let within = |x: (f64, f64), y: (f64, f64)| {
+            cuts.iter().filter(|m| m.to[2] < 20.0 && m.to[0] > x.0 && m.to[0] < x.1 && m.to[1] > y.0 && m.to[1] < y.1).count()
+        };
+        assert!(within((53.0, 60.0), (5.0, 35.0)) > 0, "the step is cut");
+        assert_eq!(within((1.0, 49.0), (1.0, 39.0)), 0, "nothing over the part");
+    }
+}
+
+#[test]
 fn a_pocket_on_a_picked_floor_stays_inside_it_and_is_kept_until_the_design_changes() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);

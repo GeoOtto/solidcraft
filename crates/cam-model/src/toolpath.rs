@@ -163,6 +163,14 @@ pub enum FindingKind {
     /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
     /// red (Verify Vera on #283): Post holds it.
     PickLeftOut { pick: String, why: String },
+    /// Part of what was asked for is not cut, and the rest is: where the cut stops and what would
+    /// finish it, `why` written like a [`FindingKind::Note`]'s, its lengths in `lengths` (mm). `at`
+    /// is a place that is left. Red: work not done.
+    LeftUncut {
+        why: String,
+        #[serde(default)]
+        lengths: Vec<f64>,
+    },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -317,7 +325,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
-            | Self::PartNotKept { .. }
+            | Self::LeftUncut { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
             | Self::PartNotKept { .. }
