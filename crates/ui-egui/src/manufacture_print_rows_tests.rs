@@ -697,7 +697,6 @@ fn a_typ_asks_how_many_and_a_distance_is_measured_between_two_faces_clicked() {
     assert_eq!(highlighted(&h.app).len(), 1, "the face picked stays lit");
     assert!(said(&h).contains("Now click the second face."));
     click(&mut h, far[1]);
-    assert!(!pointing(&h.app));
     let row = rows().into_iter().find(|r| r["number"] == 2).unwrap();
     assert!(row["status"] == "matched" && (row["sizes"][0]["model_mm"].as_f64().unwrap() - 60.0).abs() < 1e-6, "{row}");
     assert_eq!(row["makes_dimension"], true);

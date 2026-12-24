@@ -375,11 +375,6 @@ pub(crate) fn row_under_pointer(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.row.or(k.linked)))
 }
 
-/// Whether the list waits for a face of the model: a note to move, or a size to measure.
-pub(crate) fn pointing(app: &SolveApp) -> bool {
-    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && (k.pointing.is_some() || k.measuring.is_some())))
-}
-
 /// Reads a print in the unit a person picked.
 fn read_in(app: &mut SolveApp, path: String, units: &'static str) {
     if !reading() {
