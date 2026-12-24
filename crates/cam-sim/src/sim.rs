@@ -1429,7 +1429,7 @@ const DOWN_SIDEWAYS: f64 = 0.1;
 const DOWN_ASKS: usize = 4000;
 
 /// How many of those may ask for a face's true place, which can cost the exact part.
-const DOWN_EXACT: usize = 64;
+const DOWN_EXACT: usize = 16;
 
 /// How far a point going from `from` to `to` travels inside `solid`, mm, to within `tol`. `None`
 /// when that can't be told, or `cancel` says so.
