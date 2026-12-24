@@ -82,8 +82,8 @@ impl TabRows {
     }
 }
 
-/// A click on the part puts a tab there; one within a tab's width of a place already picked,
-/// seen along the tool, takes that one out. With the last gone the tabs are spaced evenly again.
+/// A click on the part puts a tab there; one on a tab already placed, seen along the tool, takes
+/// that one out. With the last gone the tabs are spaced evenly again.
 pub(crate) fn pick(app: &SolveApp, form: &mut OperationForm) {
     let at = |p| plane_to_design(&app.session, &form.setup, form.plane(), p).map(|v| [v.x, v.y, v.z]);
     let (Some(zero), Some(up)) = (at([0.0; 3]), at([0.0, 0.0, 1.0])) else { return };
@@ -97,7 +97,7 @@ pub(crate) fn pick(app: &SolveApp, form: &mut OperationForm) {
     for item in &app.session.selection {
         let (Sel::Face { point, .. } | Sel::Edge { point, .. }) = item else { continue };
         let nearest = places.iter().enumerate().map(|(i, p)| (i, apart(p, point))).min_by(|a, b| a.1.total_cmp(&b.1));
-        match nearest.filter(|(_, d)| *d <= width) {
+        match nearest.filter(|(_, d)| *d <= width / 2.0) {
             Some((i, _)) => {
                 places.remove(i);
             }
