@@ -1102,6 +1102,24 @@ fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
     watched(|w| simulate_with(s, p, w))
 }
 
+/// What the stock check found, as `cam.simulate` answers it, for the window to show while the part
+/// is still being checked: that check took ten minutes more on a big casting, and the holder going
+/// into the stock was not said until it ended (George, 2026-12-24). `None` when it found nothing.
+fn stock_found(cmd: &str, setup: &Setup, stock: &StockCheck, hits: &[SimulationIssue], left_out: &[String], units: SheetUnits) -> Option<Value> {
+    if hits.is_empty() && stock.unchecked.is_empty() {
+        return None;
+    }
+    let found = SimulateResult {
+        setup: setup.id.clone(),
+        issues: hits.iter().chain(stock.issues.iter().filter(|i| !super::manufacture_stock_check::holds(&i.kind))).cloned().collect(),
+        alerts: alerts_of(&[], hits, &stock.unchecked, left_out, &[]),
+        unchecked: stock.unchecked.clone(),
+        unchecked_whole: true,
+        ..SimulateResult::default()
+    };
+    on_screen(cmd, found, units).ok()
+}
+
 /// `cam.simulate`, asking `cancel` between pieces of work.
 fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.simulate";
@@ -1117,6 +1135,11 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock = stock_issues(s, &setup, &shared, w, units);
     let stock_hits = worst_first(stock.holding().cloned().collect());
     clock.lap("stock check, in all");
+    if !(w.cancel)()
+        && let Some(found) = stock_found(CMD, &setup, &stock, &stock_hits, &left_out, units)
+    {
+        (w.progress)(OutputStep::Found(Box::new(found)));
+    }
     let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
     unchecked.extend(finding_holds(&setup, &shared, units));
@@ -1639,6 +1662,9 @@ pub enum OutputStep {
     /// Checking operation `operation` (named), the `done + 1`th of `of`, against the part and
     /// fixtures.
     Part { done: usize, of: usize, operation: String },
+    /// What `cam.simulate` has found in the stock, in the shape of its answer, said before the part
+    /// is checked. The answer holds it all again.
+    Found(Box<Value>),
     /// Writing the program and its sheet. Said just before a stop is asked for the last time: one
     /// asked for before this was said writes nothing, so a window that hasn't heard it may say so
     /// without waiting for the answer.

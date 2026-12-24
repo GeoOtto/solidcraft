@@ -127,6 +127,9 @@ pub(crate) struct Checked {
     /// It ran to its end. One that was stopped or failed found nothing either way, and a post
     /// never takes it as checked (Verify Vera, 2026-12-22).
     pub(crate) finished: bool,
+    /// Only what a check still running has found so far (the stock's hits, while the part is
+    /// checked). It never counts as a check of the design ([`is_current`]).
+    pub(crate) so_far: bool,
 }
 
 /// What a check could not check: never shown as clear (Verify Vera on #575).
@@ -182,6 +185,8 @@ pub(crate) struct Running {
     done: mpsc::Receiver<Result<Value, String>>,
     /// What it is doing now, as the worker last said.
     step: Arc<Mutex<Option<OutputStep>>>,
+    /// What it has found so far ([`OutputStep::Found`]), until the window takes it.
+    found: Arc<Mutex<Option<Value>>>,
     /// A post has begun writing its files ([`OutputStep::Writing`]).
     writing: Arc<AtomicBool>,
     /// The worker's work, followed to its end after the window has let it go.
@@ -228,7 +233,7 @@ pub(crate) fn step_words(step: &OutputStep) -> String {
             tr!("manufacture.output.step_part", operation = operation, number = &done.saturating_add(1).min(*of).to_string(), count = &of.to_string())
                 .to_string()
         }
-        OutputStep::Writing => String::new(),
+        OutputStep::Found(_) | OutputStep::Writing => String::new(),
     }
 }
 
@@ -559,11 +564,19 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
         let worker_stop = stop.clone();
         let step = Arc::new(Mutex::new(None));
         let worker_step = step.clone();
+        let found = Arc::new(Mutex::new(None));
+        let worker_found = found.clone();
         let writing = Arc::new(AtomicBool::new(false));
         let worker_writing = writing.clone();
         let name = if command == "cam.post" { "post program" } else { "simulate setup" };
         let worker = std::thread::Builder::new().name(name.into()).spawn(move || {
             let said = |s: OutputStep| {
+                if let OutputStep::Found(so_far) = s {
+                    if let Ok(mut found) = worker_found.lock() {
+                        *found = Some(*so_far);
+                    }
+                    return;
+                }
                 if s == OutputStep::Writing {
                     worker_writing.store(true, Ordering::SeqCst);
                 }
@@ -577,7 +590,7 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
             let _ = tx.send(answer.map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
-            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step, writing, work }));
+            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step, found, writing, work }));
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -631,7 +644,11 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
     // it stands for: its own and `also_at`'s.
     list.iter()
         .flat_map(|i| {
-            let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture"));
+            let kind = i.get("kind").and_then(Value::as_str);
+            let may = i.get("may_touch").and_then(Value::as_bool).unwrap_or(false);
+            // The holder or a rapid sure to go into the stock is as red here as in the list.
+            let red = matches!(kind, Some("gouge" | "part_collision" | "fixture"))
+                || (!may && matches!(kind, Some("rapid_into_stock" | "holder_hits_stock")));
             let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
             let moves = i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok());
             let mut places: Vec<Option<usize>> = moves.map(Some).collect();
@@ -718,6 +735,11 @@ pub(crate) fn marks_holding(marks: &[PlayMark], checked: &Toolpaths, now: &Toolp
 /// `every`: Preferences' "check every operation"; a check that left some out is not current once
 /// it is on.
 pub(crate) fn is_current(done: &Checked, setup: &str, at: Revision, now: &Toolpaths, every: bool) -> bool {
+    !done.so_far && still_holds(done, setup, at, now, every)
+}
+
+/// Whether what `done` found, all of it or so far, is of `setup` as it is now.
+fn still_holds(done: &Checked, setup: &str, at: Revision, now: &Toolpaths, every: bool) -> bool {
     done.setup == setup && done.revision == at && (done.every || !every) && same_toolpaths(&done.toolpaths, now)
 }
 
@@ -779,12 +801,46 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
     let reasons = left.reasons();
     let outcome = outcome_of(setup, "cam.simulate", answer);
     let marked_on = fingerprint(&end);
-    app.manufacture_actions.check.done =
-        Some(Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks: marks.clone(), marked_on, left, every, finished: ok });
+    app.manufacture_actions.check.done = Some(Checked {
+        setup: setup.into(),
+        revision: at,
+        toolpaths,
+        outcome,
+        problems,
+        marks: marks.clone(),
+        marked_on,
+        left,
+        every,
+        finished: ok,
+        so_far: false,
+    });
     // A check that failed found nothing either way: the playback keeps saying "Not checked".
     if ok {
         crate::manufacture_playback_view::set_marks(app, ctx, setup, marks, reasons);
     }
+}
+
+/// What the check running now has found so far goes on the rows, in the list and on the playback's
+/// timeline at once; it stays "being checked" until its answer takes this one's place.
+fn checked_so_far(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(started) = app.manufacture_actions.check.running.as_ref() else { return };
+    let Some(found) = started.run.found.lock().ok().and_then(|mut f| f.take()) else { return };
+    let (setup, at, start, every) = (started.run.setup.clone(), started.revision, started.toolpaths.clone(), started.every);
+    if at != revision(app) {
+        return;
+    }
+    checked(app, ctx, &setup, at, (&start, every), Ok(found));
+    let left = LeftUnchecked { operations: Vec::new(), all: Some(tr!("ui.cam.check_running").to_string()) };
+    left_so_far(app, ctx, left, true);
+}
+
+/// Says why what the last check found is not all there is to find: in the tree and on the
+/// playback. `so_far`: its check is still running.
+fn left_so_far(app: &mut SolveApp, ctx: &egui::Context, left: LeftUnchecked, so_far: bool) {
+    let Some(d) = app.manufacture_actions.check.done.as_mut() else { return };
+    let (setup, marks, reasons) = (d.setup.clone(), d.marks.clone(), left.reasons());
+    (d.left, d.finished, d.so_far) = (left, false, so_far);
+    crate::manufacture_playback_view::set_marks(app, ctx, &setup, marks, reasons);
 }
 
 /// Starts the check of `setup` on the design as it is now (Simulate, Check now, or the quiet
@@ -849,6 +905,7 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     {
         checked(app, ctx, &started.run.setup, started.revision, (&started.toolpaths, started.every), answer);
     }
+    checked_so_far(app, ctx);
     // A toolpath made again with no edit to the design (a library on the shared drive changed):
     // that operation's marks are taken off the timeline until the next check.
     let c = &mut app.manufacture_actions.check;
@@ -907,8 +964,9 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     }
 }
 
-/// Stop pressed on the background check: it ends, and starts again only after the next change.
-pub(crate) fn check_stopped(app: &mut SolveApp) {
+/// Stop pressed on the background check: it ends, and starts again only after the next change. What
+/// it had found by then stays.
+pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let at = revision(app);
     let c = &mut app.manufacture_actions.check;
     let Some(started) = c.running.take() else { return };
@@ -918,8 +976,24 @@ pub(crate) fn check_stopped(app: &mut SolveApp) {
     let toolpaths = c.now.clone();
     let marked_on = fingerprint(&toolpaths);
     let left = LeftUnchecked { operations: Vec::new(), all: Some(outcome.text.clone()) };
-    c.done =
-        Some(Checked { setup, revision: at, toolpaths, outcome, problems: Vec::new(), marks: Vec::new(), marked_on, left, every, finished: false });
+    if let Some(d) = c.done.as_mut().filter(|d| d.so_far && still_holds(d, &setup, at, &toolpaths, every)) {
+        d.outcome.text = outcome.text;
+        left_so_far(app, ctx, left, false);
+        return;
+    }
+    c.done = Some(Checked {
+        setup,
+        revision: at,
+        toolpaths,
+        outcome,
+        problems: Vec::new(),
+        marks: Vec::new(),
+        marked_on,
+        left,
+        every,
+        finished: false,
+        so_far: false,
+    });
 }
 
 /// Where the background check stands on one operation, for its mark in the tree (George,
@@ -947,6 +1021,9 @@ pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
         let n = d.problems.iter().find(|(o, _)| o == operation).map_or(0, |(_, n)| *n);
         if n > 0 {
             return OpCheck::Problems(n);
+        }
+        if d.so_far {
+            return if c.running.is_some() { OpCheck::Checking } else { OpCheck::NotChecked };
         }
         // Green means checked, not just nothing found (Verify Vera on #575): a check that was
         // stopped or could not run, or that left this operation (or something of no one
@@ -1059,7 +1136,7 @@ pub(crate) fn running_words(r: &Running, setup: &str) -> String {
     }
     let doing = if r.command == "cam.post" { tr!("manufacture.output.posting") } else { tr!("manufacture.output.simulating") };
     match step {
-        Some(OutputStep::Writing) | None => doing.to_string(),
+        Some(OutputStep::Found(_) | OutputStep::Writing) | None => doing.to_string(),
         Some(s) => format!("{doing} {}", step_words(&s)),
     }
 }
@@ -1227,7 +1304,7 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
             ui_kit::status_line(ui, &words, ui_kit::StatusTone::Dim);
         });
         if stop {
-            check_stopped(app);
+            check_stopped(app, ui.ctx());
         }
         return;
     }
@@ -1345,9 +1422,12 @@ impl<'a> Found<'a> {
 }
 
 /// Everything the background check and the last Post found in `setup`, each thing once: a post
-/// that carried the check's lines says them once.
+/// that carried the check's lines says them once. A check still running gives what it has so far.
 fn found<'a>(app: &'a SolveApp, setup: &str) -> [Found<'a>; 2] {
-    let checked = checked_now(app, setup);
+    let c = &app.manufacture_actions.check;
+    let every = app.preferences.cam_check_every_operation;
+    let so_far = || c.done.as_ref().filter(|d| d.so_far && still_holds(d, setup, revision(app), &c.now, every)).map(|d| &d.outcome);
+    let checked = checked_now(app, setup).or_else(so_far);
     let last = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup);
     [checked.map(|o| Found::new(o, None)), last.map(|o| Found::new(o, checked))].map(Option::unwrap_or_default)
 }
