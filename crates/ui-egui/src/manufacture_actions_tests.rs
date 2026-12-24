@@ -265,7 +265,15 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         } else {
             drop(tx);
         }
-        Running { setup: "s".into(), command: "cam.post".into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }
+        Running {
+            setup: "s".into(),
+            command: "cam.post".into(),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+            writing: Arc::default(),
+            work: Work::new("a test's".into()),
+        }
     };
     let mut state =
         State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))), ..State::default() };
@@ -287,6 +295,8 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
             step: Arc::default(),
+            writing: Arc::default(),
+            work: Work::new("a test's".into()),
         }),
         ..State::default()
     };
@@ -299,7 +309,9 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
 /// A run of `command` on setup "s" that has not answered, the worker's end kept.
 fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, String>>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    (Running { setup: "s".into(), command: command.into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }, tx)
+    let stop = Arc::new(AtomicBool::new(false));
+    let work = Work::new("a test's".into());
+    (Running { setup: "s".into(), command: command.into(), stop, done: rx, step: Arc::default(), writing: Arc::default(), work }, tx)
 }
 
 #[test]
@@ -320,27 +332,31 @@ fn the_running_line_says_which_operation_the_part_check_is_on() {
 }
 
 #[test]
-fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer() {
+fn a_stopped_simulation_or_post_lets_go_at_once_but_for_a_post_already_writing() {
     crate::i18n::install();
-    let (r, _tx) = waiting("cam.simulate");
-    let stop = r.stop.clone();
-    let mut state = State { last: None, running: Some(r), ..State::default() };
-    stop_pressed(&mut state);
-    assert!(stop.load(Ordering::Relaxed), "the worker is told to stop");
-    assert!(state.running.is_none(), "the window is free at once");
-    let last = state.last.unwrap();
-    assert_eq!((last.tone, last.text.as_str()), (Tone::Warning, &*tr!("manufacture.output.stopped")));
-    // A post: only its answer says whether anything was written, so it is waited for, and the
-    // line names the check it waits on.
+    for (command, words) in [("cam.simulate", tr!("manufacture.output.stopped")), ("cam.post", tr!("manufacture.output.post_stopped"))] {
+        let (r, _tx) = waiting(command);
+        let stop = r.stop.clone();
+        *r.step.lock().unwrap() = Some(OutputStep::Part { done: 0, of: 2, operation: "Pocket 1".into() });
+        let mut state = State { last: None, running: Some(r), ..State::default() };
+        stop_pressed(&mut state);
+        assert!(stop.load(Ordering::SeqCst), "{command}: the worker is told to stop");
+        assert!(state.running.is_none(), "{command}: the window is free at once, the worker still in a long step");
+        assert_eq!(state.last.unwrap().text, *words);
+    }
+    // A post that says it is writing may have written: only its answer says what.
     let (r, tx) = waiting("cam.post");
-    *r.step.lock().unwrap() = Some(OutputStep::Part { done: 0, of: 2, operation: "Pocket 1".into() });
+    r.writing.store(true, Ordering::SeqCst);
+    *r.step.lock().unwrap() = Some(OutputStep::Writing);
+    assert_eq!(running_words(&r, "s"), tr!("manufacture.output.posting"));
     let mut state = State { last: None, running: Some(r), ..State::default() };
     stop_pressed(&mut state);
     let r = state.running.as_ref().unwrap();
-    assert!(r.stopping() && running_words(r, "s").contains("Pocket 1"), "{}", running_words(r, "s"));
-    tx.send(Ok(json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"]}))).unwrap();
+    assert!(r.stopping() && running_words(r, "s") == tr!("manufacture.output.stopping"));
+    tx.send(Ok(json!({"program": "/tmp/p.nc", "sheet": "/tmp/s.json"}))).unwrap();
     tick(&mut state);
-    assert!(state.running.is_none() && state.last.unwrap().held);
+    let last = state.last.unwrap();
+    assert!(state.running.is_none() && !last.held && last.text.contains("p.nc"), "{}", last.text);
 }
 
 /// The buttons' and Stop's state as assistive technology reports them: (label, enabled).
@@ -377,6 +393,42 @@ fn with_several_setups_and_none_picked_the_buttons_stay_greyed_and_a_run_keeps_i
     let seen = buttons(&mut h.app, None);
     assert!(seen.contains(&(stop, true)), "{seen:?}");
     assert!(seen.contains(&(simulate, false)), "{seen:?}");
+}
+
+#[test]
+fn while_a_simulation_is_open_the_simulate_button_is_the_way_out_of_it() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let (simulate, exit) = (tr!("manufacture.output.simulate").to_string(), tr!("ui.cam.playback_close").to_string());
+    // One frame of the buttons, with `events`: the first two buttons' words and places.
+    let frame = |app: &mut SolveApp, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
+        ctx.enable_accesskit();
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| super::buttons(app, ui, None));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+        let place = |r: egui::accesskit::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 as f32, r.y0 as f32), egui::pos2(r.x1 as f32, r.y1 as f32));
+        let buttons = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button);
+        buttons.filter_map(|(_, n)| Some((n.label()?.to_string(), place(n.bounds()?)))).collect()
+    };
+    let shut = frame(&mut h.app, vec![]);
+    assert_eq!(shut[0].0, simulate, "{shut:?}");
+    crate::manufacture_playback_view::start(&ctx, "s", None);
+    // With no setup picked any more it still leads out.
+    let open = frame(&mut h.app, vec![]);
+    assert_eq!(open[0].0, exit, "{open:?}");
+    assert!(!open.iter().any(|(words, _)| *words == simulate), "{open:?}");
+    assert_eq!((open[0].1, &open[1]), (shut[0].1, &shut[1]), "nothing moves");
+    let at = open[0].1.center();
+    let press =
+        |pressed: bool| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut h.app, vec![egui::Event::PointerMoved(at)]);
+    frame(&mut h.app, vec![press(true)]);
+    frame(&mut h.app, vec![press(false)]);
+    assert!(!crate::manufacture_playback_view::active(&ctx));
+    assert_eq!(frame(&mut h.app, vec![]), shut);
 }
 
 #[test]

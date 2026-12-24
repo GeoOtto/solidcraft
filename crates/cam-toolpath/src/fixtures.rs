@@ -33,15 +33,19 @@ use solidcraft_kernel_api::regions::Regions;
 
 use solidcraft_math::prelude::*;
 
-use crate::ToolpathError;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::probe::Obstacle;
 use crate::resolve;
+use crate::{Loop2, ToolpathError, Vec2};
 
 /// How far the tool is kept from a fixture's material when nothing sets it (mm): the shop's
 /// default, .100" both ways ([`FixtureAvoid::DEFAULT`]; George, 2026-12-16: "Let's default to
 /// .1in"). It was a fixed 1.0 mm before the setting.
 pub const FIXTURE_CLEARANCE: f64 = FixtureAvoid::DEFAULT.radial;
+
+/// The radius of the disc a hole's tool centers are checked in when they all lie on its axis
+/// (a drill): a point, made a region (mm).
+pub(crate) const HOLE_CENTRE: f64 = 0.01;
 
 /// How much wider than the true fixture material a section may be read (mm).
 pub const FIXTURE_SECTION_TOL: f64 = 0.05;
@@ -68,6 +72,11 @@ pub trait Fixtures {
     /// left out of [`Fixtures::section`] and [`Fixtures::names`] altogether.
     fn avoid(&self) -> FixtureAvoid {
         FixtureAvoid::DEFAULT
+    }
+    /// What to call the piece of fixture `name` that is within `reach` of `at` somewhere in the
+    /// heights `low..=high`: a vise's parallels or jaw, not only the vise. `None`: `name` will do.
+    fn piece(&self, _name: &str, _at: Vec2, _reach: f64, _low: f64, _high: f64) -> Option<String> {
+        None
     }
     /// The fixtures the operation ignores, as [`Fixtures`] of their own (their `unchecked`: those
     /// that could not be read): cuts are not kept off them, links still go over or past them.
@@ -253,6 +262,9 @@ impl Fixtures for Surroundings<'_> {
     fn avoid(&self) -> FixtureAvoid {
         self.fixtures.map_or(FixtureAvoid::DEFAULT, |f| f.avoid())
     }
+    fn piece(&self, name: &str, at: Vec2, reach: f64, low: f64, high: f64) -> Option<String> {
+        self.fixtures.and_then(|f| f.piece(name, at, reach, low, high))
+    }
     fn ignored(&self) -> Option<&dyn Fixtures> {
         self.fixtures.and_then(|f| f.ignored())
     }
@@ -330,6 +342,22 @@ fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
     // Those the operation ignores too: its cuts are not kept off them, its links go over them.
     let ignored = fixtures.ignored().and_then(clear_height);
     over.into_iter().chain(parts).chain(ignored).reduce(f64::max)
+}
+
+/// Each fixture in the way called by the piece of it that is there, a vise's parallels or jaw,
+/// in place of its id in the setup ([`Fixtures::piece`]).
+pub fn call_by_piece(findings: &mut [Finding], fixtures: &dyn Fixtures, tool: &Tool) {
+    let ids = fixtures.names();
+    let reach = Column::of(tool).bands.iter().map(|b| b.radius).fold(0.0, f64::max) + avoid_of(fixtures).radial;
+    for f in findings {
+        let [x, y, z] = f.at;
+        if let FindingKind::FixtureBlocked { fixture, .. } = &mut f.kind
+            && ids.contains(fixture)
+            && let Some(piece) = fixtures.piece(fixture, Vec2::new(x, y), reach, z, f64::INFINITY)
+        {
+            *fixture = piece;
+        }
+    }
 }
 
 /// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the
@@ -471,6 +499,59 @@ impl<'a> KeepOut<'a> {
         }
     }
 
+    /// This keep-out with no distance kept off: where the tool itself touches a fixture.
+    pub fn touching(&self) -> KeepOut<'a> {
+        KeepOut {
+            fixtures: self.fixtures,
+            column: self.column.clone(),
+            part_column: self.part_column.clone(),
+            tool: self.tool.clone(),
+            retract: self.retract,
+            margin: 0.0,
+            axial: 0.0,
+            named: BTreeSet::new(),
+        }
+    }
+
+    /// The distance kept off the sides of the fixtures (mm).
+    #[must_use]
+    pub fn kept_off(&self) -> f64 {
+        self.margin
+    }
+
+    /// What to call the piece of fixture `name` the tool meets with its tip at `z` over `at`.
+    #[must_use]
+    pub fn piece(&self, name: String, at: Vec2, z: f64) -> String {
+        let top = self.retract.max(z);
+        let met = |b: &Band| self.fixtures.piece(&name, at, b.radius + self.margin, z + b.low, top + b.high);
+        self.column.bands.iter().find_map(met).unwrap_or(name)
+    }
+
+    /// The first fixture that comes within the distance kept off of what of the tool is over
+    /// `over`, with its tip at `z` or on the way down to it at `at`. Under `over` a drill is in its
+    /// own hole, and how near a jaw stands outside the wall doesn't matter.
+    ///
+    /// # Errors
+    /// As [`KeepOut::at`].
+    pub fn near_over<K: Regions>(&self, kernel: &K, at: Vec2, z: f64, over: f64) -> Result<Option<String>, ToolpathError> {
+        let area = [Region2 { outer: Loop2::circle(at, HOLE_CENTRE), holes: Vec::new() }];
+        for band in &self.column.bands {
+            let (low, high) = ((z + band.low).max(over), self.retract.max(z) + band.high);
+            if !(low.is_finite() && high.is_finite()) || high <= low {
+                continue;
+            }
+            for (name, region) in self.fixtures.section(low, high, FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
+                let grown = offset_regions(kernel, &[region], band.radius + self.margin)?;
+                let taken = kernel.region_boolean(&area, &grown, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+                if !taken.is_empty() {
+                    let piece = self.fixtures.piece(&name, at, band.radius + self.margin, low, high);
+                    return Ok(Some(piece.unwrap_or(name)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// `clearance` raised, where needed, above the tallest fixture plus the axial avoid distance.
     pub fn clearance_over(fixtures: &dyn Fixtures, clearance: f64) -> f64 {
         clear_height(fixtures).map_or(clearance, |over| clearance.max(over))
@@ -482,7 +563,15 @@ impl<'a> KeepOut<'a> {
     /// # Errors
     /// As [`KeepOut::at`].
     pub fn blocking<K: Regions>(&self, kernel: &K, area: &[Region2], z: f64) -> Result<Option<String>, ToolpathError> {
+        self.blocking_among(kernel, area, z, None)
+    }
+
+    /// [`Self::blocking`] asking only about the fixtures of these `names`.
+    pub fn blocking_among<K: Regions>(&self, kernel: &K, area: &[Region2], z: f64, names: Option<&[&str]>) -> Result<Option<String>, ToolpathError> {
         for (name, k) in self.at(kernel, z)? {
+            if names.is_some_and(|n| !n.contains(&name.as_str())) {
+                continue;
+            }
             let taken = kernel.region_boolean(area, &k, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
             if !taken.is_empty() {
                 return Ok(Some(name));
