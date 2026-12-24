@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use solidcraft_engine::cmd::manufacture_clear_top::{ClearAsk, begin_clear_heights};
 use solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made;
 use solidcraft_engine::doc::Document;
-use solidcraft_engine::schema::manufacture_toolpath::{ClearHeights, Highest, StandsHighest, StockRead};
+use solidcraft_engine::schema::manufacture_toolpath::{ClearHeights, Highest, NotRead, StandsHighest, StockRead};
 
 use crate::{SolveApp, length_input};
 
@@ -161,13 +161,23 @@ pub(crate) fn below(doc: &Document, at: f64, over: &Highest) -> Option<String> {
     (short > SAME).then(|| tr!("ui.cam_op_height_below", thing = &thing(over), by = &length_input::shown(doc, short)).to_string())
 }
 
-/// The line for what the heights leave out, and why (its hover).
-pub(crate) fn unread(c: &ClearHeights) -> Option<(String, String)> {
-    if c.unread.is_empty() {
-        return None;
+/// The lines for what the heights leave out and for what they are over at a guessed place, each
+/// with why (its hover).
+pub(crate) fn unsure(c: &ClearHeights) -> Vec<(String, String)> {
+    let named = |which: &[NotRead]| {
+        let mut names: Vec<&str> = which.iter().map(|u| if u.name == "stock" { tr!("ui.cam_op_stands_stock") } else { u.name.as_str() }).collect();
+        names.dedup();
+        let why: Vec<String> = which.iter().map(|u| format!("{}: {}", u.name, u.why)).collect();
+        (names.join(", "), why.join("\n"))
+    };
+    let mut lines = Vec::new();
+    if !c.unread.is_empty() {
+        let (names, why) = named(&c.unread);
+        lines.push((tr!("ui.cam_op_heights_unread", names = &names).to_string(), why));
     }
-    let mut names: Vec<&str> = c.unread.iter().map(|u| if u.name == "stock" { tr!("ui.cam_op_stands_stock") } else { u.name.as_str() }).collect();
-    names.dedup();
-    let why: Vec<String> = c.unread.iter().map(|u| format!("{}: {}", u.name, u.why)).collect();
-    Some((tr!("ui.cam_op_heights_unread", names = &names.join(", ")).to_string(), why.join("\n")))
+    if !c.guessed.is_empty() {
+        let (names, why) = named(&c.guessed);
+        lines.push((tr!("ui.cam_op_heights_guessed", names = &names).to_string(), why));
+    }
+    lines
 }

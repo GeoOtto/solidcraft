@@ -188,6 +188,10 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        // Measured to the nearest face of the part, which in a thin floor or beside a wall is not
+        // the one the tool came in by: a plunge .750 in through a floor stood .250 from one, and
+        // was said as .250 deep (SurfCAM row 215).
+        K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. } => format!("at least {} deep", length_words(e.depth, units)),
         _ => format!("{} deep", length_words(e.depth, units)),
     };
     let into = match kind {
@@ -770,6 +774,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
+                FindingKind::LeftUncut { why, lengths } => format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units))),
                 // Work the toolpath left undone, in the words the setup sheet uses (Paul's 2-10865
                 // look-alike, 2026-12-19: a probe's left-out cycle read "a finding this version
                 // does not know").

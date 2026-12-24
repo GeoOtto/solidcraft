@@ -1796,6 +1796,23 @@ pub struct Frame {
     /// built with ([`GpuScene::ground_ao`]): under bodies drawn moved, where they are drawn.
     /// `None`: the model scene's.
     pub ground: Option<GroundAo>,
+    /// A CAM playback's tool, machine and stock; `None`: none.
+    pub play: Option<PlayLayer>,
+}
+
+/// What a CAM playback draws in the model: two scenes of its own, so that a frame of it builds
+/// and uploads the tool alone, and a new stock now and then, never the model.
+#[derive(Clone)]
+pub struct PlayLayer {
+    /// The tool, opaque, in [`GpuScene::tris`], and the machine, see-through, in
+    /// [`GpuScene::trans`]. The model hides them, and the tool hides what is behind it: the
+    /// stock's skin and the lines on top (a toolpath, the stock's edges) too.
+    pub tool_key: u64,
+    pub tool_slot: SceneSlot,
+    /// The stock as cut so far: its faces in [`GpuScene::skin`] and its edges in
+    /// [`GpuScene::overlay`]. Where it is in front of the tool it tints it.
+    pub stock_key: u64,
+    pub stock_slot: SceneSlot,
 }
 
 /// The bodies a component's Move triad drags: a scene of their own, built once where the drag
@@ -3689,6 +3706,19 @@ impl Batches {
 /// above it.
 const STENCIL_BASE: u32 = 128;
 
+/// The stencil where a playback's tool is the nearest opaque thing ([`Renderer::play_tool`]): not
+/// zero, which a frame starts from, and far from [`STENCIL_BASE`], round which a section counts.
+const PLAY_MARK: u32 = 1;
+
+/// The pipelines of what the model draws through everything, each as two that share the screen
+/// out by [`PLAY_MARK`]: where the playback's tool is not, as ever; where it is, only in front of
+/// it.
+struct Around {
+    skin: [wgpu::RenderPipeline; 2],
+    overlay: [wgpu::RenderPipeline; 2],
+    dashed: [wgpu::RenderPipeline; 2],
+}
+
 /// The section's pipelines (see `Renderer::tri_cut`), drawn in this order. The cap shows where
 /// the view ray comes into what the section keeps (inside every plane) inside a body: where the
 /// faces past that point, on the view ray through the pixel, are left by the ray more often than
@@ -3802,6 +3832,10 @@ pub struct Renderer {
     xray: wgpu::RenderPipeline,
     /// The faces toward the eye of [`GpuScene::skin`], through everything.
     skin: wgpu::RenderPipeline,
+    /// A playback's tool, opaque, marking its pixels with [`PLAY_MARK`] where there is a stencil.
+    play_tool: wgpu::RenderPipeline,
+    /// None without a stencil: what is drawn through everything is then drawn over the tool too.
+    play_around: Option<Around>,
     /// A preview's opaque faces again, over the x-ray highlights, where they are nearest (depth
     /// test ≤ against their own depth, no depth write).
     preview_over: wgpu::RenderPipeline,
@@ -3931,6 +3965,8 @@ struct Picture {
     /// The dragged bodies use a separate scene so they can share uploads with this view's model.
     moving: Batches,
     moving_on: bool,
+    /// A CAM playback's scenes ([`PlayLayer`]); none while no playback is drawn.
+    play: Option<Play>,
     sketch: Batches,
     highlight: Batches,
     ground_ao_key: Option<(u64, u64, bool, u32, bool)>,
@@ -3958,6 +3994,13 @@ struct Picture {
     cached: Option<CachedPicture>,
     /// Drawn for a tile ([`Renderer::prepare_view`]): only ever shown from the offscreen frame.
     isolated: bool,
+}
+
+/// [`PlayLayer`]'s scenes on the GPU.
+#[derive(Default)]
+struct Play {
+    tool: Batches,
+    stock: Batches,
 }
 
 /// A supersampled frame: the scene drawn at a multiple of the viewport's pixels.
@@ -4921,6 +4964,36 @@ impl Renderer {
                 pipeline("sc_guide_lines", "vs_line", "fs_line_all", line_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha),
             )
         };
+        let play = || {
+            let stencil = |compare, pass_op, write_mask| {
+                let face =
+                    wgpu::StencilFaceState { compare, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op };
+                wgpu::StencilState { front: face, back: face, read_mask: 0xff, write_mask }
+            };
+            let has_stencil = t.depth.is_some_and(|f| f.has_stencil_aspect());
+            let marked = opaque().map(|d| match has_stencil {
+                true => wgpu::DepthStencilState { stencil: stencil(wgpu::CompareFunction::Always, wgpu::StencilOperation::Replace, 0xff), ..d },
+                false => d,
+            });
+            let tool = pipeline("sc_play_tool", "vs_tri", "fs_tri_all", tri_layout(), marked, None);
+            let around = has_stencil.then(|| {
+                let side = |mark, compare| {
+                    depth(compare, false).map(|d| wgpu::DepthStencilState { stencil: stencil(mark, wgpu::StencilOperation::Keep, 0), ..d })
+                };
+                let sides = || {
+                    [
+                        side(wgpu::CompareFunction::NotEqual, wgpu::CompareFunction::Always),
+                        side(wgpu::CompareFunction::Equal, wgpu::CompareFunction::LessEqual),
+                    ]
+                };
+                Around {
+                    skin: sides().map(|ds| one_side("sc_play_skin", "fs_tri_all", wgpu::Face::Back, ds)),
+                    overlay: sides().map(|ds| pipeline("sc_play_overlay", "vs_line", "fs_line_all", line_layout(), ds, alpha)),
+                    dashed: sides().map(|ds| pipeline("sc_play_dashed", "vs_line_dashed", "fs_line_dashed", line_layout(), ds, alpha)),
+                }
+            });
+            (tool, around)
+        };
         let cloud_pipes = || clouds::CloudPipes::new(device, &module, &bgl, t, depth(wgpu::CompareFunction::Less, true));
         let guide_trans = || pipeline("sc_guide_trans", "vs_tri", "fs_tri_all", tri_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha);
         // Each job on a thread of its own where the device allows it: D3D12 compiles every shader
@@ -4939,6 +5012,7 @@ impl Renderer {
             let lines = jobs.spawn(lines);
             let lines_all = jobs.spawn(lines_all);
             let guide_trans = jobs.spawn(guide_trans);
+            let play = jobs.spawn(play);
             let cloud_pipes = jobs.spawn(cloud_pipes);
             let image = jobs.spawn(image);
             let ao = jobs.spawn(ao);
@@ -5023,6 +5097,7 @@ impl Renderer {
             let (ink, ink_fractional, overlay, dashed, guide_line) = lines_all.join();
             let (ss_blit, copy_blit, ss_filter) = blits.join();
             let (depth_reset, section_stencil) = resets.join();
+            let (play_tool, play_around) = play.join();
             let (pbr, pbr_palette, pbr_instanced) = pbr.join();
             let oit = oit.join();
             environment.set(studio.join());
@@ -5116,6 +5191,8 @@ impl Renderer {
                 ink,
                 ink_fractional,
                 guide_trans: guide_trans.join(),
+                play_tool,
+                play_around,
                 guide_line,
                 uniform,
                 uniform_bgl: Group0 {
@@ -5596,6 +5673,7 @@ fn picture_key(cb: &Frame, temporal_occlusion: bool) -> u64 {
     effective_lod_px(cb, cfg!(target_arch = "wasm32")).map(f32::to_bits).hash(&mut h);
     cb.edge_px.to_bits().hash(&mut h);
     temporal_occlusion.hash(&mut h);
+    cb.play.as_ref().map(|p| (p.tool_key, p.stock_key)).hash(&mut h);
     // A drag's layer: the scene it holds and where it is drawn.
     match &cb.moving {
         Some(m) => {
@@ -5849,6 +5927,17 @@ impl Renderer {
         ));
 
         uploads.push(res.preview.take(device, queue, &res.uniform, &res.uniform_bgl, cb.pv_key, &cb.pv_slot, None, oit));
+        match &cb.play {
+            Some(layer) => {
+                let play = res.pic.play.get_or_insert_default();
+                for (batches, key, slot) in
+                    [(&mut play.tool, layer.tool_key, &layer.tool_slot), (&mut play.stock, layer.stock_key, &layer.stock_slot)]
+                {
+                    uploads.push(batches.take(device, queue, &res.uniform, &res.uniform_bgl, key, slot, None, oit));
+                }
+            }
+            None => res.pic.play = None,
+        }
         // A refused scene leaves the previous picture; a capture must not pass it off as the new one.
         res.refused_upload = uploads.into_iter().find_map(Result::err);
         // See-through surfaces are drawn without sorting where the device can (order-independent
@@ -6173,7 +6262,7 @@ impl Renderer {
         if phase == Phase::AfterSeeThrough {
             pass.set_bind_group(1, &res.access_bind, &[]);
             pass.set_bind_group(2, &res.ao.maps.bind, &[]);
-            Self::draw_over(res, pass, sk, h, pv, m, moving, &tris, &lines);
+            Self::draw_over(res, pass, sk, h, pv, m, moving, cb.product, &tris, &lines);
             return;
         }
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
@@ -6344,6 +6433,14 @@ impl Renderer {
         in_moving(pass, &|pass, mv| tris(pass, &res.pbr, &mv.pbr));
         block_class(pass, &res.pbr_palette, TriClass::Pbr);
         m.draw_instanced(pass, InstanceLook::Pbr, false, &res.pbr_instanced, &res.pbr_instanced, tally);
+        // A playback's machine and tool, over the opaque model and under what is see-through.
+        if let Some(play) = res.pic.play.as_ref().filter(|_| !cb.product) {
+            pass.set_bind_group(0, scene_bind(&play.tool, &res.bind), &[]);
+            tris(pass, &res.guide_trans, &play.tool.trans);
+            pass.set_stencil_reference(PLAY_MARK);
+            tris(pass, &res.play_tool, &play.tool.tris);
+            pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
+        }
         // Whole-body tints first, so a face or an edge highlighted over the body (in `h.tris`
         // and `h.lines`) keeps its own colour, as it did when the body's triangles were built
         // into the same list before them.
@@ -6556,7 +6653,7 @@ impl Renderer {
         tris(pass, &res.faded, &m.trans);
         block_class(pass, &res.faded, TriClass::Faded);
         see_through(pass, InstanceLook::Faded, &res.trans_instanced, m);
-        Self::draw_over(res, pass, sk, h, pv, m, moving, &tris, &lines);
+        Self::draw_over(res, pass, sk, h, pv, m, moving, cb.product, &tris, &lines);
     }
 
     /// What is drawn over the model's see-through surfaces.
@@ -6569,6 +6666,7 @@ impl Renderer {
         pv: &Batches,
         m: &Batches,
         moving: Option<&Batches>,
+        product: bool,
         tris: &dyn Fn(&mut wgpu::RenderPass<'static>, &wgpu::RenderPipeline, &Option<Batch>),
         lines: &dyn Fn(&mut wgpu::RenderPass<'static>, &wgpu::RenderPipeline, &Option<Batch>),
     ) {
@@ -6581,9 +6679,36 @@ impl Renderer {
         pass.set_bind_group(0, scene_bind(pv, &res.bind), &[]);
         tris(pass, &res.xray, &pv.xray);
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
-        tris(pass, &res.skin, &m.skin);
-        lines(pass, &res.overlay, &m.overlays);
-        lines(pass, &res.dashed, &m.dashed);
+        match res.pic.play.as_ref().filter(|_| !product) {
+            None => {
+                tris(pass, &res.skin, &m.skin);
+                lines(pass, &res.overlay, &m.overlays);
+                lines(pass, &res.dashed, &m.dashed);
+            }
+            // Through everything as ever, but beside the playback's tool, where only what is in
+            // front of it shows.
+            Some(play) => {
+                let around = res.play_around.as_ref();
+                pass.set_stencil_reference(PLAY_MARK);
+                let skins = |pass: &mut wgpu::RenderPass<'static>, b: &Option<Batch>| match around {
+                    Some(a) => a.skin.iter().for_each(|p| tris(pass, p, b)),
+                    None => tris(pass, &res.skin, b),
+                };
+                let over = |pass: &mut wgpu::RenderPass<'static>, b: &Option<Batch>| match around {
+                    Some(a) => a.overlay.iter().for_each(|p| lines(pass, p, b)),
+                    None => lines(pass, &res.overlay, b),
+                };
+                skins(pass, &m.skin);
+                over(pass, &m.overlays);
+                match around {
+                    Some(a) => a.dashed.iter().for_each(|p| lines(pass, p, &m.dashed)),
+                    None => lines(pass, &res.dashed, &m.dashed),
+                }
+                pass.set_bind_group(0, scene_bind(&play.stock, &res.bind), &[]);
+                skins(pass, &play.stock.skin);
+                over(pass, &play.stock.overlays);
+            }
+        }
         if let Some(mv) = moving {
             pass.set_bind_group(0, scene_bind(mv, &res.moving_bind), &[]);
             lines(pass, &res.overlay, &mv.overlays);
@@ -8146,6 +8271,7 @@ mod tests {
             moving: None,
             motions: Default::default(),
             ground: None,
+            play: None,
             outline: false,
             eye: [0.0; 4],
             ao_radius: 0.0,
@@ -8895,6 +9021,80 @@ mod glass_tests {
         }
     }
 
+    /// A playback's tool is hidden by a body in front of it, tinted by the stock in front of it,
+    /// and hides the stock and the lines behind it, though those show through a body as ever.
+    /// Skipped without a GPU.
+    #[test]
+    fn a_playbacks_tool_is_drawn_at_its_own_depth() {
+        const YELLOW: [u8; 4] = [255, 200, 0, 90];
+        let square = |sc: &mut GpuScene, z: f32, colour: [u8; 4], skin: bool| {
+            let c = sc.color(colour);
+            for [x, y] in [[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]] {
+                if skin { sc.skin_tri([x, y, z], [0.0, 0.0, 1.0], c) } else { sc.tri([x, y, z], [0.0; 3], c) }
+            }
+        };
+        let slot = |sc: GpuScene| -> SceneSlot { Arc::new(Mutex::new(Some(sc))) };
+        let Ok((_, device, queue)) = crate::open_headless(crate::test_env::policy()) else {
+            crate::test_env::skip_unless_required(crate::test_env::required(), &"no GPU adapter");
+            return;
+        };
+        let depth = crate::depth_format(&device, true);
+        let target = GpuTarget { format: wgpu::TextureFormat::Rgba8Unorm, depth: Some(depth), samples: 1, tess: false, oit: false, edges: false };
+        let mut r = Renderer::new(&device, target, None);
+        let mut key = 0;
+        // With a see-through body beside them the frame is drawn in several passes, not one.
+        for (own, beside) in [(true, false), (true, true), (false, false), (false, true)] {
+            // The middle pixel with what is at each height, the eye looking down from +z.
+            let mut pixel = |body: Option<f32>, tool: Option<f32>, stock: Option<f32>, line: Option<f32>| -> [u8; 4] {
+                let (mut model, mut tools, mut stocks) = (GpuScene::default(), GpuScene::default(), GpuScene::default());
+                if let Some(z) = body {
+                    square(&mut model, z, [128, 128, 128, 255], false);
+                }
+                if let Some(z) = tool {
+                    square(&mut tools, z, [0, 0, 255, 255], false);
+                }
+                // The still stock and a toolpath are the model's, the played stock the playback's.
+                let held = if own { &mut stocks } else { &mut model };
+                if let Some(z) = stock {
+                    square(held, z, YELLOW, true);
+                }
+                if let Some(z) = line {
+                    let red = held.color([255, 0, 0, 255]);
+                    held.line([-9.0, 0.0, z], [9.0, 0.0, z], red, 8.0, true);
+                }
+                if beside {
+                    let c = model.color([0, 255, 0, 90]);
+                    for [x, y] in [[-9.0, -9.0], [-7.0, -9.0], [-9.0, -7.0]] {
+                        model.glass_tri([x, y, 0.0], [0.0, 0.0, 1.0], c);
+                    }
+                }
+                let mut frame = test_frame(model, 1.0);
+                frame.view_proj = [[0.1, 0.0, 0.0, 0.0], [0.0, 0.1, 0.0, 0.0], [0.0, 0.0, -0.01, 0.0], [0.0, 0.0, 0.5, 1.0]];
+                key += 1;
+                frame.key = key;
+                frame.play = Some(super::PlayLayer { tool_key: key, tool_slot: slot(tools), stock_key: key, stock_slot: slot(stocks) });
+                let picture = render_frame(&mut r, &device, &queue, &frame, true);
+                let at = (32 * 64 + 32) * 4;
+                picture[at..at + 4].try_into().unwrap()
+            };
+            let case = format!("the playback's own stock {own}, a see-through body beside {beside}");
+            let tool = pixel(None, Some(0.0), None, None);
+            assert_eq!(tool, [0, 0, 255, 255], "the tool is opaque ({case})");
+            let body = pixel(Some(10.0), None, None, None);
+            assert_eq!(pixel(Some(10.0), Some(0.0), None, None), body, "a body in front hides the tool ({case})");
+            assert_eq!(pixel(Some(-10.0), Some(0.0), None, None), tool, "the tool hides a body behind it ({case})");
+            let p = pixel(None, Some(0.0), Some(10.0), None);
+            assert!(p[0] > 60 && p[2] > 120, "the stock in front tints the tool: {p:?} ({case})");
+            assert_eq!(pixel(None, Some(0.0), Some(-10.0), None), tool, "the tool hides the stock behind it ({case})");
+            assert_eq!(pixel(None, Some(0.0), None, Some(-10.0)), tool, "and a line behind it ({case})");
+            let p = pixel(None, Some(0.0), None, Some(10.0));
+            assert!(p[0] > 200 && p[2] < 60, "a line in front of the tool shows: {p:?} ({case})");
+            assert_ne!(pixel(Some(10.0), None, Some(0.0), None), body, "the stock still shows through a body ({case})");
+            let p = pixel(Some(10.0), None, None, Some(0.0));
+            assert!(p[0] > 200 && p[2] < 60, "and so does a line: {p:?} ({case})");
+        }
+    }
+
     /// A dashed line has gaps, the same dashes however large the model is drawn, and shows
     /// through a body in front of it. Skipped without a GPU.
     #[test]
@@ -9341,6 +9541,7 @@ mod glass_tests {
             moving: None,
             motions: Default::default(),
             ground: None,
+            play: None,
         };
         let texture = |format, usage, sample_count| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -9540,6 +9741,7 @@ mod glass_tests {
             moving: None,
             motions: Default::default(),
             ground: None,
+            play: None,
             outline: false,
             eye: [0.0, 0.0, 100.0, 0.0],
             ao_radius: 0.0,

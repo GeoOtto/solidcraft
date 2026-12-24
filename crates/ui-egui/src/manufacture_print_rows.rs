@@ -38,8 +38,7 @@ use crate::{SolveApp, ui_kit};
 
 #[path = "manufacture_print_list.rs"]
 mod list;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use list::tag_colour;
+pub(crate) use list::{state_colour, tag_colour};
 
 /// The ribbon command this file answers.
 pub const PRINT_ROWS: &str = "print.rows";
@@ -348,9 +347,18 @@ pub(crate) fn keep_print_pdf(app: &SolveApp, plane: u64, path: String) {
 }
 
 /// The (plane, balloon) under the pointer in the list or on the print beside it.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn row_under_pointer(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.row.or(k.linked)))
+}
+
+/// Whether "Point at face" waits for a face of the model.
+pub(crate) fn pointing(app: &SolveApp) -> bool {
+    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && k.pointing.is_some()))
+}
+
+/// The (plane, balloon) whose line is open in the list.
+pub(crate) fn row_open(app: &SolveApp) -> Option<(u64, u64)> {
+    CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.open))
 }
 
 /// Reads a print in the unit a person picked.
@@ -677,7 +685,14 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
         card.hovered.clear();
         card.row = None;
     }
-    // The print beside the list, its tags linked both ways with the rows.
+    // The callouts on the part, linked both ways with the rows, then the print beside the list.
+    let mut linked = crate::manufacture_print_dims::hovered();
+    if let Some(row) = crate::manufacture_print_dims::clicked() {
+        card.print = Some(row.0);
+        card.scroll_to = Some(row);
+        crate::panel_runtime::bring_to_front(app, "print-callouts");
+        ctx.request_repaint();
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let prints = card.reply.as_ref().ok().and_then(|r| r["prints"].as_array().cloned()).unwrap_or_default();
@@ -688,20 +703,12 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
             // Its row is in the list, which may be behind another tab.
             crate::panel_runtime::bring_to_front(app, "print-callouts");
         }
-        let mut linked = from_print.hovered.or(from_print.clicked);
-        // The print laid over the part, linked the same way.
-        if let Some((row, clicked)) = crate::manufacture_print_on_part::hovered() {
-            linked = linked.or(Some(row));
-            if clicked {
-                card.print = Some(row.0);
-                card.scroll_to = Some(row);
-            }
-        }
-        if linked != card.linked {
-            ctx.request_repaint();
-        }
-        card.linked = linked;
+        linked = from_print.hovered.or(from_print.clicked).or(linked);
     }
+    if linked != card.linked {
+        ctx.request_repaint();
+    }
+    card.linked = linked;
     if !card.hovered.is_empty() {
         ctx.request_repaint();
     }

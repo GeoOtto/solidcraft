@@ -3670,6 +3670,16 @@ impl Body {
         crate::profile::timed(crate::profile::Kind::Tessellate, "mesh", || self.mesh_untimed(t))
     }
 
+    /// [`Body::mesh`], ended soon after the [`crate::Stop`] this thread works within is stopped
+    /// ([`KernelError::Stopped`]; nothing is kept). For fine meshes of large parts, seconds of
+    /// work each. With no stop, [`Body::mesh`] itself.
+    pub fn mesh_stopping(&self, t: &MeshTolerance) -> Result<Mesh> {
+        let Some(token) = solidcraft_smlib::stop::token() else { return self.mesh(t) };
+        let asked = token.clone();
+        let made = solidcore_tess::stopping(std::sync::Arc::new(move || asked.is_cancelled()), || self.mesh(t));
+        if made.is_err() && token.is_cancelled() { Err(KernelError::Stopped("mesh cancelled".into())) } else { made }
+    }
+
     fn mesh_untimed(&self, t: &MeshTolerance) -> Result<Mesh> {
         if let Some(m) = &self.mesh {
             return Ok(m.to_mesh());
@@ -3845,7 +3855,12 @@ impl Body {
 
     /// The mesh of a plan this body made.
     fn mesh_of_made(&self, made: &MadePlan) -> Result<Mesh> {
-        self.flagged(made.plan.evaluate().0)
+        let mesh = made.plan.evaluate().0;
+        // Stopped part way it may lack faces: never handed out, nor kept.
+        if solidcore_tess::stopped() {
+            return Err(KernelError::Stopped("mesh cancelled".into()));
+        }
+        self.flagged(mesh)
     }
 
     /// The body meshed on the mesh path (solidcore-tess's `mesh`) to `spec`, with what it reported

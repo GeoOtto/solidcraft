@@ -786,7 +786,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             match miss {
                 JointMiss::PastEnd { by } => format!("{fixture}: joined past the end of the stock, its jaws are {} clear of it", length(*by, units, true)),
                 JointMiss::Above { by } => format!("{fixture}: joined too low, the stock is {} above its jaws", length(*by, units, true)),
-                JointMiss::OffJaw { by } => format!("{fixture}: joined off the stock, its fixed jaw is {} from it", length(*by, units, true)),
+                JointMiss::OffJaw { by } => format!("{fixture}: joined off the stock, a jaw is {} from it", length(*by, units, true)),
                 JointMiss::InStock { by } => format!("{fixture}: joined too far across, a jaw is {} inside the stock", length(*by, units, true)),
                 JointMiss::UnderFloor { by } => {
                     format!("{fixture}: joined too high, the stock would go {} into the floor of the vise", length(*by, units, true))
@@ -1010,6 +1010,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         }
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
+        FindingKind::LeftUncut { why, lengths } => {
+            ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
         FindingKind::ProbeEmptyFixture => {
             ("probe_empty_fixture", "Probes the fixture where the stock sits: run it with the fixture empty, or the probe comes down on the stock".into())

@@ -109,7 +109,7 @@ impl Live {
     /// The line over the form's buttons, with `lines` as [`Self::lines`] gives them: how far the
     /// toolpath has got while it is made, why it could not be, how many things to check on it, or
     /// how long it took. `None` while there is nothing to say.
-    pub(crate) fn checks(&self, ctx: &egui::Context, lines: &[Line]) -> Option<Checks> {
+    pub(crate) fn checks(&self, ctx: &egui::Context, lines: &[Line], unit: &str) -> Option<Checks> {
         if let Some(job) = &self.job {
             let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(job.work.now().fraction)).to_string();
             let line = crate::manufacture_generate::with_seconds(ctx, &line, Some(job.work.elapsed()));
@@ -129,6 +129,10 @@ impl Live {
             return Some(Checks { line: line.clone(), then: Then::Nothing, tone: ui_kit::StatusTone::Warning });
         }
         let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
+        // An empty toolpath says why right here, not only how many things to check.
+        if let Some(line) = crate::manufacture_warnings::why_empty(&path.findings, unit) {
+            return Some(Checks { line, then: Then::Show, tone: ui_kit::StatusTone::Error });
+        }
         let red = lines.iter().filter(|l| l.red).count();
         Some(match crate::manufacture_warnings::summary(crate::manufacture_warnings::Counts { red, other: lines.len() - red }) {
             Some((line, red)) => Checks { line, then: Then::Show, tone: if red { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning } },

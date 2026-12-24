@@ -28,6 +28,8 @@ fn job() -> Session {
     let mut su = s.doc.manufacture.setups[0].clone();
     su.wcs.origin = [0.0; 3];
     su.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    // Typed, so it stays that size when the part changes.
+    su.stock_rule = None;
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
     s
 }
@@ -345,4 +347,33 @@ fn a_join_that_would_push_the_stock_into_the_bed_keeps_the_grips_height() {
     assert!(keeps(false, corner("+x+y+z", high)), "the stock's top");
     assert!(keeps(false, corner("-x-y-z", low)), "nothing in the jaws");
     assert!(!keeps(true, corner("-x-y-z", low)), "the stock on the bed");
+}
+
+/// Clearance and retract go over a joined vise where it stands now, not where it stood when the
+/// setup was saved (Felix, 2026-12-24): its bed on the part's top corner, and the part made taller.
+#[test]
+fn clearance_goes_over_a_joined_vise_where_the_part_took_it() {
+    use crate::cmd::manufacture_clear_top::clear_heights;
+    use crate::schema::manufacture_toolpath::StandsHighest;
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    let mut s = job();
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    let to = click(&s, [50.0, 10.0, 100.0], [50.0, 10.0, 0.0]).unwrap().unwrap();
+    let point = JawPoint { end: 0, floor: true };
+    let joined = Some(StockJoint { point, to: to.to, at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: false, across: None });
+    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined };
+    let id = setup(&s).id.clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
+    let top = |s: &Session| {
+        let c = clear_heights(s, &id, None, None, &[], None).unwrap();
+        assert!(c.unread.is_empty(), "{:?}", c.unread);
+        let highest = c.clearance.unwrap();
+        assert_eq!(highest.by, StandsHighest::Fixture);
+        highest.top
+    };
+    let before = top(&s);
+    let block = s.doc.features[0].id;
+    run(&mut s, "timeline.edit", json!({"feature": block, "set": {"height": 24}}));
+    assert!((top(&s) - before - 4.0).abs() < 1e-6, "{} then {}", before, top(&s));
 }

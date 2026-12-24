@@ -44,7 +44,8 @@ pub fn clear_heights(
     let stopped = || stop.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
     let mfg = &s.doc.manufacture;
     let si = mfg.setups.iter().position(|x| x.id == setup_id).ok_or_else(|| format!("no setup {setup_id:?}"))?;
-    let setup = &mfg.setups[si];
+    // A joined vise is where its point is now, as the toolpath and the part check have it.
+    let setup = &*super::manufacture_stock_joint::follow(s, &mfg.setups[si]);
     let oi = match before {
         Some(id) => setup.operations.iter().position(|o| o.id == id).ok_or_else(|| format!("no operation {id:?} in this setup"))?,
         None => setup.operations.len(),
@@ -77,6 +78,7 @@ pub fn clear_heights(
         return Err("stopped".into());
     }
     unread.extend(all.unchecked.iter().map(|(name, why)| NotRead { name: name.clone(), why: why.clone() }));
+    let guessed = all.doubted.iter().map(|(name, why)| NotRead { name: name.clone(), why: why.clone() }).collect();
     for name in setup.fixture_bodies.iter().filter(|n| st.body(n).is_none()) {
         if !unread.iter().any(|u| u.name == *name) {
             unread.push(NotRead { name: name.clone(), why: format!("the body {name:?} is not in the design") });
@@ -114,7 +116,7 @@ pub fn clear_heights(
     let retract = highest([thing(StandsHighest::Part, part), thing(StandsHighest::Stock, left), kept_off]);
     let over_retract = |f: &Highest| retract.as_ref().is_none_or(|r| f.top > r.top + SAME);
     let ignored = kept.ignored.as_deref().and_then(|k| highest_fixture(setup, k)).filter(over_retract);
-    Ok(ClearHeights { clearance, retract, stock, ignored, unread })
+    Ok(ClearHeights { clearance, retract, stock, ignored, unread, guessed })
 }
 
 /// What [`clear_heights`] is asked.
