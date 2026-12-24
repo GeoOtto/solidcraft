@@ -22,7 +22,7 @@ use crate::cutter::Cutter;
 use crate::motion::spans_through;
 use crate::obstacle::Obstacle;
 use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked, simulate_eroded_from};
-use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
+use crate::stock::{DexelStock, First, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
 ///
@@ -494,7 +494,7 @@ fn start_stock_in<'a>(
             let cell = auto_cell(options, max.x - min.x, max.y - min.y)?;
             let m = Vec3::new(cell + g, cell + g, cell + g);
             let (min, max) = (min - m, max + m);
-            let pad = if conservative { conservative_erosion(cell) + cell / 100.0 } else { 0.0 };
+            let pad = padding(stock, options.model, cell);
             let (min, max) = (min - Vec3::new(pad, pad, pad), max + Vec3::new(pad, pad, pad));
             let grown = Grown(solid, g + pad);
             let (mut min, mut max) = ([min.x, min.y, min.z], [max.x, max.y, max.z]);
@@ -520,6 +520,17 @@ fn start_stock_in<'a>(
             }
             Ok(Some(stock))
         }
+    }
+}
+
+/// How much a body taken as the stock is padded all round over the body itself, mm: a Conservative
+/// stock's columns hold all the material of their cells, and a body is sampled at their centres.
+/// None for the other stocks, whose tops are exact, nor said of one from another setup: some of
+/// its tops are cut.
+fn padding(stock: &Stock, model: StockModel, cell: f64) -> f64 {
+    match (stock, model) {
+        (Stock::Body { .. }, StockModel::Conservative) => conservative_erosion(cell) + cell / 100.0,
+        _ => 0.0,
     }
 }
 
@@ -1056,6 +1067,8 @@ fn run_core(
                     // gone on with.
                     let origin =
                         if within.is_some() && i == first { again.as_ref().map(|a| &a.dexels) } else { ends.setups.last().map(|e| &e.end.dexels) };
+                    let padded = padding(&s.setup.stock, options.model, current.dexels.cell());
+                    let origin = origin.map(|stock| First { stock, padded });
                     simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
                 })
                 .map_err(|e| e.to_string());

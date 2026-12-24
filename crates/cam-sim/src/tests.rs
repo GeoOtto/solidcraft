@@ -3708,7 +3708,15 @@ fn a_hit_within_the_erosion_is_a_cuts_skin_only_where_a_cut_has_been() {
     let erode = crate::sim::Erosion::round(0.6);
     let run = |moves: Vec<Move>, origin: Option<&DexelStock>| {
         let mut stock = first.clone();
-        crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, origin).unwrap()
+        crate::sim::simulate_eroded_from(
+            &path(moves),
+            &flat(10.0),
+            &mut stock,
+            &SimOptions::default(),
+            erode,
+            origin.map(|stock| crate::stock::First { stock, padded: 0.0 }),
+        )
+        .unwrap()
     };
     let rapid_hits = |r: &SimReport| -> Vec<(usize, bool, bool)> {
         r.events
@@ -4264,7 +4272,15 @@ fn a_faced_top_is_no_cut_skin_ten_millimetres_down() {
     // Back down onto the faced top is no hit but the skin at most.
     moves.push(rapid([50.0, 20.0, 19.0]));
     let mut stock = first.clone();
-    let r = crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(&first)).unwrap();
+    let r = crate::sim::simulate_eroded_from(
+        &path(moves),
+        &flat(10.0),
+        &mut stock,
+        &SimOptions::default(),
+        erode,
+        Some(crate::stock::First { stock: &first, padded: 0.0 }),
+    )
+    .unwrap();
     let hit = r.events.iter().find(|e| e.move_index == down).unwrap_or_else(|| panic!("{:?}", r.events));
     assert!(hit.within_erosion && !hit.in_cut_skin, "{hit:?}");
     assert!(r.events.iter().filter(|e| e.move_index == down + 2).all(|e| e.in_cut_skin), "{:?}", r.events);
@@ -4505,7 +4521,17 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
     let run = |cores: usize| {
         let mut stock = first.clone();
         let erode = crate::sim::Erosion::round(0.7072);
-        with_threads(cores, || crate::sim::simulate_eroded_from(&t, &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(&first))).unwrap()
+        with_threads(cores, || {
+            crate::sim::simulate_eroded_from(
+                &t,
+                &flat(10.0),
+                &mut stock,
+                &SimOptions::default(),
+                erode,
+                Some(crate::stock::First { stock: &first, padded: 0.0 }),
+            )
+        })
+        .unwrap()
     };
     let one = run(1);
     assert!(one.truncated && one.events.len() == 1000, "{} events", one.events.len());
@@ -4633,5 +4659,34 @@ fn a_run_gone_on_with_tells_a_cut_wall_from_uncut_stock_as_a_whole_run_does() {
     for n in 0..2 {
         let prior = process::run_ends(&[job(n)], &bodies, &options, &|| false).unwrap();
         assert_eq!(process::run_from(&prior, &[job(2)], &bodies, &options, &|| false).unwrap(), whole, "gone on after {n}");
+    }
+}
+
+#[test]
+fn the_cap_a_padded_stock_body_keeps_over_the_first_cut_is_its_own_skin() {
+    // Verify Vera (2026-12-24): the first level's flutes end exactly at the stock's top, 28, so
+    // the padding above it stays there, and the shank passing it on the next level read as a plain
+    // hit, millimetres deep.
+    let (s, solid, tool) = plate_body();
+    let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
+    for cell in [0.15, 0.4, 1.0] {
+        let options = ProcessOptions { cell: Some(cell), model: StockModel::Conservative, ..ProcessOptions::default() };
+        let hits = |levels: &[(f64, f64)]| {
+            let cut = along_the_side("cap", levels);
+            let run = SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &cut, tool: &tool }] };
+            let p = process::run(&[run], &bodies, &options, &|| false).unwrap();
+            shank_hits(p.operation("op1", "cap").unwrap().report.as_ref().unwrap()).into_iter().cloned().collect::<Vec<_>>()
+        };
+        // The tip 20 mm (the flutes) below the top, then 8 deeper.
+        let capped = hits(&[(8.0, 33.0), (0.0, 33.0)]);
+        assert!(!capped.is_empty() && capped.iter().all(|e| e.within_erosion && e.in_cut_skin), "cell {cell}: {capped:?}");
+        // The first level deeper than the flutes, by less than the padding: the shank really rubs.
+        for by in [0.4 * cell, 0.72 * cell + 0.05] {
+            let deep = hits(&[(8.0 - by, 33.0)]);
+            assert!(deep.iter().any(|e| !e.within_erosion), "cell {cell}, {by}: {deep:?}");
+        }
+        // The next level 3 mm further in than the first: stock really stands beside its shank.
+        let proud = hits(&[(8.0, 33.0), (0.0, 30.0)]);
+        assert!(proud.iter().any(|e| e.move_index >= 7 && !e.within_erosion), "cell {cell}: {proud:?}");
     }
 }

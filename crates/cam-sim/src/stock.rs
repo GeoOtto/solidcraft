@@ -382,7 +382,7 @@ impl DexelStock {
     /// any column, mm, or `None` when they are clear.
     #[must_use]
     pub fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
-        overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None).map(|(depth, _)| depth)
+        overlap_in(&self.layout(), 0, &self.columns, cutter, tip, axis, part, None, None).map(|(depth, _)| depth)
     }
 }
 
@@ -537,7 +537,8 @@ fn met(cut: &[(f64, f64)], col: &[(f64, f64)]) -> Option<(f64, f64)> {
 
 /// The overlap of the pieces `part` accepts with the material in `columns` (rows from `j0` on) at
 /// a pose: the longest overlap of any column, and whether `inner` (a smaller tool at the same
-/// pose) is clear of the material in every column the tool overlaps (`true` without one).
+/// pose) is clear of the material in every column the tool overlaps (`true` without one). Material
+/// `first` says was never there does not count for `inner`.
 #[allow(clippy::too_many_arguments)]
 fn overlap_in(
     g: &Layout,
@@ -548,6 +549,7 @@ fn overlap_in(
     axis: Vec3,
     part: impl Fn(ToolPart) -> bool + Copy,
     inner: Option<&Cutter>,
+    first: Option<First<'_>>,
 ) -> Option<(f64, bool)> {
     let low = cutter.lowest_z(tip, axis, part)?;
     if low >= g.top {
@@ -578,11 +580,33 @@ fn overlap_in(
             deepest = Some(deepest.map_or(o, |d| d.max(o)));
             if inner_clear && let Some(c) = inner {
                 c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, part, &mut cut_inner);
+                if let Some(top) = first.and_then(|f| f.real_top(i, j)) {
+                    cut_inner.iter_mut().for_each(|(_, b)| *b = b.min(top));
+                }
                 inner_clear = longest(&cut_inner, col).is_none();
             }
         }
     }
     deepest.map(|d| (d, inner_clear))
+}
+
+/// A setup's stock before any toolpath cut it, and how much higher than the real one it was made
+/// ([`crate::process::padding`]).
+#[derive(Clone, Copy)]
+pub(crate) struct First<'a> {
+    pub stock: &'a DexelStock,
+    pub padded: f64,
+}
+
+impl First<'_> {
+    /// How high real material can stand at the centre of a column of a padded stock: a cut that
+    /// ends at the real top leaves the padding above it as a thin cap (Verify Vera, 2026-12-24:
+    /// the shank passing it on the next level read as rubbing material). `None` for no such stock.
+    fn real_top(&self, i: usize, j: usize) -> Option<f64> {
+        let (_, top) = *self.stock.columns.get(j * self.stock.nx + i)?.last()?;
+        // The stock's top was found by steps, not exactly.
+        (self.padded > 0.0).then(|| top - self.padded - self.stock.cell / 100.0)
+    }
 }
 
 /// Some rows of a stock, cut on their own: what a cut does to a column depends on nothing but that
@@ -605,7 +629,7 @@ impl StripCopy {
     /// Whether, and how deep, the pieces `part` accepts overlapped this material at a pose: as
     /// [`Strip::overlap`].
     pub(crate) fn overlap(&self, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Option<f64> {
-        overlap_in(&self.g, self.j0, &self.columns, cutter, tip, axis, part, None).map(|(depth, _)| depth)
+        overlap_in(&self.g, self.j0, &self.columns, cutter, tip, axis, part, None, None).map(|(depth, _)| depth)
     }
 }
 
@@ -812,14 +836,14 @@ impl Strip<'_> {
         axis: Vec3,
         part: impl Fn(ToolPart) -> bool + Copy,
         band: f64,
-        origin: &DexelStock,
+        origin: First<'_>,
         at_start: &DexelStock,
         beside: &[Beside],
     ) -> bool {
         let Some((lo, hi)) = cutter.bounds(tip, axis, part) else { return true };
         let (r0, r1) = self.rows();
         let Some((i0, i1, ja, jb)) = self.g.range(lo, hi, (r0, r1)) else { return true };
-        let (nx, ny, cell) = (self.g.nx, origin.ny, self.g.cell);
+        let (nx, ny, cell) = (self.g.nx, origin.stock.ny, self.g.cell);
         if !(band.is_finite() && band >= 0.0 && cell > 0.0) {
             return false;
         }
@@ -829,13 +853,14 @@ impl Strip<'_> {
         // `band` is the skin and a cell, of which half a cell is slack.
         let floor = band - cell / 2.0;
         let lowered = |i: usize, j: usize, (z0, z1): (f64, f64)| -> bool {
-            let Some(first) = origin.columns.get(j * nx + i) else { return false };
+            let Some(first) = origin.stock.columns.get(j * nx + i) else { return false };
+            let real = origin.real_top(i, j).unwrap_or(f64::INFINITY);
             let now = if (r0..r1).contains(&j) {
                 self.columns.get((j - r0) * nx + i)
             } else {
                 beside.iter().find_map(|b| b.column(i, j)).or_else(|| at_start.columns.get(j * nx + i))
             };
-            now.is_some_and(|c| c != first && !c.iter().any(|&(a, b)| a < z1 && b > z0 + floor))
+            now.is_some_and(|c| c != first && !c.iter().map(|&(a, b)| (a, b.min(real))).any(|(a, b)| a < b && a < z1 && b > z0 + floor))
         };
         let mut cut = Vec::new();
         for j in ja..=jb {
@@ -863,7 +888,8 @@ impl Strip<'_> {
 
     /// How deep the pieces `part` accepts overlap the strip's material at a pose (the longest
     /// overlap of any of its columns, mm; `None` when they are clear), and whether `inner`, a
-    /// smaller tool at the same pose, is clear of the material in every column the tool overlaps.
+    /// smaller tool at the same pose, is clear of the material in every column the tool overlaps
+    /// (that of a stock padded over the real one, `first`, not counted).
     pub(crate) fn overlap(
         &self,
         cutter: &Cutter,
@@ -871,8 +897,9 @@ impl Strip<'_> {
         axis: Vec3,
         part: impl Fn(ToolPart) -> bool + Copy,
         inner: Option<&Cutter>,
+        first: Option<First<'_>>,
     ) -> Option<(f64, bool)> {
-        overlap_in(&self.g, self.j0, self.columns, cutter, tip, axis, part, inner)
+        overlap_in(&self.g, self.j0, self.columns, cutter, tip, axis, part, inner, first)
     }
 }
 

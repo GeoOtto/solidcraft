@@ -12,7 +12,7 @@ use crate::SimError;
 use crate::cutter::{Cutter, Piece, ToolPart};
 use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
-use crate::stock::{Beside, DexelStock, Strip};
+use crate::stock::{Beside, DexelStock, First, Strip};
 
 /// What went wrong at a move.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -266,7 +266,7 @@ pub(crate) fn simulate_eroded_from(
     stock: &mut DexelStock,
     options: &SimOptions,
     erode: Erosion,
-    origin: Option<&DexelStock>,
+    origin: Option<First<'_>>,
 ) -> Result<SimReport, SimError> {
     simulate_asked(toolpath, tool, stock, options, erode, origin, None)
 }
@@ -288,7 +288,7 @@ pub(crate) fn simulate_asked(
     stock: &mut DexelStock,
     options: &SimOptions,
     erode: Erosion,
-    origin: Option<&DexelStock>,
+    origin: Option<First<'_>>,
     asked: Option<Asked<'_>>,
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
@@ -356,10 +356,11 @@ pub(crate) fn simulate_asked(
     // The skin a cut leaves is the erosion thick; a column within it and a cell of a lowered one
     // stands in that skin.
     let at_start = match (&check, origin) {
-        (Some(_), Some(o)) if o.same_grid(stock) => Some(stock.clone()),
+        (Some(_), Some(o)) if o.stock.same_grid(stock) => Some(stock.clone()),
         _ => None,
     };
     let cut_from = origin.zip(at_start.as_ref());
+    let first_stock = cut_from.map(|(first, _)| first);
     let band = erode + stock.cell();
     let walked = stock.in_strips(|strip| {
         let (y0, y1) = strip.y_extent();
@@ -387,7 +388,7 @@ pub(crate) fn simulate_asked(
                 let top = span.from + span.axis_from * cutter.length();
                 let part = column.top_part();
                 let inner = thin_columns.get(k).and_then(Option::as_ref);
-                if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner) {
+                if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner, first_stock) {
                     let within = inner.is_some() && inner_clear;
                     let skin = within && own_cuts.as_mut().is_some_and(|o| o.in_skin(strip, k, column, top, span.axis_from, |_| true));
                     let p = PARTS.iter().position(|&q| q == part).unwrap_or(PARTS.len() - 1);
@@ -412,7 +413,7 @@ pub(crate) fn simulate_asked(
                         continue;
                     }
                     let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
-                    if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner) {
+                    if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock) {
                         let within = inner.is_some() && inner_clear;
                         // Asked only where it can count: a narrow part on a feed move, within.
                         let own = within
@@ -486,7 +487,7 @@ struct OwnCuts<'a> {
     /// The flutes the run cuts with.
     shrunk: Option<&'a Cutter>,
     band: f64,
-    origin: &'a DexelStock,
+    origin: First<'a>,
     at_start: &'a DexelStock,
     /// The rows past the edges, and how many spans have cut them: another strip's own columns
     /// change at once with this one's, so these are this strip's. Made only once a hit asks.
