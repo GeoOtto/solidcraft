@@ -1,5 +1,26 @@
 {
+  "ar": {
+    "ui.cam.finding.part_not_kept": "لم يُتجنّب جسم القطعة، افحص القطع: {why}."
+  },
+  "de": {
+    "ui.cam.finding.part_not_kept": "Vom Teil wurde nicht weggeblieben, Schnitt prüfen: {why}."
+  },
   "en": {
     "ui.cam.finding.part_not_kept": "Part not kept off, check the cut: {why}."
+  },
+  "he": {
+    "ui.cam.finding.part_not_kept": "לא נשמר מרחק מהחלק, בדקו את החיתוך: {why}."
+  },
+  "ja": {
+    "ui.cam.finding.part_not_kept": "部品を避けていません。切削を確認してください: {why}。"
+  },
+  "ko": {
+    "ui.cam.finding.part_not_kept": "부품을 피하지 않았습니다. 절삭을 확인하세요: {why}."
+  },
+  "vi": {
+    "ui.cam.finding.part_not_kept": "Chưa tránh chi tiết, hãy kiểm tra đường cắt: {why}."
+  },
+  "zh": {
+    "ui.cam.finding.part_not_kept": "未避开零件，请检查切削：{why}。"
   }
 }

@@ -144,11 +144,11 @@ impl StrategyChoice {
     }
 
     /// The cutter compensation choices the strategy offers: the ones that place G41/G42 on their
-    /// walls (contour, pocket and chamfer), and Computer alone on every other.
+    /// walls (contour, pocket, chamfer and bore), and Computer alone on every other.
     fn compensations(self) -> &'static [Compensation] {
         let n = match self {
             StrategyChoice::Contour | StrategyChoice::Pocket => 4,
-            StrategyChoice::Chamfer => 3,
+            StrategyChoice::Chamfer | StrategyChoice::Bore => 3,
             _ => 1,
         };
         COMPENSATIONS.get(..n).unwrap_or(&COMPENSATIONS)
@@ -3125,7 +3125,7 @@ pub(crate) fn flat_faces_from_selection(st: &solidcraft_engine::doc::ModelState,
     for item in selection {
         let named = match item {
             Sel::Face { body, index, .. } => st.body(body).and_then(|b| {
-                matches!(solidcraft_engine::kernel::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
+                matches!(solidcraft_engine::cmd::manufacture_true_shape::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
                     .then(|| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
                     .flatten()
             }),
