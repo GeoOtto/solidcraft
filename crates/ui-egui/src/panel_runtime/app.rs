@@ -76,6 +76,8 @@ pub struct AppPanelRuntime {
     pub(super) timeline_2d_seen: Option<bool>,
     detached_content: crate::semantic_content::Detached,
     last_error: Option<PanelError>,
+    /// The refusal last written to the log, so one that comes back every frame is written once.
+    logged_error: Option<PanelError>,
     sync_error: Option<PanelError>,
     catalogue: Box<dyn commands::LayoutCatalogue>,
     adapters_set: bool,
@@ -104,6 +106,7 @@ impl AppPanelRuntime {
             timeline_2d_seen: None,
             detached_content: Default::default(),
             last_error: None,
+            logged_error: None,
             sync_error: None,
             catalogue: Box::<commands::InMemoryCatalogue>::default(),
             adapters_set: false,
@@ -1472,6 +1475,28 @@ fn window_size(size: Size, (min, max): (Size, Size)) -> Size {
     Size { width: size.width.max(360.0).clamp(min.width, max.width), height: size.height.max(440.0).clamp(min.height, max.height) }
 }
 
+/// Panel content of designs no longer open in any tab is let go. Closing a tab does so at once, but
+/// a design also leaves when another takes its place in the tab (`doc.open`, `file.new` and the
+/// like by command). Each of those kept its owner, and from the 32nd on no panel could be shown:
+/// the Browser, the History and the Manufacture panel were gone until a restart.
+fn release_closed_documents(app: &mut crate::SolveApp) {
+    // A runtime given from outside has documents of its own, which are not the app's to close.
+    let Some(integration) = app.panel_runtime.as_mut().filter(|integration| integration.production.is_some()) else { return };
+    let open: Vec<&str> = std::iter::once(&app.session).chain(app.docs.background()).map(|session| session.document_id.as_str()).collect();
+    let closed: Vec<String> = integration
+        .runtime
+        .retained_documents()
+        .into_iter()
+        .filter(|document| !open.contains(&document.0.as_str()))
+        .map(|document| document.0.clone())
+        .collect();
+    for document in closed {
+        if let Err(reason) = integration.release_document(&document) {
+            log::warn!("panels: a closed design's content was not released: {reason}");
+        }
+    }
+}
+
 pub(crate) fn tick_app(app: &mut crate::SolveApp, ctx: &egui::Context) {
     if let Err(reason) = ensure_production(app) {
         app.set_status(solidcraft_ui_text::tr_by_id(super::rule_key(reason.rule)).to_owned(), true);
@@ -1482,6 +1507,7 @@ pub(crate) fn tick_app(app: &mut crate::SolveApp, ctx: &egui::Context) {
     if app.panel_runtime.as_ref().is_some_and(|integration| integration.last_tick_frame == Some(ctx.cumulative_frame_nr())) {
         return;
     }
+    release_closed_documents(app);
     crate::plugin_workspaces::tick(app, ctx);
     let plugin_error = super::plugin::sync(app).err();
     let production_error = super::production::drain_production_actions(app)
@@ -1535,6 +1561,14 @@ pub(crate) fn tick_app(app: &mut crate::SolveApp, ctx: &egui::Context) {
             integration.sync_native_direction(direction)?;
             integration.tick(&app.session)
         })();
+        // With this refused no panel is shown, and nothing else says why.
+        let refused = result.as_ref().err().cloned();
+        if refused != integration.logged_error {
+            if let Some(reason) = &refused {
+                log::warn!("the panels cannot be shown ({:?}: {})", reason.rule, reason.detail);
+            }
+            integration.logged_error = refused;
+        }
         if result.is_err() || !integration.preferences.as_ref().is_some_and(|state| state.failed) {
             integration.last_error = result.err();
         }
@@ -1695,6 +1729,7 @@ pub(crate) fn prepare_pop_out_panels(
         if app.panel_runtime.is_none() {
             super::production::enable_pop_out_production(app, owner, remembered.clone())?;
         }
+        release_closed_documents(app);
         super::production::sync_production_visibility(app)?;
         super::production::refresh_production(app)?;
         let runtime = app.panel_runtime.as_mut().ok_or_else(|| error(Rule::Lifecycle, "detached panel host unavailable"))?;
