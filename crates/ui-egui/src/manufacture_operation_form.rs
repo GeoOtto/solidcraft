@@ -642,8 +642,8 @@ pub struct OperationForm {
     /// What the box stood for when the form opened: the operation's own distances, its setup's or
     /// the built-in ones. The operation gets its own only once the box says something else.
     pub(crate) fixture_avoid: FixtureAvoid,
-    /// A contour's holding tabs, carried as the operation has them until the form shows them.
-    pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
+    /// A contour's holding tabs.
+    pub contour_tabs: crate::manufacture_contour_tabs::TabRows,
     /// Face: ends the operation was saved with, for the tool of diameter `face_ends_tool`. `None`,
     /// as every new one: worked out from the cutter.
     pub(crate) face_ends: Option<FaceEnds>,
@@ -1173,7 +1173,7 @@ impl OperationForm {
             break_through: len(0.0),
             fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
             fixture_avoid: FixtureAvoid::DEFAULT,
-            contour_tabs: None,
+            contour_tabs: crate::manufacture_contour_tabs::TabRows::new(doc),
             contour_entry: None,
             face_ends: None,
             face_ends_tool: 0.0,
@@ -1485,7 +1485,7 @@ impl OperationForm {
                 // A contour saved with no finishing passes stores stepover 0; show the default so
                 // adding a pass later doesn't run it on the same line (Bench Ben).
                 self.finish_stepover = len(if *finish_stepover > 0.0 { *finish_stepover } else { FINISH_STEPOVER });
-                self.contour_tabs = tabs.clone();
+                self.contour_tabs = crate::manufacture_contour_tabs::TabRows::read(doc, tabs.as_ref());
                 self.contour_entry = *entry;
                 self.side = SIDES.iter().position(|x| x == side).unwrap_or(0);
                 self.read_passes(doc, passes);
@@ -2531,7 +2531,7 @@ impl OperationForm {
                     stepovers,
                     finish_passes,
                     finish_stepover,
-                    tabs: self.contour_tabs.clone(),
+                    tabs: self.contour_tabs.tabs(|text| self.eval(doc, text, ValueKind::Length))?,
                     entry: self.contour_entry,
                     open_chain: self.contour_open_chain,
                 }
@@ -6507,6 +6507,7 @@ fn draw_contour_passes(doc: &Document, ui: &mut egui::Ui, form: &mut OperationFo
             }
         },
     );
+    crate::manufacture_contour_tabs::draw(ui, &mut form.contour_tabs);
 }
 
 /// Whether the tool orientation rows sit on the form: when the setup's machine has a rotary axis,

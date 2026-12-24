@@ -2131,6 +2131,58 @@ fn a_contour_takes_roughing_and_finishing_passes_and_reads_them_back() {
     assert!(form.command(&app.session.doc).unwrap_err().contains("two"));
 }
 
+/// Holding tabs: none until ticked, then 4 of .25 x .04 in ramped over (George, 2026-12-06), each
+/// box saved and read back; tabs saved at picked places stay there; unticked, they are gone.
+#[test]
+fn contour_tabs_are_off_until_ticked_and_read_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let edges = refs_from_selection(&wcs(&app, &st, &setup), &[edge], Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = edges;
+    let tabs = |app: &SolveApp, form: &OperationForm| form.command(&app.session.doc).map(|(_, params)| params["kind"]["tabs"].clone());
+    assert!(tabs(&app, &form).unwrap().is_null());
+    form.contour_tabs.on = true;
+    let start = json!({"placement": {"kind": "even", "count": 4}, "width": 6.35, "height": 1.016, "ramp": true});
+    assert_eq!(tabs(&app, &form).unwrap(), start);
+    // Typed over. The tool is 10 mm across, and a box can be typed by it.
+    (form.contour_tabs.count, form.contour_tabs.width, form.contour_tabs.ramp) = ("6".into(), "dia / 2".into(), false);
+    let typed = json!({"placement": {"kind": "even", "count": 6}, "width": 5.0, "height": 1.016, "ramp": false});
+    assert_eq!(tabs(&app, &form).unwrap(), typed);
+    for bad in ["0", "2.5", "101", ""] {
+        let good = std::mem::replace(&mut form.contour_tabs.count, bad.into());
+        assert!(tabs(&app, &form).unwrap_err().contains(tr!("ui.cam_op_tab_count")), "{bad}");
+        form.contour_tabs.count = good;
+    }
+    let good = std::mem::replace(&mut form.contour_tabs.height, "0".into());
+    assert!(tabs(&app, &form).unwrap_err().contains(tr!("ui.cam_op_tab_height")));
+    form.contour_tabs.height = good;
+
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(back.contour_tabs.on);
+    assert_eq!(tabs(&app, &back).unwrap(), typed);
+
+    let picked = json!({"placement": {"kind": "at", "points": [[1.0, 2.0, 0.0]]}, "width": 5.0, "height": 1.016, "ramp": false});
+    let mut kind = back.kind(&app.session.doc).unwrap();
+    kind["tabs"] = picked.clone();
+    run(&mut app, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    let p = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(tabs(&app, &back).unwrap(), picked);
+
+    back.contour_tabs.on = false;
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert!(p["setups"][0]["operations"][0]["kind"]["tabs"].is_null());
+    assert!(!OperationForm::edit(&app.session.doc, &p, &op).unwrap().contour_tabs.on);
+}
+
 /// Cutter comp at the control (G41/G42): Computer until chosen, saved and read back, and dropped
 /// when the operation turns into one that can't place it.
 #[test]
@@ -4252,9 +4304,11 @@ fn narrow_panel_evidence() {
         (StrategyChoice::Drill, tr!("ui.cam_op_break_through")),
         (StrategyChoice::Pocket, tr!("ui.cam_op_stepdown")),
         (StrategyChoice::Face, tr!("ui.cam_op_top")),
+        (StrategyChoice::Contour, tr!("ui.cam_op_tab_width")),
     ] {
         for width in [300.0, 340.0, 368.0, 440.0_f32] {
-            let form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            form.contour_tabs.on = true;
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
             ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
