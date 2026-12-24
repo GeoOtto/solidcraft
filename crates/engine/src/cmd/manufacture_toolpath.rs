@@ -359,6 +359,39 @@ fn cut_into(st: &ModelState, bodies: &[String], passes: &Passes, b: &ModelBody, 
     (bottom.offset < 0.0 && index == face && std::ptr::eq(of, b)).then_some(-bottom.offset)
 }
 
+/// A note for each picked floor of `cut_into` (its body, height and outline) that the part spreads
+/// out from below, past a side no wall stands on: a sloped open end, or a step under the floor. The
+/// toolpath stops there as at a wall, which nothing else says (Verify Vera on #795). `part` is what
+/// the tool is kept off at the depth `bottom`.
+fn open_ends_kept(st: &ModelState, frame: &Frame, cut_into: &[(String, f64, Region2)], part: &[Obstacle], bottom: f64) -> Vec<Finding> {
+    use solidcraft_cam_toolpath::offset::offset_regions;
+    use solidcraft_kernel_api::BoolOp;
+    // Past a side by this much (mm) is past the part's own reading, which is never cut as a wall.
+    const PAST: f64 = 0.05;
+    // Less of it than this (square mm) is a corner, not a side.
+    const CORNER: f64 = 0.1;
+    let boolean = |a: &[Region2], b: &[Region2], op| Solidcore.region_boolean(a, b, op, 1e-6).ok();
+    let kept = |(body, floor, region): &(String, f64, Region2)| -> Option<Finding> {
+        let b = st.body(body)?;
+        let below: Vec<Region2> = part.iter().filter(|o| o.name == *body && o.top > bottom + 1e-6).flat_map(|o| o.regions.iter().cloned()).collect();
+        let outline = [Region2 { outer: region.outer.clone(), holes: Vec::new() }];
+        let round = |by: f64| offset_regions(&Solidcore, &outline, by).ok();
+        let band = boolean(&boolean(&round(3.0 * PAST)?, &round(PAST)?, BoolOp::Cut)?, &below, BoolOp::Intersect)?;
+        if band.is_empty() {
+            return None;
+        }
+        let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+        let walls = section_clear(frame, b, &[floor + up, floor + 3.0 * up, floor + 10.0 * up]).ok()?;
+        let walls = if walls.is_empty() { walls } else { offset_regions(&Solidcore, &walls, 4.0 * PAST).ok()? };
+        let past = if walls.is_empty() { band } else { boolean(&band, &walls, BoolOp::Cut)? };
+        let side = past.iter().find(|r| region_area(r) > CORNER)?;
+        let at = side.outer.segs.first().map(solidcraft_math::Seg2Geom::start)?;
+        let text = "Below the floor you picked, the part stands out past this open side (a sloped end or a step), so the side was cut as a wall: check the stock left along it";
+        Some(Finding { at: [at.x, at.y, bottom], kind: FindingKind::note(text, &[]) })
+    };
+    cut_into.iter().filter_map(kept).collect()
+}
+
 /// What the picked floor `region` stands beside. A top too narrow for the tool inside its own
 /// outline is run off its sides, not left as "the tool doesn't fit"; from outside, a top is the
 /// part that stays.
@@ -2274,6 +2307,7 @@ fn geometry(
             let depth = passes.bottom + passes.axial_stock_to_leave;
             let mut stays = false;
             let mut floors_cut_into = 0;
+            let mut cut_floors: Vec<(String, f64, Region2)> = Vec::new();
             let mut edges_left: Vec<String> = Vec::new();
             for reference in faces {
                 if names_edge(st, bodies, reference) {
@@ -2330,6 +2364,10 @@ fn geometry(
                         };
                         stays |= from_outside && over && regions.iter().any(|r| walls_beside(frame, b, i, r));
                         g.floor_heights.extend(regions.iter().map(|_| z.filter(|_| into.is_none())));
+                        if let (Some(_), Some(z)) = (into, z) {
+                            let open = regions.iter().filter(|r| sides(r).run_off());
+                            cut_floors.extend(open.map(|r| (b.name.clone(), z, r.clone())));
+                        }
                         g.floors.extend(regions.iter().map(sides));
                         g.regions.extend(regions);
                         used.push(b.name.clone());
@@ -2410,6 +2448,8 @@ fn geometry(
                     for f in g.floors.iter_mut().filter(|f| f.run_off()) {
                         *f = FloorSides::Closed;
                     }
+                } else {
+                    read_notes.extend(open_ends_kept(st, frame, &cut_floors, &g.obstacles, passes.bottom));
                 }
             }
         }
@@ -3400,7 +3440,17 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
 /// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
 /// `false` when a toolpath it needs is not made and `make` is off: what is there is not known.
 #[allow(clippy::too_many_arguments)]
-fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, make: bool, g: &mut Geometry) -> bool {
+fn bore_starts(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    frame: &Frame,
+    strategy: &Strategy,
+    make: bool,
+    g: &mut Geometry,
+    stop: Option<&AtomicBool>,
+) -> bool {
     let op = &setup.operations[oi];
     let Strategy::Bore { internal, passes, radial_passes, .. } = strategy else { return true };
     let plane = match &op.kind {
@@ -3451,7 +3501,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             continue;
         }
         let toolpath = if make {
-            let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
+            let Ok((toolpath, _, _)) = toolpath_with(s, st, &earlier.id, stop) else { continue };
             toolpath
         } else {
             let Some((toolpath, _)) = cached(s, st, &earlier.id) else { return false };
@@ -3499,7 +3549,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         }
     }
     if make && radial_passes.is_some() {
-        loosen_cores(s, st, setup, oi, frame, passes, g);
+        loosen_cores(s, st, setup, oi, frame, passes, g, stop);
     }
     true
 }
@@ -3509,6 +3559,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
 /// the two meet and the core drops loose (Verify Vera on #694). Takes [`BoreHole::floor`] off where
 /// an operation before it, in this setup or one its stock comes from, gets there on that centre, or
 /// where that can't be told. The part's own floor under a bore is left as it is.
+#[allow(clippy::too_many_arguments)]
 fn loosen_cores(
     s: &Session,
     st: &ModelState,
@@ -3517,6 +3568,7 @@ fn loosen_cores(
     frame: &Frame,
     passes: &solidcraft_doc::manufacture::model::Passes,
     g: &mut Geometry,
+    stop: Option<&AtomicBool>,
 ) {
     let program = &s.doc.manufacture;
     let on_part = |b: &BoreHole| {
@@ -3541,7 +3593,7 @@ fn loosen_cores(
     let here = setup.operations.iter().take(oi).map(|o| (setup, o));
     for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
         let off = if from.id == setup.id { UNDER_FLOOR } else { PICKED_UP_AGAIN };
-        let read = Frame::of_operation(&from.wcs, earlier).ok().zip(toolpath_of(s, st, &earlier.id).ok());
+        let read = Frame::of_operation(&from.wcs, earlier).ok().zip(toolpath_with(s, st, &earlier.id, stop).ok());
         let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter.max(t.shaft_diameter) / 2.0);
         held.retain_mut(|b| {
             b.floor = read.as_ref().is_some_and(|(f, (toolpath, _, _))| {
@@ -3614,7 +3666,7 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
     }
     let st = s.world_state().ok()?;
     let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, Some(tool)).ok()?;
-    let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g);
+    let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g, None);
     let spec = solidcraft_cam_toolpath::bore::BoreSpec {
         internal: true,
         pitch: *pitch,
@@ -4640,6 +4692,50 @@ pub(super) fn stopped(stop: Option<&AtomicBool>) -> bool {
     stop.is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
+/// How often the kernel is told of a stop ([`kernel_hears`]).
+#[cfg(not(target_arch = "wasm32"))]
+const KERNEL_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// `f` with the kernel stopping on `stop` too: one offset or boolean over a whole plate can run
+/// for many seconds and looks only at the kernel's own stop. What the kernel answers once
+/// stopped may be cut short, so the caller asks [`stopped`] afterwards and keeps nothing (the
+/// flag is always set before the kernel hears).
+#[cfg(not(target_arch = "wasm32"))]
+fn kernel_hears<R>(stop: Option<&AtomicBool>, f: impl FnOnce() -> R) -> R {
+    let Some(flag) = stop else { return f() };
+    let kernel = solidcraft_kernel::Stop::new();
+    let ended = AtomicBool::new(false);
+    /// Lets the watching thread go whichever way `f` ends, a panic included.
+    struct End<'a>(&'a AtomicBool, Option<std::thread::Thread>);
+    impl Drop for End<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+            if let Some(t) = &self.1 {
+                t.unpark();
+            }
+        }
+    }
+    std::thread::scope(|scope| {
+        let watch = std::thread::Builder::new().name("cam-stop".into()).spawn_scoped(scope, || {
+            while !ended.load(Ordering::Acquire) {
+                if flag.load(Ordering::Relaxed) {
+                    kernel.stop();
+                    return;
+                }
+                std::thread::park_timeout(KERNEL_LOOK);
+            }
+        });
+        let _end = End(&ended, watch.ok().map(|w| w.thread().clone()));
+        kernel.within(f)
+    })
+}
+
+/// The browser has no second thread to watch with: only the strategies' own looks stop it.
+#[cfg(target_arch = "wasm32")]
+fn kernel_hears<R>(_: Option<&AtomicBool>, f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 /// [`toolpath_of`], stopping ([`STOPPED`]) once `stop` is set.
 pub(super) fn toolpath_with(
     s: &Session,
@@ -4741,6 +4837,17 @@ fn made_toolpath(
     if stopped(stop) {
         return Err(STOPPED.into());
     }
+    kernel_hears(stop, || make_and_keep(s, st, op_id, stop))
+}
+
+/// [`made_toolpath`] once nothing kept will do: made, and kept unless `stop` was set before it
+/// was done.
+fn make_and_keep(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     // The fixture files as read before any fixture's shape is: one changed while the toolpath is
     // made leaves it out of date, never current round the old shape (Verify Vera).
     let files = stamps_now(s);
@@ -4810,6 +4917,10 @@ fn made_toolpath(
             used.into_iter().filter_map(|n| st.body(&n).map(|b| (n, b.body.clone()))).collect()
         }
     };
+    // Again after the hand edits: the kernel work in them hears the stop too.
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
     if let (Some((key, setup_id)), Some(edits)) = (key_in(s, &s.doc.manufacture, op_id, files.as_deref()), edits_of(s, op_id)) {
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
@@ -4898,7 +5009,7 @@ fn strategy_toolpath(
             // A pick that can't be read is left out and named; the rest is cut.
             let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, tool)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
-                bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry);
+                bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry, stop);
                 if let (Strategy::Bore { passes, .. }, Ok(tool)) = (strategy, need_tool()) {
                     cone_reaches(st, &setup.part_bodies, frame, tool, passes, &mut geometry);
                 }
@@ -4946,18 +5057,22 @@ fn strategy_toolpath(
                 Strategy::DovetailFlanks { .. } => not_generated(op, "dovetail flanks are not made yet".into()),
                 // So has scribing: imported curves followed on the part's exact faces.
                 // It never refuses: what it can't scribe is named in its findings.
-                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, frame) {
-                    Some((toolpath, read)) => {
-                        used.extend(read);
-                        toolpath
+                Strategy::Scribe { .. } => {
+                    let stop = stop.map_or(solidcraft_cam_surface::Stop::NEVER, solidcraft_cam_surface::Stop::on);
+                    match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, frame, stop) {
+                        Some((toolpath, read)) => {
+                            used.extend(read);
+                            toolpath
+                        }
+                        None => super::manufacture_scribe::nothing_scribed(op, "this scribe toolpath does not have a fixed tool axis"),
                     }
-                    None => super::manufacture_scribe::nothing_scribed(op, "this scribe toolpath does not have a fixed tool axis"),
-                },
+                }
                 // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
                 // operation's avoid distances; a fixture it ignores is a note instead.
                 _ => {
+                    let fixtures = fixtures_of(s, st, setup, op, stop);
                     let stop = stop.map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
-                    match fixtures_of(s, st, setup, op) {
+                    match fixtures {
                         Some((fixtures, notes, bodies)) => {
                             used.extend(bodies);
                             let mut t =
@@ -5352,7 +5467,7 @@ fn surface_toolpath(
     };
     let fixtures = match strategy {
         Some(Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }) => {
-            fixtures_of(s, st, setup, op)
+            fixtures_of(s, st, setup, op, stop)
         }
         _ => None,
     };
@@ -5407,12 +5522,14 @@ fn surface_toolpath(
 /// The setup's fixtures as `op`'s strategy keeps out of them, the notes for the fixtures it
 /// ignores, and the design's fixture bodies read (so a change to one makes the toolpath out of
 /// date). `None` when the setup models no fixture at all: nothing is kept out, and nothing is
-/// claimed clear (the fixture findings say only what was checked).
+/// claimed clear (the fixture findings say only what was checked). Stopped part way, the fixtures
+/// are only partly read: the caller throws the toolpath away.
 fn fixtures_of(
     s: &Session,
     st: &ModelState,
     setup: &Setup,
     op: &Operation,
+    stop: Option<&AtomicBool>,
 ) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
     use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
     if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
@@ -5422,7 +5539,7 @@ fn fixtures_of(
     let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
     let stock_box = fixture_stock_box(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| false);
+    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| stopped(stop));
     let (keepout, notes) = keepout.for_operation(setup, op);
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
 }
