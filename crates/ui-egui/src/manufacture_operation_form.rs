@@ -5786,7 +5786,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                 .rect
             });
             form.hole_boxes = Some(boxes);
-            if ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range")) {
+            if tip(ui, tr!("ui.cam_op_tip_hole_range"), |ui| ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range"))) {
                 press = Press::DiameterRange;
             }
         }
