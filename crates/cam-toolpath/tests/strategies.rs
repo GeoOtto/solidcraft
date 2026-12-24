@@ -6018,6 +6018,32 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
 }
 
 #[test]
+fn a_through_hole_is_drilled_down_to_another_part_body_it_rests_on() {
+    // Two plates one on the other: the top one's through holes stop on the lower one.
+    let geo = Geometry {
+        holes: vec![Hole { at: v(50.0, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: drill::OPEN_ALL, standing: None }],
+        other_parts: vec![other_part("Lower", [0.0, 0.0, -20.0], [100.0, 50.0, -10.0])],
+        ..Default::default()
+    };
+    let drill = |break_through: f64| Strategy::Drill {
+        holes: vec![],
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: false,
+        break_through,
+    };
+    let run = |through: f64| generate(&K, &setup(), &op(drill(through)), &tool(), &geo).unwrap();
+    let cycles = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).count();
+    let rests = run(0.0);
+    assert_eq!(cycles(&rests), 1, "{:?}", rests.findings);
+    // Into it: kept out of the other part, which is named.
+    let into = run(1.0);
+    assert_eq!(cycles(&into), 0, "{:?}", into.findings);
+    let named = |f: &Finding| matches!(&f.kind, FindingKind::PartBlocked { body, .. } if body == "Lower");
+    assert!(into.findings.iter().any(named), "{:?}", into.findings);
+}
+
+#[test]
 fn a_bored_wall_loop_is_cut_with_another_part_body_behind_the_wall() {
     // Verify Vera (2026-12-22): a pocket's walls cut with Bore were left out whole when another
     // body stood within a tool radius behind a wall. 1 mm behind it, the loop is cut; one standing

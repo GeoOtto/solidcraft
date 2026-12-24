@@ -537,7 +537,15 @@ impl<'a> KeepOut<'a> {
     /// # Errors
     /// As [`KeepOut::at`].
     pub fn blocking<K: Regions>(&self, kernel: &K, area: &[Region2], z: f64) -> Result<Option<String>, ToolpathError> {
+        self.blocking_among(kernel, area, z, None)
+    }
+
+    /// [`Self::blocking`] asking only about the fixtures of these `names`.
+    pub fn blocking_among<K: Regions>(&self, kernel: &K, area: &[Region2], z: f64, names: Option<&[&str]>) -> Result<Option<String>, ToolpathError> {
         for (name, k) in self.at(kernel, z)? {
+            if names.is_some_and(|n| !n.contains(&name.as_str())) {
+                continue;
+            }
             let taken = kernel.region_boolean(area, &k, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
             if !taken.is_empty() {
                 return Ok(Some(name));
