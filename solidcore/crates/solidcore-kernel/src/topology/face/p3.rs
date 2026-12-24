@@ -3109,6 +3109,7 @@ pub fn face_intersect_breps_cached(
             [(b, f), (ob, other)].into_iter().zip(boxes).enumerate()
         {
             for e in face_edges(fb, face)? {
+                k.check_real_cancelled(OP)?;
                 if let Some(far) = &apart_from {
                     if edge_box(k, fb, e).is_some_and(|x| x.are_disjoint(far, reach)) {
                         continue;
@@ -3213,6 +3214,7 @@ pub fn face_intersect_breps_cached(
             let mut caps: Vec<Point3> = Vec::new();
             let mut ii = 0;
             while ii < curves_3d.len() {
+                k.check_real_cancelled(OP)?;
                 let touching = curve_types.get(ii) == Some(&TsectCurveType::Touching);
                 let cap = match curves_3d.get(ii) {
                     Some(curve) if !touching => cap_centre_within_tolerance(
@@ -3275,6 +3277,7 @@ pub fn face_intersect_breps_cached(
             ];
             let mut ii = 0;
             while ii < curves_3d.len() {
+                k.check_real_cancelled(OP)?;
                 let crossing = matches!(
                     curve_types.get(ii),
                     Some(TsectCurveType::Crossing | TsectCurveType::NearTangent)
@@ -3319,6 +3322,7 @@ pub fn face_intersect_breps_cached(
         step?;
     }
     for (ii, curve) in curves_3d.iter().enumerate() {
+        k.check_real_cancelled(OP)?;
         let curve_type = curve_types
             .get(ii)
             .copied()

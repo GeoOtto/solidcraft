@@ -213,7 +213,7 @@ pub fn chamfer_around<K: Regions>(
         stop.check()?;
         let segs = split_full_circles(restart_loop(&lp, 0, 0.0));
         if !fence.is_empty() {
-            crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked)?;
+            crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked, stop)?;
             continue;
         }
         let Some(p) = segs.first().map(|s| s.start()) else { continue };

@@ -51,7 +51,8 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
         return Ok(answered);
     }
     stop.check()?;
-    let grown = if distance > 0.0 { crate::dilate::grow_any(regions, distance) } else { None };
+    let grown = if distance > 0.0 { crate::dilate::grow_any(regions, distance, stop) } else { None };
+    stop.check()?;
     grown.filter(|g| is_offset(g, regions, distance)).ok_or_else(|| ToolpathError::kernel("an outline could not be offset"))
 }
 
@@ -207,7 +208,7 @@ mod tests {
         };
         let r = [Region2 { outer, holes: vec![hole] }];
         right_at_every_point(&offset_regions(&Solidcore, &r, 25.4).expect("offset"), &r, 25.4);
-        let grown = crate::dilate::grow_any(&r, 25.4).expect("grown without booleans");
+        let grown = crate::dilate::grow_any(&r, 25.4, Stop::NEVER).expect("grown without booleans");
         right_at_every_point(&grown, &r, 25.4);
         assert!(is_offset(&grown, &r, 25.4));
         assert!(!is_offset(&r, &r, 25.4), "nothing moved");

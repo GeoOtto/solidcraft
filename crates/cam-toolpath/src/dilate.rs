@@ -19,6 +19,7 @@ use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_math::prelude::*;
 
+use crate::Stop;
 use crate::geom2::seg_meets_seg;
 
 /// Ends this close (mm) are one joint: well inside what the kernel closes when it reads a loop.
@@ -42,7 +43,7 @@ const MAX_SIDES: usize = 20_000;
 /// `regions` (outer loops counter-clockwise, holes clockwise, none overlapping another) grown by
 /// `d` (> 0): every point within `d` of them. `None` where the construction cannot be sure of
 /// its answer; the regions' union by booleans is then the way.
-pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
+pub(crate) fn grow_any(regions: &[Region2], d: f64, stop: Stop) -> Option<Vec<Region2>> {
     if !(d.is_finite() && d > 0.0) || regions.is_empty() {
         return None;
     }
@@ -57,7 +58,8 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
         }
     }
     // A piece neither surely on the boundary nor surely inside the growth: no answer.
-    let kept = boundary_pieces(&loops, d, |around| around == 0)?.into_iter().map(|(c, sure)| sure.then_some(c)).collect::<Option<Vec<Seg2>>>()?;
+    let kept =
+        boundary_pieces(&loops, d, |around| around == 0, stop)?.into_iter().map(|(c, sure)| sure.then_some(c)).collect::<Option<Vec<Seg2>>>()?;
     let grown = regions_of(join(kept)?)?;
     // Whatever went wrong above, a growth that does not hold the regions it grew is never given:
     // the middle of every side must be inside it (a loop lost or nested wrongly leaves one out).
@@ -77,7 +79,7 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
 /// on the side away from it: `away` tells by how often the loops wind round a point whether it is
 /// off the material. Each with whether it is surely one, or a hair (under [`SURELY_INSIDE`]) too
 /// near. `None` for a side of no length or a free-form one.
-fn boundary_pieces(loops: &[&Loop2], d: f64, away: impl Fn(i64) -> bool) -> Option<Vec<(Seg2, bool)>> {
+fn boundary_pieces(loops: &[&Loop2], d: f64, away: impl Fn(i64) -> bool, stop: Stop) -> Option<Vec<(Seg2, bool)>> {
     let sides: Vec<&Seg2> = loops.iter().flat_map(|l| &l.segs).collect();
     // A round corner's chord stands inside the exact growth by d (1 - cos(sweep / 2)).
     let on = 2e-7 * d + 1e-9;
@@ -92,6 +94,10 @@ fn boundary_pieces(loops: &[&Loop2], d: f64, away: impl Fn(i64) -> bool) -> Opti
 
     let mut kept: Vec<(Seg2, bool)> = Vec::new();
     for (k, c) in curves.iter().enumerate() {
+        // Stopped: no answer, and what asks next hears the stop itself.
+        if stop.check().is_err() {
+            return None;
+        }
         let len = c.length();
         if !(len.is_finite() && len > SHORT) {
             continue;
@@ -180,7 +186,7 @@ pub(crate) fn is_offset(offset: &[Region2], regions: &[Region2], distance: f64) 
         return true;
     }
     // A hole that runs out over the outline takes nothing away out there.
-    let pieces = boundary_pieces(&loops, d, |around| if grown { around <= 0 } else { around < 0 }).unwrap_or_default();
+    let pieces = boundary_pieces(&loops, d, |around| if grown { around <= 0 } else { around < 0 }, Stop::NEVER).unwrap_or_default();
     pieces.iter().all(|(c, _)| {
         let Some(along) = c.derivative(0.5).normalized() else { return true };
         // Nearer the sides than the distance on the left, further on the right. A gap or a neck
@@ -432,7 +438,7 @@ mod tests {
     /// The same region as the booleans' offset: neither holds area the other lacks.
     fn same_as_booleans(regions: &[Region2], d: f64) -> Vec<Region2> {
         let k = Solidcore;
-        let quick = grow_any(regions, d).expect("grown without booleans");
+        let quick = grow_any(regions, d, Stop::NEVER).expect("grown without booleans");
         let slow = offset_regions(&k, regions, d).expect("grown by booleans");
         for (a, b, what) in [(&quick, &slow, "more"), (&slow, &quick, "less")] {
             let extra = k.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
@@ -574,7 +580,7 @@ mod tests {
                 continue;
             }
             for d in [0.635, 1.5875, 3.175, 6.35] {
-                let Some(got) = grow_any(&regions, d) else { continue };
+                let Some(got) = grow_any(&regions, d, Stop::NEVER) else { continue };
                 grown_ones += 1;
                 // One shape in four is also held against the booleans' growth, area for area.
                 if shape % 4 == 0 && d < 4.0 {
@@ -666,7 +672,7 @@ mod tests {
         let strip = [Region2 { outer: Loop2 { segs }, holes: Vec::new() }];
         assert!(crate::geom2::check_regions(&strip).is_ok());
         for d in [0.6228480003062771, 0.3, 1.0] {
-            let got = grow_any(&strip, d).expect("grown without booleans");
+            let got = grow_any(&strip, d, Stop::NEVER).expect("grown without booleans");
             assert_eq!(sampled_wrong(&strip, &got, d, 20_000), 0, "at d {d}");
         }
     }
@@ -675,10 +681,10 @@ mod tests {
     #[test]
     fn what_it_cannot_grow_is_none() {
         let sq = Region2 { outer: rect(0.0, 0.0, 10.0, 10.0), holes: Vec::new() };
-        assert!(grow_any(std::slice::from_ref(&sq), 0.0).is_none());
-        assert!(grow_any(std::slice::from_ref(&sq), f64::NAN).is_none());
-        assert!(grow_any(&[], 1.0).is_none());
+        assert!(grow_any(std::slice::from_ref(&sq), 0.0, Stop::NEVER).is_none());
+        assert!(grow_any(std::slice::from_ref(&sq), f64::NAN, Stop::NEVER).is_none());
+        assert!(grow_any(&[], 1.0, Stop::NEVER).is_none());
         let inside_out = Region2 { outer: rect(0.0, 0.0, 10.0, 10.0).reversed(), holes: Vec::new() };
-        assert!(grow_any(&[inside_out], 1.0).is_none());
+        assert!(grow_any(&[inside_out], 1.0, Stop::NEVER).is_none());
     }
 }

@@ -609,7 +609,8 @@ fn made<K: Regions>(
                     // comes down beside the stock with (at the deepest level): that ring is the
                     // air the levels are entered from.
                     let reach = beside.reach(passes.bottom).max(cutter.radius);
-                    let grown = offset::offset_regions(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT)?;
+                    let grown =
+                        offset::offset_regions_until(kernel, &stock, cutter.radius + reach + passes.radial_stock_to_leave + face::RUN_OUT, stop)?;
                     // The part whole: a pocket inside it is not this operation's.
                     let part: Vec<Region2> = geometry.regions.iter().map(|g| Region2 { outer: g.outer.clone(), holes: Vec::new() }).collect();
                     let floor = match part.is_empty() {
@@ -957,7 +958,7 @@ fn clear_around<K: Regions>(
     if matches!(how, Around::Pocket) {
         keep = keep.with_stock(passes.radial_stock_to_leave);
     }
-    let centres = offset::offset_regions(kernel, floor, -(cutter.radius + passes.radial_stock_to_leave))?;
+    let centres = offset::offset_regions_until(kernel, floor, -(cutter.radius + passes.radial_stock_to_leave), stop)?;
     let reaches = keep.reaches(kernel, &centres, &depth_levels(&lifted)?)?;
     let (keep, mut findings) = if reaches { (Some(&mut keep), Vec::new()) } else { (None, Vec::new()) };
     let (moves, found) = match (how, remaining, keep) {
@@ -1021,7 +1022,7 @@ fn face_around<K: Regions>(
     if !keep.reaches(kernel, &sweep, &levels)? {
         return Ok((face::face(area, cutter, &lifted, feeds)?, Vec::new()));
     }
-    let floor = offset::offset_regions(kernel, &centres, cutter.radius + passes.radial_stock_to_leave)?;
+    let floor = offset::offset_regions_until(kernel, &centres, cutter.radius + passes.radial_stock_to_leave, stop)?;
     let (moves, mut findings) = rest::pocket_levels(kernel, &floor, cutter, &lifted, feeds, None, Some(&mut keep), stop)?;
     findings.push(Finding {
         at: [x0, y0, passes.top],
