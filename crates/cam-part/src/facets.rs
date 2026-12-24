@@ -35,6 +35,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_kernel::{Body, MeshTolerance, PointClass};
@@ -101,6 +102,14 @@ const MOST_BALLS: usize = 16;
 /// The most facets of one piece of a part with bare faces looked beside for a point whose side can
 /// be held against the exact part.
 const HELD_AGAINST: usize = 32;
+
+/// How many more of those points must say one thing of a piece than the other before it is taken:
+/// on a faulty body the kernel tells a single point wrong here and there (SurfCAM row 39).
+const HELD_BY: usize = 3;
+
+/// Where on a facet they are taken, as shares of its corners: a piece of one facet or two has
+/// enough of them.
+const HELD_AT: [[f64; 3]; 4] = [[1.0 / 3.0; 3], [0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [0.2, 0.2, 0.6]];
 
 /// The most times one triangle at a loose corner is halved to clear a tool of it.
 const SLAB_SPLITS: usize = 32;
@@ -188,6 +197,9 @@ pub struct Took {
     pub rounds: usize,
     /// A number that is the same whenever the kernel's mesh is, to the last bit.
     pub mark: u64,
+    /// The pieces, and the faces of them, left bare because too few points told their side, or
+    /// told it at odds: with one point to go by they had been taken.
+    pub undecided: (usize, usize),
 }
 
 /// `h` with `v` put into it (FNV-1a, a word at a time).
@@ -295,7 +307,7 @@ impl FacetSolid {
 
     /// [`FacetSolid::from_part`], or with `stock` [`FacetSolid::for_stock`]: a mesh body on its own
     /// triangles too, and no face bare. The triangles of the faces `left_out` are left out (tests).
-    fn read(exact: PartSolid, chord: f64, gate: f64, stock: bool, left_out: &[usize]) -> Result<FacetSolid, (Box<PartSolid>, String)> {
+    fn read(mut exact: PartSolid, chord: f64, gate: f64, stock: bool, left_out: &[usize]) -> Result<FacetSolid, (Box<PartSolid>, String)> {
         let mut bodies = Vec::with_capacity(exact.members.len());
         for m in &exact.members {
             if crate::stopped() {
@@ -313,6 +325,9 @@ impl FacetSolid {
                 Ok(f) => bodies.push(f),
                 Err(why) => return Err((Box::new(exact), why)),
             }
+        }
+        for (m, f) in exact.members.iter_mut().zip(&bodies) {
+            m.doubtful = !f.bare.is_empty();
         }
         Ok(FacetSolid { exact, bodies, gate })
     }
@@ -427,6 +442,7 @@ impl FacetSolid {
             sides: a.sides + b.took.sides,
             rounds: a.rounds + b.took.rounds,
             mark: mixed(a.mark, b.took.mark),
+            undecided: (a.undecided.0 + b.took.undecided.0, a.undecided.1 + b.took.undecided.1),
         })
     }
 
@@ -628,6 +644,23 @@ impl Stopping {
     }
 }
 
+/// What [`HELD_BY`] more of `answers` say than say the other, `None` when they never do; and how
+/// many said something.
+fn agreed(answers: impl Iterator<Item = Result<Option<bool>, String>>) -> Result<(Option<bool>, usize), String> {
+    let (mut yes, mut no) = (0usize, 0usize);
+    for answer in answers {
+        match answer? {
+            Some(true) => yes += 1,
+            Some(false) => no += 1,
+            None => continue,
+        }
+        if yes.abs_diff(no) >= HELD_BY {
+            return Ok((Some(yes > no), yes + no));
+        }
+    }
+    Ok((None, yes + no))
+}
+
 impl Facets {
     /// `m`'s mesh at `chord`, closed but for the faces it gives no triangles and consistently
     /// turned, or why not; the triangles of `left_out` are left out (tests).
@@ -699,7 +732,7 @@ impl Facets {
                     f.tell_the_tree();
                     f.past_edges = past_edges(m);
                     let joined = began.elapsed().as_secs_f64();
-                    let turned = f.wrong_pieces(m)?;
+                    let turned = f.wrong_pieces(m, &mut took)?;
                     took.join += joined;
                     took.sides += began.elapsed().as_secs_f64() - joined;
                     if turned.is_empty() {
@@ -943,7 +976,7 @@ impl Facets {
             for k in 0..3 {
                 let (p, q, r) = (at(t[k]), at(t[(k + 1) % 3]), at(t[(k + 2) % 3]));
                 let angle = match ((q - p).normalized(), (r - p).normalized()) {
-                    (Some(u), Some(v)) => u.dot(v).clamp(-1.0, 1.0).acos(),
+                    (Some(u), Some(v)) => u.dot(v).clamp(-1.0, 1.0).det_acos(),
                     _ => 0.0,
                 };
                 if let Some(v) = node_normal.get_mut(t[k] as usize) {
@@ -1325,9 +1358,9 @@ impl Facets {
     /// The faces of every piece of a mesh with bare faces that is turned the wrong way round, or
     /// of which no side could be held against the exact body: its volume says nothing (it has
     /// none), and its edges tie together only the facets of one piece. A piece turned over reads
-    /// a gouge as clear, so each is proved by a point beside it, nearest it and told by its own
-    /// normal, that the kernel says is on the same side.
-    fn wrong_pieces(&self, m: &Member) -> Result<Vec<u32>, String> {
+    /// a gouge as clear, so each is proved by points spread over it, each nearest it and told by
+    /// its own normal, that the kernel says are on the same side ([`agreed`]).
+    fn wrong_pieces(&self, m: &Member, took: &mut Took) -> Result<Vec<u32>, String> {
         if self.bare.is_empty() {
             return Ok(Vec::new());
         }
@@ -1339,15 +1372,20 @@ impl Facets {
         }
         let mut wrong = Vec::new();
         for facets in of {
-            let mut right = None;
-            for &t in facets.iter().step_by(facets.len().div_ceil(HELD_AGAINST).max(1)) {
-                right = self.side_is_right(m, t)?;
-                if right.is_some() {
-                    break;
-                }
-            }
+            let step = facets.len().div_ceil(HELD_AGAINST).max(1);
+            // Spread over the piece first, so one bad spot isn't asked three times.
+            let few = (facets.len().div_ceil(step) / HELD_BY).max(1);
+            let spread = (0..few).flat_map(|k| facets.iter().step_by(step).skip(k).step_by(few));
+            let spots = HELD_AT.iter().flat_map(|at| spread.clone().map(move |&t| (t, *at)));
+            let (right, told) = agreed(spots.map(|(t, at)| self.side_is_right(m, t, at)))?;
             if right != Some(true) {
-                wrong.extend(facets.iter().filter_map(|&t| self.on.get(t).copied()));
+                let mut faces: Vec<u32> = facets.iter().filter_map(|&t| self.on.get(t).copied()).collect();
+                faces.sort_unstable();
+                faces.dedup();
+                if right.is_none() && told > 0 {
+                    took.undecided = (took.undecided.0 + 1, took.undecided.1 + faces.len());
+                }
+                wrong.append(&mut faces);
             }
         }
         wrong.sort_unstable();
@@ -1355,19 +1393,25 @@ impl Facets {
         Ok(wrong)
     }
 
-    /// Whether the side told by its own normal just off triangle `t` is the exact body's; `None`
-    /// when neither side of it tells one.
-    fn side_is_right(&self, m: &Member, t: usize) -> Result<Option<bool>, String> {
+    /// Whether the side told by its own normal just off triangle `t`, at the shares `at` of its
+    /// corners, is the exact body's; `None` when neither side of it tells one.
+    fn side_is_right(&self, m: &Member, t: usize, at: [f64; 3]) -> Result<Option<bool>, String> {
         let [a, b, c] = self.corners(t);
         let extra = self.most_at(t);
         let out = self.face_normal.get(t).copied().unwrap_or_default() * (4.0 * (self.slack + extra));
-        for p in [(a + b + c) * (1.0 / 3.0) - out, (a + b + c) * (1.0 / 3.0) + out] {
+        let on = a * at[0] + b * at[1] + c * at[2];
+        for p in [on - out, on + out] {
             let n = self.nearest(p);
             let told = n.side != 0.0 && n.least > self.slack && self.piece.get(n.facet) == self.piece.get(t);
             if !told || bare_gap(m, &self.bare, p, n.most + 2.0 * self.slack) <= n.most + self.slack {
                 continue;
             }
-            match m.body.classify_point(p).map_err(|e| e.to_string())? {
+            let mut class = [m.body.classify_point(p).map_err(|e| e.to_string())?];
+            // Asked only on a body with a bare face, so held against a second ask as beside one.
+            let step = if self.bare.is_empty() { None } else { crate::sides::step_in(n.least - self.slack, crate::sides::FURTHEST, m.tolerance) };
+            crate::hold(&m.body, &[p], &[step], &mut class).map_err(|e| e.to_string())?;
+            let [class] = class;
+            match class {
                 PointClass::Inside => return Ok(Some(n.side < 0.0)),
                 PointClass::Outside => return Ok(Some(n.side > 0.0)),
                 PointClass::OnBoundary => {}
@@ -1388,7 +1432,8 @@ impl Facets {
         let (lo, hi) = (p0.min(p1) - w, p0.max(p1) + w);
         // Standing up it is round seen from above: a box in a corner of its own box is missed too.
         let upright = axis.x == 0.0 && axis.y == 0.0;
-        let most = (radius * (1.0 + 1e-9)).powi(2);
+        let reach = radius * (1.0 + 1e-9);
+        let most = reach * reach;
         let round = |a: Vec3, b: Vec3| {
             let (x, y) = ((a.x - base.x).max(base.x - b.x).max(0.0), (a.y - base.y).max(base.y - b.y).max(0.0));
             !upright || x * x + y * y <= most
@@ -1768,7 +1813,8 @@ fn slab_reach(corners: &[[f64; 3]; 3], h0: f64, h1: f64) -> f64 {
         let (dx, dy) = (bx - ax, by - ay);
         let len2 = dx * dx + dy * dy;
         let s = if len2 > 0.0 { (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-        best = best.min((ax + dx * s).hypot(ay + dy * s));
+        let (x, y) = (ax + dx * s, ay + dy * s);
+        best = best.min((x * x + y * y).sqrt());
     }
     // Every edge turning the same way about the axis (none against): the axis is inside. A
     // polygon seen edge-on has no inside, and its edges give the distance.
@@ -2244,5 +2290,24 @@ mod facet_tests {
         let f = Facets::closed(&own, &own_tris, 0.0).unwrap();
         assert_eq!(f.nodes_at.len(), 8);
         assert!((f.signed(Vec3::new(1.0, 1.5, 2.0)) + 1.0).abs() < 1e-12);
+    }
+
+    /// One point the kernel tells wrong, at any place among them, neither takes a piece that is
+    /// turned over nor leaves out a good one; points at odds with each other take none.
+    #[test]
+    fn one_point_told_wrong_decides_no_piece() {
+        let of = |said: &[Option<bool>]| agreed(said.iter().map(|&a| Ok(a))).unwrap().0;
+        for right in [true, false] {
+            assert_eq!(of(&[None, Some(right), Some(right), None, Some(right)]), Some(right));
+            for n in 0..4 {
+                let mut said = [Some(right); 5];
+                said[n] = Some(!right);
+                assert_eq!(of(&said), Some(right), "the wrong one at {n}");
+            }
+            assert_eq!(of(&[Some(right), Some(right)]), None, "too few");
+        }
+        let odds: Vec<_> = (0..40).map(|n| Some(n % 2 == 0)).collect();
+        assert_eq!((of(&odds), of(&[])), (None, None));
+        assert!(agreed([Ok(Some(true)), Err("stopped".to_string())].into_iter()).is_err());
     }
 }

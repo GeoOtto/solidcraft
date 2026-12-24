@@ -792,8 +792,10 @@ fn a_chain_never_runs_up_a_seam() {
 #[test]
 fn a_parts_edges_are_read_once_and_again_once_it_changes() {
     let mut s = Session::default();
+    run(&mut s, "component.create", json!({"name": "Plate", "grounded": false}));
     run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "body_name": "Part"}));
-    let block = s.doc.features[0].id;
+    let block = s.doc.features.last().unwrap().id;
+    run(&mut s, "component.activate", json!({"component": "root"}));
     let read = |s: &Session| {
         let st = s.world_state().unwrap();
         let b = st.body("Part").unwrap();
@@ -809,4 +811,9 @@ fn a_parts_edges_are_read_once_and_again_once_it_changes() {
     assert_eq!(after.len(), before.len());
     let top = |all: &[(Vec<u32>, Vec<Vec3>)]| all.iter().flat_map(|(_, p)| p).map(|p| p.z).fold(f64::MIN, f64::max);
     assert!((top(&before) - 10.0).abs() < 1e-9 && (top(&after) - 24.0).abs() < 1e-9);
+    // Moved by a Move feature, then with its component: read where it stands each time.
+    run(&mut s, "solid.move", json!({"bodies": ["Part"], "translate": [0, 0, 5]}));
+    assert!((top(&read(&s)) - 29.0).abs() < 1e-9);
+    run(&mut s, "occurrence.move", json!({"occurrence": "Plate:1", "translate": [0, 0, 100]}));
+    assert!((top(&read(&s)) - 129.0).abs() < 1e-9);
 }

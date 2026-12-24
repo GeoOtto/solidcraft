@@ -57,3 +57,76 @@ fn a_saved_probing_opens_on_what_it_measures() {
     assert_eq!(old.saved(vec!["Part::wall".into()]), (vec!["Part::wall".to_string()], vec![]));
     assert!(ProbeKind::SurfaceZ.found_on_stock());
 }
+
+/// A part with a block beside it used as its fixture, and a probing on the fixture open.
+fn on_the_fixture() -> SolveApp {
+    let mut app = SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    let mut go = |id: &str, p: serde_json::Value| app.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    go("solid.box", serde_json::json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    go("solid.box", serde_json::json!({"length": 40, "width": 30, "height": 20, "corner": [50, 0, 0], "body_name": "Clamp"}));
+    let setup = go("cam.setup.create", serde_json::json!({"fixture_bodies": ["Clamp"]}))["setup"].as_str().unwrap().to_string();
+    let program = go("cam.program", serde_json::json!({}))["program"].clone();
+    let mut form = OperationForm::new(&app.session.doc, &program, &setup, StrategyChoice::Probe);
+    form.probe_on.choose(FIXTURE);
+    crate::manufacture_window::open(&mut app);
+    app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+    app
+}
+
+const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
+const TOP: [f64; 3] = [70.0, 15.0, 100.0];
+
+/// Draws frames until `done`, as the window does while a read is out.
+fn frames(app: &mut SolveApp, ctx: &egui::Context, done: impl Fn(&ProbePicks) -> bool) {
+    for _ in 0..10_000 {
+        answer_clicks(app, Some(ctx));
+        refresh(app, Some(ctx));
+        if done(picks_mut(app).unwrap()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the read never ended");
+}
+
+#[test]
+fn clicks_on_a_fixture_are_answered_beside_the_window_in_the_order_made() {
+    let (mut app, ctx) = (on_the_fixture(), egui::Context::default());
+    let o = picks_mut(&mut app).unwrap();
+    // Its top, its side, then beside it.
+    o.wait_for(TOP, DOWN);
+    o.wait_for([200.0, 15.0, 10.0], [-1.0, 0.0, 0.0]);
+    o.wait_for([200.0, 15.0, 100.0], DOWN);
+    assert!(o.picks.is_empty(), "nothing is read on the window's thread");
+    // Save waits for them, and says so.
+    assert_eq!(o.needs(true), Some(tr!("ui.cam_op_probe_reading_fixture")));
+    frames(&mut app, &ctx, |o| o.clicks.is_empty());
+    let o = picks_mut(&mut app).unwrap();
+    assert_eq!(o.picks.len(), 2, "{:?}", o.picks);
+    assert!(o.picks.iter().all(|p| matches!(p, ZeroPick::DesignFixture { body, .. } if body == "Clamp")) && o.picks[0] != o.picks[1]);
+    assert_eq!(o.note.as_deref(), Some(tr!("ui.cam_op_probe_missed_fixture")));
+    assert!(o.needs(true).is_none());
+    // A click still out is dropped when something else is measured.
+    o.wait_for(TOP, DOWN);
+    o.choose(STOCK);
+    o.choose(FIXTURE);
+    frames(&mut app, &ctx, |o| o.seen.faces.len() == 2);
+    assert_eq!(picks_mut(&mut app).unwrap().picks.len(), 2);
+}
+
+#[test]
+fn the_last_outlines_stay_until_the_new_ones_are_read() {
+    let (mut app, ctx) = (on_the_fixture(), egui::Context::default());
+    picks_mut(&mut app).unwrap().wait_for(TOP, DOWN);
+    frames(&mut app, &ctx, |o| o.seen.faces.len() == 1);
+    let first = picks_mut(&mut app).unwrap().picks[0].clone();
+    // A second pick: the first keeps its outline while both are read again, the second has none yet.
+    let side = probe_pick(&app.session, open(&app).unwrap().1, ProbeOn::Fixture, [200.0, 15.0, 10.0], [-1.0, 0.0, 0.0]).unwrap().unwrap();
+    picks_mut(&mut app).unwrap().toggle(side.clone());
+    refresh(&mut app, Some(&ctx));
+    let o = picks_mut(&mut app).unwrap();
+    assert!(matches!(o.seen.face(&first), Some(Ok(lines)) if !lines.is_empty()));
+    assert!(o.seen.face(&side).is_none(), "its read has only just begun");
+    frames(&mut app, &ctx, |o| o.seen.faces.len() == 2);
+    assert!(matches!(picks_mut(&mut app).unwrap().seen.face(&side), Some(Ok(lines)) if !lines.is_empty()));
+}

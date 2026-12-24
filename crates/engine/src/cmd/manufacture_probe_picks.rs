@@ -11,6 +11,7 @@
 //! models, and the probe's moves are checked against both.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::place::{place, rigid};
@@ -248,6 +249,28 @@ pub enum ProbeOn {
     Fixture,
 }
 
+/// What the view of a probing's picks goes by, taken off the design so it can be read away from the
+/// window's thread: a fixture's model may have to come from the shop drive first (Gus, 2026-12-24).
+pub struct ProbeLook {
+    st: Arc<ModelState>,
+    /// Its joined vises where they stand now.
+    setup: Setup,
+    folder: Option<String>,
+    stock_box: Option<StockBox>,
+}
+
+/// The read of [`probe_pick`], [`stock_edges`] and [`pick_outlines`], not made yet. `library`: the
+/// library fixtures are looked at, which are placed round the stock.
+///
+/// # Errors
+/// The design can't be read, in words.
+pub fn begin_probe_look(s: &Session, setup: &Setup, library: bool) -> Result<ProbeLook, String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    let setup = super::manufacture_stock_joint::follow(s, setup).into_owned();
+    let stock_box = if library && !setup.workholding.is_empty() { fixture_stock_box(s, &setup) } else { None };
+    Ok(ProbeLook { st, setup, folder: s.cam_fixture_folder.clone(), stock_box })
+}
+
 /// The pick a click in the view makes for a probing in `setup`, from the ray under the pointer in
 /// design coordinates; `None` where it meets no stock or fixture. Fixtures are the library's and
 /// the design's bodies used as fixtures, whichever is nearer.
@@ -255,49 +278,89 @@ pub enum ProbeOn {
 /// # Errors
 /// Why what was clicked can't be probed, in words.
 pub fn probe_pick(s: &Session, setup: &Setup, on: ProbeOn, origin: Point, direction: Point) -> Result<Option<ZeroPick>, String> {
-    let st = s.world_state().map_err(|e| e.to_string())?;
-    if on == ProbeOn::Stock {
-        let hit = stock_from_click(&st, &setup.stock, &setup.wcs, origin, direction)?;
-        return match hit {
-            Some(StockClick { geometry: ZeroGeometry::Face { name }, body: None, .. }) if name == "-z" => {
-                Err("the probe can't reach the bottom of the stock".into())
-            }
-            hit => Ok(hit.map(|h| ZeroPick::Stock { geometry: h.geometry })),
-        };
-    }
-    let (o, d) = (v(origin), v(direction));
-    let along = |at: Point| distance_along(origin, direction, at);
-    let setup = &*super::manufacture_stock_joint::follow(s, setup);
-    let library = match s.cam_fixture_folder.as_deref() {
-        Some(folder) if !setup.workholding.is_empty() => {
-            fixture_from_click(&setup.workholding, &setup.stock, fixture_stock_box(s, setup), &setup.wcs, Path::new(folder), origin, direction)?
-        }
-        _ => None,
-    };
-    let own = setup.fixture_bodies.iter().filter_map(|n| st.body(n)).filter(|b| !b.body.is_mesh());
-    let own = own.filter_map(|b| nearest(&b.body, o, d).map(|(far, face, _)| (far, b, face))).min_by(|a, b| a.0.total_cmp(&b.0));
-    if let Some((far, b, face)) = own
-        && library.as_ref().is_none_or(|l| far < along(l.at))
-    {
-        let name = face_names(b).get(face).cloned().ok_or("that face has no name to keep")?;
-        return Ok(Some(ZeroPick::DesignFixture { body: b.name.clone(), geometry: by_name(&b.body, face, name) }));
-    }
-    match library {
-        Some(FixtureClick { unusable: Some(why), .. }) => Err(why),
-        Some(h) if setup.workholding.iter().any(|u| u.use_id() == h.fixture && soft_jaws::is_cut(u, h.fitted.as_deref(), &h.body)) => {
-            let name = setup.workholding.iter().find(|u| u.use_id() == h.fixture).map_or("", |u| u.def.name.as_str());
-            Err(cut_jaw(name, &h.body))
-        }
-        hit => Ok(hit.map(|h| ZeroPick::Fixture { fixture: h.fixture, body: h.body, geometry: h.geometry })),
-    }
+    begin_probe_look(s, setup, on == ProbeOn::Fixture)?.click(on, origin, direction)
 }
 
 /// The edges of the setup's stock in design coordinates, to draw it while it is picked on; none
 /// for stock with no exact faces.
 pub fn stock_edges(s: &Session, setup: &Setup) -> Vec<Vec<Point>> {
-    let Ok(st) = s.world_state() else { return Vec::new() };
-    let solids = stock_solids(&st, &setup.stock, &setup.wcs).unwrap_or_default();
-    solids.iter().flat_map(|x| x.body.body.edge_faces_and_points()).map(|(_, pts)| pts.into_iter().map(p).collect()).collect()
+    begin_probe_look(s, setup, false).map(|l| l.stock_edges()).unwrap_or_default()
+}
+
+/// The outline of each picked face as it stands now, in design coordinates, to draw; or why it
+/// can't be probed, in words. Reads the fixtures' models: keep the answer until the setup, its
+/// stock or the picks change.
+pub fn pick_outlines(s: &Session, setup: &Setup, picks: &[ZeroPick]) -> Vec<Result<Vec<Vec<Point>>, String>> {
+    match begin_probe_look(s, setup, picks.iter().any(|p| matches!(p, ZeroPick::Fixture { .. }))) {
+        Ok(look) => look.outlines(picks, &|| false),
+        Err(why) => picks.iter().map(|_| Err(why.clone())).collect(),
+    }
+}
+
+impl ProbeLook {
+    /// [`probe_pick`]'s answer.
+    ///
+    /// # Errors
+    /// As there.
+    pub fn click(&self, on: ProbeOn, origin: Point, direction: Point) -> Result<Option<ZeroPick>, String> {
+        let (st, setup) = (&*self.st, &self.setup);
+        if on == ProbeOn::Stock {
+            let hit = stock_from_click(st, &setup.stock, &setup.wcs, origin, direction)?;
+            return match hit {
+                Some(StockClick { geometry: ZeroGeometry::Face { name }, body: None, .. }) if name == "-z" => {
+                    Err("the probe can't reach the bottom of the stock".into())
+                }
+                hit => Ok(hit.map(|h| ZeroPick::Stock { geometry: h.geometry })),
+            };
+        }
+        let (o, d) = (v(origin), v(direction));
+        let along = |at: Point| distance_along(origin, direction, at);
+        let library = match self.folder.as_deref() {
+            Some(folder) if !setup.workholding.is_empty() => {
+                fixture_from_click(&setup.workholding, &setup.stock, self.stock_box, &setup.wcs, Path::new(folder), origin, direction)?
+            }
+            _ => None,
+        };
+        let own = setup.fixture_bodies.iter().filter_map(|n| st.body(n)).filter(|b| !b.body.is_mesh());
+        let own = own.filter_map(|b| nearest(&b.body, o, d).map(|(far, face, _)| (far, b, face))).min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((far, b, face)) = own
+            && library.as_ref().is_none_or(|l| far < along(l.at))
+        {
+            let name = face_names(b).get(face).cloned().ok_or("that face has no name to keep")?;
+            return Ok(Some(ZeroPick::DesignFixture { body: b.name.clone(), geometry: by_name(&b.body, face, name) }));
+        }
+        match library {
+            Some(FixtureClick { unusable: Some(why), .. }) => Err(why),
+            Some(h) if setup.workholding.iter().any(|u| u.use_id() == h.fixture && soft_jaws::is_cut(u, h.fitted.as_deref(), &h.body)) => {
+                let name = setup.workholding.iter().find(|u| u.use_id() == h.fixture).map_or("", |u| u.def.name.as_str());
+                Err(cut_jaw(name, &h.body))
+            }
+            hit => Ok(hit.map(|h| ZeroPick::Fixture { fixture: h.fixture, body: h.body, geometry: h.geometry })),
+        }
+    }
+
+    /// [`stock_edges`]' answer.
+    pub fn stock_edges(&self) -> Vec<Vec<Point>> {
+        let solids = stock_solids(&self.st, &self.setup.stock, &self.setup.wcs).unwrap_or_default();
+        solids.iter().flat_map(|x| x.body.body.edge_faces_and_points()).map(|(_, pts)| pts.into_iter().map(p).collect()).collect()
+    }
+
+    /// [`pick_outlines`]' answer; once `cancel` says so, the fixtures not read yet are not.
+    pub fn outlines(&self, picks: &[ZeroPick], cancel: &dyn Fn() -> bool) -> Vec<Result<Vec<Vec<Point>>, String>> {
+        let standing = Standing::of_picks(self, picks, cancel);
+        picks
+            .iter()
+            .map(|pick| {
+                let f = standing.find(pick)?;
+                let edges = f.body.body.edge_faces_and_points();
+                Ok(edges
+                    .into_iter()
+                    .filter(|(on, _)| on.iter().any(|i| *i as usize == f.face))
+                    .map(|(_, pts)| pts.into_iter().map(p).collect())
+                    .collect())
+            })
+            .collect()
+    }
 }
 
 /// The bodies a setup's picks are on, read once for all of them.
@@ -330,14 +393,14 @@ impl<'a> Standing<'a> {
         Standing { st, setup, stock: stock_solids(st, &setup.stock, &setup.wcs), fixtures, to_design: wcs_to_design(&setup.wcs) }
     }
 
-    /// Only what `picks` are on, for the view, which asks on the window's thread: a model
-    /// unchanged on disk is not read again.
-    fn of_picks(s: &Session, st: &'a ModelState, setup: &'a Setup, picks: &[ZeroPick]) -> Self {
+    /// Only what `picks` are on, for the view: a model unchanged on disk is not read again.
+    fn of_picks(look: &'a ProbeLook, picks: &[ZeroPick], cancel: &dyn Fn() -> bool) -> Self {
+        let (st, setup) = (&*look.st, &look.setup);
         let on_stock = picks.iter().any(|p| matches!(p, ZeroPick::Stock { .. }));
         let wanted = |u: &FixtureUse| picks.iter().any(|p| matches!(p, ZeroPick::Fixture { fixture, .. } if fixture == u.use_id()));
         let fixtures = if setup.workholding.iter().any(wanted) {
-            let folder = s.cam_fixture_folder.as_deref().map(Path::new);
-            solids_where(&setup.workholding, &setup.stock, folder, fixture_stock_box(s, setup), &|| false, true, &wanted)
+            let folder = look.folder.as_deref().map(Path::new);
+            solids_where(&setup.workholding, &setup.stock, folder, look.stock_box, cancel, true, &wanted)
         } else {
             Err("it has no fixture".into())
         };
@@ -439,29 +502,6 @@ impl<'a> Standing<'a> {
             _ => Err("a probe's picks here are on the stock or a fixture".into()),
         }
     }
-}
-
-/// The outline of each picked face as it stands now, in design coordinates, to draw; or why it
-/// can't be probed, in words. Reads the fixtures' models: keep the answer until the setup, its
-/// stock or the picks change.
-pub fn pick_outlines(s: &Session, setup: &Setup, picks: &[ZeroPick]) -> Vec<Result<Vec<Vec<Point>>, String>> {
-    let st = match s.world_state() {
-        Ok(st) => st,
-        Err(e) => return picks.iter().map(|_| Err(e.to_string())).collect(),
-    };
-    let standing = Standing::of_picks(s, &st, setup, picks);
-    picks
-        .iter()
-        .map(|pick| {
-            let f = standing.find(pick)?;
-            let edges = f.body.body.edge_faces_and_points();
-            Ok(edges
-                .into_iter()
-                .filter(|(on, _)| on.iter().any(|i| *i as usize == f.face))
-                .map(|(_, pts)| pts.into_iter().map(p).collect())
-                .collect())
-        })
-        .collect()
 }
 
 /// A box as a prism in the toolpath's frame, from corners in design coordinates; `None` for no
