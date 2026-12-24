@@ -11,6 +11,9 @@ use crate::vec_geom::Vec2Geom as _;
 /// Runs of text steeper than this part of their length read as straight up.
 const STEEP: f64 = 1e-3;
 
+/// The sine of the least slant a tag steps farther out for; flatter text can't be read anyway.
+const LEAST_SLANT: f64 = 0.3;
+
 /// The unit vector along `v`, or none of it when `v` has no length.
 fn along(v: Vec2) -> Vec2 {
     v.normalized().unwrap_or(Vec2::ZERO)
@@ -79,7 +82,10 @@ pub fn tags_before(callouts: &[[Vec2; 4]], sizes: TagSizes) -> Vec<(Vec2, f64)> 
     for [foot, _, end, start] in callouts {
         let side = *foot - *start;
         let radius = sizes.radius.min(side.length() * 0.6 + 3.0);
-        let mut at = *start + side * 0.5 - along(*end - *start) * (radius + sizes.gap);
+        // Text seen at a slant leans over the place before it: its side is cleared, not its middle.
+        let run = along(*end - *start);
+        let slant = run.cross(along(side)).abs().max(LEAST_SLANT);
+        let mut at = *start + side * 0.5 - run * ((radius + sizes.gap * 0.5) / slant);
         for _ in 0..=places.len() {
             let Some((other, r)) = places.iter().find(|(o, r)| (*o - at).length() < radius + r)
             else {
@@ -98,6 +104,38 @@ pub fn clear_of(taken: &[(Vec2, Vec2)], at: Vec2, half: Vec2) -> bool {
     taken
         .iter()
         .all(|(t, h)| (t.x - at.x).abs() >= h.x + half.x || (t.y - at.y).abs() >= h.y + half.y)
+}
+
+/// The parts of the line from `a` to `b` outside the box `q`, in order: all of it where the two do
+/// not meet, none where it lies inside.
+pub fn outside_box([a, b]: [Vec2; 2], q: [Vec2; 4]) -> Vec<[Vec2; 2]> {
+    let round = (q[1] - q[0]).cross(q[2] - q[0]).signum();
+    let (mut from, mut to) = (0.0_f64, 1.0_f64);
+    for (p, next) in q.into_iter().zip([q[1], q[2], q[3], q[0]]) {
+        // How far in from this side each end is.
+        let side = next - p;
+        let (start, end) = (side.cross(a - p) * round, side.cross(b - p) * round);
+        if start < 0.0 && end < 0.0 {
+            return vec![[a, b]];
+        }
+        if (start < 0.0) != (end < 0.0) {
+            let t = start / (start - end);
+            if start < 0.0 {
+                from = from.max(t);
+            } else {
+                to = to.min(t);
+            }
+        }
+    }
+    if from >= to {
+        return vec![[a, b]];
+    }
+    let at = |t: f64| a + (b - a) * t;
+    [(0.0, from), (to, 1.0)]
+        .into_iter()
+        .filter(|(s, e)| e > s)
+        .map(|(s, e)| [at(s), at(e)])
+        .collect()
 }
 
 /// `by` as steps along and across the direction `dir`.
@@ -132,6 +170,31 @@ mod tests {
                 "{r:?} {d:?} reads upside down: {right:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_line_is_left_out_where_it_runs_through_a_box() {
+        let q = [v(0.0, 10.0), v(40.0, 10.0), v(40.0, 0.0), v(0.0, 0.0)];
+        let through = outside_box([v(-10.0, 5.0), v(60.0, 5.0)], q);
+        assert_eq!(
+            through,
+            [[v(-10.0, 5.0), v(0.0, 5.0)], [v(40.0, 5.0), v(60.0, 5.0)]]
+        );
+        // Either way round.
+        let [a, b, c, d] = q;
+        assert_eq!(
+            outside_box([v(-10.0, 5.0), v(60.0, 5.0)], [d, c, b, a]),
+            through
+        );
+        let beside = [v(-10.0, 12.0), v(60.0, 12.0)];
+        assert_eq!(outside_box(beside, q), [beside]);
+        // Past a corner: level with the box, never in it.
+        let past = [v(-8.0, 4.0), v(4.0, -8.0)];
+        assert_eq!(outside_box(past, q), [past]);
+        assert_eq!(
+            outside_box([v(5.0, 5.0), v(10.0, 5.0)], q),
+            Vec::<[Vec2; 2]>::new()
+        );
     }
 
     #[test]

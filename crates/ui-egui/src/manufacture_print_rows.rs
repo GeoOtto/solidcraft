@@ -373,14 +373,20 @@ pub(crate) fn row_under_pointer(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.row.or(k.linked)))
 }
 
-/// Whether "Point at face" waits for a face of the model.
+/// Whether the list waits for a face of the model: a note to move, or a size to measure.
 pub(crate) fn pointing(app: &SolveApp) -> bool {
-    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && k.pointing.is_some()))
+    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && (k.pointing.is_some() || k.measuring.is_some())))
 }
 
 /// The (plane, balloon) whose line is open in the list.
 pub(crate) fn row_open(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.open))
+}
+
+/// The place picked of a callout with several: its callout and sub-number.
+pub(crate) fn place_open(app: &SolveApp) -> Option<((u64, u64), u32)> {
+    let place = CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.place));
+    place.and_then(|(row, sub)| Some((row, u32::try_from(sub).ok()?)))
 }
 
 /// Reads a print in the unit a person picked.
@@ -761,10 +767,12 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
         card.row = None;
     }
     // The callouts on the part, linked both ways with the rows, then the print beside the list.
-    let mut linked = crate::manufacture_print_dims::hovered();
-    if let Some(row) = crate::manufacture_print_dims::clicked() {
+    let mut linked = crate::manufacture_print_dims::hovered().map(|(row, _)| row);
+    if let Some((row, sub)) = crate::manufacture_print_dims::clicked() {
         card.print = Some(row.0);
         card.scroll_to = Some(row);
+        // One place's tag lights that place; the callout itself, all of them.
+        card.place = sub.map(|sub| (row, u64::from(sub)));
         ctx.request_repaint();
     }
     #[cfg(not(target_arch = "wasm32"))]

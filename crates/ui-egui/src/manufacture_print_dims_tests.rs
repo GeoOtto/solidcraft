@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::manufacture_print_on_part::{Ask, ask, tests::plate_with_print, tests::settle};
+use crate::manufacture_print_on_part::{Ask, ask, tests::one_at_a_time, tests::plate_with_print, tests::settle};
 
 const PLATE_CENTRE: Pos2 = pos2(0.0, 0.0);
 
@@ -13,6 +13,7 @@ fn known<R>(app: &SolveApp, f: impl FnOnce(&Known) -> R) -> R {
 
 #[test]
 fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
+    let _one = one_at_a_time();
     let (mut h, plane, folder) = plate_with_print("dims");
     h.app.preferences.dimension_dual_units = true;
     h.frames(2);
@@ -51,7 +52,7 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
     manufacture_print_rows::close(&mut h.app);
     h.frames(1);
     let tile = Rect::from_center_size(PLATE_CENTRE, vec2(100.0, 100.0));
-    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, keys[0], square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
+    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, (keys[0], None), square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
     let none = egui::Modifiers::NONE;
     // Not while a form picks on the model, nor with a key held that adds to the selection.
     h.app.start("cam.setup.create");
@@ -60,7 +61,7 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
     crate::manufacture_window::close_form(&mut h.app);
     assert!(!click(&h.app, PLATE_CENTRE, egui::Modifiers::CTRL) && !click(&h.app, PLATE_CENTRE, egui::Modifiers::SHIFT));
     assert!(!click(&h.app, pos2(40.0, 40.0), none));
-    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, keys[0], square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
+    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, (keys[0], None), square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
     assert!(click(&h.app, PLATE_CENTRE, none));
     h.frames(3);
     assert!(manufacture_print_rows::open(&h.app));
@@ -72,6 +73,7 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
 
 #[test]
 fn a_dimension_the_model_no_longer_agrees_with_is_wrong_under_a_laid_view_too() {
+    let _one = one_at_a_time();
     let (mut h, plane, folder) = plate_with_print("wrong");
     let rows: Vec<_> = [1, 2].map(|n| json!({"number": n, "plus_mm": 0.1, "minus_mm": 0.1})).into();
     let accepted = h.app.run("print.accept", json!({"plane": plane, "rows": rows})).unwrap();
@@ -127,6 +129,7 @@ fn a_callout_running_up_the_sheet_is_known_from_its_box() {
 
 #[test]
 fn a_click_anywhere_on_a_line_opens_it() {
+    let _one = one_at_a_time();
     let (mut h, plane, folder) = plate_with_print("line");
     manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
     h.frames(3);
@@ -169,4 +172,143 @@ fn a_callout_goes_with_its_picture_where_a_section_cuts_it_away() {
     }
     assert!(seen.contains(&true) && seen.contains(&false), "{seen:?}");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+fn place(right: [f64; 3], up: [f64; 3], arrows: Vec<[[f64; 3]; 2]>) -> Place {
+    Place { right, up, middle: [0.0; 3], wide: 1.0, high: 1.0, lines: Vec::new(), arrows, seen: Vec::new() }
+}
+
+#[test]
+fn along_the_tool_keeps_what_is_read_down_it_and_depths_along_it() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let (x, y, up, down) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+    let across = vec![[[0.0; 3], x], [[5.0, 0.0, 0.0], x]];
+    let deep = vec![[[0.0; 3], up], [[0.0, 0.0, 5.0], up]];
+    // Read from above, whatever it measures; from below, the tool isn't there.
+    assert!(place(x, y, across.clone()).in_line(z));
+    assert!(!place([-1.0, 0.0, 0.0], y, across.clone()).in_line(z));
+    // From the side: a depth, not a width, nor a leader that happens to point down.
+    assert!(place(x, up, deep.clone()).in_line(z));
+    assert!(!place(x, up, across).in_line(z));
+    assert!(!place(x, up, vec![[[0.0; 3], down]]).in_line(z));
+    // The same part tipped on its side turns it round.
+    assert!(!place(x, y, deep).in_line(Vec3::new(1.0, 0.0, 0.0)));
+}
+
+#[test]
+fn a_callout_shows_only_while_nothing_stands_in_front_of_what_it_measures() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 40, "width": 40, "height": 20})).unwrap();
+    let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let sees = |app: &mut SolveApp, pitch: f64, seen: Vec<Vec<[f64; 3]>>| {
+        (app.cam.target, app.cam.pitch, app.cam.yaw) = (Vec3::new(20.0, 20.0, 10.0), pitch, 0.3);
+        let proj = Proj { cam: app.cam, vp: app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+        let mut sight = Sight::of(app, &proj, tile, &[]);
+        let kept = sight.answers.len();
+        let shows = sight.shows(&proj, (1, 1), 0, &Place { seen, ..place([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Vec::new()) });
+        sight.keep();
+        (shows, kept)
+    };
+    let (top, bottom) = (vec![[20.0, 20.0, 20.05]], vec![[20.0, 20.0, -0.05]]);
+    assert_eq!(sees(&mut h.app, 1.2, vec![top.clone()]), (true, 0), "looked at from above");
+    assert_eq!(sees(&mut h.app, 1.2, vec![top.clone()]), (true, 1), "kept while the view is still");
+    assert_eq!(sees(&mut h.app, -1.2, vec![top.clone()]), (false, 0), "the block is in front of it");
+    assert_eq!(sees(&mut h.app, -1.2, vec![bottom.clone()]).1, 1);
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [90, 90, 0]})).unwrap();
+    assert_eq!(sees(&mut h.app, -1.2, vec![bottom.clone()]), (true, 0), "a changed design is looked at again");
+    // Two views side by side each keep their own.
+    SIGHT.with(|k| k.borrow_mut().clear());
+    let beside = Rect::from_min_size(pos2(800.0, 0.0), vec2(800.0, 600.0));
+    let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+    for t in [tile, beside, tile, beside] {
+        Sight::of(&h.app, &proj, t, &[]).keep();
+    }
+    assert_eq!(SIGHT.with(|k| k.borrow().len()), 2);
+    h.app.cam.pitch = 0.1;
+    assert_eq!(sees(&mut h.app, 1.1, vec![top, bottom]), (false, 0), "both ends of a length have to show");
+}
+
+#[test]
+fn each_place_of_a_callout_with_several_has_its_own_tag() {
+    let _one = one_at_a_time();
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 40, "width": 40, "height": 20})).unwrap();
+    let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let place = |sub, at: [f64; 3], out: [f64; 3]| json!({"sub": sub, "at": at, "out": out});
+    let up = [0.0, 0.0, 1.0];
+    let row = json!({"number": 24, "text": "3X R.25", "places": [
+        place(1, [5.0, 5.0, 20.0], up), place(2, [35.0, 35.0, 20.0], up), place(3, [20.0, 20.0, 0.0], [0.0, 0.0, -1.0])]});
+    let row: PrintRow = serde_json::from_value(row).unwrap();
+    let dim = |key, numbered| Dim {
+        key,
+        text: row.text.clone(),
+        other: None,
+        state: "waiting",
+        status: None,
+        on_view: None,
+        on_faces: Vec::new(),
+        numbered,
+        note: None,
+        annotation: None,
+    };
+    let known = Known {
+        document: String::new(),
+        revision: 0,
+        canvases_hidden: false,
+        dual: false,
+        dims: vec![
+            dim((1, 24), numbered(&row, &[FarEnd { sub: 2, at: [35.0, 35.0, 0.0] }])),
+            dim((1, 25), numbered(&row, &[FarEnd { sub: 2, at: [35.0, 35.0, 0.0] }])),
+        ],
+        notes: HashSet::new(),
+        dimensions: HashSet::new(),
+        annotations: HashSet::new(),
+        texts: HashMap::new(),
+    };
+    let tags = |app: &mut SolveApp, pitch: f64, axis: Option<Vec3>, open: Option<Key>| -> Vec<(usize, String)> {
+        (app.cam.target, app.cam.pitch, app.cam.yaw) = (Vec3::new(20.0, 20.0, 10.0), pitch, 0.3);
+        let proj = Proj { cam: app.cam, vp: app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+        let mut sight = Sight::of(app, &proj, tile, &[]);
+        let found = place_tags(&proj, &known, axis, &mut sight, open, &[], &[]);
+        for (i, a) in found.iter().enumerate() {
+            assert!(found[..i].iter().all(|b| !b.rect.intersects(a.rect)), "{} on another tag", a.label);
+        }
+        found.into_iter().map(|t| (t.dim, t.label.to_owned())).collect()
+    };
+    let named = |dims: [usize; 2], labels: &[&str]| -> Vec<_> { dims.iter().flat_map(|d| labels.iter().map(|l| (*d, (*l).to_owned()))).collect() };
+    // From above the two on top, from below the one there; two callouts at the same places keep off
+    // each other, the open one's going first.
+    assert_eq!(tags(&mut h.app, 1.2, None, None), named([0, 1], &["24.1", "24.2"]));
+    assert_eq!(tags(&mut h.app, 1.2, None, Some((1, 25))), named([1, 0], &["24.1", "24.2"]));
+    assert_eq!(tags(&mut h.app, -1.2, None, None), named([0, 1], &["24.2", "24.3"]), "the one through is tagged from behind too");
+    // Off a callout's words when there is room beside them.
+    let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+    let mut sight = Sight::of(&h.app, &proj, tile, &[]);
+    let first = place_tags(&proj, &known, None, &mut sight, None, &[], &[])[0].rect;
+    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, corners_of(first))], &[])[0].rect;
+    assert!(!moved.intersects(first), "{first:?} {moved:?}");
+    // Words at a slant are kept off by their own box: beside them there is room, though the upright
+    // box round them reaches over every corner.
+    let (a, b) = (first.center(), first.center() + vec2(80.0, 80.0));
+    let slanted = [a + vec2(-3.0, 3.0), b + vec2(-3.0, 3.0), b + vec2(3.0, -3.0), a + vec2(3.0, -3.0)];
+    let wide = |q: [Pos2; 4]| q.map(|p| p - vec2(50.0, 50.0));
+    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, wide(slanted))], &[])[0].rect;
+    assert!(!moved.intersects(first) && Rect::from_points(&wide(slanted)).intersects(moved), "{first:?} {moved:?}");
+    // Along the tool: only what the tool looks at.
+    assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::new(1.0, 0.0, 0.0)), None), named([0, 1], &[]));
+    assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::from(up)), None).len(), 4);
+
+    // A click on one says which.
+    DRAWN.with(|d| {
+        *d.borrow_mut() = vec![
+            (tile, ((1, 24), None), corners_of(tile)),
+            (tile, ((1, 24), Some(2)), square(Rect::from_center_size(pos2(50.0, 50.0), vec2(20.0, 10.0)))),
+        ]
+    });
+    KNOWN.with(|k| *k.borrow_mut() = Some(Known { document: h.app.session.document_id.clone(), ..known }));
+    assert!(click(&h.app, pos2(50.0, 50.0), egui::Modifiers::NONE));
+    assert_eq!(clicked(), Some(((1, 24), Some(2))));
+    assert!(click(&h.app, pos2(400.0, 400.0), egui::Modifiers::NONE));
+    assert_eq!(clicked(), Some(((1, 24), None)));
+    KNOWN.with(|k| *k.borrow_mut() = None);
 }
