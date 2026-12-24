@@ -24,6 +24,7 @@
     "ui.print_on_part.slide_tip": "How far the views stand off the part. All the way left is right on it.",
     "ui.print_on_part.switched_off": "Hidden, so two prints' dimensions don't lie on one face: {views}.",
     "ui.print_on_part.top": "Top",
-    "ui.print_on_part.view_tip": "Shows or hides this view on the part."
+    "ui.print_on_part.view_tip": "Shows or hides this view on the part.",
+    "ui.print_on_part.wait": "The print is being worked on. Wait until that is done, or press Stop."
   }
 }

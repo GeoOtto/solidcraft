@@ -93,16 +93,21 @@ fn ask(ask: Ask) {
 }
 
 fn tip(response: egui::Response, text: &str) -> egui::Response {
-    ui_kit::BackingTooltipExt::backing_on_hover_text(response, text)
+    use ui_kit::BackingTooltipExt as _;
+    // An off button says why it is off.
+    if response.enabled() { response.backing_on_hover_text(text) } else { response.backing_on_disabled_hover_text(text) }
 }
 
 /// The panel's part: "Lay print on part", or the laid views' chips and slider.
 pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
     let views = laid(app, plane);
-    let busy = LAYING.with(|l| l.borrow().is_some());
+    let laying = LAYING.with(|l| l.borrow().is_some());
+    // One piece of print work at a time: they share one step box and its Stop.
+    let busy = manufacture_print_rows::working();
+    let when_free = |text| if busy { tr!("ui.print_on_part.wait") } else { text };
     if views.is_empty() {
-        let label = if busy { tr!("ui.print_on_part.laying") } else { tr!("ui.print_on_part.lay") };
-        if tip(ui_kit::icon_label_action(ui, label, Some("canvas"), !busy, false), tr!("ui.print_on_part.lay_tip")).clicked() {
+        let label = if laying { tr!("ui.print_on_part.laying") } else { tr!("ui.print_on_part.lay") };
+        if tip(ui_kit::icon_label_action(ui, label, Some("canvas"), !busy, false), when_free(tr!("ui.print_on_part.lay_tip"))).clicked() {
             ask(Ask::Lay { plane });
         }
         return;
@@ -122,10 +127,13 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
                 ask(Ask::Edit { params: json!({"plane": plane, "canvases": [id], "visible": !canvas.visible}) });
             }
         }
-        if tip(ui_kit::icon_action(ui, tr!("ui.print_on_part.again"), "refresh", !busy, false), tr!("ui.print_on_part.again_tip")).clicked() {
+        if tip(ui_kit::icon_action(ui, tr!("ui.print_on_part.again"), "refresh", !busy, false), when_free(tr!("ui.print_on_part.again_tip")))
+            .clicked()
+        {
             ask(Ask::Lay { plane });
         }
-        if ui_kit::icon_action(ui, tr!("ui.print_on_part.remove"), "delete", !busy, false).clicked() {
+        let remove = ui_kit::icon_action(ui, tr!("ui.print_on_part.remove"), "delete", !busy, false);
+        if (if busy { tip(remove, tr!("ui.print_on_part.wait")) } else { remove }).clicked() {
             ask(Ask::Edit { params: json!({"plane": plane, "remove": true}) });
         }
     });
@@ -215,8 +223,9 @@ fn lay(app: &mut SolveApp, plane: u64) {
 
 /// Start finding the views on a worker.
 fn start(app: &mut SolveApp, plane: u64, pdf: String) {
-    if LAYING.with(|l| l.borrow().is_some()) {
-        return;
+    // The file picker can answer after other work on the print began.
+    if manufacture_print_rows::working() {
+        return app.set_localized_status(tr!("ui.print_on_part.wait").to_string(), true);
     }
     let input = match solidcraft_engine::cmd::print_lay_input(&app.session, plane, &pdf) {
         Ok(input) => input,
