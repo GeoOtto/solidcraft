@@ -130,6 +130,7 @@ fn operation(strategy: Strategy) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
         imported: None,
     }
 }

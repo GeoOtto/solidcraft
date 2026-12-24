@@ -3819,7 +3819,7 @@ thread_local! {
 }
 
 /// `op` with only what its strategy's toolpath is made from: its hand edits left out, and what
-/// cuts nothing: what it is called, and which preset its speeds came from. A new
+/// cuts nothing: what it is called, and where its speeds came from (a preset, the shop's table). A new
 /// operation's form makes its toolpath before it has a name ([`adopt_draft`]).
 fn what_it_cuts(op: &Operation) -> Operation {
     let mut op = op.clone();
@@ -3828,6 +3828,7 @@ fn what_it_cuts(op: &Operation) -> Operation {
     op.name.clear();
     op.preset = None;
     op.feeds_source = Default::default();
+    op.feeds_filled.clear();
     op
 }
 
