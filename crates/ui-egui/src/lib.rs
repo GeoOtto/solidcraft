@@ -6736,6 +6736,7 @@ impl SolveApp {
         new_linked::show(self, ui.ctx());
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
+        frame_watch::step(self, "panels and dialogs");
         manufacture_window::show(self, ui.ctx());
         manufacture_warnings::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());

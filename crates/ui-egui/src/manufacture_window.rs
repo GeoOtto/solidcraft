@@ -927,7 +927,9 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     {
         apply(app, ctx, &mut w, Some((crate::manufacture_toolpath_view::GENERATE_COMMAND, params)));
     }
+    crate::frame_watch::step(app, "Manufacture files and Generate");
     let program = program(app);
+    crate::frame_watch::step(app, "the program read for the window");
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
         (Some(Form::Operation(f)), true) => {
@@ -940,7 +942,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     match draft {
         Some(draft) => {
             let now = ctx.input(|i| i.time);
-            crate::frame_watch::step(app, "window up to the open form's toolpath");
+            crate::frame_watch::step(app, "the form read for its toolpath");
             crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.as_ref());
             crate::frame_watch::step(app, "open form's toolpath");
         }
