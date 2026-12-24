@@ -5,6 +5,18 @@ use solidcraft_doc::manufacture::model::{Coolant, FindingKind, ImportCompare, Im
 use super::*;
 use crate::cmd::manufacture_toolpath::tests::end_mill;
 
+/// [`super::compare`], with nobody stopping it.
+fn compare(
+    stock: &Stock,
+    tool: &Tool,
+    original_tool: &Tool,
+    rebuilt: &Toolpath,
+    original: &Toolpath,
+    air: Option<&AirMap<'_>>,
+) -> std::result::Result<ImportCompare, String> {
+    super::compare(stock, tool, original_tool, rebuilt, original, air, &|| false)
+}
+
 fn tool() -> Tool {
     serde_json::from_value(end_mill("T1")).unwrap()
 }
@@ -228,7 +240,7 @@ fn blank(toolpaths: [&Toolpath; 2]) -> AirMap<'static> {
     let (lo, hi) = area(&tool(), &tool(), toolpaths[0], toolpaths[1]).unwrap();
     let top = |x: f64, y: f64| Ok(((0.0..=40.0).contains(&x) && (0.0..=20.0).contains(&y)).then_some(10.0));
     let tol = ImportedFrom::COMPARE_TOLERANCE;
-    let near = move |x: f64, y: f64| Ok((x.clamp(0.0, 40.0) - x).hypot(y.clamp(0.0, 20.0) - y).le(&tol).then_some(10.0));
+    let near = |x: f64, y: f64, within: f64| Ok((x.clamp(0.0, 40.0) - x).hypot(y.clamp(0.0, 20.0) - y).le(&within).then_some(10.0));
     AirMap::sample(lo, hi, 0.25, tol, top).unwrap().asking(near)
 }
 
@@ -247,6 +259,25 @@ fn a_facing_that_runs_further_or_less_far_past_the_stock_still_matches() {
         assert!(c.in_air.as_ref().is_some_and(|a| (a.most - 1.0).abs() <= 1e-9 && a.hi[1] > 21.0), "{c:?}");
         assert!(findings(&c).iter().all(|f| !f.kind.holds_post()));
     }
+}
+
+#[test]
+fn the_same_difference_is_air_just_past_the_stocks_edge_and_red_just_inside_it() {
+    // The rebuilt facing's last pass is a millimetre further than the original's, whose own reaches
+    // 0.1 mm past the stock's edge at Y 20, then 0.1 mm short of it.
+    for (original, by) in [(15.1, None), (14.9, Some(0.1))] {
+        let (original, rebuilt) = (facing(original), facing(original + 1.0));
+        let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, Some(&blank([&rebuilt, &original]))).unwrap();
+        // How far across, to a column or two of the grid and what is looked for past the edge.
+        assert!((c.deeper - by.unwrap_or(0.0)).abs() <= by.map_or(0.0, |_| 0.1), "{c:?}");
+        assert_eq!(findings(&c).iter().any(|f| f.kind.holds_post()), by.is_some(), "{c:?}");
+    }
+}
+
+#[test]
+fn a_stopped_compare_ends_and_gives_no_result() {
+    let (original, rebuilt) = (facing(18.0), facing(16.0));
+    assert!(super::compare(&stock(), &tool(), &tool(), &rebuilt, &original, None, &|| true).is_err());
 }
 
 #[test]
@@ -285,8 +316,8 @@ fn differences_in_air_never_make_a_cut_match_by_themselves_and_an_unknown_stock_
 #[test]
 fn a_map_off_its_area_is_never_air_and_bad_areas_are_refused() {
     let m = stepped();
-    assert_eq!(m.depth_in_stock(100.0, 100.0, 50.0), Some(f64::INFINITY));
-    assert!(m.depth_in_stock(-5.0, 10.0, 3.0).is_none());
+    assert_eq!(m.depth_in_stock(100.0, 100.0, 50.0, Some(ImportedFrom::COMPARE_TOLERANCE)), Some(f64::INFINITY));
+    assert!(m.depth_in_stock(-5.0, 10.0, 3.0, Some(ImportedFrom::COMPARE_TOLERANCE)).is_none());
     assert!(AirMap::sample([0.0, 0.0], [f64::NAN, 1.0], 0.1, 1.0, |_, _| Ok(None)).is_err());
     assert!(AirMap::sample([0.0, 0.0], [1.0, 1.0], 0.0, 1.0, |_, _| Ok(None)).is_err());
     assert!(AirMap::sample([0.0, 0.0], [1.0, 1.0], 0.1, 1.0, |_, _| Err("tilted".into())).is_err());
@@ -300,14 +331,13 @@ fn a_wall_thinner_than_a_coarsened_map_still_reads_as_stock() {
     let m = AirMap::sample([0.0, 0.0], [600.0, 400.0], 0.25, 0.1, wall).unwrap();
     assert!(m.step > 0.9, "{}", m.step);
     for x in [99.9, 100.3, 100.5, 100.8] {
-        assert_eq!(m.depth_in_stock(x, 50.0, 5.0), Some(5.0), "at X {x}");
+        assert_eq!(m.depth_in_stock(x, 50.0, 5.0, Some(ImportedFrom::COMPARE_TOLERANCE)), Some(5.0), "at X {x}");
     }
-    assert!(m.depth_in_stock(110.0, 50.0, 5.0).is_none());
+    assert!(m.depth_in_stock(110.0, 50.0, 5.0, Some(ImportedFrom::COMPARE_TOLERANCE)).is_none());
     // Asked itself, the stock says where the wall really is, and one that can't answer stays stock.
-    let tol = ImportedFrom::COMPARE_TOLERANCE;
-    let m = m.asking(move |x, _| if x > 101.0 { Err("no answer".into()) } else { Ok((100.1 - tol..=100.6 + tol).contains(&x).then_some(10.0)) });
+    let m = m.asking(|x, _, r| if x > 101.0 { Err("no answer".into()) } else { Ok((100.1 - r..=100.6 + r).contains(&x).then_some(10.0)) });
     for (x, depth) in [(99.9, None), (100.06, Some(5.0)), (100.3, Some(5.0)), (100.7, None), (101.2, Some(5.0))] {
-        assert_eq!(m.depth_in_stock(x, 50.0, 5.0), depth, "at X {x}");
+        assert_eq!(m.depth_in_stock(x, 50.0, 5.0, Some(ImportedFrom::COMPARE_TOLERANCE)), depth, "at X {x}");
     }
     // Too many points to read: refused, so the stock is said to be not known.
     assert!(AirMap::sample([0.0, 0.0], [2000.0, 2000.0], 0.25, 0.1, |_, _| Ok(None)).is_err());

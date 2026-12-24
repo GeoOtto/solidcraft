@@ -41,7 +41,7 @@ use super::CommandSpec;
 use crate::params::bad;
 use crate::schema::manufacture_import_compare::*;
 use crate::schema::{TypedContract, output_schema_for};
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 const COMPARE: TypedContract<CompareImportParams> = TypedContract::new();
 
@@ -128,6 +128,9 @@ const MAX_AIR_NODES: usize = 250_000;
 /// The most points an [`AirMap`] reads the stock at; past this the stock is not known.
 const MAX_AIR_SAMPLES: usize = 16_000_000;
 
+/// The highest material within a distance of a point, `None` for none: `(x, y, distance)`.
+type Near<'a> = Box<dyn Fn(f64, f64, f64) -> std::result::Result<Option<f64>, String> + 'a>;
+
 /// Where there is stock before an operation, read on a grid of nodes over the compare's area:
 /// each node holds the highest material within `grow` of it (and of anything its node stands
 /// for), so a column is air when it is above that by the tolerance. Grown on squares, which hold
@@ -143,7 +146,7 @@ pub(super) struct AirMap<'a> {
     nx: usize,
     ny: usize,
     top: Vec<Option<f64>>,
-    near: Option<Box<dyn Fn(f64, f64) -> std::result::Result<Option<f64>, String> + 'a>>,
+    near: Option<Near<'a>>,
 }
 
 impl<'a> AirMap<'a> {
@@ -210,18 +213,19 @@ impl<'a> AirMap<'a> {
         Ok(Self { lo, step, nx, ny, top: grown, near: None })
     }
 
-    /// This map, asking `near` where its nodes say there is stock: the highest material within the
-    /// tolerance of a point, `None` for none. It must count all the material a column of the stock
-    /// stands for (as [`top_near`](solidcraft_cam_sim::process::StockView::top_near) does), so that
-    /// a thin wall is never read as air.
-    pub(super) fn asking(self, near: impl Fn(f64, f64) -> std::result::Result<Option<f64>, String> + 'a) -> Self {
+    /// This map, asking `near` where its nodes say there is stock. It must count all the material a
+    /// column of the stock stands for (as
+    /// [`top_near`](solidcraft_cam_sim::process::StockView::top_near) does), so that a thin wall is
+    /// never read as air.
+    pub(super) fn asking(self, near: impl Fn(f64, f64, f64) -> std::result::Result<Option<f64>, String> + 'a) -> Self {
         Self { near: Some(Box::new(near)), ..self }
     }
 
     /// How a cut down to `z` at `(x, y)` meets the stock: `None` in air (above the grown stock by
     /// the tolerance), else how far below the grown stock's top it reaches (at least 0), or
-    /// infinity off the map (stock not known there: the whole difference counts).
-    fn depth_in_stock(&self, x: f64, y: f64, z: f64) -> Option<f64> {
+    /// infinity off the map (stock not known there: the whole difference counts). With `ask`, the
+    /// stock itself is asked for what is within that distance where the nodes say stock.
+    fn depth_in_stock(&self, x: f64, y: f64, z: f64, ask: Option<f64>) -> Option<f64> {
         let i = ((x - self.lo[0]) / self.step).round();
         let j = ((y - self.lo[1]) / self.step).round();
         if !(i >= 0.0 && j >= 0.0 && (i as usize) < self.nx && (j as usize) < self.ny) {
@@ -232,8 +236,10 @@ impl<'a> AirMap<'a> {
             return None;
         }
         // A stock that can't be read here stays as the nodes have it: too much, never too little.
-        if let Some(Ok(near)) = self.near.as_ref().map(|near| near(x, y)) {
-            t = near?;
+        if let (Some(near), Some(within)) = (&self.near, ask)
+            && let Ok(top) = near(x, y, within)
+        {
+            t = top?;
         }
         (z < t + ImportedFrom::COMPARE_TOLERANCE).then_some((t - z).max(0.0))
     }
@@ -404,7 +410,8 @@ pub(super) fn area(tool: &Tool, original_tool: &Tool, rebuilt: &Toolpath, origin
 /// Runs `rebuilt` with `tool` and `original` with `original_tool` (each its own, Verify Vera on
 /// #350) through the same stock (the setup's `stock` top, or the original's highest cut) and
 /// compares what each leaves. In the operation's frame. With `air`, a column where both cuts are
-/// in air is kept apart in [`ImportCompare::in_air`] instead of counted.
+/// in air is kept apart in [`ImportCompare::in_air`] instead of counted. Ends with an error once
+/// `stopped` says so.
 pub(super) fn compare(
     stock: &Stock,
     tool: &Tool,
@@ -412,6 +419,7 @@ pub(super) fn compare(
     rebuilt: &Toolpath,
     original: &Toolpath,
     air: Option<&AirMap<'_>>,
+    stopped: &dyn Fn() -> bool,
 ) -> std::result::Result<ImportCompare, String> {
     let (_, _, az_lo, _) = cut_extent(rebuilt).ok_or("the rebuilt toolpath cuts nothing")?;
     let (_, _, bz_lo, bz_hi) = cut_extent(original).ok_or("the original toolpath cuts nothing")?;
@@ -441,7 +449,13 @@ pub(super) fn compare(
     let reach_cells = (REACH_MM / cell).floor() as i64;
     let mut searched = 0;
     let mut in_air: Option<ImportInAir> = None;
+    // A column stands for its whole square, not its middle: the stock is looked for as far as the
+    // tolerance from anywhere in it (Verify Vera, #823).
+    let within = ImportedFrom::COMPARE_TOLERANCE + cell * std::f64::consts::FRAC_1_SQRT_2;
     for j in 0..ny {
+        if stopped() {
+            return Err(super::manufacture_toolpath::STOPPED.into());
+        }
         for i in 0..nx {
             let (ha, hb) = (height(&a, i, j), height(&b, i, j));
             if (ha - hb).abs() <= 1e-9 {
@@ -452,7 +466,7 @@ pub(super) fn compare(
             let mut into = f64::INFINITY;
             if let Some(air) = air {
                 let (x, y) = a.center(i, j);
-                match air.depth_in_stock(x, y, ha.min(hb)) {
+                match air.depth_in_stock(x, y, ha.min(hb), ((ha - hb).abs() > ImportedFrom::COMPARE_TOLERANCE).then_some(within)) {
                     Some(d) => into = d,
                     None => {
                         let (by, at) = ((ha - hb).abs(), [x, y, ha.min(hb)]);
@@ -556,14 +570,22 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     if theirs.moves.is_empty() {
         return Err(bad(CMD, "its original imported toolpath's moves are missing or damaged"));
     }
+    let stop = s.stop_token();
+    let stopped = || stop.is_stopped() || solidcraft_doc::progress::cancelled();
     let chain = chain_toolpaths(s, &st, &setup, &op, None);
     let mut notes = Vec::new();
-    let before = chain.as_ref().map_err(|e| e.clone()).and_then(|chain| stock_before(s, &st, chain, &setup, &rebuilt, &mut notes));
+    let before = chain.as_ref().map_err(|e| e.clone()).and_then(|chain| stock_before(s, &st, chain, &setup, &rebuilt, &mut notes, &stopped));
     let air = before.as_ref().map_err(|e| e.clone()).and_then(|b| {
         let (lo, hi) = area(&tool, &original_tool, &rebuilt, &theirs).ok_or("a toolpath cuts nothing")?;
-        b.air_map(lo, hi)
+        b.air_map(lo, hi, &stopped)
     });
-    let mut result = compare(&setup.stock, &tool, &original_tool, &rebuilt, &theirs, air.as_ref().ok()).map_err(|e| bad(CMD, e))?;
+    // A stock left half made is not one that can't be worked out.
+    let ended = || EngineError::Other("the compare was stopped".into());
+    if stopped() {
+        return Err(ended());
+    }
+    let mut result = compare(&setup.stock, &tool, &original_tool, &rebuilt, &theirs, air.as_ref().ok(), &stopped)
+        .map_err(|e| if stopped() { ended() } else { bad(CMD, e) })?;
     match (air, &chain) {
         (Ok(_), Ok(chain)) => result.stock_key = Some(stock_key(&s.doc.manufacture, chain)),
         (Err(why), _) => result.air_not_known = Some(format!("the stock before it could not be worked out ({why})")),
@@ -597,11 +619,12 @@ struct StockBefore {
 impl StockBefore {
     /// Where there is stock over `lo..hi`, grown by the tolerance (what each tool sweeps is in the
     /// compare's columns already).
-    fn air_map(&self, lo: [f64; 2], hi: [f64; 2]) -> std::result::Result<AirMap<'_>, String> {
+    fn air_map(&self, lo: [f64; 2], hi: [f64; 2], stopped: &dyn Fn() -> bool) -> std::result::Result<AirMap<'_>, String> {
         let view = self.stock.view(&self.frame);
-        let near = move |x: f64, y: f64| view.top_near(x, y, ImportedFrom::COMPARE_TOLERANCE).map_err(|e| e.to_string());
-        let map =
-            AirMap::sample(lo, hi, self.stock.dexels.cell(), ImportedFrom::COMPARE_TOLERANCE, |x, y| view.top_at(x, y).map_err(|e| e.to_string()))?;
+        let near = move |x: f64, y: f64, within: f64| view.top_near(x, y, within).map_err(|e| e.to_string());
+        let map = AirMap::sample(lo, hi, self.stock.dexels.cell(), ImportedFrom::COMPARE_TOLERANCE, |x, y| {
+            if stopped() { Err(super::manufacture_toolpath::STOPPED.into()) } else { view.top_at(x, y).map_err(|e| e.to_string()) }
+        })?;
         Ok(map.asking(near))
     }
 }
@@ -615,6 +638,7 @@ fn stock_before(
     setup: &Setup,
     rebuilt: &Toolpath,
     notes: &mut Vec<String>,
+    stopped: &dyn Fn() -> bool,
 ) -> std::result::Result<StockBefore, String> {
     let m = &s.doc.manufacture;
     // Body stocks are read as the stock check reads them: never smaller than the body.
@@ -636,7 +660,7 @@ fn stock_before(
         runs.push(SetupRun { setup: su, operations: ops });
     }
     let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
-    let stock = solidcraft_cam_sim::process::run(&runs, &bodies, &options, &|| false).map_err(|e| e.to_string())?;
+    let stock = solidcraft_cam_sim::process::run(&runs, &bodies, &options, stopped).map_err(|e| e.to_string())?;
     if let Some(n) = stock.not_run.first() {
         return Err(n.why.clone());
     }
