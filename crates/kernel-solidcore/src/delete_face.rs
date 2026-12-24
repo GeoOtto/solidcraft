@@ -881,7 +881,23 @@ fn stranded_faces(rec: &Brep, del: &BTreeSet<usize>) -> Vec<usize> {
 }
 
 fn heal_selection(body: &Body, faces: &[usize]) -> Result<Body> {
-    heal_selection_joining(body, faces, &crate::body::planar_regularize::merge_edges)
+    let healed = heal_selection_joining(body, faces, &crate::body::planar_regularize::merge_edges)?;
+    usable(body, healed)
+}
+
+/// `healed` when SMLib takes it. A neighbour run on over the gap can come back as a sliver whose
+/// trim curve does not evaluate: the healed body then shades, but nothing measures, checks or
+/// cuts it again, so the delete is refused instead. Not asked of a `body` SMLib refused already:
+/// its heal is no worse than it was.
+fn usable(body: &Body, healed: Body) -> Result<Body> {
+    let Err(e) = healed.exact_bounds() else { return Ok(healed) };
+    if solidcraft_smlib::stop::current().is_some_and(|s| s.is_stopped()) {
+        return Err(e);
+    }
+    if body.exact_bounds().is_err() {
+        return Ok(healed);
+    }
+    Err(fail(format!("closing the gap leaves a face that can't be used ({e}). Select the whole hole or pocket the face belongs to")))
 }
 
 /// The join of a body's faces across some of its record edges, as

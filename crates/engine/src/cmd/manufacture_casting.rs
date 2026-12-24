@@ -110,6 +110,20 @@ fn workbench(s: &Session, body: Option<&str>, cmd: &str) -> Result<Session> {
     Ok(scratch)
 }
 
+/// Refuses a change that leaves the copy with a face the kernel can't use: it would still draw,
+/// but nothing could measure or cut it again, so neither a setup nor a later change would take it
+/// (George's big bore, 2026-12-24).
+fn sound(scratch: &Session, body: &str, cmd: &str) -> Result<()> {
+    let st = scratch.model.state();
+    match st.body(body).map(|b| b.body.exact_bounds()) {
+        Some(Err(e)) => {
+            log::warn!("{cmd}: {body} would be left damaged: {e}");
+            Err(bad(cmd, "Nothing was changed: it would leave a damaged face on the copy"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Takes the work back into the design as one undo step.
 fn accept(s: &mut Session, mut scratch: Session) -> Result<()> {
     scratch.undo.clear();
@@ -409,10 +423,14 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             if filled.is_empty() {
-                return Err(bad(CMD, format!("the faces round it do not close over the gap, so nothing was filled ({first})")));
+                // The kernel's own words are for the log: they speak of a timeline an import has not.
+                log::warn!("{CMD}: {body}: {first}");
+                let why = "the faces around it can't be extended over the opening. If another hole or slot breaks into it, fill that one first";
+                return Err(bad(CMD, format!("Nothing was changed: {why}")));
             }
         }
     }
+    sound(&scratch, &body, CMD)?;
     let name = fill_name(&units, &filled);
     let out = folder(&mut scratch, &before, &name, left, CMD)?;
     accept(s, scratch)?;
@@ -549,6 +567,7 @@ fn move_face(s: &mut Session, p: &Value) -> Result<Value> {
         // The copied wall has done its work: left in the design it would show and be picked.
         scratch.execute("solid.remove", &json!({"bodies": skins}))?;
     }
+    sound(&scratch, &body, CMD)?;
     let name = move_name(&units, b, &picked, extra);
     let out = folder(&mut scratch, &before, &name, notes, CMD)?;
     accept(s, scratch)?;

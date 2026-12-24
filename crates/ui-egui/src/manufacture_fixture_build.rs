@@ -85,6 +85,8 @@ pub struct Build {
     pub notes: Vec<String>,
     /// Why the setup as the form stands is not drawn, when it is not.
     pub not_drawn: Option<String>,
+    /// A body the setup is drawn round whose size is only read off its picture.
+    pub off_picture: Option<String>,
     /// The name to save the pieces as one fixture under.
     pub name: String,
     /// The ProShop number the save asks for, and what came back.
@@ -538,6 +540,9 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     }
     if let Some(why) = &f.build.not_drawn {
         ui_kit::text(ui, &tr!("ui.cam.fix_not_drawn", why = why.as_str()), ui_kit::Text::Error("cam_fix_not_drawn"));
+    }
+    if let Some(name) = &f.build.off_picture {
+        ui_kit::text(ui, &tr!("ui.cam.casting_off_picture", name = name.as_str()), ui_kit::Text::Error("cam_fix_off_picture"));
     }
     let Some(kind) = f.build.kind.checked_sub(1) else {
         show_notes(ui, f);
