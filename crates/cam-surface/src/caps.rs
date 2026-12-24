@@ -13,7 +13,7 @@
 //! move into the part. Where a clockwise loop rings a boss's foot instead of a hole, its cap lies
 //! inside the boss and changes nothing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 type P3 = [f64; 3];
 
@@ -129,13 +129,13 @@ pub fn openings_where(tris: &[[P3; 3]], max_width: f64, weld: f64, keep: &dyn Fn
             *edges.entry((c[k], c[(k + 1) % 3])).or_insert(0) += 1;
         }
     }
-    // The rim: edges with no partner running the other way.
-    let mut next: HashMap<usize, usize> = HashMap::new();
-    for (&(a, b), &n) in &edges {
-        if n == 1 && !edges.contains_key(&(b, a)) {
-            next.insert(a, b);
-        }
-    }
+    // The rim: edges with no partner running the other way. In the order of their corners, never a
+    // hash map's own, which is another in every run: a loop starting at another corner is cut into
+    // other triangles, and the toolpath over them comes out different (Simone, 2026-12-23).
+    let mut next: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut rim: Vec<(usize, usize)> = edges.iter().filter(|&(&(a, b), &n)| n == 1 && !edges.contains_key(&(b, a))).map(|(&e, _)| e).collect();
+    rim.sort_unstable();
+    next.extend(rim);
     let mut caps = Vec::new();
     let mut count = 0;
     let mut used: std::collections::HashSet<usize> = std::collections::HashSet::new();
@@ -321,6 +321,22 @@ mod tests {
         assert!((area - 4.0).abs() < 1e-9, "cap area {area}");
         assert!(caps.iter().flatten().all(|p| (p[2] - 3.0).abs() < 1e-12));
         assert!(caps.iter().all(|t| cross(sub(t[1], t[0]), sub(t[2], t[0]))[2] > 0.0), "faces up");
+    }
+
+    /// The same input gives the same caps to the last bit, in the same order, over several holes
+    /// each: every call has its own hash maps, each with another order.
+    #[test]
+    fn the_same_holes_get_the_same_caps_every_time() {
+        let mut top = Vec::new();
+        for i in 0..3 {
+            let slope = |t: [P3; 3]| t.map(|p| [p[0] + 20.0 * f64::from(i), p[1], 3.0 + 0.1 * p[0] + 0.07 * p[1]]);
+            top.extend(drilled(24, None).into_iter().map(slope));
+        }
+        let first = openings_counted(&top, 5.0, 1e-6);
+        assert_eq!(first.1, 3);
+        for again in 0..20 {
+            assert!(openings_counted(&top, 5.0, 1e-6) == first, "another answer at try {again}");
+        }
     }
 
     #[test]
