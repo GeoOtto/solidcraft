@@ -10,9 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use solidcraft_engine::cmd::manufacture_toolpath::{GenerateDone, ShownToolpath};
+use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::Operation;
 
 use crate::SolveApp;
+use crate::manufacture_window::Checks;
 
 /// How long the form must stay unchanged before its toolpath is made, s: typing "0.25" starts
 /// one, not three.
@@ -31,6 +33,15 @@ pub(crate) struct Live {
     /// Why the form as it is now could not be made (its `seen` text, the reason): not tried again
     /// until the form or the design changes.
     failed: Option<(String, String)>,
+    /// The `seen` text a toolpath made already was last looked for, how many had been made then,
+    /// and how often the fixture files had changed: looked for again only when one of those does.
+    looked: Option<(String, u64, u64)>,
+    /// How often the fixture files had changed as last seen.
+    files: u64,
+    /// Why nothing is made for now: the fixture folder can't be reached, or a file in it is gone.
+    away: Option<String>,
+    /// How much longer the form waits for its heights: nothing is made before.
+    pub(crate) wait: Option<std::time::Duration>,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -48,26 +59,58 @@ impl Drop for DraftJob {
 }
 
 impl Live {
+    /// Whether the form's toolpath is being made.
+    pub(crate) fn generating(&self) -> bool {
+        self.job.is_some()
+    }
+
     /// The toolpath to draw for the open form's operation, and whether it matches the form now
     /// (drawn faded when not).
     pub(crate) fn shown(&self) -> Option<(&ShownToolpath, bool)> {
         self.shown.as_ref().map(|(t, current)| (t, *current))
     }
 
-    /// The line under the form: how far its toolpath has got while it is made, or why it could
-    /// not be. `None` while there is nothing to say.
-    pub(crate) fn status(&self) -> Option<(String, bool)> {
+    /// The line over the form's buttons: how far its toolpath has got while it is made, why it
+    /// could not be, or what to check on it. `None` while there is nothing to say.
+    pub(crate) fn checks(&self, doc: &Document) -> Option<Checks> {
         if let Some(job) = &self.job {
             let f = job.at.lock().map(|f| *f).unwrap_or(0.0);
-            return Some((tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(f)).to_string(), false));
+            let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(f)).to_string();
+            return Some(Checks { line, busy: true, ..Checks::default() });
         }
-        let (seen, why) = self.failed.as_ref()?;
-        (self.seen.as_ref().map(|s| &s.0) == Some(seen)).then(|| (tr!("ui.cam.draft_not_generated", why = why).to_string(), true))
-    }
-
-    /// Whether the form's toolpath is being made now (Stop is shown beside it).
-    pub(crate) fn generating(&self) -> bool {
-        self.job.is_some()
+        if let Some((seen, why)) = &self.failed
+            && self.seen.as_ref().map(|s| &s.0) == Some(seen)
+        {
+            if *why == *tr!("ui.cam.draft_stopped") {
+                return Some(Checks { line: why.clone(), ..Checks::default() });
+            }
+            let items = vec![why.clone()];
+            return Some(Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), items, bad: true, busy: false });
+        }
+        if let Some(line) = &self.away
+            && !self.shown.as_ref().is_some_and(|(_, current)| *current)
+        {
+            return Some(Checks { line: line.clone(), ..Checks::default() });
+        }
+        let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
+        // The same words at several places are one line, with how many.
+        let mut found: Vec<(String, usize)> = Vec::new();
+        let unit = crate::length_input::unit(doc);
+        let length = |mm: f64| solidcraft_engine::doc::display_units::format_length(mm, unit, 3);
+        for f in path.findings.iter() {
+            let words = crate::manufacture_toolpath_view::finding_text_with(&f.kind, &length);
+            match found.iter_mut().find(|(w, _)| *w == words) {
+                Some((_, n)) => *n += 1,
+                None => found.push((words, 1)),
+            }
+        }
+        let items: Vec<String> = found.into_iter().map(|(w, n)| if n > 1 { format!("{w} (x{n})") } else { w }).collect();
+        let line = match items.len() {
+            0 => return None,
+            1 => tr!("ui.cam_op_check_one").to_string(),
+            n => tr!("ui.cam_op_check_many", count = &n.to_string()).to_string(),
+        };
+        Some(Checks { line, items, ..Checks::default() })
     }
 
     /// As while the form's toolpath is being made (or not), without making one.
@@ -89,6 +132,12 @@ impl Live {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a toolpath made already was looked for (tests).
+    static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One frame of the open form's toolpath: `draft` is the form's unsaved operation and its setup
 /// (`None` while a value doesn't read), `now` egui's clock. Starts, stops and takes up the work,
 /// and asks for a repaint when the pause ends.
@@ -103,6 +152,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     {
         let for_seen = job.for_seen.clone();
         live.job = None;
+        live.looked = None;
         match done {
             Some(done) if done.stopped.is_empty() => {
                 if let Err(e) = done.answer {
@@ -115,6 +165,8 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     }
     // A value that doesn't read keeps the last toolpath, faded.
     let Some((setup, op)) = draft else {
+        // Typed back as it was, its toolpath is looked for again.
+        live.looked = None;
         if let Some((_, current)) = &mut live.shown {
             *current = false;
         }
@@ -131,6 +183,13 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
             live.job = None;
         }
     }
+    // A vise's model file changed: the toolpath shown was made round the old one.
+    let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
+    if std::mem::replace(&mut live.files, files) != files
+        && let Some((_, current)) = &mut live.shown
+    {
+        *current = false;
+    }
     let Some((seen, setup, op, since)) = live.seen.clone() else { return };
     if live.shown.as_ref().is_some_and(|(_, current)| *current) || live.job.is_some() {
         return;
@@ -145,10 +204,28 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     if live.failed.as_ref().is_some_and(|(f, _)| *f == seen) {
         return;
     }
-    // Made already (or saved unchanged): shown without making it again.
-    if let Some(t) = solidcraft_engine::cmd::manufacture_toolpath::shown_draft(&app.session, &setup, &op) {
-        live.shown = Some((t, true));
-        live.failed = None;
+    // Made already (or saved unchanged): shown without making it again. Looked for once, and
+    // again when another toolpath has been made: a form open on the operation a Generate is at
+    // waits here for minutes, on every repaint.
+    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), files);
+    if live.looked.as_ref() != Some(&look) {
+        #[cfg(test)]
+        LOOKS.with(|n| n.set(n.get() + 1));
+        live.looked = Some(look);
+        if let Some(t) = solidcraft_engine::cmd::manufacture_toolpath::shown_draft(&app.session, &setup, &op) {
+            live.shown = Some((t, true));
+            live.failed = None;
+            return;
+        }
+    }
+    // Its heights are on their way: made now, it would be made again when they are in.
+    if let Some(left) = live.wait {
+        ctx.request_repaint_after(left);
+        return;
+    }
+    // With the fixture folder out of reach, or not read yet, it would be made round no vise.
+    live.away = crate::manufacture_fixture_read::away_line(&app.session);
+    if !solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_ready(&app.session) {
         return;
     }
     // A Generate in hand goes first.
