@@ -212,6 +212,12 @@ fn the_component_goes_where_the_setup_has_it_and_goes_out_with_it() {
     s.doc_mut().occurrences[i].transform[3][1] += 5.0;
     let now = with_elsewhere(&s, manufacture_stock_joint::follow(&s, s.doc.manufacture.setup(&setup).unwrap()).into_owned());
     assert!(now.findings.contains(&SetupFinding::PieceElsewhere { fixture: "p".into() }), "{:?}", now.findings);
+    // Saved again as it is, it is back there; once more has nothing to change.
+    let same = json!({"setup": setup, "workholding": uses(&s, &setup)});
+    run(&mut s, "cam.setup.update", same.clone());
+    let now = with_elsewhere(&s, manufacture_stock_joint::follow(&s, s.doc.manufacture.setup(&setup).unwrap()).into_owned());
+    assert!(!now.findings.contains(&SetupFinding::PieceElsewhere { fixture: "p".into() }), "{:?}", now.findings);
+    assert!(s.execute("cam.setup.update", &same).unwrap_err().to_string().contains("nothing to change"));
     // A second setup with the same use gets a component of its own.
     let copied = uses(&s, &setup);
     let other = create(&mut s, &copied);

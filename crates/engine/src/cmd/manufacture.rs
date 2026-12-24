@@ -871,9 +871,11 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
     setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. } | model::SetupFinding::StockCaughtUp { .. }));
     if setup == s.doc.manufacture.setups[i] {
-        // A plate or soft jaws an earlier save couldn't make are made now.
+        // A plate or soft jaws an earlier save couldn't make are made now, and one a person moved
+        // goes back where the setup has it.
+        let before = s.doc.clone();
         super::manufacture_fixture_piece::settle(CMD, s, &setup.id, &[])?;
-        if setup == s.doc.manufacture.setups[i] {
+        if setup == s.doc.manufacture.setups[i] && before.occurrences == s.doc.occurrences {
             return Err(bad(CMD, "nothing to change: give at least one field that differs"));
         }
         let saved =
