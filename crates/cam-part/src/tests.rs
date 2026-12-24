@@ -2612,6 +2612,10 @@ fn a_sharp_cutter_in_a_corner_radius_is_found_as_deep_as_it_goes_and_quickly() {
     for (e, end) in r.events.iter().zip([[rho, 0.0, 22.0], [0.0, rho, 22.0]]) {
         let why = |corner: f64, depth: f64| facets.corner_radius_cut(Vec3::new(end[0], end[1], end[2]), Vec3::Z, 9.525, corner, depth);
         assert!(why(0.0, e.depth).is_some_and(|r| (r - 0.5).abs() < 1e-6), "{e:?}");
+        // One that only just cuts into it, further off the wall.
+        let off = Vec3::new(end[0], end[1], 0.0).normalized().unwrap() * 0.35 + Vec3::new(end[0], end[1], end[2]);
+        let deep = (0.5_f64 * 0.5 + 0.15 * 0.15).sqrt() - 0.5;
+        assert!(facets.corner_radius_cut(off, Vec3::Z, 9.525, 0.0, deep).is_some_and(|r| (r - 0.5).abs() < 1e-6), "{deep}");
         assert_eq!((why(0.0, e.depth + 0.1), why(0.6, e.depth)), (None, None), "another depth, and a tool with the bigger corner");
     }
 }

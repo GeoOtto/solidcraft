@@ -675,6 +675,10 @@ impl PartSolid {
 /// ([`Obstacle::corner_radius_cut`]): what a part check's depth and the turns looked at are good to.
 const SAME_DEPTH: f64 = 0.02;
 
+/// How far behind a corner radius the part is looked for, mm, at least: past the tolerance within
+/// which an imported body says only that a point is on it.
+const BEHIND: f64 = 0.05;
+
 /// How far round the tool its corner is looked at: this many places in each quarter turn.
 const CORNER_TURNS: u32 = 64;
 
@@ -709,7 +713,7 @@ impl Obstacle for PartSolid {
                 let deep = off + corner;
                 let foot = c - away * off;
                 if (deep - depth).abs() <= SAME_DEPTH && box_gap(foot, f.lo, f.hi) <= SAME_DEPTH {
-                    found.push((deep, r, foot + away * (0.5 * deep)));
+                    found.push((deep, r, foot + away * (0.5 * deep).max(BEHIND)));
                 }
             }
         }
