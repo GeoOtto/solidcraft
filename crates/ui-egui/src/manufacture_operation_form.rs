@@ -4149,7 +4149,7 @@ pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(Strin
         }
     };
     // Read off the picks: shown to .0001 in or .001 mm, not to the last digit of the arithmetic.
-    let scale = expr::unit_info(length_input::unit(doc)).map_or(1.0, |(_, scale)| scale);
+    let scale = solidcraft_engine::doc::expr::unit_info(length_input::unit(doc)).map_or(1.0, |(_, scale)| scale);
     let places = if length_input::unit(doc) == "in" { 1e4 } else { 1e3 };
     let read = |mm: f64| len((mm / scale * places).round() / places * scale);
     if let Some((count, width)) = fit.shut {
