@@ -228,7 +228,10 @@ fn keepout_of(
             }));
             if let Some(bodies) = stock {
                 let inside = stock_inside(setup, &solids, bodies, stock_box, cancel);
-                out.doubted.extend(inside.iter().map(|(fixture, how)| (fixture.clone(), stock_in(how))));
+                // Where a guess puts it says nothing about the stock.
+                let guessed: Vec<String> = out.doubted.iter().map(|(fixture, _)| fixture.clone()).collect();
+                let sure = inside.iter().filter(|(fixture, _)| !guessed.contains(fixture));
+                out.doubted.extend(sure.map(|(fixture, how)| (fixture.clone(), stock_in(how))));
             }
             let mut failed: Vec<String> = Vec::new();
             let upright = wcs_to_frame[2][0].abs() < 1e-9 && wcs_to_frame[2][1].abs() < 1e-9 && wcs_to_frame[2][2] > 0.0;

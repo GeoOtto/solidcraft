@@ -256,7 +256,7 @@ fn a_fixture_drawn_under_the_stock_as_a_guess_is_kept_clear_of_and_said() {
     let mut bare = vise(&hash);
     bare.seat = None;
     let mut st = setup(stock(), bare, plain());
-    let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+    let k = fixture_keepout_doubting(&st, &[], &[], (Some(dir.path()), None), &SAME_FRAME, &|| false);
     assert_eq!(k.boxes.len(), 3, "still kept clear of");
     assert_eq!(k.doubted, [("vise".to_string(), PLACE_GUESSED.to_string())]);
     assert!(k.unchecked.is_empty(), "it was read: {:?}", k.unchecked);
