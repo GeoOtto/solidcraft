@@ -6,8 +6,8 @@
 //! These are NOMINAL. Haas publishes the travels, the platter diameter and the 4.0 in lowest
 //! spindle nose to platter, and the MRZP settings place the rotary axes; it publishes no size for
 //! the spindle head or the trunnion. Those are rough sizes, each named in the body's `source`, to
-//! be replaced by bodies measured off the shop's own machine model
-//! (`K:\Machines\haas umc-750 use this.step`). Each body says where its numbers came from.
+//! be replaced by bodies measured off a solid model of the machine. Each body says where its numbers
+//! came from.
 //!
 //! The spindle nose and head of the UMC-750, VM-3, VF-9 and VF-2 are measured off solid models of
 //! those machines, to 0.1 in ([`measured`]); the VF-2SS has the VF-2's head (George, 2026-12-24).

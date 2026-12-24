@@ -1504,6 +1504,48 @@ fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checke
     assert!(!above.notes.iter().chain(&above.unchecked).any(|n| n.contains("spindle")), "{above:?}");
 }
 
+/// Verify Vera (2026-12-24): a hit stays red, move for move, when Simulate goes on from kept stock.
+#[test]
+fn a_spindle_and_a_holder_in_the_stock_read_the_same_from_kept_stock_as_from_the_start() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let made = || {
+        let (mut s, setup, op) = session_with_setup("OP20");
+        let vf2 = solidcraft_cam_kinematics::vf_2ss();
+        let mut su = boxed(&mut s, &setup);
+        su.stock = Stock::Box { min: [-5.0, -5.0, -40.0], max: [45.0, 35.0, 20.0], tenon: None };
+        su.machine = Some(vf2.id.clone());
+        let mut more = su.operations[0].clone();
+        more.id = "more".into();
+        su.operations.push(more);
+        put_setup(&mut s, &su);
+        let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        m.machines.push(vf2);
+        let segments = vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+        m.tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
+        (s, su, op)
+    };
+    let cut = |op: &str| {
+        let to = |kind: MoveKind, x: f64, z: f64| {
+            let feed = if kind == MoveKind::Rapid { 0.0 } else { 500.0 };
+            mv(kind, [x, 15.0, z], feed)
+        };
+        path_of(op, "em10", vec![to(MoveKind::Rapid, -20.0, 40.0), to(MoveKind::Linear, -20.0, 12.0), to(MoveKind::Linear, 60.0, 12.0)])
+    };
+    // Down in the middle, holder and all, then beside the stock where only the spindle reaches it.
+    let down = path_of(
+        "more",
+        "em10",
+        [(20.0, 60.0), (20.0, -25.0), (20.0, 60.0), (70.0, 60.0), (70.0, -45.0)].map(|(x, z)| mv(MoveKind::Linear, [x, 15.0, z], 300.0)).to_vec(),
+    );
+    let (s, su, op) = made();
+    let whole = stock_of(&s, &su, vec![cut(&op), down.clone()]);
+    let kinds: Vec<&str> = holding(&whole).iter().map(|i| i.kind.as_str()).collect();
+    assert!(kinds.contains(&"spindle_hits_stock") && kinds.contains(&"holder_hits_stock"), "{whole:?}");
+    let (s, su, op) = made();
+    assert!(holding(&stock_of(&s, &su, vec![cut(&op)])).is_empty());
+    assert_eq!(format!("{:?}", stock_of(&s, &su, vec![cut(&op), down])), format!("{whole:?}"));
+}
+
 #[test]
 fn a_stopped_stock_check_holds() {
     let (mut s, setup, op) = session_with_setup("OP20");
