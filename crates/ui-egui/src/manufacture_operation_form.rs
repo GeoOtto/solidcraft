@@ -5202,7 +5202,7 @@ fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutD
     pressed.then_some(Press::PickInto(PickInto::Height(which)))
 }
 
-/// A contour's roughing and finishing passes (the shop's own habits survey, MD995101S match), two
+/// A contour's roughing and finishing passes (the shop's own habits survey), two
 /// boxes to a line.
 fn draw_contour_passes(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     if form.strategy != StrategyChoice::Contour {
