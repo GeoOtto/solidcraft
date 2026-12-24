@@ -289,12 +289,13 @@ fn side_from_moves(
     offset: f64,
 ) -> Result<Side, &'static str> {
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
-    let regions: Vec<_> = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges)
-        .map_err(|_| "its picked edges don't close into level loops")?
-        .loops
-        .into_iter()
-        .map(|(r, _, _)| r)
-        .collect();
+    let found =
+        manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges, true).map_err(|_| "its picked edges don't close into level loops")?;
+    // An edge whose loop doesn't close is a finding to a contour; here every loop must close.
+    if !found.findings.is_empty() {
+        return Err("its picked edges don't close into level loops");
+    }
+    let regions: Vec<_> = found.loops.into_iter().map(|(r, _, _)| r).collect();
     let mut loops = Vec::new();
     for region in regions {
         let length = region.outer.segs.iter().map(seg_length).sum::<Option<f64>>().ok_or("its loops hold curves this check can't measure yet")?;
@@ -508,7 +509,17 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 }
             };
             defaults.push("leads");
-            Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: None }
+            Strategy::Contour2d {
+                edges,
+                passes,
+                side,
+                stepovers: 1,
+                finish_passes: 0,
+                finish_stepover: 0.0,
+                tabs: None,
+                entry: None,
+                open_chain: false,
+            }
         }
         RebuildKind::Pocket2d => {
             if r.faces.is_empty() {

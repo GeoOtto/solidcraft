@@ -286,6 +286,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::PartNotKept { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
             | Self::PartNotKept { .. }

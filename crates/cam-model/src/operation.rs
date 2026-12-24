@@ -171,6 +171,15 @@ pub enum Strategy {
         tabs: Option<Tabs>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry: Option<Vec3>,
+        /// Cut only the picked edges, as open chains, instead of the whole face loop each lies
+        /// on (Verify Vera, 2026-12-20). `side` then reads per chain: `Outside` the air side,
+        /// `Inside` the metal side, `On` the tool centre on the edge. Picks that close a loop
+        /// cut that loop as a closed contour with a note; separate runs cut as their own chains;
+        /// a fork or a gap leaves that run out with a red finding. False (older files and the
+        /// default): one picked edge means its whole loop, as before. Left out of the file when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
     Pocket2d {
         faces: Vec<String>,
@@ -241,6 +250,12 @@ pub enum Strategy {
         /// `width` either way.
         #[serde(default)]
         past_model: bool,
+        /// Chamfer only the picked edges, as open chains, each from its air side, instead of the
+        /// whole loop each lies on (as `Contour2d.open_chain`). Picks that close a loop are cut
+        /// all the way round. False (older files and the default): one picked edge means its
+        /// whole loop. Left out of the file when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
     Drill {
         holes: Vec<String>,
