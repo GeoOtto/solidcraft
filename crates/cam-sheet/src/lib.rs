@@ -588,6 +588,16 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
             ("operations_not_followed", format!("{} toolpath(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
         SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
+        SetupFinding::PartPastStock { by } => {
+            ("part_past_stock", format!("The part sticks out of the stock by {}: check the stock's size", length(*by, units, true)))
+        }
+        SetupFinding::StockBehind { has, wants, why } => {
+            let why = if why.is_empty() { "update the stock".to_string() } else { why.clone() };
+            ("stock_behind", format!("The stock is {}, the part now wants {}: {why}", size(has, units), size(wants, units)))
+        }
+        SetupFinding::StockCaughtUp { from, to } => {
+            ("stock_caught_up", format!("Stock sized again to the part: {} to {}", size(from, units), size(to, units)))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -882,6 +892,11 @@ fn length(mm: f64, units: DisplayUnits, unit: bool) -> String {
     // No "-0.000".
     let v = if (v * 10f64.det_powi(places)).round() == 0.0 { 0.0 } else { v };
     format!("{v:.prec$}{}", if unit { name } else { "" }, prec = places as usize)
+}
+
+/// Sizes as the shop writes them: `4.5" x 2.25" x 1"`.
+fn size(mm: &[f64], units: DisplayUnits) -> String {
+    mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
 }
 
 fn sheet_tool(t: &Tool) -> SheetTool {
