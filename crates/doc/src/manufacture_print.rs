@@ -249,6 +249,10 @@ pub struct PrintCandidate {
     pub faces: Vec<PrintFace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub at: Vec<[f64; 3]>,
+    /// It is a kind of size that goes on as a dimension, but no view of the model shows this one as
+    /// one: accepting it keeps the row's note. Told when the print was read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_only: bool,
 }
 
 /// A model face by body name and index, with its name when it had one.

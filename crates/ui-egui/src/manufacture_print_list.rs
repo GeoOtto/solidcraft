@@ -44,6 +44,18 @@ impl Filter {
         .to_string()
     }
 
+    /// The colour its rows' tags have; a row to check may still be red, for a size not found.
+    fn colour(self) -> Option<egui::Color32> {
+        let t = solidcraft_theme::Tokens::get();
+        match self {
+            Self::ToCheck => Some(t.warning),
+            Self::Accepted => Some(t.agent_ok),
+            Self::NotOnModel => Some(t.error),
+            Self::LeftOff => Some(t.text_dim),
+            Self::All => None,
+        }
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::ToCheck => "print_rows_to_check",
@@ -286,17 +298,7 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
     let rows: Vec<&Value> = print["rows"].as_array().into_iter().flatten().collect();
     #[cfg(not(target_arch = "wasm32"))]
     crate::manufacture_print_on_part::section(app, ui, plane);
-    ui.horizontal_wrapped(|ui| {
-        for filter in Filter::ALL {
-            let count = rows.iter().filter(|r| filter.has(r)).count();
-            // An empty kind is left out, but never the one showing.
-            if (count > 0 || filter == card.filter || filter == Filter::ToCheck)
-                && ui_kit::choice_chip(ui, filter.key(), &filter.label(count), filter == card.filter).clicked()
-            {
-                card.filter = filter;
-            }
-        }
-    });
+    filters(ui, card, &rows);
     let confirmed = print["confirmed"].as_u64().unwrap_or(0);
     let footer = if confirmed > 0 { t.control_height + t.space_8 * 2.0 } else { 0.0 };
     let full = ui.available_rect_before_wrap();
@@ -322,6 +324,49 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
         );
     }
     out
+}
+
+/// "Show:" and one joined strip of the kinds of row, right over the list, each with the colour its
+/// tags have. Joined, so they read as one choice for the list under them and not as the buttons of
+/// the print's views above (George, 2026-12-24: "It's not super obvious that these are filters").
+fn filters(ui: &mut egui::Ui, card: &mut Card, rows: &[&Value]) {
+    let t = solidcraft_theme::Tokens::get();
+    // An empty kind is left out, but never the one showing.
+    let shown: Vec<(Filter, String)> = Filter::ALL
+        .into_iter()
+        .map(|f| (f, rows.iter().filter(|r| f.has(r)).count()))
+        .filter(|(f, count)| *count > 0 || *f == card.filter || *f == Filter::ToCheck)
+        .map(|(f, count)| (f, f.label(count)))
+        .collect();
+    let labels: Vec<&str> = shown.iter().map(|(_, label)| label.as_str()).collect();
+    let targets: Vec<String> = shown.iter().map(|(f, _)| format!("dialog:list:{}", f.key())).collect();
+    let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let mut selected = shown.iter().position(|(f, _)| *f == card.filter).unwrap_or(0);
+    let font = egui::FontId::proportional(t.font_small);
+    let width_of = |ui: &egui::Ui, text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), t.form_ink).size().x;
+    let dot = t.space_8;
+    let need: f32 = labels.iter().map(|l| width_of(ui, l) + dot + t.space_24).sum();
+    ui.horizontal(|ui| {
+        ui.add(egui::Label::new(egui::RichText::new(tr!("ui.print_rows.show")).size(t.font_small).color(t.form_dim)));
+        ui.set_max_width(need.min(ui.available_width()));
+        let paint = |painter: &egui::Painter, rect: egui::Rect, index: usize, ink: egui::Color32| {
+            let Some((filter, label)) = shown.get(index) else { return };
+            let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+            let text = painter.layout_no_wrap(label.clone(), font.clone(), ink);
+            let mark = filter.colour().map_or(0.0, |_| dot + t.space_4);
+            let left = (rect.center().x - (text.size().x + mark) / 2.0).max(rect.left());
+            if let Some(colour) = filter.colour() {
+                painter.circle_filled(egui::pos2(left + dot / 2.0, rect.center().y), dot / 2.0, colour);
+            }
+            painter.galley(egui::pos2(left + mark, rect.center().y - text.size().y / 2.0), text, ink);
+        };
+        let look = ui_kit::Segments { targets: &targets, small: true, compact: true, proportional: true, glyphs: Some(&paint), ..Default::default() };
+        if ui_kit::segmented(ui, &mut selected, &labels, look)
+            && let Some((filter, _)) = shown.get(selected)
+        {
+            card.filter = *filter;
+        }
+    });
 }
 
 fn tip(response: egui::Response, text: &str) -> egui::Response {
@@ -713,6 +758,15 @@ fn more(
             if ui_kit::icon_label_action(ui, tr!("ui.cancel"), Some("close"), true, false).clicked() {
                 out.ask = Some(Ask::PointCancel);
             }
+        } else if row["looked"] == "found" {
+            // Matched: nothing has to be pointed at, so it is behind the dots and not beside Accept
+            // as if a face were still missing (George, 2026-12-24).
+            let more = tip(ui_kit::icon_action(ui, tr!("ui.print_rows.more"), "dots", true, false), tr!("ui.print_rows.more"));
+            let mut item = ui_kit::Item::action("ui.print_rows.point", tr!("ui.print_rows.point"), "point");
+            item.tip = Some(tr!("ui.print_rows.point_tip").to_owned());
+            if ui_kit::Menu::button_items(&more, &[item]).is_some() {
+                out.ask = Some(Ask::PointAt { plane, number });
+            }
         } else {
             let point = ui_kit::icon_label_action(ui, tr!("ui.print_rows.point"), Some("point"), true, false);
             if tip(point, tr!("ui.print_rows.point_tip")).clicked() {
@@ -747,11 +801,13 @@ fn says(ui: &mut egui::Ui, row: &Value, typed: bool, len: &dyn Fn(f64) -> String
             let size = row["sizes"][0]["model_mm"].as_f64().map(|mm| if row["kind"] == "angle" { format!("{mm:.2}\u{00B0}") } else { len(mm) });
             let size = size.unwrap_or_default();
             let toleranced = row["tolerance_from"].is_string() || typed;
-            if row["makes_dimension"] == true && toleranced {
-                (tr!("ui.print_rows.says_dimension", size = &size).to_string(), tr!("ui.print_rows.accept_dimension_tip"), false)
-            } else {
-                (tr!("ui.print_rows.says_checked_note", size = &size).to_string(), tr!("ui.print_rows.accept_note_tip"), false)
-            }
+            let (line, hover) = match (row["makes_dimension"] == true, toleranced) {
+                (true, true) => (tr!("ui.print_rows.says_dimension", size = &size), tr!("ui.print_rows.accept_dimension_tip")),
+                (false, true) => (tr!("ui.print_rows.says_checked_note", size = &size), tr!("ui.print_rows.accept_note_tip")),
+                (true, false) => (tr!("ui.print_rows.says_no_tolerance", size = &size), tr!("ui.print_rows.accept_note_tip")),
+                (false, false) => (tr!("ui.print_rows.says_found_note", size = &size), tr!("ui.print_rows.accept_note_tip")),
+            };
+            (line.to_string(), hover, false)
         }
         Some("not_found") => (tr!("ui.print_rows.says_not_found").to_string(), tr!("ui.print_rows.says_not_found_tip"), true),
         Some("read_again") => (tr!("ui.print_rows.says_read_again").to_string(), tr!("ui.print_rows.says_read_again_tip"), false),
@@ -805,7 +861,12 @@ fn pick(
         "several" => {
             let (fits, outside) = sizes_of(row, len);
             if !fits.is_empty() {
-                ui_kit::text(ui, tr!("ui.print_rows.pick"), ui_kit::Text::Note("print_rows_pick"));
+                // One size, but on more than one thing: the check takes it, "Accept the N" doesn't.
+                let line = match fits[..] {
+                    [(_, mm)] => tr!("ui.print_rows.says_same_size", size = &len(mm)).to_string(),
+                    _ => tr!("ui.print_rows.pick").to_string(),
+                };
+                ui_kit::text(ui, &line, ui_kit::Text::Note("print_rows_pick"));
                 ui.horizontal_wrapped(|ui| {
                     for (k, mm) in &fits {
                         let button = tip(ui_kit::button(ui, len(*mm), ui_kit::Button::Enabled(true)), tr!("ui.print_rows.use_tip"));

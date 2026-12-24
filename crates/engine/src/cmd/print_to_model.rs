@@ -15,6 +15,7 @@ use solidcraft_doc::notes::{MAX_NOTE_CHARS, Note};
 use solidcraft_kernel::api::record::Vec3;
 
 use super::CommandSpec;
+use super::print_accept::{makes_dimension, only_a_note};
 use super::print_features::{Cand, Listed, Matched, feature_list};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeaturesParams, PrintLeftOff, PrintNote, PrintToModel};
@@ -101,7 +102,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
             _ => "  not found on the model",
         };
         let text = with_words(&note_text(feature, inch), words);
-        let size = size.filter(|m| !m.candidates.is_empty()).map(|m| print_size(feature, m));
+        let size = size.filter(|m| !m.candidates.is_empty()).map(|m| print_size(s, feature, m));
         beside.push((feature.number, text, feature.nominal_text.clone(), size, why.to_owned()));
     };
     for (feature, size) in list.features.iter().zip(&sizes) {
@@ -131,7 +132,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         };
         match at {
             Some(at) => {
-                wanted.push((feature.number, at, note_text(feature, inch), tolerance_from(feature), print_size(feature, matched), text.to_owned()))
+                wanted.push((feature.number, at, note_text(feature, inch), tolerance_from(feature), print_size(s, feature, matched), text.to_owned()))
             }
             None => off(feature, Some(matched), "its face gave no point to put the note on"),
         }
@@ -308,7 +309,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// What a row keeps for accepting it later: its kind, the match's word, the print's value and
 /// limits in model mm (the print's own, else the title block's), its count and the sizes it could be.
-fn print_size(f: &Feature, m: &Matched) -> PrintSize {
+fn print_size(s: &Session, f: &Feature, m: &Matched) -> PrintSize {
     let kind = serde_json::to_value(f.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let (upper, lower) = match (m.value_mm, m.limits_mm) {
         (Some(v), Some([lo, hi])) => (Some(hi - v), Some(lo - v)),
@@ -322,7 +323,9 @@ fn print_size(f: &Feature, m: &Matched) -> PrintSize {
             size: c.size,
             faces: c.faces.iter().take(MAX_CANDIDATE_PARTS).filter_map(face_of).collect(),
             at: c.at.iter().take(MAX_CANDIDATE_PARTS).copied().collect(),
+            note_only: false,
         })
+        .map(|c| PrintCandidate { note_only: makes_dimension(&kind, &c.what) && only_a_note(s, &kind, &c), ..c })
         .collect();
     PrintSize { kind, status: m.status.clone(), nominal: m.value_mm, upper, lower, count: f.count.max(1), candidates }
 }

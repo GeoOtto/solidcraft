@@ -129,7 +129,7 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         upper_mm: size.and_then(|z| z.upper),
         lower_mm: size.and_then(|z| z.lower),
         looked: looked(row).map(str::to_owned),
-        makes_dimension: size.is_some_and(|z| z.candidates.first().is_some_and(|c| makes_dimension(&z.kind, &c.what))),
+        makes_dimension: size.is_some_and(|z| z.candidates.first().is_some_and(|c| !c.note_only && makes_dimension(&z.kind, &c.what))),
         count: row.listed.as_ref().map(|f| f.count.max(1)).or_else(|| size.map(|z| z.count)),
         places: size.and_then(places),
         tolerance_from: row.tolerance_from.map(|f| word(f).to_owned()),

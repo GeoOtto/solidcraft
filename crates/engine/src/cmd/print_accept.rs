@@ -441,7 +441,7 @@ pub(super) fn makes_dimension(kind: &str, what: &str) -> bool {
         (kind, what),
         ("diameter", "diameter" | "hole" | "bolt_circle")
             | ("radius", "radius" | "diameter")
-            | ("linear", "distance" | "hole_to_face" | "hole_spacing" | "hole_from_axis" | "bolt_circle")
+            | ("linear", "distance" | "edge_distance" | "hole_to_face" | "hole_spacing" | "hole_from_axis" | "bolt_circle")
     )
 }
 
@@ -451,6 +451,7 @@ fn place(s: &Session, kind: &str, cand: &PrintCandidate) -> std::result::Result<
         ("diameter", "diameter" | "hole") => round(s, cand, true),
         ("radius", "radius" | "diameter") => round(s, cand, false),
         ("linear", "distance") => between_flats(s, cand),
+        ("linear", "edge_distance") => edge_distance(s, cand),
         ("linear", "hole_to_face") => hole_to_face(s, cand),
         ("linear", "hole_spacing") => hole_spacing(s, cand),
         ("linear", "hole_from_axis") => hole_from_axis(s, cand),
@@ -541,7 +542,7 @@ const LABEL_GAP_MM: f64 = 6.0;
 /// Most other holes looked at when placing a hole size's text.
 const MAX_OTHER_HOLES: usize = 2_000;
 
-/// Two parallel flat faces `size` apart, each with a straight edge a view sees side on.
+/// Two parallel flat faces `size` apart, each with an edge a view sees side on.
 fn between_flats(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
     let mut flats: Vec<(&PrintFace, [f64; 3], [f64; 3])> = Vec::new();
@@ -573,7 +574,57 @@ fn between_flats(s: &Session, cand: &PrintCandidate) -> std::result::Result<Plac
             }
         }
     }
-    Err("no two of its flat faces have a straight edge the front, top or right view sees".into())
+    Err("no two of its flat faces have an edge the front, top or right view sees side on".into())
+}
+
+/// A length to a round edge where no flat face is (a pin to where its taper starts): the round
+/// edge centred on a place kept for it, to a flat face or another such edge `size` away, both side
+/// on in one view.
+fn edge_distance(s: &Session, cand: &PrintCandidate) -> std::result::Result<Placed, String> {
+    let st = s.world_state().map_err(|e| e.to_string())?;
+    let bodies = bodies_of(cand);
+    let mut rims: Vec<([f64; 3], [f64; 3], Value)> = Vec::new();
+    for b in st.bodies.iter().filter(|b| bodies.is_empty() || bodies.contains(&b.name)) {
+        for e in 0..b.body.edge_count().min(super::print_match::MAX_FACES) {
+            let Some(curve) = b.body.edge_curve(e) else { continue };
+            let EdgeCurveKind::Circle { center, axis, .. } = curve.kind() else { continue };
+            let center = arr(center);
+            let near = |at: &[f64; 3]| dot(sub(*at, center), sub(*at, center)) <= SAME_MM * SAME_MM;
+            let [t0, t1] = curve.interval();
+            if let (true, Some(p)) = (cand.at.iter().any(near), curve.point(0.5 * (t0 + t1))) {
+                rims.push((center, arr(axis.into()), json!({"edge": [p.x, p.y, p.z], "body": b.name})));
+            }
+        }
+    }
+    let side_on = |n: [f64; 3]| View::ALL.into_iter().find(|v| dot(n, v.normal()).abs() <= 1e-9);
+    let apart = |n: [f64; 3], a: [f64; 3], b: [f64; 3]| (dot(n, sub(b, a)).abs() - cand.size).abs() <= SAME_MM;
+    for f in &cand.faces {
+        check_face(s, f)?;
+        let Some(b) = st.body(&f.body) else { continue };
+        let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, f.index) else { continue };
+        let n = arr(normal.into());
+        for (center, axis, edge) in &rims {
+            if !parallel(n, *axis) || !apart(n, *center, arr(point)) {
+                continue;
+            }
+            for view in View::ALL.into_iter().filter(|v| dot(n, v.normal()).abs() <= 1e-9) {
+                if let Some(side) = side_edge(&st, f, view) {
+                    return Ok(Placed { view, entities: vec![edge.clone(), json!({"edge": side, "body": f.body})], ty: None, text_at: None });
+                }
+            }
+        }
+    }
+    for (i, a) in rims.iter().enumerate() {
+        for b in &rims[i + 1..] {
+            if parallel(a.1, b.1)
+                && apart(a.1, a.0, b.0)
+                && let Some(view) = side_on(a.1)
+            {
+                return Ok(Placed { view, entities: vec![a.2.clone(), b.2.clone()], ty: None, text_at: None });
+            }
+        }
+    }
+    Err("no round edge of it is side on in the front, top or right view".into())
 }
 
 /// A hole's centre from a flat face: a hole centre and a face `size` apart, the hole seen end on
@@ -733,12 +784,22 @@ fn bodies_of(cand: &PrintCandidate) -> Vec<String> {
     out
 }
 
-/// The middle of a straight edge of `face` lying square to `view` (so the view sees it as a line).
+/// The middle of an edge of `face`, whose flat the view sees side on, that the view sees as a
+/// line: a straight one lying square to the view, else a round one (the step in a bore, with no
+/// straight edge at all), which lies in the flat and so shows as the line it covers.
 fn side_edge(st: &solidcraft_doc::ModelState, face: &PrintFace, view: View) -> Option<[f64; 3]> {
     let b = st.body(&face.body)?;
     let loops = b.body.topology().face_edge_loops(face.index)?;
+    let mut round = None;
     for (edge, _) in loops.iter().flatten() {
         let Some(curve) = usize::try_from(*edge).ok().and_then(|e| b.body.edge_curve(e)) else { continue };
+        if let EdgeCurveKind::Circle { axis, .. } = curve.kind()
+            && round.is_none()
+            && dot(arr(axis.into()), view.normal()).abs() <= 1e-9
+        {
+            let [t0, t1] = curve.interval();
+            round = curve.point(0.5 * (t0 + t1)).map(arr);
+        }
         if !matches!(curve.kind(), EdgeCurveKind::Line) {
             continue;
         }
@@ -750,7 +811,7 @@ fn side_edge(st: &solidcraft_doc::ModelState, face: &PrintFace, view: View) -> O
             return Some([0.5 * (p.x + q.x), 0.5 * (p.y + q.y), 0.5 * (p.z + q.z)]);
         }
     }
-    None
+    round
 }
 
 /// A face still being the one measured: same body, same index, same name.
@@ -838,9 +899,21 @@ pub(super) fn standing(s: &Session, row: &PrintRow) -> bool {
 }
 
 /// A row "Accept all" takes: not accepted yet, one size fits inside its limits, and it has a
-/// tolerance (the print's or the title block's).
+/// tolerance (the print's or the title block's). One that would only stay a note is accepted by
+/// itself, so it is not counted either.
 pub(super) fn is_confirmed(row: &PrintRow) -> bool {
-    !row.accepted && !row.scan && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(|z| z.status == "matched")
+    let fits = |z: &solidcraft_doc::manufacture_print::PrintSize| {
+        z.status == "matched" && z.candidates.first().is_some_and(|c| !c.note_only && makes_dimension(&z.kind, &c.what))
+    };
+    !row.accepted && !row.scan && row.tolerance_from.is_some() && row.size.as_ref().is_some_and(fits)
+}
+
+/// Whether accepting a size just matched can only keep its note: no view shows it as a dimension.
+pub(super) fn only_a_note(s: &Session, kind: &str, cand: &PrintCandidate) -> bool {
+    // The faces were read off this very model: without their names nothing is checked again.
+    let mut fresh = cand.clone();
+    fresh.faces.iter_mut().for_each(|f| f.name = None);
+    place(s, kind, &fresh).is_err()
 }
 
 /// The round faces of `radius` whose axis passes through `at`: a hole found by its centre.
