@@ -1446,7 +1446,13 @@ fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checke
     assert_eq!((hits[0].kind.as_str(), hits[0].move_index, hits[0].may_touch), ("spindle_hits_stock", Some(1), false));
     assert!(hits[0].message.contains("the machine's spindle hits the stock"), "{found:?}");
     assert!(hits[0].depth.is_some_and(|d| (d - 15.0).abs() < 0.01), "{found:?}");
-    assert!(found.notes.iter().any(|n| n.contains("is a guess")) && found.unchecked.is_empty(), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.contains("is a guess")) && found.unchecked.is_empty(), "{found:?}");
+    // One whose head nobody has measured says its size is a guess.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0] = solidcraft_cam_kinematics::vm_6();
+    su.machine = Some("haas-vm-6".into());
+    put_setup(&mut s, &su);
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(found.notes.iter().any(|n| n.contains("is a guess")) && holding(&found)[0].message.contains("is a guess"), "{found:?}");
     // A machine whose spindle has no shape: said in red.
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models.clear();
     let found = stock_of(&s, &su, vec![down]);

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{BodyRole, BodyShape, Holder, HolderSegment, Machine, Primitive, Setup, Stock, Tool, Toolpath};
+use solidcraft_doc::manufacture::model::{BodyShape, Holder, HolderSegment, Machine, Primitive, Setup, Stock, Tool, Toolpath};
 use solidcraft_geom::Vec2Geom;
 use solidcraft_math::Vec2;
 
@@ -94,7 +94,7 @@ pub(crate) fn spindle_of(machine: &Machine) -> Result<(SpindleShape, bool), Stri
     let mut shape = SpindleShape::default();
     let mut guess = false;
     let unread = || format!("the {}'s spindle has a shape that is not read yet", machine.name);
-    for b in machine.models.iter().filter(|b| matches!(b.role, BodyRole::SpindleNose | BodyRole::Head)) {
+    for b in &solidcraft_cam_kinematics::spindle_bodies(machine) {
         let BodyShape::Primitives { shapes } = &b.shape else { return Err(unread()) };
         guess |= b.source.starts_with("Nominal");
         for s in shapes {
