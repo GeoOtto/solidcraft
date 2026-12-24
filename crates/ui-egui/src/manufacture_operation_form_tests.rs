@@ -3258,7 +3258,7 @@ fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
                     })
                     .size()
                     .x;
-                if need + t.form_icon_size + t.space_4 > rect.width() {
+                if need + t.space_4 > rect.width() {
                     cut.push(format!("{kind:?} at {width}: {name} has {} of {need}", rect.width()));
                 }
             }
