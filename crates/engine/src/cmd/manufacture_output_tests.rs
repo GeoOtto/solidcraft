@@ -1501,12 +1501,15 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     with_machine(&mut s, &setup);
     let gcode = scratch("stopped-inside");
     run(&mut s, "cam.job.set", json!({"work_order": "26-1177", "part": "ACME-1234", "sheet_folder": gcode.to_string_lossy()}));
-    // The first ask (before the operation) says go on; every ask after it, inside the operation's
-    // check, says stop.
+    // The first asks (before the operation, and while the bodies are read) say go on; every one
+    // inside the operation's check says stop.
     let asks = Cell::new(0u32);
+    let reading = || crate::cmd::manufacture_part_check::READING.get();
     let cancel = || {
-        asks.set(asks.get() + 1);
-        asks.get() > 1
+        if !reading() {
+            asks.set(asks.get() + 1);
+        }
+        !reading() && asks.get() > 2
     };
     let paths = crate::cmd::manufacture_toolpath::setup_toolpaths(&mut s, &setup).unwrap();
     let check = crate::cmd::manufacture_part_check::part_gouges(&s, &setup, &paths, &cancel).unwrap();
@@ -1517,10 +1520,10 @@ fn a_stop_inside_one_operations_part_check_leaves_it_unchecked_and_holds_the_pos
     let started = Cell::new(false);
     asks.set(0);
     let cancel_in_check = || {
-        if started.get() {
+        if started.get() && !reading() {
             asks.set(asks.get() + 1);
         }
-        asks.get() > 1
+        !reading() && asks.get() > 2
     };
     let progress = |step: OutputStep| {
         if matches!(step, OutputStep::Part { .. }) {

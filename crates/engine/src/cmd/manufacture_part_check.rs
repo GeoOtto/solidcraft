@@ -710,12 +710,20 @@ const STILL_CHECKING: f64 = 30.0;
 #[cfg(not(target_arch = "wasm32"))]
 const READING_LOOK: std::time::Duration = std::time::Duration::from_millis(20);
 
+#[cfg(test)]
+thread_local! {
+    /// Whether this thread waits for the bodies to be read: for a test whose stop comes later.
+    pub(crate) static READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// `read` on a thread of its own with the kernel stopping on `cancel`, asked here meanwhile: the
 /// bodies of an imported die block take minutes to read (SurfCAM row 39, 112 s), all of it inside
 /// the kernel. What it gives once stopped may be cut short.
 #[cfg(not(target_arch = "wasm32"))]
 fn hearing<R: Send>(cancel: &dyn Fn() -> bool, read: impl Fn() -> R + Sync) -> R {
     let stop = solidcraft_kernel::Stop::new();
+    #[cfg(test)]
+    READING.set(true);
     let read_there = std::thread::scope(|scope| {
         let worker = solidcraft_kernel::kernel_thread("part-check-read").spawn_scoped(scope, || stop.within(&read)).ok()?;
         while !worker.is_finished() {
@@ -726,6 +734,8 @@ fn hearing<R: Send>(cancel: &dyn Fn() -> bool, read: impl Fn() -> R + Sync) -> R
         }
         worker.join().ok()
     });
+    #[cfg(test)]
+    READING.set(false);
     // No thread to be had (or it was lost): read here, as before.
     read_there.unwrap_or_else(read)
 }
