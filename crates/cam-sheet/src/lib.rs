@@ -30,6 +30,7 @@ use solidcraft_cam_model::{
     Compensation, Coolant, Finding, FindingKind, JointMiss, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
     Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
+use solidcraft_math::prelude::*;
 
 pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
 pub use motion::Motion;
@@ -852,7 +853,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
     let (kind, text) = match &f.kind {
         FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
         FindingKind::EngagementOverLimit { angle, limit, length: run, mean: Some(mean) } if *limit > 0.0 => {
-            let wider = |a: f64| match 100.0 * ((1.0 - a.cos()) / (1.0 - limit.cos()) - 1.0) {
+            let wider = |a: f64| match 100.0 * ((1.0 - a.det_cos()) / (1.0 - limit.det_cos()) - 1.0) {
                 more if more.is_finite() => format!("{:.0}%", more.max(0.0)),
                 _ => "?%".to_string(),
             };

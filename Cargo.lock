@@ -7272,6 +7272,7 @@ dependencies = [
  "serde",
  "serde_json",
  "solidcraft-cam-model",
+ "solidcraft-math",
 ]
 
 [[package]]

@@ -1921,6 +1921,7 @@ fn adaptive_both_ways_goes_back_less_and_still_climbs_along_the_wall() {
 
 /// Cut both ways, a pass turned round starts a step inside standing stock: the tool only gets there
 /// down, on an arc, never straight down on that stock nor by a step into it wider than its cut.
+/// A guard: the fault was only seen by reading, and the code before this rule passes it too.
 #[test]
 fn adaptive_both_ways_never_lands_nor_steps_sideways_into_stock() {
     let (r, ae) = (5.0, 1.5);
