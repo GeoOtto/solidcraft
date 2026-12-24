@@ -97,6 +97,9 @@ struct KeyPlan {
     budget: usize,
 }
 
+/// The most moves [`Playback::tail_at`] gives: it is drawn afresh in every frame.
+pub const MAX_TAIL: usize = 20_000;
+
 /// A setup ready to be played. Owns everything it needs, so it can live on another thread and be
 /// shared between threads: the copies of the stock are kept behind a lock as
 /// [`Playback::prepare`] makes them, and every stock asked for meanwhile is cut from the latest.
@@ -475,6 +478,44 @@ impl Playback {
         let p = span.at(f);
         let pose = Pose { tip: self.frame.point(p.tip), axis: self.frame.vector(p.axis), ..p };
         Some(PlayedPose { operation: self.op_of(k)?, pose, feed: span.feed })
+    }
+
+    /// The moves just before `t`, oldest first, in the design's coordinates, the last one ending
+    /// where the tool is: as far back as `seconds` of the clock, but at least `least` and at most
+    /// `most` (mm of travel), and never past the start of the operation being run. The first is cut
+    /// short to fit. At most [`MAX_TAIL`] of them.
+    #[must_use]
+    pub fn tail_at(&self, t: f64, seconds: f64, least: f64, most: f64) -> Vec<Span> {
+        let Some((k, f)) = self.span_at(t) else { return Vec::new() };
+        let Some(op) = self.op_of(k).and_then(|i| self.ops.get(i)) else { return Vec::new() };
+        let [seconds, least, most] = [seconds, least, most].map(|v| if v.is_nan() { 0.0 } else { v });
+        let (mut far, mut took) = (0.0, 0.0);
+        let mut out = Vec::new();
+        for i in (op.first..=k).rev().take(MAX_TAIL) {
+            let Some(whole) = self.spans.get(i) else { break };
+            let end = if i == k { f } else { 1.0 };
+            let before = if i == op.first { op.start } else { self.ends.get(i - 1).copied().unwrap_or(op.start) };
+            let (length, time) = (whole.length() * end, (self.ends.get(i).copied().unwrap_or(before) - before) * end);
+            // How much of this one (0..=1) the tail still wants.
+            let share = |wanted: f64, has: f64| if has > 0.0 { (wanted / has).clamp(0.0, 1.0) } else { 1.0 };
+            let part = share(seconds - took, time).max(share(least - far, length)).min(share(most - far, length));
+            let from = whole.at(end * (1.0 - part));
+            let to = whole.at(end);
+            out.push(Span {
+                from: self.frame.point(from.tip),
+                to: self.frame.point(to.tip),
+                axis_from: self.frame.vector(from.axis),
+                axis_to: self.frame.vector(to.axis),
+                ..*whole
+            });
+            far += length * part;
+            took += time * part;
+            if part < 1.0 || far >= most || (far >= least && took >= seconds) {
+                break;
+            }
+        }
+        out.reverse();
+        out
     }
 
     /// The tool in the spindle at `t`.
