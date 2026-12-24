@@ -1575,6 +1575,12 @@ impl Marks {
             // The list holds only what is found now: a faded count has nothing to open yet.
             let sense = if now { egui::Sense::click() } else { egui::Sense::hover() };
             let mut mark = ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), sense);
+            // What of it its own making left undone or not checked.
+            if self.own.red > 0
+                && let Some((words, _)) = crate::manufacture_warnings::summary(self.own)
+            {
+                mark = mark.on_hover_text(words);
+            }
             // "Checked and clear" has no place on a red number.
             if let Some((_, _, words)) = state.as_ref().filter(|_| self.check != Some(OpCheck::Clear)) {
                 mark = mark.on_hover_text(words);
