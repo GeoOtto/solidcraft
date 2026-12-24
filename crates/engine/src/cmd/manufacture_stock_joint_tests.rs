@@ -28,6 +28,8 @@ fn job() -> Session {
     let mut su = s.doc.manufacture.setups[0].clone();
     su.wcs.origin = [0.0; 3];
     su.stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    // A blank of its own size: it doesn't follow the part.
+    su.stock_rule = None;
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
     s
 }
