@@ -3213,8 +3213,17 @@ pub(crate) fn current_made(s: &Session, st: Option<&ModelState>, op_id: &str) ->
     kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id).find_map(|e| current(s, st, e).then_some(e.made))
 }
 
+/// Whether the design has any operation: the view asks for its toolpaths in every frame, and one
+/// without any must not have its bodies placed for that (a dragged joint moves them on the GPU).
+fn has_toolpaths(s: &Session) -> bool {
+    s.doc.manufacture.setups.iter().any(|su| !su.operations.is_empty())
+}
+
 /// Every generated toolpath of this session's design that is still current, in program order.
 pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
+    if !has_toolpaths(s) {
+        return Vec::new();
+    }
     let st = s.world_state().ok();
     let mut kept = store();
     let mut out: Vec<(usize, ShownToolpath)> = Vec::new();
@@ -4761,6 +4770,9 @@ pub fn out_of_date_operations(s: &Session) -> Vec<String> {
 /// new one is made (George, 2026-12-08: the old path marked out of date). A draft made for an
 /// open form's unsaved values is never one: it was not the saved operation's.
 pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
+    if !has_toolpaths(s) {
+        return Vec::new();
+    }
     let st = s.world_state().ok();
     let mut kept = store();
     let mut out = Vec::new();
