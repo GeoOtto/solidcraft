@@ -6659,6 +6659,42 @@ fn a_floor_cut_into_on_purpose_is_cleared_off_round_open_ends() {
     assert!(y0 > 0.0 && y1 < 50.0, "a real step: {y0} {y1}");
 }
 
+/// Open all the way round, a hub standing in the middle (a turned flange's floor): the outside is
+/// one whole circle, and its thin ring is no wall either (Verify Vera on dfa24b3570).
+#[test]
+fn a_floor_cut_into_on_purpose_is_cleared_off_all_round_a_hub() {
+    use solidcraft_cam_toolpath::FloorSides;
+    let r = tool().diameter / 2.0;
+    let (c, big, hub) = (Vec2::new(50.0, 25.0), 25.0_f64, 8.0_f64);
+    let run = |past: f64| {
+        let step = if past > 0.5 { vec![region(circle(c, big + past), vec![circle(c, big)])] } else { vec![] };
+        let walls = [vec![region(circle(c, hub), vec![])], step].concat();
+        let (mut setup, mut geo) = open_floor(region(circle(c, big), vec![circle(c, hub)]), walls);
+        setup.stock = Stock::Box { min: [23.0, -3.0, -20.0], max: [77.0, 53.0, 0.0], tenon: None };
+        geo.obstacles[0].regions = vec![region(circle(c, big + past), vec![])];
+        geo.floors = vec![FloorSides::CutInto];
+        let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.25, 5.25, 4.0), rest: false };
+        let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+        let deep: Vec<Vec2> = tp.moves.iter().filter(|m| (m.to[2] + 5.25).abs() < 1e-9).map(|m| Vec2::new(m.to[0], m.to[1])).collect();
+        assert!(!deep.is_empty(), "{:?}", tp.findings);
+        let near = deep.iter().map(|p| p.dist(c)).fold(f64::MAX, f64::min);
+        assert!(near > hub + r - 0.01, "read {past} larger: {near} from the hub's middle");
+        // The farthest out the tool gets in each eighth of the way round.
+        let mut out = [0.0_f64; 8];
+        for p in &deep {
+            let eighth = ((p.y - c.y).det_atan2(p.x - c.x) / std::f64::consts::FRAC_PI_4 + 8.0) as usize % 8;
+            out[eighth] = out[eighth].max(p.dist(c));
+        }
+        out
+    };
+    for past in [0.0, 0.002, 0.03] {
+        let out = run(past);
+        assert!(out.iter().all(|&d| d > big), "read {past} larger: {out:?}");
+    }
+    let out = run(1.0);
+    assert!(out.iter().all(|&d| d < big - r + 0.01), "a real step: {out:?}");
+}
+
 #[test]
 fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
     // George's SurfCAM bar (2026-12-22). Three floors 5 mm down: a slot right across the part, a

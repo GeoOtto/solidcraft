@@ -10,6 +10,7 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::Seg2Geom;
 
 use crate::error::ToolpathError;
+use crate::geom2::split_full_circles;
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 
 /// What a picked floor stands beside, for each of `Geometry::regions`.
@@ -119,7 +120,8 @@ fn without_strips<K: Regions>(kernel: &K, pick: &Region2, part: &[Region2]) -> R
     // Side by side with one edge of the pick at a time: past a wall's end that is not over the wall
     // itself, and the tip of its sharp corner, which the disc doesn't fit into either, is short.
     let mut part = part.to_vec();
-    for along in pick.outer.segs.iter().filter_map(just_outside) {
+    // A circle all the way round is one edge: it goes as its two halves.
+    for along in split_full_circles(pick.outer.segs.clone()).iter().filter_map(just_outside) {
         for strip in boolean(&thin, std::slice::from_ref(&along), BoolOp::Intersect)? {
             let points = || strip.outer.segs.iter().map(|s| s.start());
             if points().any(|a| points().any(|b| (a.x - b.x).det_hypot(a.y - b.y) > 4.0 * CLEARLY)) {
