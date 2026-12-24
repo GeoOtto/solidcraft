@@ -115,7 +115,9 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
         if let Stock::Body { body } = &su.stock {
             let b = st.body(body).ok_or_else(|| bad(CMD, format!("setup {:?}: its stock body {body:?} is not in the design", su.id)))?;
             let solid = PartSolid::new(vec![b.body.clone()]).map_err(|e| bad(CMD, format!("setup {:?}: its stock body {body:?}: {e}", su.id)))?;
-            bodies.push((body.clone(), solid));
+            // Grown stock is wherever the body is nearer than the growth, so its distance has to be
+            // exact that far out, not its box's: that put thin slabs of material off the body.
+            bodies.push((body.clone(), solid.with_exact_within(f64::MAX)));
         }
     }
     let target = setups.last().map(|(su, _)| su).ok_or_else(|| bad(CMD, format!("no setup {setup:?}")))?;

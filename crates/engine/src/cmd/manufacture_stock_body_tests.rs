@@ -172,43 +172,34 @@ fn a_sawn_stock_on_a_flipped_setup_lands_where_the_design_has_it() {
 #[test]
 fn a_rounded_casting_is_a_solid_body_that_holds_the_real_stock_and_little_more() {
     let (mut s, _) = plate();
-    let casting = json!({"operation": "join", "targets": ["Casting"]});
-    let joined = |mut p: Value| {
-        p.as_object_mut().unwrap().extend(casting.as_object().unwrap().clone());
-        p
-    };
-    run(&mut s, "solid.box", json!({"length": 64, "width": 44, "height": 18, "corner": [-2, -2, 0], "operation": "new", "body_name": "Casting"}));
-    let lumps = [([16.0, 12.0, 14.0], 11.0), ([44.0, 28.0, 12.0], 13.0), ([30.0, -2.0, 9.0], 7.0)];
+    run(&mut s, "solid.box", json!({"length": 26, "width": 16, "height": 8, "corner": [0, 0, 0], "operation": "new", "body_name": "Casting"}));
+    let lumps = [([8.0, 7.0, 6.0], 7.0), ([18.0, 0.0, 5.0], 5.0)];
     for (center, radius) in lumps {
-        run(&mut s, "solid.sphere", joined(json!({"center": center, "radius": radius})));
+        run(&mut s, "solid.sphere", json!({"center": center, "radius": radius, "operation": "join", "targets": ["Casting"]}));
     }
-    let setup =
-        run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "body", "body": "Casting"}}))["setup"]
-            .as_str()
-            .unwrap()
-            .to_string();
-    let face = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(26.0, 22.0)}));
-    for cell in [0.8, 1.27] {
-        let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "operation": face, "cell": cell}));
+    let stock = json!({"kind": "body", "body": "Casting"});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+    // The coarser cell grows the stock past the 5 mm a body is measured exactly within.
+    for cell in [1.5, 2.0] {
+        let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "cell": cell}));
         let (solid, lo, hi) = body(&s, r["body"].as_str().unwrap());
         let slack = r["oversize"].as_f64().unwrap() + 0.01;
         for (c, radius) in lumps {
             for k in 0..64 {
                 let (u, v) = (f64::from(k) * 0.7, f64::from(k % 9) / 9.0);
                 let n = [u.cos() * (1.0 - v * v).sqrt(), u.sin() * (1.0 - v * v).sqrt(), v];
-                let at = |d: f64| [c[0] + n[0] * d, c[1] + n[1] * d, c[2] + n[2] * d];
-                // On the real casting's surface under the faced height, and clear of the block.
-                if at(radius)[2] < 22.0 {
-                    assert!(inside(&solid, at(radius - 1e-3)), "cell {cell}: {:?}", at(radius));
-                }
-                let out = at(radius + slack);
-                let free = lumps.iter().all(|(c, r)| (0..3).map(|k| (out[k] - c[k]).powi(2)).sum::<f64>().sqrt() >= r + slack - 1e-9);
-                if free && (out[2] > 18.0 + slack || out[1] < -2.0 - slack) {
-                    assert!(!inside(&solid, out), "cell {cell}: {out:?} is more than {slack} mm off the casting");
-                }
+                let p = [c[0] + n[0] * (radius - 1e-3), c[1] + n[1] * (radius - 1e-3), c[2] + n[2] * (radius - 1e-3)];
+                assert!(inside(&solid, p), "cell {cell}: {p:?} on the casting is off the solid");
             }
         }
-        assert!(hi[2] >= 22.0 && hi[2] <= 22.0 + slack && lo[1] <= -9.0 && lo[1] >= -9.0 - slack, "{lo:?} {hi:?}");
+        let (min, max) = ([0.0, -5.0, -1.0], [26.0, 16.0, 13.0]);
+        for k in 0..3 {
+            assert!(lo[k] <= min[k] && lo[k] >= min[k] - slack && hi[k] >= max[k] && hi[k] <= max[k] + slack, "cell {cell}: {lo:?} {hi:?}");
+        }
+        // Clear of the lumps, off the top and under the bottom.
+        for z in [8.0 + slack, -1.0 - slack] {
+            assert!(!inside(&solid, [25.0, 15.0, z]), "cell {cell}: material at z {z}");
+        }
     }
 }
 
