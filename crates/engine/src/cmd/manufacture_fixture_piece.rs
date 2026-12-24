@@ -52,9 +52,14 @@ fn is_kept(def: &FixtureDef) -> bool {
     def.source.starts_with(super::manufacture_new_plate::MADE_HERE) && def.parts.iter().all(|p| p.role == PartRole::Base) && def.jaw_sets.is_empty()
 }
 
+/// Whether the timeline is rolled back to before its end.
+fn rolled_back(s: &Session) -> bool {
+    s.doc.marker.is_some_and(|m| m < s.doc.features.len())
+}
+
 /// The bodies of component `id` at the end of the timeline, in its own axes.
 pub(super) fn bodies_of(s: &Session, id: u64) -> std::result::Result<Vec<Body>, String> {
-    if s.doc.marker.is_some() {
+    if rolled_back(s) {
         return Err("the timeline is rolled back, so it can't be read as it is".into());
     }
     if !s.doc.components.iter().any(|c| c.id == id) {
@@ -308,7 +313,7 @@ pub(crate) fn uses_text(uses: &[FixtureUse]) -> Vec<u8> {
 /// A library that can't be read leaves the fixture drawn from the library, as any other.
 pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[FixtureUse]) -> Result<()> {
     // Rolled back, the design takes no new component at its end; the next save makes it.
-    if s.doc.marker.is_some() {
+    if rolled_back(s) {
         return Ok(());
     }
     take_out(s, before);
