@@ -1,5 +1,5 @@
 {
   "en": {
-    "ui.cam.finding.pick_left_out": "Pick left out, not cut: {why}."
+    "ui.cam.finding.pick_left_out": "One pick is not cut: {why}."
   }
 }

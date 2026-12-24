@@ -43,7 +43,7 @@ fn georges_list_of_twenty_three_folds_to_a_few_lines_the_worst_first() {
     assert!(!groups[1].lines[0].red && !groups[2].lines[0].red, "corners and hand edits are not red");
     let worst = &groups[1].lines[0];
     assert!(worst.text.contains("113") && worst.at == Some([113.0, 0.0, 0.0]), "{worst:?}");
-    assert!(head_text(&groups[1]).contains("13"), "{}", head_text(&groups[1]));
+    assert!(head_text(&groups[1]).ends_with("(and 12 more like it)"), "{}", head_text(&groups[1]));
     // Shop words in inches: no internal name, no millimetres.
     let edit = &groups[2].lines[0].text;
     assert!(edit.contains("39.8717 in") && !edit.contains("edit-4") && !edit.contains("mm"), "{edit}");

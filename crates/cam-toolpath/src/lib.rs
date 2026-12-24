@@ -405,7 +405,7 @@ fn say_nothing_cut(t: &mut Toolpath) {
 }
 
 /// The empty toolpath of `op` that `e` stopped. It always carries one [`FindingKind::NotMade`]
-/// saying why in shop words ("No toolpath made: ..."), its lengths kept out of the words so each
+/// saying why in shop words ("Nothing cut: ..."), its lengths kept out of the words so each
 /// reader writes them in the design's units; Post holds it. A hole too narrow, a piece with no
 /// room to enter or floor not reached also keep their own kind at their own place.
 pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathError) -> Toolpath {
@@ -413,46 +413,69 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
     let note = |text: String, lengths: &[f64]| (text, lengths.to_vec(), None);
     let (why, lengths, own): (String, Vec<f64>, Option<Finding>) = match e {
         ToolpathError::TooNarrow { x, y, needs } => (
-            "Nothing cut: the picked area is too narrow for the tool (it needs {})".into(),
-            vec![*needs],
+            format!("Nothing cut: the picked area is too narrow for tool {} ({{}} across). It needs {{}} of room: use a smaller tool", tool.number),
+            vec![tool.diameter, *needs],
             Some(Finding { at: [*x, *y, z], kind: FindingKind::TooNarrow { needs: *needs } }),
         ),
         ToolpathError::NoEntry { x, y, helix_diameter } => (
-            "Nothing cut: there is no room to enter (the smallest helix tried cuts a {} hole)".into(),
+            "Nothing cut: there is no room to helix in. The smallest helix tried needs a {} hole: drill a start hole, or use a smaller tool".into(),
             vec![*helix_diameter],
             Some(Finding { at: [*x, *y, z], kind: FindingKind::NoEntry { helix_diameter: *helix_diameter } }),
         ),
         ToolpathError::Unreached { x, y } => (
-            "Nothing cut: the tool could not reach the picked floor".into(),
-            Vec::new(),
+            format!("Nothing cut: tool {} ({{}} across) can't get to the picked floor. Use a smaller tool, or check the stock to leave", tool.number),
+            vec![tool.diameter],
             Some(Finding { at: [*x, *y, z], kind: FindingKind::Unreached }),
         ),
-        ToolpathError::Parameter { name, .. } => note(format!("No toolpath made: the {name} can't be used"), &[]),
-        ToolpathError::NoPreset { tool, preset } => {
-            note(format!("No toolpath made: tool {tool} has no preset {}, so its feeds and speeds are unknown", preset + 1), &[])
+        // The names say what a value has to be where it isn't plain: "bottom (not below the top)".
+        ToolpathError::Parameter { name, value } => {
+            let is = match *value {
+                _ if name.contains('(') => "",
+                v if !v.is_finite() => ": it is not a number",
+                0.0 => ": it is 0",
+                v if v < 0.0 => ": it is below 0",
+                _ => "",
+            };
+            note(format!("Nothing cut: check the {name}{is}"), &[])
         }
-        ToolpathError::Unsupported(what) => note(format!("No toolpath made: {what} is not built yet"), &[]),
-        ToolpathError::FreeForm => {
-            note("No toolpath made: the picked geometry has a free-form curve; this toolpath follows lines and arcs".into(), &[])
+        ToolpathError::NoPreset { .. } => {
+            note(format!("Nothing cut: tool {} no longer has the speeds and feeds picked here. Pick them again, or type them", tool.number), &[])
         }
+        ToolpathError::Unsupported(what) => note(format!("Nothing cut: this can't be made yet: {what}"), &[]),
+        ToolpathError::FreeForm => note(
+            "Nothing cut: a picked edge is a free curve, and this toolpath follows lines and arcs only. Pick other edges, or use a 3D toolpath"
+                .into(),
+            &[],
+        ),
         ToolpathError::TaperedTool { number, .. } => {
-            note(format!("No toolpath made: tool {number} is tapered; this toolpath takes straight tools"), &[])
+            note(format!("Nothing cut: tool {number} is tapered, and this toolpath needs a straight one"), &[])
         }
-        ToolpathError::NoGeometry => note("Nothing to cut: nothing is picked, or nothing picked is left to cut".into(), &[]),
-        ToolpathError::ToolDoesNotFit => note(format!("Nothing cut: tool {} does not fit anywhere in the picked area", tool.number), &[]),
-        ToolpathError::NotAThreadMill { number, .. } => note(format!("No toolpath made: tool {number} is not a thread mill"), &[]),
-        ToolpathError::ToothPitch { number, tooth_pitch, pitch, .. } => {
-            note(format!("No toolpath made: tool {number}'s teeth are {{}} apart, and the thread's pitch is {{}}"), &[*tooth_pitch, *pitch])
-        }
+        ToolpathError::NoGeometry if nothing_picked(geometry) => note("Nothing cut: nothing is picked".into(), &[]),
+        ToolpathError::NoGeometry => note("Nothing cut: nothing is left to cut where you picked".into(), &[]),
+        ToolpathError::ToolDoesNotFit => note(
+            format!("Nothing cut: tool {} ({{}} across) fits nowhere in the picked area. Use a smaller tool, or leave less stock", tool.number),
+            &[tool.diameter],
+        ),
+        ToolpathError::NotAThreadMill { number, .. } => note(format!("Nothing cut: tool {number} is not a thread mill. Pick a thread mill"), &[]),
+        ToolpathError::ToothPitch { number, tooth_pitch, pitch, .. } => note(
+            format!(
+                "Nothing cut: tool {number}'s teeth are {{}} apart, and this thread's pitch is {{}}. Pick a thread mill of that pitch, or one with a single tooth"
+            ),
+            &[*tooth_pitch, *pitch],
+        ),
         ToolpathError::ProfileAngle { number, degrees, .. } => {
-            note(format!("No toolpath made: tool {number} has a {degrees}° profile; the default thread depth is for 60°, so give the depth"), &[])
+            note(format!("Nothing cut: tool {number} cuts a {degrees}° thread, and the depth is figured for 60°. Type the thread depth"), &[])
         }
-        ToolpathError::TooManyPasses => note("No toolpath made: it would take too many passes; check the stepdown and stepover".into(), &[]),
-        ToolpathError::Kernel(_) => note("No toolpath made: the tool's path along the picked shape could not be worked out".into(), &[]),
-        ToolpathError::Probe(why) => note(format!("No probe cycles made: {why}"), &[]),
-        ToolpathError::Remaining(why) => note(format!("No toolpath made: the stock left by the toolpaths before could not be read ({why})"), &[]),
-        ToolpathError::Fixtures(why) => note(format!("No toolpath made: the setup's fixtures could not be read ({why})"), &[]),
-        ToolpathError::Cancelled => note("No toolpath made: stopped".into(), &[]),
+        ToolpathError::TooManyPasses => note("Nothing cut: it would take too many passes. Type a bigger stepdown or stepover".into(), &[]),
+        ToolpathError::Kernel(_) => {
+            note("Nothing cut: the tool's path along this shape could not be worked out. No setting here is wrong; please report it".into(), &[])
+        }
+        ToolpathError::Probe(why) => note(format!("Nothing probed: {why}"), &[]),
+        ToolpathError::Remaining(why) => {
+            note(format!("Nothing cut: the stock left by the toolpaths before this one could not be worked out ({why})"), &[])
+        }
+        ToolpathError::Fixtures(why) => note(format!("Nothing cut: the setup's fixtures could not be read ({why})"), &[]),
+        ToolpathError::Cancelled => note("Nothing cut: stopped".into(), &[]),
     };
     let mut t = nothing_made(op, tool, geometry, why, lengths);
     if let Some(own) = own {
@@ -462,6 +485,19 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
         t.findings.push(own);
     }
     t
+}
+
+/// Whether nothing the strategies cut was picked, or nothing picked could be read.
+fn nothing_picked(g: &Geometry) -> bool {
+    g.regions.is_empty()
+        && g.holes.is_empty()
+        && g.paths.is_empty()
+        && g.threads.is_empty()
+        && g.openings.is_empty()
+        && g.bores.is_empty()
+        && g.wall_loops.is_empty()
+        && g.open_slots.is_empty()
+        && g.open_chains.is_empty()
 }
 
 /// The empty toolpath of `op` (no moves, spindle 0, coolant off, the op's work plane) with one

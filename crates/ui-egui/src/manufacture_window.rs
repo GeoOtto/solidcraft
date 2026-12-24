@@ -1152,7 +1152,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     if let Some(Form::Operation(f)) = &w.form {
         let mut lines = w.live.lines(&app.session.doc);
         lines.extend(f.no_depth(&app.session.doc).map(|words| crate::manufacture_warnings::Line::words(words, false)));
-        checks = w.live.checks(ui.ctx(), &lines);
+        checks = w.live.checks(ui.ctx(), &lines, crate::length_input::unit(&app.session.doc));
         // Opened and unchanged while a Generate makes it: that one's progress.
         if checks.as_ref().is_none_or(|c| c.then != Then::Stop && c.tone != ui_kit::StatusTone::Error)
             && let (Some(job), Some(op)) = (&w.generating, f.editing.as_deref())
@@ -1921,7 +1921,8 @@ fn program_view(
                 label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
             }
             let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
-            if !suppressed {
+            // No mark on one that cuts nothing: a green check would read as done.
+            if !suppressed && !crate::manufacture_toolpath_view::cuts_nothing(app, &oid) {
                 check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
             }
             let row = match crate::manufacture_toolpath_view::generated_in(app, &[oid.as_str()]) {

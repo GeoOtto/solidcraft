@@ -603,6 +603,11 @@ fn findings_of(app: &SolveApp, operation: &str) -> Vec<ShownFinding> {
     shown_toolpaths(&app.session).into_iter().find(|tp| tp.operation == operation).map(|tp| tp.findings.to_vec()).unwrap_or_default()
 }
 
+/// Whether `operation`'s current toolpath was made with nothing in it.
+pub(crate) fn cuts_nothing(app: &SolveApp, operation: &str) -> bool {
+    findings_of(app, operation).iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }))
+}
+
 /// How many findings `operation`'s current toolpath has: the count shown beside it in the tree.
 pub(crate) fn findings_count(app: &SolveApp, operation: &str) -> usize {
     findings_of(app, operation).len()
@@ -673,7 +678,9 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
             tr!("ui.cam.finding.drills_into_fixture", fixture = fixture, depth = &write(*depth)).to_string()
         }
         // No length: a hole or a piece of floor.
-        FindingKind::FixtureBlocked { fixture, length } if *length <= 0.0 => tr!("ui.cam.finding.fixture_in_the_way", fixture = fixture).to_string(),
+        FindingKind::FixtureBlocked { fixture, length } | FindingKind::PartBlocked { body: fixture, length } if *length <= 0.0 => {
+            tr!("ui.cam.finding.fixture_in_the_way", fixture = fixture).to_string()
+        }
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &write(*length)).to_string()
         }
@@ -741,7 +748,7 @@ pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) ->
 }
 
 /// An operation's toolpath status for its row in a tree, drawn in `ui` as one line: why the last
-/// Generate could not make it, else how many warnings its toolpath has, else nothing. True when
+/// Generate could not make it or why it cuts nothing, else how many warnings its toolpath has, else nothing. True when
 /// the line was clicked (pick the operation then); a click on the warnings also opens their list.
 pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
     if let Some(error) = failure(ui.ctx(), operation) {
@@ -751,7 +758,11 @@ pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str
         return r.interact(egui::Sense::click()).clicked();
     }
     let of = crate::manufacture_warnings::Of::Operation(operation.to_string());
-    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings_of(app, operation)))
+    let findings = findings_of(app, operation);
+    if let Some(why) = crate::manufacture_warnings::why_empty(&findings, crate::length_input::unit(&app.session.doc)) {
+        return crate::manufacture_warnings::summary_words(app, ui, of, &why, true);
+    }
+    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings))
 }
 
 /// The findings of `operation`'s current toolpath as the lines of their list, in the design's
@@ -780,10 +791,15 @@ pub(crate) fn time_text(seconds: f64) -> String {
 }
 
 /// "Generated in 4.2 s" for the operations of `ops` that have a current toolpath: one
-/// operation's time, or a setup's total. None while none of them is generated.
+/// operation's time, or a setup's total. None while none of them is generated, and for one that
+/// cuts nothing: its row says why instead.
 pub(crate) fn generated_in(app: &SolveApp, ops: &[&str]) -> Option<String> {
-    let times: Vec<f64> =
-        shown_toolpaths(&app.session).into_iter().filter(|tp| ops.contains(&tp.operation.as_str())).map(|tp| tp.generate_time_s).collect();
+    let times: Vec<f64> = shown_toolpaths(&app.session)
+        .into_iter()
+        .filter(|tp| ops.contains(&tp.operation.as_str()))
+        .filter(|tp| !tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })))
+        .map(|tp| tp.generate_time_s)
+        .collect();
     (!times.is_empty()).then(|| tr!("ui.cam.generated_in", time = &time_text(times.iter().sum())).to_string())
 }
 
