@@ -1854,10 +1854,36 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(made["generated"][0]["findings"].to_string().contains("under this cone"), "{made}");
     let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
-    // On it or a hair over, never into it. The measure may read .0051 low (twice the facets' slack,
+    // On it or a hair over, never into it. The measure may read .0051 over (twice the facets' slack,
     // 2 x (.00125 + the body's tolerance), and 1e-4 of arithmetic): the search stops within that of
     // the floor, then backs off by it.
     assert!((17.8 - 1e-6..17.8 + 0.011).contains(&low), "{low}");
+
+    // A corner of the plate far from the hole .15 mm loose, as a STEP file's can be: the ball
+    // still stops where it did. Its allowance (.3 mm) is more than the way to the floor.
+    let g = geometry_of(&s, &op).unwrap();
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(&op).unwrap();
+    let frame = Frame::of_operation(&mfg.setups[si].wcs, &mfg.setups[si].operations[oi]).unwrap();
+    let heights: solidcraft_doc::manufacture::model::Passes = serde_json::from_value(passes(20.0, 18.0)).unwrap();
+    let reach = |st: &ModelState| {
+        let mut g = g.clone();
+        g.bores[0].cone.as_mut().unwrap().reach = None;
+        cone_reaches(st, &["Part".to_string()], &frame, mfg.tool("T4").unwrap(), &heights, &mut g);
+        g.bores[0].cone.unwrap().reach.unwrap()
+    };
+    let mut loose = ModelState::clone(&st);
+    let body = &mut loose.bodies.iter_mut().find(|b| b.name == "Part").unwrap().body;
+    let mut record = body.record().clone();
+    let corner = record.vertices.iter_mut().find(|v| v.point == [0.0; 3]).unwrap();
+    (corner.point, corner.tolerance) = ([0.05; 3], 0.15);
+    *body = solidcraft_kernel::Body::from_record(record).unwrap();
+    let exact = solidcraft_cam_part::PartSolid::new(vec![body.clone()]).unwrap();
+    assert!(solidcraft_cam_part::FacetSolid::from_part(exact, CONE_FACETS, CLEAR_WITHIN).unwrap().loose_facets() > 0);
+    let (tight, far) = (reach(&st), reach(&loose));
+    assert!(tight.0 > 18.0 + 0.1, "the floor does not stop it: {tight:?}");
+    assert_eq!(tight, far);
 
     // A countersink for a floor: a .5 in counterbore whose floor is a cone from .5 in down to the
     // .266 in hole. Its rims come in pieces, and it still goes all the way round.

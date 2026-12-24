@@ -687,6 +687,8 @@ fn never_above(body: &solidcraft_kernel::Body, truth: impl Fn(Vec3) -> f64, abou
             let want = truth(p);
             let checked = check.signed_distance(p).unwrap();
             let want_exact = exact.signed_distance(p).unwrap();
+            let most = check.most_at(p);
+            assert!(most >= want - 1e-9, "the most at {p:?}: {most} under {want}");
             assert!(checked <= want_exact.max(want) + 1e-9 || checked < -gate, "check at {p:?}: {checked} above the exact {want_exact}");
             assert!(want_exact >= -gate || checked < -gate + 1e-9, "check at {p:?}: the gouge {want_exact} reads {checked}");
             over = over.max(check.mesh_distance(p).0 - tight - want);
@@ -725,6 +727,10 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     let part = crate::FacetSolid::from_part(PartSolid::new(vec![block.clone()]).unwrap(), 0.00125, 0.01).unwrap();
     let below = part.signed_distance(Vec3::new(20.0, 15.0, -1.0)).unwrap();
     assert!((1.0 - 0.003..=1.0).contains(&below), "{below}");
+    let most = part.most_at(Vec3::new(20.0, 15.0, -1.0));
+    assert!((1.0..=1.0 + part.over()).contains(&most) && part.over() < 0.006, "{most}, over by {}", part.over());
+    let beside = part.most_at(Vec3::new(41.0, 31.0, 21.0)) - 3.0_f64.sqrt();
+    assert!(beside > 0.1, "the corner's own allowance is not read beside it: {beside}");
 
     // A round's rim .1 mm loose and .05 in all round.
     let round = with_record(&cylinder(Vec3::ZERO, Vec3::Z, 10.0, 20.0).unwrap(), |r| {
@@ -775,8 +781,9 @@ fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_
     let facets = crate::FacetSolid::from_part(PartSolid::new(vec![plate]).unwrap(), 0.00125, 1e-4).unwrap();
     let off = r * std::f64::consts::FRAC_1_SQRT_2;
     let middle = Vec3::new(20.0 + 6.35 + 0.79375 - off, 20.0, 17.4625 + 0.79375 + off);
-    let d = facets.signed_distance(middle).unwrap();
-    assert!(d <= r + 1e-9 && d >= r - facets.under(), "{d}");
+    let (d, most) = (facets.signed_distance(middle).unwrap(), facets.most_at(middle));
+    assert!(d <= r + 1e-9 && d >= r - facets.over(), "{d}");
+    assert!(most >= r - 1e-9 && most <= r + facets.over(), "{most}");
     // The kernel's own bound measures to the whole plane of the top, which runs on over the hole.
     assert!(facets.exact().signed_distance(middle).unwrap() < r / 2.0);
 }

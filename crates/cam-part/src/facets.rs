@@ -142,11 +142,26 @@ impl FacetSolid {
         &self.exact
     }
 
-    /// How far (mm) a distance given may lie under the true one: never above it, so a test at
-    /// `want` less this passes everything that truly clears `want`.
+    /// The most (mm) the true distance at `p` can be, never under it: a test that this is at
+    /// least `want` passes everything that truly clears `want`. A corner or an edge of a looser
+    /// tolerance than its body's raises it only beside itself.
     #[must_use]
-    pub fn under(&self) -> f64 {
-        2.0 * self.slack()
+    pub fn most_at(&self, p: Vec3) -> f64 {
+        let mut most = f64::INFINITY;
+        for b in &self.bodies {
+            // A body reads no less than the gap to its box, so one further off can't lower it.
+            if box_gap(p, b.lo, b.hi) < most {
+                most = most.min(b.read(p).high);
+            }
+        }
+        most
+    }
+
+    /// How far over the true distance [`FacetSolid::most_at`] may lie, mm, away from any corner
+    /// or edge of a looser tolerance than its body's.
+    #[must_use]
+    pub fn over(&self) -> f64 {
+        2.0 * self.bodies.iter().map(|b| b.slack).fold(0.0, f64::max)
     }
 
     /// How many triangles the part is measured on.
@@ -174,6 +189,7 @@ impl FacetSolid {
     /// body's own tolerance), or its loosest corner's or edge's tolerance on the facets there. A
     /// whole tool position is cleared in one test only where it stands more than this off the
     /// part, so a loose body tolerance shows here first.
+    #[cfg(test)]
     fn slack(&self) -> f64 {
         self.bodies.iter().map(Facets::most).fold(0.0, f64::max)
     }
