@@ -493,22 +493,23 @@ impl<'a> KeepOut<'a> {
         self.margin
     }
 
-    /// What to call the piece of fixture `name` the tool meets with its tip at `z` over `at`.
+    /// What to call the piece of fixture `name` the tool meets with its tip at `z` within `reach` of
+    /// `at`.
     #[must_use]
-    pub fn piece(&self, name: String, at: Vec2, z: f64) -> String {
+    pub fn piece(&self, name: String, at: Vec2, reach: f64, z: f64) -> String {
         let top = self.retract.max(z);
-        let met = |b: &Band| self.fixtures.piece(&name, at, b.radius + self.margin, z + b.low, top + b.high);
+        let met = |b: &Band| self.fixtures.piece(&name, at, reach + b.radius + self.margin, z + b.low, top + b.high);
         self.column.bands.iter().find_map(met).unwrap_or(name)
     }
 
     /// The first fixture that comes within the distance kept off of what of the tool is over
-    /// `over`, with its tip at `z` or on the way down to it at `at`. Under `over` a drill is in its
-    /// own hole, and how near a jaw stands outside the wall doesn't matter.
+    /// `over`, with its tip at `z` or on the way down to it within `reach` of `at`. Under `over` the
+    /// tool is in its own hole, and how near a jaw stands outside the wall doesn't matter.
     ///
     /// # Errors
     /// As [`KeepOut::at`].
-    pub fn near_over<K: Regions>(&self, kernel: &K, at: Vec2, z: f64, over: f64) -> Result<Option<String>, ToolpathError> {
-        let area = [Region2 { outer: Loop2::circle(at, HOLE_CENTRE), holes: Vec::new() }];
+    pub fn near_over<K: Regions>(&self, kernel: &K, at: Vec2, reach: f64, z: f64, over: f64) -> Result<Option<String>, ToolpathError> {
+        let area = [Region2 { outer: Loop2::circle(at, reach), holes: Vec::new() }];
         for band in &self.column.bands {
             let (low, high) = ((z + band.low).max(over), self.retract.max(z) + band.high);
             if !(low.is_finite() && high.is_finite()) || high <= low {
@@ -518,7 +519,7 @@ impl<'a> KeepOut<'a> {
                 let grown = offset_regions(kernel, &[region], band.radius + self.margin)?;
                 let taken = kernel.region_boolean(&area, &grown, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
                 if !taken.is_empty() {
-                    let piece = self.fixtures.piece(&name, at, band.radius + self.margin, low, high);
+                    let piece = self.fixtures.piece(&name, at, reach + band.radius + self.margin, low, high);
                     return Ok(Some(piece.unwrap_or(name)));
                 }
             }
