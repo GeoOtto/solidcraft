@@ -3162,16 +3162,14 @@ fn cone_reaches(
     passes: &solidcraft_doc::manufacture::model::Passes,
     g: &mut Geometry,
 ) {
-    use solidcraft_cam_sim::Obstacle;
     if g.bores.iter().all(|h| h.cone.is_none()) {
         return;
     }
     let part: Vec<_> = bodies.iter().filter_map(|n| st.body(n)).map(|b| b.body.clone()).collect();
     let Ok(part) = solidcraft_cam_part::PartSolid::new(part) else { return };
     let Ok(part) = solidcraft_cam_part::FacetSolid::from_part(part, CONE_FACETS, CLEAR_WITHIN) else { return };
-    // What a touching wall may read under its true distance.
-    let under = part.under() + CLEAR_WITHIN;
-    let part = super::manufacture_part_check::Framed { inner: &part, frame: *frame };
+    // What a touching wall may read over its true distance.
+    let over_by = part.over() + CLEAR_WITHIN;
     let (r, Some(corner)) = (tool.diameter / 2.0, bore_cone::corner_of(tool)) else { return };
     let flat = (r - corner).max(0.0);
     let turn = 2.0 * std::f64::consts::PI;
@@ -3186,8 +3184,12 @@ fn cone_reaches(
         let clear = |z: f64| -> bool {
             let (rc, tip) = touch.tool(z, 0.0);
             let rc = rc.max(0.0);
-            // A part that can't be measured there is left to the part check.
-            let free = |x: f64, y: f64, z: f64| part.signed_distance(Vec3::new(x, y, z)).map_or(true, |d| d >= corner - under);
+            // Read at its most, so all that truly clears does, and a loose corner of the part
+            // counts beside itself only.
+            let free = |x: f64, y: f64, z: f64| {
+                let [x, y, z] = frame.point_out([x, y, z]);
+                part.most_at(Vec3::new(x, y, z)) >= corner - CLEAR_WITHIN
+            };
             for i in 0..16 {
                 let (ax, ay) = ((turn * f64::from(i) / 16.0).det_cos(), (turn * f64::from(i) / 16.0).det_sin());
                 let middle = [hole.at.x + rc * ax, hole.at.y + rc * ay];
@@ -3221,7 +3223,7 @@ fn cone_reaches(
             cone.reach = Some((high, low));
             continue;
         };
-        // How far towards `bad` the tool is clear, to within `under`; `hint` is where the cone before
+        // How far towards `bad` the tool is clear, to within `over_by`; `hint` is where the cone before
         // stopped, so forty alike are each looked at there first.
         let end = |bad: f64, hint: Option<f64>| {
             if good == bad || clear(bad) {
@@ -3229,14 +3231,14 @@ fn cone_reaches(
             }
             let (mut ok, mut no) = (good, bad);
             if let Some(h) = hint.filter(|h| (h - good) * (h - bad) < 0.0) {
-                for z in [h, h + under * (bad - good).signum()] {
+                for z in [h, h + over_by * (bad - good).signum()] {
                     if (z - ok) * (z - no) < 0.0 {
                         if clear(z) { ok = z } else { no = z }
                     }
                 }
             }
             for _ in 0..40 {
-                if (ok - no).abs() <= 1.01 * under {
+                if (ok - no).abs() <= 1.01 * over_by {
                     break;
                 }
                 let m = 0.5 * (ok + no);
@@ -3253,9 +3255,9 @@ fn cone_reaches(
             if ok == bad {
                 ok
             } else if good > ok {
-                (ok + under).min(good)
+                (ok + over_by).min(good)
             } else {
-                (ok - under).max(good)
+                (ok - over_by).max(good)
             }
         };
         cone.reach = Some((back(ends.0, low), back(ends.1, high)));
