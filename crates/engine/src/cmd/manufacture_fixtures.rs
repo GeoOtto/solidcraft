@@ -284,7 +284,8 @@ pub(super) fn with_library_changes(s: &Session, mut setup: Setup) -> Setup {
     let Some(own) = s.doc.manufacture.setup(&setup.id).filter(|x| !x.workholding.is_empty()) else { return setup };
     let Some(folder) = &s.cam_fixture_folder else { return setup };
     let Ok(read) = read_library("cam.setup.placement", folder, true) else { return setup };
-    let differs = |u: &&FixtureUse| read.imported.library.fixtures.iter().any(|now| now.id == u.def.id && numbers(now) != numbers(&u.def));
+    // A plate that is only in the design is none of the library's, whatever that calls its own.
+    let differs = |u: &&FixtureUse| !super::manufacture_new_plate::only_in_design(&u.def) && read.imported.library.fixtures.iter().any(|now| now.id == u.def.id && numbers(now) != numbers(&u.def));
     setup.findings.extend(own.workholding.iter().filter(differs).map(|u| SetupFinding::LibraryDiffers { fixture: u.use_id().to_string() }));
     setup
 }

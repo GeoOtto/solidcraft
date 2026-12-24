@@ -14,6 +14,7 @@
 
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
+use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
@@ -955,7 +956,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     // What it can stand on: any other with a joint point that does not stand on this one.
     let others: Vec<(String, String)> = f.uses.get(i).map(|u| build::parents(f, u.use_id())).unwrap_or_default();
     let was_on = f.uses.get(i).and_then(|u| u.on.clone());
-    let library_def = f.uses.get(i).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
+    let only_here = f.uses.get(i).is_some_and(|u| only_in_design(&u.def));
+    let library_def = f.uses.get(i).filter(|_| !only_here).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
+    let (can_keep, mut keep) = (!f.folder.is_empty(), false);
     // The fixture holding the stock, when it is another, and where one put on the table starts.
     let holder = f.uses.iter().enumerate().find(|(k, o)| *k != i && o.holds() && o.joined.is_none()).map(|(_, o)| o.use_id().to_string());
     let beside = build::beside(f, true);
@@ -981,6 +984,25 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let remove = card_head(ui, u, on_name.as_deref(), &mut hidden);
     if let Some(g) = &u.group {
         ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
+    }
+    if only_here {
+        match &changed {
+            Some(PieceNow::Lost(why)) => {
+                ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Note("cam_fix_piece_lost"));
+                // It is made from its sizes again when the setup is saved.
+                if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_again"), "plus", true, false).clicked() {
+                    u.piece = None;
+                }
+            }
+            Some(_) => {
+                ui_kit::text(ui, tr!("ui.cam.fix_piece_edited"), ui_kit::Text::Note("cam_fix_piece_edited"));
+            }
+            None => {}
+        }
+        if !matches!(changed, Some(PieceNow::Lost(_))) {
+            let button = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_keep"), "save", can_keep, false);
+            keep = button.on_hover_text(tr!("ui.cam.fix_plate_keep_tip")).clicked();
+        }
     }
     if let Some(lib) = &library_def
         && (changed.is_some() || without_configs(lib) != without_configs(&u.def))
@@ -1251,6 +1273,12 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     }
     if save {
         save_config(app, f, i);
+    }
+    if keep {
+        f.build.notes.clear();
+        if let Err(why) = build::plate_to_library(app, f, i) {
+            f.build.notes.push(why);
+        }
     }
     match &f.saved {
         Some((k, Ok(()))) if *k == i => {

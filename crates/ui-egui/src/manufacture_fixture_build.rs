@@ -9,6 +9,7 @@
 
 use egui::{Pos2, Stroke};
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::ShownJoint;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
@@ -138,6 +139,8 @@ impl NewPlate {
             "thickness": thickness,
             "studs_along": self.along + 2,
             "studs_across": self.across + 2,
+            // The library gets it when it is saved there (George, 2026-12-24).
+            "in_design": true,
         }))
     }
 }
@@ -560,11 +563,12 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     show_notes(ui, f);
 }
 
-/// A plate with the shop's pull stud holes in its bottom, by its sizes: made into the library and
-/// put in the setup like one picked from it.
+/// A plate with the shop's pull stud holes in its bottom, by its sizes: made for this design and
+/// put in the setup like one picked from the library, which gets it when it is saved there.
 fn show_new_plate(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
+    let taken = names_taken(f);
     let form = f.build.plate.get_or_insert_with(|| NewPlate::new(&app.session.doc));
-    let auto = form.auto_name(&app.session.doc, &f.library).unwrap_or_default();
+    let auto = form.auto_name(&app.session.doc, &taken).unwrap_or_default();
     ui_kit::text_row(ui, tr!("ui.cam.fix_plate_name"), &mut form.name, &auto);
     page::pair(
         ui,
@@ -593,19 +597,44 @@ fn show_new_plate(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFiel
     }
 }
 
+/// The fixtures whose names a new plate can't have: the library's, and this setup's own.
+fn names_taken(f: &WorkholdingFields) -> Vec<FixtureDef> {
+    f.library.iter().chain(f.uses.iter().map(|u| &u.def)).cloned().collect()
+}
+
+/// Puts the plate on row `i`, only in this design so far, in the library as it is in the design.
+pub(crate) fn plate_to_library(app: &mut SolveApp, f: &mut WorkholdingFields, i: usize) -> Result<(), String> {
+    let Some(u) = f.uses.get(i) else { return Ok(()) };
+    let mut p = json!({ "folder": f.folder, "fixture": u.def });
+    if let Some(piece) = &u.piece {
+        p["component"] = json!(piece.component);
+    }
+    let shop_error = |e: String| crate::manufacture_window::shop_error(&e).to_string();
+    let answer = app.session.execute("cam.fixtures.plate_to_library", &p).map_err(|e| shop_error(e.to_string()))?;
+    let def: FixtureDef = serde_json::from_value(answer["fixture"].clone()).map_err(|e| e.to_string())?;
+    if let Some(u) = f.uses.get_mut(i) {
+        u.def = def;
+        if let (Some(piece), Some(made)) = (u.piece.as_mut(), answer["made"].as_str()) {
+            piece.made = made.to_string();
+        }
+    }
+    let folder = f.folder.clone();
+    read_library(app, f, &folder);
+    Ok(())
+}
+
 fn make_plate(app: &mut SolveApp, f: &mut WorkholdingFields) {
     f.build.notes.clear();
+    let taken = names_taken(f);
     let Some(form) = &f.build.plate else { return };
     let made = form
-        .params(&app.session.doc, &f.folder, &f.library)
+        .params(&app.session.doc, &f.folder, &taken)
         .and_then(|p| {
             app.session.execute("cam.fixtures.new_plate", &p).map_err(|e| crate::manufacture_window::shop_error(&e.to_string()).to_string())
         })
         .and_then(|a| serde_json::from_value::<FixtureDef>(a["fixture"].clone()).map_err(|e| e.to_string()));
     match made {
         Ok(def) => {
-            let folder = f.folder.clone();
-            read_library(app, f, &folder);
             (f.build.kind, f.build.plate) = (0, None);
             add(&app.session.doc, f, &def);
         }
@@ -668,6 +697,24 @@ pub(crate) fn settle_save(app: &mut SolveApp, f: &mut WorkholdingFields, params:
         return;
     };
     let name = f.build.name.trim().to_string();
+    // A saved fixture is made of the library's pieces: a plate only in this design goes there too.
+    let mut params = params.clone();
+    let not_saved: Vec<usize> = (0..f.uses.len()).filter(|i| f.uses.get(*i).is_some_and(|u| only_in_design(&u.def))).collect();
+    for i in &not_saved {
+        if let Err(why) = plate_to_library(app, f, *i) {
+            f.build.said = Some(Err(why));
+            return;
+        }
+    }
+    if !not_saved.is_empty() {
+        match crate::manufacture_workholding::list_param(&app.session.doc, f) {
+            Ok(list) => params["workholding"] = list,
+            Err(why) => {
+                f.build.said = Some(Err(why));
+                return;
+            }
+        }
+    }
     let uses: Vec<&str> = f.uses.iter().map(UseFields::use_id).collect();
     let mut p = json!({ "folder": f.folder, "setup": params, "uses": uses, "name": name });
     if let Some(old) = named(&f.build) {

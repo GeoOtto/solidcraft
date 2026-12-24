@@ -291,7 +291,9 @@ pub(crate) fn solids_where(
                 }
             }
         }
-        let in_design = super::manufacture_fixture_piece::is_in_design(&u.def.model);
+        // A plate that was never put in the library is made from its sizes, not read from a file.
+        let not_saved = super::manufacture_new_plate::is_recipe(&u.def.model);
+        let in_design = not_saved || super::manufacture_fixture_piece::is_in_design(&u.def.model);
         let Some(folder) = folder.or(in_design.then_some(Path::new(""))) else {
             skip(&mut out, "no fixture library folder is set, choose it in Preferences".into());
             continue;
@@ -299,6 +301,7 @@ pub(crate) fn solids_where(
         // A piece a person changed in the design is theirs, whatever the library has now.
         if let Some(lib) = &library
             && let Some(as_added) = super::manufacture_fixture_piece::as_in_library(u)
+            && !super::manufacture_new_plate::is_recipe(&as_added.model)
         {
             match lib.fixtures.iter().find(|f| f.id == u.def.id) {
                 None => {
@@ -424,6 +427,9 @@ impl Miss {
 fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<solidcraft_kernel::StepImport>, Miss> {
     if let Some(kept) = super::manufacture_fixture_piece::kept(model) {
         return kept.map_err(Miss::Other);
+    }
+    if let Some(made) = super::manufacture_new_plate::made_from(model) {
+        return made.map_err(Miss::Other);
     }
     let path = &model.path;
     if !solidcraft_cam_fixture::model_path_is_valid(path) {

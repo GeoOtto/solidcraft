@@ -222,6 +222,7 @@ pub(crate) fn follow(s: &Session, setup: &mut Setup) {
         let Some(id) = u.piece.as_ref().map(|p| p.component) else { continue };
         let read = bodies_of(s, id).and_then(keep);
         let fixture = u.use_id().to_string();
+        let press = if super::manufacture_new_plate::only_in_design(&u.def) { "Make the plate again" } else { "Use the library's copy" };
         let Some(piece) = u.piece.as_mut() else { continue };
         if let Ok((digest, import)) = &read
             && *digest != piece.made
@@ -254,7 +255,7 @@ pub(crate) fn follow(s: &Session, setup: &mut Setup) {
                     parts: std::mem::replace(&mut u.def.parts, parts),
                 }
             }
-            Err(why) => PieceRead::Lost { why: with_advice(why, "Use the library's copy") },
+            Err(why) => PieceRead::Lost { why: with_advice(why, press) },
         });
     }
     setup.findings.extend(said);
@@ -440,8 +441,15 @@ pub(super) fn stand(s: &mut Session, component: u64, at: [[f64; 4]; 4]) {
     }
 }
 
-/// `def` brought in from the library as a component standing at `at`, hidden: the setup draws it.
+/// `def` brought in from the library, or made from its sizes, as a component standing at `at`, hidden: the setup draws it.
 fn make(s: &mut Session, def: &FixtureDef, at: [[f64; 4]; 4]) -> Result<Option<DesignPiece>> {
+    // One that is only in the design comes from its sizes.
+    if super::manufacture_new_plate::only_in_design(def) {
+        let Ok(text) = super::manufacture_new_plate::text_from(&def.model) else { return Ok(None) };
+        let component = super::manufacture_soft_jaw_piece::bring_in(s, (&def.name, &def.name), 1, &text, at)?;
+        let Ok((digest, _)) = bodies_of(s, component).and_then(keep) else { return Ok(None) };
+        return Ok(Some(DesignPiece { component, made: digest, opening: None, read: None }));
+    }
     let Some(folder) = s.cam_fixture_folder.clone() else { return Ok(None) };
     let folder = Path::new(&folder);
     // Held to its hash first, so what comes in is what the setup's copy names.

@@ -98,3 +98,44 @@ fn hostile_sizes_are_refused_in_words() {
         assert!(plate(l, w, t, a, b).is_err(), "{l} {w} {t} {a} {b}");
     }
 }
+
+/// A plate made for one design writes nothing to the library until it is saved there (George,
+/// 2026-12-24: "Only when I save it to the library").
+#[test]
+fn a_plate_for_one_design_is_in_the_library_only_once_it_is_saved_there() {
+    let dir = tempfile::Builder::new().prefix("solidcraft-plate-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let folder = dir.path().to_string_lossy().into_owned();
+    let mut s = Session::default();
+    let sizes = |name: &str| json!({"folder": folder.as_str(), "name": name, "length": 8.0 * IN, "width": 6.0 * IN, "thickness": 1.5 * IN, "in_design": true});
+    let made = s.execute("cam.fixtures.new_plate", &sizes("Ring plate")).unwrap();
+    let def: FixtureDef = serde_json::from_value(made["fixture"].clone()).unwrap();
+    assert!(only_in_design(&def));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing in the folder");
+    // It reads from its sizes alone, as the same body the library's would be.
+    let read = made_from(&def.model).unwrap().unwrap();
+    let whole = plate(8.0 * IN, 6.0 * IN, 1.5 * IN, 2, 2).unwrap().volume_at(0.0).unwrap();
+    assert_eq!((read.bodies.len(), read.bodies[0].name.as_str()), (1, BODY));
+    assert!((read.bodies[0].body.volume_at(0.0).unwrap() - whole).abs() < 1e-3);
+
+    let kept = s.execute("cam.fixtures.plate_to_library", &json!({"folder": folder, "fixture": def})).unwrap();
+    let kept: FixtureDef = serde_json::from_value(kept["fixture"].clone()).unwrap();
+    assert!(!only_in_design(&kept) && dir.path().join(&kept.model.path).is_file());
+    let library = || solidcraft_cam_fixture::read(&std::fs::read(dir.path().join(LIBRARY_FILE)).unwrap()).unwrap().library.fixtures;
+    assert_eq!(library(), std::slice::from_ref(&kept));
+    // A second of the same name is numbered.
+    let again = s.execute("cam.fixtures.plate_to_library", &json!({"folder": folder, "fixture": def})).unwrap();
+    assert_eq!(again["fixture"]["name"], "Ring plate (2)");
+    assert_eq!(library().len(), 2);
+    // The library's own is no plate of a design's.
+    assert!(s.execute("cam.fixtures.plate_to_library", &json!({"folder": folder, "fixture": kept})).is_err());
+}
+
+#[test]
+fn a_model_path_that_is_no_plates_sizes_is_refused_in_words() {
+    for sizes in ["", "x", "1x2 2x2.step", "NaNx200x30 2x2.step", "200x200x30 2x99999.step", "200x200x30 2.step"] {
+        let path = format!("new-plate/{sizes}");
+        let model = ModelRef { path: path.clone(), sha256: String::new() };
+        assert!(made_from(&model).unwrap().is_err(), "{path}");
+    }
+    assert!(made_from(&ModelRef { path: "plates/a.step".into(), sha256: String::new() }).is_none());
+}

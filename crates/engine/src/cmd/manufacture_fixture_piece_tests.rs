@@ -309,3 +309,46 @@ fn toolpaths_keep_clear_of_the_plate_as_it_was_changed() {
     run(&mut s, "solid.box", clamp);
     assert!(near(ends(&s), [library[0] - IN, library[1] + 20.0]), "{:?} against {library:?}", ends(&s));
 }
+
+/// A plate that is not in the library: a component of the design like any other, checked with no
+/// library folder at all, and saved to the library as a person left it.
+#[test]
+fn a_plate_only_in_the_design_is_checked_and_goes_to_the_library_as_it_is_there() {
+    let (dir, mut s, _) = job();
+    let folder = dir.path().to_string_lossy().into_owned();
+    let p = json!({"folder": folder, "name": "Trial", "length": 8.0 * IN, "width": 6.0 * IN, "thickness": 1.5 * IN, "in_design": true});
+    let def: FixtureDef = serde_json::from_value(run(&mut s, "cam.fixtures.new_plate", p)["fixture"].clone()).unwrap();
+    // Before it is a component, it is made from its sizes.
+    let bare = create(&mut s, &[]);
+    let preview = Setup { workholding: vec![plate("t", &def, 300.0)], ..s.doc.manufacture.setup(&bare).unwrap().clone() };
+    let drawn = fixture_solids(&preview, None, None, &|| false).unwrap();
+    assert!(drawn.unchecked.is_empty() && drawn.solids.len() == 1, "{:?}", drawn.unchecked);
+    let setup = create(&mut s, &[plate("t", &def, 300.0)]);
+    let id = component(&s, &setup);
+    assert_eq!(s.doc.components.iter().find(|c| c.id == id).unwrap().name, "Trial");
+    let names = bodies_named(&s, id);
+    assert!(names.len() == 1 && !s.body_visible(&names[0]), "{names:?}: the setup draws it");
+    for folder in [Some(dir.path()), None] {
+        let (solids, now) = checked(&s, &setup, folder);
+        assert!(solids.unchecked.is_empty() && solids.solids.len() == 1, "{:?}", solids.unchecked);
+        assert!(!now.findings.iter().any(|f| matches!(f, SetupFinding::PieceEdited { .. })));
+    }
+    let full = volume(&checked(&s, &setup, None).0);
+    cut_a_corner(&mut s, id);
+    let kept = run(&mut s, "cam.fixtures.plate_to_library", json!({"folder": folder, "fixture": def, "component": id}));
+    let new: FixtureDef = serde_json::from_value(kept["fixture"].clone()).unwrap();
+    // The setup takes the library's: nothing about it is changed or gone, with the corner cut.
+    let mut uses = uses(&s, &setup);
+    uses[0].def = new;
+    uses[0].piece.as_mut().unwrap().made = kept["made"].as_str().unwrap().into();
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": uses}));
+    assert_eq!(component(&s, &setup), id);
+    let (solids, now) = checked(&s, &setup, Some(dir.path()));
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    assert!((full - volume(&solids) - IN * IN * IN).abs() < 1e-3);
+    assert!(!now.findings.iter().any(|f| matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::LibraryDiffers { .. })), "{:?}", now.findings);
+    // And another design gets it from the library with the corner cut.
+    let other = Setup { workholding: vec![FixtureUse { piece: None, ..uses[0].clone() }], ..now.clone() };
+    let from_library = fixture_solids(&other, Some(dir.path()), None, &|| false).unwrap();
+    assert!(from_library.unchecked.is_empty() && (volume(&from_library) - volume(&solids)).abs() < 1e-3, "{:?}", from_library.unchecked);
+}

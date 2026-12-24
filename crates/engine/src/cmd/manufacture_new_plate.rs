@@ -8,11 +8,12 @@
 //! other fixture's, so it opens and is changed in Design.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use solidcraft_cam_fixture::{self as fixture};
 use solidcraft_doc::manufacture::model::{FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, PartRole};
-use solidcraft_kernel::{Body, BoolOp, ExportBody, ExportProduct, StepHeader};
+use solidcraft_kernel::{Body, BoolOp, ExportBody, ExportProduct, StepHeader, StepImport};
 use solidcraft_math::Vec3;
 
 use super::CommandSpec;
@@ -36,19 +37,98 @@ const MOST: u32 = 12;
 const LARGEST: f64 = 5000.0;
 /// What the library says of where a plate made here came from: the start of its `source`.
 pub(crate) const MADE_HERE: &str = "Made in Millmold: ";
+/// The folder a plate that is only in the design names its model in: the library has none by that
+/// name, and the file's name is the plate's sizes ([`recipe`]).
+const IN_DESIGN_ONLY: &str = "new-plate/";
+/// How many plates' models are kept between calls ([`made_from`]).
+const MODELS_KEPT: usize = 16;
 /// The plate's one body.
 const BODY: &str = "Plate";
 
 const NEW_PLATE: TypedContract<FixtureNewPlateParams> = TypedContract::new();
+const TO_LIBRARY: TypedContract<FixturePlateToLibraryParams> = TypedContract::new();
 
-pub static COMMANDS: &[CommandSpec] =
-    &[CommandSpec::new("cam.fixtures.new_plate", "New Fixture Plate", crate::checked!("cam.fixtures.new_plate", new_plate))
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("cam.fixtures.new_plate", "New Fixture Plate", crate::checked!("cam.fixtures.new_plate", new_plate))
         .icon("cam_fixture")
         .contract(&NEW_PLATE)
         .output(output_schema_for::<FixtureNewPlateMade>)
         .noundo()
         .doc_only()
-        .params("folder; name; length, width, thickness (mm); studs_along?, studs_across? (2 each) → fixture: the plate, in the library")];
+        .params("folder; name; length, width, thickness (mm); studs_along?, studs_across? (2 each); in_design? (true: nothing is written to the library) → fixture: the plate"),
+    CommandSpec::new(
+        "cam.fixtures.plate_to_library",
+        "Save Plate to the Library",
+        crate::checked!("cam.fixtures.plate_to_library", plate_to_library),
+    )
+    .icon("cam_fixture")
+    .contract(&TO_LIBRARY)
+    .output(output_schema_for::<FixturePlateInLibrary>)
+    .noundo()
+    .doc_only()
+    .params("folder; fixture: a plate made with in_design; component?: its component in the design, saved as it is there now → fixture: the library's, made?: its shapes' digest"),
+];
+
+/// The sizes and pull studs of a plate that is only in the design, as its model's path: the plate
+/// is made again from them wherever it is read, so it needs no file.
+fn recipe([length, width, thickness]: [f64; 3], along: u32, across: u32) -> String {
+    format!("{IN_DESIGN_ONLY}{length}x{width}x{thickness} {along}x{across}.step")
+}
+
+/// Whether `def` is a plate made here that is not in the library.
+#[must_use]
+pub fn only_in_design(def: &FixtureDef) -> bool {
+    def.kind == FixtureKind::Plate && is_recipe(&def.model)
+}
+
+pub(super) fn is_recipe(model: &ModelRef) -> bool {
+    model.path.starts_with(IN_DESIGN_ONLY)
+}
+
+/// The STEP text of a plate that is only in the design, from its model's path ([`recipe`]).
+pub(super) fn text_from(model: &ModelRef) -> std::result::Result<String, String> {
+    let words = || format!("{:?} is not a new plate's sizes", model.path);
+    let read = || {
+        let (sizes, studs) = model.path.strip_prefix(IN_DESIGN_ONLY)?.strip_suffix(".step")?.split_once(' ')?;
+        let sizes: Vec<f64> = sizes.split('x').map(|v| v.parse().ok()).collect::<Option<_>>()?;
+        let (along, across) = studs.split_once('x')?;
+        Some((<[f64; 3]>::try_from(sizes).ok()?, along.parse::<u32>().ok()?, across.parse::<u32>().ok()?))
+    };
+    let ([length, width, thickness], along, across) = read().ok_or_else(words)?;
+    step_of(BODY, &[plate(length, width, thickness, along, across)?])
+}
+
+/// The model of a plate that is only in the design; `None` when `model` is a file's.
+pub(super) fn made_from(model: &ModelRef) -> Option<std::result::Result<Arc<StepImport>, String>> {
+    static MADE: Mutex<Vec<(String, Arc<StepImport>)>> = Mutex::new(Vec::new());
+    if !is_recipe(model) {
+        return None;
+    }
+    let kept = MADE.lock().ok().and_then(|k| k.iter().find(|(path, _)| *path == model.path).map(|(_, i)| i.clone()));
+    if let Some(i) = kept {
+        return Some(Ok(i));
+    }
+    let made = text_from(model).and_then(|text| solidcraft_kernel::step_import_shared(&text).map_err(|e| e.to_string()));
+    if let (Ok(i), Ok(mut kept)) = (&made, MADE.lock()) {
+        kept.push((model.path.clone(), i.clone()));
+        let over = kept.len().saturating_sub(MODELS_KEPT);
+        kept.drain(..over);
+    }
+    Some(made)
+}
+
+/// `bodies` as the text of a STEP file named `name`.
+fn step_of(name: &str, bodies: &[Body]) -> std::result::Result<String, String> {
+    let bodies = bodies.iter().zip(body_names(bodies.len())).map(|(body, name)| ExportBody { name, body, color: None }).collect();
+    let product = ExportProduct { name: name.to_string(), bodies, children: Vec::new() };
+    solidcraft_kernel::step_export_products(&[product], 0, &StepHeader { file_name: name.to_string(), ..StepHeader::default() })
+        .map_err(|e| e.to_string())
+}
+
+/// What a plate's `count` bodies are called in its file.
+fn body_names(count: usize) -> Vec<String> {
+    if count == 1 { vec![BODY.into()] } else { (1..=count).map(|n| format!("{BODY} {n}")).collect() }
+}
 
 /// The middle of the bottom of each pull stud hole, on the plate's bottom, its middle at 0.
 fn studs(along: u32, across: u32) -> Vec<Vec3> {
@@ -116,25 +196,29 @@ fn new_plate(_s: &mut Session, p: &Value) -> Result<Value> {
     if name.is_empty() {
         return Err(bad(CMD, "give the plate a name"));
     }
-    let read = read_library(CMD, &r.folder, false)?;
-    if read.imported.library.fixtures.iter().any(|f| f.name.trim().eq_ignore_ascii_case(name)) {
+    let library = match read_library(CMD, &r.folder, false) {
+        Ok(read) => read.imported.library.fixtures,
+        // One for this design only needs no library.
+        Err(_) if r.in_design => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    if library.iter().any(|f| f.name.trim().eq_ignore_ascii_case(name)) {
         return Err(bad(CMD, format!("the library already has a fixture named {name:?}; give this one another name")));
     }
     let (along, across) = (r.studs_along.unwrap_or(2), r.studs_across.unwrap_or(2));
     let body = plate(r.length, r.width, r.thickness, along, across).map_err(|e| bad(CMD, e))?;
-    let product =
-        ExportProduct { name: name.to_string(), bodies: vec![ExportBody { name: BODY.into(), body: &body, color: None }], children: Vec::new() };
-    let text = solidcraft_kernel::step_export_products(&[product], 0, &StepHeader { file_name: name.to_string(), ..StepHeader::default() })
-        .map_err(|e| bad(CMD, e.to_string()))?;
-    let file = safe_file_name(Path::new(&format!("{}.step", name.replace(['/', '\\'], "_"))))
-        .ok_or_else(|| bad(CMD, "give the plate a name with letters or digits"))?;
-    let taken: Vec<&str> = read.imported.library.fixtures.iter().map(|f| f.id.as_str()).collect();
+    let text = step_of(if r.in_design { BODY } else { name }, &[body]).map_err(|e| bad(CMD, e))?;
+    let file = file_for(name).ok_or_else(|| bad(CMD, "give the plate a name with letters or digits"))?;
+    let taken: Vec<&str> = library.iter().map(|f| f.id.as_str()).collect();
     let mut def = FixtureDef {
         id: id_for(name, &taken),
         name: name.to_string(),
         kind: FixtureKind::Plate,
         source: format!("{MADE_HERE}pull stud holes as on the shop's FX 16 plate"),
-        model: ModelRef { path: format!("plates/{file}"), sha256: sha256_hex(text.as_bytes()) },
+        model: ModelRef {
+            path: if r.in_design { recipe([r.length, r.width, r.thickness], along, across) } else { format!("plates/{file}") },
+            sha256: sha256_hex(text.as_bytes()),
+        },
         parts: vec![FixturePart { name: "plate".into(), bodies: vec![BODY.into()], role: PartRole::Base }],
         slide: None,
         jaw_sets: Vec::new(),
@@ -149,9 +233,60 @@ fn new_plate(_s: &mut Session, p: &Value) -> Result<Value> {
     };
     // Before the file is written: a refused plate leaves nothing behind.
     fixture::check_fixture(&def).map_err(|e| bad(CMD, e.to_string()))?;
+    if !r.in_design {
+        def.model.path = keep_model(CMD, Path::new(&r.folder), FixtureKind::Plate, &file, text.as_bytes())?.0;
+        add_new(CMD, &r.folder, &def)?;
+    }
+    Ok(json!({ "fixture": def }))
+}
+
+/// The STEP file's name of the plate called `name`.
+fn file_for(name: &str) -> Option<String> {
+    safe_file_name(Path::new(&format!("{}.step", name.replace(['/', '\\'], "_"))))
+}
+
+/// Puts a plate that was only in the design in the library, as it is in the design now (George,
+/// 2026-12-24: "Only when I save it to the library").
+fn plate_to_library(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.fixtures.plate_to_library";
+    let r: FixturePlateToLibraryParams = crate::schema::read(CMD, p)?;
+    let mut def: FixtureDef = serde_json::from_value(r.fixture).map_err(|e| bad(CMD, format!("`fixture`: {e}")))?;
+    fixture::check_fixture(&def).map_err(|e| bad(CMD, format!("`fixture`: {e}")))?;
+    if !only_in_design(&def) {
+        return Err(bad(CMD, "`fixture`: this is not a plate that is only in the design"));
+    }
+    let library = read_library(CMD, &r.folder, false)?.imported.library.fixtures;
+    // A name taken since the plate was made is numbered, never refused.
+    let own = def.name.trim().to_string();
+    let free = |n: &String| !library.iter().any(|f| f.name.trim().eq_ignore_ascii_case(n));
+    def.name = std::iter::once(own.clone())
+        .chain((2..=library.len() + 2).map(|k| format!("{own} ({k})")))
+        .find(free)
+        .ok_or_else(|| bad(CMD, format!("the library already has a fixture named {own:?}")))?;
+    let taken: Vec<&str> = library.iter().map(|f| f.id.as_str()).collect();
+    if taken.contains(&def.id.as_str()) {
+        def.id = id_for(&def.name, &taken);
+    }
+    let (text, made) = match r.component {
+        Some(component) => {
+            let bodies = super::manufacture_fixture_piece::bodies_of(s, component).map_err(|e| bad(CMD, e))?;
+            let (digest, _) = super::manufacture_fixture_piece::keep(bodies.clone()).map_err(|e| bad(CMD, e))?;
+            def.parts = vec![FixturePart { name: "plate".into(), bodies: body_names(bodies.len()), role: PartRole::Base }];
+            (step_of(&def.name, &bodies), Some(digest))
+        }
+        None => (text_from(&def.model), None),
+    };
+    let text = text.map_err(|e| bad(CMD, e))?;
+    let file = file_for(&def.name).ok_or_else(|| bad(CMD, "give the plate a name with letters or digits"))?;
+    def.model = ModelRef { path: format!("plates/{file}"), sha256: sha256_hex(text.as_bytes()) };
+    fixture::check_fixture(&def).map_err(|e| bad(CMD, e.to_string()))?;
     def.model.path = keep_model(CMD, Path::new(&r.folder), FixtureKind::Plate, &file, text.as_bytes())?.0;
     add_new(CMD, &r.folder, &def)?;
-    Ok(json!({ "fixture": def }))
+    let mut out = json!({ "fixture": def });
+    if let Some(made) = made {
+        out["made"] = json!(made);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

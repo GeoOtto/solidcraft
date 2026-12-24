@@ -66,6 +66,10 @@ pub(crate) fn put(f: &mut WorkholdingFields, on: &str, at: Frame) {
 /// Puts it on the library's own `on` too, when that still has the joint points this setup's has.
 fn keep_in_library(app: &mut SolveApp, f: &mut WorkholdingFields, on: &str, at: Frame) -> Result<(), String> {
     let Some(mine) = f.uses.iter().find(|u| u.use_id() == on).map(|u| u.def.clone()) else { return Ok(()) };
+    // A plate only in this design takes its joint points along when it is saved to the library.
+    if solidcraft_engine::cmd::manufacture_new_plate::only_in_design(&mine) {
+        return Ok(());
+    }
     let folder = f.folder.clone();
     read_library(app, f, &folder);
     let Some(theirs) = f.library.iter().find(|d| d.id == mine.id) else {
