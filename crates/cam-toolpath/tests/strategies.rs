@@ -6606,10 +6606,11 @@ fn a_descent_rapids_down_over_floor_already_cut_and_never_into_stock() {
 #[test]
 fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
     // Verify Vera, 2026-12-23. Four levels 4 deep, a contour with no lead: every descent is at
-    // one point on the wall it has just finished, so it is fed. With stock left on, or with a
-    // lead, it comes down at rapid.
-    let geo = Geometry { regions: vec![region(rect(35.0, 18.0, 65.0, 32.0), vec![])], ..Default::default() };
-    let rapids = |lead: f64, leave: f64, stepovers: u32, t: &Tool| {
+    // one point on the wall it has just finished, so it is fed. With stock left on it comes down
+    // at rapid. With a lead it doesn't lift between levels: it goes down round its lead circle.
+    let one = Geometry { regions: vec![region(rect(35.0, 18.0, 65.0, 32.0), vec![])], ..Default::default() };
+    let post = region(Loop2::circle(Vec2::new(24.75, 7.75), 1.0), vec![]);
+    let down = |geo: &Geometry, lead: f64, leave: f64, stepovers: u32, t: &Tool| {
         let s = Strategy::Contour2d {
             edges: vec![],
             passes: Passes { lead_radius: lead, radial_stock_to_leave: leave, ..passes(0.0, -16.0, 4.0, 4.0) },
@@ -6621,12 +6622,18 @@ fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
             entry: None,
             open_chain: false,
         };
-        let moves = generate(&K, &setup(), &op(s), t, &geo).unwrap().moves;
+        let moves = generate(&K, &setup(), &op(s), t, geo).unwrap().moves;
         moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 0.0).count()
     };
+    let rapids = |lead: f64, leave: f64, stepovers: u32, t: &Tool| down(&one, lead, leave, stepovers, t);
     assert_eq!(rapids(0.0, 0.0, 1, &tool()), 0);
     assert_eq!(rapids(0.0, 0.3, 1, &tool()), 3);
-    assert_eq!(rapids(2.0, 0.0, 1, &tool()), 3);
+    assert_eq!(rapids(2.0, 0.0, 1, &tool()), 0);
+    // Where a post stands in the way of that circle it lifts at every level, and comes down at
+    // rapid: a lead's start is off the finished wall.
+    let beside = Geometry { regions: one.regions.iter().cloned().chain([post]).collect(), ..Default::default() };
+    assert_eq!(down(&beside, 2.0, 0.0, 1, &tool()), 3);
+    assert_eq!(down(&beside, 0.0, 0.0, 1, &tool()), 0);
     // Two passes with no lead: the outer one runs against stock nothing takes away. Fed too.
     assert_eq!(rapids(0.0, 0.0, 2, &tool()), 0);
     // Flutes shorter than a level leave metal over them: nothing it cut is open.
