@@ -168,6 +168,17 @@ pub(crate) fn end_work() {
     WORK.with(|w| *w.borrow_mut() = None);
 }
 
+/// [`end_work`] for work whose answer is waited for: whether Stop was pressed, then said in the
+/// status line. A failed answer after that is Stop's and is not shown as an error.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn end_work_stopped(app: &mut SolveApp) -> bool {
+    let stopped = WORK.with(|w| w.borrow_mut().take()).is_some_and(|w| w.progress.stopped());
+    if stopped {
+        app.set_localized_status(tr!("ui.print_rows.work_stopped").to_string(), false);
+    }
+    stopped
+}
+
 /// Whether print work is running.
 fn working() -> bool {
     WORK.with(|w| w.borrow().is_some())
@@ -949,10 +960,9 @@ fn finish_tagged(app: &mut SolveApp, ctx: &egui::Context) {
         return;
     }
     TAGGING.with(|t| *t.borrow_mut() = None);
-    let stopped = WORK.with(|w| w.borrow().as_ref().is_some_and(|w| w.progress.stopped()));
-    end_work();
+    let stopped = end_work_stopped(app);
     match answer {
-        Ok(Err(_)) if stopped => app.set_localized_status(tr!("ui.print_rows.work_stopped").to_string(), false),
+        Ok(Err(_)) if stopped => {}
         Ok(Ok((out, drawn, skipped))) => {
             let file = std::path::Path::new(&out).file_name().map_or_else(|| out.clone(), |f| f.to_string_lossy().into_owned());
             app.set_status(tr!("ui.print_rows.tagged_done", file = &file, count = &drawn.to_string()).to_string(), skipped > 0);
