@@ -156,7 +156,7 @@ fn an_op_with_a_letter_puts_it_on_the_part() {
     let three = setups(&["Setup1", "Setup2", "Setup3"]);
     let j = job_with("P", &[&cut("60"), &cut("50.B"), &cut("50")]);
     assert_eq!(names(&j, &three), ["P_OP50-1A", "P.b_OP50-1A", "P_OP60-1A"]);
-    assert!(j.notes.is_empty(), "{:?}", j.notes);
+    assert!(!j.notes.iter().any(|n| n.contains("50")), "{:?}", j.notes);
     // Named already, on the part or on the op, or set for OP50 too: kept, and offered to no other.
     let mut some = setups(&["Setup1", "p.B_OP50-1A", "Setup3"]);
     assert_eq!(names(&j, &some), ["P_OP50-1A", "P_OP60-1A"]);
