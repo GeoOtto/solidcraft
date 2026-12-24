@@ -47,6 +47,8 @@ pub enum RebuildKind {
     Contour2d,
     Pocket2d,
     Drill,
+    /// A chamfer on the picked top edges with a pointed tool: needs `chamfer_width`.
+    Chamfer2d,
 }
 
 /// A picked curve, in model coordinates and millimetres.
@@ -106,6 +108,10 @@ pub struct Rebuild {
     /// Which side of the picked edges a contour cuts.
     pub side: Option<Side>,
     pub cycle: Option<DrillCycle>,
+    /// A chamfer's width on the top face, and how far the tip runs below the chamfer's lower
+    /// edge (mm), as `Strategy::Chamfer2d` takes them.
+    pub chamfer_width: Option<f64>,
+    pub tip_offset: Option<f64>,
     /// The exporter's lines of what it could not map, in shop words.
     pub gaps: Vec<String>,
     /// The source's own setting names and values, shown on the sheet; never decide.
@@ -135,6 +141,8 @@ struct RebuildIn {
     ramp_angle: Option<f64>,
     side: Option<Side>,
     cycle: Option<DrillCycle>,
+    chamfer_width: Option<f64>,
+    tip_offset: Option<f64>,
     #[serde(default)]
     gaps: Vec<String>,
     #[serde(default)]
@@ -297,6 +305,11 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         Some(d) if d.is_finite() && d > 0.0 && d <= 90.0 => Some(d.to_radians()),
         Some(_) => return Err("its ramp angle must be above 0 and at most 90 degrees".into()),
     };
+    let chamfer_width = length("chamfer width", r.chamfer_width, k, Sign::Positive)?;
+    let tip_offset = length("tip offset", r.tip_offset, k, Sign::NotNegative)?;
+    if r.kind == RebuildKind::Chamfer2d && chamfer_width.is_none() {
+        return Err("its chamfer gives no chamfer_width".into());
+    }
     let picks = r.picks;
     if picks.edges.len() > MAX_PICKS || picks.faces.len() > MAX_PICKS || picks.holes.len() > MAX_PICKS {
         return Err(format!("its picks hold more than {MAX_PICKS} curves, faces or holes"));
@@ -329,6 +342,8 @@ pub(crate) fn read(raw: serde_json::Value, k: f64) -> Result<Rebuild, String> {
         ramp_angle,
         side: r.side,
         cycle: r.cycle.map(|c| cycle(c, k)).transpose()?,
+        chamfer_width,
+        tip_offset,
         gaps: r.gaps,
         source_settings: r.source_settings,
         edges,

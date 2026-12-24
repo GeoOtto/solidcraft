@@ -59,6 +59,9 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
         return Edited { toolpath: t.clone(), added: Vec::new(), applied: Vec::new() };
     }
     let mut s = split(t);
+    // A compensated toolpath is not edited yet: an edit could split a compensation span or turn
+    // its straight lead-in, and a Control profile would no longer match its centre path.
+    let compensated = t.control_profile.is_some() || t.moves.iter().any(|m| matches!(m.kind, MoveKind::Compensation { .. }));
     // Probing is never edited: a trim inside an expanded cycle would leave a touch the control
     // still makes (Verify Vera, #75), and no edit of a probe toolpath is planned yet. Nor is a
     // Manual NC entry (plan "Manual NC": it has nothing to trim, and `doc` refuses edits on it).
@@ -79,7 +82,7 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
             skip(*why, at, &mut findings);
             continue;
         }
-        if s.tilted || !sane || probing {
+        if s.tilted || !sane || compensated || probing {
             skip(SkipReason::NotEditableHere, at, &mut findings);
             continue;
         }
@@ -120,6 +123,11 @@ fn key(m: &Move) -> Vec<u64> {
         MoveKind::Cycle { .. } => k.push(4),
         MoveKind::TextEngrave { .. } => k.push(5),
         MoveKind::Section { .. } => k.push(6),
+        MoveKind::Compensation { side } => k.push(match side {
+            None => 10,
+            Some(solidcraft_cam_model::CompSide::Left) => 11,
+            Some(solidcraft_cam_model::CompSide::Right) => 12,
+        }),
         MoveKind::ProbeMove => k.push(7),
         MoveKind::Probe { .. } => k.push(8),
         MoveKind::Manual { .. } => k.push(9),
@@ -144,7 +152,7 @@ fn new_runs(old: &[Move], new: &[Move]) -> Vec<std::ops::Range<usize>> {
             }
             _ => true,
         };
-        if fresh && !matches!(m.kind, MoveKind::Section { .. }) {
+        if fresh && !m.kind.is_marker() {
             match runs.last_mut() {
                 Some(r) if r.end == i => r.end = i + 1,
                 _ => runs.push(i..i + 1),
@@ -711,6 +719,28 @@ impl Out {
     }
 }
 
+/// How far (mm) over the top of the cut a rapid's end still counts as down in it.
+const IN_THE_CUT: f64 = 0.51;
+
+impl Out {
+    /// A rapid of the strategy's to `to`. The strategies rapid down over floor the passes before
+    /// have cleared; with one of those edited (not `whole`) that floor may still be stock, so
+    /// down in the cut it is fed from the retract height (Verify Vera, 2026-12-23). A strategy
+    /// without depths has one height for all three and never rapids down over its own floor.
+    fn strategy_rapid(&mut self, to: Vec3, ctx: &Context, whole: bool) {
+        let depths = ctx.retract > ctx.top || ctx.clearance > ctx.top;
+        let goes_down = self.pos.is_none_or(|p| to[2] < p[2] - 1e-9);
+        if whole || !depths || !goes_down || to[2] >= ctx.top + IN_THE_CUT {
+            self.rapid(to);
+            return;
+        }
+        let from = ctx.retract.max(ctx.top + IN_THE_CUT);
+        let from = self.pos.map_or(from, |p| from.min(p[2])).max(to[2]);
+        self.rapid([to[0], to[1], from]);
+        self.line(to, ctx.plunge_feed);
+    }
+}
+
 /// Arcs shorter than this (chord or length, mm) are written as lines, as the strategies do.
 pub const MIN_ARC_CHORD: f64 = 0.005;
 
@@ -718,6 +748,8 @@ pub const MIN_ARC_CHORD: f64 = 0.005;
 /// neighbours they were, new links and entries elsewhere.
 fn write(s: &Split, ctx: &Context) -> Vec<Move> {
     let mut o = Out { moves: Vec::new(), pos: None };
+    // Whether every pass so far is the strategy's own, in its place and entered as it was.
+    let mut whole = true;
     for (k, p) in s.passes.iter().enumerate() {
         let prev = k.checked_sub(1).and_then(|j| s.passes.get(j));
         let below_removed = s.removed_top.is_some_and(|t| p.low() <= t + 1e-9);
@@ -736,14 +768,20 @@ fn write(s: &Split, ctx: &Context) -> Vec<Move> {
                 }
             }
             for m in &p.link {
+                if !whole && m.kind == MoveKind::Rapid {
+                    o.strategy_rapid(m.to, ctx, whole);
+                    continue;
+                }
                 o.moves.push(m.clone());
-                if !matches!(m.kind, MoveKind::Section { .. }) {
+                if !m.kind.is_marker() {
                     o.pos = Some(m.to);
                 }
             }
         } else {
+            whole = false;
             link_into(&mut o, s, k, prev, ctx, below_removed);
         }
+        whole &= p.origin == k && p.changed_by.is_none();
         for it in &p.items {
             o.item(it);
         }
@@ -801,14 +839,14 @@ fn link_into(o: &mut Out, s: &Split, k: usize, prev: Option<&Pass>, ctx: &Contex
         }
     }
     // Sections that rode with the old link stay ahead of the pass.
-    for m in p.link.iter().filter(|m| matches!(m.kind, MoveKind::Section { .. })) {
+    for m in p.link.iter().filter(|m| m.kind.is_marker()) {
         o.item(&Item::Section(m.clone()));
     }
     if p.own_entry || matches!(first, Item::Whole { .. }) {
         if let Some(at) = o.pos
             && target[2] <= at[2] + 1e-9
         {
-            o.rapid(target);
+            o.strategy_rapid(target, ctx, false);
         } else {
             o.line(target, ctx.plunge_feed);
         }
@@ -847,7 +885,7 @@ fn level_cut_along(moves: &[Move], z: f64, path: &[Seg]) -> bool {
                 _ => {}
             }
         }
-        if !matches!(m.kind, MoveKind::Section { .. }) {
+        if !m.kind.is_marker() {
             at = Some(m.to);
         }
     }
