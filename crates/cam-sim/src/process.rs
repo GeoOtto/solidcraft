@@ -22,7 +22,7 @@ use crate::cutter::Cutter;
 use crate::motion::spans_through;
 use crate::obstacle::Obstacle;
 use crate::sim::{Asked, Erosion, SimEvent, SimOptions, SimReport, simulate_asked, simulate_eroded_from};
-use crate::stock::{DexelStock, MAX_COLUMNS, StockMesh};
+use crate::stock::{DexelStock, First, MAX_COLUMNS, StockMesh};
 
 /// A setup's WCS as a motion from WCS coordinates to the design's.
 ///
@@ -554,7 +554,7 @@ fn start_stock_in<'a>(
             let cell = auto_cell(options, max.x - min.x, max.y - min.y)?;
             let m = Vec3::new(cell + g, cell + g, cell + g);
             let (min, max) = (min - m, max + m);
-            let pad = if conservative { conservative_erosion(cell) + cell / 100.0 } else { 0.0 };
+            let pad = padding(stock, options.model, cell);
             let (min, max) = (min - Vec3::new(pad, pad, pad), max + Vec3::new(pad, pad, pad));
             let grown = Grown(solid, g + pad);
             let (mut min, mut max) = ([min.x, min.y, min.z], [max.x, max.y, max.z]);
@@ -580,6 +580,17 @@ fn start_stock_in<'a>(
             }
             Ok(Some(stock))
         }
+    }
+}
+
+/// How much a body taken as the stock is padded all round over the body itself, mm: a Conservative
+/// stock's columns hold all the material of their cells, and a body is sampled at their centres.
+/// None for the other stocks, whose tops are exact, nor said of one from another setup: some of
+/// its tops are cut.
+fn padding(stock: &Stock, model: StockModel, cell: f64) -> f64 {
+    match (stock, model) {
+        (Stock::Body { .. }, StockModel::Conservative) => conservative_erosion(cell) + cell / 100.0,
+        _ => 0.0,
     }
 }
 
@@ -669,9 +680,9 @@ impl Obstacle for Grown<'_> {
 ///
 /// Only what can be certain is answered, by operation in program order; the rest is left as the
 /// Conservative run has it. Nothing is answered for a setup that starts from an earlier setup's
-/// stock, nor below the top of a dovetail tenon, and the run ends at the first operation that is
-/// tilted (its cuts are sampled, which can leave material the tool really took) or that cannot be
-/// simulated, and at the first move that could not be followed. `None` when `cancel` answered.
+/// stock, nor below the top of a dovetail tenon, and the run ends at the first operation that turns
+/// the tool while it cuts (that cut is sampled, which can leave material the tool really took; one
+/// that only stands tilted is cut exactly) or that cannot be simulated, and at the first move that could not be followed. `None` when `cancel` answered.
 ///
 /// # Errors
 /// [`SimError`] for a stock that cannot be made at `cell`, or an `inside` that is not a length.
@@ -777,16 +788,20 @@ fn closer_windows(
     let mut windows: Vec<Window> = Vec::new();
     for op in &setup.operations {
         let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &frame) else { break };
-        if !stands_along_z(&tp) {
+        if turns_while_cutting(&tp) {
             break;
         }
         let Some(moves) = asked.get(&op.toolpath.operation).filter(|m| !m.is_empty()) else { continue };
         let Ok(cutter) = Cutter::from_tool(op.tool) else { break };
-        let r = cutter.max_radius(|_| true) + cell;
+        let (wide, long) = (cutter.max_radius(|_| true) + cell, cutter.length());
         let Ok((spans, _)) = spans_through(&tp, None, chord) else { break };
         let mut last: Option<(usize, Window)> = None;
         for s in spans.iter().filter(|s| moves.contains(&s.move_index)) {
-            let w = Window { lo: [s.from.x.min(s.to.x) - r, s.from.y.min(s.to.y) - r], hi: [s.from.x.max(s.to.x) + r, s.from.y.max(s.to.y) + r] };
+            // The tip's way and the tool's top's: a tool that turns can lean anywhere between.
+            let r = if s.fixed_axis() { wide } else { wide + long };
+            let ends = [s.from, s.to, s.from + s.axis_from * long, s.to + s.axis_to * long];
+            let (lo, hi) = ends.iter().skip(1).fold((s.from, s.from), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+            let w = Window { lo: [lo.x - r, lo.y - r], hi: [hi.x + r, hi.y + r] };
             last = Some(match last {
                 Some((m, l)) if m == s.move_index => (m, l.with(&w)),
                 Some((_, l)) => {
@@ -891,8 +906,8 @@ fn sure_hits_in(
             return Ok(None);
         }
         let Ok(tp) = into_stock(op.toolpath, &setup.setup.wcs, &stock.frame) else { break };
-        // Along the stock's Z the cuts are exact at each column.
-        if !stands_along_z(&tp) {
+        // At any one tilt the cuts are exact at each column.
+        if turns_while_cutting(&tp) {
             break;
         }
         let moves = asked.get(&op.toolpath.operation).unwrap_or(&none);
@@ -912,11 +927,10 @@ fn sure_hits_in(
     Ok(Some(out))
 }
 
-/// Whether the tool stands along the stock's Z on every move of a toolpath brought into the
-/// stock's frame ([`into_stock`]).
-fn stands_along_z(tp: &Toolpath) -> bool {
-    let plane = tp.work_plane.is_none_or(|(_, _, z)| (z[0].abs() + z[1].abs()) < 1e-9 && z[2] > 0.0);
-    plane && tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0)
+/// Whether the tool turns on any feed move of a toolpath brought into the stock's frame
+/// ([`into_stock`]): such a move is cut pose by pose. One that cannot be followed counts.
+fn turns_while_cutting(tp: &Toolpath) -> bool {
+    spans_through(tp, None, SimOptions::default().chord_tol).map_or(true, |(spans, _)| spans.iter().any(|s| !s.rapid && !s.fixed_axis()))
 }
 
 /// A toolpath moved into a stock's frame: its moves are unchanged and its work plane becomes the
@@ -1111,6 +1125,26 @@ fn run_core(
                 (start, 0)
             }
         };
+        // Going on from an earlier run's end, the setup's first stock is made again: without it
+        // a wall this setup cut could not be told from stock no cut has reached, and every "may
+        // touch" along it was red (Verify Vera, 2026-12-24). One that can't be made leaves them so.
+        let again = if within.is_some() && i == first && options.model == StockModel::Conservative {
+            if skip == 0 {
+                Some(current.clone())
+            } else {
+                let earlier_end = |id: &str| ends.setups.iter().find(|e| e.setup == id).map(|e| &e.end);
+                match start_stock(s.setup, &earlier_end, bodies, options, cancel) {
+                    Ok(Some(start)) => Some(start),
+                    Ok(None) => {
+                        ends.complete = false;
+                        return Ok(ends);
+                    }
+                    Err(_) => None,
+                }
+            }
+        } else {
+            None
+        };
         for op in s.operations.iter().skip(skip) {
             if cancel() {
                 if let Some(e) = ends.setups.last_mut() {
@@ -1130,9 +1164,12 @@ fn run_core(
                     // a column's cell is square to the tool and its Z is exact.
                     let upright = tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0);
                     let erode = if grow > 0.0 || !upright { Erosion::round(cell + grow) } else { Erosion { across: cell, all_round: 0.0 } };
-                    // The setup's first stock, where this run began it (not when going on from an
-                    // earlier run's end: then nothing is said to be a cut's skin).
-                    let origin = if within.is_some() && i == first { None } else { ends.setups.last().map(|e| &e.end.dexels) };
+                    // The setup's first stock: `end` holds it until the setup is done, but for one
+                    // gone on with.
+                    let origin =
+                        if within.is_some() && i == first { again.as_ref().map(|a| &a.dexels) } else { ends.setups.last().map(|e| &e.end.dexels) };
+                    let padded = padding(&s.setup.stock, options.model, current.dexels.cell());
+                    let origin = origin.map(|stock| First { stock, padded });
                     simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
                 })
                 .map_err(|e| e.to_string());
