@@ -307,8 +307,6 @@ fn saved_while_made(
     let (setup, saved) = faced(h);
     h.app.run("cam.operation.generate", json!({"operation": saved.id})).unwrap();
     crate::manufacture_window::open(&mut h.app);
-    // The drawn stock makes the toolpaths it lacks by itself: off, so only this work is seen.
-    crate::manufacture_stock_view::set_shown(&h.ctx, false);
     let draft = Operation { id: mt::NEW_OPERATION.into(), name: String::new(), cutting_feed: 1200.0, ..saved };
     let mut live = Live::default();
     tick(&h.app, &h.ctx, &mut live, Some((setup.clone(), draft.clone())), 0.0, false);
