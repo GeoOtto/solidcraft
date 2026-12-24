@@ -386,13 +386,16 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         pick: None,
         form: None,
         error: None,
+        note: None,
         feed_colours: false,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
+        fixture_files: Default::default(),
         live_generating: false,
         also: Vec::new(),
         drag: None,
@@ -464,8 +467,11 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     let picks = |h: &Harness| picked_operations(h.app.manufacture.as_ref().unwrap());
     let order = |h: &Harness| h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
 
+    // The rows are found again before each drag: they can move between two of them (an undo makes
+    // them anew, the panel's other lines come and go).
+    let beside_second_to_last = |h: &mut Harness| (at(h, format!("cam:{}:beside", ops[1])), at(h, format!("cam:{}", ops[3])));
     // Beside the second one's name down to the last: three picked, nothing moved.
-    let (second, last) = (at(&mut h, format!("cam:{}:beside", ops[1])), at(&mut h, format!("cam:{}", ops[3])));
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, true);
     assert_eq!(picks(&h), ops[1..]);
     assert_eq!(order(&h), ops, "a drag beside the names moves nothing");
@@ -484,6 +490,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()]);
     assert_eq!(order(&h), ops);
     // Esc while dragging puts the picks back.
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, false);
     assert_eq!(picks(&h), ops[1..]);
     let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: none };
@@ -494,6 +501,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     assert_eq!(picks(&h), [ops[2].clone(), ops[3].clone(), ops[0].clone()], "letting go after Esc picks nothing");
 
     // On a picked one's name the drag moves all the picked ones, as before.
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, true);
     let (name, top) = (at(&mut h, format!("cam:{}", ops[2])), at(&mut h, format!("cam:{}", ops[0])));
     drag(&mut h, name, top - egui::vec2(0.0, 4.0), none, true);
@@ -501,8 +509,10 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(2);
 
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, true);
     // A right-click on a picked one keeps them all picked and offers what works on all of them.
+    let name = at(&mut h, format!("cam:{}", ops[2]));
     let right = |pressed| egui::Event::PointerButton { pos: name, button: egui::PointerButton::Secondary, pressed, modifiers: none };
     h.frame_with(vec![egui::Event::PointerMoved(name)]);
     h.frame_with(vec![right(true)]);
@@ -523,6 +533,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     // One picked is deleted some other way: only those still there are picked, and a drag with
     // Ctrl adds to them.
     h.frames(2);
+    let (second, last) = beside_second_to_last(&mut h);
     drag(&mut h, second, last, none, true);
     h.app.run("cam.operation.delete", json!({"operation": ops[1]})).unwrap();
     h.frames(2);
@@ -533,7 +544,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     h.app.run("edit.undo", json!({})).unwrap();
     h.frames(2);
     // From the space under the last row, up.
-    let under = at(&mut h, "cam:under".into());
+    let (under, name) = (at(&mut h, "cam:under".into()), at(&mut h, format!("cam:{}", ops[2])));
     drag(&mut h, under, name, none, false);
     assert_eq!(picks(&h), ops[2..]);
     // The button comes up unseen (another window took the pointer): the drag is over.
@@ -808,7 +819,7 @@ fn a_refused_save_says_why_beside_the_buttons() {
     let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
     let why = tr!("ui.cam.machine_pick_first").to_string();
     let mut out = ctx.run_ui(input, |ui| {
-        with_pinned_buttons(ui, "test_form", Some(&why), |ui| {
+        with_pinned_checks(ui, "test_form", false, Some(&why), None, |ui| {
             for _ in 0..80 {
                 ui.label("a field");
             }
@@ -823,6 +834,66 @@ fn a_refused_save_says_why_beside_the_buttons() {
     };
     let (reason, save) = (bounds(&why), bounds(tr!("ui.cam.save")));
     assert!(reason.y0 > 200.0 && reason.y1 <= save.y0 && save.y1 <= 400.0, "{reason:?} {save:?}");
+}
+
+/// George (2026-12-17, again 12-22 on Box, fixed size): nothing starts blank. Picking a fixed-size
+/// stock starts its sizes at the stock around the part; a typed size stays; a tube's bore starts
+/// at half its outside and a dovetail's tenon at two thirds of the blank across it.
+#[test]
+fn a_fixed_size_stock_starts_at_the_size_around_the_part_and_keeps_what_is_typed() {
+    use crate::manufacture_stock::{StockType, index_of};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 2.0, "width": 1.0, "height": 0.5})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let mut f = match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+        Some(Form::Setup(f)) => *f,
+        other => panic!("a setup form: {other:?}"),
+    };
+    let doc = h.app.session.doc.clone();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    f.stock.side = "0.1".into();
+    f.stock.kind = index_of(StockType::FixedBox);
+    // The form's own 0, in the shop's unit.
+    let no_top = f.stock.fixed_top.clone();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(2.2), inch(1.2), inch(0.5)]);
+    // A typed size stays; only the blank ones are filled.
+    f.stock.size = ["3".into(), String::new(), String::new()];
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size, ["3".to_string(), inch(1.2), inch(0.5)]);
+    // A dovetail blank: the tenon along X takes 2/3 of the 1.2" across it.
+    f.stock.kind = index_of(StockType::FixedDovetail);
+    f.stock.tenon_width.clear();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.tenon_width, inch(0.8));
+    // The tenon is under the part, so a dovetail blank's height has it too: 0.5 + 0.08.
+    f.stock.size[2].clear();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.size[2], inch(0.58));
+    // Extra on top around the part stays on top, and the bottom's stays at the bottom.
+    assert_eq!(f.stock.fixed_top, no_top);
+    (f.stock.kind, f.stock.top, f.stock.bottom) = (index_of(StockType::FixedBox), "0.125".into(), "0.25".into());
+    f.stock.size[2].clear();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.125"));
+    // One typed stays.
+    f.stock.size[2].clear();
+    f.stock.fixed_top = "0.05".into();
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!((f.stock.size[2].as_str(), f.stock.fixed_top.as_str()), (inch(0.875).as_str(), "0.05"));
+    // A tube: its outside around the part, its bore half of that; its top as the box's.
+    f.stock.kind = index_of(StockType::FixedTube);
+    f.stock.fixed_top = inch(0.0);
+    fill_stock_blanks(&h.app, &mut f);
+    assert_eq!(f.stock.fixed_top, "0.125");
+    assert!(!f.stock.diameter.is_empty() && !f.stock.length.is_empty(), "{:?}", f.stock);
+    let d = length_input::eval(&doc, &f.stock.diameter, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+    assert_eq!(f.stock.inner_diameter, length_input::shown(&doc, d / 2.0));
+    assert!(!f.stock.has_blank_size());
 }
 
 /// A job opened while the MANUFACTURE tab is already up has its toolpaths generated on open, as

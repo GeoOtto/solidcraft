@@ -110,6 +110,7 @@ mod print_read;
 mod print_rows;
 mod print_tagged;
 mod print_to_model;
+mod print_views;
 mod print_zero;
 mod tab_slot;
 mod thread_engagement;
@@ -318,7 +319,11 @@ mod manufacture;
 /// The one-click CAM operation types: `(command, strategy tag, label)`.
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub(crate) mod manufacture_ceiling;
+pub mod manufacture_clear_top;
+mod manufacture_feeds;
+pub use manufacture_feeds::keep_shop_feeds;
 mod manufacture_filing;
+pub mod manufacture_fixture_files;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
@@ -414,6 +419,9 @@ pub use print_find::{FindInput as PrintFindInput, find_input as print_find_input
 pub use print_read::{read_ahead as print_read_ahead, read_ahead_for as print_read_ahead_for};
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
+#[cfg(not(target_arch = "wasm32"))]
+pub use print_views::{LayInput as PrintLayInput, lay_ahead as print_lay_ahead, lay_input as print_lay_input};
+pub use print_views::{slid as print_view_slid, stands_off as print_view_stands_off};
 pub(crate) use script::step_params;
 mod package_flatten;
 mod panels;
@@ -1023,6 +1031,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(print_rows::COMMANDS.iter());
     v.extend(print_tagged::COMMANDS.iter());
     v.extend(print_to_model::COMMANDS.iter());
+    v.extend(print_views::COMMANDS.iter());
     v.extend(print_zero::COMMANDS.iter());
     v.extend(machinability::COMMANDS.iter());
     v.extend(fastener_rationalize::COMMANDS.iter());
@@ -1055,6 +1064,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(manufacture_inspect::COMMANDS.iter());
     v.extend(manufacture_job_import::COMMANDS.iter());
     v.extend(manufacture_machines::COMMANDS.iter());
+    v.extend(manufacture_feeds::COMMANDS.iter());
     v.extend(manufacture_materials::COMMANDS.iter());
     v.extend(manufacture_plane::COMMANDS.iter());
     v.extend(manufacture_saw_cut::COMMANDS.iter());

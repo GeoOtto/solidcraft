@@ -100,6 +100,15 @@ impl InProcessStock {
         Ok(self.dexels.solid_mesh(max_triangles)?.moved(&self.frame))
     }
 
+    /// The closed mesh to make a solid body of: the material joined wherever it only touched itself
+    /// ([`DexelStock::joined_where_it_touches`]), in the design's coordinates.
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn body_mesh(&self, max_triangles: usize) -> Result<crate::ClosedMesh, SimError> {
+        Ok(self.dexels.joined_where_it_touches().solid_mesh(max_triangles)?.moved(&self.frame))
+    }
+
     /// The stock read in another frame, given as a motion from it to the design's (a
     /// [`toolpath_frame`] or a [`wcs_frame`]).
     #[must_use]
@@ -591,7 +600,7 @@ fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, 
         }
         let ids: Vec<&str> = s.operations.iter().map(|o| o.toolpath.operation.as_str()).collect();
         if e.operations.len() > ids.len() || e.operations.iter().zip(&ids).any(|(o, id)| o.operation != *id) {
-            return Err(not_prefix(format!("its operations of setup {id} are not this job's first ones")));
+            return Err(not_prefix(format!("its toolpaths of setup {id} are not this job's first ones")));
         }
         next += 1;
         if e.operations.len() < ids.len() {

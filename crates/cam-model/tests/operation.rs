@@ -45,6 +45,7 @@ fn a_chamfer_saved_before_profile_and_cusp_reads_as_a_chamfer_and_a_radius_round
         leads: None,
         profile: EdgeProfile::Radius,
         cusp: 0.01,
+        open_chain: false,
     };
     let text = serde_json::to_string(&round).unwrap();
     assert!(text.contains("\"profile\":\"radius\"") && text.contains("\"past_model\":true"), "{text}");
@@ -143,7 +144,8 @@ fn contour_pass_counts_read_one_and_none_from_older_files_and_round_trip() {
     let s: Strategy = serde_json::from_str(old).unwrap();
     assert!(matches!(s, Strategy::Contour2d { stepovers: 1, finish_passes: 0, finish_stepover, .. } if finish_stepover == 0.0), "{s:?}");
     let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
-    let s = Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None, entry: None };
+    let s =
+        Strategy::Contour2d { edges, passes, side, stepovers: 3, finish_passes: 2, finish_stepover: 0.1, tabs: None, entry: None, open_chain: false };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
 }
@@ -153,7 +155,10 @@ fn drill_tip_through_and_break_through_read_off_from_older_files_and_round_trip(
     let old = r#"{"strategy":"drill","holes":["h1"],"cycle":{"cycle":"peck","peck":2.0}}"#;
     let s: Strategy = serde_json::from_str(old).unwrap();
     assert!(matches!(s, Strategy::Drill { tip_through: false, break_through, .. } if break_through == 0.0), "{s:?}");
-    let s = Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: true, break_through: 0.5 };
+    assert!(matches!(s, Strategy::Drill { to_stock_bottom: false, feed_height: None, .. }), "{s:?}");
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(!text.contains("feed_height") && !text.contains("to_stock_bottom"), "an older drill is written as it was: {text}");
+    let s = Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: true, break_through: 0.5, to_stock_bottom: true, feed_height: Some(7.62) };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
 }
@@ -238,8 +243,17 @@ fn a_contour_entry_reads_none_from_older_files_and_is_left_out_when_none() {
     assert!(matches!(s, Strategy::Contour2d { entry: None, .. }), "{s:?}");
     assert!(!serde_json::to_string(&s).unwrap().contains("entry"));
     let Strategy::Contour2d { edges, passes, side, .. } = s else { unreachable!() };
-    let picked =
-        Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: Some([12.5, -3.0, 4.0]) };
+    let picked = Strategy::Contour2d {
+        edges,
+        passes,
+        side,
+        stepovers: 1,
+        finish_passes: 0,
+        finish_stepover: 0.0,
+        tabs: None,
+        entry: Some([12.5, -3.0, 4.0]),
+        open_chain: false,
+    };
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&picked).unwrap()).unwrap(), picked);
 }
 
@@ -249,7 +263,7 @@ fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips(
     assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
     assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
     for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
-        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0 };
+        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None };
         assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
     }
     let w: Strategy =
@@ -499,4 +513,20 @@ fn a_dovetail_flanks_strategy_round_trips_and_reads_its_defaults() {
         panic!("not a dovetail flanks operation");
     };
     assert_eq!((radial_stock, axial_stock, radial_passes, stepover, direction), (0.0, 0.0, 1, 0.0, CutDirection::Climb));
+}
+
+#[test]
+fn a_contour_saves_open_chain_only_when_set() {
+    let json = r#"{"kind":"three_axis","strategy":"contour2d","edges":["Part::E1"],"passes":{"top":10.0,"bottom":0.0,"stepdown":2.0,"stepover":1.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,"clearance_height":25.0,"retract_height":15.0,"ramp_angle":null,"lead_radius":0.0},"side":"outside"}"#;
+    let old: OperationKind = serde_json::from_str(json).unwrap();
+    let OperationKind::ThreeAxis(Strategy::Contour2d { open_chain, .. }) = &old else { panic!("{old:?}") };
+    assert!(!open_chain, "an older file cuts the whole loop");
+    assert!(!serde_json::to_string(&old).unwrap().contains("open_chain"));
+    let mut open = old.clone();
+    if let OperationKind::ThreeAxis(Strategy::Contour2d { open_chain, .. }) = &mut open {
+        *open_chain = true;
+    }
+    let text = serde_json::to_string(&open).unwrap();
+    assert!(text.contains("\"open_chain\":true"), "{text}");
+    assert_eq!(serde_json::from_str::<OperationKind>(&text).unwrap(), open);
 }
