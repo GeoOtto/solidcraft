@@ -82,6 +82,10 @@ pub struct Callout {
     pub bracketed: Option<f64>,
     /// Deviations from the value as written: upper, then lower (signed).
     pub deviations: Option<[f64; 2]>,
+    /// Tolerances written in the callout that `deviations` does not hold, as printed: a depth's, an
+    /// angle's or a counterbore's own (`.50 ±.01 DEEP`), or half of a pair (`+.005` alone).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tolerances_left: Vec<String>,
     /// A limit dimension's two values as written, low then high (".130 over .125").
     pub limits: Option<[f64; 2]>,
     /// A hole note's counterbore: its diameter and depth as written.
@@ -785,6 +789,10 @@ fn apart_from_tolerance(text: &str) -> String {
             }
             '-' if after_plus && signs_a_number => out.push(' '),
             '/' if after_plus && chars.peek() == Some(&'-') => continue,
+            '/' if after_plus && chars.peek() == Some(&'.') => {
+                out.push(' ');
+                continue;
+            }
             _ if ch.is_whitespace() => after_plus = false,
             _ => {}
         }
@@ -793,14 +801,45 @@ fn apart_from_tolerance(text: &str) -> String {
     out
 }
 
-/// Two signed numbers written straight after a value, on its own line: `+.005 -.002`.
+/// A signed number of a tolerance: `+.005`, `-.002`.
+fn signed(word: &str) -> Option<f64> {
+    let bare = word.strip_prefix(['+', '-']).filter(|b| b.chars().all(|c| c.is_ascii_digit() || c == '.'))?;
+    number(bare).map(|v| if word.starts_with('-') { -v } else { v })
+}
+
+/// Two deviations written straight after a value, on its own line: `+.005 -.002`, or one of them
+/// and a zero with no sign (`+.005 .000`).
 fn written_deviations(after: &[&str]) -> Option<[f64; 2]> {
-    let signed = |w: &&str| {
-        let bare = w.strip_prefix(['+', '-']).filter(|b| b.chars().all(|c| c.is_ascii_digit() || c == '.'))?;
-        number(bare).map(|v| if w.starts_with('-') { -v } else { v })
+    let zero = |w: &str| (w.chars().all(|c| c == '0' || c == '.') && number(w) == Some(0.0)).then_some(0.0);
+    let (first, second) = (after.first()?, after.get(1)?);
+    let (a, b) = match (signed(first), signed(second)) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, zero(second)?),
+        (None, Some(b)) => (zero(first)?, b),
+        (None, None) => return None,
     };
-    let (a, b) = (signed(after.first()?)?, signed(after.get(1)?)?);
     Some([a.max(b), a.min(b)])
+}
+
+/// The tolerances written in a callout, as printed, a pair as one: `±.01`, `+.005 -.002`. One in
+/// brackets is the other unit's and is left out.
+fn written_tolerances(words: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_brackets = false;
+    let mut i = 0;
+    while let Some(w) = words.get(i) {
+        in_brackets |= w.starts_with('[');
+        if in_brackets {
+            in_brackets = !w.ends_with(']');
+        } else if written_deviations(&words[i..]).is_some() {
+            out.push(words[i..i + 2].join(" "));
+            i += 1;
+        } else if w.strip_prefix('\u{00B1}').and_then(number).or_else(|| signed(w)).is_some() {
+            out.push((*w).to_owned());
+        }
+        i += 1;
+    }
+    out
 }
 
 /// A `±.005` that belongs to the value it follows. Only a value in the other unit in brackets, a
@@ -862,6 +901,7 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         fraction: false,
         bracketed: None,
         deviations: None,
+        tolerances_left: Vec::new(),
         limits: None,
         counterbore: None,
         countersink: None,
@@ -981,11 +1021,18 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         c.depth = number(words[i].trim_start_matches('\u{21A7}')).or_else(|| words.get(i + 1).and_then(|w| number(w)));
     }
     // The value's own stacked deviations (a bracketed value's come after and are not its).
-    c.deviations = lines
-        .iter()
-        .find_map(|l| l.tols.first().map(|(_, d)| *d))
-        .or_else(|| written_deviations(&words[value_end..]))
-        .or_else(|| plus_minus_after(&words[value_end..]).map(|t| [t, -t]));
+    let stacked = lines.iter().find_map(|l| l.tols.first().map(|(_, d)| *d));
+    let on_line = written_deviations(&words[value_end..]).or_else(|| plus_minus_after(&words[value_end..]).map(|t| [t, -t]));
+    c.deviations = stacked.or(on_line);
+    // What else is written: said on the row, never lost without a word.
+    let apart = apart_from_tolerance(&joined);
+    c.tolerances_left = written_tolerances(&apart.split_whitespace().collect::<Vec<_>>());
+    if stacked.is_none() && on_line.is_some() {
+        let used = written_tolerances(&words[value_end..]).into_iter().next();
+        if let Some(i) = c.tolerances_left.iter().position(|t| Some(t) == used.as_ref()) {
+            c.tolerances_left.remove(i);
+        }
+    }
     // A limit dimension: two values one over the other.
     if lines.len() >= 2
         && let (Some(a), Some(b)) = (number(&texts[0]), number(&texts[1]))

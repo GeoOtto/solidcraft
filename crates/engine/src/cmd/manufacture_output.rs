@@ -554,6 +554,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 }
                 // The setup's, not the operation's: said once whichever toolpaths carry it.
                 kind @ FindingKind::ZeroPicksMoved { .. } => zero_line(kind, units).unwrap_or_default(),
+                FindingKind::ChamferWidthUnconfirmed { .. } => {
+                    format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
+                }
                 FindingKind::LockedNotChecked => {
                     format!("{op} is an imported toolpath not yet checked against the part, fixtures and stock as they are now")
                 }
