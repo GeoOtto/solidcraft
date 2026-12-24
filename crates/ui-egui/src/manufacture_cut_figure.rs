@@ -3,9 +3,10 @@
 //! the keyboard lights up, so it is plain what a box moves (George, 2026-12-23: the one-page
 //! form). A sketch, not to scale. Our own drawing, in the style of the tool form's picture.
 
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use egui::{Align2, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use solidcraft_theme::Tokens;
 
+use crate::manufacture_figure_words::Words;
 use crate::manufacture_tool_figure::dimension;
 
 /// A box beside the picture, as drawn on it.
@@ -61,7 +62,6 @@ struct Pen<'a> {
     p: &'a Painter,
     t: Tokens,
     hot: Option<CutDim>,
-    font: FontId,
 }
 
 impl Pen<'_> {
@@ -69,20 +69,26 @@ impl Pen<'_> {
         if self.hot == Some(d) { Stroke::new(2.0, self.t.form_primary) } else { Stroke::new(1.0, self.t.form_dim) }
     }
 
-    fn words(&self, at: Pos2, align: Align2, text: &str, ink: Color32) {
-        self.p.text(at, align, text, self.font.clone(), ink);
-    }
-
     /// An arrow for a box, only while it is the lit one, with its value beside it.
-    fn arrow(&self, cut: &Cut<'_>, d: CutDim, a: Pos2, b: Pos2) {
+    fn arrow(&self, words: &mut Words<'_>, cut: &Cut<'_>, d: CutDim, a: Pos2, b: Pos2) {
         if self.hot != Some(d) {
             return;
         }
         let stroke = self.stroke(d);
         let middle = dimension(self.p, a, b, stroke);
-        let upright = Rect::from_two_pos(a, b).width() < 1.0;
-        let (at, align) = if upright { (middle + vec2(6.0, 0.0), Align2::LEFT_CENTER) } else { (middle - vec2(0.0, 5.0), Align2::CENTER_BOTTOM) };
-        self.words(at, align, &(cut.text)(d), stroke.color);
+        let line = Rect::from_two_pos(a, b);
+        let upright = line.width() < 1.0;
+        // A short arrow's heads stand outside its ends.
+        let heads = if a.distance(b) < 14.0 { 8.0 } else { 0.0 };
+        words.keep_off(line.expand2(if upright { vec2(3.0, heads) } else { vec2(heads, 3.0) }));
+        let value = (cut.text)(d);
+        let side = 6.0 + if upright { 0.0 } else { heads };
+        let right = (pos2(line.right() + side, middle.y), Align2::LEFT_CENTER, value.clone());
+        let left = (pos2(line.left() - side, middle.y), Align2::RIGHT_CENTER, value.clone());
+        let over = (pos2(middle.x, line.top() - 5.0), Align2::CENTER_BOTTOM, value.clone());
+        let under = (pos2(middle.x, line.bottom() + 5.0), Align2::CENTER_TOP, value);
+        let places = if upright { [right, left, over, under] } else { [over, right, left, under] };
+        words.must(&places, stroke.color);
     }
 
     fn block(&self, r: Rect) {
@@ -122,7 +128,8 @@ impl Pen<'_> {
 pub(crate) fn paint(p: &Painter, pic: Rect, cut: &Cut<'_>, hot: Option<CutDim>) {
     let t = Tokens::get();
     let font = FontId::proportional(t.font_small);
-    let pen = Pen { p: &p.with_clip_rect(p.clip_rect().intersect(pic)), t, hot, font };
+    let pen = Pen { p: &p.with_clip_rect(p.clip_rect().intersect(pic)), t, hot };
+    let mut words = Words::new(pen.p, pic, font);
     let t = &pen.t;
     let line = t.font_small + 4.0;
     let high = pic.top() + pic.height() * 0.30;
@@ -198,38 +205,65 @@ pub(crate) fn paint(p: &Painter, pic: Rect, cut: &Cut<'_>, hot: Option<CutDim>) 
         p.rect_stroke(next, 0.0, Stroke::new(1.0, t.form_primary.gamma_multiply(0.6)), egui::StrokeKind::Inside);
     }
     pen.tool(cut.scene, cut.ball, x, r, head, tip);
+    words.keep_off(Rect::from_min_max(pos2(x - r, head), pos2(x + r, tip)));
 
-    // The top and bottom lines, always there; the words at the right end.
-    let level = |d: CutDim, y: f32, word: &str, above: bool| {
+    // The top and bottom lines, always there.
+    for (d, y) in [(CutDim::Top, high), (CutDim::Bottom, low)] {
         let stroke = pen.stroke(d);
         if hot == Some(d) {
             p.line_segment([pos2(left, y), pos2(right, y)], stroke);
         } else {
             p.extend(Shape::dashed_line(&[pos2(left, y), pos2(right, y)], stroke, 5.0, 3.0));
         }
-        let (at, align) = if above { (pos2(right - 2.0, y - 2.0), Align2::RIGHT_BOTTOM) } else { (pos2(right - 2.0, y + 2.0), Align2::RIGHT_TOP) };
-        let value = (cut.text)(d);
-        let words = if value.is_empty() { word.to_string() } else { format!("{word} {value}") };
-        let ink = if hot == Some(d) { stroke.color } else { t.form_ink };
-        pen.words(at, align, &words, ink);
-    };
-    level(CutDim::Top, high, cut.top_word, true);
-    level(CutDim::Bottom, low, cut.bottom_word, false);
+    }
 
     // The lit box's arrow. Room for its words is right of the tool.
     let beside = x + r + 10.0;
-    pen.arrow(cut, CutDim::Stepdown, pos2(beside, high), pos2(beside, high + gap));
-    pen.arrow(cut, CutDim::Peck, pos2(beside, high), pos2(beside, high + (low - high) * 0.3));
+    pen.arrow(&mut words, cut, CutDim::Stepdown, pos2(beside, high), pos2(beside, high + gap));
+    pen.arrow(&mut words, cut, CutDim::Peck, pos2(beside, high), pos2(beside, high + (low - high) * 0.3));
     let across = high - line - 6.0;
-    pen.arrow(cut, CutDim::Stepover, pos2(x + r, across), pos2(x + r * 2.2, across));
+    pen.arrow(&mut words, cut, CutDim::Stepover, pos2(x + r, across), pos2(x + r * 2.2, across));
     let mid = (high + low) / 2.0;
     let wall = if cut.scene == Scene::Pocket { (x - r - leave, x - r) } else { (x + r, x + r + leave) };
-    pen.arrow(cut, CutDim::WallStock, pos2(wall.0, mid), pos2(wall.1, mid));
-    pen.arrow(cut, CutDim::FloorStock, pos2(beside, low - lift), pos2(beside, low));
+    pen.arrow(&mut words, cut, CutDim::WallStock, pos2(wall.0, mid), pos2(wall.1, mid));
+    pen.arrow(&mut words, cut, CutDim::FloorStock, pos2(beside, low - lift), pos2(beside, low));
     if hot == Some(CutDim::FeedHeight) {
         let y = high - (high - pic.top()) * 0.55;
         p.line_segment([pos2(left, y), pos2(right, y)], pen.stroke(CutDim::FeedHeight));
-        pen.arrow(cut, CutDim::FeedHeight, pos2(beside, y), pos2(beside, high));
+        pen.arrow(&mut words, cut, CutDim::FeedHeight, pos2(beside, y), pos2(beside, high));
     }
-    pen.arrow(cut, CutDim::Through, pos2(beside, low), pos2(beside, tip));
+    pen.arrow(&mut words, cut, CutDim::Through, pos2(beside, low), pos2(beside, tip));
+
+    // The lines' words at the right end, after the lit box's value so they give way to it: on
+    // their own side of the line, else the other, and without the value where that is too long.
+    let mut level = |d: CutDim, y: f32, word: &str, above: bool| {
+        let lit = hot == Some(d);
+        let value = (cut.text)(d);
+        let both = if value.is_empty() { word.to_string() } else { format!("{word} {value}") };
+        let over = (pos2(right - 2.0, y - 2.0), Align2::RIGHT_BOTTOM);
+        let under = (pos2(right - 2.0, y + 2.0), Align2::RIGHT_TOP);
+        let sides = if above { [over, under] } else { [under, over] };
+        let short = if lit && !value.is_empty() { value } else { word.to_string() };
+        let mut places = Vec::new();
+        for text in [both, short] {
+            places.extend(sides.map(|(at, align)| (at, align, text.clone())));
+        }
+        if lit {
+            words.must(&places, pen.stroke(d).color);
+        } else {
+            words.put(&places, t.form_ink);
+        }
+    };
+    // The lit line's words first.
+    let mut lines = [(CutDim::Top, high, cut.top_word, true), (CutDim::Bottom, low, cut.bottom_word, false)];
+    if hot == Some(CutDim::Bottom) {
+        lines.reverse();
+    }
+    for (d, y, word, above) in lines {
+        level(d, y, word, above);
+    }
 }
+
+#[cfg(test)]
+#[path = "manufacture_cut_figure_tests.rs"]
+mod tests;

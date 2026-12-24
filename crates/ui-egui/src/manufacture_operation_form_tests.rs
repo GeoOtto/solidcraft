@@ -3196,6 +3196,47 @@ fn every_row_of_every_toolpath_form_explains_itself_on_hover() {
     assert!(silent.is_empty(), "nothing on hover:\n{}", silent.join("\n"));
 }
 
+/// George, 2026-12-24, on a drill's form in a narrow panel: "text is overlapping here when the view
+/// is squished". Beside the picture the rows get two thirds of the panel; where that would cut a
+/// name short the picture goes over them instead. Every type, at every width a panel is dragged to.
+#[test]
+fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let t = solidcraft_theme::Tokens::get();
+    let (mut cut, mut beside, mut over) = (Vec::new(), 0, 0);
+    for kind in StrategyChoice::ALL {
+        for width in [300.0, 335.0, 350.0, 368.0, 390.0, 440.0, 520.0_f32] {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let ctx = egui::Context::default();
+            for step in 0..3 {
+                solidcraft_ui_registry::clear_handles();
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 3000.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64), focused: true, ..Default::default() };
+                ctx.run_ui(input, |ui| form_content(&mut app, ui)).textures_delta.clear();
+            }
+            let Some(pic) = solidcraft_ui_registry::rect_of("cam:op-picture") else { continue };
+            let rows = |r: egui::Rect| r.left() >= pic.right() && r.top() >= pic.top() - 1.0 && r.bottom() <= pic.bottom().max(pic.top() + 400.0);
+            let mut any = false;
+            for (name, rect) in solidcraft_ui_registry::rects("dialog:label:").into_iter().filter(|(_, r)| r.is_positive() && rows(*r)) {
+                any = true;
+                let words = name.trim_start_matches("dialog:label:").to_string();
+                let need = ctx.fonts_mut(|f| f.layout_no_wrap(words, egui::FontId::proportional(t.font_label), t.form_ink)).size().x;
+                // The widest column a row gets at any width.
+                if need <= t.form_label_width * 1.6 - t.space_4 && need > rect.width() {
+                    cut.push(format!("{kind:?} at {width}: {name} has {} of {need}", rect.width()));
+                }
+            }
+            *(if any { &mut beside } else { &mut over }) += 1;
+        }
+    }
+    assert!(cut.is_empty(), "cut short:\n{}", cut.join("\n"));
+    assert!(beside > 0 && over > 0, "both layouts are seen: {beside} beside, {over} over");
+}
+
 /// The wheel turned far enough to reach any form's end.
 fn wheel_down() -> egui::Event {
     egui::Event::MouseWheel {

@@ -86,6 +86,23 @@ pub(super) fn header_column(ui: &Ui, text: &str) -> f32 {
     (label_width(ui, text) + t.space_4).clamp(base, base * LABEL_COLUMN_MAX).min(base * TABLE_COLUMN_BASIS * 0.5)
 }
 
+/// Rows are [`with_rows_measured`]: note that this one needs `width` for its words in full.
+pub(super) fn note_row_need(ui: &Ui, width: f32) {
+    if let Some(&key) = ui.stack().iter().find_map(|node| node.tags().get_downcast::<egui::Id>(super::layout::ROWS_MEASURED)) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| {
+            let (seen, widest) = d.get_temp::<(u64, f32)>(key).unwrap_or((pass, 0.0));
+            d.insert_temp(key, (pass, if seen == pass { widest.max(width) } else { width }));
+        });
+    }
+}
+
+/// [`note_row_need`] for a row whose label column has to be `label` wide. A label longer than the
+/// widest column any row gets is cut at every width, so it asks for no more than that.
+fn note_label_need(ui: &Ui, label: f32) {
+    note_row_need(ui, label.min(Tokens::get().form_label_width * LABEL_COLUMN_MAX) * 2.0);
+}
+
 /// Allocate exactly one control-height row. Long labels elide; controls cannot widen the card.
 /// The design's label column is `form_label_width` wide; a dialog with longer labels widens the
 /// column for all of its rows (up to 1.6 times that), so the controls still line up and labels
@@ -103,6 +120,7 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
     // for their existing controls. Both sizes derive from the same form/spacing tokens.
     let base = if row_width >= t.form_card_width + t.space_24 * 2.0 { t.form_label_width + t.space_24 + t.space_10 } else { t.form_label_width };
     let natural = label_width(ui, text);
+    note_label_need(ui, natural + t.space_4);
     // The widest label the form's rows above this one were given room for in this pass; None
     // for its first row of the pass.
     let mut above = None;
