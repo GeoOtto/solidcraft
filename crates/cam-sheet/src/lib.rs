@@ -17,6 +17,7 @@
 pub mod features;
 pub mod filing;
 pub mod job;
+pub mod job_file;
 pub mod motion;
 pub mod naming;
 pub mod open;
