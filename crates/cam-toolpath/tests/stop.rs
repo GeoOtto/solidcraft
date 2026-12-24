@@ -115,6 +115,7 @@ fn operation(strategy: Strategy) -> Operation {
     Operation {
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
+        free_feed: None,
         id: "op1".into(),
         name: "op".into(),
         tool: "t1".into(),
