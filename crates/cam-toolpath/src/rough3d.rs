@@ -431,7 +431,7 @@ pub fn shank_on_foot(tool: &solidcraft_cam_model::Tool, levels: &[f64]) -> Optio
     let (r, c) = (tool.diameter / 2.0, tool.corner_radius);
     let step = levels.windows(2).filter_map(|w| Some(w.first()? - w.last()?)).fold(0.0, f64::max);
     // How high the foot stands at the edge of a body `across`: it is as wide as the corner.
-    let foot = |across: f64| c - (c * c - (across / 2.0 - (r - c)).clamp(0.0, c).powi(2)).max(0.0).sqrt();
+    let foot = |across: f64| c - (c * c - (across / 2.0 - (r - c)).clamp(0.0, c).det_powi(2)).max(0.0).sqrt();
     let mut from = tool.flute_length;
     let mut most = f64::INFINITY;
     let mut body = |to: f64, across: f64| {
@@ -1626,8 +1626,9 @@ impl<K: Regions + Sync> Job<'_, K> {
                 }
                 next = k + 1;
             }
-            let Some((mut k, mut p)) = hit else { continue };
-            for i in next..k {
+            let Some((seen, mut p)) = hit else { continue };
+            let mut k = seen;
+            for i in next..seen {
                 if let Some(q) = left_at(i)? {
                     (k, p) = (i, q);
                     break;
