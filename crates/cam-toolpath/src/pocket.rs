@@ -4,12 +4,14 @@
 //! cleared round the same way.
 
 use cad_values::{Loop2, Region2, Vec2};
-use solidcraft_cam_model::{Move, Passes};
+use solidcraft_cam_model::{Finding, Move, Passes};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
+use crate::comp::{self, Comp, CompLog};
+use crate::contour::CentreLoops;
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, boundary_band, offset_regions_until};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
@@ -33,13 +35,21 @@ pub fn pocket<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<Vec<Move>, ToolpathError> {
-    pocket_with(kernel, regions, cutter, passes, feeds, false, stop)
+    pocket_with(kernel, regions, cutter, passes, feeds, false, None, stop).map(|(moves, _)| moves)
 }
 
 /// [`pocket`], with `blend` asking for passes that blend from the wall to the islands in each part
 /// with islands ([`crate::blend`], George 2026-12-10): one pass in from the islands first, out to
 /// the wall, the islands' own loops last; every pass within the stepover of what was cut before
 /// it, the straight links between them no longer than the stepover. A part where that can't be had is cut in rings.
+///
+/// Under cutter compensation at the control when `comp` is set ([`crate::comp`]), the part is
+/// always cut in rings, so what the leads start on is known to be cut:
+/// each loop of the wall ring (the pocket's wall and each island's) is cut at every depth on its
+/// compensation leads, which start inside the ring, where the rings inside it have cut; the tool
+/// feeds there at depth when the straight link stays inside the region, else it comes down at
+/// the lead's start (a zigzag along it with a ramp angle). A wall loop with no room for its leads
+/// is cut as [`pocket`] cuts it and named. The rings inside the wall are never compensated.
 pub fn pocket_with<K: Regions>(
     kernel: &K,
     regions: &[Region2],
@@ -47,8 +57,9 @@ pub fn pocket_with<K: Regions>(
     passes: &Passes,
     feeds: &Feeds,
     blend: bool,
+    comp: Option<&Comp>,
     stop: Stop,
-) -> Result<Vec<Move>, ToolpathError> {
+) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     check_passes(passes)?;
     check_regions(regions)?;
     if regions.is_empty() {
@@ -59,9 +70,17 @@ pub fn pocket_with<K: Regions>(
         return Err(ToolpathError::ToolDoesNotFit);
     };
     let order = cutting_order(kernel, &plan.rings)?;
-    let parts = part_passes(&plan, order, cutter.radius, blend, stop)?;
+    let parts = part_passes(&plan, order, cutter.radius, blend && comp.is_none(), stop)?;
     let levels = depth_levels(passes)?;
     let mut path = Path::new(*feeds);
+    let mut log = CompLog::default();
+    let wall = CentreLoops { loops: Vec::new(), keep: Some((allowed.clone(), RegionPlace::Inside)), entry: None };
+    // Inside the wall ring the next ring in leaves one stepover uncut at the wall: the lead's
+    // straight reaches past it, so the tool comes down where the rings inside have cut (Bench
+    // Ben on #406).
+    let strip = if plan.rings.len() > 1 { plan.stepover_used } else { 0.0 };
+    let comp = comp.map(|c| Comp { straight: c.straight.max(strip + TOL), ..*c });
+    let comp = comp.as_ref();
     let mut z_above = passes.top;
     for (i, &z) in levels.iter().enumerate() {
         let note = match plan.stepover_used {
@@ -79,6 +98,41 @@ pub fn pocket_with<K: Regions>(
             for (n, (ring, lp)) in cut.enumerate() {
                 stop.check()?;
                 let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
+                // The wall ring under compensation: on its leads.
+                if ring == 0
+                    && let Some(c) = comp
+                {
+                    match crate::contour::comp_start(kernel, lp, &wall, c, cutter.radius)? {
+                        Some((segs, leads)) => {
+                            let at = path.pos().map(|q| q[2]);
+                            let there = match (here, at) {
+                                (Some(h), Some(zq)) if (zq - z).abs() <= TOL => link_inside(kernel, &allowed, h, leads.start)?,
+                                _ => false,
+                            };
+                            // Coming down at the lead's start: only on cut stock, unless it
+                            // ramps down along the straight.
+                            if !there && passes.ramp_angle.is_none() && dist_to_loop(lp, leads.start) < strip - TOL {
+                                log.missed(&wall, lp, z);
+                            } else {
+                                if there {
+                                    path.line(v3(leads.start, z), feeds.cutting);
+                                }
+                                comp::cut(
+                                    &mut path,
+                                    &segs,
+                                    &leads,
+                                    z_above,
+                                    z,
+                                    passes.ramp_angle,
+                                    (passes.retract_height, passes.clearance_height),
+                                    there,
+                                )?;
+                                continue;
+                            }
+                        }
+                        None => log.missed(&wall, lp, z),
+                    }
+                }
                 let start = here.map(|p| nearest_start(lp, p)).unwrap_or(0);
                 let segs = split_full_circles(restart_loop(lp, start, 0.0));
                 let Some(p) = segs.first().map(|s| s.start()) else { continue };
@@ -158,7 +212,7 @@ pub fn pocket_with<K: Regions>(
         }
         z_above = z;
     }
-    Ok(path.finish(passes.clearance_height))
+    Ok((path.finish(passes.clearance_height), log.findings()))
 }
 
 /// Each part's passes, the wall's first, and whether they blend: today's offset rings (each ring's regions, every part's,
@@ -384,4 +438,9 @@ pub(crate) fn link_inside<K: Regions>(kernel: &K, allowed: &[Region2], a: Vec2, 
         }
     }
     Ok(true)
+}
+
+/// How far `q` is from the nearest point of `lp`.
+fn dist_to_loop(lp: &Loop2, q: Vec2) -> f64 {
+    lp.segs.iter().map(|seg| seg.point_at(seg.closest_param(q)).dist(q)).fold(f64::INFINITY, f64::min)
 }
