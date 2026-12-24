@@ -641,6 +641,9 @@ pub(crate) struct First<'a> {
     pub certain: Option<&'a DexelStock>,
     /// Whether the stock may have pockets and undercuts no cut made: it is a body, or comes from a
     /// setup whose stock is one.
+    /// The stock itself is still the padded one: a cut that took only the padding beside a cast wall
+    /// (under .72 of a cell) can count as the cut that left it, which picks a gray note over a
+    /// "may touch" line and proves nothing; a certain rub is [`crate::sure_hits`]'s to find.
     pub shaped: bool,
 }
 
