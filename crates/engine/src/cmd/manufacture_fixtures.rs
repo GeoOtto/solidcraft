@@ -259,7 +259,7 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
         (_, Some(_)) => return Err(bad(CMD, "`stock_box` is only for a body stock or an earlier setup's result")),
         (_, None) => None,
     };
-    let placed = fixture::place(&setup.workholding, &setup.stock, stock_box).map_err(|e| bad(CMD, e.to_string()))?;
+    let placed = fixture::place_setup(setup, stock_box).map_err(|e| bad(CMD, e.to_string()))?;
     let mut findings = placed.findings.clone();
     if let Some(folder) = &r.folder {
         let dir = Path::new(folder);
@@ -305,7 +305,8 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let parallels = placed.parallels.iter().map(|b| json!({"fixture": b.fixture, "min": b.min, "max": b.max})).collect::<Vec<_>>();
     let findings = findings.iter().map(|f| serde_json::to_value(f).unwrap_or(Value::Null)).collect::<Vec<_>>();
-    Ok(json!({"fixtures": fixtures, "bodies": bodies, "parallels": parallels, "findings": findings, "unchecked": unchecked}))
+    let runs = placed.runs.iter().map(|r| json!({"fixture": r.fixture, "motion": frame_json(&r.motion)})).collect::<Vec<_>>();
+    Ok(json!({"fixtures": fixtures, "bodies": bodies, "parallels": parallels, "findings": findings, "unchecked": unchecked, "runs": runs}))
 }
 
 fn model_bodies(_s: &mut Session, p: &Value) -> Result<Value> {

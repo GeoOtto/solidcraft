@@ -23,10 +23,7 @@ pub(super) fn sized(op: &Operation) -> (Cow<'_, Operation>, Vec<Finding>) {
     // A name is free text and the note's lengths are its `{}`: none of its own may stand for one.
     let shown = name.replace(['{', '}'], "");
     let Ok(read) = solidcraft_doc::read_shop_thread(name) else {
-        note(
-            format!("\"{shown}\" is not a known thread size, so nothing is taken from the name: check the pitch and the major diameter"),
-            &[],
-        );
+        note(format!("\"{shown}\" is not a known thread size, so nothing is taken from the name: check the pitch and the major diameter"), &[]);
         return (out, notes);
     };
     if (read.pitch - pitch).abs() > SAME_PITCH {

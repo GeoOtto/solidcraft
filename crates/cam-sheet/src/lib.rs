@@ -645,6 +645,7 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::StockCaughtUp { from, to } => {
             ("stock_caught_up", format!("Stock sized again to the part: {} to {}", size(from, units), size(to, units)))
         }
+        SetupFinding::RunLeftOut { fixture: _, why } => ("run_left_out", format!("Not cut in another vise: {why}")),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }

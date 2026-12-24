@@ -179,12 +179,18 @@ fn a_3d_operation_cuts_to_its_resolved_bottom_and_follows_a_face_that_moves() {
     // the pocket is made deeper.
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
-    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 5, "corner": [10, 10, 15], "operation": "cut", "targets": ["Part"], "name": "Pocket"}));
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 20, "width": 20, "height": 5, "corner": [10, 10, 15], "operation": "cut", "targets": ["Part"], "name": "Pocket"}),
+    );
     run(&mut s, "cam.tools.add", json!({"tools": [crate::cmd::manufacture_toolpath::tests::end_mill("T1")]}));
-    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))["setup"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
     let floor = floor_face(&s);
     let refs = json!({"top": from("stock_top", 0.0), "bottom": from_face(&floor, -1.0), "clearance": from("top", 15.0), "retract": from("top", 5.0)});
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "passes": passes_with(refs), "angle": 0.0}));
@@ -194,9 +200,10 @@ fn a_3d_operation_cuts_to_its_resolved_bottom_and_follows_a_face_that_moves() {
     assert!((low - 15.0).abs() < 0.05, "down to the pocket floor at 15, above the bottom at 14 (not the typed 40): {g}");
     // Sink the pocket floor 3 mm, to 12: the bottom follows it to 11, so the new floor is cut.
     run(&mut s, "timeline.edit", json!({"feature": "Pocket", "set": {"height": "8", "corner": [10, 10, 12]}}));
-    let sunk = crate::cmd::manufacture_toolpath::tests::face_named(&s, |f| {
-        matches!(f, solidcraft_kernel::FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 12.0).abs() < 1e-9)
-    });
+    let sunk = crate::cmd::manufacture_toolpath::tests::face_named(
+        &s,
+        |f| matches!(f, solidcraft_kernel::FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 12.0).abs() < 1e-9),
+    );
     assert_eq!(sunk, floor, "the floor keeps its name");
     let g = generated(&mut s, &op);
     assert_eq!(g["reused"], json!(false), "the part changed");

@@ -185,7 +185,13 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
 fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
     use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
     let t = Tokens::get();
-    let path = |rapid: bool, feed: f64| DisplayPath { rapid, role: if rapid { ShownRole::Rapid } else { ShownRole::Cut }, feed, points: Vec::new(), moves: Vec::new() };
+    let path = |rapid: bool, feed: f64| DisplayPath {
+        rapid,
+        role: if rapid { ShownRole::Rapid } else { ShownRole::Cut },
+        feed,
+        points: Vec::new(),
+        moves: Vec::new(),
+    };
     let tp = ShownToolpath {
         operation: "op".into(),
         setup: "s".into(),

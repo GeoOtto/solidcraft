@@ -1200,6 +1200,8 @@ fn setup(id: &str, origin: [f64; 3], x: [f64; 3], z: [f64; 3], stock: SetupStock
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -1630,8 +1632,10 @@ fn a_fin_thinner_than_a_cell_is_kept_by_the_conservative_stock() {
 #[test]
 fn compensation_markers_are_skipped_but_must_be_well_placed() {
     use solidcraft_cam_model::CompSide;
-    let mk = |side| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [99.0; 3], axis: [0.0; 3], feed: 0.0 };
-    let lin = |x: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [x, 0.0, 0.0], axis: [0.0, 0.0, 1.0], feed: 100.0 };
+    let mk =
+        |side| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Compensation { side }, to: [99.0; 3], axis: [0.0; 3], feed: 0.0 };
+    let lin =
+        |x: f64| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [x, 0.0, 0.0], axis: [0.0, 0.0, 1.0], feed: 100.0 };
     // The markers' own points mean nothing: the spans are the lines alone.
     let good = path(vec![lin(0.0), mk(Some(CompSide::Left)), lin(5.0), lin(10.0), mk(None), lin(15.0)]);
     let s = motion::spans(&good, None, 0.01).unwrap();

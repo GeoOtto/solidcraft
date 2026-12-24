@@ -347,6 +347,8 @@ fn setup(name: &str, ops: Vec<Operation>) -> Setup {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: Vec::new(),
         findings: Vec::new(),
         part_bodies: Vec::new(),
@@ -402,7 +404,20 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 open_chain: false,
             },
         ),
-        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None }),
+        op(
+            "drill",
+            "Drill holes",
+            "t9",
+            Strategy::Drill {
+                holes: vec!["h1".into()],
+                cycle: DrillCycle::Peck { peck: 2.0 },
+                chamfer: None,
+                tip_through: false,
+                break_through: 0.0,
+                to_stock_bottom: false,
+                feed_height: None,
+            },
+        ),
     ];
     let line = |z: f64| {
         vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, z], 600.0), mv(MoveKind::Linear, [60.0, 0.0, z], 600.0)]
@@ -424,8 +439,13 @@ fn a_setup_sheet_from_a_document() {
         sheet_folder: None,
         ..JobContext::default()
     };
-    let program =
-        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()), try_mark: None };
+    let program = Program {
+        number: Some(1001),
+        file: Some("O1001.nc".into()),
+        post: Some("haas-ngc".into()),
+        comment: Some("ACME-1234 OP50".into()),
+        try_mark: None,
+    };
     let extras = BTreeMap::from([(
         "s1".to_string(),
         SetupExtras { picture: Some("OP50.png".into()), plan_picture: Some("OP50 plan.png".into()), ..SetupExtras::default() },

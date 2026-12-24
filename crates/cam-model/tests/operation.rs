@@ -158,7 +158,15 @@ fn drill_tip_through_and_break_through_read_off_from_older_files_and_round_trip(
     assert!(matches!(s, Strategy::Drill { to_stock_bottom: false, feed_height: None, .. }), "{s:?}");
     let text = serde_json::to_string(&s).unwrap();
     assert!(!text.contains("feed_height") && !text.contains("to_stock_bottom"), "an older drill is written as it was: {text}");
-    let s = Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: true, break_through: 0.5, to_stock_bottom: true, feed_height: Some(7.62) };
+    let s = Strategy::Drill {
+        holes: vec!["h1".into()],
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: true,
+        break_through: 0.5,
+        to_stock_bottom: true,
+        feed_height: Some(7.62),
+    };
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
 }
@@ -263,7 +271,15 @@ fn a_drill_saved_before_hole_chamfers_reads_with_none_and_a_chamfer_round_trips(
     assert!(matches!(old, Strategy::Drill { chamfer: None, .. }));
     assert!(!serde_json::to_string(&old).unwrap().contains("chamfer"));
     for c in [solidcraft_cam_model::HoleChamfer::Width { width: 0.5 }, solidcraft_cam_model::HoleChamfer::TopDiameter { diameter: 7.0 }] {
-        let s = Strategy::Drill { holes: vec!["h1".into()], cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None };
+        let s = Strategy::Drill {
+            holes: vec!["h1".into()],
+            cycle: solidcraft_cam_model::DrillCycle::Drill { dwell_s: 0.2 },
+            chamfer: Some(c),
+            tip_through: false,
+            break_through: 0.0,
+            to_stock_bottom: false,
+            feed_height: None,
+        };
         assert_eq!(serde_json::from_value::<Strategy>(serde_json::to_value(&s).unwrap()).unwrap(), s);
     }
     let w: Strategy =
@@ -529,4 +545,31 @@ fn a_contour_saves_open_chain_only_when_set() {
     let text = serde_json::to_string(&open).unwrap();
     assert!(text.contains("\"open_chain\":true"), "{text}");
     assert_eq!(serde_json::from_str::<OperationKind>(&text).unwrap(), open);
+}
+
+/// The one rule for how a post takes a toolpath (Verify Vera on #631): Simulate's check and
+/// playback ask it as the post does.
+#[test]
+fn a_toolpath_cuts_is_typed_or_is_left_out_by_one_rule() {
+    use solidcraft_cam_model::{Coolant, ManualAction, Move, MoveKind, MoveRole, PostLeftOut, Toolpath, post_slot};
+    let tools = [library_tool()];
+    let at = |kind: MoveKind| Move { kind, to: [0.0; 3], axis: [0.0, 0.0, 1.0], feed: 100.0, role: MoveRole::Cut };
+    let path = |tool: &str, moves: Vec<Move>| Toolpath {
+        operation: "op".into(),
+        tool: tool.into(),
+        spindle_rpm: 1000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: Vec::new(),
+        control_profile: None,
+    };
+    let section = || at(MoveKind::Section { name: "finish".into(), finishing: true });
+    let cut = path("lib-em-500", vec![section(), at(MoveKind::Linear)]);
+    assert_eq!(post_slot(&cut, &tools).map(|t| t.map(|t| t.id.as_str())), Ok(Some("lib-em-500")));
+    assert_eq!(post_slot(&path("gone", vec![at(MoveKind::Linear)]), &tools).err(), Some(PostLeftOut::ToolMissing));
+    assert_eq!(post_slot(&path("lib-em-500", vec![section()]), &tools).err(), Some(PostLeftOut::NoMoves));
+    // A Manual NC entry has no tool: typed where it stands.
+    let stop = path("", vec![at(MoveKind::Manual { action: ManualAction::OptionalStop })]);
+    assert_eq!(post_slot(&stop, &tools), Ok(None));
 }

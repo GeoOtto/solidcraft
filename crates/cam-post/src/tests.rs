@@ -154,6 +154,8 @@ fn setup(offset: u32) -> Setup {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -3724,4 +3726,138 @@ fn a_tool_renumbered_without_its_offsets_is_posted_with_a_red_line() {
     // Every tool on its own numbers: nothing is said.
     let (text, warnings) = run(&probe_tools(), &[cut("em"), check, cut("drill")]);
     assert!(warnings.is_empty() && !text.contains("OWN OFFSET"), "{warnings:?}");
+}
+
+/// One setup run in three vises (plan "Several parts per run", the shop's several-vise
+/// programs): by tool, each operation cuts every vise before the next, in snake order from the
+/// holding vise; the probe goes first in every vise, each probing writes its own vise's offset,
+/// each pass retracts to G53 Z0. and calls G43 again, and the comment names the offset.
+#[test]
+fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_first() {
+    use solidcraft_cam_model::{FixtureUse, Frame, ProbeAxis, ProbeCycle, RunOn, RunOrder};
+    let def: solidcraft_cam_model::FixtureDef = serde_json::from_value(serde_json::json!({
+        "id": "kurt", "name": "6 in Kurt", "kind": "vise", "source": "test",
+        "model": {"path": "vise.step", "sha256": ""},
+        "parts": [{"name": "base", "bodies": ["Body"], "role": "base"}],
+        "seat": {"frame": {"origin": [0, 0, 50], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}, "jaw_height": 40},
+        "mounts": [{"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}]
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let config: solidcraft_cam_model::FixtureConfig = serde_json::from_value(serde_json::json!({"name": ""})).unwrap_or_else(|e| panic!("{e}"));
+    let vise = |id: &str, number: u8, x: Option<f64>| FixtureUse {
+        id: id.into(),
+        def: def.clone(),
+        config: config.clone(),
+        at: x.map(|x| Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: UP }),
+        offset: Some(WorkOffset::Standard { number }),
+    };
+    let mut s = setup(54);
+    s.workholding = vec![vise("kurt", 54, None), vise("kurt-2", 55, Some(250.0)), vise("kurt-3", 56, Some(500.0))];
+    s.run_on = ["kurt-2", "kurt-3"].iter().map(|id| RunOn { use_id: (*id).into(), offset_place: None }).collect();
+    let probe = probe_path(
+        "Probe top",
+        vec![
+            rapid(p(1.0, 1.0, 1.0)),
+            guarded(p(1.0, 1.0, 0.4)),
+            probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
+            rapid(p(1.0, 1.0, 1.0)),
+        ],
+    );
+    let face = |op: &str, id: &str| path(op, id, 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 0.5), 10.0)]);
+    let paths = [probe, face("Face", "em"), face("Spot", "drill")];
+    let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    // The order the passes come in: (comment, offset) as written.
+    let passes: Vec<&str> = text.lines().filter(|l| l.contains(" - G5")).map(str::trim).collect();
+    let want = [
+        "(PROBE TOP - G54)",
+        "(PROBE TOP - G55)",
+        "(PROBE TOP - G56)",
+        "(FACE - G56)",
+        "(FACE - G55)",
+        "(FACE - G54)",
+        "(SPOT - G54)",
+        "(SPOT - G55)",
+        "(SPOT - G56)",
+    ];
+    let shown: Vec<&str> = passes.iter().map(|l| l.trim_start_matches(|c: char| c == 'N' || c.is_ascii_digit() || c == ' ')).collect();
+    assert_eq!(shown, want, "{text}");
+    // Every vise probed in its own register, each wrapped in P9832 / P9833.
+    for sw in ["S1.", "S2.", "S3."] {
+        assert!(text.lines().any(|l| l.contains("P9811") && l.contains(sw)), "{sw}:\n{text}");
+    }
+    assert_eq!(text.matches("G65 P9832").count(), 3, "{text}");
+    // One tool change per tool; between vises the tool goes up to G53 Z0. and G43 is called again.
+    assert_eq!(text.matches("T1 M06").count(), 1, "{text}");
+    assert_eq!(text.matches("G43 H1 ").count(), 3, "{text}");
+    assert_block(&text, &["(FACE - G55)", "G00 G53 Z0.", "G00 G90 G55 X0. Y0. S1000 M03", "G43 H1 Z1. M08"]);
+    // The tool list names each tool's lowest Z in every offset.
+    assert!(text.contains("ZMIN=0.5 G54, 0.5 G55, 0.5 G56"), "{text}");
+
+    // By part: every operation in the holding vise, then in each of the others.
+    s.run_order = RunOrder::ByPart;
+    let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let shown: Vec<String> = text
+        .lines()
+        .filter(|l| l.contains(" - G5"))
+        .map(|l| l.trim_start_matches(|c: char| c == 'N' || c.is_ascii_digit() || c == ' ').to_string())
+        .collect();
+    assert_eq!(shown[..3], ["(PROBE TOP - G54)", "(FACE - G54)", "(SPOT - G54)"], "{text}");
+    assert_eq!(shown[3..6], ["(PROBE TOP - G55)", "(FACE - G55)", "(SPOT - G55)"], "{text}");
+    assert_eq!(text.matches("T1 M06").count(), 3, "{text}");
+
+    // A vise that can't run (set up another way than the holding one) is not cut at all.
+    s.run_order = RunOrder::ByTool;
+    s.workholding[2].config.grip = Some(10.0);
+    let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!text.split_whitespace().any(|w| w == "G56" || w == "S3."), "{text}");
+    assert!(text.contains("(FACE - G55)"), "{text}");
+    // Two runs and an angle probe set to turn the program: each vise's angle is checked against
+    // its tolerance, but nothing turns (one variable serves the program), and both that and the
+    // unchecked travel in the other vise's offset are said (Verify Vera, #624).
+    s.run_on.truncate(1);
+    let turn = [angle_probe("Probe angle", 2.0, solidcraft_cam_model::AngleUse::Rotate), face("Face", "em")];
+    let (text, warnings) = run_warned(&vf2(), &s, &probe_tools(), &turn, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(text.matches("G65 P9843").count(), 2, "{text}");
+    assert!(!text.contains("#520") && !text.contains("G68"), "{text}");
+    assert!(warnings.iter().any(|w| w.text.contains("turning by the measured angle is left out")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.text.contains("travel is not checked") && w.text.contains("G55")), "{warnings:?}");
+    // With every vise's place on the table known, the machine check replays them all: not said.
+    let place = |x: f64| Some(solidcraft_cam_model::OffsetPlace { at: [x, 0.0, -300.0], from: solidcraft_cam_model::OffsetFrom::Typed });
+    s.run_on[0].offset_place = place(250.0);
+    let (_, warnings) = run_warned(&vf2(), &s, &probe_tools(), &turn, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(warnings.iter().any(|w| w.text.contains("travel is not checked")), "the setup's own place is not known: {warnings:?}");
+    s.offset_place = place(0.0);
+    let (_, warnings) = run_warned(&vf2(), &s, &probe_tools(), &turn, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!warnings.iter().any(|w| w.text.contains("travel is not checked")), "{warnings:?}");
+    s.offset_place = None;
+    // Turning C is left out the same way: no offset's C is written, and the program says why.
+    let turn_c = [angle_probe("Probe angle", 2.0, solidcraft_cam_model::AngleUse::TurnC), face("Face", "em")];
+    let (text, warnings) = run_warned(&umc(), &s, &probe_tools(), &turn_c, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(text.matches("G65 P9843").count(), 2, "{text}");
+    assert!(!text.contains("#520") && !text.contains("G10"), "{text}");
+    assert!(warnings.iter().any(|w| w.text.contains("turning by the measured angle is left out")), "{warnings:?}");
+    // A probe that corrects a tool: with every vise cut before the first is measured, each would
+    // add the same error to the one offset, so by tool the size is only checked; by part it corrects.
+    let bore = ProbeCycle::Bore { diameter: 1.0 * IN };
+    let update = solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: "em".into(), null_band: 0.0, limit: 0.254 };
+    let sized = probe_path(
+        "Probe size",
+        vec![rapid(p(1.0, 1.0, 1.0)), guarded(p(1.0, 1.0, 0.4)), probe_updating(p(1.0, 1.0, 0.4), bore, update), guarded(p(1.0, 1.0, 1.0))],
+    );
+    let sized = [face("Face", "em"), sized];
+    let post = |s: &Setup| run_warned(&vf2(), s, &probe_tools(), &sized, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let corrects = |text: &str| text.lines().filter(|l| l.contains("P9814") && l.split_whitespace().any(|w| w.starts_with('T'))).count();
+    let (text, warnings) = post(&s);
+    assert_eq!((text.matches("G65 P9814").count(), corrects(&text)), (2, 0), "{text}");
+    assert_eq!(text.matches("SIZE OUT OF TOLERANCE").count(), 2, "{text}");
+    assert_eq!(warnings.iter().filter(|w| w.text.contains("the same tool offset again")).count(), 1, "{warnings:?}");
+    s.run_order = RunOrder::ByPart;
+    let (text, warnings) = post(&s);
+    assert_eq!((text.matches("G65 P9814").count(), corrects(&text)), (2, 2), "{text}");
+    assert!(!warnings.iter().any(|w| w.text.contains("the same tool offset again")), "{warnings:?}");
+    s.run_order = RunOrder::ByTool;
+    // The setup alone posts as before: no offset after the names.
+    s.run_on.clear();
+    let text = run_setup(&vf2(), &s, &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!text.contains(" - G5"), "{text}");
 }
