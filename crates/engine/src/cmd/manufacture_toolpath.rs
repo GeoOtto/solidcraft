@@ -6013,6 +6013,7 @@ pub(crate) fn library_fixture_hits(
     op: &Operation,
     tool: &Tool,
     t: &Toolpath,
+    cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<(Vec<solidcraft_cam_toolpath::keep_clear::FixtureHit>, bool, Vec<(String, String)>), String> {
     use super::manufacture_fixture_keepout::{fixture_keepout_as_cut, wcs_to_operation};
     use super::manufacture_soft_jaws as soft_jaws;
@@ -6021,7 +6022,7 @@ pub(crate) fn library_fixture_hits(
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
     // Soft jaws as they are cut: the blank would stand in the pocket the part sits in.
     let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
-    let mut keepout = fixture_keepout_as_cut(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), &|| false);
+    let mut keepout = fixture_keepout_as_cut(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
     keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
     let (hits, more) = solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &t.moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
     Ok((hits, more, keepout.unchecked.clone()))

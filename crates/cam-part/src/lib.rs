@@ -37,7 +37,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::bound::{Need, SurfaceBound, box_gap};
-pub use crate::facets::FacetSolid;
+pub use crate::facets::{FacetSolid, Took};
 
 mod bound;
 mod facets;
@@ -110,8 +110,8 @@ impl std::fmt::Debug for PartSolid {
 /// one face) or a point edge of one face (a cone's apex, a sphere's pole), and every face it
 /// bounds is on a plane, cylinder, cone or sphere: the most any point of its walked line is from
 /// those surfaces ([`SurfaceBound::off_along`]). Any other edge (open, more than two faces, a
-/// face on a torus or a spline) keeps the most the body states (its own tolerance, the edge's,
-/// any vertex's). A file's stated figure is one for all its edges (a STEP's uncertainty, 0.01 mm
+/// face on a torus or a spline) keeps the most the body states of it (its own tolerance, the
+/// edge's, its own corners' beside them: [`stated_apart`]). A file's stated figure is one for all its edges (a STEP's uncertainty, 0.01 mm
 /// in George's 102936), far above what clean geometry is off by. Measured once, here, the same on
 /// any number of cores. `None` when the kernel cannot walk the edges or name their faces.
 ///
@@ -119,7 +119,8 @@ impl std::fmt::Debug for PartSolid {
 fn seams_of(body: &Body, bounds: &mut [FaceBound], tolerance: f64) -> Option<whole::Seams> {
     let (lines, off) = edges_off(body, bounds, tolerance)?;
     let spans = spans_along(&body.edge_faces_and_points(), &lines, &off, bounds);
-    let seams = whole::Seams::new(lines, &off.iter().map(|o| o.0).collect::<Vec<_>>())?;
+    let (lines, off) = stated_apart(body, lines, &off, tolerance);
+    let seams = whole::Seams::new(lines, &off)?;
     for (b, along) in bounds.iter_mut().zip(spans) {
         b.along = along;
     }
@@ -155,6 +156,58 @@ fn spans_along(on: &[(Vec<u32>, Vec<Vec3>)], lines: &[Vec<Vec3>], off: &[(f64, b
     spans.into_iter().map(|s| s.filter(|(lo, hi)| lo <= hi && lo.is_finite() && hi.is_finite())).collect()
 }
 
+/// How many pieces a straight edge with a loose corner is cut into, each as far off its faces as
+/// its looser end.
+const TAPER: usize = 16;
+
+/// The lines of [`edges_off`] with how far each stands off its faces, the corners' own tolerances
+/// told: an edge whose stand-off was not measured may be off by its corner's as well, but only
+/// there. One loose corner of an imported part (.87 mm on a die block, SurfCAM row 39) said of
+/// every edge on a spline face kept every tool that near any of them from being cleared at once.
+///
+/// A straight edge runs between its corners' points, so it stands off by its share of each, all the
+/// way along. Any other is its own curve, joined to its corners within their tolerance: a line of
+/// no length stands for each.
+fn stated_apart(body: &Body, lines: Vec<Vec<Vec3>>, off: &[(f64, bool)], tolerance: f64) -> (Vec<Vec<Vec3>>, Vec<f64>) {
+    let record = body.record();
+    let corner = |v: u32| record.vertices.get(v as usize).map(|x| (Vec3::new(x.point[0], x.point[1], x.point[2]), x.tolerance));
+    let mut out = (Vec::with_capacity(lines.len()), Vec::with_capacity(lines.len()));
+    let mut add = |points: Vec<Vec3>, off: f64| {
+        out.0.push(points);
+        out.1.push(off);
+    };
+    for (e, (points, &(off, measured))) in lines.into_iter().zip(off).enumerate() {
+        let edge = record.edges.get(e);
+        let ends = edge.map(|x| x.vertices.map(corner)).unwrap_or_default();
+        let loose = ends.iter().flatten().any(|c| c.1 > off.max(tolerance));
+        if measured || !loose {
+            add(points, off);
+            continue;
+        }
+        let straight = edge.is_some_and(|x| matches!(x.curve, solidcraft_kernel::api::record::brep::Curve::Line { .. }));
+        if straight && let (Some((a, ta)), Some((b, tb))) = (ends[0], ends[1]) {
+            let at = |k: usize| k as f64 / TAPER as f64;
+            for k in 0..TAPER {
+                let (s, t) = (at(k), at(k + 1));
+                let far = |s: f64| ta + (tb - ta) * s;
+                add(vec![a + (b - a) * s, a + (b - a) * t], off.max(far(s)).max(far(t)));
+            }
+            continue;
+        }
+        for (p, t) in ends.into_iter().flatten().filter(|c| c.1 > off) {
+            add(vec![p], off + t);
+        }
+        add(points, off);
+    }
+    out
+}
+
+/// Whether the kernel work on this thread was asked to stop ([`solidcraft_kernel::Stop::within`]):
+/// a part's own reading of the bodies stops with it.
+pub(crate) fn stopped() -> bool {
+    solidcraft_kernel::stop_token().is_some_and(|t| t.is_cancelled())
+}
+
 /// The walked edges of [`seams_of`], each with how far it stands off its faces and whether that
 /// was measured (`false`: the stated tolerance).
 fn edges_off(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<(Vec<Vec<Vec3>>, Vec<(f64, bool)>)> {
@@ -164,13 +217,12 @@ fn edges_off(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<(Vec<V
         return None;
     }
     let record = body.record();
-    let vertices = (0..body.vertex_count()).filter_map(|v| body.vertex_tolerance(v)).fold(tolerance, f64::max);
     let off = lines
         .iter()
         .zip(&faces)
         .enumerate()
         .map(|(e, (points, (on, _)))| {
-            let stated = (body.edge_tolerance(e).map_or(vertices, |t| t.max(vertices)), false);
+            let stated = (body.edge_tolerance(e).map_or(tolerance, |t| t.max(tolerance)), false);
             let Some(first) = points.first() else { return stated };
             let point = points.iter().all(|p| (*p - *first).len() <= 1e-12);
             let surfaces: Vec<&SurfaceBound> = match on.as_slice() {
@@ -249,6 +301,9 @@ impl PartSolid {
         let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut hi = -lo;
         for body in bodies {
+            if stopped() {
+                return Err(ObstacleError::Failed("stopped".into()));
+            }
             let b = body.exact_bounds().map_err(|e| failed("the body's box", e))?;
             let (blo, bhi) = (Vec3::new(b.min.x, b.min.y, b.min.z), Vec3::new(b.max.x, b.max.y, b.max.z));
             if !(blo.is_finite() && bhi.is_finite()) {

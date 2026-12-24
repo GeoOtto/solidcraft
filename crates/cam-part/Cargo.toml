@@ -13,6 +13,7 @@ solidcraft-cam-par = { workspace = true }
 solidcraft-cam-sim = { workspace = true }
 solidcraft-kernel = { workspace = true }
 solidcraft-math = { workspace = true }
+web-time = { workspace = true }
 
 [dev-dependencies]
 solidcraft-cam-model = { workspace = true }

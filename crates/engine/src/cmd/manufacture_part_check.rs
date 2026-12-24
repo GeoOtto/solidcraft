@@ -392,22 +392,36 @@ fn check_inner(
     // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
     // on the exact bodies alone a 3D Adaptive along a plate's walls never finished (2026-12-09).
     // Bodies whose facets do not close are measured exactly, as before.
-    let solid = |names: &[String]| -> std::result::Result<Option<Box<dyn Obstacle + Sync>>, String> {
+    let solid = |names: &[String]| -> std::result::Result<Option<Box<dyn Obstacle + Send + Sync>>, String> {
         let bodies: Vec<_> = names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
         if bodies.is_empty() {
             return Ok(None);
         }
+        let began = web_time::Instant::now();
         let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
+        let bounded = began.elapsed().as_secs_f64();
         // One line in the app's log for each solid, so a slow check can be read on the shop's PC
         // (Bill's 102936 runs, 2026-12-10: nothing said where the time went).
         Ok(Some(match FacetSolid::from_part(exact, base.tolerance * FACET_SHARE, base.tolerance) {
             Ok(f) => {
+                let t = f.took();
                 log::info!(
-                    "part check: {} on facets, {} triangles ({} at loose corners or edges), {} face(s) without any (the exact part near them), slack {:.5} mm (check tolerance {} mm)",
+                    "part check: {} read in {:.1} s: {bounded:.1} s its faces' bounds, {:.1} s its mesh, {:.1} s joining it over {} round(s), {:.1} s which side is out",
+                    names.join(", "),
+                    began.elapsed().as_secs_f64(),
+                    t.mesh,
+                    t.join,
+                    t.rounds,
+                    t.sides
+                );
+                log::info!(
+                    "part check: {} on facets, {} triangles ({} at loose corners or edges, {} of them by over .1 mm), {} face(s) without any (the exact part near them), slack {:.5} mm, {:.5} at the loosest corner (check tolerance {} mm)",
                     names.join(", "),
                     f.triangles(),
                     f.loose_facets(),
+                    f.facets_looser_than(0.1),
                     f.bare_faces(),
+                    f.slack_elsewhere(),
                     f.slack(),
                     base.tolerance
                 );
@@ -437,7 +451,7 @@ fn check_inner(
     };
     // The solids are read only when an operation is not kept: Simulate after the background
     // check asks nothing new.
-    let mut read: Option<(Box<dyn Obstacle + Sync>, Option<Box<dyn Obstacle + Sync>>)> = None;
+    let mut read: Option<(Box<dyn Obstacle + Send + Sync>, Option<Box<dyn Obstacle + Send + Sync>>)> = None;
     // Notes every operation carries, though the rest of it is checked.
     let mut notes = Vec::new();
     if !missing.is_empty() {
@@ -500,8 +514,13 @@ fn check_inner(
         }
         if read.is_none() {
             let solids_began = web_time::Instant::now();
-            let solids = (solid(&su.part_bodies), solid(&su.fixture_bodies));
+            let solids = hearing(cancel, || (solid(&su.part_bodies), solid(&su.fixture_bodies)));
             solidcraft_cam_surface::stage_times::print("part check: part and fixture bodies read", solids_began.elapsed().as_secs_f64());
+            // Stopped while they were read: what the kernel gave is cut short, and nothing is kept.
+            if cancel() {
+                out.cancelled = true;
+                break;
+            }
             match solids {
                 (Ok(Some(p)), Ok(f)) => read = Some((p, f)),
                 (Ok(None), Ok(_)) => {
@@ -592,7 +611,7 @@ fn check_inner(
         }
         if !su.workholding.is_empty() {
             let fixtures_began = web_time::Instant::now();
-            let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t);
+            let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, cancel);
             solidcraft_cam_surface::stage_times::print(
                 &format!("part check: {}: against the library fixtures", op.name),
                 fixtures_began.elapsed().as_secs_f64(),
@@ -653,12 +672,48 @@ fn check_inner(
             }
             Err(e) => mine.unchecked.push((op_id.clone(), e.to_string())),
         }
+        // Stopped at its end (a vise's model being read): its answer may be cut short.
+        if cancel() {
+            mine.partly.push((op_id.clone(), "the part check was stopped partway through this toolpath".into()));
+            mine.add_to(&mut out);
+            out.cancelled = true;
+            break;
+        }
         if let Some(key) = key {
             keep_check(key, mine.clone());
         }
         mine.add_to(&mut out);
     }
     Ok(out)
+}
+
+/// How often `cancel` is asked while the bodies are read ([`hearing`]).
+#[cfg(not(target_arch = "wasm32"))]
+const READING_LOOK: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// `read` on a thread of its own with the kernel stopping on `cancel`, asked here meanwhile: the
+/// bodies of an imported die block take minutes to read (SurfCAM row 39, 112 s), all of it inside
+/// the kernel. What it gives once stopped may be cut short.
+#[cfg(not(target_arch = "wasm32"))]
+fn hearing<R: Send>(cancel: &dyn Fn() -> bool, read: impl Fn() -> R + Sync) -> R {
+    let stop = solidcraft_kernel::Stop::new();
+    let read_there = std::thread::scope(|scope| {
+        let worker = solidcraft_kernel::kernel_thread("part-check-read").spawn_scoped(scope, || stop.within(&read)).ok()?;
+        while !worker.is_finished() {
+            if cancel() {
+                stop.stop();
+            }
+            std::thread::park_timeout(READING_LOOK);
+        }
+        worker.join().ok()
+    });
+    // No thread to be had (or it was lost): read here, as before.
+    read_there.unwrap_or_else(read)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn hearing<R>(_: &dyn Fn() -> bool, read: impl Fn() -> R) -> R {
+    read()
 }
 
 /// What one operation's part check found ([`PartCheck`]'s lists, for that operation alone).

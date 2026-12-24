@@ -2045,6 +2045,20 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     let below = part.signed_distance(Vec3::new(20.0, 15.0, -1.0)).unwrap();
     assert!((1.0 - 0.003..=1.0).contains(&below), "{below}");
 
+    // One far looser (.87 mm, SurfCAM row 39) in a corner of the same faces' long facets: right by
+    // it, and a part's length away the faces that run to it are measured closely again.
+    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+        let v = r.vertices.iter_mut().find(|v| v.point == [40.0, 30.0, 20.0]).unwrap();
+        v.point = [39.6, 29.6, 19.6];
+        v.tolerance = 0.87;
+    });
+    never_above(&block, &[], to_box, &[hi, Vec3::new(30.0, 30.0, 20.0), Vec3::new(20.0, 15.0, 20.0)], 0.1);
+    never_above(&block, &[5], to_box, &[hi], 0.2);
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block]).unwrap(), 0.00125, 0.01).unwrap();
+    let above = part.signed_distance(Vec3::new(1.0, 1.0, 20.5)).unwrap();
+    assert!((0.4..=0.5).contains(&above), "{above}");
+    assert!(matches!(part.misses_cylinder(Vec3::new(4.0, 4.0, 20.5), Vec3::Z, 0.0, 30.0, 3.0), Some(Ok(true))), "a tool half a mm over it, far from the corner");
+
     // A round's rim .1 mm loose and .05 in all round.
     let round = with_record(&cylinder(Vec3::ZERO, Vec3::Z, 10.0, 20.0).unwrap(), |r| {
         use solidcraft_kernel::api::record::brep::Curve;
