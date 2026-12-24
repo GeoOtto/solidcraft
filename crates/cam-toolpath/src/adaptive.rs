@@ -3191,6 +3191,8 @@ fn thin_strip(chains: &[Chain], piece: &[Region2], thin: f64, least: f64) -> boo
     let touch = 1e-3 * thin;
     for c in chains {
         let mut run = 0.0;
+        // Whether the stretch being walked began on the wall itself, and its thickest.
+        let (mut from_wall, mut thickest) = (false, 0.0f64);
         for sg in &c.segs {
             let len = sg.length();
             let n = (len / step).ceil().max(1.0) as usize;
@@ -3199,11 +3201,18 @@ fn thin_strip(chains: &[Chain], piece: &[Region2], thin: f64, least: f64) -> boo
                 let g = walls.near(p, thin).iter().map(|w| w.distance_to(p)).fold(f64::INFINITY, f64::min);
                 if g > touch && g < thin {
                     run += len / n as f64;
+                    thickest = thickest.max(g);
                     if run >= least {
                         return true;
                     }
                 } else {
-                    run = 0.0;
+                    // A hair from wall to wall is no wedge the next front takes at its own width:
+                    // all the next front would find there is this hair.
+                    if run > 0.0 && from_wall && g <= touch && thickest <= thin / 5.0 {
+                        return true;
+                    }
+                    (run, thickest) = (0.0, 0.0);
+                    from_wall = g <= touch;
                 }
             }
         }
@@ -3256,16 +3265,22 @@ fn settled<K: Regions>(
         }
     }
     if walls.half > 0.0 && thin_strip(&front.1, piece, 2.0 * walls.half, walls.least) {
-        let room = walls.room.get_or_insert_with(|| crate::close::shrunk(piece, walls.half));
+        let half = walls.half;
+        // The exact growth isn't sure of every outline (a stock body's stepped one, on Bill's round
+        // blank, 2026-12-24: .015 in was left along each wall for a pass of its own): the kernel's then.
+        let wider = |of: &[Region2], by: f64| crate::close::grown(of, by).or_else(|| offset_regions_until(kernel, of, by, stop).ok());
+        let room =
+            walls.room.get_or_insert_with(|| crate::close::shrunk(piece, half).or_else(|| offset_regions_until(kernel, piece, -half, stop).ok()));
         // The stock left opened: the room less the front grown by `half`, grown back by `half`.
         // What of the piece lies outside that is the front with every thinner wall taken.
-        let opened = match (room.as_deref(), crate::close::grown(&next, walls.half)) {
-            (Some(room), Some(g)) => crate::remaining::combine(kernel, room, &g, BoolOp::Cut).ok().and_then(|e| crate::close::grown(&e, walls.half)),
+        let opened = match (room.as_deref(), wider(&next, half)) {
+            (Some(room), Some(g)) => crate::remaining::combine(kernel, room, &g, BoolOp::Cut).ok().and_then(|e| wider(&e, half)),
             _ => None,
         };
         // Only walls beside the front: a narrow neck of stock farther off is cut when a front
         // reaches it, not slotted now.
-        let near = crate::close::grown(&next, 2.0 * walls.half).and_then(|g| crate::trim::intersect_exactly(&g, piece));
+        let near = wider(&next, 2.0 * half)
+            .and_then(|g| crate::trim::intersect_exactly(&g, piece).or_else(|| crate::remaining::combine(kernel, &g, piece, BoolOp::Intersect).ok()));
         if let (Some(o), Some(near)) = (opened, near)
             && let Ok(n) = crate::remaining::combine(kernel, &near, &o, BoolOp::Cut)
         {
@@ -3278,6 +3293,8 @@ fn settled<K: Regions>(
             }
         }
     }
+    // A stop inside the growing above is a stop, not a growth that could not be made.
+    stop.check()?;
     if !changed {
         return Ok((front, 0.0, None));
     }
@@ -3848,6 +3865,12 @@ fn ring_left(ring: Vec<Chain>, region: &Region2, fronts: &[Front], ae: f64, near
         if !open.is_empty() {
             out.push(Chain { segs: open, closed: false });
         }
+        // A bit no pass ran along that is too short to leave anything isn't gone back to.
+        let mut at = 0;
+        out.retain(|c| {
+            at += 1;
+            at <= first || c.segs.iter().map(|s| s.length()).sum::<f64>() > RING_LEAST
+        });
         // The wall passed over is still linked past, at the link feed.
         let run: f64 = out[first..].iter().flat_map(|c| &c.segs).map(|s| s.length()).sum();
         let saved = (whole - run) * (1.0 - 1.0 / LINK_FEED_TIMES);
@@ -3865,6 +3888,10 @@ const RING_STRETCH: f64 = 2.5;
 
 /// A gap in the wall the passes ran along no longer than this is none, in mm.
 const RING_GAP: f64 = 1e-3;
+
+/// The longest bit of wall (mm) [`ring_left`] leaves out between two stretches passes ran along:
+/// on a flat wall it stands under a millionth of an inch, in a corner less than a thousandth.
+const RING_LEAST: f64 = 0.02;
 
 /// The share of `s` from `a` to `b` (0 to 1 along it).
 fn share(s: &Seg2, a: f64, b: f64) -> Option<Seg2> {
@@ -4513,6 +4540,8 @@ struct Worked {
     measured: Vec<Vec<Sample>>,
     /// Per piece, [`pass_order`].
     orders: Vec<PassOrder>,
+    /// Per piece, which stretches of its last lap ([`Piece::ring`]) run clear of the stock.
+    beside: Vec<Vec<bool>>,
     /// What the plan could not do ([`findings_of`]), at height 0.
     found: Vec<Finding>,
 }
@@ -4568,14 +4597,29 @@ fn worked_out<K: Regions>(
     }
     slow_end(t, "clearing: measuring the load where stock stands");
     let t = slow_start();
+    // Where the tool's center touches the stock, for the passes in from the air beside it.
+    let touches = if pieces.iter().any(|p| p.seed.is_some()) {
+        match grow(kernel, material, r, stop) {
+            Ok(near) => Some(near),
+            Err(ToolpathError::Kernel(_)) => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
+    let mut beside = Vec::with_capacity(pieces.len());
     for ((piece, samples), (steps, _)) in pieces.iter().zip(&measured).zip(&mut orders) {
-        leave_out_idle(kernel, piece, material, samples, steps, cutter, stop)?;
+        let touches = touches.as_deref().filter(|_| piece.seed.is_some());
+        leave_out_idle(kernel, piece, touches, samples, steps, cutter, stop)?;
+        // Bits of the last lap out past the round stock's edge were cut one by one, .02 in or less
+        // each, with 40 in of links between them (Bill's round blank, 2026-12-24).
+        beside.push(piece.ring.iter().map(|c| clear_of(kernel, c, touches, stop)).collect::<Result<Vec<_>, _>>()?);
     }
     slow_end(t, "clearing: passes that cut nothing");
     let t = slow_start();
     let found = grouped(findings_of(kernel, material, &plan, &measured, r, ae, 0.0, stop)?);
     slow_end(t, "clearing: notes on the load");
-    Ok(Worked { plan, material: material.to_vec(), measured, orders, found })
+    Ok(Worked { plan, material: material.to_vec(), measured, orders, beside, found })
 }
 
 /// Takes the passes that cut nothing out of `steps`. The fronts go on until the tool's center has
@@ -4587,15 +4631,15 @@ fn worked_out<K: Regions>(
 /// sets feeds ([`clear_level`]). A bull nose or a ball cuts the floor flat only within [`floor_reach`]
 /// of its center, so its rounds go on as much farther. One the kernel can't tell of is cut.
 ///
-/// So are the first passes in from the air, up to the first that comes within the tool's radius of
-/// `material`: the air stands off it by the stock to leave and a link's clearance more, so at a load
+/// So are the first passes in from the air, up to the first the tool touches the stock on (its
+/// center in `touches`): the air stands off it by the stock to leave and a link's clearance more, so at a load
 /// under that the whole first round ran beside the bar (3.3 in at the cutting feed, a sixth of the
 /// time of the 3/8 rougher on George's part 8, 2026-12-24). The next one still takes no more than
 /// its load. It is the stock the tool came down beside, so nothing more is taken on its word.
 fn leave_out_idle<K: Regions>(
     kernel: &K,
     piece: &Piece,
-    material: &[Region2],
+    touches: Option<&[Region2]>,
     samples: &[Sample],
     steps: &mut Vec<Step>,
     cutter: Cutter,
@@ -4614,17 +4658,6 @@ fn leave_out_idle<K: Regions>(
     // What of the stock stands before a front, by the front: its passes come one after another.
     let mut standing: Option<(usize, Option<Vec<Region2>>)> = None;
     let mut kept = Vec::with_capacity(steps.len());
-    // Where the tool's center touches the stock, for the first passes in from the air.
-    let mut touches: Option<Option<Vec<Region2>>> = None;
-    let clear_of = |chain: &Chain, near: Option<&[Region2]>| match near {
-        None => Ok(false),
-        Some([]) => Ok(true),
-        Some(near) => match crate::clip::runs(kernel, &chain.segs, chain.closed, &[(String::new(), near.to_vec())], stop) {
-            Ok(runs) => Ok(runs.iter().all(|run| run.dropped.is_none())),
-            Err(ToolpathError::Kernel(_)) => Ok(false),
-            Err(e) => Err(e),
-        },
-    };
     for step in steps.iter() {
         stop.check()?;
         let light = !step.stands && most.get(&(step.k, step.c)).is_some_and(|m| *m <= IDLE_ANGLE);
@@ -4633,17 +4666,8 @@ fn leave_out_idle<K: Regions>(
             kept.push(*step);
             continue;
         };
-        if kept.is_empty() && piece.seed.is_some() {
-            if touches.is_none() {
-                touches = Some(match grow(kernel, material, r, stop) {
-                    Ok(near) => Some(near),
-                    Err(ToolpathError::Kernel(_)) => None,
-                    Err(e) => return Err(e),
-                });
-            }
-            if clear_of(chain, touches.as_ref().and_then(|t| t.as_deref()))? {
-                continue;
-            }
+        if kept.is_empty() && clear_of(kernel, chain, touches, stop)? {
+            continue;
         }
         if standing.as_ref().is_none_or(|(k, _)| *k != step.k) {
             let before = match step.k.checked_sub(1).and_then(|k| piece.fronts.get(k)) {
@@ -4665,13 +4689,27 @@ fn leave_out_idle<K: Regions>(
             };
             standing = Some((step.k, near));
         }
-        let idle = clear_of(chain, standing.as_ref().and_then(|(_, near)| near.as_deref()))?;
+        let idle = clear_of(kernel, chain, standing.as_ref().and_then(|(_, near)| near.as_deref()), stop)?;
         if !idle {
             kept.push(*step);
         }
     }
     *steps = kept;
     Ok(())
+}
+
+/// Whether the whole of `chain` runs outside `near`; not when `near` isn't known or the kernel can't
+/// tell.
+fn clear_of<K: Regions>(kernel: &K, chain: &Chain, near: Option<&[Region2]>, stop: Stop) -> Result<bool, ToolpathError> {
+    match near {
+        None => Ok(false),
+        Some([]) => Ok(true),
+        Some(near) => match crate::clip::runs(kernel, &chain.segs, chain.closed, &[(String::new(), near.to_vec())], stop) {
+            Ok(runs) => Ok(runs.iter().all(|run| run.dropped.is_none())),
+            Err(ToolpathError::Kernel(_)) => Ok(false),
+            Err(e) => Err(e),
+        },
+    }
 }
 
 /// The most of the tool (radians) a pass may have in the stock where it is sampled and still be one
@@ -4690,7 +4728,7 @@ fn cut_worked<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    let Worked { plan, material, measured, orders, found } = worked;
+    let Worked { plan, material, measured, orders, beside, found } = worked;
     let pieces = &plan.pieces;
     let t = slow_start();
     let limit = side_cut_angle(ae, cutter.radius);
@@ -5013,6 +5051,9 @@ fn cut_worked<K: Regions>(
             let ring_split = crate::pocket::SweptSplit { swept: &swept_all, fast: link_feeds.cutting, cut: feeds.cutting, bite: None };
             for (c, chain) in piece.ring.iter().enumerate() {
                 stop.check()?;
+                if beside.get(pi).and_then(|b| b.get(c)).is_some_and(|b| *b) {
+                    continue;
+                }
                 let slowed = &clear_on_swept(kernel, &swept_all, &chain.segs, slow_of(pi, piece.fronts.len(), c), feeds.light_cuts)?;
                 let Some(q) = chain.segs.first().map(|s| s.start()) else { continue };
                 let here = path.pos().filter(|p| (p[2] - z).abs() <= TOL).map(|p| Vec2::new(p[0], p[1]));
