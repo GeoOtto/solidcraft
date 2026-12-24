@@ -790,12 +790,17 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
 
 /// A job just opened in the Manufacture tab, two facing operations with no toolpaths yet.
 fn two_faces() -> Harness {
+    two_faces_under(1.0)
+}
+
+/// [`two_faces`] with stock `top` over the part.
+fn two_faces_under(top: f64) -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
     h.app.ui.tab = TAB.into();
     h.frames(2);
-    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": top}})).unwrap()["setup"]
         .as_str()
         .unwrap()
         .to_string();
@@ -998,6 +1003,54 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(seen > 3, "the change was made and checked again: {seen}");
+}
+
+/// A toolpath's own warnings are counted in its row, so a Generate that ends with some moves
+/// nothing (Vera, 2026-12-24); why a toolpath cuts nothing is said under its row, and keeps its
+/// place while it is made again.
+#[test]
+fn a_generate_that_ends_with_warnings_moves_no_row() {
+    // 8 mm of stock over a Face that starts 1 over the part: its first pass is deep.
+    let mut h = two_faces_under(8.0);
+    let operations = &h.app.session.doc.manufacture.setups[0].operations;
+    let (first, second) = (operations[0].id.clone(), operations[1].id.clone());
+    let at = |h: &mut Harness, id: String| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        crate::scenario::handle_at(&id).map(|p| p.y)
+    };
+    let row = at(&mut h, format!("cam:{second}")).unwrap();
+    let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
+    let quiet = |h: &Harness| all_made(h) && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none());
+    wait_for(&mut h, "the toolpaths", &quiet);
+    let count = at(&mut h, format!("cam:warnings:{first}")).expect("its warnings are counted");
+    let own = at(&mut h, format!("cam:{first}")).unwrap();
+    assert!((count - own).abs() < 1.0, "in the toolpath's own row: {count}, {own}");
+    assert_eq!(at(&mut h, format!("cam:{second}")), Some(row), "nothing moved");
+
+    // One that cuts nothing says why under its row, also while it is made again.
+    let to = |h: &mut Harness, bottom: f64| {
+        let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+        h.app.run("cam.operation.update", json!({"operation": first, "kind": kind})).unwrap();
+    };
+    to(&mut h, 22.0);
+    wait_for(&mut h, "the empty toolpath", &quiet);
+    let under = at(&mut h, format!("cam:{second}")).unwrap();
+    assert!(under > row, "why it cuts nothing is under it: {under}, {row}");
+    to(&mut h, 23.0);
+    assert!(!all_made(&h));
+    for _ in 0..200 {
+        assert_eq!(at(&mut h, format!("cam:{second}")), Some(under));
+        if quiet(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    to(&mut h, 20.5);
+    wait_for(&mut h, "the toolpath again", &quiet);
+    assert_eq!(at(&mut h, format!("cam:{second}")), Some(row), "it cuts again, and the line is gone");
 }
 
 /// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
