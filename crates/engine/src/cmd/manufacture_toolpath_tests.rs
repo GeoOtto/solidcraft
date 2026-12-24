@@ -491,7 +491,7 @@ fn adaptive_from_outside_keeps_off_the_part_below_the_picked_top() {
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     // Verify Vera: the true distance to the plate's outline, sampled every 0.5 mm along each cut.
     let r = 5.0 - 1e-3;
-    let clear = |x: f64, y: f64| (-x).max(x - 60.0).max(0.0).hypot((-y).max(y - 40.0).max(0.0));
+    let clear = |x: f64, y: f64| (-x).max(x - 60.0).max(0.0).det_hypot((-y).max(y - 40.0).max(0.0));
     let mut low = 0;
     let mut at = [f64::NAN; 3];
     for m in moves_of(&mut s, &op) {
@@ -610,25 +610,30 @@ fn a_floor_is_cut_into_only_where_the_bottom_is_set_from_it() {
     assert_eq!(moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), -5.0);
 }
 
-/// From outside needs the stock's size. In stock left by another setup, or a body, the picks
-/// themselves are cleared instead, so there a picked floor holds the cut as from inside: it went
-/// on down into the part (Fern, 2026-12-24).
+/// From outside in stock left by another setup, or given as a body, clears round the part as in a
+/// box, and the picked floor stays: the picks themselves were cleared, down into the part (Fern,
+/// 2026-12-24).
 #[test]
-fn from_outside_stock_of_no_known_size_a_picked_floor_still_holds_the_cut() {
+fn from_outside_carried_or_body_stock_is_cleared_round_the_part_and_the_picked_floor_stays() {
     let (mut s, first) = plate();
     let floor = floor_face(&s);
     run(&mut s, "solid.box", json!({"length": 64, "width": 44, "height": 21, "corner": [-2, -2, 0], "operation": "new", "body_name": "Blank"}));
     for stock in [json!({"kind": "from_setup", "setup": first}), json!({"kind": "body", "body": "Blank"})] {
         let setup =
             run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
-        let mut cut = |outside: bool| -> (f64, usize) {
-            let kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [floor], "passes": passes(20.0, 5.0), "optimal_load": 1.0, "from_outside": outside});
-            let op = add_op(&mut s, &setup, kind);
-            let held = findings_of(&mut s, &op).iter().filter(|(kind, _)| kind == "left_uncut").count();
-            (moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), held)
-        };
-        assert_eq!(cut(true), (15.0, 1), "{stock}");
-        assert_eq!(cut(true), cut(false), "{stock}");
+        let kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [floor], "passes": passes(20.0, 5.0), "optimal_load": 1.0, "from_outside": true});
+        let op = add_op(&mut s, &setup, kind);
+        let moves = moves_of(&mut s, &op);
+        assert_eq!(moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), 5.0, "{stock}");
+        // The 10 mm tool's edge never comes over the 60 x 40 part below its top, between moves too.
+        for w in moves.windows(2) {
+            let (a, b) = (w[0].to, w[1].to);
+            for k in 0..=20 {
+                let [x, y, z] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f64::from(k) / 20.0);
+                let off = (-x).max(x - 60.0).max(0.0).det_hypot((-y).max(y - 40.0).max(0.0));
+                assert!(z > 20.0 - 1e-9 || off > 5.0 - 0.02, "{stock}: {:?} to {:?}", w[0], w[1]);
+            }
+        }
     }
 }
 
