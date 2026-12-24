@@ -4420,7 +4420,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 });
             }
             StrategyChoice::SteepShallow => {
-                if tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown)) {
+                let before = form.stepdown.clone();
+                tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
+                if form.stepdown != before {
                     form.wall_cusp_typed = false;
                 }
                 let rho = round_end(doc, &p, form);
@@ -4436,7 +4438,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 tip(ui, tr!("ui.cam_op_tip_optimal_load"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_optimal_load"), &mut form.optimal_load));
             }
             StrategyChoice::Parallel | StrategyChoice::SteepShallow => {
-                if tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover)) {
+                let before = form.stepover.clone();
+                tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover));
+                if form.stepover != before {
                     form.cusp_typed = false;
                 }
                 let rho = round_end(doc, &p, form);
@@ -4538,8 +4542,10 @@ fn round_end(doc: &Document, p: &Manufacture, form: &OperationForm) -> Option<f6
 }
 
 /// The cusp height row under a 3D finishing spacing, linked both ways: typing the height sets
-/// the spacing that leaves it, typing the spacing shows the height it leaves. A tool with no
-/// round end leaves no cusp: the row says so and takes no typing.
+/// the spacing that leaves it, typing the spacing shows the height it leaves; the one typed last
+/// (`typed`: the height) stays as typed and leads. A box row answers only Enter, so a change is
+/// told by the text: until 2026-12-23 each key typed in the height was put back (George). A tool
+/// with no round end leaves no cusp: the row says so and takes no typing.
 pub(crate) fn cusp_row(doc: &Document, ui: &mut egui::Ui, rho: Option<f64>, spacing: &mut String, cusp: &mut String, typed: &mut bool, which: Cusp) {
     let (label, help) = match which {
         Cusp::Floors => (tr!("ui.cam_op_cusp"), tr!("ui.cam_op_tip_cusp")),
@@ -4551,15 +4557,25 @@ pub(crate) fn cusp_row(doc: &Document, ui: &mut egui::Ui, rho: Option<f64>, spac
         return;
     };
     let read = |text: &str| length_input::eval(doc, text, ValueKind::Length).ok();
-    if *typed {
+    let lead = |cusp: &str, spacing: &mut String| {
         if let Some(s) = read(cusp).and_then(|h| solidcraft_cam_library::cusp::spacing(rho, h)) {
             *spacing = length_input::shown(doc, s);
         }
+    };
+    // Emptied and left: it shows what the spacing leaves again.
+    if *typed && cusp.trim().is_empty() && ui.ctx().memory(|m| m.focused().is_none()) {
+        *typed = false;
+    }
+    if *typed {
+        lead(cusp, spacing);
     } else {
         *cusp = read(spacing).and_then(|s| solidcraft_cam_library::cusp::height(rho, s)).map(|h| length_input::shown(doc, h)).unwrap_or_default();
     }
-    if tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp)) {
+    let before = cusp.clone();
+    tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, cusp));
+    if *cusp != before {
         *typed = true;
+        lead(cusp, spacing);
     }
 }
 
