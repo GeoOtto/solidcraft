@@ -4292,7 +4292,7 @@ fn sure_in_a_plate(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -
     let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
     let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
     let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
-    crate::sure_hits(&run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+    crate::sure_hits(&[], &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
 }
 
 fn plate() -> SetupStockKind {
@@ -4394,7 +4394,7 @@ fn closer_in(stock: SetupStockKind, cell: f64, ops: &[(Toolpath, Tool)]) -> Vec<
     let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock);
     let run = SetupRun { setup: &s, operations: ops.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
     let asked = ops.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
-    crate::sure_hits_closer(&run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
+    crate::sure_hits_closer(&[], &run, &[], cell, 0.025, &asked, &|| false).unwrap().unwrap()
 }
 
 #[test]
@@ -4455,6 +4455,61 @@ fn nothing_is_sure_past_an_operation_that_turns_or_on_another_setups_stock() {
     assert!(sure_in_a_plate(plate(), 1.0, &[(turn, tool.clone()), (into(), tool.clone())]).is_empty());
     let from = SetupStockKind::FromSetup { setup: "op0".into(), cuts: Vec::new() };
     assert!(sure_in_a_plate(from, 1.0, &[(into(), tool)]).is_empty());
+}
+
+/// The sure hits of a setup on the plate turned over, `after`, whose stock is what `before` left
+/// of the plate less `cuts`: by the closer look too.
+fn sure_turned_over(before: &[(Toolpath, Tool)], cuts: Vec<solidcraft_cam_model::SawCut>, after: &(Toolpath, Tool)) -> usize {
+    let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, plate());
+    let second = setup("op2", [0.0, 40.0, -10.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], SetupStockKind::FromSetup { setup: "op1".into(), cuts });
+    let earlier = SetupRun { setup: &first, operations: before.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+    let after = std::slice::from_ref(after);
+    let run = SetupRun { setup: &second, operations: after.iter().map(|(toolpath, tool)| OperationRun { toolpath, tool }).collect() };
+    let asked = after.iter().map(|(t, _)| (t.operation.clone(), (0..t.moves.len()).collect())).collect();
+    let seen = crate::sure_hits(std::slice::from_ref(&earlier), &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap();
+    let closer = crate::sure_hits_closer(std::slice::from_ref(&earlier), &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap();
+    assert_eq!(seen.len(), closer.len(), "{seen:?} {closer:?}");
+    // Without the setup it comes from nothing is known.
+    assert!(crate::sure_hits(&[], &run, &[], 2.0, 0.025, &asked, &|| false).unwrap().unwrap().is_empty());
+    seen.len()
+}
+
+#[test]
+fn what_the_setup_before_left_for_certain_is_sure_and_all_it_may_have_taken_is_not() {
+    // Verify Vera (2026-12-24): stock from the setup before had no second look.
+    let thin = flat(6.0);
+    // From below, 8 mm in, at `x` along the middle.
+    let into = |x: f64| (named("into", vec![rapid([x, 20.0, 5.0]), rapid([x, 20.0, -8.0])]), thin.clone());
+    let through = |x: f64, z: f64| named("through", vec![rapid([x, -40.0, 50.0]), rapid([x, -40.0, z]), line([x, 80.0, z]), rapid([x, 80.0, 50.0])]);
+    let slot = [(through(50.0, -12.0), flat(10.0))];
+    assert_eq!(sure_turned_over(&slot, vec![], &into(20.0)), 1, "into what was never cut");
+    assert_eq!(sure_turned_over(&slot, vec![], &into(50.0)), 0, "down the slot");
+    assert_eq!(sure_turned_over(&slot, vec![], &into(57.5)), 1, "half a mm into its side");
+    // A rapid of that setup through the stock may have taken it.
+    let mut fast = through(20.0, -12.0);
+    for m in &mut fast.moves {
+        m.kind = MoveKind::Rapid;
+    }
+    assert_eq!(sure_turned_over(&[(fast, flat(10.0))], vec![], &into(20.0)), 0, "where a rapid passed");
+    // So may the holder: 30 mm across, 20 above the tip, low enough to pass the whole plate.
+    let mut held = flat(10.0);
+    let low = held.overall_length + 12.0;
+    held.holder = Some(solidcraft_cam_model::Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![solidcraft_cam_model::HolderSegment { height: 40.0, lower_diameter: 30.0, upper_diameter: 30.0 }],
+    });
+    assert_eq!(sure_turned_over(&[(through(50.0, -low), held)], vec![], &into(60.0)), 0, "where the holder passed");
+    assert_eq!(sure_turned_over(&[(through(50.0, -low), flat(10.0))], vec![], &into(60.0)), 1, "and not without it");
+    // Sawn off at x 70, blade and all.
+    let saw = || vec![solidcraft_cam_model::SawCut { point: [70.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], note: String::new() }];
+    assert_eq!(sure_turned_over(&slot, saw(), &into(80.0)), 0, "the offcut");
+    assert_eq!(sure_turned_over(&slot, saw(), &into(71.0)), 0, "the blade's own side");
+    assert_eq!(sure_turned_over(&slot, saw(), &into(20.0)), 1);
+    // A toolpath that turns the tool, or with a move that can't be followed, ends it.
+    let mut turn = through(50.0, -12.0);
+    turn.moves[2].axis = [0.0, 0.6, 0.8];
+    assert_eq!(sure_turned_over(&[(turn, flat(10.0))], vec![], &into(20.0)), 0);
 }
 
 /// Tilted work planes on the plate, each with a slot along X its tool can cut: leaning 30° each
@@ -4691,7 +4746,7 @@ fn a_shank_pushed_into_a_wall_the_level_above_left_proud_is_no_cut_skin() {
         assert!(shank_hits(r).iter().any(|e| e.move_index == 9 && !e.within_erosion), "wall at {y}: {:?}", r.events);
         // With wide ones the closer look is certain of it.
         let asked = std::collections::BTreeMap::from([("proud".to_string(), std::collections::BTreeSet::from([9]))]);
-        let seen = crate::sure_hits_closer(&run(), &bodies, 1.0, 0.025, &asked, &|| false).unwrap().unwrap();
+        let seen = crate::sure_hits_closer(&[], &run(), &bodies, 1.0, 0.025, &asked, &|| false).unwrap().unwrap();
         assert!(seen.iter().any(|(_, events)| events.iter().any(|e| e.move_index == 9)), "wall at {y}: {seen:?}");
     }
 }

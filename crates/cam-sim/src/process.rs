@@ -585,14 +585,18 @@ impl Obstacle for Grown<'_> {
 /// Its depth is how much material the tool meets along the stock's Z on the deepest column.
 ///
 /// Only what can be certain is answered, by operation in program order; the rest is left as the
-/// Conservative run has it. Nothing is answered for a setup that starts from an earlier setup's
-/// stock, nor below the top of a dovetail tenon, and the run ends at the first operation that turns
+/// Conservative run has it. A setup that starts from an earlier setup's stock is given the setups
+/// it comes from in `earlier`, first to run first, with every operation of theirs that cuts
+/// ([`take_earlier`]): they are taken out of the first one's own stock, in its own frame, so
+/// nothing is read off a grid twice. Nothing is answered without them, nor below the top of a dovetail tenon, and the run ends at the first operation that turns
 /// the tool while it cuts (that cut is sampled, which can leave material the tool really took; one
-/// that only stands tilted is cut exactly) or that cannot be simulated, and at the first move that could not be followed. `None` when `cancel` answered.
+/// that only stands tilted is cut exactly) or that cannot be simulated, and at the first move that
+/// could not be followed. `None` when `cancel` answered.
 ///
 /// # Errors
 /// [`SimError`] for a stock that cannot be made at `cell`, or an `inside` that is not a length.
 pub fn sure_hits(
+    earlier: &[SetupRun<'_>],
     setup: &SetupRun<'_>,
     bodies: &[(&str, &(dyn Obstacle + Sync))],
     cell: f64,
@@ -600,8 +604,8 @@ pub fn sure_hits(
     asked: &BTreeMap<String, BTreeSet<usize>>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<SureHits>, SimError> {
-    let Some(from) = certain_stock(setup.setup) else { return Ok(Some(Vec::new())) };
-    sure_hits_in(setup, &from, bodies, cell, inside, asked, None, cancel)
+    let Some(from) = first_stock(earlier, setup) else { return Ok(Some(Vec::new())) };
+    sure_hits_in(earlier, setup, &from, bodies, cell, inside, asked, None, cancel)
 }
 
 /// Each operation's hits that are certain, by operation in program order.
@@ -629,6 +633,7 @@ const CLOSER_WINDOWS: usize = 8;
 /// # Errors
 /// [`SimError`] for an `inside` that is not a length or a setup that is no frame.
 pub fn sure_hits_closer(
+    earlier: &[SetupRun<'_>],
     setup: &SetupRun<'_>,
     bodies: &[(&str, &(dyn Obstacle + Sync))],
     cell: f64,
@@ -638,9 +643,9 @@ pub fn sure_hits_closer(
 ) -> Result<Option<SureHits>, SimError> {
     crate::finite("inside", inside)?;
     let mut found: BTreeMap<&str, Vec<SimEvent>> = BTreeMap::new();
-    let Some(from) = certain_stock(setup.setup) else { return Ok(Some(Vec::new())) };
+    let Some(from) = first_stock(earlier, setup) else { return Ok(Some(Vec::new())) };
     for (window, closer) in closer_windows(setup, &from, bodies, cell, asked)? {
-        let hits = match sure_hits_in(setup, &from, bodies, closer, inside, asked, Some(&window), cancel) {
+        let hits = match sure_hits_in(earlier, setup, &from, bodies, closer, inside, asked, Some(&window), cancel) {
             Ok(Some(hits)) => hits,
             Ok(None) => return Ok(None),
             Err(_) => continue,
@@ -787,9 +792,71 @@ fn certain_stock(setup: &Setup) -> Option<Setup> {
     Some(from)
 }
 
+/// The stock the chain `earlier` then `setup` starts from ([`certain_stock`]); `None` too where
+/// the setups are not each made from the one before.
+fn first_stock(earlier: &[SetupRun<'_>], setup: &SetupRun<'_>) -> Option<Setup> {
+    let after = earlier.iter().skip(1).chain([setup]);
+    let linked = earlier.iter().zip(after).all(|(a, b)| matches!(&b.setup.stock, Stock::FromSetup { setup, .. } if *setup == a.setup.id));
+    let first = earlier.first().unwrap_or(setup);
+    if linked { certain_stock(first.setup) } else { None }
+}
+
+/// The most columns the moves of the earlier setups may pass over ([`DexelStock::columns_passed`])
+/// for one look: a long job's "may touch" lines then stay as they are.
+const MOST_EARLIER_WORK: f64 = 2e9;
+
+/// How many of their moves are taken out between asking to stop.
+const EARLIER_BATCH: usize = 4096;
+
+/// The width of a saw blade, mm (1/8 in), taken off what is kept beside a saw cut: the side of its
+/// line the blade ran on is not known.
+const SAW_KERF: f64 = 3.175;
+
+/// Takes out of `stock` (of a [`Window`] or whole) all that the setups `earlier` may have, and the
+/// saw cuts on the way to `setup` (Verify Vera, 2026-12-24: every doubt counts as cut away): the
+/// whole tool on every move, rapids too. `false` where that is not known (a toolpath that turns
+/// the tool or can't be followed whole), is too much work ([`MOST_EARLIER_WORK`]) or was stopped:
+/// then nothing is certain.
+fn take_earlier(earlier: &[SetupRun<'_>], setup: &SetupRun<'_>, stock: &mut InProcessStock, cancel: &dyn Fn() -> bool) -> bool {
+    let after = earlier.iter().skip(1).chain([setup]);
+    let mut work = 0.0;
+    for (run, next) in earlier.iter().zip(after) {
+        for op in &run.operations {
+            if cancel() {
+                return false;
+            }
+            let Ok(tp) = into_stock(op.toolpath, &run.setup.wcs, &stock.frame) else { return false };
+            let Ok(cutter) = Cutter::from_tool(op.tool) else { return false };
+            let Ok((spans, left_out)) = spans_through(&tp, None, SimOptions::default().chord_tol) else { return false };
+            work += stock.dexels.columns_passed(&cutter, &spans);
+            if !left_out.is_empty() || !(work <= MOST_EARLIER_WORK) {
+                return false;
+            }
+            for some in spans.chunks(EARLIER_BATCH) {
+                if cancel() || !stock.dexels.take_all(&cutter, some) {
+                    return false;
+                }
+            }
+        }
+        let Stock::FromSetup { cuts, .. } = &next.setup.stock else { return false };
+        let back = stock.frame.inverse();
+        for c in cuts {
+            let n = back.vector(Vec3::new(c.normal[0], c.normal[1], c.normal[2]));
+            let Some(u) = n.normalized() else { return false };
+            // The cells it leaves whole for the sides it only touches are taken too.
+            let p = back.point(Vec3::new(c.point[0], c.point[1], c.point[2])) - u * (SAW_KERF + 2.0 * stock.dexels.cell());
+            if stock.dexels.saw_cut(p, u).is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// [`sure_hits`] on the stock `from` ([`certain_stock`]), of a [`Window`] of it alone.
 #[allow(clippy::too_many_arguments)]
 fn sure_hits_in(
+    earlier: &[SetupRun<'_>],
     setup: &SetupRun<'_>,
     from: &Setup,
     bodies: &[(&str, &(dyn Obstacle + Sync))],
@@ -806,6 +873,9 @@ fn sure_hits_in(
     };
     let options = ProcessOptions { cell: Some(cell), ..ProcessOptions::default() };
     let Some(mut stock) = start_stock_in(from, &|_| None, bodies, &options, window, cancel)? else { return Ok(None) };
+    if !take_earlier(earlier, setup, &mut stock, cancel) {
+        return Ok(if cancel() { None } else { Some(out) });
+    }
     let none = BTreeSet::new();
     for op in setup.operations.iter().take(last + 1) {
         if cancel() {
