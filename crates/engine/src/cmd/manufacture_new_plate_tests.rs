@@ -117,6 +117,15 @@ fn a_plate_for_one_design_is_in_the_library_only_once_it_is_saved_there() {
     assert_eq!((read.bodies.len(), read.bodies[0].name.as_str()), (1, BODY));
     assert!((read.bodies[0].body.volume_at(0.0).unwrap() - whole).abs() < 1e-3);
 
+    // It has no file to look for in the library's folder, and its sizes are its name.
+    let its = |def: &FixtureDef| json!([{"id": "p", "def": def, "config": {"name": ""}, "at": {"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}}]);
+    let u: Vec<solidcraft_doc::manufacture::model::FixtureUse> = serde_json::from_value(its(&def)).unwrap();
+    assert_eq!(super::super::manufacture_fixture_files::model_paths(&u[0]).count(), 0);
+    let longer = s.execute("cam.fixtures.new_plate", &json!({"folder": folder, "name": "Ring plate", "length": 9.0 * IN, "width": 6.0 * IN, "thickness": 1.5 * IN, "in_design": true})).unwrap();
+    let longer: Vec<solidcraft_doc::manufacture::model::FixtureUse> = serde_json::from_value(its(&serde_json::from_value(longer["fixture"].clone()).unwrap())).unwrap();
+    let key = super::super::manufacture_fixture_piece::uses_text;
+    assert_ne!(key(&u), key(&longer), "another size puts a toolpath out of date");
+
     let kept = s.execute("cam.fixtures.plate_to_library", &json!({"folder": folder, "fixture": def})).unwrap();
     let kept: FixtureDef = serde_json::from_value(kept["fixture"].clone()).unwrap();
     assert!(!only_in_design(&kept) && dir.path().join(&kept.model.path).is_file());

@@ -325,7 +325,7 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
             // The fixture's model, and a fitted jaw set's own file.
             let fitted = placed.fixtures.iter().find(|f| f.id == u.use_id()).and_then(|f| f.jaw_set.as_ref());
             let own = fitted.and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n)).and_then(|j| j.model.as_ref());
-            let files = std::iter::once(&u.def.model).chain(own).filter(|m| !super::manufacture_fixture_piece::is_in_design(m));
+            let files = std::iter::once(&u.def.model).chain(own).filter(|m| super::manufacture_new_plate::is_a_file(m));
             for m in files {
                 match model_hash(dir, &m.path) {
                     Err(_) => findings.push(SetupFinding::ModelMissing { fixture: u.use_id().to_string(), path: m.path.clone() }),

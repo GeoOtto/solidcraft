@@ -85,6 +85,12 @@ pub(super) fn is_recipe(model: &ModelRef) -> bool {
     model.path.starts_with(IN_DESIGN_ONLY)
 }
 
+/// Whether `model` is a file of the library's folder: not a component of the design, nor a plate made
+/// from its sizes.
+pub(super) fn is_a_file(model: &ModelRef) -> bool {
+    !is_recipe(model) && !super::manufacture_fixture_piece::is_in_design(model)
+}
+
 /// The STEP text of a plate that is only in the design, from its model's path ([`recipe`]).
 pub(super) fn text_from(model: &ModelRef) -> std::result::Result<String, String> {
     let words = || format!("{:?} is not a new plate's sizes", model.path);

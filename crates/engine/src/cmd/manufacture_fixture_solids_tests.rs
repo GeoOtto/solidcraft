@@ -595,10 +595,10 @@ fn a_jaw_nut_that_reaches_into_a_soft_jaw_leaves_the_vise_checked() {
     let dir = folder();
     let jaws = write_jaws(dir.path());
     let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
-    let with_nut = |height: i32| {
+    let with_nut = |height: i32, bed: i32, up: f64| {
         let mut s = Session::default();
         for (name, corner, size) in [
-            ("Body", [-60, -40, 0], [120, 130, 40]),
+            ("Body", [-60, -40, 0], [120, 130, bed]),
             ("Fixed", [-60, -20, 50], [120, 20, 40]),
             ("Moving", [-60, 50, 50], [120, 20, 40]),
             // Its top 1 mm is in the fixed jaw.
@@ -609,15 +609,18 @@ fn a_jaw_nut_that_reaches_into_a_soft_jaw_leaves_the_vise_checked() {
         }
         let path = dir.path().join("vise.step");
         run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
-        let mut def = vise_with_soft_jaws(&sha256_hex(&std::fs::read(&path).unwrap()), &jaws, 50.0, &["Fixed", "Moving"]);
+        let mut def = vise_with_soft_jaws(&sha256_hex(&std::fs::read(&path).unwrap()), &jaws, up, &["Fixed", "Moving"]);
         def.parts[0].bodies.push("Nut".into());
         fixture_solids(&setup(stock.clone(), def, soft()), Some(dir.path()), None, &|| false).unwrap()
     };
-    let deep = with_nut(10);
+    let deep = with_nut(10, 40, 50.0);
     assert!(deep.solids.is_empty() && deep.unchecked[0].reason.contains("sits inside fixture body \"Nut\""), "{:?}", deep.unchecked);
-    let checked = with_nut(150);
+    let checked = with_nut(150, 40, 50.0);
     assert!(checked.unchecked.is_empty(), "{:?}", checked.unchecked);
     assert!(checked.solids.iter().any(|b| b.body == "Nut") && checked.solids.iter().any(|b| b.body == "Soft fixed"));
+    // Jaws .2 mm down in the bed, less than 1% of theirs, stand in the wrong place, nut or no nut.
+    let sunk = with_nut(150, 50, 49.8);
+    assert!(sunk.solids.is_empty() && sunk.unchecked[0].reason.contains("sits inside fixture body \"Body\""), "{:?}", sunk.unchecked);
 }
 
 #[test]

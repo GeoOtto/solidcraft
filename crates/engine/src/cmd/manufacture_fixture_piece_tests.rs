@@ -334,6 +334,12 @@ fn a_plate_only_in_the_design_is_checked_and_goes_to_the_library_as_it_is_there(
         assert!(!now.findings.iter().any(|f| matches!(f, SetupFinding::PieceEdited { .. })));
     }
     let full = volume(&checked(&s, &setup, None).0);
+    // Without its component, as when that couldn't be made, no file of it is looked for either.
+    let mut bare = Session { cam_fixture_folder: s.cam_fixture_folder.clone(), ..Session::default() };
+    bare.set_doc((*s.doc).clone());
+    super::super::manufacture::manufacture(&mut bare).setup_mut(&setup).unwrap().workholding[0].piece = None;
+    let placed = run(&mut bare, "cam.setup.placement", json!({"setup": setup, "folder": folder}));
+    assert_eq!(placed["findings"], json!([]), "{placed}");
     cut_a_corner(&mut s, id);
     let kept = run(&mut s, "cam.fixtures.plate_to_library", json!({"folder": folder, "fixture": def, "component": id}));
     let new: FixtureDef = serde_json::from_value(kept["fixture"].clone()).unwrap();

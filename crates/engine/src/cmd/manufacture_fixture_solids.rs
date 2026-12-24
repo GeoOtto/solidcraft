@@ -468,9 +468,10 @@ pub const JAW_VERSION_GAP: f64 = 0.5;
 /// mm³ (Verify Vera).
 pub const JAW_VERSION_OVERLAP: f64 = 0.1;
 
-/// How much of the smaller of the two a jaw version's plate and a fixture body may have in common
-/// and the plate still be in its place: a jaw nut that reaches into the plate's slot. Both are then
-/// checked, so nothing of the vise is left out.
+/// How much of a jaw nut may be in the plate and the plate still be in its place: it reaches into
+/// the plate's slot. Both are then checked, so nothing of the vise is left out. Only a body smaller
+/// than the plate counts as a nut: against the bed or a jaw carrier a plate this far in stands in
+/// the wrong place (Verify Vera, 2026-12-24).
 pub const JAW_VERSION_NUT: f64 = 0.01;
 
 /// A jaw version from its own file sits where the plates it replaces sit: in the fixture model's
@@ -541,8 +542,8 @@ pub(crate) fn jaw_version_fits(
             if v <= JAW_VERSION_OVERLAP {
                 continue;
             }
-            let smaller = plate.volume_at(0.0).zip(other.body.volume_at(0.0)).map(|(a, b)| a.min(b));
-            if smaller.is_none_or(|all| v > JAW_VERSION_NUT * all) {
+            let nut = plate.volume_at(0.0).zip(other.body.volume_at(0.0)).filter(|(plate, body)| body < plate).map(|(_, body)| body);
+            if nut.is_none_or(|all| v > JAW_VERSION_NUT * all) {
                 return Err(format!(
                     "its {name} jaws' body {b:?} sits inside fixture body {:?} ({v:.1} mm³ in common): name it in the set's `replaces`, or check the set's place",
                     other.name
