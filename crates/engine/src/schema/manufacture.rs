@@ -252,6 +252,10 @@ pub struct SetupUpdateParams {
     /// tool's own speeds or the built-in ones, marked so; a changed machine alone changes none.
     #[serde(default)]
     pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that keeps it read beside its window. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -355,6 +359,10 @@ pub struct OperationCreateParams {
     /// built-in ones, marked so.
     #[serde(default)]
     pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// With `feeds_folder`: values given in this call that nobody typed (a form's own starting
     /// steps), so the table may fill them too.
     #[serde(default)]
@@ -430,6 +438,10 @@ pub struct OperationUpdateParams {
     /// built-in ones, marked so.
     #[serde(default)]
     pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// With `feeds_folder`: values to take from the shop's table again, typed or not.
     #[serde(default)]
     pub fill: Vec<FillField>,

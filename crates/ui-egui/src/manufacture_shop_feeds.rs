@@ -232,7 +232,7 @@ struct Waiting {
 const SAY_READING: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// How long the form waits for the shared drive before it fills in without it.
-const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(3);
+pub(crate) const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How often a folder that can't be reached is tried again while the form is open.
 const TRY_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
@@ -290,7 +290,8 @@ impl Held {
 }
 
 /// Whether the shop's folder can be reached, asked beside the window while a form that will use it
-/// on OK is open, so a drive that hangs never holds the window.
+/// on OK is open. The same look reads its speeds and feeds when they changed, so OK fills from that
+/// reading (`feeds_folder_as_read`) and a slow or hanging drive never holds the window.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reach {
     folder: String,
@@ -318,10 +319,10 @@ impl Reach {
             }
         } else if since.is_none_or(|t| t > TRY_AGAIN) {
             self.asked = Some(web_time::Instant::now());
-            let path = std::path::PathBuf::from(folder);
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(ctx) = ctx.cloned() {
-                self.waiting = beside(&ctx, move || path.is_dir());
+                let folder = folder.to_owned();
+                self.waiting = beside(&ctx, move || solidcraft_engine::cmd::keep_shop_feeds(&folder));
                 if self.waiting.is_none() {
                     self.there = None;
                 }
@@ -329,7 +330,7 @@ impl Reach {
             }
             #[cfg(target_arch = "wasm32")]
             let _ = ctx;
-            self.there = Some(path.is_dir());
+            self.there = Some(solidcraft_engine::cmd::keep_shop_feeds(folder));
         }
         self.there != Some(true)
     }
