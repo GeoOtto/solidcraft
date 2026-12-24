@@ -113,13 +113,13 @@ pub(crate) fn generate_3d(
     };
     // Said on the toolpath: what was asked for and done another way.
     let mut asked: Vec<String> = Vec::new();
-    let (part, facets, mut used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
+    let (part, facets, bodies) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance)?;
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
-    // The faces Flow or Blend follows, whichever surface groups they are in, and the passes' band
-    // narrowed to their heights.
-    let follow = if is_flow { flow_faces(st, setup, &used, faces, &exact)? } else { Vec::new() };
-    let narrowed = if is_flow { band_of(&exact, &follow, passes, surfaces, tool, tolerance) } else { None };
+    // The faces Flow or Blend follows, whichever surface groups they are in, and how low the tip
+    // need go for them.
+    let (follow, unread) = if is_flow { flow_faces(st, setup, &bodies, faces, &exact)? } else { (Vec::new(), 0) };
+    let narrowed = if is_flow { narrowed_floor(&exact, &follow, passes, surfaces, tool, tolerance) } else { None };
     let passes = narrowed.as_ref().unwrap_or(passes);
     let part: &dyn Surface = match &facets {
         Ok((mixed, bare, named, gap)) => {
@@ -170,6 +170,8 @@ pub(crate) fn generate_3d(
     // The bodies the ceiling read (fixture bodies, a body stock) are what the toolpath was made
     // from too: a raised fixture makes it again (Verify Vera on #365).
     let ceiling = setup_ceiling(st, setups, setup, &frame)?;
+    // `bodies` stays as it was read: the faces are numbered by its order (Verify Vera on #755).
+    let mut used = bodies.clone();
     used.extend(ceiling.read.iter().cloned());
     used.sort();
     used.dedup();
@@ -225,7 +227,7 @@ pub(crate) fn generate_3d(
             }
             let cutters = cutters_for(&stack, &follow, &exact)?;
             let frame_in = SurfaceFrame::new(frame.origin, frame.x, frame.z).map_err(|e| e.to_string())?;
-            let guide = guide_facets(st, &used, &follow, &frame_in, FACET_SHARE * tolerance)?;
+            let guide = guide_facets(st, &bodies, &follow, &frame_in, FACET_SHARE * tolerance)?;
             let between = match curves {
                 Some(c) => Some([
                     guide_curve(st, setup, &c.start, "start", &frame_in, FACET_SHARE * tolerance)?,
@@ -253,8 +255,8 @@ pub(crate) fn generate_3d(
                 smoothing: Some(smoothing),
             };
             let got = blend::blend(part, &guide, &stack, &cutters, &s, stop).map_err(|e| e.to_string())?;
-            if follow.len() < faces.len() {
-                asked.push(format!("{} of the faces picked for Blend could not be read and were left out", faces.len() - follow.len()));
+            if unread > 0 {
+                asked.push(format!("{unread} of the faces picked for Blend could not be read and were left out"));
             }
             if cusp.is_some() && !cutters.round() {
                 asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
@@ -286,8 +288,8 @@ pub(crate) fn generate_3d(
                 smoothing: Some(smoothing),
             };
             let got = flow::flow(part, &exact, &follow, &stack, &cutters, &s, stop).map_err(|e| e.to_string())?;
-            if follow.len() < faces.len() {
-                asked.push(format!("{} of the faces picked for Flow could not be read and were left out", faces.len() - follow.len()));
+            if unread > 0 {
+                asked.push(format!("{unread} of the faces picked for Flow could not be read and were left out"));
             }
             if cusp.is_some() && !cutters.round() {
                 asked.push("The scallop height could not set the spacing for this tool: the typed stepover was used".to_string());
@@ -352,13 +354,14 @@ pub(crate) fn generate_3d(
 }
 
 /// The faces named by `faces` as Flow follows them: numbered as [`read_part`] numbers them (the
-/// bodies `used` in order, each one's faces in order), with the side the material is not on.
-/// A face `part` could not read is left out.
-fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String], part: &Part3d) -> Result<Vec<FlowFace>, String> {
-    let mut starts = Vec::with_capacity(used.len());
-    let mut records = Vec::with_capacity(used.len());
+/// `bodies` in order, each one's faces in order), with the side the material is not on.
+/// With them, how many of `faces` were left out because `part` could not read them; a face named
+/// twice is followed once and is not one of those.
+fn flow_faces(st: &ModelState, setup: &Setup, bodies: &[String], faces: &[String], part: &Part3d) -> Result<(Vec<FlowFace>, usize), String> {
+    let mut starts = Vec::with_capacity(bodies.len());
+    let mut records = Vec::with_capacity(bodies.len());
     let mut count = 0;
-    for name in used {
+    for name in bodies {
         let b = st.body(name).ok_or_else(|| format!("the part body {name:?} is not in the design"))?;
         starts.push((name.as_str(), count));
         count += b.body.record().faces.len();
@@ -366,14 +369,19 @@ fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String],
     }
     let outward = flow::outward_faces(&records);
     let mut out: Vec<FlowFace> = Vec::with_capacity(faces.len());
+    let mut unread = 0;
     for reference in faces {
         let (b, own) = locate(st, &setup.part_bodies, reference, RefKind::Face)?;
-        let Some(face) = starts.iter().find(|(n, _)| *n == b.name).map(|(_, start)| start + own) else { continue };
-        if part.patches.iter().any(|p| p.face == face) && !out.iter().any(|f| f.face == face) {
+        let face = starts.iter().find(|(n, _)| *n == b.name).map(|(_, start)| start + own);
+        let Some(face) = face.filter(|face| part.patches.iter().any(|p| p.face == *face)) else {
+            unread += 1;
+            continue;
+        };
+        if !out.iter().any(|f| f.face == face) {
             out.push(FlowFace { face, outward: outward.get(face).copied().unwrap_or(true) });
         }
     }
-    Ok(out)
+    Ok((out, unread))
 }
 
 /// The tool's round end as it meets each face of `follow`: a face in a surface group of its own
@@ -386,10 +394,10 @@ fn cutters_for(stack: &Stack, follow: &[FlowFace], part: &Part3d) -> Result<Cutt
 
 /// The facets of the faces `follow` names (numbered as [`flow_faces`] does), for Blend: each corner
 /// with its face's outward normal, no further than `bound` off the true faces.
-fn guide_facets(st: &ModelState, used: &[String], follow: &[FlowFace], frame: &SurfaceFrame, bound: f64) -> Result<Vec<blend::GuideFacet>, String> {
+fn guide_facets(st: &ModelState, bodies: &[String], follow: &[FlowFace], frame: &SurfaceFrame, bound: f64) -> Result<Vec<blend::GuideFacet>, String> {
     let mut out = Vec::new();
     let mut base = 0;
-    for name in used {
+    for name in bodies {
         let b = st.body(name).ok_or_else(|| format!("the part body {name:?} is not in the design"))?;
         let faces = b.body.record().faces.len();
         if follow.iter().any(|f| f.face >= base && f.face < base + faces) {
@@ -439,11 +447,11 @@ fn guide_curve(st: &ModelState, setup: &Setup, edges: &[String], which: &str, fr
         .collect()
 }
 
-/// `passes` between the heights of the faces `follow` names, as Flow and Blend need them: the
-/// tool's tip stands no higher than the faces' top and the stock left on it, and no more than a
-/// tool width under their lowest point (a round or pointed end touches above its tip). `None`
-/// when none of the faces has a height to read.
-fn band_of(part: &Part3d, follow: &[FlowFace], passes: &Passes, surfaces: &[SurfaceGroup], tool: &Tool, tolerance: f64) -> Option<Passes> {
+/// `passes` with the bottom raised to where the faces `follow` names need it: the tool's tip goes no
+/// more than a tool width, and the stock left on them, under their lowest point (a round or pointed
+/// end touches above its tip). A typed bottom above that is kept. Flow and Blend read no top: the
+/// passes ride on the faces. `None` when none of the faces has a height to read.
+fn narrowed_floor(part: &Part3d, follow: &[FlowFace], passes: &Passes, surfaces: &[SurfaceGroup], tool: &Tool, tolerance: f64) -> Option<Passes> {
     let picked = || part.patches.iter().filter(|q| follow.iter().any(|f| f.face == q.face));
     let b = picked().map(|q| q.bounds).reduce(|a, b| a.union(&b))?;
     // A face in a surface group keeps that group's stock.
@@ -452,7 +460,7 @@ fn band_of(part: &Part3d, follow: &[FlowFace], passes: &Passes, surfaces: &[Surf
         SurfaceRole::Avoid { clearance: up } | SurfaceRole::Ride { offset: up } => most.max(up),
     });
     let reach = tool.diameter + on_top + tolerance;
-    Some(Passes { top: passes.top.min(b.max[2] + on_top + tolerance), bottom: passes.bottom.max(b.min[2] - reach), ..passes.clone() })
+    Some(Passes { bottom: passes.bottom.max(b.min[2] - reach), ..passes.clone() })
 }
 
 /// The part's faces in the toolpath's frame, each in its surface group (0 for the part's own, `g`

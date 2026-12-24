@@ -577,18 +577,7 @@ fn the_stock_left_on_a_big_plate_is_read_at_a_fine_tolerance() {
 #[test]
 fn flow_follows_the_picked_face_and_nothing_else() {
     let (mut s, setup) = boss();
-    let faces = boss_faces(&s);
-    let top: Vec<String> = {
-        let st = s.world_state().unwrap();
-        faces
-            .into_iter()
-            .filter(|f| {
-                let (b, i) = locate(&st, &["Part".to_string()], f, RefKind::Face).unwrap();
-                matches!(solidcraft_kernel::face_surface(&b.body, i), Some(FaceSurface::Plane { normal, .. }) if normal.z.abs() > 0.99)
-            })
-            .collect()
-    };
-    assert_eq!(top.len(), 1);
+    let top = [level_face(&s, 20.0)];
     let passes = json!({"top": 21.0, "bottom": 11.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
                         "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
     let kind = |faces: &[String], along: &str| json!({"kind": "three_axis", "strategy": "flow3d", "faces": faces, "tolerance": 0.01, "along": along, "direction": "both", "passes": passes.clone()});
@@ -622,14 +611,7 @@ fn flow_and_blend_cut_a_picked_face_that_a_group_keeps_more_stock_on() {
         small[k] = v;
     }
     run(&mut s, "cam.tools.add", json!({"tools": [small]}));
-    let level = |z: f64| -> String {
-        let st = s.world_state().unwrap();
-        let b = st.body("Part").unwrap();
-        let names = solidcraft_doc::naming::face_names(b);
-        let at = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z.abs() > 0.99 && (point.z - z).abs() < 1e-9);
-        format_geometry_ref("Part", &names[(0..names.len()).find(at).unwrap()])
-    };
-    let (top, plate) = (level(20.0), level(10.0));
+    let (top, plate) = (level_face(&s, 20.0), level_face(&s, 10.0));
     // The typed top is the boss's own: a group's stock on it still gets cut.
     let passes = json!({"top": 20.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
                         "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
@@ -669,22 +651,8 @@ fn flow_and_blend_cut_a_picked_face_that_a_group_keeps_more_stock_on() {
 #[test]
 fn blend_between_two_picked_edges_runs_from_one_to_the_other() {
     let (mut s, setup) = boss();
-    let top = {
-        let st = s.world_state().unwrap();
-        let b = st.body("Part").unwrap();
-        let names = solidcraft_doc::naming::face_names(b);
-        let at = |i: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *i), Some(FaceSurface::Plane { normal, point }) if normal.z.abs() > 0.99 && (point.z - 20.0).abs() < 1e-9);
-        format_geometry_ref("Part", &names[(0..names.len()).find(at).unwrap()])
-    };
-    let edge = |x: f64| -> String {
-        let st = s.world_state().unwrap();
-        let b = st.body("Part").unwrap();
-        let names = solidcraft_doc::naming::edge_names(b);
-        let all = b.body.edge_faces_and_points();
-        let i = all.iter().position(|(_, on)| on.len() >= 2 && on.iter().all(|p| (p.x - x).abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9)).unwrap();
-        format_geometry_ref("Part", &names[i])
-    };
-    let (low, high) = (edge(15.0), edge(25.0));
+    let top = level_face(&s, 20.0);
+    let (low, high) = (edge_at(&s, 15.0, 20.0), edge_at(&s, 25.0, 20.0));
     let passes = json!({"top": 20.0, "bottom": 0.0, "stepdown": 1.0, "stepover": 1.0, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
                         "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
     let mut across = Vec::new();
@@ -785,4 +753,48 @@ fn blend_carried_on_past_the_edge_never_cuts_into_a_second_body() {
     }
     let low = cuts.iter().filter(|p| p[2] < 20.02).map(|p| p[0]).fold(f64::INFINITY, f64::min);
     assert!(low < 15.0 - 2.5, "the passes carry on past the free side, to x = {low}");
+}
+
+/// The picked faces stay the ones followed whatever else the setup reads and in whatever order its
+/// bodies are listed (Verify Vera on #755): a fixture whose name sorts before the part's, and a
+/// second part body listed out of name order, both low and well clear of the boss, change no move.
+/// A face picked twice is followed once and isn't called unread.
+#[test]
+fn flow_and_blend_follow_the_picked_face_whatever_the_other_bodies_are_called() {
+    let (mut s, setup) = boss();
+    run(&mut s, "solid.box", json!({"length": 5, "width": 40, "height": 5, "corner": [80, 0, 0], "operation": "new", "body_name": "Aux"}));
+    let top = level_face(&s, 20.0);
+    let extended = blend(&top, json!({"extension": 1.0}));
+    let mut flow = blend(&top, json!({"strategy": "flow3d"}));
+    flow["faces"] = json!([top, top]);
+    for kind in [extended, flow] {
+        let op = add_op(&mut s, &setup, kind);
+        let moves = |s: &mut Session, parts: Value, fixtures: Value| {
+            // Refused when the setup already has these bodies: there is nothing to change then.
+            let _ = s.execute("cam.setup.update", &json!({"setup": setup, "part_bodies": parts, "fixture_bodies": fixtures}));
+            let is = s.doc.manufacture.setups.iter().find(|su| su.id == setup).unwrap();
+            assert_eq!((json!(is.part_bodies), json!(is.fixture_bodies)), (parts, fixtures));
+            let (t, used) = made(s, &op).unwrap().expect("a 3D strategy");
+            assert!(!t.findings.iter().any(|f| format!("{f:?}").contains("could not be read")), "{:?}", t.findings);
+            (t.moves, used)
+        };
+        let (plain, _) = moves(&mut s, json!(["Part"]), json!([]));
+        assert!(plain.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 20.0).abs() < 0.021).count() > 10, "{plain:?}");
+        let (fixture, used) = moves(&mut s, json!(["Part"]), json!(["Aux"]));
+        assert_eq!(used, ["Aux", "Part"]);
+        assert!(fixture == plain, "a fixture named Aux changed the passes");
+        // A second part body makes the box of stock longer, so the ways between may differ: the
+        // cuts on the picked face may not (but for the last bits of a number).
+        let cuts = |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Linear && (m.to[2] - 20.0).abs() < 0.021).map(|m| m.to).collect::<Vec<_>>();
+        let differ = |a: &[Move]| {
+            let (a, b) = (cuts(a), cuts(&plain));
+            let at = a.iter().zip(&b).position(|(p, q)| p.iter().zip(q).any(|(p, q)| (p - q).abs() > 1e-9));
+            (a.len() != b.len() || at.is_some()).then(|| format!("{} cuts, {} alone; first other: {:?}", a.len(), b.len(), at.map(|n| (a[n], b[n]))))
+        };
+        let (in_order, _) = moves(&mut s, json!(["Aux", "Part"]), json!([]));
+        assert_eq!(differ(&in_order), None, "a second part body changed the cuts");
+        let (swapped, _) = moves(&mut s, json!(["Part", "Aux"]), json!([]));
+        assert_eq!(differ(&swapped), None, "the part bodies' order changed the cuts");
+        assert!(swapped == in_order, "the part bodies' order changed the passes");
+    }
 }
