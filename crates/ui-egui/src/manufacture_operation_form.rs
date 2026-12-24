@@ -30,8 +30,8 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
     DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FixtureAvoid, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer,
-    Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
-    ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
+    Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs,
+    ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -4095,6 +4095,7 @@ pub(crate) fn show(
     crate::frame_watch::step(app, "toolpath form: Bore passes");
     refresh_tool_fit(app, Some(ui.ctx()), form);
     refresh_finish_after(app, Some(ui.ctx()), form);
+    refresh_starting_tabs(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     if matches!(form.pick_into, PickInto::Height(_) | PickInto::Tabs) {
@@ -5031,6 +5032,16 @@ fn left_for(help: &str, after: Option<&After>) -> String {
         Some(After::Finished(names)) => format!("{help}\n{}", tr!("ui.cam_op_left_for", names = &names.join(", "))),
         _ => help.to_string(),
     }
+}
+
+/// A contour's tab boxes nobody typed in follow the picks. Between two reads they stay as they are.
+pub(crate) fn refresh_starting_tabs(app: &SolveApp, form: &mut OperationForm) {
+    let start = match &form.tool_fit.read {
+        Some(PicksRead { tabs: Some(tabs), .. }) => tabs.clone(),
+        None if !form.geometry.is_empty() => return,
+        _ => Tabs::starting(0.0, 0.0),
+    };
+    form.contour_tabs.follow(&app.session.doc, &start);
 }
 
 /// What the form says of a tool too big for the picks: first where it doesn't go in, in orange,
