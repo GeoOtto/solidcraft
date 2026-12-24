@@ -3032,6 +3032,69 @@ fn a_wall_click_picks_its_whole_loop_and_a_floor_is_left_out() {
     assert!(chamfer.geometry.iter().all(|r| (height(r, &app) - 20.0).abs() < 1e-9));
 }
 
+/// A pocket or 2D adaptive takes an edge of an opening where there is no floor: one click clears
+/// everything inside its loop, another edge of the same loop takes it out, and floors mix in.
+#[test]
+fn an_edge_of_an_opening_clears_everything_inside_it() {
+    let (mut app, setup) = job();
+    // A square window through the part, away from the hole.
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 20, "corner": [30, 5, 0], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all = st.body("Part").unwrap().body.edge_faces_and_points();
+    let inside = |(_, pts): &(Vec<u32>, Vec<Vec3>), x: [f64; 2], y: [f64; 2]| {
+        pts.iter().all(|p| p.z.abs() < 1e-9 && p.x > x[0] - 1e-6 && p.x < x[1] + 1e-6 && p.y > y[0] - 1e-6 && p.y < y[1] + 1e-6)
+    };
+    let of = |x: [f64; 2], y: [f64; 2]| -> Vec<usize> { (0..all.len()).filter(|i| inside(&all[*i], x, y)).collect() };
+    let (window, hole) = (of([30.0, 36.0], [5.0, 13.0]), of([16.0, 24.0], [11.0, 19.0]));
+    assert_eq!(window.len(), 4);
+    let upright = (0..all.len()).find(|i| all[*i].1.iter().any(|p| p.z > 1.0) && all[*i].1.iter().any(|p| p.z < 1e-9)).unwrap();
+    let click = |app: &mut SolveApp, index: usize| {
+        run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+    };
+    for choice in [StrategyChoice::Pocket, StrategyChoice::Adaptive] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        // Pointing at one side lights all four.
+        app.viewport.hover = Some(crate::viewport::Hit::Edge {
+            body: "Part".into(),
+            index: window[0],
+            mid: Vec3::new(0.0, 0.0, 0.0),
+            point: Vec3::new(0.0, 0.0, 0.0),
+        });
+        preview_hover(&app, &mut form, false);
+        assert_eq!(form.hover_pick.1.len(), 4);
+        click(&mut app, window[0]);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 1, "{:?} {:?}", form.geometry, form.note);
+        refresh_shown(&app, &mut form);
+        assert_eq!((form.shown.rows.len(), form.shown.rows[0].kind, form.shown.rows[0].sels.len()), (1, RowKind::Loop, 4));
+        assert!(form.shown.rows[0].label.starts_with("Inside edge loop 1 at Z 0"), "{}", form.shown.rows[0].label);
+        // The round hole's edge and a floor beside it.
+        click(&mut app, hole[0]);
+        live_pick(&mut app, &mut form, false);
+        let Sel::Face { index, .. } = top(&app) else { panic!("a face") };
+        run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [0.0, 0.0, 0.0]}]}));
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 3, "{:?} {:?}", form.geometry, form.note);
+        // Another side of the window takes the window out.
+        click(&mut app, window[2]);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 2);
+        // All four sides selected together are one pick, and once more take it out.
+        let sides: Vec<Value> = window.iter().map(|i| json!({"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]})).collect();
+        for picked in [3, 2] {
+            run(&mut app, "select.set", json!({"items": sides}));
+            live_pick(&mut app, &mut form, false);
+            assert_eq!(form.geometry.len(), picked, "{:?}", form.geometry);
+        }
+        // An upright edge says why it is not taken.
+        click(&mut app, upright);
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry.len(), 2);
+        assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_why_edge_not_level").as_ref()));
+    }
+}
+
 /// One click on an edge of a slot open at the part's side takes the smooth chain round its end
 /// (George, 2026-12-20): one row, "Chain 1"; a second click takes it out. The slot (6 wide, 5
 /// deep, its closed end's corners rounded r 2) comes in from the right side; its top edges are
@@ -3462,11 +3525,19 @@ fn narrow_panel_evidence() {
         (StrategyChoice::Face, tr!("ui.cam_op_top")),
     ] {
         for width in [300.0, 340.0, 368.0, 440.0_f32] {
-            let form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(
                 &app.session.doc,
                 &p,
                 Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()),
             );
+            if kind == StrategyChoice::Pocket {
+                // The through hole has no floor: an edge of it is picked.
+                let edges = app.session.world_state().unwrap().body("Part").unwrap().edge_points();
+                let hole = edges.iter().position(|(_, pts)| pts.iter().all(|p| p.z.abs() < 1e-9 && p.x > 15.0 && p.x < 25.0)).unwrap();
+                run(&mut app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": hole, "point": [0.0, 0.0, 0.0]}]}));
+                live_pick(&mut app, &mut form, false);
+                assert_eq!(form.geometry.len(), 1, "{:?}", form.note);
+            }
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
             ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
@@ -3875,6 +3946,16 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
     crate::length_input::with_unit("in", || {
         assert!(said(&form)[0].contains("0.315 in"), "{:?}", said(&form));
     });
+    // The same edge picked to clear everything inside it: the hole is as narrow for a pocket.
+    let rim = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e.unwrap()), Geometry::Floors).refs;
+    assert_eq!(rim.len(), 1);
+    for choice in [StrategyChoice::Pocket, StrategyChoice::Adaptive] {
+        let mut inside = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        inside.bottom = "12 mm".into();
+        inside.geometry = rim.clone();
+        refresh_tool_fit(&app, None, &mut inside);
+        assert_eq!(said(&inside), [line.clone()], "{choice:?}");
+    }
     // Round the block from outside its corners stand out: nothing to say.
     form.side = 0;
     refresh_tool_fit(&app, None, &mut form);

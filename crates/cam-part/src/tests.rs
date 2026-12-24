@@ -660,6 +660,198 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
     }
 }
 
+/// `part` as the body stock of a setup at the design's origin, on a grid of `cell` mm.
+fn as_stock(part: &(dyn Obstacle + Sync), cell: Option<f64>, cancel: &dyn Fn() -> bool) -> solidcraft_cam_sim::process::ProcessStock {
+    use solidcraft_cam_sim::process::{ProcessOptions, SetupRun, run};
+    let setup = solidcraft_cam_model::Setup {
+        fixture_avoid: None,
+        id: "op50".into(),
+        name: "op50".into(),
+        op_number: None,
+        machine: None,
+        wcs: solidcraft_cam_model::Wcs {
+            origin: [0.0; 3],
+            x_axis: [1.0, 0.0, 0.0],
+            z_axis: [0.0, 0.0, 1.0],
+            offset: solidcraft_cam_model::WorkOffset::G54,
+        },
+        stock: solidcraft_cam_model::Stock::Body { body: "blank".into(), also: Vec::new() },
+        stock_rule: None,
+        fixture_bodies: Vec::new(),
+        zero_from: None,
+        made_by: None,
+        offset_place: None,
+        workholding: Vec::new(),
+        findings: Vec::new(),
+        part_bodies: Vec::new(),
+        operations: Vec::new(),
+        material: None,
+        material_text: None,
+    };
+    let options = ProcessOptions { cell, ..ProcessOptions::default() };
+    run(&[SetupRun { setup: &setup, operations: Vec::new() }], &[("blank", part)], &options, cancel).unwrap()
+}
+
+#[test]
+fn a_stock_read_off_a_bodys_facets_holds_the_whole_body_and_hardly_more() {
+    let exact = plate_with_a_boss();
+    let facets = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    let made = as_stock(&facets, Some(2.0), &|| false);
+    let view = made.start("op50").unwrap().view(&solidcraft_math::Rigid3::IDENTITY);
+    let (lo, hi) = exact.bounds();
+    let mut inside = 0;
+    // Up a few hundred lines, off the grid's own spacing, against the exact body.
+    for k in 0..400 {
+        let f = |n: f64| (f64::from(k) * n).fract();
+        let (x, y) = (lo.x - 1.0 + (hi.x - lo.x + 2.0) * f(0.618_034), lo.y - 1.0 + (hi.y - lo.y + 2.0) * f(0.754_878));
+        let z = lo.z - 0.5 + (hi.z - lo.z + 1.0) * f(0.569_840);
+        let d = exact.signed_distance(Vec3::new(x, y, z)).unwrap();
+        // The grid holds a column by its centre, so only points a cell from the surface can say.
+        if d.abs() > 1.5 {
+            assert_eq!(view.contains(Vec3::new(x, y, z)), d < 0.0, "({x}, {y}, {z}): {d}");
+            inside += usize::from(d < 0.0);
+        }
+    }
+    assert!(inside > 100, "{inside}");
+    // Along Z a column is exact but for the step (a hundredth of a cell) and the facets' slack.
+    let top = view.top().unwrap();
+    assert!(top >= hi.z && top <= hi.z + 2.0 / 100.0 + 0.041 + 2.0, "{top} over {}", hi.z);
+}
+
+/// A plate with a round notch cut out of one corner: a quarter of a cylinder (radius 20 about
+/// the corner (114, 113)) and two arc edges that bow off their chords by almost 6 mm.
+fn plate_with_a_round_notch() -> PartSolid {
+    let plate = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(114.0, 113.0, 18.0)).unwrap();
+    let notch = cylinder(Vec3::new(114.0, 113.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 20.0).unwrap();
+    let cut = solidcraft_kernel::boolean(&plate, &notch, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    PartSolid::new(vec![cut]).unwrap()
+}
+
+/// No column of a body stock loses material, and none stands proud of the body by more than the
+/// facets' slack: beside a curved seam, on part of a cylinder, tilted, and turned over exactly
+/// and a hair off it. Each column is held to a plain walk up the exact body.
+#[test]
+fn no_column_of_a_body_stock_loses_material() {
+    use solidcraft_cam_sim::{DexelStock, ObstacleError};
+    struct Grown<'a, T>(&'a T, f64);
+    impl<T: Obstacle> Obstacle for Grown<'_, T> {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            Ok(self.0.signed_distance(p)? - self.1)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            let (a, b) = self.0.bounds();
+            let g = Vec3::new(self.1, self.1, self.1);
+            (a - g, b + g)
+        }
+    }
+    // Twice the facets' chord and the kernel's own tolerance, and a little for the walk.
+    const SLACK: f64 = 0.05;
+    let flip = std::f64::consts::PI;
+    let (low, high) = (Vec3::new(-2.0, -2.0, -6.0), Vec3::new(-2.0, 116.0, 31.0));
+    let views = [
+        (0.0_f64, 0.0, low),
+        (22.0_f64.to_radians(), 0.2, low),
+        (37.0_f64.to_radians(), 0.05, low),
+        (flip, 0.2, high),
+        (flip - 1e-12, 0.2, high),
+        (flip + 3e-13, 0.0, high),
+    ];
+    for solid in [plate_with_a_boss, plate_with_a_round_notch] {
+        let (exact, facets) = (solid(), crate::FacetSolid::for_stock(solid(), 0.01).unwrap());
+        for (tilt, grow, origin) in views {
+            let frame = solidcraft_math::Rigid3::frame(origin, Vec3::X, Vec3::new(0.0, tilt.det_cos(), tilt.det_sin())).unwrap();
+            let (min, max) = ([-1.0, -1.0, -1.0], [118.0, 118.0, 72.0]);
+            let s = DexelStock::from_solid(&Grown(&facets, grow), &frame, min, max, 1.3, &|| false).unwrap().unwrap();
+            let eps = s.cell() / 100.0;
+            let (nx, ny) = s.dims();
+            let mut seen = 0;
+            for j in (0..ny).step_by(8) {
+                for i in (0..nx).step_by(8) {
+                    let (x, y) = s.center(i, j);
+                    // Outside, the part gives a bound of the distance; the kernel gives it whole.
+                    let off = |z: f64| {
+                        let p = frame.point(Vec3::new(x, y, z));
+                        let nearest = |m: &crate::Member| m.body.closest_to_point(&m.faces, &[], p.into()).unwrap().unwrap().distance;
+                        let d = exact.signed_distance(p).unwrap();
+                        (if d > 0.0 { exact.members.iter().map(nearest).fold(f64::INFINITY, f64::min) } else { d }) - grow
+                    };
+                    let got = s.column(i, j);
+                    let mut z = min[2];
+                    while z < max[2] {
+                        let d = off(z);
+                        if d < 0.0 {
+                            // From here to the surface the body is solid all the way.
+                            assert!(
+                                got.iter().any(|r| r.0 <= z + 2.0 * eps && r.1 >= z - d - 2.0 * eps),
+                                "tilt {tilt} grow {grow} at ({x}, {y}, {z}), {d} inside: {got:?}"
+                            );
+                            seen += 1;
+                        }
+                        z += d.abs().max(eps);
+                    }
+                    for r in got {
+                        for z in [r.0, r.1] {
+                            assert!(off(z) <= SLACK + 2.0 * eps, "tilt {tilt} grow {grow} at ({x}, {y}): {got:?} ends {} off", off(z));
+                        }
+                    }
+                }
+            }
+            assert!(seen > 200, "{seen}");
+        }
+    }
+}
+
+/// The plate and its boss as STLs would bring them in: mesh bodies, `missing` triangles left out
+/// of each.
+fn plate_as_a_mesh(chord: f64, missing: usize) -> PartSolid {
+    let mesh = |m: &crate::Member| {
+        let mesh = m.body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)).unwrap();
+        solidcraft_kernel::mesh_body(&mesh.positions, &mesh.triangles[missing..]).unwrap()
+    };
+    PartSolid::for_stock(plate_with_a_boss().members.iter().map(mesh).collect()).unwrap()
+}
+
+/// A mesh body as stock (an STL) is read on its own triangles, not asked point by point, and is
+/// the same stock as the body it was made from.
+#[test]
+fn an_stl_body_as_stock_is_read_on_its_own_triangles() {
+    let facets = crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 0), 0.01).unwrap();
+    assert!(facets.proud() > 0.0 && facets.proud() < 0.1, "{}", facets.proud());
+    let solid = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    let made = [&facets, &solid].map(|f| as_stock(f, Some(2.0), &|| false));
+    let [stl, body] = made.each_ref().map(|m| m.start("op50").unwrap().view(&solidcraft_math::Rigid3::IDENTITY));
+    for k in 0..400 {
+        let f = |n: f64| (f64::from(k) * n).fract();
+        let p = Vec3::new(114.0 * f(0.618_034), 113.0 * f(0.754_878), 32.0 * f(0.569_840));
+        let near = solid.exact().signed_distance(p).unwrap().abs();
+        assert!(near < 1.5 || stl.contains(p) == body.contains(p), "{p:?}");
+    }
+    // A part to check keeps to the mesh as it is, and one with a hole in it is not read as solid.
+    assert!(crate::FacetSolid::from_part(plate_as_a_mesh(0.01, 0), 0.01, 0.01).is_err());
+    assert!(crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 1), 0.01).is_err());
+}
+
+#[test]
+#[ignore = "timing, run by hand"]
+fn time_a_body_stock_on_the_exact_part_and_on_facets() {
+    let timed = |name: &str, part: &(dyn Obstacle + Sync), cell: Option<f64>, most: f64| {
+        let t = std::time::Instant::now();
+        let made = as_stock(part, cell, &|| t.elapsed().as_secs_f64() > most);
+        eprintln!("{name}, cell {cell:?}: {:?}, finished: {}", t.elapsed(), made.complete);
+    };
+    let t = std::time::Instant::now();
+    let facets = crate::FacetSolid::for_stock(plate_with_a_boss(), 0.01).unwrap();
+    eprintln!("the body made ready and its facets made in {:?}", t.elapsed());
+    timed("facets", &facets, None, 60.0);
+    solidcraft_cam_par::with_threads(1, || timed("facets, one core", &facets, None, 60.0));
+    let t = std::time::Instant::now();
+    let stl = crate::FacetSolid::for_stock(plate_as_a_mesh(0.01, 0), 0.01).unwrap();
+    eprintln!("an STL's own triangles ({}) read in {:?}", stl.triangles(), t.elapsed());
+    timed("STL", &stl, None, 60.0);
+    timed("exact", &plate_with_a_boss(), Some(4.0), 20.0);
+    timed("exact", &plate_with_a_boss(), None, 20.0);
+}
+
 #[test]
 fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_not() {
     // A 45 degree countersink, 15.875 down to 12.7 across, in the top of a plate at 19.05, and a
