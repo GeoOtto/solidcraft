@@ -912,8 +912,9 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         }
     }
     let pressed = w.generating.as_ref().is_some_and(|job| job.pressed());
+    let design = w.generating.as_ref().map_or(app.session.uid, |job| job.design());
     if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
-        crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+        crate::manufacture_toolpath_view::note_generate(ctx, design, &params, &result);
         // A live update stopped by a newer edit is started again; nothing to report.
         if std::mem::take(&mut w.live_generating) {
             w.stopped = if pressed { stopped.clone() } else { Vec::new() };
@@ -1313,7 +1314,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
                 return;
             }
             crate::manufacture_generate::Started::Done(result) => {
-                crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+                crate::manufacture_toolpath_view::note_generate(ctx, app.session.uid, &params, &result);
                 result
             }
         }

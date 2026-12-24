@@ -260,6 +260,11 @@ pub(crate) fn making_any(app: &SolveApp) -> bool {
 }
 
 impl Generating {
+    /// The design it makes them in.
+    pub(crate) fn design(&self) -> u64 {
+        self.session
+    }
+
     /// As while `operations` are being made, each `at` of the way, without making them; it ends
     /// when the sender is dropped.
     #[cfg(test)]
