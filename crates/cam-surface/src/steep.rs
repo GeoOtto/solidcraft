@@ -383,6 +383,38 @@ fn prove(
     Ok(failed.map_or(Kept::Nothing, Kept::Unreached))
 }
 
+/// Diagnostic only (branch cam-diag-steep-lost, never merged): one line per stretch a step leaves out.
+#[allow(clippy::print_stderr)]
+fn lost(step: &str, z: f64, a: [f64; 2], b: [f64; 2], length: f64, more: &str) {
+    if crate::stage_times::on() {
+        let i = |v: f64| v / 25.4;
+        eprintln!(
+            "[lost] Z {:.4} {step}: {:.3} in, from X {:.3} Y {:.3} to X {:.3} Y {:.3} {more}",
+            i(z), i(length), i(a[0]), i(a[1]), i(b[0]), i(b[1])
+        );
+    }
+}
+
+/// Where the last check failed.
+fn why(kept: &Kept) -> String {
+    match kept {
+        Kept::Unreached(p) => format!("(failed at X {:.4} Y {:.4} Z {:.4})", p[0] / 25.4, p[1] / 25.4, p[2] / 25.4),
+        _ => String::new(),
+    }
+}
+
+/// The length of `p` across.
+fn long(p: &[[f64; 3]]) -> f64 {
+    p.windows(2).map(|w| (w[1][0] - w[0][0]).det_hypot(w[1][1] - w[0][1])).sum()
+}
+
+/// [`lost`] for a whole pass.
+fn lost_pass(step: &str, p: &[[f64; 3]], more: &str) {
+    if let (Some(a), Some(b)) = (p.first(), p.last()) {
+        lost(step, a[2], [a[0], a[1]], [b[0], b[1]], long(p), more);
+    }
+}
+
 /// Puts what [`prove`] made into `out`, the tool then where it ends.
 fn apply(kept: Kept, out: &mut Planned, at: &mut Option<[f64; 3]>) {
     match kept {
@@ -634,6 +666,9 @@ fn keep_all(
                 redo = Some(i);
                 break;
             }
+            if !matches!(kept, Kept::Moves(_)) {
+                lost_pass("last check failed, whole pass left out", order.get(i).map_or(&[][..], |p| p), &why(&kept));
+            }
             apply(kept, out, at);
         }
         // Past the window with every guess right: the rest goes back unproved, and is planned
@@ -665,6 +700,9 @@ fn keep_all(
                 left.pop_front();
             }
             let kept = prove_pass(part, stack, region, s, &piece, link_z, check, *at, !nearest, stop)?;
+            if !matches!(kept, Kept::Moves(_)) {
+                lost_pass("last check failed, whole pass left out", &piece, &why(&kept));
+            }
             apply(kept, out, at);
         }
     }
@@ -1016,14 +1054,16 @@ fn steep_passes(
         .flat_map(|(li, (_, _, loops))| loops.iter().enumerate().flat_map(move |(lj, (_, lp))| (0..lp.len()).map(move |i| (li, lj, i))))
         .collect();
     clock.lap("other");
-    let pushed: Vec<Option<Pushed>> = solidcraft_cam_par::try_map(points.len(), |k| {
-        let Some(&(li, lj, i)) = points.get(k) else { return Ok(None) };
-        let Some((z, _, loops)) = outlines.get(li) else { return Ok(None) };
-        let Some((ns, lp)) = loops.get(lj) else { return Ok(None) };
-        let (Some(p), Some(n)) = (lp.get(i), ns.get(i)) else { return Ok(None) };
+    let pushed: Vec<(Option<Pushed>, &str)> = solidcraft_cam_par::try_map(points.len(), |k| {
+        let Some(&(li, lj, i)) = points.get(k) else { return Ok((None, "no point")) };
+        let Some((z, _, loops)) = outlines.get(li) else { return Ok((None, "no point")) };
+        let Some((ns, lp)) = loops.get(lj) else { return Ok((None, "no point")) };
+        let (Some(p), Some(n)) = (lp.get(i), ns.get(i)) else { return Ok((None, "no point")) };
         Ok(match push(part, &wide, *p, *n, *z, 0.5 * sp.cell, reach, step, fits_tol, Stop::quiet(flag))? {
-            Some(q) if sp.steep_at(q) && inside(q) => Some(Pushed { p: q, n: *n }),
-            _ => None,
+            Some(q) if sp.steep_at(q) && inside(q) => (Some(Pushed { p: q, n: *n }), ""),
+            Some(q) if inside(q) => (None, "not steep there"),
+            Some(_) => (None, "outside the boundary"),
+            None => (None, "no wall found from the outline point"),
         })
     })?;
     clock.lap("push points onto the walls");
@@ -1033,7 +1073,28 @@ fn steep_passes(
     for (z, unsettled, loops) in outlines {
         let mut pieces: Vec<Vec<Pushed>> = Vec::new();
         for (_, lp) in &loops {
-            let pts: Vec<Option<Pushed>> = next.by_ref().take(lp.len()).collect();
+            let whys: Vec<(Option<Pushed>, &str)> = next.by_ref().take(lp.len()).collect();
+            // A run of dropped points with the kept ones either side: what goes with them.
+            if crate::stage_times::on() && whys.iter().any(|w| w.0.is_some()) {
+                let n = whys.len();
+                let begin = whys.iter().position(|w| w.0.is_some()).unwrap_or(0);
+                let mut run: Vec<usize> = Vec::new();
+                for k in 1..=n {
+                    let i = (begin + k) % n;
+                    if whys[i].0.is_none() {
+                        run.push(i);
+                    } else if let (Some(&a), Some(&b)) = (run.first(), run.last()) {
+                        let line: Vec<[f64; 3]> =
+                            [(a + n - 1) % n].into_iter().chain(run.iter().copied()).chain([(b + 1) % n]).map(|i| [lp[i][0], lp[i][1], z]).collect();
+                        let mut names: Vec<&str> = run.iter().map(|&i| whys[i].1).collect();
+                        names.sort_unstable();
+                        names.dedup();
+                        lost_pass("outline points dropped", &line, &format!("({} of {n} points: {})", run.len(), names.join(", ")));
+                        run.clear();
+                    }
+                }
+            }
+            let pts: Vec<Option<Pushed>> = whys.into_iter().map(|w| w.0).collect();
             // Runs of kept points, joined round the loop when the whole loop is kept.
             let all = pts.iter().all(Option::is_some);
             let mut run: Vec<Pushed> = Vec::new();
@@ -1159,6 +1220,7 @@ fn steep_passes(
                 match step {
                     Ok(pb) => cur.push(pb),
                     Err((pa, pb, name)) => {
+                        lost("move not proved", z, [pa[0], pa[1]], [pb[0], pb[1]], (pb[0] - pa[0]).det_hypot(pb[1] - pa[1]), if name { "" } else { "(over the boundary)" });
                         if name {
                             found.push(Finding { at: pa, kind: FindingKind::Unreached });
                         }
@@ -1204,9 +1266,17 @@ fn steep_passes(
                 for i in 0..piece.len() {
                     all = all && r.rolls_on(part, stack, &piece, i, stop)?;
                 }
+                if all {
+                    lost_pass("closed pass only rolls over an edge", &piece, "");
+                }
                 return Ok(if all { Vec::new() } else { piece });
             }
+            let whole = piece.clone();
             r.without_rolling_ends(part, stack, &mut piece, stop)?;
+            let short = long(&whole) - long(&piece);
+            if short > 0.0 {
+                lost_pass("open pass, ends that roll over an edge trimmed", &whole, &format!("({:.3} in of it trimmed)", short / 25.4));
+            }
             Ok(piece)
         })?
     } else {
@@ -1225,9 +1295,14 @@ fn steep_passes(
         }
     }
     // Only where the tool touches a face picked, if some were.
+    let before: f64 = trimmed.iter().map(|p| long(p)).sum();
     let trimmed = crate::picked::only_picked(part, stack, trimmed, s.tolerance, stop)?;
     let (all, trimmed): (Vec<(usize, usize)>, Vec<Vec<[f64; 3]>>) =
         all.into_iter().zip(trimmed).flat_map(|(at, runs)| runs.into_iter().map(move |p| (at, p))).unzip();
+    let after: f64 = trimmed.iter().map(|p| long(p)).sum();
+    if before - after > 1e-6 {
+        lost("not on a picked face, all levels", 0.0, [0.0; 2], [0.0; 2], before - after, "");
+    }
     let mut groups: Vec<Vec<Vec<[f64; 3]>>> = Vec::new();
     let mut kept = trimmed.into_iter().zip(all.iter().map(|&(li, _)| li)).peekable();
     for (li, (found, _)) in proved_levels.into_iter().enumerate() {
