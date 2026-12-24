@@ -2724,6 +2724,62 @@ fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock
     }
 }
 
+/// George, 2026-12-24: the spindle "straight up collides", and the simulation "doesn't even remove the
+/// stock where it's colliding". A slot along the side of a block, the machine's spindle over it 10 mm
+/// down in the block and 40 mm out.
+#[test]
+fn a_playback_takes_away_what_a_spindle_runs_into_and_tells_which_faces_it_left() {
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    // 25 mm long on a thread of holder 5 high: its spindle's face is at Z 10 with the tip at -20.
+    let bare = tool(ToolKind::FlatEndMill, 10.0, 0.0, 25.0, 25.0, 10.0);
+    let segments = vec![HolderSegment { height: 5.0, lower_diameter: 0.2, upper_diameter: 0.2 }];
+    let cutting = Tool { holder: Some(Holder { description: "h".into(), product_id: None, segments }), ..bare.clone() };
+    let side = path(vec![rapid([-60.0, 0.0, 60.0]), rapid([-60.0, 0.0, -20.0]), line([160.0, 0.0, -20.0]), rapid([160.0, 0.0, 60.0])]);
+    let runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &side, tool: &cutting }] }];
+    let bare_runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &side, tool: &bare }] }];
+    let play_of = |runs: &[SetupRun<'_>], spindle: bool, keyframe_bytes: usize| {
+        let mut process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+        if spindle {
+            process.spindles.insert("op1".into(), vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }]);
+        }
+        Playback::build(runs, &[], &PlaybackOptions { process, keyframe_bytes, ..PlaybackOptions::default() }, &|| false).unwrap().unwrap()
+    };
+    let play = |spindle: bool, keyframe_bytes: usize| play_of(&runs, spindle, keyframe_bytes);
+    let never = || false;
+    let (clear, hit) = (play(false, 1 << 20), play(true, 1 << 20));
+    let end = clear.duration();
+    let clean = clear.played_stock(end, &never).unwrap();
+    assert!(clean.untouched.is_none(), "nothing but the flutes was in the stock");
+    let struck = hit.played_stock(end, &never).unwrap();
+    assert_eq!(struck.untouched.as_ref(), Some(&clean.stock.dexels), "what the flutes alone leave is kept beside it");
+    // The top 10 mm gone 20 mm in from the side; the flutes reach only up to there.
+    let gone = clean.stock.volume() - struck.stock.volume();
+    assert!((gone - 100.0 * 20.0 * 10.0).abs() < 100.0 * 10.0, "{gone}");
+    assert_eq!(play(true, 1).played_stock(end, &never).unwrap().stock.dexels, struck.stock.dexels, "the same whatever copies are kept");
+    // Halfway, asked after the end (a jump back) and from other kept copies, it is the same picture.
+    let half = hit.played_stock(end * 0.5, &never).unwrap();
+    assert!(half.untouched.is_some() && half.stock.volume() > struck.stock.volume());
+    let fresh = play(true, 1).played_stock(end * 0.5, &never).unwrap();
+    assert!(fresh.stock.dexels == half.stock.dexels && fresh.untouched == half.untouched);
+    let again = hit.played_stock(end, &never).unwrap();
+    assert!(again.stock.dexels == struck.stock.dexels && again.untouched == struck.untouched);
+    // With no holder nobody knows how low the spindle comes, so it is not shown to cut.
+    let unknown = play_of(&bare_runs, true, 1 << 20).played_stock(end, &never).unwrap();
+    assert!(unknown.untouched.is_none());
+    // Before the tool comes down there is nothing gone.
+    assert!(hit.played_stock(0.0, &never).unwrap().untouched.is_none());
+    // The faces it left, and no others: the floor at Z 10 and the wall 20 mm in.
+    let picture = struck.stock.dexels.picture(200_000).unwrap();
+    let red = picture.facing(&struck.stock.dexels, struck.untouched.as_ref().unwrap());
+    assert!(red.len() == picture.triangles.len() && red.iter().any(|r| *r), "{red:?}");
+    for (t, red) in picture.triangles.iter().zip(&red) {
+        let p = t.map(|k| picture.positions[k as usize]);
+        let floor = p.iter().all(|p| near(p[2], 10.0, 1e-6));
+        let wall = p.iter().all(|p| near(p[1], 20.0, 0.6) && p[2] >= 10.0 - 1e-6);
+        assert_eq!(*red, floor || wall, "{p:?}");
+    }
+}
+
 #[test]
 fn a_stock_is_meshed_the_same_every_time_and_from_any_kept_copy() {
     // A budget of one byte keeps only the start, so every stock is cut from it; a large one keeps

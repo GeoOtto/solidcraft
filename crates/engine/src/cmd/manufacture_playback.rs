@@ -154,8 +154,9 @@ impl PlaybackJob {
                 None => "nothing to play: no toolpath in this setup is generated".into(),
             });
         }
-        let options =
-            PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate: RAPID_RATE, ..PlaybackOptions::default() };
+        let spindles = super::manufacture_stock_check::spindles(mfg, &[si]);
+        let process = ProcessOptions { cell, spindles, ..ProcessOptions::default() };
+        let options = PlaybackOptions { process, rapid_rate: RAPID_RATE, ..PlaybackOptions::default() };
         let Some(playback) = Playback::plan(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
             return Err(STOPPED.into());
         };
@@ -396,11 +397,15 @@ impl Player {
     pub fn stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let playback = self.playback();
-        let Some(stock) = playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
+        let Some(played) = playback.played_stock(t, &cancel) else { return Err(STOPPED.into()) };
+        let stock = played.stock;
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let picture = drawn(self.tenon, &stock).picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let drawn = drawn(self.tenon, &stock);
+        let picture = drawn.dexels.picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let struck = played.untouched.map(|u| picture.facing(&stock.dexels, &u)).unwrap_or_default();
+        let picture = picture.moved(&drawn.frame);
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        Ok(shown(&operation, picture, playback.cell(), Vec::new()))
+        Ok(ShownStock { struck: struck.into(), ..shown(&operation, picture, playback.cell(), Vec::new()) })
     }
 }
 
