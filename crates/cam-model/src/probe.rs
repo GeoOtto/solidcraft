@@ -97,7 +97,7 @@ pub const DEFAULT_ANGLE_TOLERANCE: f64 = 0.5;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AngleUse {
-    /// The program turns the operations after it in the same setup by the measured angle (G68
+    /// The program turns the toolpaths after it in the same setup by the measured angle (G68
     /// on the Haas verticals).
     Rotate,
     /// The work offset's C is corrected by the measured angle, on a machine whose table turns

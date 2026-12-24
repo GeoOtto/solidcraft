@@ -172,6 +172,26 @@ pub(crate) fn places(tabs: &Tabs, edge: &[Vec<Seg2>]) -> Vec<Vec2> {
     }
 }
 
+/// Which of `groups` (each a contour cut on its own) lies nearest `p`, the first on a tie.
+pub(crate) fn nearest_group(groups: &[Vec<&[Seg2]>], p: Vec2) -> Option<usize> {
+    let off = |g: &Vec<&[Seg2]>| g.iter().map(|c| along(c, p).1).fold(f64::INFINITY, f64::min);
+    groups.iter().enumerate().map(|(i, g)| (i, off(g))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+}
+
+/// The tabs each of `groups` carries when one operation cuts them one after another: evenly
+/// spaced tabs stand on every one, a picked spot on the nearest alone. `None` for a group with
+/// no tab.
+pub(crate) fn share(tabs: &Tabs, groups: &[Vec<&[Seg2]>]) -> Vec<Option<Tabs>> {
+    let TabPlacement::At { points } = &tabs.placement else { return vec![Some(tabs.clone()); groups.len()] };
+    let nearest: Vec<Option<usize>> = points.iter().map(|p| nearest_group(groups, Vec2::new(p[0], p[1]))).collect();
+    (0..groups.len())
+        .map(|k| {
+            let points: Vec<_> = points.iter().zip(&nearest).filter(|(_, n)| **n == Some(k)).map(|(p, _)| *p).collect();
+            (!points.is_empty()).then(|| Tabs { placement: TabPlacement::At { points }, ..tabs.clone() })
+        })
+        .collect()
+}
+
 /// `tabs` with its picked spots (design coordinates, so they stay on the part when the zero
 /// moves) taken into the operation's frame: the setup's WCS, then a 3+2 operation's work plane
 /// (origin and X, Z axes in the WCS). Evenly spaced tabs need no frame.

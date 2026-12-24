@@ -3,7 +3,8 @@ use std::sync::Arc;
 use serde_json::json;
 use solidcraft_cam_sim::EventKind;
 use solidcraft_doc::manufacture::model::{
-    Coolant, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, PartRole, QuarterTurn, Toolpath,
+    Coolant, FindingKind, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, MoveKind, Opening, PartRole, QuarterTurn,
+    Toolpath,
 };
 
 use solidcraft_cam_sim::PartCheckOptions;
@@ -272,6 +273,60 @@ fn a_3d_operation_made_against_the_part_has_its_flutes_left_out_unless_every_one
     assert!(super::made_against_the_part(&edited));
 }
 
+/// One edge chamfered alone (Open chain): clean as asked, and .010 in deeper a gouge (Verify Vera,
+/// 2026-12-23). Also where the edge runs smoothly on into a rounded corner, and the tool's own round
+/// goes past its end: an orange note, no gouge (Vera on #697).
+#[test]
+fn a_chamfer_on_one_edge_alone_is_no_gouge_but_one_cut_deeper_is() {
+    chamfer_one_edge(false);
+    chamfer_one_edge(true);
+}
+
+fn chamfer_one_edge(rounded_corners: bool) {
+    const INCH: f64 = 25.4;
+    let (mut s, setup) = plate();
+    if rounded_corners {
+        run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 10], [60, 0, 10]], "radius": 0.375 * INCH, "body": "Part"}));
+    }
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let front = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let edges = b.body.edge_faces_and_points();
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9 && p.y.abs() < 1e-9)).unwrap();
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])
+    };
+    let kind =
+        json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.03 * INCH, "tip_offset": 0.02 * INCH, "open_chain": true});
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": kind}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let past_end = t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("goes on smoothly past this end")));
+    assert_eq!(past_end, rounded_corners, "{:?}", t.findings);
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.operation == op && h.kind == EventKind::Gouge).count();
+    let check = coarse(&s, &setup, &[(op.clone(), t.clone())], &never);
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.iter().all(|(o, why)| *o != op || !why.contains("chamfer")), "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.01 * INCH;
+    }
+    let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
+    assert!(gouges(&check) > 0, "{check:?}");
+}
+
 /// A 2D chamfer on sharp edges cuts the corner off on purpose (the coordinator, 2026-12-22,
 /// MD995101S: 0.010 in chamfers read as 0.127 mm gouges): it is checked against the part less the
 /// chamfer asked for, so the chamfer is clear while the same toolpath 1 mm lower is a gouge.
@@ -343,7 +398,11 @@ fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs(
     }
     run(&mut s, "solid.fillet", json!({"edges": [[25, 50, 10]], "radius": 6}));
     run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 10], [100, 0, 10]], "radius": 8}));
-    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [75, 25, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 5, "height": 20, "base": [75, 25, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
     let mut mill = end_mill("T2");
     mill["number"] = json!(2);
     mill["kind"] = json!("chamfer_mill");
@@ -351,11 +410,12 @@ fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs(
     mill["shaft_diameter"] = json!(6.35);
     mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
     run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
-    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}}))
-        ["setup"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let setup =
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}}))
+            ["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
     // Every edge of the top face.
     let edges: Vec<String> = {
         let st = s.world_state().unwrap();
@@ -471,4 +531,42 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
     }
     let check = check_with(&s, &setup, &[(old.clone(), Arc::new(lower))], &never, &fine).unwrap();
     assert!(old_gouges(&check) > 0, "{check:?}");
+}
+
+/// One long edge of a slot closed at one end, chamfered .005 in with the tip .05 in below: the
+/// tool stops short of the end wall, whose own edge it nicked .0018 in (Fusion comparison part 9's
+/// small hits at the ends of the picked edges, 2026-12-24).
+#[test]
+fn a_chamfer_ending_at_an_inside_corner_leaves_the_next_edge_sharp() {
+    const INCH: f64 = 25.4;
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 41, "width": 10, "height": 6, "corner": [-1, 15, 15], "operation": "cut", "targets": ["Part"]}));
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["diameter"] = json!(0.25 * INCH);
+    mill["shaft_diameter"] = json!(0.25 * INCH);
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    let edge = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let edges = b.body.edge_faces_and_points();
+        let on = |p: &solidcraft_kernel_api::Vec3| (p.y - 15.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6;
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the slot's edge");
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &solidcraft_doc::naming::edge_names(b)[i])
+    };
+    let kind =
+        json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [edge], "width": 0.005 * INCH, "tip_offset": 0.05 * INCH, "open_chain": true});
+    let feeds = json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": kind});
+    let op = run(&mut s, "cam.operation.create", feeds)["operation"].as_str().unwrap().to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("toolpath");
+    let far = t.moves.iter().map(|m| m.to[0]).fold(f64::NEG_INFINITY, f64::max);
+    assert!((far - (40.0 - 0.055 * INCH)).abs() < 1e-3, "{far}");
+    let check = check_with(&s, &setup, &[(op.clone(), t.clone())], &never, &PartCheckOptions::default()).unwrap();
+    assert!(check.hits.is_empty(), "{:?}", check.hits);
 }

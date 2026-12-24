@@ -403,11 +403,13 @@ pub mod comp_notes {
     pub const NO_ROOM: &str = "No room for the cutter comp lead: this loop is cut without comp (no G41/G42), as Computer";
     pub const ON_EDGE: &str = "A contour on the edge has no side for cutter comp: it is cut without comp (no G41/G42), as Computer";
     pub const LIFTED: &str = "Cutter comp is off on passes that lift over tabs or round fixtures: they are cut as Computer";
-    pub const NOT_BUILT: &str = "Cutter comp at the control isn't built for this operation yet: it is cut as Computer (no G41/G42)";
+    pub const NOT_BUILT: &str = "Cutter comp at the control isn't built for this toolpath yet: it is cut as Computer (no G41/G42)";
     pub const CHAMFER_CONTROL: &str = "Control comp isn't offered on a chamfer (the chamfer tool runs closer to the edge than its radius): it is cut as Computer (no G41/G42). Use Wear to adjust it at the machine";
     pub const TIGHT_CORNER: &str = "This loop can't be offset by the tool radius for Control comp (a corner tighter than the tool): it is cut without comp (no G41/G42), as Computer";
+    pub const OPEN_CHAIN: &str =
+        "Cutter comp isn't built for edges cut from end to end (Open chain) yet: they are cut without comp (no G41/G42), as Computer";
     pub const CONE: &str = "Cutter comp at the control can't size a cone: this one is cut without comp (no G41/G42), as Computer";
-    pub(super) const ALL: [&str; 7] = [NO_ROOM, ON_EDGE, LIFTED, NOT_BUILT, CHAMFER_CONTROL, TIGHT_CORNER, CONE];
+    pub(super) const ALL: [&str; 8] = [NO_ROOM, ON_EDGE, LIFTED, NOT_BUILT, CHAMFER_CONTROL, TIGHT_CORNER, OPEN_CHAIN, CONE];
 }
 
 /// Whether the strategy says it left cutter compensation off somewhere in this toolpath

@@ -13,7 +13,7 @@ pub const SHEET_SUBFOLDER: &str = "Setup sheet";
 /// worth saying about it. The stage, revision and try are the setup name's own; without them the
 /// stage is `-1` (`-0` when the setup only probes, `probe_only`) and the revision `A` (George, 2026-12-01: "1a for now"),
 /// the same defaults ProShop's side gives Fusion's setups. A fixture program's setup
-/// (`7501-201.a-FX50_OP10`) keeps the part its own name gives.
+/// (`1234-501.a-FX50_OP10`) keeps the part its own name gives.
 pub fn setup_program(part: &str, op: u32, setup_name: &str, probe_only: bool) -> (ProgramName, Vec<String>) {
     let mut notes = Vec::new();
     let read = parse_program_name(setup_name);
