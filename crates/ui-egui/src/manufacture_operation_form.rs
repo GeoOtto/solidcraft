@@ -3436,18 +3436,23 @@ pub(crate) fn show(
     if form.kept_kind.is_none() && form.plane().is_some() && form.plane_info.is_none() && form.plane_note.is_none() {
         pick_plane(app, form, PlaneChange::Check);
     }
+    crate::frame_watch::step(app, "toolpath form: measured, plane");
     form.name_by_default(&app.session.doc, program);
     // A box cleared to type a new number in stays clear until the person leaves it.
     let typing = form.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)) && egui::TextEdit::load_state(ui.ctx(), id).is_some());
     form.follow_values(&app.session.doc, typing);
+    crate::frame_watch::step(app, "toolpath form: values followed");
     read_shop_feeds(app, Some(ui.ctx()), form);
     read_clear(app, Some(ui.ctx()), form);
     read_library(app, form);
+    crate::frame_watch::step(app, "toolpath form: feeds, heights, tool library");
     holes_for_tool(app, form);
     refresh_shown(app, form);
+    crate::frame_watch::step(app, "toolpath form: picks shown");
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
+    crate::frame_watch::step(app, "toolpath form: Bore passes");
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     if matches!(form.pick_into, PickInto::Height(_)) {
@@ -3462,7 +3467,9 @@ pub(crate) fn show(
     let focus = form.focus;
     let top = ui.next_widget_position();
     form.hole_boxes = None;
+    crate::frame_watch::step(app, "toolpath form: before its rows");
     let mut press = draw(app, ui, program, form);
+    crate::frame_watch::step(app, "toolpath form: its rows");
     let does = enter_does(ui, form, focus);
     let enter = does != EnterDoes::Nothing && enter_pressed(ui);
     if enter && does == EnterDoes::HoleRange && matches!(press, Press::None) {
@@ -4108,8 +4115,8 @@ fn bore_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
 pub(crate) struct BoreCount {
     pub(crate) read: Option<BorePasses>,
     /// The session, its revision, the toolpaths made so far (an earlier drill's may just have
-    /// landed), the tool and the operation as the form had it.
-    built_from: Option<(u64, u64, u64, String, Value)>,
+    /// landed) and changes of the fixture files, the tool and the operation as the form had it.
+    built_from: Option<(u64, u64, (u64, u64), String, Value)>,
     /// How many times that came back with nothing: it is read again up to [`BORE_COUNT_TRIES`].
     tries: u8,
 }
@@ -4132,7 +4139,9 @@ pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
         form.bore_count.built_from = None;
         return;
     };
-    let key = (app.session.uid, app.session.revision, toolpaths_made(), form.tool.clone(), kind);
+    // The fixture files are read beside the window: asked again once they are in.
+    let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
+    let key = (app.session.uid, app.session.revision, (toolpaths_made(), files), form.tool.clone(), kind);
     let same = form.bore_count.built_from.as_ref() == Some(&key);
     if same && (form.bore_count.read.is_some() || form.bore_count.tries >= BORE_COUNT_TRIES) {
         return;

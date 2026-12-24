@@ -3454,7 +3454,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
             toolpath
         } else {
-            let Some((toolpath, _)) = cached(s, st, &earlier.id) else { return false };
+            let Some(toolpath) = held_for_view(s, st, &earlier.id) else { return false };
             toolpath
         };
         // Each hole it made: the middle of its full diameter's foot, and that diameter.
@@ -4271,6 +4271,17 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
     kept.iter_mut()
         .filter(|e| e.session == s.uid && e.operation == op_id)
         .find_map(|e| current(s, Some(st), e, &files).then(|| (e.toolpath.clone(), e.stats.clone())))
+}
+
+/// [`cached`] for what a form shows, asked on the window's thread: by the fixture files as held, never
+/// waiting for the drive they are on, and with the keys worked out before the store is locked
+/// (a Generate holds it to keep what it made). Never what a program is posted from.
+pub(super) fn held_for_view(s: &Session, st: &ModelState, op_id: &str) -> Option<Arc<Toolpath>> {
+    let files = Files::held(s);
+    key_kept(s, op_id, &files);
+    let mut kept = store();
+    let mut mine = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id);
+    mine.find_map(|e| current(s, Some(st), e, &files).then(|| e.toolpath.clone()))
 }
 
 /// Whether `strategy` comes down over a hole or boss whose own top may still be under material (a
