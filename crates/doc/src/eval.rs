@@ -102,6 +102,9 @@ impl PlacementCell {
 
 type CamCurves = Vec<Vec<Vec3>>;
 
+/// Each edge's faces, and its points on the exact curve, by edge index ([`ModelBody::edge_points`]).
+pub type EdgePoints = Vec<(Vec<u32>, Vec<Vec3>)>;
+
 /// A body in the evaluated model.
 #[derive(Clone, Debug)]
 pub struct ModelBody {
@@ -161,6 +164,9 @@ pub struct ModelBody {
     /// The pieces each face is one face with ([`ModelBody::face_pieces`]), worked out once. Shared
     /// by snapshots of this geometry and guarded as `running_on` is.
     face_pieces: Arc<std::sync::Mutex<Option<(Body, Arc<Vec<Vec<usize>>>)>>>,
+    /// The body's edges with their faces and points ([`ModelBody::edge_points`]), worked out once.
+    /// Shared by snapshots of this geometry and guarded as `running_on` is.
+    edge_points: Arc<std::sync::Mutex<Option<(Body, Arc<EdgePoints>)>>>,
     /// For a mirrored copy: its faces as a world state shows them, a rigid move of the source's
     /// [`placed_mesh::OppositeHand`]. Display only: the model reads the copy's own triangles.
     mirrored_mesh: Option<Arc<placed_mesh::PlacedMesh>>,
@@ -536,6 +542,7 @@ impl ModelBody {
             running_on: Arc::new(std::sync::Mutex::new(None)),
             blend_edge_lines: Arc::new(OnceLock::new()),
             face_pieces: Arc::default(),
+            edge_points: Arc::default(),
             mirrored_mesh: None,
             opposite_hand: Arc::new(OnceLock::new()),
             plan: Arc::new(Default::default()),
@@ -885,6 +892,20 @@ impl ModelBody {
         let pieces = Arc::new(kernel::same_surface_pieces(&self.body));
         *kept = Some((self.body.clone(), pieces.clone()));
         pieces
+    }
+
+    /// Each edge's faces and its points on the exact curve
+    /// ([`Body::edge_faces_and_points`](kernel::Body::edge_faces_and_points)); empty for a mesh
+    /// body. Worked out once and shared by the snapshots of this geometry: every edge of the body
+    /// is read for it, so asking again for each of a plate's holes grew with their square.
+    pub fn edge_points(&self) -> Arc<EdgePoints> {
+        let mut kept = self.edge_points.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, points)) = kept.as_ref().filter(|(body, _)| placed_mesh::same_triangles(body, &self.body)) {
+            return points.clone();
+        }
+        let points = Arc::new(self.body.edge_faces_and_points());
+        *kept = Some((self.body.clone(), points.clone()));
+        points
     }
 
     /// The display edges that are one edge to the user with display edge `edge`, sorted, `edge`

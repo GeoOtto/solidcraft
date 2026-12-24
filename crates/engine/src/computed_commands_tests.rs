@@ -1003,7 +1003,8 @@ fn edit_start_cache_catchup_keeps_worker_prepared_occurrences() {
 #[test]
 fn edit_start_cache_catchup_with_a_healed_import_raises_the_design_revision() {
     use solidcraft_doc::display_quality::DisplayQuality;
-    use solidcraft_kernel::{HealedBody, ImportChecks, ImportReport, Vec3, box_solid};
+    use solidcraft_kernel::{HealedBody, ImportChecks, ImportReport, box_solid};
+    use solidcraft_kernel_api::Vec3;
     for healed in [false, true] {
         let dir = std::env::temp_dir().join(format!("solidcraft-catchup-healed-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
