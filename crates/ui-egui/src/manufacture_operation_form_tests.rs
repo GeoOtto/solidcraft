@@ -4352,7 +4352,7 @@ fn narrow_panel_evidence() {
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
             ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1300.0));
             let mut textures = Default::default();
             for step in 0..6 {
                 let mut events = Vec::new();
