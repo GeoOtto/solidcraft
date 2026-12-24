@@ -279,7 +279,7 @@ fn a_type_changed_in_the_form_takes_the_old_types_toolpath_away() {
         // Nothing is picked for the new type yet, so nothing can be made for it.
         h.frame();
         assert!(h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_none() && !w.live.generating()), "{other:?}");
-        let drawn = crate::manufacture_toolpath_view::drawn_toolpaths(&h.app, &h.ctx);
+        let drawn = crate::manufacture_toolpath_view::drawn_toolpaths(&h.app);
         assert!(drawn.iter().all(|t| t.operation != op.id), "{other:?}: the saved Face is not drawn in its place");
         // Back to a Face, its toolpath is there again.
         turn_to(&mut h, StrategyChoice::Face);
