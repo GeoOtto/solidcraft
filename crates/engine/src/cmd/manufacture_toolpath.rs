@@ -1218,7 +1218,7 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
     }
     let mut seen: Vec<&String> = Vec::new();
     for name in &setup.part_bodies {
-        let stock = matches!(&setup.stock, Stock::Body { body } if body == name);
+        let stock = matches!(&setup.stock, Stock::Body { body, also } if body == name || also.contains(name));
         if picked.contains(name) || stock || setup.fixture_bodies.contains(name) || seen.contains(&name) {
             continue;
         }
