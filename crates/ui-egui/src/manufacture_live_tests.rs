@@ -222,3 +222,23 @@ fn an_unchanged_form_looks_for_its_toolpath_once_while_a_generate_makes_it() {
     tick(&h.app, &h.ctx, &mut live, Some(same), PAUSE_S * 300.0, true);
     assert_eq!(live.shown().map(|(_, current)| current), Some(true));
 }
+
+/// The rule itself: over raw stock "for now", the retract is asked again only when the form's
+/// toolpath is not a good one.
+#[test]
+fn a_retract_over_raw_stock_is_asked_again_only_when_its_toolpath_is_not_good() {
+    use crate::manufacture_operation_form::{OperationForm, StrategyChoice, read_clear};
+    let mut h = Harness::new();
+    let (setup, before) = faced(&mut h);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    read_clear(&h.app, None, &mut form);
+    let raw = form.retract.clone();
+    h.app.run("cam.operation.generate", json!({"operation": before.id})).unwrap();
+    form.clear.in_use = true;
+    read_clear(&h.app, None, &mut form);
+    assert_eq!(form.retract, raw, "made with it: left alone");
+    form.clear.in_use = false;
+    read_clear(&h.app, None, &mut form);
+    assert_ne!(form.retract, raw, "over what the Face before it left");
+}
