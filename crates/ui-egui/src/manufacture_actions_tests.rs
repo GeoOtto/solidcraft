@@ -7,6 +7,7 @@ use super::*;
 #[test]
 fn a_cycle_time_reads_like_the_machines_clock() {
     assert_eq!(clock(0.0), "0:00");
+    assert_eq!((cut_clock(0.3).as_str(), cut_clock(0.0).as_str(), cut_clock(4.4).as_str()), ("<0:01", "0:00", "0:04"));
     assert_eq!(clock(4.4), "0:04");
     assert_eq!(clock(754.0), "12:34");
     assert_eq!(clock(3_725.0), "1:02:05");

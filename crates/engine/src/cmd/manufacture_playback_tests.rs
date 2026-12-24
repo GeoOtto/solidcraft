@@ -172,3 +172,32 @@ fn a_setup_on_the_umc_draws_the_machine_around_the_part_and_says_where_the_offse
     assert!(j.len() == 5 && j[3].abs() < 1e-9 && j[4].abs() < 1e-9, "{j:?}");
     assert!((j[2] - (-400.0 + tip.x)).abs() < 1e-6 && (j[1] - (-200.0 + tip.y)).abs() < 1e-6, "{j:?} {tip:?}");
 }
+
+#[test]
+fn a_toolpaths_cut_time_is_the_same_on_its_row_in_simulate_and_on_the_playback() {
+    use crate::cmd::manufacture_toolpath::shown_toolpaths;
+    // George, 2026-12-24: he wants the estimated cut time on every toolpath: one number everywhere.
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+    let simulated = |s: &mut crate::Session| s.execute("cam.simulate", &json!({"setup": setup})).unwrap();
+    // No machine picked: nothing says how fast a rapid goes, so only the cutting is counted.
+    let time = shown_toolpaths(&s)[0].cut_time;
+    let sim = simulated(&mut s);
+    assert!(time.feed_s > 0.0 && time.rapid_s.is_none() && sim["cycle_time"].is_null(), "{time:?} {sim}");
+    assert!((time.total() - sim["feed_time"].as_f64().unwrap()).abs() < 1e-9, "{time:?} {sim}");
+    // On a machine its rapids are in it, with no need to make the toolpath again.
+    {
+        let mfg = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        mfg.machines.push(solidcraft_cam_kinematics::umc_750());
+        mfg.setup_mut(&setup).unwrap().machine = Some("haas-umc-750".into());
+    }
+    s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+    let on = shown_toolpaths(&s)[0].cut_time;
+    assert!(on.feed_s == time.feed_s && on.rapid_s.is_some_and(|r| r > 0.0), "{on:?}");
+    let sim = simulated(&mut s);
+    assert!((on.total() - sim["cycle_time"].as_f64().unwrap()).abs() < 1e-9, "{on:?} {sim}");
+    let player = begin_playback(&s, &setup).unwrap().build(&AtomicBool::new(false)).unwrap();
+    assert!((player.duration() - on.total()).abs() < 0.05, "played in {} s, {on:?}", player.duration());
+}
