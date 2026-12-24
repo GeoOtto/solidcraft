@@ -20,7 +20,7 @@ use solidcraft_cam_sheet::features::{
 use solidcraft_doc::manufacture_print::UnitsFrom;
 
 use super::CommandSpec;
-use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, callout_scale, print_match};
+use super::print_match::{ALSO_POSITION, ALSO_ROUND, MM_PER_INCH, TOLERANCE_LEFT, callout_scale, print_match};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeatures, PrintFeaturesParams};
 use crate::schema::print_match::CalloutIn;
@@ -252,10 +252,12 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<(Fea
         let model_value = chosen
             .filter(|_| matches!(row.status.as_str(), "matched" | "several" | "outside"))
             .map(|cand| if cand.what == "angle" { tidy(cand.size) } else { tidy(cand.size / scale) });
-        // A size won and a hole position fits too, or the other way: a person says which the print means.
-        let also_position = row.notes.iter().any(|n| n.starts_with(ALSO_POSITION) || n.starts_with(ALSO_ROUND));
+        // A size won and a hole position fits too, or the other way: a person says which the print
+        // means. The same for a printed tolerance the limits do not hold.
+        let also = [ALSO_POSITION, ALSO_ROUND, TOLERANCE_LEFT];
+        let for_a_person = row.notes.iter().any(|n| also.iter().any(|a| n.starts_with(a)));
         let (status, in_tolerance) = match row.status.as_str() {
-            "matched" if also_position => (FeatureStatus::NeedsReview, Some(true)),
+            "matched" if for_a_person => (FeatureStatus::NeedsReview, Some(true)),
             "matched" => (FeatureStatus::Confirmed, Some(true)),
             "several" => (FeatureStatus::NeedsReview, chosen.map(|c| c.within)),
             "outside" => (FeatureStatus::NeedsReview, Some(false)),
