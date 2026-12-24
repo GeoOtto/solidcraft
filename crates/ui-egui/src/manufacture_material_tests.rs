@@ -98,11 +98,12 @@ fn the_list_is_read_beside_the_window() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(f.waiting.is_none() && f.note.is_none(), "a folder with no materials file is not a fault");
+    assert!(f.waiting.is_none(), "it answered");
+    assert_eq!(f.note.as_deref(), Some(tr!("ui.cam.material_no_file")), "the folder has no materials file");
     // One that hangs, then answers after all.
     let slot = Arc::new(OnceLock::new());
     let long_ago = web_time::Instant::now().checked_sub(shop_feeds::GIVE_UP * 2).unwrap();
-    f.waiting = Some((Arc::clone(&slot), long_ago));
+    (f.waiting, f.note) = (Some((Arc::clone(&slot), long_ago)), None);
     refresh(&app, Some(&ctx), &mut f);
     assert!(f.note.is_some() && f.waiting.is_some(), "said, and still waited for");
     let answer = json!({"found": true, "materials": [{"id": "al-6061", "name": "Aluminum 6061", "aliases": ["6061-T6"]}], "problems": []});
