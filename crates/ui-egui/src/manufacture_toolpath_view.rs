@@ -81,8 +81,10 @@ fn picking_on_model(ctx: &egui::Context) -> bool {
 /// place of its saved one.
 pub(crate) fn drawn_toolpaths(app: &SolveApp) -> Vec<ShownToolpath> {
     let draft = draft_shown(app);
-    let mut drawn: Vec<ShownToolpath> =
-        shown_toolpaths(&app.session).into_iter().filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation)).collect();
+    let mut drawn: Vec<ShownToolpath> = shown_toolpaths(&app.session)
+        .into_iter()
+        .filter(|tp| draft.as_ref().is_none_or(|(d, _)| d.operation != tp.operation) && !retyped(app, &tp.operation))
+        .collect();
     drawn.extend(draft.map(|(d, _)| d));
     drawn
 }
@@ -93,8 +95,14 @@ pub(crate) fn out_of_date(app: &SolveApp) -> Vec<ShownToolpath> {
     let draft = draft_shown(app).map(|(d, _)| d.operation);
     solidcraft_engine::cmd::manufacture_toolpath::out_of_date_toolpaths(&app.session)
         .into_iter()
-        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()))
+        .filter(|tp| draft.as_deref() != Some(tp.operation.as_str()) && !retyped(app, &tp.operation))
         .collect()
+}
+
+/// Whether the open form has changed `operation` to another type: its saved toolpath is no longer
+/// what the form stands for.
+fn retyped(app: &SolveApp, operation: &str) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| w.is_on(&app.session.document_id) && w.live.other_type() == Some(operation))
 }
 
 /// The open operation form's toolpath, and whether it matches the form as it is now.
