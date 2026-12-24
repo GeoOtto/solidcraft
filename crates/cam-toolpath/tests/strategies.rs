@@ -2190,7 +2190,7 @@ fn a_face_comes_down_and_goes_up_on_arcs_clear_of_the_stock() {
                 // A true quarter turn: both ends its radius from the centre, and on the pass's end
                 // straight under it, so it runs into the pass with no corner.
                 for p in [at, m.to] {
-                    assert!(((p[0] - center[0]).hypot(p[2] - center[2]) - r).abs() < 1e-9, "move {i}");
+                    assert!(((p[0] - center[0]).det_hypot(p[2] - center[2]) - r).abs() < 1e-9, "move {i}");
                 }
                 let low = if at[2] < m.to[2] { at } else { m.to };
                 assert!((low[0] - center[0]).abs() < 1e-9 && (center[2] - low[2] - r).abs() < 1e-9, "move {i}");
