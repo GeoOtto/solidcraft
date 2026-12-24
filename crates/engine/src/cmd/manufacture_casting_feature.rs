@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use cad_geom::vec_geom::Vec3Geom;
 use solidcraft_kernel::query::Query;
 use solidcraft_kernel::{Body, FaceSurface, face_surface};
 use solidcraft_kernel_api::Vec3;

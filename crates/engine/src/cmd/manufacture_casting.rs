@@ -392,11 +392,10 @@ fn plug_or_leave(scratch: &mut Session, body: &str, b: &ModelBody, gone: &Gone) 
 /// Fills a hole that can't be closed with solid cylinders, joined to the copy.
 fn plug(scratch: &mut Session, body: &str, b: &ModelBody, gone: &Gone) -> Option<()> {
     let (origin, axis) = gone.axis?;
-    let way = axis.normalize();
-    for p in plugs(&b.body, &gone.faces, origin, way)? {
+    for p in plugs(&b.body, &gone.faces, origin, axis)? {
         let mm = |v: f64| format!("{v} mm");
-        let base = p.base.to_array().map(mm);
-        let solid = json!({"radius": mm(p.radius), "height": mm(p.height), "base": base, "axis": way.to_array(), "operation": "join", "targets": [body]});
+        let base = [p.base.x, p.base.y, p.base.z].map(mm);
+        let solid = json!({"radius": mm(p.radius), "height": mm(p.height), "base": base, "axis": [axis.x, axis.y, axis.z], "operation": "join", "targets": [body]});
         if let Err(e) = scratch.execute("solid.cylinder", &solid) {
             log::warn!("cam.stock.fill_holes: {body}: plug: {e}");
             return None;
