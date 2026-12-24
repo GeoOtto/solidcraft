@@ -4395,6 +4395,46 @@ pub struct ShownToolpath {
     pub findings: Arc<Vec<ShownFinding>>,
     /// How long it took to make, s.
     pub generate_time_s: f64,
+    /// How long it cuts for.
+    pub cut_time: CutTime,
+}
+
+/// How long a toolpath takes on the machine, as Simulate and the setup sheet add it up before a
+/// program is posted: its moves at their feeds, and its rapids at the setup's machine's rapid rate.
+/// Speeding up and slowing down, tool changes and the moves between toolpaths are not in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CutTime {
+    /// The moves at feed, s.
+    pub feed_s: f64,
+    /// The rapids, s; `None` while the setup has no machine to give their rate.
+    pub rapid_s: Option<f64>,
+}
+
+impl CutTime {
+    /// Cutting and rapids together, s.
+    pub fn total(&self) -> f64 {
+        self.feed_s + self.rapid_s.unwrap_or(0.0)
+    }
+}
+
+/// `e`'s toolpath for the viewport, with what its setup's machine takes for it now.
+fn shown_of(s: &Session, e: &Entry) -> ShownToolpath {
+    let rapid = rapid_rate(&s.doc.manufacture, &e.setup);
+    ShownToolpath {
+        operation: e.operation.clone(),
+        setup: e.setup.clone(),
+        paths: e.paths.clone(),
+        axis: e.axis,
+        findings: e.findings.clone(),
+        generate_time_s: e.stats.generate_time_s,
+        cut_time: CutTime { feed_s: e.motion.feed_time, rapid_s: e.motion.rapid_time(rapid) },
+    }
+}
+
+/// The rapid rate of `setup`'s machine, mm/min; `None` while it has none.
+pub(super) fn rapid_rate(mfg: &solidcraft_doc::manufacture::Manufacture, setup: &str) -> Option<f64> {
+    let machine = mfg.setups.iter().find(|x| x.id == setup)?.machine.as_ref()?;
+    mfg.machines.iter().find(|m| m.id == *machine).map(|m| m.rapid_feed).filter(|r| r.is_finite() && *r > 0.0)
 }
 
 /// One of a toolpath's findings, at its point in design coordinates.
@@ -4438,6 +4478,8 @@ struct Entry {
     checked: Option<Checked>,
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
+    /// What its moves add up to, as the setup sheet reads them.
+    motion: solidcraft_cam_sheet::motion::Motion,
     paths: Arc<Vec<DisplayPath>>,
     axis: Option<(Vec3, Vec3)>,
     findings: Arc<Vec<ShownFinding>>,
@@ -5349,17 +5391,7 @@ pub fn shown_toolpaths(s: &Session) -> Vec<ShownToolpath> {
         if out.iter().any(|(i, _)| *i == at) || !current(s, st.as_deref(), e, &files) {
             continue;
         }
-        out.push((
-            at,
-            ShownToolpath {
-                operation: e.operation.clone(),
-                setup: e.setup.clone(),
-                paths: e.paths.clone(),
-                axis: e.axis,
-                findings: e.findings.clone(),
-                generate_time_s: e.stats.generate_time_s,
-            },
-        ));
+        out.push((at, shown_of(s, e)));
     }
     drop(kept);
     out.sort_by_key(|(i, _)| *i);
@@ -5730,6 +5762,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     let axis = tool_axis(&wcs, &toolpath);
     let findings = Arc::new(placed_findings(&wcs, &toolpath));
     let mut stats = stats_of(&toolpath);
+    let motion = solidcraft_cam_sheet::motion::of_toolpath(&toolpath);
     clock.lap("findings and stats");
     clock.report();
     stats.generate_time_s = started.elapsed().as_secs_f64();
@@ -5785,6 +5818,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             checked: Some(Checked::now(s, files)),
             toolpath: toolpath.clone(),
             stats: stats.clone(),
+            motion,
             paths,
             axis,
             findings,
@@ -7339,14 +7373,7 @@ pub fn out_of_date_toolpaths(s: &Session) -> Vec<ShownToolpath> {
             continue;
         }
         if let Some(e) = last.and_then(|(l, _)| kept.get(l)) {
-            out.push(ShownToolpath {
-                operation: e.operation.clone(),
-                setup: e.setup.clone(),
-                paths: e.paths.clone(),
-                axis: e.axis,
-                findings: e.findings.clone(),
-                generate_time_s: e.stats.generate_time_s,
-            });
+            out.push(shown_of(s, e));
         }
     }
     out
@@ -7519,14 +7546,7 @@ pub fn shown_draft(s: &Session, setup: &str, draft: &Operation) -> Option<ShownT
         .iter()
         .rev()
         .find(|e| e.session == s.uid && e.operation == draft.id && e.key == key && e.setup == setup_id && bodies_unchanged(&st, &e.bodies))?;
-    Some(ShownToolpath {
-        operation: e.operation.clone(),
-        setup: e.setup.clone(),
-        paths: e.paths.clone(),
-        axis: e.axis,
-        findings: e.findings.clone(),
-        generate_time_s: e.stats.generate_time_s,
-    })
+    Some(shown_of(s, e))
 }
 
 fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {

@@ -168,8 +168,9 @@ impl PlaybackJob {
                 None => "nothing to play: no toolpath in this setup is generated".into(),
             });
         }
-        let options =
-            PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate: RAPID_RATE, ..PlaybackOptions::default() };
+        // At the machine's own rapid rate the timeline reads what the toolpaths' rows say.
+        let rapid_rate = super::manufacture_toolpath::rapid_rate(mfg, &self.setup).unwrap_or(RAPID_RATE);
+        let options = PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate, ..PlaybackOptions::default() };
         let Some(playback) = Playback::plan(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
             return Err(STOPPED.into());
         };

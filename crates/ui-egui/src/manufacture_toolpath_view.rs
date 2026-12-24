@@ -19,7 +19,7 @@ use egui::{Color32, Pos2, Stroke};
 
 use crate::SolveApp;
 use crate::viewport::Proj;
-use solidcraft_engine::cmd::manufacture_toolpath::{DisplayPath, ShownFinding, ShownRole, ShownToolpath, shown_toolpaths};
+use solidcraft_engine::cmd::manufacture_toolpath::{CutTime, DisplayPath, ShownFinding, ShownRole, ShownToolpath, shown_toolpaths};
 use solidcraft_engine::doc::manufacture::model::{FindingKind, SkipReason};
 use solidcraft_theme::Tokens;
 
@@ -401,33 +401,68 @@ pub(crate) fn roles_in(toolpaths: &[ShownToolpath]) -> Vec<ShownRole> {
     ShownRole::ALL.iter().copied().filter(|r| seen.get(r.index()).copied().unwrap_or(false)).collect()
 }
 
-/// The colour key under the window's Toolpaths section: a short line in each colour, named, for
-/// the kinds of move drawn now. Nothing while no toolpath is drawn.
+/// What `role` is, in shop words, on its row of the colour key.
+fn role_hint(role: ShownRole) -> &'static str {
+    match role {
+        ShownRole::Cut => tr!("help.cam.move.cut"),
+        ShownRole::Rapid => tr!("help.cam.move.rapid"),
+        ShownRole::Link => tr!("help.cam.move.link"),
+        ShownRole::LeadIn => tr!("help.cam.move.lead_in"),
+        ShownRole::LeadOut => tr!("help.cam.move.lead_out"),
+        ShownRole::Ramp => tr!("help.cam.move.ramp"),
+        ShownRole::Plunge => tr!("help.cam.move.plunge"),
+        ShownRole::Retract => tr!("help.cam.move.retract"),
+        ShownRole::Cycle => tr!("help.cam.move.cycle"),
+        ShownRole::Probe => tr!("help.cam.move.probe"),
+    }
+}
+
+/// The length of a colour key's line and the room between it and its word, points.
+const KEY_LINE: f32 = 34.0;
+const KEY_GAP: f32 = 8.0;
+
+/// The colour key under the window's Toolpaths section: a line in each colour with its name right
+/// beside it, a row each, in two columns where the panel has room (George, 2026-12-24: "Can you
+/// make this a little clearer?"). Only the kinds of move drawn now, the out-of-date ones too.
+/// Nothing while no toolpath is drawn.
 pub(crate) fn colour_key(app: &SolveApp, ui: &mut egui::Ui) {
-    let roles = roles_in(&drawn_toolpaths(app, ui.ctx()));
+    let mut drawn = drawn_toolpaths(app, ui.ctx());
+    drawn.extend(out_of_date_drawn(app, ui.ctx()));
+    let roles = roles_in(&drawn);
     if roles.is_empty() {
         return;
     }
     let t = Tokens::get();
     let by_feed = feed_colours(app);
-    ui.horizontal_wrapped(|ui| {
-        for role in roles {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 10.0), egui::Sense::hover());
-            let ends = [rect.left_center(), rect.right_center()];
-            let stroke = Stroke::new(2.0, role_colour(&t, role));
-            if role == ShownRole::Rapid {
-                ui.painter().extend(egui::Shape::dashed_line(&ends, stroke, 4.0, 3.0));
-            } else if role == ShownRole::Cut && by_feed {
-                // Cuts take the feed scale: its key is in the viewport's legend corner.
-                ui.painter().line_segment(ends, Stroke::new(2.0, feed_colour(&t, 0.0)));
-                ui.painter().line_segment([rect.center(), ends[1]], Stroke::new(2.0, feed_colour(&t, 1.0)));
-            } else {
-                ui.painter().line_segment(ends, stroke);
-            }
-            crate::ui_kit::text(ui, role_name(role), crate::ui_kit::Text::Note(&format!("cam_move_key_{}", role.index())));
-            ui.add_space(6.0);
+    let font = egui::FontId::proportional(t.font_label);
+    let words: Vec<_> = roles.iter().map(|r| ui.painter().layout_no_wrap(role_name(*r).to_string(), font.clone(), t.text)).collect();
+    let cell = KEY_LINE + KEY_GAP + words.iter().map(|w| w.size().x).fold(0.0, f32::max) + 2.0 * KEY_GAP;
+    let columns = if roles.len() > 2 && ui.available_width() >= 2.0 * cell { 2 } else { 1 };
+    let height = crate::ui_kit::row_height() * 0.8;
+    let rows = roles.len().div_ceil(columns);
+    let (all, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), rows as f32 * height), egui::Sense::hover());
+    for (i, (role, word)) in roles.into_iter().zip(words).enumerate() {
+        // Down the first column, then the second.
+        let (column, row) = (i / rows.max(1), i % rows.max(1));
+        let at = all.min + egui::vec2(column as f32 * cell, row as f32 * height);
+        let spot = egui::Rect::from_min_size(at, egui::vec2(cell.min(all.right() - at.x), height));
+        let ends = [spot.left_center(), spot.left_center() + egui::vec2(KEY_LINE, 0.0)];
+        let stroke = Stroke::new(3.0, role_colour(&t, role));
+        if role == ShownRole::Rapid {
+            ui.painter().extend(egui::Shape::dashed_line(&ends, stroke, 7.0, 4.0));
+        } else if role == ShownRole::Cut && by_feed {
+            // Cuts take the feed scale: its key is in the viewport's legend corner.
+            let middle = spot.left_center() + egui::vec2(KEY_LINE * 0.5, 0.0);
+            ui.painter().line_segment([ends[0], middle], Stroke::new(3.0, feed_colour(&t, 0.0)));
+            ui.painter().line_segment([middle, ends[1]], Stroke::new(3.0, feed_colour(&t, 1.0)));
+        } else {
+            ui.painter().line_segment(ends, stroke);
         }
-    });
+        let place = egui::pos2(ends[1].x + KEY_GAP, spot.center().y - word.size().y * 0.5);
+        crate::scenario::publish_target(&format!("cam:move-key:{}", role.index()), egui::Rect::from_min_size(place, word.size()));
+        ui.painter().galley(place, word, t.text);
+        ui.interact(spot, ui.scope_id().with(("cam_move_key", role.index())), egui::Sense::hover()).on_hover_text(role_hint(role));
+    }
 }
 
 fn faded(c: Color32) -> Color32 {
@@ -843,27 +878,70 @@ pub(crate) fn time_text(seconds: f64) -> String {
     }
 }
 
-/// What a tree's rows say of the current toolpaths, read once for all of them: how long each took
-/// to make, or that it cuts nothing.
-pub(crate) struct Made(HashMap<String, (Option<f64>, std::sync::Arc<Vec<ShownFinding>>)>);
+/// What a tree's rows say of the current toolpaths, read once for all of them: how long each cuts
+/// and took to make, or that it cuts nothing.
+pub(crate) struct Made(HashMap<String, MadeOne>);
+
+struct MadeOne {
+    /// How long it took to make, s, and how long it cuts for; `None` for one that cuts nothing.
+    times: Option<(f64, CutTime)>,
+    findings: std::sync::Arc<Vec<ShownFinding>>,
+}
+
+/// What a row says of how long the current toolpaths of its operations cut for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CutTimeLine {
+    /// The time as the row shows it; a `+` after it while some toolpaths are not in it.
+    pub short: String,
+    /// The time with what is counted in it, for the hover.
+    pub words: String,
+}
+
+/// `time` as a cycle time is read, and in words that say what is counted in it.
+pub(crate) fn cut_time_words(time: &CutTime) -> (String, String) {
+    let clock = crate::manufacture_actions::cut_clock(time.total());
+    let words =
+        if time.rapid_s.is_some() { tr!("ui.cam.cut_time_hint", time = &clock) } else { tr!("ui.cam.cut_time_hint_no_machine", time = &clock) };
+    (clock, words.to_string())
+}
 
 impl Made {
     pub(crate) fn of(app: &SolveApp) -> Self {
         let made = shown_toolpaths(&app.session).into_iter().map(|tp| {
             let empty = tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
-            (tp.operation, ((!empty).then_some(tp.generate_time_s), tp.findings))
+            (tp.operation, MadeOne { times: (!empty).then_some((tp.generate_time_s, tp.cut_time)), findings: tp.findings })
         });
         Self(made.collect())
     }
 
+    /// How long the current toolpaths of `ops` cut for: one operation's time, or a setup's total.
+    /// `None` while none of them has moves that take time.
+    pub(crate) fn cut_time(&self, ops: &[&str]) -> Option<CutTimeLine> {
+        let mut total = CutTime { feed_s: 0.0, rapid_s: Some(0.0) };
+        for (_, time) in ops.iter().filter_map(|o| self.0.get(*o).and_then(|m| m.times)) {
+            total.feed_s += time.feed_s;
+            total.rapid_s = total.rapid_s.zip(time.rapid_s).map(|(a, b)| a + b);
+        }
+        if !(total.total() > 0.0) {
+            return None;
+        }
+        let (mut short, mut words) = cut_time_words(&total);
+        let missing = ops.iter().filter(|o| !self.0.contains_key(**o)).count();
+        if missing > 0 {
+            short.push('+');
+            words = format!("{words}\n{}", tr!("ui.cam.cut_time_missing", count = &missing.to_string()));
+        }
+        Some(CutTimeLine { short, words })
+    }
+
     /// Whether `operation`'s current toolpath was made with nothing in it.
     pub(crate) fn cuts_nothing(&self, operation: &str) -> bool {
-        self.0.get(operation).is_some_and(|(time, _)| time.is_none())
+        self.0.get(operation).is_some_and(|m| m.times.is_none())
     }
 
     /// What `operation`'s current toolpath reported; `None` without one.
     fn findings(&self, operation: &str) -> Option<&[ShownFinding]> {
-        self.0.get(operation).map(|(_, findings)| &findings[..])
+        self.0.get(operation).map(|m| &m.findings[..])
     }
 
     /// How many warnings `operation`'s current toolpath has, for its row; none where it cuts
@@ -876,7 +954,7 @@ impl Made {
     /// operation's time, or a setup's total. None while none of them is generated, and for one
     /// that cuts nothing: its row says why instead.
     pub(crate) fn generated_in(&self, ops: &[&str]) -> Option<String> {
-        let times: Vec<f64> = ops.iter().filter_map(|o| self.0.get(*o).and_then(|(time, _)| *time)).collect();
+        let times: Vec<f64> = ops.iter().filter_map(|o| self.0.get(*o).and_then(|m| m.times)).map(|(made, _)| made).collect();
         (!times.is_empty()).then(|| tr!("ui.cam.generated_in", time = &time_text(times.iter().sum())).to_string())
     }
 }
