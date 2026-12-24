@@ -95,7 +95,7 @@ pub fn joined_at(setup: &Setup) -> Vec<(String, Point)> {
 /// handed back as it is.
 #[must_use]
 pub fn follow<'a>(s: &Session, setup: &'a Setup) -> Cow<'a, Setup> {
-    if setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none()) {
+    if setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none() && u.jaws.is_none()) {
         return Cow::Borrowed(setup);
     }
     let mut now = setup.clone();

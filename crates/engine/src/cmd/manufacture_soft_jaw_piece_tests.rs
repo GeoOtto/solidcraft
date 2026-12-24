@@ -1,0 +1,215 @@
+//! Soft jaws cut to the part are a component of the design: cut again with the setup until a
+//! person changes them there.
+
+use serde_json::Value;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, SetupFinding, SoftJawNote};
+
+use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, tests as solids_tests};
+use super::super::{manufacture_soft_jaws, manufacture_stock_joint};
+use super::*;
+
+/// A jaw of the test vise, 120 x 20 x 40, and what a 60 long part 5 into it and 10 deep takes out.
+const JAW: f64 = 96_000.0;
+const POCKET: f64 = 3000.0;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// A 60 x 50 x 30 part and its setup, held 10 deep in the test vise's jaws cut 5 into each.
+fn job() -> (tempfile::TempDir, Session, String) {
+    let dir = solids_tests::folder();
+    let hash = solids_tests::write_vise(dir.path());
+    let mut s = Session { cam_fixture_folder: Some(dir.path().to_string_lossy().into_owned()), ..Session::default() };
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"}));
+    let setup = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"part_bodies": ["Part"], "stock": {"type": "box", "min": [0, 0, -30], "max": [60, 50, 0]}, "workholding": [vise(&hash, 5.0, None)]}),
+    );
+    (dir, s, setup["setup"].as_str().unwrap().to_string())
+}
+
+fn vise(hash: &str, into: f64, jaws: Option<DesignPiece>) -> FixtureUse {
+    let config = FixtureConfig { grip: Some(10.0), cut: Some(JawCut { into, clearance: 0.0, to: None }), ..solids_tests::plain() };
+    let def = solids_tests::vise(hash);
+    FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws }
+}
+
+fn the_use(s: &Session, setup: &str) -> FixtureUse {
+    s.doc.manufacture.setup(setup).unwrap().workholding[0].clone()
+}
+
+fn jaws(s: &Session, setup: &str) -> DesignPiece {
+    the_use(s, setup).jaws.unwrap()
+}
+
+fn save(s: &mut Session, setup: &str, u: &FixtureUse) {
+    run(s, "cam.setup.update", json!({"setup": setup, "workholding": [u]}));
+}
+
+fn names(s: &Session, component: u64) -> Vec<String> {
+    let st = s.model.state();
+    let owners = s.doc.model_body_components(st);
+    st.bodies.iter().zip(owners).filter(|(_, o)| *o == component).map(|(b, _)| b.name.clone()).collect()
+}
+
+/// The metal of the component's bodies, mm3.
+fn metal(s: &Session, component: u64) -> f64 {
+    bodies_of(s, component).unwrap().iter().map(|b| b.volume_at(0.0).unwrap()).sum()
+}
+
+/// What the checks see: the fixtures with their jaws cut, and what is said of them.
+fn checked(s: &Session, setup: &str) -> (FixtureSolids, Vec<SetupFinding>) {
+    let folder = s.cam_fixture_folder.clone().unwrap();
+    let now = manufacture_stock_joint::follow(s, s.doc.manufacture.setup(setup).unwrap()).into_owned();
+    let mut solids = fixture_solids(&now, Some(Path::new(&folder)), None, &|| false).unwrap();
+    let held = manufacture_soft_jaws::held(&now, &s.world_state().unwrap());
+    let cut = cut_to_part(&mut solids, &now, &held, &|| false);
+    (solids, cut.findings)
+}
+
+fn jaw_metal(solids: &FixtureSolids) -> f64 {
+    solids.solids.iter().filter(|x| x.body != "Body").map(|x| x.solid.volume_at(0.0).unwrap()).sum()
+}
+
+fn says(findings: &[SetupFinding], what: &SoftJawNote) -> bool {
+    findings.iter().any(|f| matches!(f, SetupFinding::SoftJaws { what: w, .. } if w == what))
+}
+
+/// Drills a 10 mm hole down through the first jaw in its component, away from the pocket.
+fn change(s: &mut Session, component: u64) -> f64 {
+    let was = metal(s, component);
+    run(s, "component.activate", json!({"component": component}));
+    let body = names(s, component).remove(0);
+    let at = bodies_of(s, component).unwrap()[0].exact_bounds().unwrap().min;
+    let base = json!([at.x + 10.0, at.y + 10.0, at.z - 5.0]);
+    run(s, "solid.cylinder", json!({"radius": 5, "height": 60, "base": base, "operation": "cut", "targets": [body]}));
+    run(s, "component.activate", json!({"component": 0}));
+    was - metal(s, component)
+}
+
+#[test]
+fn cut_jaws_are_a_hidden_component_and_one_undo_takes_them_back_with_the_setup() {
+    let (_dir, mut s, setup) = job();
+    let piece = jaws(&s, &setup);
+    let c = s.doc.components.iter().find(|c| c.id == piece.component).unwrap();
+    assert_eq!(c.name, "Part soft jaws");
+    let bodies = names(&s, piece.component);
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies.iter().all(|b| !s.body_visible(b)), "{bodies:?}: the setup draws them");
+    assert!((metal(&s, piece.component) - 2.0 * (JAW - POCKET)).abs() < 1e-3);
+    assert_eq!(piece_now(&s, &piece), PieceNow::AsInLibrary);
+    // The part and its stock are not taken for them, nor the other way round.
+    assert_eq!(super::super::manufacture_fixture_piece::fixture_piece_bodies(&s).len(), 2);
+    // They stand in the design where the setup has the vise.
+    let world = s.world_state().unwrap();
+    let (solids, _) = checked(&s, &setup);
+    let place = |b: &Body| b.exact_bounds().unwrap().min;
+    let mut there: Vec<_> = bodies.iter().map(|n| place(&world.body(n).unwrap().body)).collect();
+    let to_design = s.doc.manufacture.setup(&setup).unwrap().wcs.origin;
+    let mut drawn: Vec<_> = solids.solids.iter().filter(|x| x.body != "Body").map(|x| place(&x.solid)).collect();
+    there.sort_by(|a, b| a.y.total_cmp(&b.y));
+    drawn.sort_by(|a, b| a.y.total_cmp(&b.y));
+    for (a, b) in there.iter().zip(&drawn) {
+        let off = [a.x - b.x - to_design[0], a.y - b.y - to_design[1], a.z - b.z - to_design[2]];
+        assert!(off.iter().all(|d| d.abs() < 1e-6), "{a:?} against {b:?}");
+    }
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.manufacture.setups.is_empty() && !s.doc.components.iter().any(|c| c.id == piece.component));
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(names(&s, piece.component).len(), 2);
+}
+
+#[test]
+fn a_saved_setup_cuts_them_again_in_the_same_component() {
+    let (_dir, mut s, setup) = job();
+    let piece = jaws(&s, &setup);
+    let mut u = the_use(&s, &setup);
+    // Saved as it is: nothing of them changes.
+    let features = s.doc.features.len();
+    save(&mut s, &setup, &u);
+    assert_eq!(jaws(&s, &setup), piece);
+    u = the_use(&s, &setup);
+    u.config.cut.as_mut().unwrap().into = 7.0;
+    save(&mut s, &setup, &u);
+    let now = jaws(&s, &setup);
+    assert_eq!((now.component, s.doc.features.len()), (piece.component, features));
+    assert_ne!(now.made, piece.made);
+    // 60 long, 7 into the jaw, 10 deep.
+    assert!((metal(&s, now.component) - 2.0 * (JAW - 4200.0)).abs() < 1e-3);
+    assert_eq!(piece_now(&s, &now), PieceNow::AsInLibrary);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(jaws(&s, &setup), piece);
+    assert!((metal(&s, piece.component) - 2.0 * (JAW - POCKET)).abs() < 1e-3);
+    // Not cut any more: out of the design.
+    u = the_use(&s, &setup);
+    u.config.cut = None;
+    save(&mut s, &setup, &u);
+    assert!(the_use(&s, &setup).jaws.is_none());
+    assert!(!s.doc.components.iter().any(|c| c.id == piece.component));
+}
+
+#[test]
+fn changed_jaws_are_checked_as_they_are_and_never_cut_again() {
+    let (_dir, mut s, setup) = job();
+    let piece = jaws(&s, &setup);
+    let before = jaw_metal(&checked(&s, &setup).0);
+    assert!((before - 2.0 * (JAW - POCKET)).abs() < 1e-3);
+    let hole = change(&mut s, piece.component);
+    assert!(hole > 100.0, "{hole}");
+    let (solids, said) = checked(&s, &setup);
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    assert!((before - jaw_metal(&solids) - hole).abs() < 1e-3);
+    assert!(says(&said, &SoftJawNote::ChangedInDesign), "{said:?}");
+    // Saved again, they stay as they are.
+    let u = the_use(&s, &setup);
+    save(&mut s, &setup, &u);
+    assert_eq!(jaws(&s, &setup), piece);
+    assert!((before - jaw_metal(&checked(&s, &setup).0) - hole).abs() < 1e-3);
+    // The part changed since: said, and a save doesn't take that back, for they are not cut to it.
+    run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 4, "corner": [28, 23, -4], "operation": "cut", "targets": ["Part"]}));
+    assert!(says(&checked(&s, &setup).1, &SoftJawNote::PartChanged));
+    let u = the_use(&s, &setup);
+    save(&mut s, &setup, &u);
+    assert!(says(&checked(&s, &setup).1, &SoftJawNote::PartChanged));
+    // Let go of, new ones are cut, and the changed ones stay in the design.
+    let mut u = the_use(&s, &setup);
+    u.jaws = None;
+    save(&mut s, &setup, &u);
+    let new = jaws(&s, &setup);
+    assert_ne!(new.component, piece.component);
+    assert_eq!(names(&s, piece.component).len(), 2);
+    assert!((metal(&s, new.component) - 2.0 * (JAW - POCKET)).abs() < 1e-3);
+}
+
+#[test]
+fn changed_jaws_in_a_vise_opened_differently_or_gone_from_the_design_are_not_checked() {
+    let (_dir, mut s, setup) = job();
+    let piece = jaws(&s, &setup);
+    change(&mut s, piece.component);
+    let mut u = the_use(&s, &setup);
+    u.config.cut.as_mut().unwrap().into = 7.0;
+    save(&mut s, &setup, &u);
+    assert_eq!(jaws(&s, &setup), piece);
+    let (solids, _) = checked(&s, &setup);
+    assert!(solids.solids.is_empty() && solids.unchecked[0].reason.contains("open by another amount"), "{:?}", solids.unchecked);
+    run(&mut s, "edit.undo", json!({}));
+    assert!(checked(&s, &setup).0.unchecked.is_empty());
+    run(&mut s, "component.delete", json!({"component": piece.component}));
+    let (solids, _) = checked(&s, &setup);
+    assert!(solids.solids.is_empty() && solids.unchecked[0].reason.contains("Cut the jaws again"), "{:?}", solids.unchecked);
+}
+
+#[test]
+fn jaws_go_with_their_setup_unless_a_person_changed_them() {
+    let (_dir, mut s, setup) = job();
+    let piece = jaws(&s, &setup);
+    run(&mut s, "cam.setup.delete", json!({"setup": setup}));
+    assert!(!s.doc.components.iter().any(|c| c.id == piece.component));
+    run(&mut s, "edit.undo", json!({}));
+    change(&mut s, piece.component);
+    run(&mut s, "cam.setup.delete", json!({"setup": setup}));
+    assert_eq!(names(&s, piece.component).len(), 2);
+}

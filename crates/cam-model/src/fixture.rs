@@ -342,6 +342,9 @@ pub enum SoftJawNote {
     NotStraightDown { why: String },
     /// The part is not the one these jaws were saved with.
     PartChanged,
+    /// A person changed these jaws in the design: they are taken as they are there, and not cut
+    /// again.
+    ChangedInDesign,
     /// The fixture holds no stock in this setup, so its jaws are left as they are drawn.
     HoldsNothing,
     /// Only `left` of `jaw` is behind the pocket.
@@ -471,6 +474,10 @@ pub struct FixtureUse {
     /// the library.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<DesignPiece>,
+    /// The component of the design its soft jaws are, as cut to the part ([`FixtureConfig::cut`]).
+    /// Cut again from the blank ones whenever the setup is saved, until a person changes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaws: Option<DesignPiece>,
 }
 
 /// A fixture kept in the design as a component: the library's until a person changes it there, and
@@ -482,6 +489,10 @@ pub struct DesignPiece {
     /// What its bodies were when they came from the library, as a digest of their shapes. Other
     /// shapes now: a person changed it.
     pub made: String,
+    /// How far the vise was open when its soft jaws were cut, mm: changed ones fit no other
+    /// opening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<f64>,
     /// The component as it is now. Never stored: whoever checks or draws the fixture reads it, and
     /// a fixture whose component was not read is not checked.
     #[serde(skip)]
@@ -494,6 +505,9 @@ pub enum PieceRead {
     /// Its bodies stand in the use's definition for the library's, whose `model` and `parts` are
     /// kept here. `edited`: they are not what came from the library.
     Read { edited: bool, model: ModelRef, parts: Vec<FixturePart> },
+    /// A vise's soft jaws. `edited`: they are not as they were cut, and `model` holds them as they
+    /// are.
+    Jaws { edited: bool, model: ModelRef },
     /// It can't be read, in words.
     Lost { why: String },
 }

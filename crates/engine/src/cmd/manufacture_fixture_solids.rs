@@ -279,7 +279,7 @@ pub(crate) fn solids_where(
         // A component of the design is read from the design, never quietly from the library.
         if let Some(piece) = &u.piece {
             match &piece.read {
-                Some(PieceRead::Read { .. }) => {}
+                Some(PieceRead::Read { .. } | PieceRead::Jaws { .. }) => {}
                 Some(PieceRead::Lost { why }) => {
                     skip(&mut out, why.clone());
                     continue;
@@ -380,6 +380,9 @@ pub(crate) fn solids_where(
                 }
             }
         }
+        // Soft jaws a person changed in the design, for the library's blank ones.
+        let place = placed.fixtures.iter().find(|f| &f.id == id);
+        let why = why.or_else(|| place.and_then(|at| super::manufacture_soft_jaw_piece::put_in(&mut mine, u, at, by_stamp).err()));
         match why {
             Some(reason) => skip(&mut out, reason),
             // Nothing of it placed is never "checked and clear".

@@ -37,7 +37,7 @@ fn at(x: f64) -> Frame {
 
 fn plate(id: &str, def: &FixtureDef, x: f64) -> FixtureUse {
     let config: FixtureConfig = serde_json::from_value(json!({"name": ""})).unwrap();
-    FixtureUse { id: id.into(), def: def.clone(), config, at: Some(at(x)), offset: None, idle: false, group: None, joined: None, piece: None }
+    FixtureUse { id: id.into(), def: def.clone(), config, at: Some(at(x)), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }
 }
 
 fn create(s: &mut Session, uses: &[FixtureUse]) -> String {

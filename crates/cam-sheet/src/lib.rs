@@ -639,6 +639,7 @@ fn soft_jaws(what: &SoftJawNote, units: SheetUnits) -> String {
             format!("the pocket follows the part's own shape and may be undercut; it could not be carried straight up ({why})")
         }
         SoftJawNote::PartChanged => "the part changed since these jaws were set; check the real jaws".into(),
+        SoftJawNote::ChangedInDesign => "changed in this design, so they are used as they are here and not cut again".into(),
         SoftJawNote::HoldsNothing => "not cut here: this fixture holds no stock in this setup".into(),
         SoftJawNote::ThinBehind { jaw, left } if *left <= 0.0 => format!("the pocket goes right through {jaw}: use a thicker blank"),
         SoftJawNote::ThinBehind { jaw, left } => format!("only {} of {jaw} is left behind the pocket", len(*left)),

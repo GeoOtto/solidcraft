@@ -2130,11 +2130,11 @@ mod tests {
             parallels: None,
             cut: None,
         };
-        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None, idle: false, group: None, joined: None, piece: None }];
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
-        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None }], &stock).is_ok());
+        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }], &stock).is_ok());
         // Three vises, one per work offset (a VF-2SS table).
         let three: Vec<FixtureUse> = [(54, None), (55, Some([200.0, 0.0, 0.0])), (56, Some([400.0, 0.0, 0.0]))]
             .into_iter()
@@ -2163,7 +2163,7 @@ mod tests {
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),
-            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None }],
+            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }],
             vec![FixtureUse { offset: Some(WorkOffset::Standard { number: 60 }), ..held(plain(), None).remove(0) }],
             vec![
                 FixtureUse { offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), None).remove(0) },
@@ -2173,9 +2173,9 @@ mod tests {
                     ..held(plain(), Some(Frame::IDENTITY)).remove(0)
                 },
             ],
-            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None }; MAX_WORKHOLDING + 1],
-            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None }],
-            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None }],
+            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }],
+            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }],
             vec![FixtureUse { idle: true, ..held(plain(), None).remove(0) }],
             vec![FixtureUse { group: Some(group("https://shop", "")), ..held(plain(), None).remove(0) }],
             vec![FixtureUse { group: Some(group("http://shop", "Two vises")), ..held(plain(), None).remove(0) }],

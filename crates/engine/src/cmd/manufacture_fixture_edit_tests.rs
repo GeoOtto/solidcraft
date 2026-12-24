@@ -300,7 +300,7 @@ fn setup_holding(def: &FixtureDef) -> Setup {
         parallels: None,
         cut: None,
     };
-    setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None }];
+    setup.workholding = vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
     setup
 }
 

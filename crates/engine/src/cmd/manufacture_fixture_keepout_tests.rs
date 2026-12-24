@@ -72,6 +72,7 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
         group: None,
         joined: None,
         piece: None,
+        jaws: None,
     });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert_eq!(k.names(), ["vise", "vise-2"]);

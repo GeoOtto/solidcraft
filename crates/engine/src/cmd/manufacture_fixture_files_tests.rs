@@ -15,7 +15,7 @@ fn held_in_a_vise(name: &str) -> (Session, std::path::PathBuf) {
     let mut s = Session::default();
     s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
     s.execute("cam.setup.create", &json!({})).unwrap();
-    let held = FixtureUse { id: String::new(), def: vise("0"), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None };
+    let held = FixtureUse { id: String::new(), def: vise("0"), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None };
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding = vec![held];
     s.cam_fixture_folder = Some(dir.to_string_lossy().into_owned());
     (s, dir)

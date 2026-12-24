@@ -186,7 +186,7 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
             {
                 setup.workholding = now;
             }
-            if setup.workholding.iter().any(|u| u.piece.is_some()) {
+            if setup.workholding.iter().any(|u| u.piece.is_some() || u.jaws.is_some()) {
                 setup = followed(app, setup);
             }
             return Some((setup, stock_box));
@@ -207,7 +207,7 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
 /// or the setup changes: this is asked every frame.
 fn followed(app: &SolveApp, setup: Setup) -> Setup {
     static KEPT: Mutex<Option<(String, Setup)>> = Mutex::new(None);
-    if setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none()) {
+    if setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none() && u.jaws.is_none()) {
         return setup;
     }
     let key = serde_json::to_string(&(app.session.document_id.to_string(), app.session.doc_revision(), &setup)).ok();

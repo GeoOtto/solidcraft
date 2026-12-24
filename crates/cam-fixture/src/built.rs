@@ -258,6 +258,7 @@ impl<'a> Expander<'a> {
                             group: Some(self.group.clone()),
                             joined: None,
                             piece: None,
+                            jaws: None,
                         });
                         if self.out.uses.len() > MAX_PIECES {
                             return Err(format!("it comes to more than {MAX_PIECES} fixtures"));

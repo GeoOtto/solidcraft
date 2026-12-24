@@ -59,7 +59,7 @@ fn job(stock: Stock, config: Option<FixtureConfig>, dir: &Path) -> Session {
     su.stock = stock;
     su.workholding = config
         .into_iter()
-        .map(|config| FixtureUse { id: String::new(), def: vise(&hash), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None })
+        .map(|config| FixtureUse { id: String::new(), def: vise(&hash), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None })
         .collect();
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
     s.cam_fixture_folder = Some(dir.to_string_lossy().into_owned());

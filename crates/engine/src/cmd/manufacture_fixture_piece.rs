@@ -26,6 +26,14 @@ use crate::{Result, Session};
 /// path starts so.
 const IN_DESIGN: &str = "design:";
 
+/// Why a piece whose component was taken out of the design can't be read ([`bodies_of`]).
+const GONE: &str = "its component is no longer in the design";
+
+/// `why` with what to press about it, when that is all it takes.
+fn with_advice(why: String, press: &str) -> String {
+    if why == GONE { format!("{why}: open the setup and press \"{press}\" on it") } else { why }
+}
+
 /// How many pieces' bodies are kept between calls.
 const KEPT: usize = 32;
 
@@ -43,12 +51,12 @@ fn is_kept(def: &FixtureDef) -> bool {
 }
 
 /// The bodies of component `id` at the end of the timeline, in its own axes.
-fn bodies_of(s: &Session, id: u64) -> std::result::Result<Vec<Body>, String> {
+pub(super) fn bodies_of(s: &Session, id: u64) -> std::result::Result<Vec<Body>, String> {
     if s.doc.marker.is_some() {
         return Err("the timeline is rolled back, so it can't be read as it is".into());
     }
     if !s.doc.components.iter().any(|c| c.id == id) {
-        return Err("its component is no longer in the design: open the setup and press \"Use the library's copy\" on it".into());
+        return Err("GONE.into());
     }
     let st = s.model.state();
     let owners = s.doc.model_body_components(st);
@@ -70,12 +78,14 @@ fn digest_of(bodies: &[Body]) -> std::result::Result<String, String> {
     Ok(sha256_hex(shapes.as_bytes()))
 }
 
-/// `bodies` as a model read from a file is, named 1, 2 and so on.
+/// `bodies` as a model read from a file is. Their names in the design are a person's to change, so
+/// they are named here: "body", or "body 1", "body 2" and so on.
 fn as_model(bodies: &[Body]) -> StepImport {
+    let name = |i: usize| if bodies.len() == 1 { "body".to_string() } else { format!("body {}", i + 1) };
     let one = |(i, body): (usize, &Body)| ImportedBody {
         source_item: 0,
         face_origin: Vec::new(),
-        name: (i + 1).to_string(),
+        name: name(i),
         common_face_name: None,
         body: body.clone(),
         color: None,
@@ -109,7 +119,7 @@ fn as_model(bodies: &[Body]) -> StepImport {
 }
 
 /// `bodies` kept, and the name they are kept under.
-fn keep(bodies: Vec<Body>) -> std::result::Result<(String, Arc<StepImport>), String> {
+pub(super) fn keep(bodies: Vec<Body>) -> std::result::Result<(String, Arc<StepImport>), String> {
     let same = |k: &Kept| k.bodies.len() == bodies.len() && k.bodies.iter().zip(&bodies).all(|(a, b)| a.same_shape(b));
     if let Some(found) = PIECES.lock().ok().and_then(|k| k.iter().find(|k| same(k)).map(|k| (k.digest.clone(), k.import.clone()))) {
         return Ok(found);
@@ -130,10 +140,15 @@ pub(crate) fn is_in_design(model: &ModelRef) -> bool {
     model.path.starts_with(IN_DESIGN)
 }
 
+/// The components of the design `u` has: itself, and its soft jaws.
+fn pieces_of(u: &FixtureUse) -> impl Iterator<Item = &DesignPiece> {
+    u.piece.iter().chain(&u.jaws)
+}
+
 /// The names of the bodies that are fixtures of some setup: never its part or its stock, unless a
 /// person picks them.
 pub fn fixture_piece_bodies(s: &Session) -> HashSet<String> {
-    let pieces: HashSet<u64> = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).filter_map(|u| u.piece.as_ref()).map(|p| p.component).collect();
+    let pieces: HashSet<u64> = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).flat_map(pieces_of).map(|p| p.component).collect();
     if pieces.is_empty() {
         return HashSet::new();
     }
@@ -185,6 +200,14 @@ pub(crate) fn follow(s: &Session, setup: &mut Setup) {
     let stood_on: Vec<(String, u32)> = setup.workholding.iter().filter_map(|u| u.config.on.as_ref()).map(|m| (m.fixture.clone(), m.station)).collect();
     let mut said = Vec::new();
     for u in &mut setup.workholding {
+        if let Some(jaws) = u.jaws.as_mut() {
+            jaws.read = Some(match bodies_of(s, jaws.component).and_then(keep) {
+                Ok((digest, _)) => {
+                    PieceRead::Jaws { edited: digest != jaws.made, model: ModelRef { path: format!("{IN_DESIGN}{digest}"), sha256: digest } }
+                }
+                Err(why) => PieceRead::Lost { why: with_advice(why, "Cut the jaws again") },
+            });
+        }
         let Some(id) = u.piece.as_ref().map(|p| p.component) else { continue };
         let read = bodies_of(s, id).and_then(keep);
         let fixture = u.use_id().to_string();
@@ -220,7 +243,7 @@ pub(crate) fn follow(s: &Session, setup: &mut Setup) {
                     parts: std::mem::replace(&mut u.def.parts, parts),
                 }
             }
-            Err(why) => PieceRead::Lost { why },
+            Err(why) => PieceRead::Lost { why: with_advice(why, "Use the library's copy") },
         });
     }
     setup.findings.extend(said);
@@ -266,7 +289,7 @@ pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[Fixtu
     take_out(s, before);
     one_each(s, setup_id);
     let Some(setup) = s.doc.manufacture.setup(setup_id).cloned() else { return Ok(()) };
-    if !setup.workholding.iter().any(|u| u.piece.is_some() || is_kept(&u.def)) {
+    if !setup.workholding.iter().any(|u| u.piece.is_some() || u.jaws.is_some() || u.config.cut.is_some() || is_kept(&u.def)) {
         return Ok(());
     }
     for (use_id, at) in places(s, &setup) {
@@ -281,6 +304,7 @@ pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[Fixtu
             }
             None => {}
         }
+        super::manufacture_soft_jaw_piece::settle(cmd, s, &setup, u, at)?;
     }
     Ok(())
 }
@@ -288,8 +312,8 @@ pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[Fixtu
 /// Takes the components of `gone`'s pieces out of the design, those no setup uses any more. One a
 /// person changed is theirs: it stays.
 pub(crate) fn take_out(s: &mut Session, gone: &[FixtureUse]) {
-    for piece in gone.iter().filter_map(|u| u.piece.as_ref()) {
-        let used = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).filter_map(|u| u.piece.as_ref()).any(|p| p.component == piece.component);
+    for piece in gone.iter().flat_map(pieces_of) {
+        let used = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).flat_map(pieces_of).any(|p| p.component == piece.component);
         if !used && piece_now(s, piece) == PieceNow::AsInLibrary {
             // One something else in the design needs stays there.
             drop(s.execute("component.delete", &json!({ "component": piece.component })));
@@ -301,16 +325,20 @@ pub(crate) fn take_out(s: &mut Session, gone: &[FixtureUse]) {
 /// has gets its own.
 fn one_each(s: &mut Session, setup_id: &str) {
     let mut taken: HashSet<u64> =
-        s.doc.manufacture.setups.iter().filter(|x| x.id != setup_id).flat_map(|x| &x.workholding).filter_map(|u| u.piece.as_ref()).map(|p| p.component).collect();
+        s.doc.manufacture.setups.iter().filter(|x| x.id != setup_id).flat_map(|x| &x.workholding).flat_map(pieces_of).map(|p| p.component).collect();
     let Some(setup) = s.doc.manufacture.setup(setup_id) else { return };
-    let twice: Vec<usize> = (0..setup.workholding.len()).filter(|&i| setup.workholding[i].piece.as_ref().is_some_and(|p| !taken.insert(p.component))).collect();
-    if twice.is_empty() {
-        return;
-    }
-    if let Some(setup) = super::manufacture::manufacture(s).setup_mut(setup_id) {
-        for i in twice {
-            setup.workholding[i].piece = None;
+    let mut now = setup.workholding.clone();
+    for u in &mut now {
+        for piece in [&mut u.piece, &mut u.jaws] {
+            if piece.as_ref().is_some_and(|p| !taken.insert(p.component)) {
+                *piece = None;
+            }
         }
+    }
+    if now != setup.workholding
+        && let Some(setup) = super::manufacture::manufacture(s).setup_mut(setup_id)
+    {
+        setup.workholding = now;
     }
 }
 
@@ -325,16 +353,15 @@ fn places(s: &Session, setup: &Setup) -> Vec<(String, [[f64; 4]; 4])> {
 /// `setup` with the pieces whose component stands somewhere else than the setup has them said in
 /// its findings: a person moved it, or what the fixture follows moved.
 pub(crate) fn with_elsewhere(s: &Session, mut setup: Setup) -> Setup {
-    if setup.workholding.iter().all(|u| u.piece.is_none()) {
+    if setup.workholding.iter().all(|u| pieces_of(u).next().is_none()) {
         return setup;
     }
     let near = |a: &[[f64; 4]; 4], b: &[[f64; 4]; 4]| a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-3);
     let mut said = Vec::new();
     for (use_id, at) in places(s, &setup) {
-        let piece = setup.workholding.iter().find(|u| u.use_id() == use_id).and_then(|u| u.piece.as_ref());
-        let Some(piece) = piece else { continue };
-        let there = only_place(s, piece.component).map(|o| o.transform);
-        if there.is_some_and(|there| !near(&there, &at)) {
+        let Some(u) = setup.workholding.iter().find(|u| u.use_id() == use_id) else { continue };
+        let stray = |p: &DesignPiece| only_place(s, p.component).is_some_and(|o| !near(&o.transform, &at));
+        if pieces_of(u).any(stray) {
             said.push(SetupFinding::PieceElsewhere { fixture: use_id });
         }
     }
@@ -350,7 +377,7 @@ fn only_place(s: &Session, component: u64) -> Option<&solidcraft_doc::Occurrence
 }
 
 /// Runs `make` with the design itself active, whichever component is.
-fn in_the_design_itself<T>(s: &mut Session, make: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+pub(super) fn in_the_design_itself<T>(s: &mut Session, make: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
     let was = (std::mem::take(&mut s.active_component), s.active_occurrence_path.take());
     let made = make(s);
     (s.active_component, s.active_occurrence_path) = was;
@@ -358,7 +385,7 @@ fn in_the_design_itself<T>(s: &mut Session, make: impl FnOnce(&mut Session) -> R
 }
 
 /// Moves the component's one place in the design to `at`.
-fn stand(s: &mut Session, component: u64, at: [[f64; 4]; 4]) {
+pub(super) fn stand(s: &mut Session, component: u64, at: [[f64; 4]; 4]) {
     let Some(id) = only_place(s, component).filter(|o| o.transform != at).map(|o| o.id) else { return };
     if let Some(o) = s.doc_mut().occurrences.iter_mut().find(|o| o.id == id) {
         o.transform = at;
@@ -381,7 +408,7 @@ fn make(s: &mut Session, def: &FixtureDef, at: [[f64; 4]; 4]) -> Result<Option<D
     let Some(component) = made["component"].as_u64() else { return Ok(None) };
     let Ok((digest, _)) = bodies_of(s, component).and_then(keep) else { return Ok(None) };
     s.execute("browser.visibility", &json!({ "items": made["bodies"], "visible": false }))?;
-    Ok(Some(DesignPiece { component, made: digest, read: None }))
+    Ok(Some(DesignPiece { component, made: digest, opening: None, read: None }))
 }
 
 #[cfg(test)]
