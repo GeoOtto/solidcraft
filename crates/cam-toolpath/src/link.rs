@@ -88,7 +88,7 @@ pub fn route_legs<K: Regions>(
     if legs_only {
         let near = |p: Vec2| -> Result<Option<Vec2>, ToolpathError> {
             for r in region {
-                if kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+                if crate::place::place_of(kernel, r, p)? == RegionPlace::Inside {
                     return Ok(Some(p));
                 }
             }
@@ -158,7 +158,7 @@ pub fn clear<K: Regions>(kernel: &K, region: &[Region2], a: Vec2, b: Vec2) -> Re
     }
     let mid = a.lerp(b, 0.5);
     for r in region {
-        if kernel.region_place(r, mid).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+        if crate::place::place_of(kernel, r, mid)? != RegionPlace::Outside {
             return Ok(true);
         }
     }

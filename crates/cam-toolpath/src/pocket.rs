@@ -13,7 +13,7 @@ use crate::build::{Path, v3};
 use crate::comp::{self, Comp, CompLog};
 use crate::contour::CentreLoops;
 use crate::geom2::{TOL, check_regions, line_hits_seg, nearest_start, restart_loop, split_full_circles};
-use crate::offset::{BOOLEAN_TOLERANCE, boundary_band, offset_regions_until};
+use crate::offset::{boundary_band, offset_regions_until};
 use crate::{Cutter, Feeds, MAX_LEVELS, Stop, ToolpathError, check_passes, depth_levels};
 use crate::{blend, link};
 
@@ -317,13 +317,9 @@ pub fn leftover<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)], r: f64, s
     for (_, ring) in rings {
         let band = boundary_band(kernel, ring, r, stop)?;
         stop.check()?;
-        covered = if covered.is_empty() {
-            band
-        } else {
-            kernel.region_boolean(&covered, &band, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
-        };
+        covered = if covered.is_empty() { band } else { crate::remaining::combine(kernel, &covered, &band, BoolOp::Union)? };
     }
-    let left = kernel.region_boolean(&reach, &covered, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let left = crate::remaining::combine(kernel, &reach, &covered, BoolOp::Cut)?;
     Ok(left.iter().map(|r| r.area()).sum())
 }
 
@@ -348,7 +344,7 @@ fn cutting_order<K: Regions>(kernel: &K, rings: &[(f64, Vec<Region2>)]) -> Resul
 fn part_of<K: Regions>(kernel: &K, parts: &[Region2], region: &Region2) -> Result<usize, ToolpathError> {
     let Some(q) = region.outer.segs.first().map(|s| s.start()) else { return Ok(0) };
     for (j, part) in parts.iter().enumerate() {
-        if kernel.region_place(part, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+        if crate::place::place_of(kernel, part, q)? != RegionPlace::Outside {
             return Ok(j);
         }
     }
@@ -503,7 +499,7 @@ pub(crate) fn link_to<K: Regions>(kernel: &K, path: &mut Path, split: SweptSplit
 pub(crate) fn swept_until<K: Regions>(kernel: &K, swept: &[Region2], a: Vec2, b: Vec2) -> Result<f64, ToolpathError> {
     let inside = |q: Vec2| -> Result<bool, ToolpathError> {
         for region in swept {
-            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if crate::place::place_of(kernel, region, q)? != RegionPlace::Outside {
                 return Ok(true);
             }
         }
@@ -547,7 +543,7 @@ pub(crate) fn link_inside<K: Regions>(kernel: &K, allowed: &[Region2], a: Vec2, 
         let q = a.lerp(b, t);
         let mut inside = false;
         for region in allowed {
-            inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside;
+            inside |= crate::place::place_of(kernel, region, q)? != RegionPlace::Outside;
         }
         if !inside {
             return Ok(false);

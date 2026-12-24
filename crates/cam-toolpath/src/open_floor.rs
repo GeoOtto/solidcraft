@@ -11,7 +11,7 @@ use solidcraft_math::prelude::*;
 use crate::adaptive::split_at_points;
 use crate::error::ToolpathError;
 use crate::geom2::{TOL, seg_meets_seg, split_full_circles};
-use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
+use crate::offset::offset_regions;
 
 /// What a picked floor stands beside, for each of `Geometry::regions`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,7 +54,7 @@ pub(crate) struct RunOff<'a> {
 /// floor is taken away. An open pick the part stands on is left as picked: its floor is not at
 /// the operation's depth.
 pub(crate) fn run_off<K: Regions>(kernel: &K, picked: &[Region2], sides: &[FloorSides], off: &RunOff) -> Result<(Vec<Region2>, bool), ToolpathError> {
-    let boolean = |a: &[Region2], b: &[Region2], op: BoolOp| kernel.region_boolean(a, b, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
+    let boolean = |a: &[Region2], b: &[Region2], op: BoolOp| crate::remaining::combine(kernel, a, b, op);
     let standing = off.standing;
     let mut out: Vec<Region2> = Vec::new();
     let mut ran_off = false;
@@ -127,7 +127,7 @@ fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff) -> Result<(Vec
     let outer = if outer.signed_area() < 0.0 { outer.reversed() } else { outer.clone() };
     let lies_in = |regions: &[Region2], q: Vec2| -> Result<bool, ToolpathError> {
         for r in regions {
-            if kernel.region_place(r, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if crate::place::place_of(kernel, r, q)? != RegionPlace::Outside {
                 return Ok(true);
             }
         }

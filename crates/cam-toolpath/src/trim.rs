@@ -75,6 +75,7 @@ pub(crate) fn intersect_exactly(a: &[Region2], b: &[Region2]) -> Option<Vec<Regi
     }
     let mut kept = Vec::new();
     for (segs, cuts, other) in [(&sa, &mut cuts_a, b), (&sb, &mut cuts_b, a)] {
+        let places: Vec<crate::place::Places<'_>> = other.iter().map(crate::place::Places::new).collect();
         for (s, c) in segs.iter().zip(cuts.iter_mut()) {
             c.sort_by(|x, y| x.0.total_cmp(&y.0));
             // A corner of the other boundary is found from both its segments: one cut.
@@ -83,7 +84,7 @@ pub(crate) fn intersect_exactly(a: &[Region2], b: &[Region2]) -> Option<Vec<Regi
                 return None;
             }
             for piece in split(s, c)? {
-                if inside(other, piece.mid()) {
+                if places.iter().any(|r| r.around(piece.mid()) != 0) {
                     kept.push(flat_as_line(piece));
                 }
             }
@@ -105,11 +106,6 @@ fn segments(regions: &[Region2]) -> Option<Vec<Seg2>> {
         }
     }
     Some(out)
-}
-
-/// Whether `p` lies inside `regions` (inside an outer loop and outside its holes).
-fn inside(regions: &[Region2], p: Vec2) -> bool {
-    regions.iter().any(|r| winding(&r.outer, p) != 0 && r.holes.iter().all(|h| winding(h, p) == 0))
 }
 
 /// A box round `s`: its ends, and for an arc its whole circle.

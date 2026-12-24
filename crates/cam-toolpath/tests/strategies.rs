@@ -8867,25 +8867,28 @@ impl Regions for Refusing {
 fn a_heavy_adaptive_load_the_kernel_refuses_partway_names_what_it_leaves() {
     // When the kernel refuses a front, the fronts go back to an earlier one and on from there
     // (Verify Vera, 2026-12-23): that front too must leave no post, or the spot is named. Refused
-    // here at places all through the plan, outside the step at George's 1.6 of the radius.
+    // here at every place the kernel is asked, outside the step at loads round George's 1.6 of the
+    // radius (most of the plan is worked out without asking it).
     let r = tool().diameter / 2.0;
     let step = poly(&[(25.0, 5.0), (75.0, 5.0), (75.0, 20.0), (50.0, 20.0), (50.0, 45.0), (25.0, 45.0)]);
-    let jobs: Vec<_> = (0..4)
-        .map(|job| {
+    let jobs: Vec<_> = [1.2, 1.4, 1.6, 1.8]
+        .map(|load| {
             let picked = region(step.clone(), vec![]);
             std::thread::spawn(move || {
                 let mut refused = 0;
-                for at in 0..6 {
+                for after in 0..24 {
                     let mut o = outside_op(passes(0.0, -3.0, 3.0, 4.0));
                     if let solidcraft_cam_model::OperationKind::ThreeAxis(Strategy::Adaptive2d { optimal_load, .. }) = &mut o.kind {
-                        *optimal_load = 1.6 * r;
+                        *optimal_load = load * r;
                     }
-                    let kernel = Refusing { asked: 0.into(), after: 1 + 4 * at + job, of: 12 };
+                    let kernel = Refusing { asked: 0.into(), after, of: 12 };
                     let geo = Geometry { regions: vec![picked.clone()], ..Default::default() };
-                    let Ok(tp) = generate(&kernel, &setup(), &o, &tool(), &geo) else {
-                        continue;
-                    };
-                    refused += usize::from(kernel.asked.load(std::sync::atomic::Ordering::Relaxed) > kernel.after);
+                    let made = generate(&kernel, &setup(), &o, &tool(), &geo);
+                    if kernel.asked.load(std::sync::atomic::Ordering::Relaxed) <= after {
+                        break;
+                    }
+                    let Ok(tp) = made else { continue };
+                    refused += 1;
                     let named = tp.findings.iter().any(|f| match &f.kind {
                         FindingKind::Unreached | FindingKind::NotMade { .. } => true,
                         FindingKind::Note { text, .. } => text == adaptive::POST_UNMEASURED_NOTE,
@@ -8893,14 +8896,14 @@ fn a_heavy_adaptive_load_the_kernel_refuses_partway_names_what_it_leaves() {
                     });
                     assert!(
                         named || left_standing(&tp, &picked, true, r).is_none(),
-                        "refused after {}: stock left and not named: {:?}",
-                        kernel.after,
+                        "load {load}, refused after {after}: stock left and not named: {:?}",
                         tp.findings
                     );
                 }
                 refused
             })
         })
+        .into_iter()
         .collect();
     let refused: usize = jobs.into_iter().map(|j| j.join().unwrap()).sum();
     assert!(refused > 6, "the kernel was only made to refuse {refused} times");

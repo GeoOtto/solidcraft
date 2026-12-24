@@ -59,7 +59,7 @@ pub fn floor_left<K: Regions>(
         return Ok(None);
     }
     let (nx, ny) = (((hi[0] - lo[0]) / step).ceil().max(1.0) as usize, ((hi[1] - lo[1]) / step).ceil().max(1.0) as usize);
-    let inside = |p: Vec2| centres.iter().any(|r| matches!(kernel.region_place(r, p), Ok(RegionPlace::Inside)));
+    let inside = |p: Vec2| centres.iter().any(|r| matches!(crate::place::place_of(kernel, r, p), Ok(RegionPlace::Inside)));
     let near = |p: Vec2| {
         let d = ROOM * radius;
         [Vec2::new(p.x + d, p.y), Vec2::new(p.x - d, p.y), Vec2::new(p.x, p.y + d), Vec2::new(p.x, p.y - d)]
@@ -110,7 +110,7 @@ pub fn floor_left<K: Regions>(
         };
         // Stock that can't be read is taken as standing.
         let stock_at = |q: Vec2| match read.get(k) {
-            Some((_, Some(section))) => section.iter().any(|r| !matches!(kernel.region_place(r, q), Ok(RegionPlace::Outside))),
+            Some((_, Some(section))) => section.iter().any(|r| !matches!(crate::place::place_of(kernel, r, q), Ok(RegionPlace::Outside))),
             _ => true,
         };
         if stock_at(p) && near(p).into_iter().all(stock_at) {

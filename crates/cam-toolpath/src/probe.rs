@@ -267,7 +267,7 @@ fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Result<O
     for region in &room {
         let Some((lo, hi)) = bounds(region) else { continue };
         let mid = (lo + hi) * 0.5;
-        if kernel.region_place(region, mid).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+        if crate::place::place_of(kernel, region, mid)? == RegionPlace::Inside {
             return Ok(Some(mid));
         }
     }
@@ -608,7 +608,7 @@ impl<'a, K: Regions> Surroundings<'a, K> {
                 let known = [p, q].iter().find_map(|v| self.sides.borrow().get(&key(*v)).copied());
                 let inside = match known {
                     Some(inside) => inside,
-                    None => self.kernel.region_place(region, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside,
+                    None => crate::place::place_of(self.kernel, region, p)? != RegionPlace::Outside,
                 };
                 self.sides.borrow_mut().extend([(key(p), inside), (key(q), inside)]);
                 return Ok(inside);

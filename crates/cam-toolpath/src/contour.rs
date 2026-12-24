@@ -925,7 +925,7 @@ fn step_in<K: Regions>(
         let q = over.first().map_or(from, |s| s.mid());
         let mut inside = false;
         for region in keep {
-            inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+            inside |= crate::place::place_of(kernel, region, q)? == RegionPlace::Inside;
         }
         if inside == (*place == RegionPlace::Inside) && clip::clear_of(kernel, &over, fence, stop)? {
             return Ok(Some((over, segs)));
@@ -1415,7 +1415,7 @@ fn lead_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: Regio
             let q = lead_in.mid();
             let mut inside_any = false;
             for region in own.iter() {
-                inside_any |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+                inside_any |= crate::place::place_of(kernel, region, q)? == RegionPlace::Inside;
             }
             fits = match place {
                 RegionPlace::Outside => !inside_any,

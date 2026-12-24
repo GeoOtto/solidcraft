@@ -228,11 +228,20 @@ pub fn boundary_band<K: Regions>(kernel: &K, regions: &[Region2], r: f64, stop: 
             }
         }
     }
-    union_all(kernel, pieces, stop)
+    union_by(pieces, stop, |a, b| kernel.region_boolean(a, b, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel))
 }
 
 /// The union of `pieces`, merged pairwise so no boolean grows much larger than the others.
 pub fn union_all<K: Regions>(kernel: &K, pieces: Vec<Region2>, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
+    union_by(pieces, stop, |a, b| crate::remaining::combine(kernel, a, b, BoolOp::Union))
+}
+
+/// [`union_all`] with `both` joining two of its sets.
+fn union_by(
+    pieces: Vec<Region2>,
+    stop: Stop,
+    both: impl Fn(&[Region2], &[Region2]) -> Result<Vec<Region2>, ToolpathError>,
+) -> Result<Vec<Region2>, ToolpathError> {
     let mut sets: Vec<Vec<Region2>> = pieces.into_iter().map(|r| vec![r]).collect();
     while sets.len() > 1 {
         let mut next = Vec::with_capacity(sets.len().div_ceil(2));
@@ -240,7 +249,7 @@ pub fn union_all<K: Regions>(kernel: &K, pieces: Vec<Region2>, stop: Stop) -> Re
         while let Some(a) = it.next() {
             stop.check()?;
             match it.next() {
-                Some(b) => next.push(kernel.region_boolean(&a, &b, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?),
+                Some(b) => next.push(both(&a, &b)?),
                 None => next.push(a),
             }
         }

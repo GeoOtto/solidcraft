@@ -41,7 +41,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 use crate::build::{Path, v3};
-use crate::engagement::{engagement, side_cut_angle, uncut_area, uncut_area_near};
+use crate::engagement::{engagement, side_cut_angle, uncut_area_near};
 use crate::geom2::{TOL, arc_meets_seg, check_regions, restart_loop, split_full_circles};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until, segment_band, union_all};
 use crate::pocket::{link_inside, stay_down_within};
@@ -473,10 +473,9 @@ fn odd_fill<K: Regions>(kernel: &K, loops: &[Loop2]) -> Result<Vec<Region2>, Too
             acc = d;
             continue;
         }
-        let both = kernel.region_boolean(&acc, &d, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        let any = kernel.region_boolean(&acc, &d, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        acc =
-            if both.is_empty() { any } else { kernel.region_boolean(&any, &both, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)? };
+        let both = crate::remaining::combine(kernel, &acc, &d, BoolOp::Intersect)?;
+        let any = crate::remaining::combine(kernel, &acc, &d, BoolOp::Union)?;
+        acc = if both.is_empty() { any } else { crate::remaining::combine(kernel, &any, &both, BoolOp::Cut)? };
     }
     Ok(acc)
 }
@@ -503,7 +502,7 @@ fn banded<K: Regions>(
     // A loop out in the air: each of its corners in (or on) the air, or within a hair of it.
     let air_at = |q: Vec2| {
         near(q, &air_segs, AIR_LOOP_GAP)
-            || seed.unwrap_or(&[]).iter().any(|g| matches!(kernel.region_place(g, q), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
+            || seed.unwrap_or(&[]).iter().any(|g| matches!(crate::place::place_of(kernel, g, q), Ok(RegionPlace::Inside | RegionPlace::Boundary)))
     };
     let in_air = |lp: &Loop2| !air_segs.is_empty() && lp.segs.iter().all(|sg| air_at(sg.start()) && air_at(sg.point_at(0.5)));
     let walls: Vec<&Loop2> = piece.loops().filter(|lp| !in_air(lp)).collect();
@@ -537,20 +536,20 @@ fn banded<K: Regions>(
     }
     let grown = crate::offset::offset_regions_until(kernel, &from_walls, w, stop)?;
     let one = std::slice::from_ref(piece);
-    let zone = kernel.region_boolean(one, &grown, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let zone = crate::remaining::combine(kernel, one, &grown, BoolOp::Cut)?;
     let zone: Vec<Region2> = zone.into_iter().filter(|g| area_of(g) > AIR_MIN_AREA * r * r).collect();
     if zone.is_empty() {
         return Ok(Err(NOT_BLENDED_NO_ROOM));
     }
     // Clear of the band by the tool's radius: where links in the open stock may run.
     let grown_more = crate::offset::offset_regions_until(kernel, &from_walls, w + r, stop)?;
-    let clear = kernel.region_boolean(one, &grown_more, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let clear = crate::remaining::combine(kernel, one, &grown_more, BoolOp::Cut)?;
     // And the air beside the stock, where the tool touches no stock at all.
     let clear = match seed {
-        Some(sd) if !sd.is_empty() => kernel.region_boolean(&clear, sd, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?,
+        Some(sd) if !sd.is_empty() => crate::remaining::combine(kernel, &clear, sd, BoolOp::Union)?,
         _ => clear,
     };
-    let band = kernel.region_boolean(one, &zone, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let band = crate::remaining::combine(kernel, one, &zone, BoolOp::Cut)?;
     let band: Vec<Region2> = band.into_iter().filter(|g| area_of(g) > TOL).collect();
     let wall_segs: Vec<Seg2> = walls.iter().flat_map(|lp| lp.segs.iter().copied()).collect();
     let on_wall = |lp: &Loop2| lp.segs.iter().all(|sg| near(sg.start(), &wall_segs, 1e-5) && near(sg.point_at(0.5), &wall_segs, 1e-5));
@@ -579,8 +578,8 @@ fn banded<K: Regions>(
         if chains.is_empty() {
             continue;
         }
-        let region = kernel.region_boolean(&f.region, &zone, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-        let links = kernel.region_boolean(&f.region, &clear, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let region = crate::remaining::combine(kernel, &f.region, &zone, BoolOp::Intersect)?;
+        let links = crate::remaining::combine(kernel, &f.region, &clear, BoolOp::Intersect)?;
         fronts.push(Front { region, chains, links: Some(links), ..f });
     }
     let mut pos = fronts.last().and_then(|f| f.chains.last()).and_then(|c| c.segs.last()).map_or(zp.centre, |sg| sg.end());
@@ -592,14 +591,10 @@ fn banded<K: Regions>(
             let mut edges = loops.clone();
             edges.extend(to.iter().cloned());
             let high = odd_fill(kernel, &edges)?;
-            let high = kernel.region_boolean(&high, std::slice::from_ref(b), BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+            let high = crate::remaining::combine(kernel, &high, std::slice::from_ref(b), BoolOp::Intersect)?;
             let mut uncut = high;
             uncut.extend(bands.iter().skip(j + 1).map(|(later, _, _)| later.clone()));
-            let region = if uncut.is_empty() {
-                vec![piece.clone()]
-            } else {
-                kernel.region_boolean(one, &uncut, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?
-            };
+            let region = if uncut.is_empty() { vec![piece.clone()] } else { crate::remaining::combine(kernel, one, &uncut, BoolOp::Cut)? };
             // Climb (M03: the material on the tool's right): the level's higher side (the walls,
             // uncut) is on its left, so it runs the other way.
             let chains: Vec<Chain> = loops.iter().map(|lp| Chain { segs: lp.reversed().segs, closed: true }).collect();
@@ -1125,8 +1120,7 @@ const SIDE_OPEN: f64 = 0.8;
 /// those have air on the same side: a slot whose one wall ends part way, or whose mouth is open
 /// left and right, is still a slot (Verify Vera, 2026-12-23).
 fn open_sided<K: Regions>(kernel: &K, g: &Region2, axis: &Axis, air: &[Region2]) -> Result<bool, ToolpathError> {
-    let outside =
-        |region: &Region2, q: Vec2| Ok::<_, ToolpathError>(kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Outside);
+    let outside = |region: &Region2, q: Vec2| Ok::<_, ToolpathError>(crate::place::place_of(kernel, region, q)? == RegionPlace::Outside);
     let side = Vec2::new(-axis.u.y, axis.u.x) * (0.9 * axis.across);
     let (mut looked, mut open) = (0usize, [0usize; 2]);
     for k in 1..=SIDE_STATIONS {
@@ -1147,6 +1141,9 @@ fn open_sided<K: Regions>(kernel: &K, g: &Region2, axis: &Axis, air: &[Region2])
     }
     Ok(looked >= SIDE_LOOKED && open.iter().any(|n| *n as f64 >= SIDE_OPEN * looked as f64))
 }
+
+/// How much (mm) wider than exact the parts of a piece that are no channel may be read.
+const CHANNEL_HAIR: f64 = 1e-3;
 
 /// `piece` cut like Fusion where it has narrow straight channels (George 2026-12-16): the fronts
 /// clear the rest, then each channel is cut from its mouth in passes that are circles walking up
@@ -1171,7 +1168,18 @@ fn with_channels<K: Regions>(
         return Ok(None);
     }
     let opened = offset_regions_until(kernel, &shrunk, rc, stop)?;
-    let narrow = cut(kernel, one, &opened)?;
+    // The opened piece runs along the piece's own walls nearly everywhere and leaves them at a
+    // tangent, where nothing tells quickly which is inside: a hair wider, it crosses them.
+    let narrow = match crate::dilate::combine(one, &opened, BoolOp::Cut) {
+        Some(n) => n,
+        None => {
+            let wider = offset_regions_until(kernel, &shrunk, rc + CHANNEL_HAIR, stop)?;
+            match crate::dilate::combine(one, &wider, BoolOp::Cut) {
+                Some(n) => n,
+                None => cut(kernel, one, &opened)?,
+            }
+        }
+    };
     // The narrow parts long enough to be channels, straight, and walled on both sides.
     let mut chans: Vec<(Region2, Axis)> = Vec::new();
     for g in narrow {
@@ -1253,7 +1261,7 @@ fn with_channels<K: Regions>(
     let mut pos = fronts.last().and_then(|f| f.chains.last()).and_then(|c| c.segs.last()).map_or(p.centre, |s| s.end());
     for &(c, rho, u) in &circles {
         stop.check()?;
-        let next = kernel.region_boolean(&prev, &[disk(c, rho)], BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let next = crate::remaining::combine(kernel, &prev, &[disk(c, rho)], BoolOp::Union)?;
         let (next, gained) = tidy_and_chains(kernel, next, &prev)?;
         if gained.is_empty() {
             continue;
@@ -1382,7 +1390,7 @@ fn island_rings<K: Regions>(
         let mut at = None;
         for (i, sg) in lp.segs.iter().enumerate() {
             let m = sg.mid();
-            if cleared.iter().any(|c| matches!(kernel.region_place(c, m), Ok(RegionPlace::Inside))) {
+            if cleared.iter().any(|c| matches!(crate::place::place_of(kernel, c, m), Ok(RegionPlace::Inside))) {
                 at = Some(i);
                 break;
             }
@@ -1391,7 +1399,7 @@ fn island_rings<K: Regions>(
             Some(i) => restart_loop(&lp, i, 0.5),
             None => lp.segs.clone(),
         };
-        let region = kernel.region_boolean(&beyond, prev, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let region = crate::remaining::combine(kernel, &beyond, prev, BoolOp::Union)?;
         cleared = region.clone();
         // Only where it cuts: a stretch on floor already cut (or in the air beside the stock)
         // is left out.
@@ -1441,7 +1449,7 @@ fn piece_plan_rounding<K: Regions>(
     // Entered from outside the stock where the piece has air in it (see `clear_level_air`), else
     // by the helix.
     let seed = match air {
-        Some(a) if !a.is_empty() => match kernel.region_boolean(a, one, BoolOp::Intersect, BOOLEAN_TOLERANCE) {
+        Some(a) if !a.is_empty() => match crate::remaining::combine(kernel, a, one, BoolOp::Intersect) {
             Ok(s) => {
                 let s: Vec<Region2> = s.into_iter().filter(|g| area_of(g) > AIR_MIN_AREA * r * r).collect();
                 (!s.is_empty()).then_some(s)
@@ -1616,14 +1624,13 @@ fn piece_plan_rounding<K: Regions>(
                     let (g, band) = ((g - w * (1.0 - shrink)).max(0.0), next_rho);
                     let attempt = (|| {
                         let grown_core = if g > 0.0 { grow(kernel, &core, g, stop)? } else { core.clone() };
-                        let next_core =
-                            kernel.region_boolean(&grown_core, &room, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+                        let next_core = crate::remaining::combine(kernel, &grown_core, &room, BoolOp::Intersect)?;
                         if next_core.is_empty() {
                             return Ok((next_core, prev.clone(), Vec::new()));
                         }
                         let grown = grow(kernel, &next_core, band, stop)?;
-                        let grown = kernel.region_boolean(&grown, one, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
-                        let next = kernel.region_boolean(&grown, &prev, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+                        let grown = crate::remaining::combine(kernel, &grown, one, BoolOp::Intersect)?;
+                        let next = crate::remaining::combine(kernel, &grown, &prev, BoolOp::Union)?;
                         let (next, chains) = tidy_and_chains(kernel, next, &prev)?;
                         Ok::<_, ToolpathError>((next_core, next, chains))
                     })();
@@ -2074,7 +2081,7 @@ fn arc_fits<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], arc: &S
     let mid = arc.point_at(0.5);
     let mut inside = false;
     for r in region {
-        inside |= kernel.region_place(r, mid).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+        inside |= crate::place::place_of(kernel, r, mid)? == RegionPlace::Inside;
     }
     if !inside {
         return Ok(false);
@@ -2093,7 +2100,7 @@ fn arc_fits<K: Regions>(kernel: &K, region: &[Region2], air: &[Region2], arc: &S
     for i in 1..8 {
         let p = arc.point_at(i as f64 / 8.0);
         for r in air {
-            if kernel.region_place(r, p).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+            if crate::place::place_of(kernel, r, p)? == RegionPlace::Inside {
                 return Ok(false);
             }
         }
@@ -2281,7 +2288,7 @@ fn seg_in<K: Regions>(kernel: &K, swept: &[Region2], seg: &Seg2) -> Result<bool,
         let q = seg.point_at(i as f64 / n as f64);
         let mut inside = false;
         for region in swept {
-            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if crate::place::place_of(kernel, region, q)? != RegionPlace::Outside {
                 inside = true;
                 break;
             }
@@ -2387,7 +2394,7 @@ fn clear_on_swept<K: Regions>(
     let on = |along: f64| -> Result<bool, ToolpathError> {
         let Some(q) = point(along) else { return Ok(false) };
         for region in swept {
-            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if crate::place::place_of(kernel, region, q)? != RegionPlace::Outside {
                 return Ok(true);
             }
         }
@@ -2430,7 +2437,7 @@ fn lead_moves<K: Regions>(
 ) -> Result<(), ToolpathError> {
     let swept = |q: Vec2| -> Result<bool, ToolpathError> {
         for region in split.swept {
-            if kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if crate::place::place_of(kernel, region, q)? != RegionPlace::Outside {
                 return Ok(true);
             }
         }
@@ -2632,7 +2639,10 @@ struct ThinWalls {
 /// walls without touching them (a wall of stock thinner than `thin` would stand there), judged
 /// at samples a tenth of `least` apart: the quick check before [`settled`] makes the booleans.
 fn thin_strip(chains: &[Chain], piece: &[Region2], thin: f64, least: f64) -> bool {
-    let walls: Vec<&Seg2> = piece.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()).collect();
+    let mut walls = crate::engagement::SegGrid::new(thin);
+    for w in piece.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter()) {
+        walls.push(*w);
+    }
     let step = least / 10.0;
     let touch = 1e-3 * thin;
     for c in chains {
@@ -2642,7 +2652,7 @@ fn thin_strip(chains: &[Chain], piece: &[Region2], thin: f64, least: f64) -> boo
             let n = (len / step).ceil().max(1.0) as usize;
             for i in 0..n {
                 let p = sg.point_at((i as f64 + 0.5) / n as f64);
-                let g = walls.iter().map(|w| w.distance_to(p)).fold(f64::INFINITY, f64::min);
+                let g = walls.near(p, thin).iter().map(|w| w.distance_to(p)).fold(f64::INFINITY, f64::min);
                 if g > touch && g < thin {
                     run += len / n as f64;
                     if run >= least {
@@ -2693,7 +2703,7 @@ fn settled<K: Regions>(
         } else {
             match crate::trim::intersect_exactly(&c, piece) {
                 Some(c) => Some(c),
-                None => kernel.region_boolean(&c, piece, BoolOp::Intersect, BOOLEAN_TOLERANCE).ok().map(close_joints),
+                None => crate::remaining::combine(kernel, &c, piece, BoolOp::Intersect).ok().map(close_joints),
             }
         };
         if let Some(c) = c {
@@ -2706,16 +2716,14 @@ fn settled<K: Regions>(
         // The stock left opened: the room less the front grown by `half`, grown back by `half`.
         // What of the piece lies outside that is the front with every thinner wall taken.
         let opened = match (room.as_deref(), crate::close::grown(&next, walls.half)) {
-            (Some(room), Some(g)) => {
-                kernel.region_boolean(room, &g, BoolOp::Cut, BOOLEAN_TOLERANCE).ok().and_then(|e| crate::close::grown(&e, walls.half))
-            }
+            (Some(room), Some(g)) => crate::remaining::combine(kernel, room, &g, BoolOp::Cut).ok().and_then(|e| crate::close::grown(&e, walls.half)),
             _ => None,
         };
         // Only walls beside the front: a narrow neck of stock farther off is cut when a front
         // reaches it, not slotted now.
         let near = crate::close::grown(&next, 2.0 * walls.half).and_then(|g| crate::trim::intersect_exactly(&g, piece));
         if let (Some(o), Some(near)) = (opened, near)
-            && let Ok(n) = kernel.region_boolean(&near, &o, BoolOp::Cut, BOOLEAN_TOLERANCE)
+            && let Ok(n) = crate::remaining::combine(kernel, &near, &o, BoolOp::Cut)
         {
             let n: Vec<Region2> = close_joints(n);
             // Only a front that grew (by more than rounding) is worth new chains.
@@ -2748,7 +2756,7 @@ type Settled = ((Vec<Region2>, Vec<Chain>), f64, Option<(Vec<Region2>, Vec<Chain
 /// in on the middle of a wide face, a spot the tool's centre never went over is no stock left (a
 /// plain 30 x 12 in face was red for one, 2026-12-23).
 fn reached_the_wall<K: Regions>(kernel: &K, piece: &Region2, last: &[Region2], r: f64, stop: Stop) -> Result<Option<Vec2>, ToolpathError> {
-    let left = kernel.region_boolean(std::slice::from_ref(piece), last, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let left = crate::remaining::combine(kernel, std::slice::from_ref(piece), last, BoolOp::Cut)?;
     if left.is_empty() {
         return Ok(None);
     }
@@ -2759,7 +2767,7 @@ fn reached_the_wall<K: Regions>(kernel: &K, piece: &Region2, last: &[Region2], r
     let stands = |spot: &Region2| -> Result<f64, ToolpathError> {
         let there = offset_regions_until(kernel, std::slice::from_ref(spot), r, stop)?;
         let cut = offset_regions_until(kernel, last, r, stop)?;
-        let left = kernel.region_boolean(&there, &cut, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+        let left = crate::remaining::combine(kernel, &there, &cut, BoolOp::Cut)?;
         Ok(left.iter().map(area_of).sum())
     };
     for spot in &wide {
@@ -2891,7 +2899,7 @@ fn grow_by_chains<K: Regions>(kernel: &K, prev: &[Region2], chains: &[Chain], ae
     if bands.is_empty() {
         return Ok(prev.to_vec());
     }
-    kernel.region_boolean(prev, &bands, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+    crate::remaining::combine(kernel, prev, &bands, BoolOp::Union)
 }
 
 /// The front region `grown ∩ piece` after `prev`, and its new chains.
@@ -2902,7 +2910,7 @@ fn front_from<K: Regions>(kernel: &K, grown: &[Region2], prev: &[Region2], piece
     if let Some(next) = crate::trim::intersect_exactly(grown, piece) {
         return tidy_and_chains(kernel, next, prev);
     }
-    let next = kernel.region_boolean(grown, piece, BoolOp::Intersect, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    let next = crate::remaining::combine(kernel, grown, piece, BoolOp::Intersect)?;
     tidy_and_chains(kernel, close_joints(next), prev)
 }
 
@@ -3038,7 +3046,7 @@ pub(crate) fn merge_runs(segs: &[Seg2], closed: bool) -> Vec<Seg2> {
 }
 
 /// `a` then `b` as one line or arc, when they lie on one line or circle and turn the same way.
-fn join(a: &Seg2, b: &Seg2) -> Option<Seg2> {
+pub(crate) fn join(a: &Seg2, b: &Seg2) -> Option<Seg2> {
     if a.end().dist(b.start()) > BOOLEAN_TOLERANCE {
         return None;
     }
@@ -3321,9 +3329,8 @@ const DEPTH_GRID_MOST: f64 = 200_000.0;
 
 /// How deep `p` lies in `piece`: its distance to the nearest boundary piece, exactly, or a
 /// negative number outside the piece.
-fn depth_in(piece: &Region2, segs: &[Seg2], p: Vec2) -> f64 {
-    let inside = crate::grow::winding(&piece.outer, p) != 0 && piece.holes.iter().all(|h| crate::grow::winding(h, p) == 0);
-    if !inside {
+fn depth_in(piece: &crate::place::Places<'_>, segs: &[Seg2], p: Vec2) -> f64 {
+    if piece.around(p) == 0 {
         return -1.0;
     }
     segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min)
@@ -3339,6 +3346,7 @@ fn depth_in(piece: &Region2, segs: &[Seg2], p: Vec2) -> f64 {
 /// on a big open level and gave much the same point (the centroid of the deepest erosion).
 fn deepest_point(piece: &Region2, r: f64, stop: Stop) -> Result<Vec<(Vec2, f64)>, ToolpathError> {
     let segs: Vec<Seg2> = piece.loops().flat_map(|l| l.segs.iter().copied()).collect();
+    let places = crate::place::Places::new(piece);
     let (mut lo, mut hi) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
     for s in &piece.outer.segs {
         let n = 16;
@@ -3359,7 +3367,7 @@ fn deepest_point(piece: &Region2, r: f64, stop: Stop) -> Result<Vec<(Vec2, f64)>
         stop.check()?;
         for j in 0..ny {
             let p = lo + Vec2::new((i as f64 + 0.5) * cell, (j as f64 + 0.5) * cell);
-            let d = depth_in(piece, &segs, p);
+            let d = depth_in(&places, &segs, p);
             if d > 0.0 {
                 grid.push((p, d));
             }
@@ -3377,7 +3385,7 @@ fn deepest_point(piece: &Region2, r: f64, stop: Stop) -> Result<Vec<(Vec2, f64)>
             let mut moved = false;
             for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
                 let q = p + Vec2::new(dx, dy) * step;
-                let e = depth_in(piece, &segs, q);
+                let e = depth_in(&places, &segs, q);
                 if e > d {
                     (p, d, moved) = (q, e, true);
                     break;
@@ -3394,7 +3402,7 @@ fn deepest_point(piece: &Region2, r: f64, stop: Stop) -> Result<Vec<(Vec2, f64)>
     let deep: Vec<Vec2> = grid.iter().take_while(|g| g.1 >= top - cell).map(|g| g.0).collect();
     let mid = deep.iter().fold(Vec2::new(0.0, 0.0), |acc, &p| acc + p) * (1.0 / deep.len().max(1) as f64);
     let mut out = Vec::with_capacity(2);
-    let mid_depth = depth_in(piece, &segs, mid);
+    let mid_depth = depth_in(&places, &segs, mid);
     if mid_depth >= top - cell {
         out.push((mid, mid_depth));
     }
@@ -3406,6 +3414,7 @@ fn deepest_point(piece: &Region2, r: f64, stop: Stop) -> Result<Vec<(Vec2, f64)>
 /// such part is a closed chain; otherwise each run of new segments between two old ones.
 fn new_chains<K: Regions>(kernel: &K, next: &[Region2], prev: &[Region2]) -> Result<Vec<Chain>, ToolpathError> {
     let corners: Vec<Vec2> = prev.iter().flat_map(|r| r.loops()).flat_map(|lp| lp.segs.iter().map(|s| s.start())).collect();
+    let old_places: Vec<crate::place::Places<'_>> = prev.iter().map(crate::place::Places::new).collect();
     let mut out = Vec::new();
     for region in next {
         for lp in region.loops() {
@@ -3413,8 +3422,8 @@ fn new_chains<K: Regions>(kernel: &K, next: &[Region2], prev: &[Region2]) -> Res
             for s in &lp.segs {
                 for part in split_at_points(s, &corners) {
                     let mut old = false;
-                    for p in prev {
-                        old |= kernel.region_place(p, part.mid()).map_err(ToolpathError::kernel)? == RegionPlace::Boundary;
+                    for p in &old_places {
+                        old |= p.on_side(kernel, part.mid())?;
                     }
                     pieces.push((part, !old));
                 }
@@ -3453,8 +3462,11 @@ pub(crate) fn split_at_points(s: &Seg2, points: &[Vec2]) -> Vec<Seg2> {
     if len <= TOL {
         return vec![*s];
     }
+    let b = s.bounds();
+    let off = 2.0 * BOOLEAN_TOLERANCE;
     let mut ts: Vec<f64> = points
         .iter()
+        .filter(|p| p.x >= b.min.x - off && p.x <= b.max.x + off && p.y >= b.min.y - off && p.y <= b.max.y + off)
         .filter_map(|&p| {
             let t = s.closest_param(p);
             (s.point_at(t).dist(p) <= BOOLEAN_TOLERANCE && t * len > 1e-6 && (1.0 - t) * len > 1e-6).then_some(t)
@@ -3606,9 +3618,8 @@ fn pass_order<K: Regions>(kernel: &K, piece: &Piece, r: f64, stop: Stop) -> Resu
 /// band is the nearest ready one. `None` where it changes nothing or a pass can't be placed.
 fn split_order<K: Regions>(kernel: &K, piece: &Piece, r: f64, stop: Stop) -> Result<Option<(Vec<Step>, Vec<Vec<Region2>>)>, ToolpathError> {
     let swept = |k: usize| -> Vec<Region2> { if k == 0 { piece.first_swept() } else { piece.fronts[k - 1].region.clone() } };
-    let inside = |region: &Region2, p: Vec2| -> Result<bool, ToolpathError> {
-        Ok(kernel.region_place(region, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside)
-    };
+    let inside =
+        |region: &Region2, p: Vec2| -> Result<bool, ToolpathError> { Ok(crate::place::place_of(kernel, region, p)? != RegionPlace::Outside) };
     let n = piece.fronts.len();
     // bands[k]: the floor front k adds, in its separate parts; member[k][c]: chain c's part.
     let mut bands: Vec<Vec<Region2>> = Vec::with_capacity(n);
@@ -3747,7 +3758,7 @@ fn split_order<K: Regions>(kernel: &K, piece: &Piece, r: f64, stop: Stop) -> Res
             let part = std::slice::from_ref(&bands[k][j]);
             match crate::dilate::beside(&floor, part) {
                 Some(one) => one,
-                None => kernel.region_boolean(&floor, part, BoolOp::Union, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?,
+                None => crate::remaining::combine(kernel, &floor, part, BoolOp::Union)?,
             }
         };
         areas.push(floor.clone());
@@ -4373,61 +4384,78 @@ pub fn clear_level_air<K: Regions>(
 /// gives worked out alone. Only levels of one operation (one cutter, side load, entry and style)
 /// may share one.
 pub struct Kept {
-    held: std::sync::Mutex<Vec<std::sync::Arc<KeptOne>>>,
-    /// Off, every level works its own passes out.
-    share: bool,
+    passes: Held<PassesOf, Worked>,
+    /// What the tool stays out of beside the stock, by the stock's sections and what they grow by.
+    pub(crate) covers: Held<Vec<(Vec<Region2>, f64)>, Vec<Region2>>,
+    /// A level's bounds grown by the reach, by the stock left there and the bounds.
+    pub(crate) reaches: Held<[Vec<Region2>; 2], Vec<Region2>>,
+    /// The area joined to the air beside it, and that air, by what they were worked out from.
+    pub(crate) airs: Held<[Vec<Region2>; 5], Option<(Vec<Region2>, Vec<Region2>)>>,
 }
+
+/// What a level's passes come from: its area, the stock and the air beside it.
+type PassesOf = (Vec<Region2>, Option<Vec<Region2>>, Option<Vec<Region2>>);
 
 impl Default for Kept {
     fn default() -> Kept {
-        Kept { held: std::sync::Mutex::default(), share: true }
+        Kept { passes: Held::new(true), covers: Held::new(true), reaches: Held::new(true), airs: Held::new(true) }
     }
-}
-
-/// The last few areas are kept: levels come from the top down, a few at a time.
-const KEPT: usize = 8;
-
-/// One area's passes, worked out by the first level that asks while the others wait for them.
-struct KeptOne {
-    area: Vec<Region2>,
-    material: Option<Vec<Region2>>,
-    air: Option<Vec<Region2>>,
-    worked: std::sync::Mutex<Option<std::sync::Arc<Worked>>>,
 }
 
 impl Kept {
     /// Shares nothing: what a test compares the shared passes with.
     #[cfg(test)]
     pub(crate) fn alone() -> Kept {
-        Kept { share: false, ..Kept::default() }
+        Kept { passes: Held::new(false), covers: Held::new(false), reaches: Held::new(false), airs: Held::new(false) }
     }
-    /// How many sets of passes are held.
+    /// How many sets of passes, and of areas joined to their air, are held.
     #[cfg(test)]
-    pub(crate) fn sets(&self) -> usize {
-        self.held.lock().map_or(0, |all| all.len())
+    pub(crate) fn sets(&self) -> [usize; 2] {
+        [self.passes.len(), self.airs.len()]
     }
-    fn get(
+}
+
+/// The last few answers are kept: levels come from the top down, a few at a time.
+const KEPT: usize = 8;
+
+/// Answers by what each was worked out from: exactly the same again gives the same answer, worked
+/// out by the first that asks while the others wait for it.
+pub(crate) struct Held<A, V> {
+    all: std::sync::Mutex<Vec<std::sync::Arc<HeldOne<A, V>>>>,
+    /// Off, every one that asks works its own out.
+    share: bool,
+}
+
+struct HeldOne<A, V> {
+    from: A,
+    got: std::sync::Mutex<Option<std::sync::Arc<V>>>,
+}
+
+impl<A, V> Held<A, V> {
+    fn new(share: bool) -> Held<A, V> {
+        Held { all: std::sync::Mutex::default(), share }
+    }
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.all.lock().map_or(0, |all| all.len())
+    }
+    /// The answer for what `same` knows again, `from` giving that to keep.
+    pub(crate) fn get<E>(
         &self,
-        area: &[Region2],
-        material: Option<&[Region2]>,
-        air: Option<&[Region2]>,
-        work: impl FnOnce() -> Result<Worked, ToolpathError>,
-    ) -> Result<std::sync::Arc<Worked>, ToolpathError> {
+        same: impl Fn(&A) -> bool,
+        from: impl FnOnce() -> A,
+        work: impl FnOnce() -> Result<V, E>,
+    ) -> Result<std::sync::Arc<V>, E> {
         if !self.share {
             return Ok(std::sync::Arc::new(work()?));
         }
         let one = {
             // (A lock left by a panic still holds whole entries.)
-            let mut all = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match all.iter().find(|k| k.area == area && k.material.as_deref() == material && k.air.as_deref() == air) {
+            let mut all = self.all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match all.iter().find(|k| same(&k.from)) {
                 Some(k) => k.clone(),
                 None => {
-                    let k = std::sync::Arc::new(KeptOne {
-                        area: area.to_vec(),
-                        material: material.map(<[Region2]>::to_vec),
-                        air: air.map(<[Region2]>::to_vec),
-                        worked: std::sync::Mutex::default(),
-                    });
+                    let k = std::sync::Arc::new(HeldOne { from: from(), got: std::sync::Mutex::default() });
                     if all.len() >= KEPT {
                         all.remove(0);
                     }
@@ -4436,14 +4464,14 @@ impl Kept {
                 }
             }
         };
-        let mut held = one.worked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(w) = held.as_ref() {
-            return Ok(w.clone());
+        let mut held = one.got.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(v) = held.as_ref() {
+            return Ok(v.clone());
         }
         // A failure is not kept: the next level that asks finds it out for itself.
-        let w = std::sync::Arc::new(work()?);
-        *held = Some(w.clone());
-        Ok(w)
+        let v = std::sync::Arc::new(work()?);
+        *held = Some(v.clone());
+        Ok(v)
     }
 }
 
@@ -4540,7 +4568,11 @@ pub fn clear_level_kept<K: Regions>(
         worked_out(kernel, plan, material.unwrap_or(&floor), r, ae, stop, spread)
     };
     let worked = match area {
-        Area::ToolCentre(t) => kept.get(t, material, air, work)?,
+        Area::ToolCentre(t) => kept.passes.get(
+            |(a, m, b)| a == t && m.as_deref() == material && b.as_deref() == air,
+            || (t.to_vec(), material.map(<[Region2]>::to_vec), air.map(<[Region2]>::to_vec)),
+            work,
+        )?,
         Area::Floor(_) => std::sync::Arc::new(work()?),
     };
     progress(PLAN_SHARE);
@@ -4572,7 +4604,7 @@ const BESIDE_STEPOVERS: f64 = 1.5;
 fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[Region2], q: Vec2, reach: f64) -> Result<Option<Vec2>, ToolpathError> {
     let on = |p: Vec2| -> Result<bool, ToolpathError> {
         for region in cut {
-            if kernel.region_place(region, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if crate::place::place_of(kernel, region, p)? != RegionPlace::Outside {
                 return Ok(true);
             }
         }
@@ -4999,12 +5031,14 @@ fn findings_of<K: Regions>(
         }
         let corners = corners(&piece.region);
         let in_zone = |p: Vec2| corners.iter().position(|(c, _)| c.dist(p) <= zone);
+        let zones: Vec<Option<usize>> = samples.iter().map(|sm| in_zone(sm.at)).collect();
         // Corners: the worst angle and the most uncut area of the samples in each zone.
         let helix_disk = piece.first_swept();
         for (ci, (c, _)) in corners.iter().enumerate() {
             let mut worst = 0.0f64;
             let mut most = 0.0f64;
-            for sm in samples.iter().filter(|sm| in_zone(sm.at) == Some(ci)) {
+            let mut laid: Option<(usize, [Vec<crate::place::Places<'_>>; 2], Vec<Seg2>)> = None;
+            for sm in samples.iter().zip(&zones).filter(|(_, z)| **z == Some(ci)).map(|(sm, _)| sm) {
                 stop.check()?;
                 worst = worst.max(sm.angle);
                 // The uncut floor in the tool's disc before this front: the floor less the
@@ -5013,7 +5047,13 @@ fn findings_of<K: Regions>(
                     Some(f) => &f.region,
                     None => &helix_disk,
                 };
-                most = most.max(uncut_area(kernel, floor, before, &boundary_segs(before), sm.at, r)?);
+                if laid.as_ref().is_none_or(|(front, ..)| *front != sm.front) {
+                    let places = [floor, before].map(|of| of.iter().map(crate::place::Places::new).collect::<Vec<_>>());
+                    laid = Some((sm.front, places, boundary_segs(before)));
+                }
+                if let Some((_, places, swept)) = &laid {
+                    most = most.max(crate::engagement::uncut_area_of(kernel, floor, before, Some(places), swept, sm.at, r, r)?);
+                }
             }
             let bound = bound_area(r, ae);
             if over(worst) || most > bound * (1.0 + 1e-9) {
@@ -5032,8 +5072,8 @@ fn findings_of<K: Regions>(
                 });
             }
         };
-        for sm in samples {
-            let counts = named(sm.angle) && in_zone(sm.at).is_none();
+        for (sm, zone) in samples.iter().zip(&zones) {
+            let counts = named(sm.angle) && zone.is_none();
             match (&mut run, counts) {
                 (Some((first, last, worst)), true) if first.front == sm.front && first.chain == sm.chain => {
                     *last = *sm;
@@ -5140,7 +5180,7 @@ fn cut<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<Vec<Regio
     if a.is_empty() || b.is_empty() {
         return Ok(a.to_vec());
     }
-    kernel.region_boolean(a, b, BoolOp::Cut, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+    crate::remaining::combine(kernel, a, b, BoolOp::Cut)
 }
 
 /// Every segment of `regions`' loops.
@@ -5346,7 +5386,7 @@ mod tests {
         let found = deepest_point(&square, 3.0, Stop::NEVER).unwrap();
         let (c, d) = found[0];
         assert!(c.dist(Vec2::new(20.0, 20.0)) < 0.5 && (d - 20.0).abs() < 0.5, "{c:?} {d}");
-        assert!(found.iter().all(|&(p, d)| (depth_in(&square, &square.outer.segs, p) - d).abs() < 1e-12));
+        assert!(found.iter().all(|&(p, d)| (depth_in(&crate::place::Places::new(&square), &square.outer.segs, p) - d).abs() < 1e-12));
         // A long strip: the middle of its centre line, not an end of it.
         let strip = Region2 { outer: rect(0.0, 0.0, 200.0, 4.0), holes: vec![] };
         let (c, d) = deepest_point(&strip, 1.0, Stop::NEVER).unwrap()[0];
