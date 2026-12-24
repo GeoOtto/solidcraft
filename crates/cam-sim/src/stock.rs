@@ -501,6 +501,36 @@ impl DexelStock {
         removed.into_iter().sum::<f64>() * cell * cell
     }
 
+    /// Takes away everything the whole tool passes on `spans`, rapids too, shank and holder too:
+    /// what is left has been met by none of them. For telling what is certainly still there
+    /// ([`crate::sure_hits`]). `false` when a span turns the tool, which is not cut exactly:
+    /// nothing is taken then.
+    pub(crate) fn take_all(&mut self, cutter: &Cutter, spans: &[Span]) -> bool {
+        if spans.iter().any(|s| !s.fixed_axis()) {
+            return false;
+        }
+        self.in_strips(|strip| {
+            for span in spans {
+                // The flutes as they are cut elsewhere, then all of the tool.
+                strip.cut_span(cutter, span);
+                strip.cut_straight(cutter, span, |_| true);
+            }
+        });
+        true
+    }
+
+    /// About how many columns `spans` pass over, one move's after another's: the work of
+    /// [`DexelStock::take_all`], the same on every computer.
+    pub(crate) fn columns_passed(&self, cutter: &Cutter, spans: &[Span]) -> f64 {
+        let g = self.layout();
+        let passed = |s: &Span| {
+            let ((lo_a, hi_a), (lo_b, hi_b)) = cutter.bounds(s.from, s.axis_from, |_| true).zip(cutter.bounds(s.to, s.axis_from, |_| true))?;
+            let (i0, i1, j0, j1) = g.range(lo_a.min(lo_b), hi_a.max(hi_b), (0, self.ny))?;
+            Some(((i1 - i0 + 1) * (j1 - j0 + 1)) as f64)
+        };
+        spans.iter().filter_map(passed).sum()
+    }
+
     /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.
     pub fn cut_pose(&mut self, cutter: &Cutter, tip: Vec3, axis: Vec3) -> f64 {
         let cell = self.cell;
@@ -972,7 +1002,7 @@ impl Strip<'_> {
             }
         }
         if span.fixed_axis() {
-            return self.cut_straight(cutter, span);
+            return self.cut_straight(cutter, span, |k| k == ToolPart::Flutes);
         }
         let reach = cutter.flute_length();
         let n = crate::motion::span_samples(span, self.g.cell / 2.0, reach).unwrap_or(1);
@@ -984,18 +1014,17 @@ impl Strip<'_> {
         removed
     }
 
-    /// The exact sweep along a straight span of a tool that does not turn, at any tilt and of
-    /// any shape ([`Sweep`]).
-    fn cut_straight(&mut self, cutter: &Cutter, span: &Span) -> f64 {
-        let flutes = |k: ToolPart| k == ToolPart::Flutes;
+    /// The exact sweep of the pieces `part` accepts along a straight span of a tool that does not
+    /// turn, at any tilt and of any shape ([`Sweep`]).
+    fn cut_straight(&mut self, cutter: &Cutter, span: &Span, part: impl Fn(ToolPart) -> bool + Copy) -> f64 {
         let (Some((lo_a, hi_a)), Some((lo_b, hi_b))) =
-            (cutter.bounds(span.from, span.axis_from, flutes), cutter.bounds(span.to, span.axis_from, flutes))
+            (cutter.bounds(span.from, span.axis_from, part), cutter.bounds(span.to, span.axis_from, part))
         else {
             return 0.0;
         };
         let (lo, hi) = (lo_a.min(lo_b), hi_a.max(hi_b));
         let Some((i0, i1, j0, j1)) = self.g.range(lo, hi, self.rows()) else { return 0.0 };
-        let sweep = Sweep::new(cutter, span.from, span.to, span.axis_from, flutes);
+        let sweep = Sweep::new(cutter, span.from, span.to, span.axis_from, part);
         let mut cut = Vec::new();
         let mut removed = 0.0;
         for j in j0..=j1 {

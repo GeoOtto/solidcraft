@@ -21,7 +21,7 @@ use std::sync::Arc;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 
 use cam_sim::process::conservative_erosion;
 use cam_sim::{Obstacle, OperationRun, SetupRun};
@@ -204,6 +204,34 @@ pub(crate) fn earlier_toolpaths(s: &mut Session, setup: &str) -> Result<Vec<(Str
     Ok(out)
 }
 
+/// The setups before the last of `made` (each setup's index and its toolpaths simulated) as they
+/// ran, or `None` when anything of theirs that cuts, or might, was not simulated: a toolpath left
+/// out, suppressed or failed, or one with a move that could not be followed.
+fn earlier_runs<'a>(
+    m: &'a Manufacture,
+    made: &'a [(usize, Vec<(Arc<Toolpath>, &'a Tool, &'a str)>)],
+    stock: &cam_sim::ProcessEnds,
+) -> Option<Vec<SetupRun<'a>>> {
+    let (_, earlier) = made.split_last()?;
+    let mut runs = Vec::with_capacity(earlier.len());
+    for (k, ops) in earlier {
+        let setup = m.setups.get(*k)?;
+        let done = stock.setups.iter().find(|x| x.setup == setup.id)?;
+        let mut operations = Vec::with_capacity(ops.len());
+        // A probe takes nothing off.
+        for o in setup.operations.iter().filter(|o| !super::manufacture_toolpath::is_probing(o)) {
+            let (toolpath, tool, id) = ops.iter().find(|(_, _, id)| *id == o.id)?;
+            let report = done.operations.iter().find(|r| r.operation == *id)?.report.as_ref().ok()?;
+            if !report.left_out.is_empty() {
+                return None;
+            }
+            operations.push(OperationRun { toolpath, tool });
+        }
+        runs.push(SetupRun { setup, operations });
+    }
+    Some(runs)
+}
+
 /// The stock check of the last setup in `chain` (each setup's id and toolpaths, earlier setups
 /// first: [`earlier_toolpaths`], then the setup's own). `cancel` is asked between operations.
 pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpath>)>)], cancel: &dyn Fn() -> bool, units: SheetUnits) -> StockCheck {
@@ -288,13 +316,16 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     let sure = match (made.last(), done) {
         (Some((_, ops)), Some(d)) if !doubtful.is_empty() => {
             let run = SetupRun { setup, operations: ops.iter().map(|(t, tool, _)| OperationRun { toolpath: t, tool }).collect() };
+            // The setups its stock comes from, when all that cuts in them was simulated: else what
+            // they left is not known, and only the lines "may touch" are sure.
+            let before = earlier_runs(m, &made, &stock).unwrap_or_default();
             let proud = solids.iter().map(|r| r.proud).fold(0.0, f64::max);
             let cell = d.end.dexels.cell();
             // A body stock's columns end within a hundredth of a cell of its solid.
             let inside = SURE_INSIDE + proud + if solids.is_empty() { 0.0 } else { cell / 100.0 };
             // Stopped or not made: the lines stay "may touch", the safe side.
             let seen = |look: Result<Option<cam_sim::SureHits>, cam_sim::SimError>| look.ok().flatten().unwrap_or_default();
-            let mut hits = seen(cam_sim::sure_hits(&run, &bodies, cell, inside, &doubtful, cancel));
+            let mut hits = seen(cam_sim::sure_hits(&before, &run, &bodies, cell, inside, &doubtful, cancel));
             clock.lap("near hits looked at again");
             // The moves it is not certain of, with smaller cells just where they pass: a tool .030
             // in into a side can stand between two rows of a big plate's cells (Verify Vera,
@@ -307,7 +338,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
             left.retain(|_, moves| !moves.is_empty());
             if !left.is_empty() && !cancel() {
-                for (op, events) in seen(cam_sim::sure_hits_closer(&run, &bodies, cell, inside, &left, cancel)) {
+                for (op, events) in seen(cam_sim::sure_hits_closer(&before, &run, &bodies, cell, inside, &left, cancel)) {
                     match hits.iter_mut().find(|(o, _)| *o == op) {
                         Some((_, all)) => all.extend(events),
                         None => hits.push((op, events)),
@@ -411,10 +442,8 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         }
         // Red, not a plain note: the ones not listed may be real hits (Verify Vera, 2026-12-23).
         if report.truncated {
-            out.unchecked.push(format!(
-                "{name}: more than {} places where the tool may meet the stock, and the rest are not listed",
-                report.events.len()
-            ));
+            out.unchecked
+                .push(format!("{name}: more than {} places where the tool may meet the stock, and the rest are not listed", report.events.len()));
         }
         // Moves the simulation could not follow: not checked against the stock.
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
