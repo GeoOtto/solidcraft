@@ -242,6 +242,8 @@ pub struct Cutter {
     /// known). A tool known not to (an inserted cutter, a core-type end mill) keeps the entry
     /// helix it was given: a smaller orbit could leave a post its dead centre rides down onto.
     pub centre_cutting: Option<bool>,
+    /// Corner radius, mm: 0 for a flat end, the cutting radius for a ball.
+    pub corner: f64,
 }
 
 impl Cutter {
@@ -258,7 +260,8 @@ impl Cutter {
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
         }
-        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting })
+        let corner = if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { r } else { tool.corner_radius };
+        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting, corner })
     }
 }
 
@@ -1239,8 +1242,7 @@ fn made<K: Regions>(
                     moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
                 findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_MOST_NOTE, &[*optimal_load, most]) });
             }
-            let corner = if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
-            let ridge = adaptive::floor_ridge(cutter.radius, corner, load);
+            let ridge = adaptive::floor_ridge(cutter.radius, cutter.corner, load);
             let floor = passes.bottom + passes.axial_stock_to_leave;
             // With stock left on the floor a finish takes the ridges with it.
             if ridge > adaptive::FLOOR_RIDGE_LEAST
