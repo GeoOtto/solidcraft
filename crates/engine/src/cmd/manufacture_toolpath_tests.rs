@@ -5120,14 +5120,14 @@ fn a_typed_bottom_past_a_slots_pockets_or_bosses_floor_is_said_too() {
         face_named(s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx > 0.99 && (point.x - at).abs() < 1e-9))
     };
     let (slot, pocket) = ([side(&s, 1.0, 44.0), side(&s, -1.0, 58.0)], side(&s, 1.0, 10.0));
-    let says = |s: &mut Session, holes: Value, internal: bool, bottom: f64| {
-        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "internal": internal, "passes": passes(20.0, bottom)});
+    let says = |s: &mut Session, holes: Value, internal: bool, [top, bottom]: [f64; 2]| {
+        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "internal": internal, "passes": passes(top, bottom)});
         let op = add_op_with(s, &setup, "T1", kind);
         goes_deeper(s, &op)
     };
-    assert_eq!(says(&mut s, json!(slot), true, 12.0), [3.0], "one slot, two of its walls picked");
-    assert_eq!(says(&mut s, json!([pocket]), true, 12.0), [3.0]);
-    assert_eq!(says(&mut s, json!([slot[0], pocket]), true, 15.0), [0.0; 0]);
+    assert_eq!(says(&mut s, json!(slot), true, [20.0, 12.0]), [3.0], "one slot, two of its walls picked");
+    assert_eq!(says(&mut s, json!([pocket]), true, [20.0, 12.0]), [3.0]);
+    assert_eq!(says(&mut s, json!([slot[0], pocket]), true, [20.0, 15.0]), [0.0; 0]);
     // A boss 6 high standing on the plate's top at 20.
     run(
         &mut s,
@@ -5135,8 +5135,8 @@ fn a_typed_bottom_past_a_slots_pockets_or_bosses_floor_is_said_too() {
         json!({"radius": 5, "height": 6, "base": [50, 30, 20], "axis": [0, 0, 1], "operation": "join", "targets": ["Part"]}),
     );
     let boss = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 5.0).abs() < 1e-6));
-    assert_eq!(says(&mut s, json!([boss]), false, 18.0), [2.0]);
-    assert_eq!(says(&mut s, json!([boss]), false, 20.0), [0.0; 0]);
+    assert_eq!(says(&mut s, json!([boss]), false, [26.0, 18.0]), [2.0]);
+    assert_eq!(says(&mut s, json!([boss]), false, [26.0, 20.0]), [0.0; 0]);
 }
 
 /// An open slot 5 deep picked with a hole 10 deep: the slot keeps its floor.
