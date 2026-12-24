@@ -175,6 +175,9 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     }
     let tk = Tokens::get();
     let hot = ui.input(|i| i.pointer.hover_pos()).and_then(|p| grabbed(app, proj, p)).map(|(id, _)| id);
+    if let Some(f) = fields_mut(app) {
+        f.build.on_handle = hot.is_some();
+    }
     for (id, line) in vises(app) {
         let Some(h) = proj.to_screen(line.0.into()) else { continue };
         let held = sliding.as_ref().is_some_and(|s| s.id == id);

@@ -14,12 +14,13 @@
 
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
+use solidcraft_engine::cmd::manufacture_new_plate::only_in_design;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{
     DesignPiece, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat,
-    WorkOffset,
+    SetupFinding, WorkOffset,
 };
 use solidcraft_theme::Tokens;
 
@@ -955,7 +956,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     // What it can stand on: any other with a joint point that does not stand on this one.
     let others: Vec<(String, String)> = f.uses.get(i).map(|u| build::parents(f, u.use_id())).unwrap_or_default();
     let was_on = f.uses.get(i).and_then(|u| u.on.clone());
-    let library_def = f.uses.get(i).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
+    let only_here = f.uses.get(i).is_some_and(|u| only_in_design(&u.def));
+    let library_def = f.uses.get(i).filter(|_| !only_here).and_then(|u| f.library.iter().find(|d| d.id == u.def.id)).cloned();
+    let (can_keep, mut keep) = (!f.folder.is_empty(), false);
     // The fixture holding the stock, when it is another, and where one put on the table starts.
     let holder = f.uses.iter().enumerate().find(|(k, o)| *k != i && o.holds() && o.joined.is_none()).map(|(_, o)| o.use_id().to_string());
     let beside = build::beside(f, true);
@@ -976,11 +979,34 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     // What a person did to a piece that is a component of the design.
     let changed = f.uses.get(i).and_then(|u| u.piece.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
     let jaws_changed = f.uses.get(i).and_then(|u| u.jaws.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
+    let moved = f.uses.get(i).is_some_and(|u| u.piece.iter().chain(&u.jaws).any(|p| crate::manufacture_fixture_view::piece_state(app, p).2));
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u, stock_height);
     let remove = card_head(ui, u, on_name.as_deref(), &mut hidden);
     if let Some(g) = &u.group {
         ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
+    }
+    if moved {
+        ui_kit::text(ui, tr!("ui.cam.fix_piece_elsewhere"), ui_kit::Text::Note("cam_fix_piece_elsewhere"));
+    }
+    if only_here {
+        match &changed {
+            Some(PieceNow::Lost(why)) => {
+                ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Note("cam_fix_piece_lost"));
+                // It is made from its sizes again when the setup is saved.
+                if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_again"), "plus", true, false).clicked() {
+                    u.piece = None;
+                }
+            }
+            Some(_) => {
+                ui_kit::text(ui, tr!("ui.cam.fix_piece_edited"), ui_kit::Text::Note("cam_fix_piece_edited"));
+            }
+            None => {}
+        }
+        if !matches!(changed, Some(PieceNow::Lost(_))) {
+            let button = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_plate_keep"), "save", can_keep, false);
+            keep = button.on_hover_text(tr!("ui.cam.fix_plate_keep_tip")).clicked();
+        }
     }
     if let Some(lib) = &library_def
         && (changed.is_some() || without_configs(lib) != without_configs(&u.def))
@@ -1252,6 +1278,12 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     if save {
         save_config(app, f, i);
     }
+    if keep {
+        f.build.notes.clear();
+        if let Err(why) = build::plate_to_library(app, f, i) {
+            f.build.notes.push(why);
+        }
+    }
     match &f.saved {
         Some((k, Ok(()))) if *k == i => {
             ui_kit::text(ui, tr!("ui.cam.fix_saved"), ui_kit::Text::Note("cam_fix_saved"));
@@ -1284,6 +1316,18 @@ pub(crate) fn jaws_above(doc: &Document, f: &WorkholdingFields, above: &[JawsAbo
             })
         })
         .collect()
+}
+
+/// Vises that would have to open further than they can to hold the stock, in the setup as last
+/// drawn.
+pub(crate) fn open_too_far(doc: &Document, f: &WorkholdingFields, vises: &[SetupFinding]) -> Vec<String> {
+    let line = |v: &SetupFinding| {
+        let SetupFinding::OpeningOutOfRange { fixture, needed, max } = v else { return None };
+        let u = f.uses.iter().find(|u| u.use_id() == fixture)?;
+        let shown = |mm: f64| crate::manufacture_window::tenths(doc, mm);
+        Some(tr!("ui.cam.fix_open_too_far", name = u.def.name.as_str(), needed = &shown(*needed), most = &shown(*max)).to_string())
+    };
+    vises.iter().filter_map(line).collect()
 }
 
 /// What to look at in the fixture before Save, for the line over it: nothing picked, a plate whose

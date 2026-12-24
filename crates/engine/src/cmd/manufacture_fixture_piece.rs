@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
+use solidcraft_doc::FeatureKind;
 use solidcraft_doc::manufacture::model::{
     DesignPiece, FixtureDef, FixturePart, FixtureUse, Frame, ModelRef, PartRole, PieceRead, Setup, SetupFinding,
 };
@@ -222,6 +223,7 @@ pub(crate) fn follow(s: &Session, setup: &mut Setup) {
         let Some(id) = u.piece.as_ref().map(|p| p.component) else { continue };
         let read = bodies_of(s, id).and_then(keep);
         let fixture = u.use_id().to_string();
+        let press = if super::manufacture_new_plate::only_in_design(&u.def) { "Make the plate again" } else { "Use the library's copy" };
         let Some(piece) = u.piece.as_mut() else { continue };
         if let Ok((digest, import)) = &read
             && *digest != piece.made
@@ -254,7 +256,7 @@ pub(crate) fn follow(s: &Session, setup: &mut Setup) {
                     parts: std::mem::replace(&mut u.def.parts, parts),
                 }
             }
-            Err(why) => PieceRead::Lost { why: with_advice(why, "Use the library's copy") },
+            Err(why) => PieceRead::Lost { why: with_advice(why, press) },
         });
     }
     setup.findings.extend(said);
@@ -349,11 +351,18 @@ pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[Fixtu
 pub(crate) fn take_out(s: &mut Session, gone: &[FixtureUse]) {
     for piece in gone.iter().flat_map(pieces_of) {
         let used = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).flat_map(pieces_of).any(|p| p.component == piece.component);
-        if !used && piece_now(s, piece) == PieceNow::AsInLibrary {
+        if !used && piece_now(s, piece) == PieceNow::AsInLibrary && !worked_on(s, piece.component) {
             // One something else in the design needs stays there.
             drop(s.execute("component.delete", &json!({ "component": piece.component })));
         }
     }
+}
+
+/// Whether component `id` has steps of a person's own after the one that brought it in: one that
+/// does nothing where the component stands now, as a hole does once a move in History comes before
+/// it, is theirs all the same.
+fn worked_on(s: &Session, id: u64) -> bool {
+    s.doc.features.iter().filter(|f| f.component == id).any(|f| !matches!(f.kind, FeatureKind::Import { .. } | FeatureKind::CapturePosition { .. }))
 }
 
 /// One component is one fixture of one setup: a use of `setup_id` naming a component another use
@@ -404,6 +413,16 @@ pub(crate) fn with_elsewhere(s: &Session, mut setup: Setup) -> Setup {
     setup
 }
 
+/// Whether `piece`'s component stands somewhere else in the design than the saved setup it is a
+/// fixture of has it.
+pub fn piece_elsewhere(s: &Session, piece: &DesignPiece) -> bool {
+    let its = |u: &FixtureUse| pieces_of(u).any(|p| p.component == piece.component);
+    let Some(setup) = s.doc.manufacture.setups.iter().find(|x| x.workholding.iter().any(its)) else { return false };
+    let now = with_elsewhere(s, super::manufacture_stock_joint::follow(s, setup).into_owned());
+    let stray = |f: &SetupFinding| matches!(f, SetupFinding::PieceElsewhere { fixture } if setup.workholding.iter().any(|u| u.use_id() == fixture && its(u)));
+    now.findings.iter().any(stray)
+}
+
 /// The one place `component` has in the design; `None` when it has none or several.
 fn only_place(s: &Session, component: u64) -> Option<&solidcraft_doc::Occurrence> {
     let mut all = s.doc.occurrences.iter().filter(|o| o.component == component);
@@ -440,8 +459,15 @@ pub(super) fn stand(s: &mut Session, component: u64, at: [[f64; 4]; 4]) {
     }
 }
 
-/// `def` brought in from the library as a component standing at `at`, hidden: the setup draws it.
+/// `def` brought in from the library, or made from its sizes, as a component standing at `at`, hidden: the setup draws it.
 fn make(s: &mut Session, def: &FixtureDef, at: [[f64; 4]; 4]) -> Result<Option<DesignPiece>> {
+    // One that is only in the design comes from its sizes.
+    if super::manufacture_new_plate::only_in_design(def) {
+        let Ok(text) = super::manufacture_new_plate::text_from(&def.model) else { return Ok(None) };
+        let component = super::manufacture_soft_jaw_piece::bring_in(s, (&def.name, &def.name), 1, &text, at)?;
+        let Ok((digest, _)) = bodies_of(s, component).and_then(keep) else { return Ok(None) };
+        return Ok(Some(DesignPiece { component, made: digest, opening: None, read: None }));
+    }
     let Some(folder) = s.cam_fixture_folder.clone() else { return Ok(None) };
     let folder = Path::new(&folder);
     // Held to its hash first, so what comes in is what the setup's copy names.

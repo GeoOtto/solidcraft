@@ -291,7 +291,9 @@ pub(crate) fn solids_where(
                 }
             }
         }
-        let in_design = super::manufacture_fixture_piece::is_in_design(&u.def.model);
+        // A plate that was never put in the library is made from its sizes, not read from a file.
+        let not_saved = super::manufacture_new_plate::is_recipe(&u.def.model);
+        let in_design = not_saved || super::manufacture_fixture_piece::is_in_design(&u.def.model);
         let Some(folder) = folder.or(in_design.then_some(Path::new(""))) else {
             skip(&mut out, "no fixture library folder is set, choose it in Preferences".into());
             continue;
@@ -299,6 +301,7 @@ pub(crate) fn solids_where(
         // A piece a person changed in the design is theirs, whatever the library has now.
         if let Some(lib) = &library
             && let Some(as_added) = super::manufacture_fixture_piece::as_in_library(u)
+            && !super::manufacture_new_plate::is_recipe(&as_added.model)
         {
             match lib.fixtures.iter().find(|f| f.id == u.def.id) {
                 None => {
@@ -425,6 +428,9 @@ fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<sol
     if let Some(kept) = super::manufacture_fixture_piece::kept(model) {
         return kept.map_err(Miss::Other);
     }
+    if let Some(made) = super::manufacture_new_plate::made_from(model) {
+        return made.map_err(Miss::Other);
+    }
     let path = &model.path;
     if !solidcraft_cam_fixture::model_path_is_valid(path) {
         return Err(Miss::Other(format!("path {path:?} is not inside the library folder")));
@@ -462,10 +468,17 @@ pub const JAW_VERSION_GAP: f64 = 0.5;
 /// mm³ (Verify Vera).
 pub const JAW_VERSION_OVERLAP: f64 = 0.1;
 
+/// How much of a jaw nut may be in the plate and the plate still be in its place: it reaches into
+/// the plate's slot. Both are then checked, so nothing of the vise is left out. Only a body smaller
+/// than the plate counts as a nut: against the bed or a jaw carrier a plate this far in stands in
+/// the wrong place (Verify Vera, 2026-12-24).
+pub const JAW_VERSION_NUT: f64 = 0.01;
+
 /// A jaw version from its own file sits where the plates it replaces sit: in the fixture model's
 /// frame, at its model opening, its bodies' box touches the replaced bodies' box (within
 /// [`JAW_VERSION_GAP`]) and none of its bodies has more than [`JAW_VERSION_OVERLAP`] in common
-/// with a fixture body it does not replace. A wrong `frame` would put the jaws, and every check
+/// with a fixture body it does not replace, beyond what a jaw nut in its slot has
+/// ([`JAW_VERSION_NUT`]). A wrong `frame` would put the jaws, and every check
 /// read from them, in the wrong place.
 ///
 /// # Errors
@@ -526,7 +539,11 @@ pub(crate) fn jaw_version_fits(
             let common = solidcraft_kernel::boolean(plate, &other.body, BoolOp::Intersect).map_err(|e| format!("its {name} jaws: {e}"))?;
             let Some(common) = common else { continue };
             let v = common.volume_at(0.0).ok_or_else(|| format!("its {name} jaws: a common volume can't be measured"))?;
-            if v > JAW_VERSION_OVERLAP {
+            if v <= JAW_VERSION_OVERLAP {
+                continue;
+            }
+            let nut = plate.volume_at(0.0).zip(other.body.volume_at(0.0)).filter(|(plate, body)| body < plate).map(|(_, body)| body);
+            if nut.is_none_or(|all| v > JAW_VERSION_NUT * all) {
                 return Err(format!(
                     "its {name} jaws' body {b:?} sits inside fixture body {:?} ({v:.1} mm³ in common): name it in the set's `replaces`, or check the set's place",
                     other.name

@@ -1323,7 +1323,11 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
     };
     // Saving a form with nothing changed is a save: the form closes quietly (George, 2026-12-08).
     let result = match result {
-        Err(e) if e.contains("nothing to change") => Ok(Value::Null),
+        Err(e) if e.contains("nothing to change") => {
+            // Nor is the refusal left as a pop-up after it.
+            app.status = None;
+            Ok(Value::Null)
+        }
         other => other,
     };
     match result {
@@ -2496,6 +2500,10 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
     if matches!(f.place.pick?, PickFor::Part | PickFor::Stock) {
         return None;
     }
+    // A press there takes the vise's handle, not what is behind it.
+    if f.workholding.build.sliding.is_some() || f.workholding.build.on_handle {
+        return None;
+    }
     let item = match app.viewport.hover.as_ref()? {
         crate::viewport::Hit::Face { body, index, point, .. } => solidcraft_engine::Sel::Face { body: body.clone(), index: *index, point: *point },
         crate::viewport::Hit::Edge { body, index, point, .. } => solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point },
@@ -2654,6 +2662,7 @@ pub(crate) fn tenths(doc: &solidcraft_engine::doc::Document, mm: f64) -> String 
 fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> (Checks, Vec<crate::manufacture_warnings::Line>) {
     let mut items = crate::manufacture_workholding::missing(&f.workholding);
     if let Some((_, Some(drawn))) = f.preview.as_ref().filter(|(was, _)| !was.is_null()) {
+        items.extend(crate::manufacture_workholding::open_too_far(doc, &f.workholding, &drawn.open_too_far));
         items.extend(crate::manufacture_workholding::jaws_above(doc, &f.workholding, &drawn.jaws_above));
         items.extend(crate::manufacture_stock_joint::said(doc, &f.workholding, &drawn.joined));
     }

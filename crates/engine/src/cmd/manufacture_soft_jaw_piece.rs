@@ -109,7 +109,11 @@ pub(super) fn settle(cmd: &str, s: &mut Session, setup: &Setup, u: &FixtureUse, 
                 write(s, feature, &text);
                 jaws.component
             }
-            _ => in_the_design_itself(s, |s| bring_in(s, setup, u, cut.len(), &text, at)).ok()?,
+            _ => {
+                let part = setup.part_bodies.first().map_or(u.def.name.as_str(), String::as_str);
+                let called = (format!("{part} soft jaws"), format!("{part} soft jaw"));
+                in_the_design_itself(s, |s| bring_in(s, (&called.0, &called.1), cut.len(), &text, at)).ok()?
+            }
         };
         let (made, _) = bodies_of(s, component).and_then(keep).ok()?;
         Some(DesignPiece { component, made, opening: Some(opening), read: None })
@@ -182,24 +186,22 @@ fn bodies_in(s: &Session, id: u64) -> usize {
     s.doc.features.iter().find(|f| f.id == id).map_or(0, |f| f.body_names.len())
 }
 
-/// A new component, named for the part, of the jaws in `text`, standing at `at` and hidden.
-fn bring_in(s: &mut Session, setup: &Setup, u: &FixtureUse, count: usize, text: &str, at: [[f64; 4]; 4]) -> Result<u64> {
+/// A new component called `name` of the `count` bodies in `text`, each called `body`, standing at
+/// `at` and hidden.
+pub(super) fn bring_in(s: &mut Session, (name, body): (&str, &str), count: usize, text: &str, at: [[f64; 4]; 4]) -> Result<u64> {
     const CMD: &str = "cam.setup.update";
-    let part = setup.part_bodies.first().map_or(u.def.name.as_str(), String::as_str);
     let mut doc = (*s.doc).clone();
-    let name = format!("{part} soft jaws");
     let kind =
-        FeatureKind::Import { file: name.clone(), step: Arc::from(text), components: Vec::new(), skip: Vec::new(), records: None, body_index: None };
-    let feature = doc.add_feature(kind, Some(&name))?;
-    let component = doc.add_component(Some(&name), 0)?;
+        FeatureKind::Import { file: name.to_string(), step: Arc::from(text), components: Vec::new(), skip: Vec::new(), records: None, body_index: None };
+    let feature = doc.add_feature(kind, Some(name))?;
+    let component = doc.add_component(Some(name), 0)?;
     if let Some(o) = doc.occurrences.iter_mut().find(|o| o.component == component) {
         o.transform = at;
     }
     let mut names: Vec<String> = Vec::new();
     for _ in 0..count {
         let taken = |n: &str| s.model.state().body(n).is_some() || names.iter().any(|x| x == n);
-        let wanted = format!("{part} soft jaw");
-        names.push(if taken(&wanted) { solidcraft_doc::copy_name(&wanted, taken) } else { wanted });
+        names.push(if taken(body) { solidcraft_doc::copy_name(body, taken) } else { body.to_string() });
     }
     if let Some(f) = doc.feature_mut(feature) {
         f.component = component;
@@ -208,7 +210,7 @@ fn bring_in(s: &mut Session, setup: &Setup, u: &FixtureUse, count: usize, text: 
     s.set_doc(doc);
     s.refresh();
     if let Some(e) = s.model.result(feature).and_then(|r| r.error.clone()) {
-        return Err(bad(CMD, format!("the soft jaws could not be brought in: {e}")));
+        return Err(bad(CMD, format!("{name:?} could not be brought in: {e}")));
     }
     s.execute("browser.visibility", &serde_json::json!({ "items": names, "visible": false }))?;
     Ok(component)

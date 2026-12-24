@@ -225,7 +225,8 @@ pub struct FixtureImportModelParams {
     pub kind: solidcraft_doc::manufacture::model::FixtureKind,
 }
 
-/// Make a fixture plate with the shop's pull stud holes in its bottom, in the library.
+/// Make a fixture plate with the shop's pull stud holes in its bottom, in the library or, with
+/// `in_design`, for the setup it is made in only.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct FixtureNewPlateParams {
@@ -245,6 +246,24 @@ pub struct FixtureNewPlateParams {
     /// Pull studs along Y, 96 mm apart: 2 to 12. Default: 2.
     #[serde(default)]
     pub studs_across: Option<u32>,
+    /// Nothing is written to the library: the plate is the design's own until
+    /// `cam.fixtures.plate_to_library` puts it there. Default: false.
+    #[serde(default)]
+    pub in_design: bool,
+}
+
+/// Put a plate made for one design (`cam.fixtures.new_plate` with `in_design`) in the library.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FixturePlateToLibraryParams {
+    /// The library folder's path.
+    pub folder: String,
+    /// The plate, as the setup has it.
+    #[schemars(with = "Value")]
+    pub fixture: Value,
+    /// Its component in the design: the plate goes in as it is there now. Left out: as it was made.
+    #[serde(default)]
+    pub component: Option<u64>,
 }
 
 /// Work out a fixture's seat from two flat faces of its model.
@@ -318,6 +337,17 @@ pub struct FixtureNewPlateMade {
     /// The library's new fixture.
     #[schemars(with = "Value")]
     pub fixture: Value,
+}
+
+/// The plate put in the library.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FixturePlateInLibrary {
+    /// The library's new fixture, numbered when its name was taken.
+    #[schemars(with = "Value")]
+    pub fixture: Value,
+    /// With a component: a digest of its shapes, which are the library's now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
 }
 
 /// A seat worked out from faces.

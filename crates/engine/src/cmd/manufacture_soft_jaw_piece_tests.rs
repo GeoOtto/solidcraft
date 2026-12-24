@@ -5,6 +5,7 @@ use serde_json::Value;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, SetupFinding, SoftJawNote};
 
+use super::super::manufacture_fixture_piece::piece_elsewhere;
 use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids, tests as solids_tests};
 use super::super::{manufacture_soft_jaws, manufacture_stock_joint};
 use super::*;
@@ -267,4 +268,51 @@ fn jaws_that_cant_be_made_dont_stop_the_setup_from_being_saved() {
     });
     assert!(none.is_none() && s.model.state().body("Half made").is_none());
     assert_eq!((s.doc.features.len(), &s.visibility.hidden_bodies), (before.0.features.len(), &before.1.hidden_bodies));
+}
+
+/// Jaws a person drilled and then moved are still drilled wherever they are read, and moving them
+/// is said.
+#[test]
+fn drilled_jaws_moved_by_hand_keep_their_hole() {
+    let (_dir, mut s, setup) = job();
+    let piece = jaws(&s, &setup);
+    let hole = change(&mut s, piece.component);
+    let before = jaw_metal(&checked(&s, &setup).0);
+    assert!(!piece_elsewhere(&s, &piece));
+    let i = s.doc.occurrences.iter().position(|o| o.component == piece.component).unwrap();
+    s.doc_mut().occurrences[i].transform[3][0] += 40.0;
+    s.refresh();
+    assert!(piece_elsewhere(&s, &piece));
+    assert!(hole > 1.0 && piece_now(&s, &piece) == PieceNow::Edited);
+    assert!((jaw_metal(&checked(&s, &setup).0) - before).abs() < 1e-3);
+}
+
+/// Moves the jaws' component as a person does and says how much metal the hole takes out after.
+fn hole_after(moves: &[(&str, bool)]) -> (f64, f64) {
+    let (_dir, mut s, setup) = job();
+    let piece = jaws(&s, &setup);
+    let whole = metal(&s, piece.component);
+    let hole = change(&mut s, piece.component);
+    let occurrence = s.doc.occurrences.iter().find(|o| o.component == piece.component).unwrap().id;
+    for (id, capture) in moves {
+        let params = if *id == "occurrence.move" {
+            json!({"occurrence": occurrence, "space": "world", "translate": [50, 0, 0], "capture": capture, "move_grounded": true})
+        } else {
+            json!({})
+        };
+        run(&mut s, id, params);
+    }
+    let left = whole - metal(&s, piece.component);
+    // Whatever the move did to the hole, the jaws with a person's own step stay in the design.
+    run(&mut s, "cam.setup.delete", json!({"setup": setup}));
+    assert!(s.doc.components.iter().any(|c| c.id == piece.component), "{moves:?}");
+    (hole, left)
+}
+
+#[test]
+fn a_person_s_hole_stays_in_the_design_however_the_jaws_are_moved() {
+    let on_screen = hole_after(&[("occurrence.move", false), ("component.capture_position", false)]);
+    let by_command = hole_after(&[("occurrence.move", true)]);
+    println!("HOLE on screen {on_screen:?}, by command {by_command:?}");
+    assert!((on_screen.0 - on_screen.1).abs() < 1e-3, "{on_screen:?}");
 }

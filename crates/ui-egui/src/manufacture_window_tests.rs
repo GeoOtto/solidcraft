@@ -2058,3 +2058,36 @@ fn a_new_setup_form_stays_inside_a_narrow_panel() {
     }
     assert!(wide.is_empty(), "{}", wide.join("\n"));
 }
+
+/// What is behind a vise's handle, or under the pointer while the vise is dragged, never turns the
+/// setup: the vise looked as if it jumped.
+#[test]
+fn a_vise_being_dragged_leaves_the_setup_as_it_stands() {
+    let mut h = crate::manufacture_fixture_build::tests::setup_open(false);
+    let Some(Form::Setup(mut f)) = h.app.manufacture.as_mut().and_then(|w| w.form.take()) else { panic!("the setup form") };
+    f.place.pick = Some(PickFor::X);
+    let body = h.app.session.world_state().unwrap().bodies[0].name.clone();
+    let turns = (0..6).any(|index| {
+        h.app.viewport.hover = Some(crate::viewport::Hit::Face { body: body.clone(), index, point: cad_values::Vec3::ZERO });
+        hovered_placement(&h.app, &f).is_some()
+    });
+    assert!(turns, "a face under the pointer shows what a click would do");
+    f.workholding.build.on_handle = true;
+    assert!(hovered_placement(&h.app, &f).is_none());
+    f.workholding.build.on_handle = false;
+    assert!(hovered_placement(&h.app, &f).is_some());
+}
+
+/// Save on a setup with nothing changed closes the form and says nothing.
+#[test]
+fn a_setup_saved_as_it_was_leaves_no_pop_up() {
+    let mut h = crate::manufacture_fixture_build::tests::setup_open(true);
+    let mut w = h.app.manufacture.take().expect("the Manufacture window");
+    let Some(Form::Setup(f)) = &w.form else { panic!("the setup form") };
+    let params = setup_params(&h.app.session.doc, f).unwrap();
+    assert!(h.app.run("cam.setup.update", params.clone()).unwrap_err().contains("nothing to change"));
+    assert!(h.app.status.is_some(), "a refused command says so");
+    apply(&mut h.app, &egui::Context::default(), &mut w, Some(("cam.setup.update", params)));
+    assert!(w.form.is_none() && w.error.is_none());
+    assert!(h.app.status.is_none(), "{:?}", h.app.status);
+}

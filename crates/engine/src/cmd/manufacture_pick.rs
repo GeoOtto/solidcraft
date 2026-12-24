@@ -173,6 +173,8 @@ pub struct Preview {
     pub made: Option<Arc<(Setup, Option<StockBox>)>>,
     /// The vises whose jaws stand above the stock or the part, by the library's jaw heights.
     pub jaws_above: Vec<JawsAbove>,
+    /// The vises that must open further to hold the stock than they are listed to.
+    pub open_too_far: Vec<SetupFinding>,
     /// What is wrong with where vises are joined to the part or stock: jaws that miss it, or a
     /// point that is gone.
     pub joined: Vec<SetupFinding>,
@@ -248,6 +250,8 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
             .map(|j| ShownJoint { on: j.on, station: j.station, at: from_wcs(w, j.frame.origin), holds: j.holds })
             .collect();
         out.joined = setup.findings.iter().chain(&placed.findings).filter(|f| of_a_joint(f)).cloned().collect();
+        let too_far = |f: &&SetupFinding| matches!(f, SetupFinding::OpeningOutOfRange { .. });
+        out.open_too_far = placed.findings.iter().filter(too_far).cloned().collect();
         let held = stock_holding(&setup.workholding, &setup.stock, box_of, &placed);
         if !held.holds.is_empty()
             && let Ok((_, top)) = solidcraft_cam_fixture::stock_bounds(&setup.stock, box_of)

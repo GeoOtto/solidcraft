@@ -303,3 +303,38 @@ fn parallels_ticked_on_a_blank_size_take_no_old_height() {
     h.frames(2);
     assert_eq!(height(&h), None);
 }
+
+/// Make the plate leaves the shared library alone; its card's button, or saving the pieces as one
+/// fixture, puts it there (George, 2026-12-24: "Only when I save it to the library").
+#[test]
+fn a_new_plate_goes_to_the_library_only_when_it_is_saved_there() {
+    let dir = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-new-plate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = || std::fs::read_dir(&dir).unwrap().count();
+    let mut h = setup_open(false);
+    let Some(Form::Setup(mut form)) = h.app.manufacture.as_mut().and_then(|w| w.form.take()) else { panic!("the setup form") };
+    let f = &mut form.workholding;
+    f.folder = dir.to_string_lossy().into_owned();
+    for _ in 0..2 {
+        f.build.plate = Some(NewPlate::new(&h.app.session.doc));
+        make_plate(&mut h.app, f);
+        assert!(f.build.notes.is_empty(), "{:?}", f.build.notes);
+    }
+    assert_eq!((f.uses.len(), files()), (2, 0));
+    assert!(f.uses.iter().all(|u| only_in_design(&u.def)));
+    assert_ne!(f.uses[0].def.name, f.uses[1].def.name, "two made in a row read apart");
+    plate_to_library(&mut h.app, f, 0).unwrap();
+    assert!(!only_in_design(&f.uses[0].def) && only_in_design(&f.uses[1].def));
+    assert_eq!(f.library.iter().map(|d| &d.name).collect::<Vec<_>>(), [&f.uses[0].def.name]);
+    assert!(dir.join(&f.uses[0].def.model.path).is_file());
+    // Saved as one fixture, whose pieces are the library's: the other one goes there first.
+    crate::manufacture_window::refresh_preview(&h.app, &mut form, None);
+    let params = form.preview.as_ref().filter(|(_, p)| p.is_some()).map(|(params, _)| params.clone()).expect("the setup reads");
+    let f = &mut form.workholding;
+    f.build.name = "Two plates".into();
+    f.build.save = true;
+    settle_save(&mut h.app, f, Some(&params));
+    assert_eq!(f.build.said, Some(Ok("Two plates".into())));
+    assert!(!only_in_design(&f.uses[1].def) && f.library.len() == 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
