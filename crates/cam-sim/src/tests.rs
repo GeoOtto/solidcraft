@@ -3060,6 +3060,24 @@ fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work(
     }
 }
 
+/// Two checks of one toolpath cut in other pieces find the same hits at the same places. A piece
+/// that starts inside a move does not know how deep the piece before found it, and a pose is not
+/// measured when it goes no more than a quarter of the tolerance past what is known: so a move's
+/// depth may differ by that much, and how many cells were searched by any number.
+fn same_findings(a: &PartReport, b: &PartReport, tolerance: f64, what: &str) {
+    let within = |x: f64, y: f64| (x - y).abs() <= tolerance / 4.0 + 1e-9;
+    assert_eq!(a.events.len(), b.events.len(), "{what}");
+    for (x, y) in a.events.iter().zip(&b.events) {
+        assert!(within(x.depth, y.depth), "{what}: {x:?} against {y:?}");
+        assert_eq!(SimEvent { depth: 0.0, ..x.clone() }, SimEvent { depth: 0.0, ..y.clone() }, "{what}");
+    }
+    assert_eq!(a.min_clearance.len(), b.min_clearance.len(), "{what}");
+    for (m, (x, y)) in a.min_clearance.iter().zip(&b.min_clearance).enumerate() {
+        assert!(x.is_some() == y.is_some() && within(x.unwrap_or(0.0), y.unwrap_or(0.0)), "{what}: move {m}, {x:?} against {y:?}");
+    }
+    assert_eq!((a.truncated, a.cancelled, &a.left_out), (b.truncated, b.cancelled, &b.left_out), "{what}");
+}
+
 #[test]
 fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
     use solidcraft_cam_par::with_threads;
@@ -3088,12 +3106,17 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
         let one = check_part(&t, &ball, Some(&part), Some(&jaw), &opts).unwrap();
         assert!(one.events.len() >= 5 && !one.cancelled, "{one:?}");
         assert_eq!(one.truncated, max_events == 5);
-        for (cores, per_piece) in [(1, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
-            let r = with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap();
-            assert_eq!(r, one, "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
+        for (cores, per_piece) in [(2, 1), (2, 3), (3, 7), (7, 40), (4, 100_000)] {
+            let run = |cores: usize| {
+                with_threads(cores, || crate::sim::check_part_in_pieces(&t, &ball, seen, Some(&jaw), &opts, &|| false, per_piece)).unwrap()
+            };
+            let r = run(cores);
+            assert_eq!(r, run(1), "{cores} cores, pieces of {per_piece} poses, at most {max_events} events");
+            same_findings(&r, &one, opts.tolerance, &format!("pieces of {per_piece} poses, at most {max_events} events"));
         }
-        let r = check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false).unwrap();
-        assert_eq!(r, one);
+        let on = |cores: usize| with_threads(cores, || check_part_on_cores(&t, &ball, Some(&part), Some(&jaw), &opts, &|| false)).unwrap();
+        assert_eq!(on(4), on(1));
+        same_findings(&on(4), &one, opts.tolerance, "cut in pieces as it is");
     }
     // Stopped before it starts: nothing is checked and it says so.
     let r = check_part_on_cores(&t, &ball, Some(&part), None, &PartCheckOptions::default(), &|| true).unwrap();
