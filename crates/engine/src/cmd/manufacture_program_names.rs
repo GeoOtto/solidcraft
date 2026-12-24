@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use solidcraft_cam_sheet::filing::{self, MACRO_NUMBERS, ProgramName};
-use solidcraft_cam_sheet::naming;
+use solidcraft_cam_sheet::{JobContext, naming};
 use solidcraft_doc::manufacture::{Manufacture, model};
 
 use model::{OperationKind, Setup, Strategy};
@@ -76,6 +76,20 @@ fn programs_of(m: &Manufacture, setup: &Setup) -> usize {
     hand.len().max(1)
 }
 
+/// What to say when the Work Order has OP50.a but no plain OP50 and a setup for OP50 doesn't say
+/// which piece it is: it is filed as OP50.
+fn no_plain_op(job: &JobContext, op: u32, letter: Option<&str>) -> Option<String> {
+    let of_op = || job.ops.iter().filter(|o| o.op == op);
+    if letter.is_some() || of_op().next().is_none() || of_op().any(|o| o.letter.is_none()) {
+        return None;
+    }
+    let lettered: Vec<String> = of_op().map(|o| format!("OP{}", o.number())).collect();
+    Some(format!(
+        "the Work Order has {} but no plain OP{op}, and this is filed as OP{op}: put the op's letter on the part in the setup's name (Name Setups does)",
+        lettered.join(" and ")
+    ))
+}
+
 /// The names and numbers of `setup`'s programs. `asked` is a program number given for this post.
 pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> Result<ProgramNames, String> {
     if let Some(n) = asked
@@ -85,15 +99,24 @@ pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> R
     }
     let m = &s.doc.manufacture;
     let part = naming::part_for_name(s.cam_job.sheet_folder.as_deref(), s.cam_job.part_number.as_deref());
+    let letter_of = |x: &Setup| naming::lettered_op(&s.cam_job, &x.name, op_number(x, &s.cam_job)).and_then(|o| o.letter.as_deref());
+    // Each piece of the part has its own programs, and their numbers are shared between the pieces:
+    // OP50, OP50.a and OP50.b are all O05001 (George, 2026-12-24, proshop-project #27).
+    let piece = letter_of(setup);
     let job: Vec<Named<'_>> = m
         .setups
         .iter()
-        .filter(|x| x.id == setup.id || x.operations.iter().any(|o| !o.suppressed))
+        .filter(|x| x.id == setup.id || (x.operations.iter().any(|o| !o.suppressed) && letter_of(x) == piece))
         .map(|x| {
             let Some(op) = op_number(x, &s.cam_job) else {
                 return Named { setup: x, name: None, notes: Vec::new(), standard: Ok(NO_OP_NUMBER) };
             };
-            let (name, notes) = naming::setup_program(part.as_deref().unwrap_or_default(), op, &x.name, probe_only(x));
+            // An op with a letter is a separate piece: its letter goes on the part.
+            let letter = letter_of(x);
+            let part = part.as_deref().unwrap_or_default();
+            let with_letter = letter.and_then(|l| naming::part_with_letter(part, l));
+            let (name, mut notes) = naming::setup_program(with_letter.as_deref().unwrap_or(part), op, &x.name, probe_only(x));
+            notes.extend(no_plain_op(&s.cam_job, op, letter));
             let standard = filing::o_number(&name.op, name.stage);
             Named { setup: x, name: Some(name), notes, standard }
         })
