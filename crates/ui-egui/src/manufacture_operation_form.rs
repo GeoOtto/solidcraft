@@ -5394,8 +5394,8 @@ fn draw_contour_passes(doc: &Document, ui: &mut egui::Ui, form: &mut OperationFo
                     ui_kit::expr_row_positive(ui, tr!("ui.cam_op_finish_stepover"), &mut form.finish_stepover)
                 });
                 if let (true, Some((count, _)), Some(flutes)) = (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
-                    let said = tr!("ui.cam_op_flute_passes", count = count, flutes = &length_input::shown(doc, flutes));
-                    ui_kit::status_line(ui, said, ui_kit::StatusTone::Dim);
+                    let said = tr!("ui.cam_op_flute_passes", count = &count.to_string(), flutes = &length_input::shown(doc, flutes));
+                    ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
                 }
             }
         },
