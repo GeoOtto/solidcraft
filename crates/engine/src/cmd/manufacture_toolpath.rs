@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use solidcraft_cam_toolpath::bore::BoreHole;
+use solidcraft_cam_toolpath::bore_cone::{self, Cone};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::thread::ThreadHole;
@@ -820,6 +821,17 @@ fn open_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f6
 /// each half of a wall says its own axis and radius, and a file's differ in the last digits.
 fn same_round<const N: usize>(a: (Vec2, [f64; N]), b: (Vec2, [f64; N])) -> bool {
     (a.0.x - b.0.x).abs() <= 1e-6 && (a.0.y - b.0.y).abs() <= 1e-6 && a.1.iter().zip(b.1).all(|(x, y)| (x - y).abs() <= 1e-6)
+}
+
+/// Whether two bores open up the same cone, or neither does: a countersink over a hole of its
+/// small end's size is its own bore, while two halves of one cone are one.
+fn same_cone(a: &BoreHole, b: &BoreHole) -> bool {
+    let sizes = |c: &Cone| [c.top_diameter, c.bottom_diameter, c.top, c.bottom];
+    match (&a.cone, &b.cone) {
+        (None, None) => true,
+        (Some(x), Some(y)) => same_round((a.at, sizes(x)), (b.at, sizes(y))),
+        _ => false,
+    }
 }
 
 /// Whether two features a probe measures are the same bore or boss.
@@ -1768,21 +1780,35 @@ fn geometry(
             }
         }
         Strategy::Bore { holes, internal, passes, .. } => {
-            let bottom = passes.bottom + passes.axial_stock_to_leave;
+            // The form filled the bottom in and nobody typed one: each wall is bored to its own
+            // foot, so a counterbore picked with the through holes keeps its floor.
+            let own = passes.height_refs.as_deref().is_some_and(|r| r.bottom.follows);
+            let foot = |b: &ModelBody, face: usize| -> Option<f64> {
+                own.then(|| {
+                    let wall = super::manufacture_plane::whole_round_faces(b, &[face]);
+                    span(wall.into_iter().flat_map(|f| face_edge_points(&b.body, f)).map(|p| frame.height(p))).map(|(lo, _)| lo)
+                })
+                .flatten()
+            };
+            // Two picks of one wall go as deep as the lower.
+            let lower = |a: Option<f64>, b: Option<f64>| a.zip(b).map(|(a, b)| a.min(b));
             // Walls on the part's outside, by the outline they are on: an open slot's.
-            let mut outside: Vec<(Loop2, String, Vec<(String, Vec<Vec2>)>)> = Vec::new();
+            let mut outside: Vec<(Loop2, String, Vec<OutsidePick>)> = Vec::new();
             for reference in holes {
                 let found = locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
+                    let ends = foot(b, i);
+                    let bottom = ends.unwrap_or(passes.bottom) + passes.axial_stock_to_leave;
                     // A whole round hole is bored as before; inside, any other wall (a slot's
                     // side or round end, a pocket's) is bored round the loop of walls it is on.
                     match bore_hole(frame, b, i, reference, *internal, bottom) {
-                        Ok(h) if h.full || !*internal => Ok((Some(h), None, b.name.clone())),
-                        Ok(_) => Ok((None, Some(wall_loop(frame, b, i, reference)?), b.name.clone())),
+                        Ok(h) if h.full || !*internal => Ok((Some(BoreHole { bottom: ends, ..h }), None, ends, b.name.clone())),
+                        Ok(h) if h.cone.is_some() => Err(format!("`{reference}`: the cone does not go all the way round, so it can't be bored")),
+                        Ok(_) => Ok((None, Some(wall_loop(frame, b, i, reference)?), ends, b.name.clone())),
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
                             Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => Err(why),
-                            Ok(w) => Ok((None, Some(w), b.name.clone())),
+                            Ok(w) => Ok((None, Some(w), ends, b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
                             Err(other) => Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why }),
                         },
@@ -1790,25 +1816,40 @@ fn geometry(
                     }
                 });
                 match found {
-                    Ok((h, w, body)) => {
+                    Ok((h, w, ends, body)) => {
                         // Both halves of one wall named: bored once.
-                        if let Some(h) = h
-                            && !g.bores.iter().any(|o| o.full == h.full && same_round((o.at, [o.diameter]), (h.at, [h.diameter])))
-                        {
-                            g.bores.push(h);
+                        if let Some(h) = h {
+                            let same =
+                                |o: &&mut BoreHole| o.full == h.full && same_cone(o, &h) && same_round((o.at, [o.diameter]), (h.at, [h.diameter]));
+                            match g.bores.iter_mut().find(same) {
+                                Some(o) => {
+                                    // The lower one's floor is what is under them both.
+                                    if h.bottom.zip(o.bottom).is_some_and(|(new, old)| new < old) {
+                                        o.floor = h.floor;
+                                    }
+                                    o.bottom = lower(o.bottom, h.bottom);
+                                }
+                                None => g.bores.push(h),
+                            }
                         }
                         match w {
                             // Two walls of one loop bore it once.
-                            Some(Walls::Closed(w)) => {
-                                if !g.wall_loops.iter().any(|o| same_loop(o, &w)) {
-                                    g.wall_loops.push(w);
+                            Some(Walls::Closed(w)) => match g.wall_loops.iter().position(|o| same_loop(o, &w)) {
+                                Some(k) => {
+                                    if let Some(z) = g.wall_bottoms.get_mut(k) {
+                                        *z = lower(*z, ends);
+                                    }
                                 }
-                            }
+                                None => {
+                                    g.wall_loops.push(w);
+                                    g.wall_bottoms.push(ends);
+                                }
+                            },
                             Some(Walls::Outside(outline, on)) => {
                                 let at = outside.iter().position(|(o, b, _)| *b == body && same_outline(o, &outline));
                                 match at {
-                                    Some(k) => outside[k].2.push((reference.clone(), on)),
-                                    None => outside.push((outline, body.clone(), vec![(reference.clone(), on)])),
+                                    Some(k) => outside[k].2.push((reference.clone(), on, ends)),
+                                    None => outside.push((outline, body.clone(), vec![(reference.clone(), on, ends)])),
                                 }
                             }
                             None => {}
@@ -1987,6 +2028,10 @@ fn same_outline(a: &Loop2, b: &Loop2) -> bool {
     same_loop(&Region2 { outer: a.clone(), holes: Vec::new() }, &Region2 { outer: b.clone(), holes: Vec::new() })
 }
 
+/// A picked wall on the part's outside: its reference, its points on the outline, and where it ends
+/// when each wall is bored to its own foot.
+type OutsidePick = (String, Vec<Vec2>, Option<f64>);
+
 /// The least area (mm²) a run of picked outside walls and its mouth close round for the run to
 /// be an open slot.
 const NOTCH_AREA: f64 = 1e-6;
@@ -1996,20 +2041,20 @@ const NOTCH_AREA: f64 = 1e-6;
 /// last end back to its first, the way out square to the mouth away from the slot. A pick on no
 /// run, or walls all the way round the outline (no mouth), is left out with why; so is a
 /// run that is no notch into the metal (a boss's sides: "bore it outside").
-fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft_cam_toolpath::bore::OpenSlot>, Vec<(String, String)>) {
+fn open_slots(outline: &Loop2, picks: &[OutsidePick]) -> (Vec<solidcraft_cam_toolpath::bore::OpenSlot>, Vec<(String, String)>) {
     use solidcraft_math::prelude::*;
     let near = |p: Vec2, on: &[Vec2]| on.iter().any(|q| q.dist(p) <= 1e-6);
     let segs = &outline.segs;
     let n = segs.len();
-    let by: Vec<Option<usize>> = segs.iter().map(|sg| picks.iter().position(|(_, on)| near(sg.start(), on) && near(sg.end(), on))).collect();
+    let by: Vec<Option<usize>> = segs.iter().map(|sg| picks.iter().position(|(_, on, _)| near(sg.start(), on) && near(sg.end(), on))).collect();
     let mut unread: Vec<(String, String)> = Vec::new();
-    for (k, (reference, _)) in picks.iter().enumerate() {
+    for (k, (reference, ..)) in picks.iter().enumerate() {
         if !by.contains(&Some(k)) {
             unread.push((reference.clone(), format!("`{reference}`: its sides on the part's outline could not be read")));
         }
     }
     if n == 0 || by.iter().all(|b| b.is_some()) {
-        for (reference, _) in picks {
+        for (reference, ..) in picks {
             if !unread.iter().any(|(r, _)| r == reference) {
                 unread.push((
                     reference.clone(),
@@ -2046,11 +2091,13 @@ fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft
             // Metal on the run's left: the slot is on its right, the way out on the mouth's left.
             match Vec2::new(-m.y, m.x).normalized().map(|out| out * turn) {
                 Some(out) if notch < -NOTCH_AREA => {
-                    slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0 })
+                    // As deep as the deepest of its picked walls.
+                    let bottom = whose.iter().filter_map(|p| picks.get(*p)?.2).reduce(f64::min);
+                    slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0, bottom })
                 }
                 _ => {
                     for p in &whose {
-                        if let Some((reference, _)) = picks.get(*p) {
+                        if let Some((reference, ..)) = picks.get(*p) {
                             unread.push((reference.clone(), format!("`{reference}` is a boss: bore it outside")));
                         }
                     }
@@ -2066,12 +2113,44 @@ fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft
 /// How far under a hole's foot its floor is looked for (mm).
 const UNDER_FLOOR: f64 = 0.01;
 
-/// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis. Its centre and
+/// A round wall to bore: a hole's (`internal`) or a boss's, along the tool axis, or a cone round
+/// a hole (a countersink, a chamfered edge). Its centre and
 /// diameter in `frame`, whether it is a whole cylinder (a closed edge round it), and nothing yet
 /// of what is there before it ([`bore_starts`] fills that from the program). `bottom`: how deep it
 /// is bored (absolute Z).
 fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool, bottom: f64) -> std::result::Result<BoreHole, String> {
-    let (h, diameter) = hole(frame, b, face, reference)?;
+    let (h, diameter, cone) = match cone_of(frame, b, face, reference)? {
+        Some((at, cone)) => {
+            let depth = cone.top - cone.bottom;
+            let h = Hole { at, top: cone.top, depth, diameter: Some(cone.top_diameter), open_depth: 0.0, standing: None };
+            (h, cone.top_diameter, Some(cone))
+        }
+        None => {
+            let (h, diameter) = hole(frame, b, face, reference)?;
+            (h, diameter, None)
+        }
+    };
+    let (is_hole, full) = round_wall(frame, b, face, reference, h.at)?;
+    if is_hole != internal {
+        return Err(if is_hole { format!("`{reference}` is a hole: bore it inside") } else { format!("`{reference}` is a boss: bore it outside") });
+    }
+    if cone.is_some() && !internal {
+        return Err(format!("`{reference}` is a cone round a boss: only a cone in a hole is bored"));
+    }
+    // Part metal on the axis just under the wall's foot is the hole's floor; so is the metal a bore
+    // that stops short of the foot leaves under it (a .005 in skin holds the core on a through
+    // hole), until [`bore_starts`] finds something before it that cut up into it.
+    let foot = h.top - h.depth;
+    let under = frame.point_out([h.at.x, h.at.y, foot - UNDER_FLOOR]);
+    let floor = internal
+        && (bottom > foot + UNDER_FLOOR
+            || matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside)));
+    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full, cone, bottom: None })
+}
+
+/// Whether the round wall `face` about `at` is a hole's (its metal outside it), and whether it
+/// goes all the way round.
+fn round_wall(frame: &Frame, b: &ModelBody, face: usize, reference: &str, at: Vec2) -> std::result::Result<(bool, bool), String> {
     // The wall's edges, each read off its own exact curve (never points sampled along it).
     let edges: Vec<Vec<[f64; 3]>> = b
         .body
@@ -2092,37 +2171,165 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
         .flatten()
         .ok_or_else(|| format!("`{reference}`: which side of the wall is metal could not be read"))?;
     let p = frame.point_in(on);
-    let out = [p[0] - h.at.x, p[1] - h.at.y];
+    let out = [p[0] - at.x, p[1] - at.y];
     let n = frame.point_in(add(frame.origin, arr(normal)));
-    let is_hole = n[0] * out[0] + n[1] * out[1] < 0.0;
-    if is_hole != internal {
-        return Err(if is_hole { format!("`{reference}` is a hole: bore it inside") } else { format!("`{reference}` is a boss: bore it outside") });
-    }
     // A whole cylinder has a closed edge going all the way round: its exact curve starts and
     // ends at one point and goes somewhere between. A half hole or a slot end has none.
     let full = edges.iter().any(|pts| match (pts.first(), pts.last()) {
         (Some(a), Some(e)) => len(sub(*a, *e)) <= solidcraft_cam_toolpath::resolve::ON_PLANE && pts.iter().any(|q| len(sub(*q, *a)) > 1e-6),
         _ => false,
-    }) || pieces_go_round(frame, b, face, h.at);
-    // Part metal on the axis just under the wall's foot is the hole's floor; so is the metal a bore
-    // that stops short of the foot leaves under it (a .005 in skin holds the core on a through
-    // hole), until [`bore_starts`] finds something before it that cut up into it.
-    let foot = h.top - h.depth;
-    let under = frame.point_out([h.at.x, h.at.y, foot - UNDER_FLOOR]);
-    let floor = internal
-        && (bottom > foot + UNDER_FLOOR
-            || matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside)));
-    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full })
+    }) || pieces_go_round(frame, b, face, at);
+    Ok((n[0] * out[0] + n[1] * out[1] < 0.0, full))
 }
 
-/// Whether the pieces of `face`'s wall (a hole that came in as two half faces) go all the way
-/// round the axis at `at` together: some closed run of the edges they share with other faces
-/// winds once round it. A half hole's or a slot end's edges come back the way they went.
+/// The cone `face` is, opening up the tool axis: its axis in `frame`'s XY plane, and its sizes and
+/// heights there. `None` for any other surface.
+fn cone_of(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std::result::Result<Option<(Vec2, Cone)>, String> {
+    let Some(FaceSurface::Cone { apex, axis, half_angle }) = solidcraft_kernel::face_surface(&b.body, face) else {
+        return Ok(None);
+    };
+    let up = dot(arr(axis.vec()), frame.z);
+    if up.abs() < 1.0 - 1e-9 {
+        return Err(format!("`{reference}`: the cone is not along the tool axis"));
+    }
+    if up < 0.0 {
+        return Err(format!("`{reference}`: the cone opens away from the tool, so it can't be cut from this side"));
+    }
+    let (lo, hi) = span(face_edge_points(&b.body, face).into_iter().map(|p| frame.height(p)))
+        .ok_or_else(|| format!("`{reference}`: the cone's ends could not be read"))?;
+    let point = frame.point_in(arr(apex));
+    // One edge only: the cone runs down to its point.
+    let lo = if hi - lo < 1e-6 { point[2] } else { lo };
+    let across = |z: f64| 2.0 * (z - point[2]).max(0.0) * half_angle.det_tan();
+    let cone = Cone { top_diameter: across(hi), bottom_diameter: across(lo), top: hi, bottom: lo, reach: None };
+    Ok(Some((Vec2::new(point[0], point[1]), cone)))
+}
+
+/// The facets (mm) a part is measured on for where a tool fits down a cone, as the part check's.
+/// The kernel's own distance will not do: near a hole it is measured to a face's whole untrimmed
+/// surface (the plate's top runs on over the hole), so a ball in a countersink never reads clear.
+const CONE_FACETS: f64 = 0.00125;
+/// Arithmetic of the distances (mm).
+const CLEAR_WITHIN: f64 = 1e-4;
+
+/// Fills each cone's `reach`: the lowest and highest the tool may touch its wall with none of the
+/// rest of it (the ball or corner, the flat, the side of the flutes) in the part. Read at 16 places
+/// round the hole; the part check looks at every move after. A part that can't be measured is left
+/// to that check, which says so.
+fn cone_reaches(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    tool: &Tool,
+    passes: &solidcraft_doc::manufacture::model::Passes,
+    g: &mut Geometry,
+) {
+    use solidcraft_cam_sim::Obstacle;
+    if g.bores.iter().all(|h| h.cone.is_none()) {
+        return;
+    }
+    let part: Vec<_> = bodies.iter().filter_map(|n| st.body(n)).map(|b| b.body.clone()).collect();
+    let Ok(part) = solidcraft_cam_part::PartSolid::new(part) else { return };
+    let Ok(part) = solidcraft_cam_part::FacetSolid::from_part(part, CONE_FACETS, CLEAR_WITHIN) else { return };
+    // What a touching wall may read under its true distance.
+    let under = part.under() + CLEAR_WITHIN;
+    let part = super::manufacture_part_check::Framed { inner: &part, frame: *frame };
+    let (r, Some(corner)) = (tool.diameter / 2.0, bore_cone::corner_of(tool)) else { return };
+    let flat = (r - corner).max(0.0);
+    let turn = 2.0 * std::f64::consts::PI;
+    // The cone before and where it stopped, not yet backed off.
+    let mut before: Option<(Cone, (f64, f64))> = None;
+    for hole in &mut g.bores {
+        let Some(cone) = &mut hole.cone else { continue };
+        let Some(touch) = bore_cone::Touch::new(cone, r, corner) else { continue };
+        // The highest the side of the flutes is looked at: up out of the cut.
+        let over = passes.top.max(cone.top);
+        // Whether the tool is clear of the part where it touches the wall at height `z`.
+        let clear = |z: f64| -> bool {
+            let (rc, tip) = touch.tool(z, 0.0);
+            let rc = rc.max(0.0);
+            // A part that can't be measured there is left to the part check.
+            let free = |x: f64, y: f64, z: f64| part.signed_distance(Vec3::new(x, y, z)).map_or(true, |d| d >= corner - under);
+            for i in 0..16 {
+                let (ax, ay) = ((turn * f64::from(i) / 16.0).det_cos(), (turn * f64::from(i) / 16.0).det_sin());
+                let middle = [hole.at.x + rc * ax, hole.at.y + rc * ay];
+                // The corner's middles: straight out, and round the flat of a bull nose.
+                let round = if flat > 1e-9 { 8 } else { 1 };
+                for k in 0..round {
+                    let (kx, ky) = ((turn * f64::from(k) / f64::from(round)).det_cos(), (turn * f64::from(k) / f64::from(round)).det_sin());
+                    let at = [middle[0] + flat * (kx * ax - ky * ay), middle[1] + flat * (kx * ay + ky * ax)];
+                    if !free(at[0], at[1], tip + corner) {
+                        return false;
+                    }
+                    // Up the side of the flutes, a corner's radius at a time.
+                    let steps = (((over - tip - corner) / corner).ceil()).clamp(0.0, 12.0);
+                    if !(1..=steps as usize).all(|up| free(at[0], at[1], tip + corner + (over - tip - corner) * up as f64 / steps)) {
+                        return false;
+                    }
+                }
+                // The flat's middle: metal standing up under it.
+                if flat > 1e-9 && !free(middle[0], middle[1], tip + corner) {
+                    return false;
+                }
+            }
+            true
+        };
+        let (low, high) = (cone.bottom.max(hole.bottom.unwrap_or(passes.bottom)), cone.top.min(passes.top));
+        if high <= low {
+            continue;
+        }
+        // Somewhere up the wall the tool is clear, if anywhere; from there down, and up.
+        let Some(good) = (0..=8).map(|k| low + (high - low) * f64::from(k) / 8.0).find(|z| clear(*z)) else {
+            cone.reach = Some((high, low));
+            continue;
+        };
+        // How far towards `bad` the tool is clear, to within `under`; `hint` is where the cone before
+        // stopped, so forty alike are each looked at there first.
+        let end = |bad: f64, hint: Option<f64>| {
+            if good == bad || clear(bad) {
+                return bad;
+            }
+            let (mut ok, mut no) = (good, bad);
+            if let Some(h) = hint.filter(|h| (h - good) * (h - bad) < 0.0) {
+                for z in [h, h + under * (bad - good).signum()] {
+                    if (z - ok) * (z - no) < 0.0 {
+                        if clear(z) { ok = z } else { no = z }
+                    }
+                }
+            }
+            for _ in 0..40 {
+                if (ok - no).abs() <= 1.01 * under {
+                    break;
+                }
+                let m = 0.5 * (ok + no);
+                if clear(m) { ok = m } else { no = m }
+            }
+            ok
+        };
+        let alike = Cone { reach: None, ..*cone };
+        let hint = before.filter(|(c, _)| *c == alike).map(|(_, ends)| ends);
+        let ends = (end(low, hint.map(|h| h.0)), end(high, hint.map(|h| h.1)));
+        before = Some((alike, ends));
+        // Off what is in the way by all the measure may have missed.
+        let back = |ok: f64, bad: f64| {
+            if ok == bad {
+                ok
+            } else if good > ok {
+                (ok + under).min(good)
+            } else {
+                (ok - under).max(good)
+            }
+        };
+        cone.reach = Some((back(ends.0, low), back(ends.1, high)));
+    }
+}
+
+/// Whether the wall `face` is on (one face, or a hole that came in as two half faces) goes all the
+/// way round the axis at `at`: some closed run of the edges it shares with other faces winds once
+/// round it, however many edges its rim is in (a countersink in a counterbore's floor has both its
+/// rims in pieces). A half hole's or a slot end's edges come back the way they went.
 fn pieces_go_round(frame: &Frame, b: &ModelBody, face: usize, at: Vec2) -> bool {
     let wall = super::manufacture_plane::whole_round_faces(b, &[face]);
-    if wall.len() < 2 {
-        return false;
-    }
     // Each rim edge as its ends and the angle it turns round the axis, read off its exact curve.
     let mut rims: Vec<([f64; 3], [f64; 3], f64)> = Vec::new();
     for (i, (fs, _)) in b.body.edge_faces_and_points().into_iter().enumerate() {
@@ -2253,6 +2460,33 @@ struct MadeHole {
     top: Option<f64>,
 }
 
+/// The holes a bore's `toolpath` opened with `tool`: the middle of each flat circle it goes round
+/// (two level half turns), up where the tool cuts its full diameter, and how wide that leaves the
+/// hole. None when it left a core standing.
+fn bored_feet(toolpath: &Toolpath, tool: &Tool) -> Vec<([f64; 3], f64)> {
+    if toolpath.findings.iter().any(|f| matches!(f.kind, FindingKind::CoreLeft { .. })) {
+        return Vec::new();
+    }
+    let corner = bore_cone::corner_of(tool).unwrap_or(0.0);
+    // Half a level circle from `from` to `to`: the ends stand opposite about the middle.
+    let half = |from: [f64; 3], m: &solidcraft_doc::manufacture::model::Move| match &m.kind {
+        MoveKind::Arc { center, .. }
+            if len(sub(add(sub(from, *center), m.to), *center)) < 1e-6 && (from[2] - m.to[2]).abs() < 1e-9 && (center[2] - m.to[2]).abs() < 1e-9 =>
+        {
+            Some((*center, len(sub(m.to, *center))))
+        }
+        _ => None,
+    };
+    let moves = &toolpath.moves;
+    (2..moves.len())
+        .filter_map(|i| {
+            let (c, r) = half(moves[i - 2].to, &moves[i - 1])?;
+            let (c2, _) = half(moves[i - 1].to, &moves[i])?;
+            (len(sub(c, c2)) < 1e-6).then_some(([c[0], c[1], c[2] + corner], 2.0 * r + tool.diameter))
+        })
+        .collect()
+}
+
 /// The setups the stock of setup `setup` comes from (`Stock::FromSetup`, followed back), not
 /// itself; none when the chain can't be followed.
 fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Setup) -> Vec<&'a Setup> {
@@ -2300,13 +2534,17 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         return true;
     }
     let program = &s.doc.manufacture;
+    let cones = g.bores.iter().any(|b| b.cone.is_some());
     let mut made: Vec<MadeHole> = Vec::new();
     let here = setup.operations.iter().take(oi).map(|o| (setup, o));
     let before = setups_before(program, setup);
     for (from, earlier) in before.iter().flat_map(|x| x.operations.iter().map(|o| (*x, o))).chain(here).filter(|(_, o)| !o.suppressed) {
-        if !matches!(strategy_of(earlier), Some(Strategy::Drill { .. })) {
-            continue;
-        }
+        // A cone sits on a hole that is often bored, not drilled: for one, earlier bores count too.
+        let bored = match strategy_of(earlier) {
+            Some(Strategy::Drill { .. }) => false,
+            Some(Strategy::Bore { internal: true, .. }) if cones => true,
+            _ => continue,
+        };
         let Ok(f) = Frame::of_operation(&from.wcs, earlier) else { continue };
         let same_setup = from.id == setup.id;
         // Along the bore's own axis, one way up or the other.
@@ -2325,25 +2563,28 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             let Some((toolpath, _)) = cached(s, st, &earlier.id) else { return false };
             toolpath
         };
-        for m in &toolpath.moves {
-            if let MoveKind::Cycle { depth, .. } = &m.kind
-                && let Some(full) = full_diameter_depth(tool, *depth)
-            {
-                let end = [m.to[0], m.to[1], m.to[2] - full];
-                made.push(if same_setup {
-                    MadeHole { at: Vec2::new(end[0], end[1]), diameter: tool.diameter, bottom: Some(end[2]), top: None }
-                } else {
-                    let end = frame.point_in(f.point_out(end));
-                    // Drilled from the other side, the hole is open below and ends above.
-                    let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
-                    MadeHole { at: Vec2::new(end[0], end[1]), diameter: tool.diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
-                });
-            }
+        // Each hole it made: the middle of its full diameter's foot, and that diameter.
+        let feet: Vec<([f64; 3], f64)> = if bored {
+            bored_feet(&toolpath, tool)
+        } else {
+            let cycles = toolpath.moves.iter().filter_map(|m| if let MoveKind::Cycle { depth, .. } = &m.kind { Some((m.to, *depth)) } else { None });
+            cycles.filter_map(|(to, depth)| full_diameter_depth(tool, depth).map(|full| ([to[0], to[1], to[2] - full], tool.diameter))).collect()
+        };
+        for (end, diameter) in feet {
+            made.push(if same_setup {
+                MadeHole { at: Vec2::new(end[0], end[1]), diameter, bottom: Some(end[2]), top: None }
+            } else {
+                let end = frame.point_in(f.point_out(end));
+                // Cut from the other side, the hole is open below and ends above.
+                let (bottom, top) = if up > 0.0 { (Some(end[2]), None) } else { (None, Some(end[2])) };
+                MadeHole { at: Vec2::new(end[0], end[1]), diameter: diameter - 2.0 * PICKED_UP_AGAIN, bottom, top }
+            });
         }
     }
-    let (top, bottom) = (passes.top, passes.bottom + passes.axial_stock_to_leave);
-    let through = |m: &MadeHole| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
+    let top = passes.top;
+    let through = |m: &MadeHole, bottom: f64| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
     for b in &mut g.bores {
+        let bottom = b.down_to(passes);
         let there = made
             .iter()
             .filter(|m| {
@@ -2354,7 +2595,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             })
             // The widest that goes from the bore's top to its bottom, else the widest there is
             // (Verify Vera on #689): a wide blind hole never hides a narrower one right through.
-            .max_by(|x, y| through(x).cmp(&through(y)).then(x.diameter.total_cmp(&y.diameter)));
+            .max_by(|x, y| through(x, bottom).cmp(&through(y, bottom)).then(x.diameter.total_cmp(&y.diameter)));
         if let Some(m) = there {
             // A drill the bore's own size (Bench Ben, #441) is trusted too: only the finishing
             // ring is left to cut.
@@ -2364,20 +2605,28 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         }
     }
     if make && radial_passes.is_some() {
-        loosen_cores(s, st, setup, oi, frame, bottom, g);
+        loosen_cores(s, st, setup, oi, frame, passes, g);
     }
     true
 }
 
-/// A bore of operation `oi` that stops short of its hole's foot, down at `bottom`, leaves its core
+/// A bore of operation `oi` that stops short of its hole's foot (at [`BoreHole::down_to`]) leaves its core
 /// on the metal below only when nothing before it cut up into that bottom: bored from both sides,
 /// the two meet and the core drops loose (Verify Vera on #694). Takes [`BoreHole::floor`] off where
 /// an operation before it, in this setup or one its stock comes from, gets there on that centre, or
 /// where that can't be told. The part's own floor under a bore is left as it is.
-fn loosen_cores(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, bottom: f64, g: &mut Geometry) {
+fn loosen_cores(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    frame: &Frame,
+    passes: &solidcraft_doc::manufacture::model::Passes,
+    g: &mut Geometry,
+) {
     let program = &s.doc.manufacture;
     let on_part = |b: &BoreHole| {
-        let p = frame.point_out([b.at.x, b.at.y, bottom - UNDER_FLOOR]);
+        let p = frame.point_out([b.at.x, b.at.y, b.down_to(passes) - UNDER_FLOOR]);
         setup
             .part_bodies
             .iter()
@@ -2402,7 +2651,7 @@ fn loosen_cores(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &
         let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter.max(t.shaft_diameter) / 2.0);
         held.retain_mut(|b| {
             b.floor = read.as_ref().is_some_and(|(f, (toolpath, _, _))| {
-                let at = f.point_in(frame.point_out([b.at.x, b.at.y, bottom]));
+                let at = f.point_in(frame.point_out([b.at.x, b.at.y, b.down_to(passes)]));
                 // Seen from a tool that comes in at a slant, the bore's bottom also stands this
                 // much higher at its rim.
                 let slant = len(cross(f.z, frame.z)) * b.diameter / 2.0;
@@ -3529,6 +3778,9 @@ fn strategy_toolpath(
             let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, tool)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry);
+                if let (Strategy::Bore { passes, .. }, Ok(tool)) = (strategy, need_tool()) {
+                    cone_reaches(st, &setup.part_bodies, frame, tool, passes, &mut geometry);
+                }
                 // The bodies the earlier toolpaths it reads were made from: one of them changing
                 // changes what is there before it (Verify Vera on #694).
                 if reads_earlier(setup, oi) {
