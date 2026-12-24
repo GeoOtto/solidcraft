@@ -132,7 +132,10 @@ pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<ReadS
         .collect::<Result<Vec<_>, _>>()?;
     let mesh = solids.iter().any(solidcraft_kernel::Body::is_mesh);
     let mut solid = solidcraft_cam_part::PartSolid::for_stock(solids)
-        .map_err(|e| format!("the stock body {:?} could not be measured: {e}", bodies.join(", ")))?;
+        .map_err(|e| format!("the stock body {:?} could not be measured: {e}", bodies.join(", ")))?
+        // Grown stock is wherever the body is nearer than the growth, so its distance has to be
+        // exact that far out, not its box's: that put thin slabs of material off the body.
+        .with_exact_within(f64::MAX);
     let mut reason = String::new();
     for chord in STOCK_CHORDS {
         match solidcraft_cam_part::FacetSolid::for_stock(solid, chord) {

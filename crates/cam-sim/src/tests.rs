@@ -2497,6 +2497,23 @@ fn a_stock_is_joined_where_it_only_touched_itself() {
         assert!(lo.z >= was_lo.z - cell / 4.0 && hi.z <= was_hi.z + cell / 4.0, "cell {cell}: {lo:?} {hi:?}");
         assert_eq!(joined.joined_where_it_touches(), joined, "nothing left to join");
     }
+    // A real corner of a casting (tops under two lumps, 0.8 mm cell): joining it closed a hollow
+    // two columns wide under the filled ones, and a solid can't be made of two skins.
+    let tops = [
+        [10.13, 10.13, 10.49, 11.08, 11.51],
+        [11.0, 10.27, 10.51, 11.09, 11.52],
+        [11.92, 11.32, 10.51, 11.0, 11.43],
+        [12.62, 12.09, 11.39, 10.79, 11.24],
+        [13.17, 12.68, 12.05, 11.22, 10.94],
+    ];
+    let mut s = DexelStock::boxed([0.0; 3], [4.0, 4.0, 1.0], 0.8).unwrap();
+    for (j, row) in tops.iter().enumerate() {
+        for (i, &top) in row.iter().enumerate() {
+            s.fill(i, j, (0.0, top));
+        }
+    }
+    let joined = s.joined_where_it_touches();
+    assert!((0..5).all(|j| (0..5).all(|i| joined.column(i, j).len() == 1)), "{joined:?}");
     // A stock that doesn't touch itself is left as it is.
     let plain = block();
     assert_eq!(plain.joined_where_it_touches(), plain);

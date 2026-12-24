@@ -298,16 +298,18 @@ impl DexelStock {
         }
     }
 
-    /// Puts material into column (i, j) over `span`, joined with what it meets there.
+    /// Puts material into column (i, j) over `span`, joined with what it meets there or comes
+    /// within a cell of: a thinner gap would be a hollow or a slit the material never had.
     pub(crate) fn fill(&mut self, i: usize, j: usize, span: (f64, f64)) {
         if i >= self.nx || span.0 >= span.1 {
             return;
         }
+        let cell = self.cell;
         let Some(kept) = self.columns.get_mut(j * self.nx + i) else { return };
         let mut column = Vec::from(std::mem::take(kept));
         let (mut lo, mut hi) = span;
         column.retain(|&(a, b)| {
-            let apart = b < lo || a > hi;
+            let apart = b + cell < lo || a > hi + cell;
             if !apart {
                 (lo, hi) = (lo.min(a), hi.max(b));
             }

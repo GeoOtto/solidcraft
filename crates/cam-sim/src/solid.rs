@@ -283,9 +283,9 @@ impl DexelStock {
     /// so that its mesh ([`Self::solid_mesh`]) has two triangles at every edge, as a solid body
     /// needs. A sloping or rounded surface has such places all over it: two columns that meet
     /// only at a corner, or one whose material ends at the very height its neighbour's starts.
-    /// The first is filled by the column beside them, the second by a step at most a cell high; a
-    /// column cut from above and below to the same height is one again:
-    /// no material is taken away, and what is added is within a cell of the stock's own.
+    /// The first is filled by the column beside them, the second by a step at most a cell high, and
+    /// a gap under a cell high that filling leaves in a column is filled with it. No material is
+    /// taken away, and what is added is within a cell of the stock's own.
     ///
     /// The heights are first rounded to a quarter of a cell, outward: two cuts to one depth differ
     /// in a last digit, which left walls too low to be a face.
