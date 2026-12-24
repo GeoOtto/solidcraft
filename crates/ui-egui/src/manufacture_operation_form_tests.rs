@@ -3949,6 +3949,47 @@ fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
     assert!(beside > 0 && over > 0, "both layouts are seen: {beside} beside, {over} over");
 }
 
+/// Pictures of the forms in narrow panels, for a person to look at: set the folder to write them to.
+#[test]
+fn narrow_panel_evidence() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let Some(dir) = std::env::var_os("SOLIDCRAFT_NARROW_FORM_EVIDENCE").map(std::path::PathBuf::from) else { return };
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    for (kind, lit) in [
+        (StrategyChoice::Drill, tr!("ui.cam_op_break_through")),
+        (StrategyChoice::Pocket, tr!("ui.cam_op_stepdown")),
+        (StrategyChoice::Face, tr!("ui.cam_op_top")),
+    ] {
+        for width in [300.0, 340.0, 368.0, 440.0_f32] {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let ctx = crate::fonts::test_context();
+            ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+            let mut textures = Default::default();
+            for step in 0..6 {
+                let mut events = Vec::new();
+                if let Some(at) = solidcraft_ui_registry::rect_of(&format!("dialog:label:{lit}")).filter(|_| step > 2) {
+                    events.push(egui::Event::PointerMoved(at.center()));
+                }
+                solidcraft_ui_registry::clear_handles();
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64 * 0.1), focused: true, events, ..Default::default() };
+                let out = ctx.run_ui(input, |ui| {
+                    ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().form_fill);
+                    form_content(&mut app, ui);
+                });
+                crate::ui_kit::test_textures_update(&mut textures, &out.textures_delta);
+                if step == 5 {
+                    let shot = crate::ui_kit::test_raster(&ctx, out.shapes, out.pixels_per_point, screen, &textures);
+                    shot.save(dir.join(format!("{kind:?}-{width}.png"))).unwrap();
+                }
+            }
+        }
+    }
+}
+
 /// The wheel turned far enough to reach any form's end.
 fn wheel_down() -> egui::Event {
     egui::Event::MouseWheel {
