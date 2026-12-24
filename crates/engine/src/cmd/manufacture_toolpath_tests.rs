@@ -6488,7 +6488,7 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
 /// under a .625 x .375 deep counterbore, each wall four cubic quarter arcs, up to .0000852 out of
 /// round; at (2, 1) a 1/4 hole in two halves of one cubic spline each, .0000408 out; at (3, 1)
 /// the same halves at 3/4, .000122 out, past the .0001 a hole may stray.
-fn plate_with_free_form_holes() -> (Session, String) {
+pub(crate) fn plate_with_free_form_holes() -> (Session, String) {
     let i = 25.4;
     let mut s = Session::default();
     run(

@@ -302,12 +302,17 @@ pub fn went_down_hole(hole: &HoleAxis, radius: f64, ends: &[[f64; 3]], on: [f64;
     from.dist(z * up) < radius && low < high && up < (low + high) / 2.0
 }
 
-/// Whether two round faces are of one round: the same axis and radius.
+/// How near (mm) two exactly round faces' axes and radii are when they are of one round.
+pub const SAME_ROUND: f64 = 1e-6;
+
+/// Whether two round faces are of one round: the same axis and radius within `tol` (mm):
+/// [`SAME_ROUND`], or what a round fitted to a free-form face may be off. The axes may lean apart
+/// by a thousandth of `tol` per mm.
 #[must_use]
-pub fn same_round(a: (&HoleAxis, f64), b: (&HoleAxis, f64)) -> bool {
+pub fn same_round(a: (&HoleAxis, f64), b: (&HoleAxis, f64), tol: f64) -> bool {
     let (Ok(z), Ok(z2)) = (unit(a.0.axis, "axis"), unit(b.0.axis, "axis")) else { return false };
     let by = v(b.0.origin) - v(a.0.origin);
-    z.cross(z2).len() < 1e-9 && (a.1 - b.1).abs() < 1e-6 && (by - z * by.dot(z)).len() < 1e-6
+    z.cross(z2).len() < tol * 1e-3 && (a.1 - b.1).abs() < tol && (by - z * by.dot(z)).len() < tol
 }
 
 /// Whether round faces about one axis go all the way round it, as a hole or stud does and a
