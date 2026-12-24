@@ -3800,13 +3800,15 @@ pub fn bore_passes(s: &Session, setup: &str, editing: Option<&str>, tool: &str, 
     // The operation as the form has it, in its place in the setup.
     let oi = editing.and_then(|op| setup.operations.iter().position(|o| o.id == op)).unwrap_or(setup.operations.len());
     let op = unsaved(editing, tool, kind);
-    let frame = Frame::of_operation(&setup.wcs, &op).ok()?;
+    // Said in the log: the form only shows no count.
+    let unread = |why: &dyn std::fmt::Display| log::warn!("bore passes not counted: {why}");
+    let frame = Frame::of_operation(&setup.wcs, &op).inspect_err(|e| unread(e)).ok()?;
     match setup.operations.get_mut(oi) {
         Some(o) => *o = op,
         None => setup.operations.push(op),
     }
-    let st = s.world_state().ok()?;
-    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, tool).ok()?;
+    let st = s.world_state().inspect_err(|e| unread(e)).ok()?;
+    let (mut g, _, _) = geometry(&st, &setup, &frame, strategy, tool).inspect_err(|e| unread(e)).ok()?;
     let known = bore_starts(s, &st, &setup, oi, &frame, strategy, false, &mut g, Stop::NEVER);
     let spec = solidcraft_cam_toolpath::bore::BoreSpec {
         internal: true,

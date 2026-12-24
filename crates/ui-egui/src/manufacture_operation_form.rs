@@ -4761,7 +4761,13 @@ pub(crate) struct BoreCount {
     /// The session, its revision, the toolpaths made so far (an earlier drill's may just have
     /// landed), the tool and the operation as the form had it.
     built_from: Option<(u64, u64, u64, String, Value)>,
+    /// How many times that came back with nothing: it is read again up to [`BORE_COUNT_TRIES`].
+    tries: u8,
 }
+
+/// How often a count that came back with nothing is read, so one failed read never leaves the row
+/// blank until the form changes, and a lasting one costs three reads and not one a frame.
+const BORE_COUNT_TRIES: u8 = 3;
 
 /// Count a bore's passes again when the design, a toolpath or the form's values changed. While a value can't
 /// be read, only the row stays as it was: a count of the old values would be wrong.
@@ -4778,9 +4784,11 @@ pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
         return;
     };
     let key = (app.session.uid, app.session.revision, toolpaths_made(), form.tool.clone(), kind);
-    if form.bore_count.built_from.as_ref() == Some(&key) {
+    let same = form.bore_count.built_from.as_ref() == Some(&key);
+    if same && (form.bore_count.read.is_some() || form.bore_count.tries >= BORE_COUNT_TRIES) {
         return;
     }
+    form.bore_count.tries = if same { form.bore_count.tries + 1 } else { 1 };
     form.bore_count.read = serde_json::from_value::<OperationKind>(key.4.clone())
         .ok()
         .and_then(|k| bore_passes(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
