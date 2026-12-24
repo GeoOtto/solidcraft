@@ -449,6 +449,24 @@ fn a_folder_that_is_not_there_still_answers_and_says_so() {
     let o = op(&mut s, &id);
     assert_eq!((num(&o["spindle_rpm"]), num(&o["cutting_feed"])), (8888.0, 700.0));
 
+    // A form's Save fills from the reading it shows, without looking at the drive again: with the
+    // folder just gone it is still the shop's row. One reading is kept for the whole program, so
+    // another test's folder may take its place in between: tried again then.
+    let from_reading = (0..50).any(|_| {
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::write(std::path::Path::new(&gone).join("shop-feeds.json"), MADE_UP).unwrap();
+        let read = create(&mut s, json!({"feeds_folder": gone.clone()}));
+        let shown = num(&op(&mut s, &read)["spindle_rpm"]);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let id = create(
+            &mut s,
+            json!({"feeds_folder": gone.clone(), "feeds_folder_as_read": true, "spindle_rpm": shown, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all.clone()}),
+        );
+        let o = op(&mut s, &id);
+        num(&o["spindle_rpm"]) == shown && from(&o, "spindle_rpm").as_deref() == Some("shop_row")
+    });
+    assert!(from_reading);
+
     // A caller that says the folder is away gets the built-in values, marked, unread.
     let away =
         json!({"feeds_folder": gone, "feeds_folder_away": true, "spindle_rpm": 7777.0, "cutting_feed": 700.0, "plunge_feed": 350.0, "fill": all});
@@ -495,4 +513,31 @@ fn a_setup_changed_with_the_folder_away_keeps_the_shops_numbers_for_the_same_mat
         assert_eq!(from(&steel, "spindle_rpm").as_deref(), Some("built_in"));
         assert_ne!(steel["spindle_rpm"], shops["spindle_rpm"]);
     }
+}
+
+/// A form that keeps the shop's file read beside its window saves a setup from that reading: the
+/// folder isn't looked at again, so a drive that hangs at Save holds nothing.
+#[test]
+fn a_setup_saved_from_the_last_reading_does_not_look_in_the_folder() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-feeds-setup-read-{}", std::process::id()));
+    let folder = dir.to_string_lossy().into_owned();
+    // Another test may read its own folder in between, so this is tried a few times.
+    let from_reading = (0..20).any(|_| {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("shop-feeds.json"), MADE_UP).unwrap();
+        let mut s = session();
+        let setup = setup_id(&s);
+        let id = create(&mut s, json!({"feeds_folder": folder.clone()}));
+        let there = crate::cmd::keep_shop_feeds(&folder);
+        std::fs::remove_dir_all(&dir).unwrap();
+        run(
+            &mut s,
+            "cam.setup.update",
+            json!({"setup": setup, "material_text": "Steel 1018", "feeds_folder": folder.clone(), "feeds_folder_as_read": true}),
+        );
+        let o = op(&mut s, &id);
+        there && from(&o, "spindle_rpm").as_deref() == Some("shop_row")
+    });
+    assert!(from_reading);
+    assert!(!crate::cmd::keep_shop_feeds(&folder), "the folder is gone");
 }
