@@ -349,6 +349,17 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
     let list = frame.layout.sections.iter().find(|s| s.instance.0 == "print-callouts").expect("the list is docked");
     let list = crate::panel_runtime::egui_rect(list.outer);
     assert!(image.right() <= list.left(), "the print is beside its list, not over it: {image:?} {list:?}");
+    // On a laptop's screen it opens beside the list too, whatever place it had on the large one.
+    h.call("ui.resize", json!({"width": 1366, "height": 768}));
+    h.frames(4);
+    let frame = h.app.universal_panel_frame().expect("panels");
+    let small = frame.layout.sections.iter().find(|s| s.instance.0 == "print-callouts").expect("the list is docked");
+    let small = crate::panel_runtime::egui_rect(small.outer);
+    let (page, _) = crate::manufacture_print_view::shown().expect("the print shows");
+    assert!(small.right() <= 1366.0 && page.right() <= small.left(), "on a laptop: {page:?} {small:?}");
+    h.call("ui.resize", json!({"width": 1600, "height": 1000}));
+    h.frames(4);
+    let (image, _) = crate::manufacture_print_view::shown().expect("the print shows");
     let (pages, bytes) = crate::manufacture_print_view::kept_pages();
     assert!(pages == 1 && bytes > 0, "the drawn page is kept while the view is open");
 

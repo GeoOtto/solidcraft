@@ -42,6 +42,8 @@ const LEAST_PAGE: egui::Vec2 = egui::vec2(320.0, 200.0);
 /// The corner grip's side and how far from the edge a drag still takes it, points.
 const GRIP: f32 = 18.0;
 const EDGE: f32 = 6.0;
+/// Screens whose sides differ by less than about this share the window's kept place, points.
+const SCREEN_STEP: f32 = 160.0;
 /// A tag's radius on screen, points.
 const TAG_RADIUS: f32 = 8.0;
 /// Room between a tag and its callout, points.
@@ -296,8 +298,11 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
     };
     let page_size = page_size.min(most).max(LEAST_PAGE);
     let wide = (page_size + AROUND).x;
-    // Each size keeps the place it was moved to.
-    let (closed, action) = ui_kit::Window::new(egui::Id::unique(("sc_print_view", large)), "measure", title)
+    // Each size keeps the place it was moved to, on each size of screen: a place kept on a large
+    // monitor would put it over the list on a laptop.
+    let screen = ctx.content_rect().size() / SCREEN_STEP;
+    let screen = (screen.x.round() as u32, screen.y.round() as u32);
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique(("sc_print_view", large, screen)), "measure", title)
         .placed(egui::Align2::LEFT_TOP, egui::pos2((room.right() - 16.0 - wide).max(room.left()), room.top() + 16.0))
         .actions("", tr!("ui.close"), None)
         .cards(wide / Tokens::get().form_card_width)
