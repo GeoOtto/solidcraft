@@ -549,6 +549,12 @@ fn the_shop_machines_carry_haass_published_times_and_only_those() {
     let mut old = umc_750();
     old.timing = Default::default();
     assert_eq!(timing(&old), umc_750().timing);
+    // Its tool change time is today's model's; one timed at the machine, or none, isn't.
+    use solidcraft_cam_kinematics::published_tool_change;
+    assert!(published_tool_change(&old) && published_tool_change(&umc_750()));
+    let mut timed = umc_750();
+    timed.timing.tool_change_s = Some(4.5);
+    assert!(!published_tool_change(&timed) && !published_tool_change(&solidcraft_cam_kinematics::super_mini_mill_2()));
     old.id = "someone-elses".into();
     assert!(timing(&old).is_empty());
 }
