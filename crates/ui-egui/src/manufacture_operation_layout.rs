@@ -185,6 +185,8 @@ pub(crate) struct SpeedLinks {
     /// The chip load was typed last (mm a tooth or a turn): the feed keeps to it when the speed
     /// changes, until a feed is typed.
     held: Option<f64>,
+    /// The surface speed box's label and words, and the chip load box's, while they don't read.
+    pub(crate) unread: [Option<(&'static str, String)>; 2],
 }
 
 /// What of a tool its speeds go by.
@@ -209,8 +211,10 @@ impl SpeedLinks {
     }
 }
 
-fn number(text: &str) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+/// What a linked box says, math and all, as the speed and feed boxes read theirs: the surface
+/// speed in its shown unit, the chip load in mm.
+fn number(doc: &Document, text: &str, kind: ValueKind) -> Option<f64> {
+    length_input::eval(doc, text, kind).ok().filter(|v| v.is_finite() && *v > 0.0)
 }
 
 fn linked(form: &OperationForm, doc: &Document, size: ToolSize) -> Linked {
@@ -235,9 +239,11 @@ pub(crate) fn link_speeds(doc: &Document, form: &mut OperationForm) {
     }
     if let Some(load) = form.links.held
         && form.links.chip_for.as_ref().is_some_and(|(rpm, ..)| *rpm != form.spindle_rpm)
-        && let Some(feed) = feed_for(load, form.typed_rpm(doc), size)
     {
-        form.put_feed(doc, feed);
+        // With no speed yet the typed chip load waits for one.
+        if let Some(feed) = feed_for(load, form.typed_rpm(doc), size) {
+            form.put_feed(doc, feed);
+        }
         form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
     }
     let v = linked(form, doc, size);
@@ -249,9 +255,16 @@ pub(crate) fn link_speeds(doc: &Document, form: &mut OperationForm) {
     let chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
     if form.links.chip_for != chip_for {
         let load = if size.per_rev { v.feed_per_rev } else { v.feed_per_tooth };
-        form.links.chip = load.map(|l| trim_number(((l / len) * 1e4).round() / 1e4)).unwrap_or_default();
+        form.links.chip = load.map(|l| shown_chip(l / len)).unwrap_or_default();
         form.links.chip_for = chip_for;
     }
+}
+
+/// A chip load as its box shows it: four places, five under a thousandth, where the fourth alone
+/// would be a tenth of it or more.
+fn shown_chip(load: f64) -> String {
+    let places = if load < 0.001 { 1e5 } else { 1e4 };
+    trim_number((load * places).round() / places)
 }
 
 /// The feed (mm/min) that takes `load` (mm a tooth, or a turn) at `rpm`.
@@ -264,7 +277,7 @@ fn feed_for(load: f64, rpm: Option<f64>, size: ToolSize) -> Option<f64> {
 /// The surface speed box was typed in: the speed follows it.
 fn take_surface(doc: &Document, form: &mut OperationForm, size: ToolSize) {
     let (_, surf) = SpeedLinks::scales(doc);
-    let Some(speed) = number(&form.links.surface) else { return };
+    let Some(speed) = number(doc, &form.links.surface, ValueKind::Unitless) else { return };
     let v = relink(Linked { surface_speed: Some(speed * surf), ..Linked::default() }, Edited::SurfaceSpeed, size.diameter, size.flutes);
     if let Some(rpm) = v.rpm {
         form.put_speed(doc, SpeedBox::Rpm, rpm);
@@ -275,13 +288,18 @@ fn take_surface(doc: &Document, form: &mut OperationForm, size: ToolSize) {
 
 /// The chip load box was typed in: the feed follows it.
 fn take_chip(doc: &Document, form: &mut OperationForm, size: ToolSize) {
-    let (len, _) = SpeedLinks::scales(doc);
-    let Some(load) = number(&form.links.chip).map(|v| v * len) else { return };
+    let Some(load) = number(doc, &form.links.chip, ValueKind::Length) else { return };
     if let Some(feed) = feed_for(load, form.typed_rpm(doc), size) {
         form.put_feed(doc, feed);
-        form.links.held = Some(load);
-        form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
     }
+    form.links.held = Some(load);
+    form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
+}
+
+/// A linked box, marked while it doesn't read. True while the keyboard is in it.
+fn linked_box(ui: &mut egui::Ui, label: &str, help: &str, text: &mut String, reads: bool) -> bool {
+    let flagged = !reads && !text.trim().is_empty();
+    tip(ui, help, |ui| page::typed_in(ui, |ui| ui_kit::checked_expr_row(ui, label, text, "", flagged)))
 }
 
 /// The surface speed box: SFM, or m/min in a metric design.
@@ -291,11 +309,14 @@ pub(crate) fn surface_row(doc: &Document, ui: &mut egui::Ui, form: &mut Operatio
         ui_kit::value_row(ui, label, tr!("ui.cam_feeds_unavailable"));
         return;
     };
+    let reads = |text: &str| number(doc, text, ValueKind::Unitless).is_some();
     let before = form.links.surface.clone();
-    tip(ui, tr!("ui.cam_op_tip_surface"), |ui| ui_kit::expr_row_positive(ui, label, &mut form.links.surface));
+    let read = reads(&before);
+    let typing = linked_box(ui, label, tr!("ui.cam_op_tip_surface"), &mut form.links.surface, read);
     if form.links.surface != before {
         take_surface(doc, form, size);
     }
+    settle(form, 0, label, typing, reads);
 }
 
 /// The chip load box: a tooth for mills, a turn for drills and the like. A tap's is its pitch.
@@ -317,10 +338,30 @@ pub(crate) fn chip_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationFo
         tip(ui, help, |ui| ui_kit::value_row(ui, label, &form.links.chip));
         return;
     }
+    let reads = |text: &str| number(doc, text, ValueKind::Length).is_some();
     let before = form.links.chip.clone();
-    tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, &mut form.links.chip));
+    let read = reads(&before);
+    let typing = linked_box(ui, label, help, &mut form.links.chip, read);
     if form.links.chip != before {
         take_chip(doc, form, size);
+    }
+    settle(form, 1, label, typing, reads);
+}
+
+/// Words that don't read are said by Save while the box (0 the surface speed, 1 the chip load) is
+/// being typed in; when it is left it goes back to the number worked out from the speed and feed.
+fn settle(form: &mut OperationForm, which: usize, label: &'static str, typing: bool, reads: impl Fn(&str) -> bool) {
+    let links = &mut form.links;
+    let text = if which == 0 { &links.surface } else { &links.chip };
+    let unread = !reads(text);
+    links.unread[which] = (unread && typing && !text.trim().is_empty()).then(|| (label, text.clone()));
+    if unread && !typing {
+        if which == 0 {
+            links.surface_for = None;
+        } else {
+            links.chip_for = None;
+            links.held = None;
+        }
     }
 }
 
@@ -360,16 +401,17 @@ pub(crate) fn follows(doc: &Document, form: &OperationForm) -> String {
 
 /// The closed More fold's line: the settings most often looked for in it, with their values.
 pub(crate) fn more_line(form: &OperationForm) -> String {
-    if !form.strategy.has_passes() {
-        return String::new();
+    let mut rows: Vec<_> = form.compensation_word().map(|word| (tr!("ui.cam_op_compensation"), word)).into_iter().collect();
+    if form.strategy.has_passes() {
+        let ramp = if form.ramp { form.ramp_angle.trim() } else { tr!("ui.cam_op_shop_off") };
+        rows.extend([
+            (tr!("ui.cam_op_lead_radius"), form.lead_radius.trim()),
+            (tr!("ui.cam_op_ramp"), ramp),
+            (tr!("ui.cam_op_retract"), form.retract.trim()),
+            (tr!("ui.cam_op_clearance"), form.clearance.trim()),
+        ]);
     }
-    let ramp = if form.ramp { form.ramp_angle.trim() } else { tr!("ui.cam_op_shop_off") };
-    page::more_line(&[
-        (tr!("ui.cam_op_lead_radius"), form.lead_radius.trim()),
-        (tr!("ui.cam_op_ramp"), ramp),
-        (tr!("ui.cam_op_retract"), form.retract.trim()),
-        (tr!("ui.cam_op_clearance"), form.clearance.trim()),
-    ])
+    page::more_line(&rows)
 }
 
 #[cfg(test)]
