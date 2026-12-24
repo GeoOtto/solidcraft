@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.print_view.whole": "Whole page",
+    "ui.print_view.whole_tip": "Shows the whole page again. The wheel zooms in where the pointer is, and dragging the page moves it. Drag the window's corner to make it any size."
+  },
+  "ar": {
+    "ui.print_view.whole": "الصفحة كاملة",
+    "ui.print_view.whole_tip": "يعرض الصفحة كاملة مرة أخرى. العجلة تكبّر عند المؤشر، وسحب الصفحة يحركها. اسحب زاوية النافذة لتغيير حجمها كما تشاء."
+  },
+  "he": {
+    "ui.print_view.whole": "כל הדף",
+    "ui.print_view.whole_tip": "מציג שוב את כל הדף. הגלגלת מגדילה במקום שבו נמצא הסמן, וגרירת הדף מזיזה אותו. גררו את פינת החלון לכל גודל."
+  },
+  "ja": {
+    "ui.print_view.whole": "ページ全体",
+    "ui.print_view.whole_tip": "ページ全体をもう一度表示します。ホイールでポインターの位置を拡大し、ドラッグでページを動かします。ウィンドウの角をドラッグすると好きな大きさにできます。"
+  },
+  "vi": {
+    "ui.print_view.whole": "Cả trang",
+    "ui.print_view.whole_tip": "Hiển thị lại cả trang. Con lăn phóng to tại vị trí con trỏ, và kéo trang để di chuyển nó. Kéo góc cửa sổ để đổi thành kích thước bất kỳ."
+  },
+  "zh": {
+    "ui.print_view.whole": "整页",
+    "ui.print_view.whole_tip": "重新显示整页。滚轮在指针处放大，拖动可移动页面。拖动窗口的角可调整为任意大小。"
+  }
+}

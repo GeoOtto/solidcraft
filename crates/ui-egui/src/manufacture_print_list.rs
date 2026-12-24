@@ -229,6 +229,8 @@ fn model_text(row: &Value, len: &dyn Fn(f64) -> String) -> (String, bool) {
 pub(super) struct Drawn {
     pub ask: Option<Ask>,
     pub hovered: Vec<Sel>,
+    /// The open row's faces.
+    pub selected: Vec<Sel>,
     pub row: Option<(u64, u64)>,
 }
 
@@ -584,7 +586,10 @@ fn list(
             } else if linked && out.row.is_none() {
                 out.hovered = sizes_faces(row);
             }
-            if line.clicked() {
+            if is_open {
+                out.selected = sizes_faces(row);
+            }
+            if line.clicked() || on_text {
                 card.open = if is_open { None } else { Some(key) };
             }
             if is_open {
