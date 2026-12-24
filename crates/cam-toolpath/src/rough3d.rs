@@ -158,6 +158,7 @@ fn extent_of(regions: &[Region2]) -> Option<([f64; 2], [f64; 2])> {
 pub struct LevelDone(Result<LevelOut, Rough3dError>);
 
 /// What one level made.
+#[derive(Default)]
 struct LevelOut {
     moves: Vec<Move>,
     findings: Vec<Finding>,
@@ -264,7 +265,33 @@ pub fn rough_among<K: Regions + Sync>(
     // this thread.
     let flag = surface_stop.flag();
     let outlines = Outlines::default();
-    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, extent, outlines: &outlines };
+    let rests = Rests::default();
+    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, extent, outlines: &outlines, rests: &rests };
+    // Rest roughing worked out at once: whether each level has anything to cut, read with its
+    // band up to the level above (as it is when every level above is done), so the guess about
+    // where each level's entry comes down from follows the levels that will cut. Only a guess:
+    // a level it can't tell (or that fails) is left to the level itself.
+    let will_cut: Vec<Option<bool>> = match (remaining, spread.filter(|_| zs.len() > 1)) {
+        (Some(r), Some(spread)) => spread(zs.len(), &|j| {
+            if stop.check().is_err() {
+                return LevelDone(Ok(LevelOut::default()));
+            }
+            let band = j.checked_sub(1).and_then(|i| zs.get(i)).copied();
+            let cut = match zs.get(j).map(|&z| job.rest_at(r, z, band)) {
+                Some(Ok(RestAt::Rest { .. })) => Some(true),
+                Some(Ok(RestAt::Nothing { done: true })) => Some(false),
+                _ => None,
+            };
+            LevelDone(Ok(LevelOut { cut: cut == Some(true), done: cut.is_some(), ..LevelOut::default() }))
+        })
+        .into_iter()
+        .map(|d| match d {
+            Some(LevelDone(Ok(o))) => o.done.then_some(o.cut),
+            _ => None,
+        })
+        .collect(),
+        _ => Vec::new(),
+    };
 
     let mut out = Roughed::default();
     let mut from = s.top;
@@ -310,9 +337,28 @@ pub fn rough_among<K: Regions + Sync>(
         // that has not come true yet is held, and used if it does.
         let (k0, zs) = (k, &zs[..]);
         let real = (from, done_at);
+        // With each rest level's answer known ahead, the guess walks down them from what is
+        // real: a level that will cut is where the next comes down from.
+        let ahead: Vec<(f64, Option<f64>)> = {
+            let mut at = real;
+            let mut v = Vec::with_capacity(zs.len().saturating_sub(k0));
+            for (j, &z) in zs.iter().enumerate().skip(k0) {
+                v.push(at);
+                at = match will_cut.get(j).copied().flatten() {
+                    Some(true) => (z, Some(z)),
+                    Some(false) => (at.0, Some(z)),
+                    None => at,
+                };
+            }
+            v
+        };
+        let known = !will_cut.is_empty() && last != Went::Left;
         let guess = move |j: usize| -> (f64, Option<f64>) {
             if j == k0 {
                 return real;
+            }
+            if known && let Some(&g) = ahead.get(j - k0) {
+                return g;
             }
             match last {
                 Went::Cut => (zs[j - 1], Some(zs[j - 1])),
@@ -480,6 +526,20 @@ fn area_of(regions: &[Region2]) -> f64 {
     regions.iter().map(|r| r.area()).sum()
 }
 
+/// The rest levels' areas worked out so far in one roughing, by height and band.
+#[derive(Default)]
+struct Rests(std::sync::Mutex<std::collections::HashMap<(u64, Option<u64>), RestAt>>);
+
+/// A rest level's area ([`Job::rest_at`]).
+#[derive(Clone)]
+enum RestAt {
+    /// Nothing to cut: `done`, else no material left at all.
+    Nothing { done: bool },
+    /// The area to clear, the section it was read from, and the wall skin that shortened the
+    /// reach with the area the whole radius would reach.
+    Rest { rest: Vec<Region2>, section: Vec<Region2>, skinned: Option<(f64, Option<Vec<Region2>>)> },
+}
+
 /// What every level of one roughing shares.
 struct Job<'a, K: Regions + Sync> {
     kernel: &'a K,
@@ -493,9 +553,75 @@ struct Job<'a, K: Regions + Sync> {
     fixtures: Option<&'a (dyn Fixtures + Sync)>,
     extent: ([f64; 2], [f64; 2]),
     outlines: &'a Outlines,
+    rests: &'a Rests,
 }
 
 impl<K: Regions + Sync> Job<'_, K> {
+    /// The rest roughing's area at the level `z`, its band read up to `band_top`: where the
+    /// cutter could touch the material left, or that there is nothing to cut. Worked out once for
+    /// a height and band, whichever thread asks first (the guess about the levels asks before
+    /// the levels do).
+    fn rest_at(&self, r: &dyn Remaining, z: f64, band_top: Option<f64>) -> Result<RestAt, Rough3dError> {
+        let key = (z.to_bits(), band_top.map(f64::to_bits));
+        if let Some(kept) = self.rests.0.lock().ok().and_then(|m| m.get(&key).cloned()) {
+            return Ok(kept);
+        }
+        let got = self.rest_at_new(r, z, band_top)?;
+        if let Ok(mut m) = self.rests.0.lock() {
+            m.insert(key, got.clone());
+        }
+        Ok(got)
+    }
+
+    fn rest_at_new(&self, r: &dyn Remaining, z: f64, band_top: Option<f64>) -> Result<RestAt, Rough3dError> {
+        let (kernel, boundary, s, cutter) = (self.kernel, self.boundary, self.s, self.cutter);
+        let Some(top) = r.top() else {
+            return Ok(RestAt::Nothing { done: false });
+        };
+        if z > top + s.tolerance {
+            return Ok(RestAt::Nothing { done: true });
+        }
+        let high = band_top.unwrap_or(s.top.max(top)).max(z);
+        // A floor cut at this height before shows as a skin up to `floor_skin` above it,
+        // so the band is read from there. The skin only decides which band is read: the
+        // area, the engagement, every rapid and every stay-down still come from that
+        // section alone, so it can only make the level cut less. It never leaves more
+        // than MAX_SKIN or a quarter of the stepdown as a floor layer (a coarser stock
+        // grid gets no skin and clears its floors again in the air, which is safe).
+        let skin = r.floor_skin();
+        if !(skin.is_finite() && skin >= 0.0) {
+            return Err(ToolpathError::Parameter { name: "stock floor skin", value: skin }.into());
+        }
+        let skin = skin_allowed(skin).min(0.25 * s.stepdown);
+        let section = section_of(r, (z + skin).min(high), high, s.tolerance)?;
+        // A wall an earlier tool cut shows a skin beside it too, joined to the part's own
+        // body in the section. So the cutter counts as reaching material only where it
+        // overlaps the section by more than that skin: the area to clear is the section
+        // grown by the radius less the skin. Only what is cleared is chosen this way; the
+        // engagement, the air beside the stock, every link and every entry still read
+        // the whole section and stock. It can only make the level cut less, and leaves at
+        // most the skin on a wall. A cutter hardly wider than the skin keeps its radius.
+        let (wall, spread) = (r.wall_skin(), r.section_spread(s.tolerance));
+        for (name, value) in [("stock wall skin", wall), ("stock section spread", spread)] {
+            if !(value.is_finite() && value >= 0.0) {
+                return Err(ToolpathError::Parameter { name, value }.into());
+            }
+        }
+        let wall = wall_skin_allowed(wall, spread);
+        let reach = if wall > 0.0 && cutter.radius > wall + MIN_OVER_WALL_SKIN { cutter.radius - wall } else { cutter.radius };
+        let rest = to_clear(kernel, boundary, &section, reach)?;
+        // What the whole radius would have reached, for the note below.
+        let mut skinned = None;
+        if reach < cutter.radius {
+            skinned =
+                Some((wall, crate::remaining::grown_quick(&section, cutter.radius).and_then(|g| crate::remaining::meet(kernel, boundary, &g).ok())));
+        }
+        if rest.is_empty() {
+            return Ok(RestAt::Nothing { done: true });
+        }
+        Ok(RestAt::Rest { rest, section, skinned })
+    }
+
     /// The level at `z`, its entry coming down from `from`, its rest band read up to `band_top`.
     /// `start`: where the tool is before it (`Some(None)`: nowhere yet), the link from there
     /// proved with the level; `None` when that is not known yet, and the link is proved later.
@@ -507,13 +633,13 @@ impl<K: Regions + Sync> Job<'_, K> {
         start: Option<Option<[f64; 3]>>,
         surface_stop: solidcraft_cam_surface::Stop<'_>,
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, extent: (lo, hi), outlines } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, extent: (lo, hi), outlines, .. } = *self;
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
             None => Stop::NEVER,
         };
         stop.check()?;
-        let mut out = LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: false, nothing: false };
+        let mut out = LevelOut::default();
         // Every move in a level's area stands at least `margin` off the part, so the last check, which
         // resolves to a quarter of the tolerance, can prove it.
         let margin = 0.5 * s.tolerance;
@@ -534,57 +660,17 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut skinned: Option<(f64, Option<Vec<Region2>>)> = None;
         let (rest, material) = match remaining {
             None => (None, None),
-            Some(r) => {
-                let Some(top) = r.top() else {
-                    out.nothing = true;
-                    return Ok(out);
-                };
-                if z > top + s.tolerance {
-                    out.done = true;
-                    return Ok(out);
+            Some(r) => match self.rest_at(r, z, band_top)? {
+                RestAt::Rest { rest, section, skinned: sk } => {
+                    skinned = sk;
+                    (Some(rest), Some(section))
                 }
-                let high = band_top.unwrap_or(s.top.max(top)).max(z);
-                // A floor cut at this height before shows as a skin up to `floor_skin` above it,
-                // so the band is read from there. The skin only decides which band is read: the
-                // area, the engagement, every rapid and every stay-down still come from that
-                // section alone, so it can only make the level cut less. It never leaves more
-                // than MAX_SKIN or a quarter of the stepdown as a floor layer (a coarser stock
-                // grid gets no skin and clears its floors again in the air, which is safe).
-                let skin = r.floor_skin();
-                if !(skin.is_finite() && skin >= 0.0) {
-                    return Err(ToolpathError::Parameter { name: "stock floor skin", value: skin }.into());
-                }
-                let skin = skin_allowed(skin).min(0.25 * s.stepdown);
-                let section = section_of(r, (z + skin).min(high), high, s.tolerance)?;
-                // A wall an earlier tool cut shows a skin beside it too, joined to the part's own
-                // body in the section. So the cutter counts as reaching material only where it
-                // overlaps the section by more than that skin: the area to clear is the section
-                // grown by the radius less the skin. Only what is cleared is chosen this way; the
-                // engagement, the air beside the stock, every link and every entry still read
-                // the whole section and stock. It can only make the level cut less, and leaves at
-                // most the skin on a wall. A cutter hardly wider than the skin keeps its radius.
-                let (wall, spread) = (r.wall_skin(), r.section_spread(s.tolerance));
-                for (name, value) in [("stock wall skin", wall), ("stock section spread", spread)] {
-                    if !(value.is_finite() && value >= 0.0) {
-                        return Err(ToolpathError::Parameter { name, value }.into());
-                    }
-                }
-                let wall = wall_skin_allowed(wall, spread);
-                let reach = if wall > 0.0 && cutter.radius > wall + MIN_OVER_WALL_SKIN { cutter.radius - wall } else { cutter.radius };
-                let rest = to_clear(kernel, boundary, &section, reach)?;
-                // What the whole radius would have reached, for the note below.
-                if reach < cutter.radius {
-                    skinned = Some((
-                        wall,
-                        crate::remaining::grown_quick(&section, cutter.radius).and_then(|g| crate::remaining::meet(kernel, boundary, &g).ok()),
-                    ));
-                }
-                if rest.is_empty() {
-                    out.done = true;
+                RestAt::Nothing { done } => {
+                    out.nothing = !done;
+                    out.done = done;
                     return Ok(out);
                 }
-                (Some(rest), Some(section))
-            }
+            },
         };
         let bounds = rest.as_deref().unwrap_or(boundary);
         let (at_lo, at_hi) = extent_of(bounds).unwrap_or((lo, hi));

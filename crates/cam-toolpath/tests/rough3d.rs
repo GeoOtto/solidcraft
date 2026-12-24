@@ -11,7 +11,8 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, Rough3d, Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_among, rough_spread,
+    LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, Rough3d, Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_among,
+    rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -480,7 +481,10 @@ fn the_stock_s_own_floor_skin_is_used_whole_up_to_the_most_allowed_and_not_at_al
         let asked = ring.asked.lock().unwrap();
         assert!(!asked.is_empty());
         for &(low, high) in asked.iter() {
-            assert!(zs.iter().any(|z| (low - (z + used).min(high)).abs() < 1e-12), "skin {skin}: band {low}..{high} not read from a level plus {used}");
+            assert!(
+                zs.iter().any(|z| (low - (z + used).min(high)).abs() < 1e-12),
+                "skin {skin}: band {low}..{high} not read from a level plus {used}"
+            );
         }
     }
 }
@@ -525,6 +529,50 @@ fn levels_worked_out_at_once_give_the_same_toolpath_as_one_after_another() {
     let flag = AtomicBool::new(true);
     let stopped = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::on(&flag), Some(&on_threads));
     assert!(stopped.is_err());
+}
+
+/// Rings of material left at some heights only, nothing between them.
+struct Bands(Vec<Ring>);
+
+impl Remaining for Bands {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
+        for ring in &self.0 {
+            let got = ring.section(low, high, tol)?;
+            if !got.is_empty() {
+                return Ok(got);
+            }
+        }
+        Ok(Vec::new())
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.iter().filter_map(Remaining::top).reduce(f64::max)
+    }
+}
+
+/// Rest levels that cut and levels with nothing left, in turns: worked out at once they give the
+/// toolpath one after another gives, and every level is worked out once, from the right guess
+/// (one job a level to read what is left, one to work it out).
+#[test]
+fn rest_levels_that_cut_in_turns_are_each_worked_out_once() {
+    let part = dome_on_plate();
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let s = Rough3d { stepdown: 1.0, ..settings() };
+    let n = levels(s.top, s.bottom, s.stepdown).unwrap().len();
+    let left = || Bands([(4.2, 4.8), (7.2, 8.8), (12.2, 12.8)].map(|(lo, hi)| Ring::new(20.0, 28.0, lo, hi)).into());
+    let one = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&left()), Stop::NEVER).unwrap();
+    let jobs = std::sync::atomic::AtomicUsize::new(0);
+    let counted = |n: usize, job: &(dyn Fn(usize) -> LevelDone + Sync)| {
+        jobs.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        on_threads(n, job)
+    };
+    let all = rough_spread(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), Some(&left()), Stop::NEVER, Some(&counted)).unwrap();
+    assert_eq!(one, all);
+    let mut cut: Vec<f64> = level_cuts(&one.moves).iter().map(|(_, q)| q[2]).collect();
+    cut.dedup();
+    assert!(cut.len() >= 3 && cut.len() < n, "some levels cut and some don't: {cut:?} of {n}");
+    assert_eq!(jobs.into_inner(), 2 * n, "a level was worked out on a guess that did not come true");
 }
 
 #[test]
@@ -872,7 +920,10 @@ impl Remaining for Walled {
         }
         let h = 10.0 + self.thick;
         let at = [[-h, -h], [h, -h], [h, -4.0], [16.0, -4.0], [16.0, 4.0], [h, 4.0], [h, h], [-h, h]];
-        let segs = (0..at.len()).map(|i| (at[i], at[(i + 1) % at.len()])).map(|(p, q)| Seg2::Line { a: Vec2::new(p[0], p[1]), b: Vec2::new(q[0], q[1]) }).collect();
+        let segs = (0..at.len())
+            .map(|i| (at[i], at[(i + 1) % at.len()]))
+            .map(|(p, q)| Seg2::Line { a: Vec2::new(p[0], p[1]), b: Vec2::new(q[0], q[1]) })
+            .collect();
         Ok(vec![Region2 { outer: Loop2 { segs }, holes: vec![] }])
     }
     fn top(&self) -> Option<f64> {
@@ -904,7 +955,9 @@ fn rest_round_the_boss(left: &Walled) -> solidcraft_cam_toolpath::rough3d::Rough
 /// cut, with nothing said.
 #[test]
 fn a_wall_skin_is_not_cut_again_and_a_real_layer_on_a_wall_still_is() {
-    let notes = |g: &solidcraft_cam_toolpath::rough3d::Roughed| g.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == WALL_SKIN_NOTE)).count();
+    let notes = |g: &solidcraft_cam_toolpath::rough3d::Roughed| {
+        g.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == WALL_SKIN_NOTE)).count()
+    };
     // The lump stands at x 10..16: a cut at x below -10 is at the far wall.
     let far = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, q)| p[0] < -10.0 && q[0] < -10.0).count();
     let near = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, _)| p[0] > 10.0).count();
