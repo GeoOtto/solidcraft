@@ -5152,6 +5152,7 @@ pub fn clear_level_kept<K: Regions>(
 }
 
 /// One level cleared ([`clear_level_kept`]).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Cleared {
     pub moves: Vec<Move>,
     pub findings: Vec<Finding>,
