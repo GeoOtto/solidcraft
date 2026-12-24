@@ -61,14 +61,20 @@ impl OnMachine {
         self.machine = machine.map(str::to_string);
     }
 
-    /// Gives the place or takes it off. A new one starts at the middle of the table.
+    /// Gives the place or takes it off. A new one starts at the middle of the table; where the table
+    /// is not known, 0 is only the machine's own zero, so the rows ask for their numbers.
     fn tick(&mut self, on: bool) {
         self.set = on;
         for row in [&mut self.x, &mut self.y, &mut self.z] {
-            if on && row.trim().is_empty() {
+            if on && self.table.is_some() && row.trim().is_empty() {
                 *row = "0".into();
             }
         }
+    }
+
+    /// Whether the rows say where the fixture is: ticked, and with no number still asked for.
+    fn given(&self) -> bool {
+        self.set && (self.table.is_some() || self.rows().iter().all(|row| !row.is_empty()))
     }
 
     fn rows(&self) -> [String; 3] {
@@ -108,7 +114,7 @@ fn bottom(doc: &Document, f: &WorkholdingFields) -> Option<String> {
 pub(crate) fn param(doc: &Document, f: &WorkholdingFields) -> Result<Option<Value>, String> {
     let rows = &f.build.on_machine;
     let now = rows.rows();
-    if !rows.set {
+    if !rows.given() {
         return Ok(rows.opened.is_some().then(|| json!({ "at": null })));
     }
     let Some(id) = bottom(doc, f) else { return Ok(None) };
@@ -147,11 +153,12 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, rows: &mut OnMachine, name: &str) {
     }
     let (x, y) =
         if known { (tr!("ui.cam.on_machine_x"), tr!("ui.cam.on_machine_y")) } else { (tr!("ui.cam.on_machine_mx"), tr!("ui.cam.on_machine_my")) };
+    let empty = if known { "0" } else { tr!("ui.cam.on_machine_needed") };
     ui_kit::with_row_label_tooltip(ui, &tip, |ui| {
-        ui_kit::hint_row(ui, x, &mut rows.x, "0");
-        ui_kit::hint_row(ui, y, &mut rows.y, "0");
+        ui_kit::hint_row(ui, x, &mut rows.x, empty);
+        ui_kit::hint_row(ui, y, &mut rows.y, empty);
         if !known {
-            ui_kit::hint_row(ui, tr!("ui.cam.on_machine_mz"), &mut rows.z, "0");
+            ui_kit::hint_row(ui, tr!("ui.cam.on_machine_mz"), &mut rows.z, empty);
         }
     });
 }

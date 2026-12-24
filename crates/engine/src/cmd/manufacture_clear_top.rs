@@ -92,6 +92,7 @@ pub fn clear_heights(
     // What the operations before it left matters only where the raw stock is what stands highest.
     let first = oi == 0 && !matches!(setup.stock, solidcraft_doc::manufacture::model::Stock::FromSetup { .. });
     let under = part.into_iter().chain(kept_off.as_ref().map(|f| f.top)).reduce(f64::max);
+    let mut stock_top = raw;
     let (left, stock) = match raw {
         None => (None, StockRead::Unread),
         Some(z) if first || under.is_some_and(|u| z <= u + SAME) => (Some(z), if first { StockRead::Raw } else { StockRead::Left }),
@@ -99,6 +100,8 @@ pub fn clear_heights(
             // The conservative copy never reads low: over a faced part it shows its own skin, which
             // is no stock to go over. Never higher than the raw stock.
             Ok(Some(top)) => {
+                let over_part = top.filter(|(t, skin)| part.is_none_or(|p| t - skin > p + SAME));
+                stock_top = over_part.map(|(t, _)| t.min(z)).or(part);
                 let standing = top.filter(|(t, skin)| under.is_none_or(|u| t - skin > u + SAME));
                 (standing.map(|(t, _)| t.min(z)), StockRead::Left)
             }
@@ -116,7 +119,7 @@ pub fn clear_heights(
     let retract = highest([thing(StandsHighest::Part, part), thing(StandsHighest::Stock, left), kept_off]);
     let over_retract = |f: &Highest| retract.as_ref().is_none_or(|r| f.top > r.top + SAME);
     let ignored = kept.ignored.as_deref().and_then(|k| highest_fixture(setup, k)).filter(over_retract);
-    Ok(ClearHeights { clearance, retract, stock, ignored, unread, guessed })
+    Ok(ClearHeights { clearance, retract, stock, part_top: part, stock_top, ignored, unread, guessed })
 }
 
 /// What [`clear_heights`] is asked.

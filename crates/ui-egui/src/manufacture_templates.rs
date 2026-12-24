@@ -9,8 +9,11 @@
 //! them (`cam.setup.templates`, `cam.setup.template_params`, `cam.setup.save_template`).
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
+use solidcraft_engine::doc::manufacture::model::DesignPiece;
 
 use crate::SolveApp;
+use crate::manufacture_fixture_view::piece_state;
 use crate::manufacture_window::SetupForm;
 use crate::ui_kit;
 
@@ -188,6 +191,14 @@ pub fn save_params(app: &SolveApp, f: &SaveTemplateForm) -> Result<Value, String
     Ok(json!({ "folder": folder, "setup": f.setup, "name": f.name.trim(), "default": f.default, "replace": f.replace }))
 }
 
+/// The setup's fixtures with a plate or soft jaws a person changed in the design: a template keeps
+/// the library's fixture, not that change.
+fn changed_in_design(app: &SolveApp, setup: &str) -> Vec<String> {
+    let changed = |piece: &DesignPiece| piece_state(app, piece).0 == PieceNow::Edited;
+    let uses = app.session.doc.manufacture.setup(setup).map(|s| s.workholding.as_slice()).unwrap_or_default();
+    uses.iter().filter(|u| u.piece.iter().chain(&u.jaws).any(changed)).map(|u| u.def.name.clone()).collect()
+}
+
 /// The Save as Template form. False when it closes.
 pub fn save_form(
     app: &SolveApp,
@@ -200,6 +211,11 @@ pub fn save_form(
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.template_name_hint"));
     ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.template_default_tip"), |ui| ui_kit::checkbox(ui, tr!("ui.cam.template_default"), &mut f.default));
     ui_kit::checkbox(ui, tr!("ui.cam.template_replace"), &mut f.replace);
+    let changed = changed_in_design(app, &f.setup);
+    if !changed.is_empty() {
+        let line = tr!("ui.cam.fix_piece_not_in_template", names = changed.join(", ").as_str());
+        ui_kit::text(ui, &line, ui_kit::Text::Note("cam_template_piece_changed"));
+    }
     crate::manufacture_window::form_buttons(ui, || save_params(app, f).map(|p| ("cam.setup.save_template", p)), run, error)
 }
 

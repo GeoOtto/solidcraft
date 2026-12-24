@@ -39,3 +39,31 @@ fn the_tool_is_solid_and_closed_at_its_top() {
     assert_eq!(sc.tris.len(), TRI_SIZE * 6 * TOOL_SIDES * 5);
     assert!(sc.trans.is_empty() && sc.skin.is_empty() && sc.overlay.is_empty());
 }
+
+#[test]
+fn the_view_is_drawn_quickly_while_the_tool_moves_and_finely_once_it_stops() {
+    let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    app.preferences.supersampling_adaptive = true;
+    app.preferences.supersampling = 1.5;
+    app.ui.visual_style = 1;
+    let ctx = egui::Context::default();
+    // Paused all along, as while the slider is dragged.
+    let mut draw = |time: f64, at: f64| {
+        let shared = crate::manufacture_playback_view::state(&ctx);
+        let mut st = shared.lock().unwrap();
+        (st.on, st.at) = (true, at);
+        drop(st);
+        let mut scale = 0.0;
+        ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+            scale = crate::viewport::supersampling(&mut app, ui.ctx(), [[0.0; 4]; 4], [800.0, 600.0]);
+        })
+        .textures_delta
+        .clear();
+        scale
+    };
+    draw(1.0, 0.0);
+    assert_eq!(draw(2.0, 0.0), 1.5, "still");
+    assert_eq!(draw(2.1, 0.5), 1.0, "dragged");
+    assert_eq!(draw(2.2, 0.9), 1.0, "still dragged");
+    assert_eq!(draw(2.6, 0.9), 1.5, "let go");
+}

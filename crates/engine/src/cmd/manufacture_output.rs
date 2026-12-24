@@ -184,10 +184,14 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         }
         K::Unreachable => ("unreachable", "the machine cannot reach the tool's position".to_string()),
     };
+    // Measured to the nearest face of the part, which in a thin floor or beside a wall is not the
+    // one the tool came in by.
+    let at_least = !e.went_in && matches!(e.kind, K::Gouge | K::PartCollision { .. } | K::FixtureCollision { .. });
     // How far: into material, or past a travel limit (a rotary's in degrees, from radians).
     let amount = match e.kind {
         K::OutOfTravel { axis, .. } if !matches!(axis, 'X' | 'Y' | 'Z') => format!("{:.3}° over", e.depth.to_degrees()),
         K::OutOfTravel { .. } => format!("{} over", length_words(e.depth, units)),
+        _ if at_least => format!("at least {} deep", length_words(e.depth, units)),
         _ => format!("{} deep", length_words(e.depth, units)),
     };
     let into = match kind {
@@ -206,6 +210,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         message,
         at: e.at.iter().all(|v| v.is_finite()).then_some(e.at),
         depth: e.depth.is_finite().then_some(e.depth),
+        at_least,
         design_at: None,
         move_index: Some(e.move_index),
         also_at: Vec::new(),
@@ -313,6 +318,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
                 in_cut_skin: false,
+                went_in: h.went_in,
             };
             let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
@@ -632,6 +638,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
             message: format!("{} has no toolpath yet", o.name),
             at: None,
             depth: None,
+            at_least: false,
             design_at: None,
             move_index: None,
             also_at: Vec::new(),
@@ -675,8 +682,9 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     let m = &s.doc.manufacture;
     m.setup(id)
         .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
-        .map(|x| super::manufacture_stock_joint::with_misses(s, x))
+        .map(|x| super::manufacture_fixture_piece::with_elsewhere(s, super::manufacture_stock_joint::with_misses(s, x)))
         .map(|x| super::manufacture_stock_holding::with_heights(s, x))
+        .map(|x| super::manufacture_fixtures::with_library_changes(s, x))
         .map(|mut x| {
             x.findings.extend(super::manufacture_stock_follow::stock_finding(s, &x));
             x
@@ -859,6 +867,14 @@ pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) 
     (left_out, notes)
 }
 
+/// Why `t` cuts nothing, its lengths written in the design's units; `None` when it was made.
+pub(crate) fn why_not_made(s: &Session, t: &Toolpath) -> Option<String> {
+    t.findings.iter().find_map(|f| match &f.kind {
+        FindingKind::NotMade { why, lengths } => Some(model::note_text(why, lengths, |mm| length_in(mm, display_units(s).into()))),
+        _ => None,
+    })
+}
+
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
 /// units; `None` for any other finding.
 /// A length for a sheet line, in the design's units.
@@ -968,6 +984,9 @@ fn hit_lines(hits: Vec<SimulationIssue>, cut_short: bool) -> Vec<(bool, String)>
                 // A long list is cut short, so its count is only a least one.
                 let least = if cut_short { "at least " } else { "" };
                 line.push_str(&match (worst.rapid, worst.kind.as_str()) {
+                    // How deep most of these went is only known to be at least so much, so none
+                    // is said to be the worst.
+                    (_, "gouge" | "part_collision" | "fixture") => format!(" (one of {least}{firm} like it in this toolpath)"),
                     (true, _) => format!(" (the deepest of {least}{firm} rapids like it in this toolpath)"),
                     (false, "holder_hits_stock") => format!(" (the worst of {least}{firm} rubs in this toolpath)"),
                     (false, _) => format!(" (the worst of {least}{firm} like it in this toolpath)"),

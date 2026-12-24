@@ -6,6 +6,7 @@
 
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use web_time::Instant;
@@ -23,6 +24,8 @@ pub(crate) struct Work {
     what: String,
     began: Instant,
     state: Mutex<State>,
+    /// It hasn't begun: it waits for work stopped before it to end.
+    held: AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -36,7 +39,7 @@ struct State {
 
 impl Work {
     pub(crate) fn new(what: String) -> Arc<Work> {
-        Arc::new(Work { what, began: Instant::now(), state: Mutex::default() })
+        Arc::new(Work { what, began: Instant::now(), state: Mutex::default(), held: AtomicBool::default() })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -55,6 +58,17 @@ impl Work {
     /// Seconds since it was first asked to stop.
     pub(crate) fn since_asked(&self) -> Option<f64> {
         self.state().asked.map(|t| t.elapsed().as_secs_f64())
+    }
+
+    /// Says whether it waits for work stopped before it to end.
+    pub(crate) fn hold(&self, held: bool) {
+        if self.held.swap(held, Ordering::Relaxed) != held {
+            log::info!("{} {}", if held { "waiting for stopped work to end:" } else { "done waiting for stopped work:" }, self.what);
+        }
+    }
+
+    pub(crate) fn held(&self) -> bool {
+        self.held.load(Ordering::Relaxed)
     }
 
     /// The window is done with it. Still at work, it is followed until it ends. Whether it was.

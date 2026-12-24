@@ -190,6 +190,7 @@ pub(crate) fn said(doc: &Document, f: &WorkholdingFields, found: &[SetupFinding]
             })
         }
         SetupFinding::JointLost { fixture, .. } => Some(tr!("ui.cam.fix_join_lost", name = name(fixture)?.as_str()).to_string()),
+        SetupFinding::PieceFaceGone { fixture, .. } => Some(tr!("ui.cam.fix_piece_face_gone", name = name(fixture)?.as_str()).to_string()),
         SetupFinding::JointOffStation { fixture, on, by } => {
             Some(tr!("ui.cam.fix_join_off", name = name(fixture)?.as_str(), on = name(on)?.as_str(), by = &tenths(doc, *by)).to_string())
         }

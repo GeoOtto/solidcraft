@@ -34,6 +34,7 @@ fn the_first_operation_goes_over_the_raw_stock() {
     near(&c.clearance, 21.0, StandsHighest::Stock);
     near(&c.retract, 21.0, StandsHighest::Stock);
     assert_eq!((c.stock, c.unread.len()), (StockRead::Raw, 0), "{:?}", c.unread);
+    assert_eq!((c.part_top, c.stock_top), (Some(20.0), Some(21.0)));
 }
 
 #[test]
@@ -43,12 +44,14 @@ fn after_a_face_the_retract_is_over_the_faced_part_and_the_clearance_still_over_
     let c = clear(&s, &setup, None, &[]);
     near(&c.retract, 21.0, StandsHighest::Stock);
     assert_eq!(c.stock, StockRead::RawForNow, "the face has no toolpath yet");
+    assert_eq!(c.stock_top, Some(21.0));
 
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let c = clear(&s, &setup, None, &[]);
     near(&c.retract, 20.0, StandsHighest::Part);
     near(&c.clearance, 21.0, StandsHighest::Stock);
     assert_eq!(c.stock, StockRead::Left);
+    assert_eq!(c.stock_top, Some(20.0), "faced off: the part's own top");
 
     // The face itself still starts over the raw stock.
     let c = clear(&s, &setup, Some(&op), &[]);
@@ -127,7 +130,7 @@ fn a_vise_at_a_guessed_place_is_gone_over_and_named_as_a_guess() {
     s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding =
-        vec![FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined: None }];
+        vec![FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
     let c = clear(&s, &setup, None, &[]);
     assert!(c.unread.is_empty(), "{:?}", c.unread);
     let names: Vec<&str> = c.guessed.iter().map(|u| u.name.as_str()).collect();

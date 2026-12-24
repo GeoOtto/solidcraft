@@ -102,6 +102,7 @@ fn gouge(depth: f64, at: [f64; 3], design_at: [f64; 3]) -> serde_json::Value {
         "message": format!("Pocket 1, move 12: the tool cuts into the part, {depth:.3} mm deep"),
         "at": at,
         "depth": depth,
+        "at_least": true,
         "design_at": design_at,
     })
 }
@@ -133,8 +134,13 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
     let o = posted("s", &json!({"held": true, "part_hits": [gouge(2.54, [25.4, -12.7, 0.0], [0.0, 0.0, 0.0])]}));
     let line = hit_line(&o.hits[0], "in");
     assert!(line.contains("Pocket 1, move 12"), "{line}");
-    assert!(line.contains("0.1000 in"), "{line}");
+    assert!(line.contains("at least 0.1000 in deep"), "to the nearest face, which may not be the one it came in by: {line}");
     assert!(line.contains("X1.0000 in") && line.contains("Y-0.5000 in"), "{line}");
+    // One that says how far the tool went in is said plainly.
+    let mut down = gouge(19.05, [25.4, -12.7, 0.0], [0.0, 0.0, 0.0]);
+    down["at_least"] = json!(false);
+    let line = hit_line(&posted("s", &json!({"held": true, "part_hits": [down]})).hits[0], "in");
+    assert!(line.contains("0.7500 in deep") && !line.contains("at least"), "{line}");
     let mm = hit_line(&o.hits[0], "mm");
     assert!(mm.contains("2.5400 mm"), "{mm}");
     // A may-touch in uncut stock carries no depth: said without "deep" (Bill, 2026-12-20).
@@ -691,6 +697,26 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     assert!(h.app.manufacture_actions.check.done.is_none());
 }
 
+/// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at
+/// again, though the number of steps is what it was before the edit.
+#[test]
+fn undo_puts_the_design_out_of_date_for_a_finished_check() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    h.app.session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let (run, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(h.app.manufacture_actions.check.done.as_ref().map(|d| d.revision), Some(at));
+    assert!(checked_now(&h.app, "s").is_some(), "it holds for the design it checked");
+    h.app.session.execute("edit.undo", &json!({})).unwrap();
+    assert_ne!(revision(&h.app), at);
+    assert!(checked_now(&h.app, "s").is_none(), "and not for the one undo put back");
+}
+
 /// A check running when a toolpath starts being made gives way to it, and starts again once it is
 /// made (ShopPC-01, 2026-12-23: 92 s instead of 26 s beside the check of the old one).
 #[test]
@@ -803,7 +829,7 @@ fn a_red_line_and_the_hits_it_counts_are_one_line_that_opens() {
     let mut may = hit(20, "gouge", 9.0);
     may["may_touch"] = json!(true);
     let rapid = json!({"operation": "op1", "kind": "rapid_into_stock", "rapid": true, "message": "RAPID through stock: Slot, move 2", "depth": 1.0});
-    let worst = "Slot, move 11: gouge, 0.1 in deep (the worst of 3 like it in this toolpath); other moves of it may touch";
+    let worst = "Slot, move 11: gouge, 0.1 in deep (one of 3 like it in this toolpath); other moves of it may touch";
     let o = simulated(
         "s",
         &json!({"issues": [rapid, hit(11, "gouge", 3.0), hit(12, "gouge", 2.0), hit(13, "gouge", 2.5), may, hit(14, "fixture", 1.0)],

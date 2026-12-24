@@ -59,7 +59,7 @@ fn job(stock: Stock, config: Option<FixtureConfig>, dir: &Path) -> Session {
     su.stock = stock;
     su.workholding = config
         .into_iter()
-        .map(|config| FixtureUse { id: String::new(), def: vise(&hash), config, at: None, offset: None, idle: false, group: None, joined: None })
+        .map(|config| FixtureUse { id: String::new(), def: vise(&hash), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None })
         .collect();
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
     s.cam_fixture_folder = Some(dir.to_string_lossy().into_owned());
@@ -89,7 +89,7 @@ fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
     let su = setup(s);
     let of = |id: &str| id == op.as_str().unwrap();
     let (op, tool) = (su.operations.iter().find(|o| of(&o.id)).unwrap(), &s.doc.manufacture.tools[0]);
-    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, &t).unwrap();
+    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, &t, &|| false).unwrap();
     assert!(hits.is_empty() && unread.is_empty(), "{hits:?} {unread:?}");
     t
 }

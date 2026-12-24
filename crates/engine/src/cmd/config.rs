@@ -957,7 +957,7 @@ fn activation(s: &mut Session, p: &Value, failures: Failures) -> Result<ConfigAc
         Err(_) => Vec::new(),
     };
     let solved = s.solved_sketches();
-    s.doc = trial.doc;
+    s.take_doc(trial.doc);
     let offered = s.model.primed_count();
     for m in &built {
         s.model.prime_also(m);

@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_op_from_outside": "From outside",
+    "ui.cam_op_tip_from_outside": "Clears round the outside of the picked face, coming in from outside the stock. The picked face stays. It ticks itself when the picked face is the top of the part and the bottom is below it."
+  },
+  "ar": {
+    "ui.cam_op_from_outside": "من الخارج",
+    "ui.cam_op_tip_from_outside": "يُفرغ حول الوجه المختار من خارجه، داخلًا من خارج الخام. يبقى الوجه المختار كما هو. يُحدَّد تلقائيًا عندما يكون الوجه المختار أعلى القطعة ويكون القاع تحته."
+  },
+  "de": {
+    "ui.cam_op_from_outside": "Von außen",
+    "ui.cam_op_tip_from_outside": "Räumt außen um die gewählte Fläche herum und kommt von außerhalb des Rohteils. Die gewählte Fläche bleibt stehen. Es hakt sich selbst an, wenn die gewählte Fläche die Oberseite des Teils ist und der Boden darunter liegt."
+  },
+  "he": {
+    "ui.cam_op_from_outside": "מבחוץ",
+    "ui.cam_op_tip_from_outside": "מפנה סביב הפאה שנבחרה מבחוץ, בכניסה מחוץ לחומר הגלם. הפאה שנבחרה נשארת. הוא מסמן את עצמו כשהפאה שנבחרה היא ראש החלק והתחתית נמוכה ממנה."
+  },
+  "ja": {
+    "ui.cam_op_from_outside": "外側から",
+    "ui.cam_op_tip_from_outside": "選んだ面の外側のまわりを、素材の外から入って削り取ります。選んだ面は残ります。選んだ面が部品の上面で、底がそれより低いと自動でオンになります。"
+  },
+  "ko": {
+    "ui.cam_op_from_outside": "바깥에서",
+    "ui.cam_op_tip_from_outside": "고른 면의 바깥 둘레를 소재 밖에서 들어와 비워 냅니다. 고른 면은 남습니다. 고른 면이 부품의 윗면이고 바닥이 그보다 낮으면 저절로 체크됩니다."
+  },
+  "vi": {
+    "ui.cam_op_from_outside": "Từ bên ngoài",
+    "ui.cam_op_tip_from_outside": "Phá quanh phía ngoài mặt đã chọn, đi vào từ bên ngoài phôi. Mặt đã chọn được giữ lại. Ô tự đánh dấu khi mặt đã chọn là mặt trên của chi tiết và đáy nằm dưới mặt đó."
+  },
+  "zh": {
+    "ui.cam_op_from_outside": "从外侧",
+    "ui.cam_op_tip_from_outside": "从毛坯外侧进刀，清除所选面外围的材料。所选面保留。当所选面是零件顶面且底部低于它时会自动勾选。"
+  }
+}

@@ -324,6 +324,9 @@ pub(crate) struct Hit {
     pub(crate) what: String,
     /// How deep, mm.
     pub(crate) depth: Option<f64>,
+    /// The depth is to the nearest face of the part or fixture: the tool may be in deeper than
+    /// that from the side it came in by.
+    pub(crate) at_least: bool,
     /// The tool tip in the setup's WCS, mm.
     pub(crate) at: Option<[f64; 3]>,
     /// The tool tip in the design, mm, to show it in the viewport.
@@ -374,6 +377,7 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
             Hit {
                 what,
                 depth,
+                at_least: i.get("at_least").and_then(Value::as_bool).unwrap_or(false),
                 at: point(i.get("at")),
                 design_at: point(i.get("design_at")),
                 may_touch: i.get("may_touch").and_then(Value::as_bool).unwrap_or(false),
@@ -497,6 +501,7 @@ pub(crate) fn hit_line(hit: &Hit, unit: &str) -> String {
         |[x, y, z]| format!("X{} Y{} Z{}", format_length(x, unit, 4), format_length(y, unit, 4), format_length(z, unit, 4)),
     );
     match hit.depth {
+        Some(d) if hit.at_least => tr!("manufacture.output.hit_at_least", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
         Some(d) => tr!("manufacture.output.hit", what = &hit.what, depth = &format_length(d, unit, 4), at = &at).to_string(),
         None => tr!("manufacture.output.hit_at", what = &hit.what, at = &at).to_string(),
     }

@@ -807,7 +807,7 @@ fn a_tool_that_does_not_fit_the_picks_is_told_before_generate_and_by_it() {
         let op = add_op_with(&mut s, &setup, tool, kind);
         assert_eq!(picks_fit(&s, &setup, Some(&op), tool, &unsaved), Some(said), "{tool}: the same once it is saved");
         let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-        let refused = g["generated"][0]["findings"].to_string().contains("does not fit anywhere in the picked area");
+        let refused = g["generated"][0]["findings"].to_string().contains("fits nowhere in the picked area");
         assert_eq!(refused, !fits, "{tool}: {g}");
     }
 }
@@ -2172,6 +2172,24 @@ fn an_operation_before_a_rest_that_cannot_be_made_counts_as_cutting_nothing() {
     let skipped = rest_skipped(&mut s, &rest);
     assert_eq!(skipped.len(), 1, "{skipped:?}");
     assert_eq!(skipped[0].0, name);
+}
+
+/// A size in why the one before cuts nothing is written out here too, for the setup sheet's line.
+#[test]
+fn a_rest_toolpath_names_the_size_in_why_the_one_before_it_is_empty() {
+    let (mut s, setup) = plate();
+    let mut big = end_mill("T2");
+    big["number"] = json!(2);
+    big["diameter"] = json!(24.0);
+    run(&mut s, "cam.tools.add", json!({"tools": [big]}));
+    let floor = floor_face(&s);
+    add_op_with(&mut s, &setup, "T2", json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let mut rough = boss_rough(true);
+    rough["passes"] = passes(21.0, 15.0);
+    let rest = add_op(&mut s, &setup, rough);
+    let skipped = rest_skipped(&mut s, &rest);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(skipped[0].1.contains("tool 2 (24.000 mm across) fits nowhere"), "{skipped:?}");
 }
 
 #[test]
@@ -4160,7 +4178,10 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow(
     assert!(
         matches!(
             &findings[..],
-            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. }]
+            [
+                Finding { kind: FindingKind::NotMade { why: said, .. }, .. },
+                Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. },
+            ] if said.starts_with("Nothing probed: the wall is too short")
         ),
         "{findings:?}"
     );
@@ -6232,12 +6253,20 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
 
     // The toolpaths the design has now, and those the finishing ones were fed from.
     let made = |s: &mut Session| {
-        run(s, "cam.operation.generate", json!({"setup": setup}));
-        let keys: Vec<u64> = all.iter().map(|op| key_of(s, op).unwrap().0).collect();
-        let kept = store();
-        // Not the one made last: a change put back takes the toolpath made before it again.
-        let now = |(op, key): (&String, &u64)| kept.iter().rev().find(|e| e.session == s.uid && e.operation == *op && e.key == *key).unwrap();
-        all.iter().zip(&keys).map(|e| (now(e).raw.clone(), now(e).unfed.clone())).collect::<Vec<_>>()
+        // Each is read right after it is made: the store is every test's, and full of others'
+        // toolpaths it drops the oldest.
+        let mut now = Vec::new();
+        for op in &all {
+            run(s, "cam.operation.generate", json!({"operation": op}));
+            let key = key_of(s, op).unwrap().0;
+            let kept = store();
+            // Not the one made last: a change put back takes the toolpath made before it again.
+            let Some(e) = kept.iter().rev().find(|e| e.session == s.uid && e.operation == *op && e.key == key) else {
+                panic!("{op}, just made, is not among the {} toolpaths kept, {} of them this design's", kept.len(), kept.iter().filter(|e| e.session == s.uid).count());
+            };
+            now.push((e.raw.clone(), e.unfed.clone()));
+        }
+        now
     };
     let fresh = |s: &mut Session, was: &[(Arc<Toolpath>, Option<Arc<Unfed>>)], what: &str| {
         for cores in [1, 4] {

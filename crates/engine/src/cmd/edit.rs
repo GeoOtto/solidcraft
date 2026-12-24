@@ -609,7 +609,7 @@ fn go_to(s: &mut Session, mut snap: Snapshot, cmd: &str) -> Result<Snapshot> {
     if let Some(section) = snap.section.take() {
         s.set_section_state(section);
     }
-    s.doc = snap.doc;
+    s.take_doc(snap.doc);
     s.active_sketch = snap.active_sketch;
     s.sketching_view = snap.sketching_view;
     // Keep the current edit's boundary while Undo stays in that sketch. An
@@ -5644,7 +5644,7 @@ fn redefine(s: &mut Session, p: &Value) -> Result<Value> {
     s.pending_move_records = trial.pending_move_records;
     s.pending_joint_bases = trial.pending_joint_bases;
     s.last_capture_state = trial.last_capture_state;
-    s.doc = trial.doc;
+    s.take_doc(trial.doc);
     // The component left behind may have been the active one, and gone with the edit.
     if let super::extrude_component::Change::Leave { from, to } = &ownership
         && s.active_component == *from

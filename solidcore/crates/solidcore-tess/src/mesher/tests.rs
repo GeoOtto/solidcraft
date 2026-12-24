@@ -1514,3 +1514,25 @@ fn inverted_pinch_cycles_detects_inside_out_lobe_and_ignores_valid_pinches() {
     let pt = interior_point(&recess).expect("non-convex recess must produce an interior witness");
     assert_ne!(winding_number(&recess, pt), 0, "witness {pt:?} fell outside polygon");
 }
+
+/// A plan stopped at any of its looks is an error, never a plan with faces missing, and it looks
+/// within one face as well as between faces ([`crate::stopping`]).
+#[test]
+fn a_plan_stopped_at_any_look_is_an_error() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let b = cylinder_with_displaced_boundary(0.0);
+    let run = |from: usize| {
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&asked);
+        let stop: crate::Stop = std::sync::Arc::new(move || count.fetch_add(1, Ordering::Relaxed) + 1 >= from);
+        let got = crate::stopping(stop, || plan_at(&b, 1e-5, None, Purpose::Display));
+        (got, asked.load(Ordering::Relaxed))
+    };
+    let (whole, looks) = run(usize::MAX);
+    assert_eq!(whole.unwrap().0.faces.len(), b.faces.len());
+    assert!(looks > b.faces.len(), "{looks} looks");
+    for from in 1..=looks {
+        let (got, _) = run(from);
+        assert!(matches!(&got, Err(TessError::Failed(why)) if why == crate::STOPPED), "stopped at look {from} of {looks}");
+    }
+}

@@ -1,6 +1,7 @@
 //! The fixtures as toolpath generation reads them: boxes by use, bands, a tilted frame, the
 //! design's own fixture bodies, what is unchecked, and the key.
 
+use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, Stock};
 use solidcraft_math::Vec3;
 
@@ -71,6 +72,8 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
         idle: false,
         group: None,
         joined: None,
+        piece: None,
+        jaws: None,
     });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert_eq!(k.names(), ["vise", "vise-2"]);
@@ -341,7 +344,7 @@ fn v_jaws_on_a_bar_and_a_pin_in_a_tube_are_not_in_the_stock() {
     let inside = |stock: Stock, min: [f64; 3], max: [f64; 3]| {
         let solid = solidcraft_kernel::box_solid(v(min), v(max)).unwrap();
         let solids = FixtureSolids {
-            solids: vec![FixtureSolid { fixture: "vise".into(), body: "Jaw".into(), solid }],
+            solids: vec![FixtureSolid { fixture: "vise".into(), body: format!("Jaw to {max:?} from {min:?}"), solid }],
             parallels: Vec::new(),
             findings: Vec::new(),
             unchecked: Vec::new(),
@@ -379,4 +382,36 @@ fn a_look_at_the_stock_stopped_in_its_last_body_is_not_kept() {
     assert!(stock_inside(&st, &solids, &[], &stop).is_empty());
     assert_eq!(looks.get(), 2, "once before the only body and once after it");
     assert_eq!(stock_inside(&st, &solids, &[], &|| false).as_slice(), [("vise".to_string(), "Jaw".to_string())]);
+}
+
+/// Stock on the step of a stepped jaw stands in the jaw's one box, which kept every toolpath off it.
+#[test]
+fn the_room_over_a_stepped_jaws_step_is_free() {
+    let dir = folder();
+    let mut s = crate::Session::default();
+    let mut run = |id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    // The test vise's jaws, each with a step 12 wide, 10 under its top, facing the stock.
+    for (name, corner, size) in
+        [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 32, 40]), ("Moving", [-60, 38, 50], [120, 32, 40])]
+    {
+        let size = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+        run("solid.box", size);
+    }
+    for (name, y) in [("Fixed", 0), ("Moving", 38)] {
+        let step = json!({"length": 120, "width": 12, "height": 10, "corner": [-60, y, 80], "operation": "cut", "targets": [name]});
+        run("solid.box", step);
+    }
+    let path = dir.path().join("vise.step");
+    run("file.export", json!({"path": path.to_string_lossy()}));
+    let hash = sha256_hex(&std::fs::read(&path).unwrap());
+    let config = FixtureConfig { grip: Some(10.0), ..plain() };
+    let k = fixture_keepout(&setup(stock(), vise(&hash), config), &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+    assert!(k.unchecked.is_empty(), "{:?}", k.unchecked);
+    // The stock stands on the steps, held by the 10 over them.
+    assert_eq!(k.boxes.len(), 5, "{:?}", k.boxes);
+    let top = k.top().unwrap();
+    let over = |low: f64| k.section(low, top, 0.0).iter().map(|(_, r)| rect(r)).any(|r| r.0 < 30.0 && r.2 > 30.0 && r.1 < 5.0 && r.3 > 5.0);
+    assert!(!over(top - 9.0), "over the step is stock, not jaw");
+    assert!(over(top - 11.0), "the step itself is jaw");
+    assert!(k.boxes.iter().all(|b| b.piece != "Vise" || b.max[2] < top - 30.0));
 }

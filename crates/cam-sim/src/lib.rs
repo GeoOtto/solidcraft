@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cutter;
+pub mod facet_columns;
 pub mod kinematics;
 pub mod machine;
 pub mod motion;
@@ -46,6 +47,7 @@ pub mod time;
 mod tests;
 
 pub use cutter::{Cutter, Piece, ToolPart};
+pub use facet_columns::ClosedFacets;
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{MoveLeftOut, Pose, poses, spans_through};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, EdgeChamfer, HalfSpace, HoleCuts, Less, Obstacle, ObstacleError, Prism, RunTool, Union};

@@ -62,6 +62,9 @@ pub struct SimulationIssue {
     /// How deep, mm, when it is a depth.
     #[serde(default)]
     pub depth: Option<f64>,
+    /// `depth` is only to the nearest face of the part or fixture: the tool may be in deeper.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
     /// Where the tool tip was in the design's coordinates (to show it in the viewport).
     #[serde(default)]
     pub design_at: Option<[f64; 3]>,
