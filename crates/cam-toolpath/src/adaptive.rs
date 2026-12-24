@@ -4569,7 +4569,7 @@ fn worked_out<K: Regions>(
     slow_end(t, "clearing: measuring the load where stock stands");
     let t = slow_start();
     for ((piece, samples), (steps, _)) in pieces.iter().zip(&measured).zip(&mut orders) {
-        leave_out_idle(kernel, piece, samples, steps, cutter, stop)?;
+        leave_out_idle(kernel, piece, material, samples, steps, cutter, stop)?;
     }
     slow_end(t, "clearing: passes that cut nothing");
     let t = slow_start();
@@ -4586,9 +4586,16 @@ fn worked_out<K: Regions>(
 /// less the air it is entered by, is within the tool's reach: never on the stock's word, which only
 /// sets feeds ([`clear_level`]). A bull nose or a ball cuts the floor flat only within [`floor_reach`]
 /// of its center, so its rounds go on as much farther. One the kernel can't tell of is cut.
+///
+/// So are the first passes in from the air, up to the first that comes within the tool's radius of
+/// `material`: the air stands off it by the stock to leave and a link's clearance more, so at a load
+/// under that the whole first round ran beside the bar (3.3 in at the cutting feed, a sixth of the
+/// time of the 3/8 rougher on George's part 8, 2026-12-24). The next one still takes no more than
+/// its load. It is the stock the tool came down beside, so nothing more is taken on its word.
 fn leave_out_idle<K: Regions>(
     kernel: &K,
     piece: &Piece,
+    material: &[Region2],
     samples: &[Sample],
     steps: &mut Vec<Step>,
     cutter: Cutter,
@@ -4607,6 +4614,17 @@ fn leave_out_idle<K: Regions>(
     // What of the stock stands before a front, by the front: its passes come one after another.
     let mut standing: Option<(usize, Option<Vec<Region2>>)> = None;
     let mut kept = Vec::with_capacity(steps.len());
+    // Where the tool's center touches the stock, for the first passes in from the air.
+    let mut touches: Option<Option<Vec<Region2>>> = None;
+    let clear_of = |chain: &Chain, near: Option<&[Region2]>| match near {
+        None => Ok(false),
+        Some([]) => Ok(true),
+        Some(near) => match crate::clip::runs(kernel, &chain.segs, chain.closed, &[(String::new(), near.to_vec())], stop) {
+            Ok(runs) => Ok(runs.iter().all(|run| run.dropped.is_none())),
+            Err(ToolpathError::Kernel(_)) => Ok(false),
+            Err(e) => Err(e),
+        },
+    };
     for step in steps.iter() {
         stop.check()?;
         let light = !step.stands && most.get(&(step.k, step.c)).is_some_and(|m| *m <= IDLE_ANGLE);
@@ -4615,6 +4633,18 @@ fn leave_out_idle<K: Regions>(
             kept.push(*step);
             continue;
         };
+        if kept.is_empty() && piece.seed.is_some() {
+            if touches.is_none() {
+                touches = Some(match grow(kernel, material, r, stop) {
+                    Ok(near) => Some(near),
+                    Err(ToolpathError::Kernel(_)) => None,
+                    Err(e) => return Err(e),
+                });
+            }
+            if clear_of(chain, touches.as_ref().and_then(|t| t.as_deref()))? {
+                continue;
+            }
+        }
         if standing.as_ref().is_none_or(|(k, _)| *k != step.k) {
             let before = match step.k.checked_sub(1).and_then(|k| piece.fronts.get(k)) {
                 Some(f) => f.region.clone(),
@@ -4635,15 +4665,7 @@ fn leave_out_idle<K: Regions>(
             };
             standing = Some((step.k, near));
         }
-        let idle = match standing.as_ref().and_then(|(_, near)| near.as_ref()) {
-            None => false,
-            Some(near) if near.is_empty() => true,
-            Some(near) => match crate::clip::runs(kernel, &chain.segs, chain.closed, &[(String::new(), near.clone())], stop) {
-                Ok(runs) => runs.iter().all(|run| run.dropped.is_none()),
-                Err(ToolpathError::Kernel(_)) => false,
-                Err(e) => return Err(e),
-            },
-        };
+        let idle = clear_of(chain, standing.as_ref().and_then(|(_, near)| near.as_deref()))?;
         if !idle {
             kept.push(*step);
         }

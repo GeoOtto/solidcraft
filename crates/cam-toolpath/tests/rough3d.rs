@@ -2455,3 +2455,64 @@ fn a_blank_with_rounded_corners_is_cut_round_without_a_lift_every_step() {
         assert!(along > 4.9 * i, "its wall is cut to the stock to leave for {along:.1} mm of 127");
     }
 }
+
+/// The first pass in from the air takes stock: the air stands off a bar by the stock to leave and a
+/// link's clearance more, so at a load under that the tool went once round beside it first, 3.3 in at
+/// the cutting feed (the 3/8 rougher on George's part 8, 2026-12-24).
+#[test]
+fn the_first_pass_in_from_the_air_takes_stock() {
+    let i = 25.4;
+    let body = ok(solidcraft_kernel::box_solid(Vec3::new(-0.36 * i, -0.36 * i, -0.5 * i), Vec3::new(0.36 * i, 0.36 * i, 0.0)));
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(0.375 * i);
+    let (stack, cutter) = (Stack::of(&tool, 0.02 * i).unwrap(), Cutter::of(&tool).unwrap());
+    struct Bar(f64, f64);
+    impl Remaining for Bar {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            let round = Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), self.0), holes: vec![] };
+            Ok(if low < self.1 { vec![round] } else { Vec::new() })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(self.1)
+        }
+    }
+    let stock = Bar(0.5 * i, 0.02 * i);
+    for (ae, rest) in [(0.015, true), (0.015, false), (0.05, true)] {
+        let s = Rough3d {
+            top: 0.02 * i,
+            bottom: -0.5 * i,
+            stepdown: 0.75 * i,
+            ae: ae * i,
+            tolerance: 0.004 * i,
+            ramp_angle: None,
+            retract_height: 0.2 * i,
+            clearance_height: 0.6 * i,
+            style: FrontStyle::Sharp,
+            ..settings()
+        };
+        let past = 0.5 * i + cutter.radius + 0.1;
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let rest = rest.then_some(&stock as &dyn Remaining);
+        let got = rough_outside(&K, &part, &stack, cutter, &[sides(past, past)], &s, &feeds(), rest, Stop::NEVER, None, None, Some(outside)).unwrap();
+        // Round about the bar's middle a pass bulges out: its ends are nearest, its middle farthest.
+        let (mut at, mut beside) = (got.moves[0].to, 0.0);
+        for m in &got.moves {
+            let d = (m.to[0] - at[0]).hypot(m.to[1] - at[1]);
+            let cuts = !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.feed <= 1.5 * feeds().cutting && m.to[2] < 0.0;
+            let most = match &m.kind {
+                MoveKind::Arc { center, .. } => {
+                    let (mid, c) = ([(at[0] + m.to[0]) / 2.0 - center[0], (at[1] + m.to[1]) / 2.0 - center[1]], center);
+                    let (r, to) = ((at[0] - c[0]).hypot(at[1] - c[1]), mid[0].hypot(mid[1]).max(1e-9));
+                    (c[0] + mid[0] * r / to).hypot(c[1] + mid[1] * r / to)
+                }
+                _ => ((at[0] + m.to[0]) / 2.0).hypot((at[1] + m.to[1]) / 2.0),
+            };
+            if cuts && most < stock.0 + cutter.radius - 0.1 * ae * i {
+                break;
+            }
+            beside += if cuts { d } else { 0.0 };
+            at = m.to;
+        }
+        assert!(beside < 0.3 * i, "{:.2} in fed beside the bar before the first cut at a load of {ae}", beside / i);
+    }
+}
