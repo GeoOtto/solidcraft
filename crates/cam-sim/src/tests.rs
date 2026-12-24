@@ -2447,6 +2447,78 @@ fn a_stock_touching_itself_along_an_edge_stays_closed_and_says_so() {
     assert!(near(m.volume(), 2.0, 1e-12));
 }
 
+/// A lumpy surface with rounded edges, as a casting's, from both sides and rough cut: columns
+/// that meet only at a corner all over it.
+fn lumpy(cell: f64) -> DexelStock {
+    let mut s = DexelStock::boxed([0.0; 3], [40.0, 30.0, 16.0], cell).unwrap();
+    let ball = Cutter::from_tool(&tool(ToolKind::BallEndMill, 6.0, 3.0, 20.0, 40.0, 6.0)).unwrap();
+    for k in 0..60 {
+        let (x, y) = (f64::from(k * 17 % 41), f64::from(k * 23 % 31));
+        s.cut_pose(&ball, Vec3::new(x, y, 9.0 + f64::from(k * 7 % 11) * 0.5), Vec3::Z);
+        s.cut_pose(&ball, Vec3::new(y, x, 4.0 - f64::from(k * 5 % 7) * 0.5), Vec3::new(0.0, 0.0, -1.0));
+        s.cut_pose(&ball, Vec3::new(x, -2.0, f64::from(k % 16)), Vec3::new(0.0, -1.0, 0.0));
+    }
+    s
+}
+
+#[test]
+fn a_stock_is_joined_where_it_only_touched_itself() {
+    // The four columns above, one diagonal left: one of the two gone is filled in.
+    let mut s = DexelStock::boxed([0.0; 3], [2.0, 2.0, 1.0], 1.0).unwrap();
+    let pin = tool(ToolKind::FlatEndMill, 0.5, 0.0, 20.0, 30.0, 0.5);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(0.5, 1.5, -1.0), Vec3::Z);
+    s.cut_pose(&Cutter::from_tool(&pin).unwrap(), Vec3::new(1.5, 0.5, -1.0), Vec3::Z);
+    let m = s.joined_where_it_touches().solid_mesh(1000).unwrap();
+    assert!(!m.self_touching);
+    assert_closed(&m);
+    assert!(near(m.volume(), 3.0, 1e-12), "{}", m.volume());
+
+    for cell in [0.5, 0.8, 1.27] {
+        let s = lumpy(cell);
+        assert!(s.solid_mesh(1_000_000).unwrap().self_touching, "cell {cell}: the test's stock touches itself");
+        let joined = s.joined_where_it_touches();
+        let m = joined.solid_mesh(1_000_000).unwrap();
+        assert!(!m.self_touching, "cell {cell}");
+        assert_closed(&m);
+        // Nothing is taken away, and little is added.
+        let (nx, ny) = s.dims();
+        for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+            for &(a, b) in s.column(i, j) {
+                assert!(joined.column(i, j).iter().any(|&(lo, hi)| lo <= a + 1e-6 * cell && hi >= b - 1e-6 * cell), "cell {cell}: column {i}, {j}");
+            }
+        }
+        // Rounding the heights adds at most a quarter of a cell at each end of a column's piece; the
+        // joins are few beside that.
+        let pieces: usize = (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))).map(|(i, j)| s.column(i, j).len()).sum();
+        let added = joined.volume() - s.volume();
+        assert!(added > 0.0 && added < pieces as f64 * cell * cell * cell / 2.0, "cell {cell}: {added}");
+        let ((lo, hi), (was_lo, was_hi)) = (joined.bounds().unwrap(), s.bounds().unwrap());
+        assert!((lo.x, lo.y, hi.x, hi.y) == (was_lo.x, was_lo.y, was_hi.x, was_hi.y), "cell {cell}: {lo:?} {hi:?}");
+        assert!(lo.z >= was_lo.z - cell / 4.0 && hi.z <= was_hi.z + cell / 4.0, "cell {cell}: {lo:?} {hi:?}");
+        assert_eq!(joined.joined_where_it_touches(), joined, "nothing left to join");
+    }
+    // A real corner of a casting (tops under two lumps, 0.8 mm cell): joining it closed a hollow
+    // two columns wide under the filled ones, and a solid can't be made of two skins.
+    let tops = [
+        [10.13, 10.13, 10.49, 11.08, 11.51],
+        [11.0, 10.27, 10.51, 11.09, 11.52],
+        [11.92, 11.32, 10.51, 11.0, 11.43],
+        [12.62, 12.09, 11.39, 10.79, 11.24],
+        [13.17, 12.68, 12.05, 11.22, 10.94],
+    ];
+    let mut s = DexelStock::boxed([0.0; 3], [4.0, 4.0, 1.0], 0.8).unwrap();
+    for (j, row) in tops.iter().enumerate() {
+        for (i, &top) in row.iter().enumerate() {
+            s.fill(i, j, (0.0, top));
+        }
+    }
+    let joined = s.joined_where_it_touches();
+    assert!((0..5).all(|j| (0..5).all(|i| joined.column(i, j).len() == 1)), "{joined:?}");
+    // A stock that doesn't touch itself is left as it is.
+    let plain = block();
+    assert_eq!(plain.joined_where_it_touches(), plain);
+}
+
 #[test]
 fn a_grown_stock_holds_the_real_material_with_room_for_the_fit() {
     // A 60 × 40 × 20 block with a flat 10 slot along X at Y20, floor at Z15: the real air is
