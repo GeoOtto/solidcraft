@@ -6513,6 +6513,12 @@ fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
     let none = generate_with(&K, &setup(), &op(s), &tool(), &geo_all, None, Some(&fx), Stop::NEVER).unwrap();
     assert!(!none.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. })));
     assert_eq!(none.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })).count(), 1);
+    // It says so before anything else: never an empty toolpath that looks made (George, 2026-12-24).
+    assert!(
+        matches!(&none.findings[0].kind, FindingKind::NotMade { why, .. } if why == "Nothing cut: strap clamp is in the way"),
+        "{:?}",
+        none.findings
+    );
 }
 
 /// A plate on parallels in a vise (George, 2026-12-24: a Drill through it made nothing, with Tip

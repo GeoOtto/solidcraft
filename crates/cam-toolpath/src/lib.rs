@@ -362,8 +362,43 @@ pub fn generate_with<K: Regions>(
             }
             Ok(not_made(op, tool, geometry, &e))
         }
-        Ok(t) => Ok(t),
+        Ok(mut t) => {
+            if let Some(fx) = fixtures {
+                fixtures::call_by_piece(&mut t.findings, fx, tool);
+            }
+            say_nothing_cut(&mut t);
+            Ok(t)
+        }
     }
+}
+
+/// An empty toolpath always says so in red before anything else, and what stopped it (George,
+/// 2026-12-24: "i want toolpaths to be clear about why they are not generating when they fail").
+fn say_nothing_cut(t: &mut Toolpath) {
+    let cuts = t.moves.iter().any(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid));
+    if cuts || t.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })) {
+        return;
+    }
+    let in_the_way: Vec<(&Finding, &String)> = t
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::FixtureBlocked { fixture: what, .. } | FindingKind::PartBlocked { body: what, .. } => Some((f, what)),
+            _ => None,
+        })
+        .collect();
+    let mut names: Vec<&str> = in_the_way.iter().map(|(_, what)| what.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let why = match names.as_slice() {
+        [] => "Nothing cut: no moves are left to make".to_string(),
+        [one] => format!("Nothing cut: {one} is in the way"),
+        [most @ .., last] => format!("Nothing cut: {} and {last} are in the way", most.join(", ")),
+    };
+    // A name's own braces would read as a length.
+    let why = why.replace(['{', '}'], "");
+    let at = in_the_way.first().map(|(f, _)| f.at).or(t.findings.first().map(|f| f.at)).unwrap_or_default();
+    t.findings.insert(0, Finding { at, kind: FindingKind::NotMade { why, lengths: Vec::new() } });
 }
 
 /// The empty toolpath of `op` that `e` stopped. It always carries one [`FindingKind::NotMade`]

@@ -29,9 +29,9 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
-    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation,
-    OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed,
-    ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
+    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FixtureAvoid, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer,
+    Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection,
+    ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -612,6 +612,12 @@ pub struct OperationForm {
     pub drill_depth: usize,
     pub tip_through: bool,
     pub break_through: String,
+    /// How far the tool stays off the setup's fixtures, sideways and over them (George, 2026-12-24:
+    /// "where can i overide the clearance to be smaller").
+    pub fixture_clearance: String,
+    /// What the box stood for when the form opened: the operation's own distances, its setup's or
+    /// the built-in ones. The operation gets its own only once the box says something else.
+    pub(crate) fixture_avoid: FixtureAvoid,
     /// A contour's holding tabs, carried as the operation has them until the form shows them.
     pub contour_tabs: Option<solidcraft_engine::doc::manufacture::model::Tabs>,
     /// Face: ends the operation was saved with, for the tool of diameter `face_ends_tool`. `None`,
@@ -1097,6 +1103,8 @@ impl OperationForm {
             drill_depth: 0,
             tip_through: false,
             break_through: len(0.0),
+            fixture_clearance: len(FixtureAvoid::DEFAULT.radial),
+            fixture_avoid: FixtureAvoid::DEFAULT,
             contour_tabs: None,
             contour_entry: None,
             face_ends: None,
@@ -1221,6 +1229,7 @@ impl OperationForm {
         if let Some(tool) = suited.first().or(others.first()) {
             form.take_tool(doc, tool);
         }
+        form.stands_off(doc, FixtureAvoid::of(p.setup(setup).and_then(|s| s.fixture_avoid), None));
         // A new contour's stepdown is the tool's (`take_tool`), one full-depth pass when the
         // preset gives none (George, 2026-12-07).
         form
@@ -1335,6 +1344,7 @@ impl OperationForm {
 
         form.speed_up_light_cuts = o.speed_up_light_cuts;
         form.both_ways = o.both_ways;
+        form.stands_off(doc, FixtureAvoid::of(setup.fixture_avoid, o.fixture_avoid));
         form.put_speed(doc, SpeedBox::Rpm, o.spindle_rpm);
         form.put_speed(doc, SpeedBox::CuttingFeed, o.cutting_feed);
         form.put_speed(doc, SpeedBox::PlungeFeed, o.plunge_feed);
@@ -2926,7 +2936,34 @@ impl OperationForm {
                 o.insert(key.into(), x.clone());
             }
         }
+        if let Some(set) = p.pointer("/fixture_avoid/set") {
+            o.insert("fixture_avoid".into(), set.clone());
+        }
         serde_json::from_value::<Operation>(v).ok().map(|op| (self.setup.clone(), op))
+    }
+
+    /// The clearance to fixtures box as it opens.
+    fn stands_off(&mut self, doc: &Document, avoid: FixtureAvoid) {
+        self.fixture_clearance = length_input::shown(doc, avoid.radial);
+        self.fixture_avoid = avoid;
+    }
+
+    /// Whether the form has the clearance to fixtures: a probe is meant to touch them, and an
+    /// imported toolpath is as it came.
+    pub(crate) fn keeps_off_fixtures(&self) -> bool {
+        !self.strategy.is_probe() && self.kept_kind.is_none()
+    }
+
+    /// The clearance to fixtures typed, both ways; `None` while the box says what it stood for.
+    fn own_clearance(&self, doc: &Document) -> Result<Option<FixtureAvoid>, String> {
+        let label = tr!("ui.cam_op_fixture_clearance");
+        let bad = |reason: &str| tr!("ui.cam_op_bad_value", field = label, reason = reason).to_string();
+        let off = self.eval(doc, &self.fixture_clearance, ValueKind::Length).map_err(|e| bad(&e.to_string()))?;
+        let own = FixtureAvoid { radial: off, axial: off };
+        if !own.is_valid() {
+            return Err(bad(self.fixture_clearance.trim()));
+        }
+        Ok(((off - self.fixture_avoid.radial).abs() > SHOWN_TO).then_some(own))
     }
 
     /// The light cuts tick box's words: with the fastest feed they reach while it is ticked and
@@ -3089,6 +3126,12 @@ impl OperationForm {
         {
             o.insert("speed_up_light_cuts".into(), json!(self.speed_up_light_cuts));
             o.insert("both_ways".into(), json!(self.both_ways));
+        }
+        if self.keeps_off_fixtures()
+            && let Some(set) = self.own_clearance(doc)?
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("fixture_avoid".into(), json!({"set": set}));
         }
         // An imported toolpath keeps the compensation it came with.
         if self.kept_kind.is_none()
@@ -5692,6 +5735,13 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             press = p;
         }
         rare_rows(doc, &p, ui, form, &off);
+        if form.keeps_off_fixtures() {
+            my_defaults::row(doc, ui, form, Own::FixtureClearance, |ui, form| {
+                tip(ui, tr!("ui.cam_op_tip_fixture_clearance"), |ui| {
+                    ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fixture_clearance"), &mut form.fixture_clearance)
+                })
+            });
+        }
         // Under the fold (George, 2026-12-23: "Cutter comp should be under the fold").
         compensation_row(ui, form);
         if form.strategy.is_probe() {

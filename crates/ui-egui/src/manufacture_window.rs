@@ -1392,6 +1392,22 @@ fn stock_box(ui: &mut egui::Ui) {
     }
 }
 
+/// What the row of a toolpath that is waiting to generate says: which one it waits for, when it
+/// needs another's stock (George, 2026-12-24: "i dont know why i am waiting").
+fn waiting_text(app: &SolveApp, w: &ManufactureWindow, program: &Value, op: &str) -> String {
+    let left: Vec<String> = operations(program)
+        .filter_map(|(_, o)| o["id"].as_str())
+        .filter(|id| w.generating.as_ref().and_then(|job| job.row(id)).is_some_and(|at| at.is_none_or(|f| f < 1.0)))
+        .map(str::to_string)
+        .collect();
+    let for_what = solidcraft_engine::cmd::manufacture_generate_order::waits_for(&app.session, op, &left)
+        .and_then(|id| operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(_, o)| text(&o["name"]).to_string()));
+    match for_what {
+        Some(name) => tr!("ui.cam.generate_waiting_for", name = &name).to_string(),
+        None => tr!("ui.cam.generate_waiting").to_string(),
+    }
+}
+
 /// The lines about Generate: the one being made (which operation, how far, and Stop beside it),
 /// or how many the last Stop left; then how long the `picked` operation's toolpath took.
 fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow, picked: Option<&str>) {
@@ -1789,7 +1805,7 @@ fn program_view(
                 Some(Some(done)) => {
                     row.on_hover_text(tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string())
                 }
-                Some(None) => row.on_hover_text(tr!("ui.cam.generate_waiting").to_string()),
+                Some(None) => row.on_hover_text(waiting_text(app, w, program, &oid)),
                 None => row,
             };
             // One of several picked: its eye and its menu are for all of them.

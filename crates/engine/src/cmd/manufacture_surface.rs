@@ -771,6 +771,9 @@ fn make_3d(
         }
         _ => moves,
     };
+    if let Some(f) = fixtures {
+        solidcraft_cam_toolpath::fixtures::call_by_piece(&mut findings, f, tool);
+    }
     clock.lap("fixture keep-out");
     clock.report();
     // Nothing cut and nothing said why (George's go-through rule: an empty operation always says

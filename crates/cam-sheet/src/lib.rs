@@ -1023,7 +1023,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
         FindingKind::DrillsIntoFixture { fixture, depth } => (
             "drills_into_fixture",
-            format!("The drill goes {} into {fixture} {place}: stop it higher or move the fixture", length(*depth, units, true)),
+            format!("The tool goes {} into {fixture} {place}: stop it higher or move the fixture", length(*depth, units, true)),
         ),
         FindingKind::FixtureBlocked { fixture, length: run } if *run <= 0.0 => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place}"))

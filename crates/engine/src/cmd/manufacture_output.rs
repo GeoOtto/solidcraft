@@ -799,7 +799,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 ),
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::DrillsIntoFixture { fixture, depth } => {
-                    format!("{op}: the drill goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
+                    format!("{op}: the tool goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
                 }
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))

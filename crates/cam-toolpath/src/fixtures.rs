@@ -33,10 +33,10 @@ use solidcraft_kernel_api::regions::Regions;
 
 use solidcraft_math::prelude::*;
 
-use crate::{Loop2, ToolpathError, Vec2};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::probe::Obstacle;
 use crate::resolve;
+use crate::{Loop2, ToolpathError, Vec2};
 
 /// How far the tool is kept from a fixture's material when nothing sets it (mm): the shop's
 /// default, .100" both ways ([`FixtureAvoid::DEFAULT`]; George, 2026-12-16: "Let's default to
@@ -342,6 +342,22 @@ fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
     // Those the operation ignores too: its cuts are not kept off them, its links go over them.
     let ignored = fixtures.ignored().and_then(clear_height);
     over.into_iter().chain(parts).chain(ignored).reduce(f64::max)
+}
+
+/// Each fixture in the way called by the piece of it that is there, a vise's parallels or jaw,
+/// in place of its id in the setup ([`Fixtures::piece`]).
+pub fn call_by_piece(findings: &mut [Finding], fixtures: &dyn Fixtures, tool: &Tool) {
+    let ids = fixtures.names();
+    let reach = Column::of(tool).bands.iter().map(|b| b.radius).fold(0.0, f64::max) + avoid_of(fixtures).radial;
+    for f in findings {
+        let [x, y, z] = f.at;
+        if let FindingKind::FixtureBlocked { fixture, .. } = &mut f.kind
+            && ids.contains(fixture)
+            && let Some(piece) = fixtures.piece(fixture, Vec2::new(x, y), reach, z, f64::INFINITY)
+        {
+            *fixture = piece;
+        }
+    }
 }
 
 /// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the

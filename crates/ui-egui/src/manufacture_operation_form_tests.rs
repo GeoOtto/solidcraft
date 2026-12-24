@@ -3653,6 +3653,54 @@ fn a_drills_feed_height_is_its_r_plane_in_the_program() {
     assert_eq!(old.command(&app.session.doc).unwrap().1["kind"]["feed_height"], 2.54);
 }
 
+/// The clearance to fixtures (George, 2026-12-24: "where can i overide the clearance to be smaller")
+/// opens at the setup's distance, .100 without one, and is the toolpath's own once it is changed.
+#[test]
+fn the_clearance_to_fixtures_is_the_toolpaths_own_once_it_is_changed() {
+    let (mut app, _) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let setup = run(&mut app, "cam.setup.create", json!({"machine": "haas-vf-2ss"}))["setup"].as_str().unwrap().to_string();
+    let mut drill = end_mill();
+    drill["id"] = json!("dr8");
+    drill["number"] = json!(5);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(8.0);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.fixture_clearance, "0.1 in");
+    let sent = |form: &OperationForm, app: &SolveApp| form.command(&app.session.doc).unwrap().1.get("fixture_avoid").cloned();
+    assert_eq!(sent(&form, &app), None, "left alone, it follows the setup");
+    form.fixture_clearance = ".02".into();
+    let near = |v: &Value| (v["radial"].as_f64().unwrap() - 0.508).abs() < 1e-9 && (v["axial"].as_f64().unwrap() - 0.508).abs() < 1e-9;
+    let own = sent(&form, &app).unwrap();
+    assert!(near(&own["set"]), "{own}");
+    // The toolpath made while the form is open keeps the same distance.
+    let (_, draft) = form.draft(&app.session.doc, &p).unwrap();
+    assert!((draft.fixture_avoid.unwrap().radial - 0.508).abs() < 1e-9);
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(again.fixture_clearance, "0.02 in");
+    assert_eq!(sent(&again, &app), None, "opened and saved as it is");
+    // Less than none is refused by name; none at all is fine.
+    let mut form = again;
+    form.fixture_clearance = "-.01".into();
+    assert!(form.command(&app.session.doc).unwrap_err().contains("Clearance to fixtures"));
+    form.fixture_clearance = "0".into();
+    assert_eq!(sent(&form, &app).unwrap()["set"]["radial"], 0.0);
+    // A setup's own distance shows in a new form.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_avoid": {"set": {"radial": 1.27, "axial": 1.27}}}));
+    let p = program(&mut app);
+    let new = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    assert_eq!(new.fixture_clearance, "0.05 in");
+    assert!(!OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Probe).keeps_off_fixtures());
+}
+
 /// A blind hole with a drill point, picked by its wall, is drilled with nothing said about the
 /// pick; its cone says it is not a hole's wall.
 #[test]
