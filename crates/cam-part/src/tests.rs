@@ -2394,6 +2394,17 @@ fn a_plunge_through_a_floor_reads_how_far_it_went_in() {
     assert!(slant(2.1).iter().all(|e| !e.went_in && e.depth < 12.51));
 }
 
+/// A plunge a hair too deep is said no deeper than it is: the facets put the floor a little higher
+/// than it stands, and that much was counted too (.0109 mm said as .0159, a 13.5 in flange).
+#[test]
+fn a_plunge_a_hair_too_deep_is_not_said_deeper() {
+    for into in [0.0109, 0.013, 0.05] {
+        for e in gouges_going([20.0, 20.0, 30.0], [20.0, 20.0, 25.0 - into]) {
+            assert!((e.depth - into).abs() < 2e-4, "{into}: {e:?}");
+        }
+    }
+}
+
 /// A plunge whose side scrapes a wall is as deep as the scrape, however far down it goes; its
 /// center is beside the part.
 #[test]

@@ -1411,6 +1411,9 @@ const DOWN_SIDEWAYS: f64 = 0.1;
 /// all the way is not in it by any length worth telling.
 const DOWN_ASKS: usize = 4000;
 
+/// How many of those may ask for a face's true place, which can cost the exact part.
+const DOWN_EXACT: usize = 64;
+
 /// How far a point going from `from` to `to` travels inside `solid`, mm, to within `tol`. `None`
 /// when that can't be told, or `cancel` says so.
 fn went_in(solid: &dyn Obstacle, from: Vec3, to: Vec3, tol: f64, cancel: &dyn Fn() -> bool) -> Option<f64> {
@@ -1419,16 +1422,30 @@ fn went_in(solid: &dyn Obstacle, from: Vec3, to: Vec3, tol: f64, cancel: &dyn Fn
     // in half the tolerance.
     let least = tol * 0.5;
     let (mut at, mut inside) = (0.0, 0.0);
-    for _ in 0..DOWN_ASKS {
+    // The step before: how long, and how deep the solid was where it began.
+    let (mut last, mut before) = (0.0_f64, f64::INFINITY);
+    for asked in 0..DOWN_ASKS {
         if at >= length || cancel() {
             break;
         }
-        let d = solid.signed_distance(from.lerp(to, at / length)).ok().filter(|d| d.is_finite())?;
+        let p = from.lerp(to, at / length);
+        // A solid on facets says a face is nearer than it is by up to its own margin, which would
+        // count as depth: which side of the face the point is on is asked for.
+        let d = if asked < DOWN_EXACT { solid.signed_distance_over(p, 0.0) } else { solid.signed_distance(p) };
+        let d = d.ok().filter(|d| d.is_finite())?;
+        // The step before went over a face: only the part of it inside counts, no more of it
+        // than the face is away.
+        if d < 0.0 && before >= 0.0 {
+            inside += last.min(-d);
+        } else if d >= 0.0 && before < 0.0 {
+            inside -= last.min(d);
+        }
         let step = d.abs().max(least).min(length - at);
         if d < 0.0 {
             inside += step;
         }
         at += step;
+        (last, before) = (step, d);
     }
     (at >= length).then_some(inside)
 }
