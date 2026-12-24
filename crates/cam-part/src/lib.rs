@@ -42,6 +42,7 @@ pub use crate::facets::{FacetSolid, Took};
 
 mod bound;
 mod facets;
+mod sides;
 #[cfg(test)]
 mod tests;
 mod whole;
@@ -79,6 +80,9 @@ struct Member {
     seams: Option<whole::Seams>,
     lo: Vec3,
     hi: Vec3,
+    /// Whether a face of it could not be made into facets: the kernel's word on a point's side is
+    /// then held against a second one ([`sides`]).
+    doubtful: bool,
 }
 
 /// The design's bodies (a part of one or more bodies, or a fixture) as one solid: their union.
@@ -337,7 +341,7 @@ impl PartSolid {
                 return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
             }
             let seams = seams_of(&body, &mut bounds, tolerance);
-            members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi });
+            members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi, doubtful: false });
         }
         let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());
         Ok(PartSolid {
@@ -488,7 +492,36 @@ impl PartSolid {
     fn exact(&self, m: &Member, body: &Body, p: Vec3) -> Result<f64, ObstacleError> {
         SIDES.fetch_add(1, Ordering::Relaxed);
         let class = body.classify_point(p).map_err(|e| failed("point classification", e))?;
+        let mut class = [class];
+        self.hold_sides(m, body, &[p], &mut class)?;
+        let [class] = class;
         self.located(m, body, p, class)
+    }
+
+    /// The sides `classes` the kernel told `points` to be on, each held against a second and a
+    /// third ask on a body with a face that would not make facets ([`sides`]); nothing is asked
+    /// on another.
+    fn hold_sides(&self, m: &Member, body: &Body, points: &[Vec3], classes: &mut [PointClass]) -> Result<(), ObstacleError> {
+        if !m.doubtful {
+            return Ok(());
+        }
+        let steps: Vec<Option<f64>> = points
+            .iter()
+            .zip(classes.iter())
+            .map(|(&p, &c)| {
+                if c == PointClass::OnBoundary {
+                    return None;
+                }
+                // The faces' own surfaces say how near a face can be; a surface that runs on past
+                // its face can say next to nothing, and then the kernel's nearest point does.
+                let bound = self.outside(m, p).max(box_gap(p, m.lo, m.hi));
+                sides::step_in(bound, m.tolerance).or_else(|| {
+                    let near = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).ok()??;
+                    sides::step_in(near.distance, m.tolerance)
+                })
+            })
+            .collect();
+        hold(body, points, &steps, classes)
     }
 
     /// The bodies a call measures with: the members' own when no other call is using them, else
@@ -541,10 +574,11 @@ impl PartSolid {
             }
             let at: Vec<Vec3> = exact.iter().filter_map(|&i| points.get(i).copied()).collect();
             SIDES.fetch_add(at.len() as u64, Ordering::Relaxed);
-            let classes = body.classify_points(&at).map_err(|e| failed("point classification", e))?;
+            let mut classes = body.classify_points(&at).map_err(|e| failed("point classification", e))?;
             if classes.len() != at.len() {
                 return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), at.len())));
             }
+            self.hold_sides(m, body, &at, &mut classes)?;
             // Inside points need the kernel's nearest point; asked together, one shape of the
             // faces and one set of the body's search objects serve them all.
             let inside: Vec<[f64; 3]> = at.iter().zip(&classes).filter(|&(_, c)| *c == PointClass::Inside).map(|(p, _)| [p.x, p.y, p.z]).collect();
@@ -753,6 +787,32 @@ static SIDES: AtomicU64 = AtomicU64::new(0);
 #[must_use]
 pub fn sides_told() -> u64 {
     SIDES.load(Ordering::Relaxed)
+}
+
+/// How many of the first answers were turned round by a second and a third ([`sides_turned`]).
+static TURNED: AtomicU64 = AtomicU64::new(0);
+
+/// How many points a body with a face without facets was told to be on the wrong side of at first,
+/// and two more asks put right, since the app started: for the same log line.
+#[must_use]
+pub fn sides_turned() -> u64 {
+    TURNED.load(Ordering::Relaxed)
+}
+
+/// [`sides::held`] with the kernel's own answers for `body`.
+fn hold(body: &Body, points: &[Vec3], steps: &[Option<f64>], classes: &mut [PointClass]) -> Result<(), ObstacleError> {
+    let turned = sides::held(points, steps, classes, &mut |at: &[Vec3]| {
+        SIDES.fetch_add(at.len() as u64, Ordering::Relaxed);
+        let said = match body.classify_points(at) {
+            Ok(all) if all.len() == at.len() => all.into_iter().map(Some).collect(),
+            // One point the kernel cannot tell fails them all: then each is asked alone.
+            _ => at.iter().map(|&p| body.classify_point(p).ok()).collect(),
+        };
+        // A stop makes every ask fail, which is no answer to go on with.
+        if stopped() { Err(ObstacleError::Failed("stopped".into())) } else { Ok(said) }
+    })?;
+    TURNED.fetch_add(turned as u64, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Why the faces' own surfaces do not say that a body is clear of a whole tool

@@ -307,7 +307,7 @@ impl FacetSolid {
 
     /// [`FacetSolid::from_part`], or with `stock` [`FacetSolid::for_stock`]: a mesh body on its own
     /// triangles too, and no face bare. The triangles of the faces `left_out` are left out (tests).
-    fn read(exact: PartSolid, chord: f64, gate: f64, stock: bool, left_out: &[usize]) -> Result<FacetSolid, (Box<PartSolid>, String)> {
+    fn read(mut exact: PartSolid, chord: f64, gate: f64, stock: bool, left_out: &[usize]) -> Result<FacetSolid, (Box<PartSolid>, String)> {
         let mut bodies = Vec::with_capacity(exact.members.len());
         for m in &exact.members {
             if crate::stopped() {
@@ -325,6 +325,9 @@ impl FacetSolid {
                 Ok(f) => bodies.push(f),
                 Err(why) => return Err((Box::new(exact), why)),
             }
+        }
+        for (m, f) in exact.members.iter_mut().zip(&bodies) {
+            m.doubtful = !f.bare.is_empty();
         }
         Ok(FacetSolid { exact, bodies, gate })
     }
@@ -1403,7 +1406,12 @@ impl Facets {
             if !told || bare_gap(m, &self.bare, p, n.most + 2.0 * self.slack) <= n.most + self.slack {
                 continue;
             }
-            match m.body.classify_point(p).map_err(|e| e.to_string())? {
+            let mut class = [m.body.classify_point(p).map_err(|e| e.to_string())?];
+            // Asked only on a body with a bare face, so held against a second ask as beside one.
+            let step = if self.bare.is_empty() { None } else { crate::sides::step_in(n.least - self.slack, m.tolerance) };
+            crate::hold(&m.body, &[p], &[step], &mut class).map_err(|e| e.to_string())?;
+            let [class] = class;
+            match class {
                 PointClass::Inside => return Ok(Some(n.side < 0.0)),
                 PointClass::Outside => return Ok(Some(n.side > 0.0)),
                 PointClass::OnBoundary => {}
