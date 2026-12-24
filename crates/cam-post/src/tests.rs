@@ -49,6 +49,7 @@ fn vf2() -> Machine {
         tool_library: None,
         table: None,
         tool_setter: Some(true),
+        timing: Default::default(),
     }
 }
 

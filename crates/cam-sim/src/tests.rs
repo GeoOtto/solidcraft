@@ -823,6 +823,7 @@ fn three_axis_machine() -> Machine {
         tool_library: None,
         table: None,
         tool_setter: None,
+        timing: Default::default(),
     }
 }
 

@@ -726,3 +726,12 @@ fn the_length_step_follows_the_programs_units() {
     let metric = read(&vf2(), "G21\nG00 G90 G54 X1.5 Y2.125\nG01 Z-1. F100.", &[]);
     assert!((metric.resolution - 0.001).abs() < 1e-12, "{}", metric.resolution);
 }
+
+#[test]
+fn two_operations_of_one_name_in_a_row_are_two_starts() {
+    let m = vf2();
+    let text = "%\nO00001\nG20 G90 G54\n(FACE)\nG00 X0. Y0.\n(DRILL)\nG00 X1.\n(DRILL)\nG00 X2.\nM30\n%\n";
+    let r = crate::haas::read_back(text, &m, &["Face", "Drill", "Drill"]);
+    let starts: Vec<(usize, &str)> = r.sections.iter().map(|s| (s.line, s.name.as_str())).collect();
+    assert_eq!(starts, [(4, "FACE"), (6, "DRILL"), (8, "DRILL")]);
+}

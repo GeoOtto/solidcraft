@@ -23,6 +23,15 @@ fn a_checked_simulation_with_nothing_found_is_done() {
 }
 
 #[test]
+fn a_simulated_time_says_what_it_does_not_count() {
+    crate::i18n::install();
+    let leaves_out = ["speeding up and slowing down", "table turns"];
+    let o = simulated("setup-1", &json!({"cycle_time": 754.0, "checked": true, "issues": [], "warnings": [], "cycle_time_leaves_out": leaves_out}));
+    assert_eq!(o.tone, Tone::Done);
+    assert_eq!(o.notes, ["The time does not count: speeding up and slowing down, table turns."]);
+}
+
+#[test]
 fn an_unchecked_simulation_says_why_and_is_not_called_done() {
     crate::i18n::install();
     let o = simulated(

@@ -88,5 +88,6 @@ pub fn mazak_vc_ez_16x() -> Machine {
         table: None,
         // It touches a tool setter to check for a broken tool (George, 2026-12-22).
         tool_setter: Some(true),
+        timing: Default::default(),
     }
 }
