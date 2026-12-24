@@ -19,6 +19,7 @@ use solidcraft_doc::manufacture::model::{FixtureDef, FixtureKind, FixtureLibrary
 use super::CommandSpec;
 use super::manufacture_fixture_solids::{MAX_MODEL_TEXT, sha256_hex};
 use super::manufacture_fixtures::{library_bytes, library_path, read_library};
+use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture_fixtures::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -153,7 +154,7 @@ pub(super) fn pick_on(name: &str, body: &solidcraft_kernel::Body, origin: [f64; 
     let d = Vec3::new(direction[0], direction[1], direction[2]);
     let hit = body.fire_ray(o, d).ok().flatten()?;
     let along = (hit.point.x - o.x) * d.x + (hit.point.y - o.y) * d.y + (hit.point.z - o.z) * d.z;
-    let surface = match solidcraft_kernel::face_surface(body, hit.face) {
+    let surface = match true_shape::face_surface(body, hit.face) {
         Some(solidcraft_kernel::FaceSurface::Plane { .. }) => "plane",
         Some(solidcraft_kernel::FaceSurface::Cylinder { .. }) => "round",
         _ => "other",
@@ -223,7 +224,9 @@ pub(super) fn flat_face(imported: &solidcraft_kernel::StepImport, r: &FaceRef, w
     if r.face >= body.face_count() {
         return Err(format!("the {what} is not a face of {:?}", r.body));
     }
-    let Some(solidcraft_kernel::FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(body, r.face) else {
+    let Some(solidcraft_kernel::FaceSurface::Plane { normal, point }) =
+        true_shape::direction_surface(body, r.face).map_err(|e| format!("the {what}: {e}"))?
+    else {
         return Err(format!("the {what} must be a flat face"));
     };
     Ok(FlatFace { point: arr(point), normal: arr(normal.vec()), corners: face_corners(body, r.face) })
@@ -259,12 +262,15 @@ fn edges_of(body: &solidcraft_kernel::Body, face: usize) -> Vec<u32> {
 /// Whether the round face `face` is one of a hole or stud: with the other faces of its round, it
 /// goes all the way round ([`edit::goes_round`]).
 pub(super) fn is_hole(body: &solidcraft_kernel::Body, face: usize) -> bool {
-    let round = |f: usize| match solidcraft_kernel::face_surface(body, f) {
+    let round = |f: usize| match true_shape::face_surface(body, f) {
         Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, radius }) => Some((HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }, radius)),
         _ => None,
     };
     let Some((hole, radius)) = round(face) else { return false };
-    let same = |f: usize| round(f).is_some_and(|(h, r)| edit::same_round((&hole, radius), (&h, r)));
+    // Each piece of a hole a file drew free-form is fitted by itself, so two can be off either way.
+    let exact = solidcraft_kernel::face_surface(body, face).is_some();
+    let within = if exact { edit::SAME_ROUND } else { 2.0 * solidcraft_cam_toolpath::resolve::TRUE_SHAPE };
+    let same = |f: usize| round(f).is_some_and(|(h, r)| edit::same_round((&hole, radius), (&h, r), within));
     let mut edges: Vec<u32> = (0..body.face_count()).filter(|f| same(*f)).flat_map(|f| edges_of(body, f)).collect();
     edges.sort_unstable();
     // An edge met twice is between two of them, or one face's own seam.
@@ -283,7 +289,7 @@ pub(super) fn is_hole(body: &solidcraft_kernel::Body, face: usize) -> bool {
 /// ([`edit::went_down_hole`]), of those that share an edge with it.
 pub(super) fn hole_down_to(body: &solidcraft_kernel::Body, face: usize, on: [f64; 3], seen: [f64; 3]) -> Option<usize> {
     let rim = edges_of(body, face);
-    (0..body.face_count()).filter(|f| *f != face && edges_of(body, *f).iter().any(|e| rim.contains(e))).find(|f| match solidcraft_kernel::face_surface(body, *f) {
+    (0..body.face_count()).filter(|f| *f != face && edges_of(body, *f).iter().any(|e| rim.contains(e))).find(|f| match true_shape::face_surface(body, *f) {
         Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, radius }) => {
             edit::went_down_hole(&HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }, radius, &face_corners(body, *f), on, seen) && is_hole(body, *f)
         }
@@ -294,7 +300,7 @@ pub(super) fn hole_down_to(body: &solidcraft_kernel::Body, face: usize, on: [f64
 /// A picked hole or stud: a round face's axis.
 pub(super) fn hole_axis(imported: &solidcraft_kernel::StepImport, r: &FaceRef, n: usize) -> std::result::Result<HoleAxis, String> {
     let body = body_named(imported, &r.body)?;
-    match (r.face < body.face_count()).then(|| solidcraft_kernel::face_surface(body, r.face)).flatten() {
+    match (r.face < body.face_count()).then(|| true_shape::face_surface(body, r.face)).flatten() {
         Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, .. }) => Ok(HoleAxis { origin: arr(origin), axis: arr(axis.vec()) }),
         _ => Err(format!("hole {n} must be the round face of a hole or stud")),
     }

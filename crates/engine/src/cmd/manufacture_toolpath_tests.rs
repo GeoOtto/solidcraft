@@ -2934,6 +2934,57 @@ fn a_toolpath_goes_stale_when_its_operation_moves_to_another_setup() {
     assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.setup == lower), "made again, it is shown in its new setup");
 }
 
+/// A STEP file's part is checked beside the window and may be repaired after it is shown: other
+/// bodies in a document that did not change. A toolpath made on the part as read, looked at
+/// before, is not current afterwards (2026-12-24: the first opening of a die block checked its
+/// toolpaths on another part than every later one).
+#[test]
+fn a_toolpath_goes_stale_when_an_imported_part_is_repaired_after_it() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-repaired-after-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let step = dir.join("block.step");
+    let mut made = Session::default();
+    run(&mut made, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new"}));
+    run(&mut made, "file.export", json!({"path": step}));
+    let mut s = Session::default();
+    let import = run(&mut s, "file.insert_step", json!({"path": step, "link": false}))["feature"].as_u64().unwrap();
+    let part = s.world_state().unwrap().bodies.first().unwrap().name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [part], "stock_around": around}))["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let shown = |s: &Session| shown_toolpaths(s).iter().any(|t| t.operation == op);
+    assert!(shown(&s));
+    let (revision, doc, key) = (s.doc_revision(), s.doc.clone(), setup_toolpaths_key(&s, &setup));
+    assert!(key.is_some());
+
+    // The check ends with the part repaired: here half as wide, to tell the two apart.
+    let repaired = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(60.0, 20.0, 20.0)).unwrap();
+    let faces = repaired.face_count();
+    let body = solidcraft_kernel::HealedBody { index: 0, body: repaired, face_origin: vec![0; faces], face_source: (0..faces).collect() };
+    let checks = solidcraft_kernel::ImportChecks::ended_for_tests(Vec::new(), vec![body]);
+    let r = s.model.results.iter_mut().find(|r| r.id == import).unwrap();
+    r.import_report =
+        Some(Arc::new(solidcraft_kernel::ImportReport { parts: 1, solids: 1, issues: Vec::new(), single_root: true, split_edges: 0, checks }));
+    assert!(s.settle_import_checks(), "the repair is taken");
+    assert!(Arc::ptr_eq(&doc, &s.doc), "the document stood still");
+    assert!(!shown(&s), "made on the part as read");
+    assert_eq!(setup_toolpaths_key(&s, &setup), None);
+    assert_ne!(s.doc_revision(), revision, "what the window keeps for the design is worked out again");
+
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert!(shown(&s), "made again on the repaired part");
+    let settled = s.doc_revision();
+    assert!(!s.settle_import_checks());
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    assert_eq!(s.doc_revision(), settled, "taken once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Operation `op`'s geometry as generate reads it, bore starts filled.
 fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
     let st = s.world_state().unwrap();
@@ -6646,7 +6697,7 @@ fn a_toolpath_kept_through_an_early_change_is_the_one_made_from_nothing() {
 /// under a .625 x .375 deep counterbore, each wall four cubic quarter arcs, up to .0000852 out of
 /// round; at (2, 1) a 1/4 hole in two halves of one cubic spline each, .0000408 out; at (3, 1)
 /// the same halves at 3/4, .000122 out, past the .0001 a hole may stray.
-fn plate_with_free_form_holes() -> (Session, String) {
+pub(crate) fn plate_with_free_form_holes() -> (Session, String) {
     let i = 25.4;
     let mut s = Session::default();
     run(
