@@ -785,3 +785,28 @@ fn a_chain_never_runs_up_a_seam() {
         assert!(!edge_chain(&st, &s, &setup, None, "Part", top, false).edges.contains(e), "seam {e} taken");
     }
 }
+
+/// A body's edges are read once however many holes ask for them (a Drill form on a plate with 100
+/// holes held the window a quarter second: every edge read again for each hole), and again once
+/// the part has changed.
+#[test]
+fn a_parts_edges_are_read_once_and_again_once_it_changes() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "body_name": "Part"}));
+    let block = s.doc.features[0].id;
+    let read = |s: &Session| {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let points = b.edge_points();
+        assert_eq!(*points, b.body.edge_faces_and_points());
+        assert!(std::sync::Arc::ptr_eq(&points, &b.edge_points()));
+        points
+    };
+    let before = read(&s);
+    assert!(std::sync::Arc::ptr_eq(&before, &read(&s)), "kept from one look to the next");
+    run(&mut s, "timeline.edit", json!({"feature": block, "set": {"height": 24}}));
+    let after = read(&s);
+    assert_eq!(after.len(), before.len());
+    let top = |all: &[(Vec<u32>, Vec<Vec3>)]| all.iter().flat_map(|(_, p)| p).map(|p| p.z).fold(f64::MIN, f64::max);
+    assert!((top(&before) - 10.0).abs() < 1e-9 && (top(&after) - 24.0).abs() < 1e-9);
+}
