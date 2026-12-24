@@ -116,6 +116,12 @@ impl ManufactureWindow {
     pub(crate) fn is_on(&self, document: &str) -> bool {
         self.document == document
     }
+
+    /// Open `form`. What was said before it opened (no tools yet, no setup) is not about it.
+    fn open_form(&mut self, form: Form) {
+        self.error = None;
+        self.form = Some(form);
+    }
 }
 
 /// The unit Manufacture reads and shows lengths in: the shop's (Preferences, units for new
@@ -199,7 +205,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
             if let Some(w) = &mut app.manufacture {
-                w.form = Some(Form::Setup(Box::new(form)));
+                w.open_form(Form::Setup(Box::new(form)));
             }
         }
         _ if id == "cam.operation.create" || operation_type(id).is_some() => {
@@ -207,7 +213,7 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             let form = new_operation_form(app, &p, operation_type(id));
             if let Some(w) = &mut app.manufacture {
                 match form {
-                    Ok(f) => w.form = Some(Form::Operation(Box::new(f))),
+                    Ok(f) => w.open_form(Form::Operation(Box::new(f))),
                     Err(e) => w.error = Some(e),
                 }
             }
@@ -707,7 +713,8 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     // A Generate asked from a menu: a live update being made gives way to it; otherwise it waits
     // for the one being made.
-    if w.queued_generate.is_some() && w.live_generating
+    if w.queued_generate.is_some()
+        && w.live_generating
         && let Some(job) = &w.generating
     {
         job.stop();
@@ -846,13 +853,20 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         if let Some(e) = &w.error {
             ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
         }
-        match w.form.take() {
+        // A box keeps the cursor and what is typed in it until the person leaves it, whatever
+        // comes and goes above it (George, 2026-12-23: "i keep getting kicked out of the text boxes").
+        ui_kit::with_steady_rows(ui, |ui| match w.form.take() {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
             Some(Form::Operation(mut f)) => {
-                // How far the form's toolpath has got, or why it could not be made.
-                if let Some((line, bad)) = w.live.status() {
-                    let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
+                // How far the form's toolpath has got, or why it could not be made. Its line is
+                // kept while there is nothing to say, so the form does not jump under the pointer
+                // each time a typed value starts the toolpath again.
+                let status = w.live.status();
+                if w.live_on || status.is_some() {
                     ui.horizontal(|ui| {
+                        ui.set_min_height(ui_kit::row_height());
+                        let Some((line, bad)) = status else { return };
+                        let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
                         ui_kit::text(ui, &line, kind);
                         // Stop beside it, as for Generate: a slow toolpath need not be waited for.
                         if w.live.generating() {
@@ -870,7 +884,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
                 w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
             }
             None => {}
-        }
+        });
     });
     if w.form.is_none() {
         w.error = None;
@@ -1153,7 +1167,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
             let setups = program["setups"].as_array().cloned().unwrap_or_default();
             if let Some(s) = setups.iter().find(|s| s["id"] == id.as_str()) {
                 let shop = shop_defaults(app);
-                w.form = Some(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
+                w.open_form(Form::Setup(Box::new(edit_setup_form(app, program, s).seeded(&app.session.doc, shop))));
             }
         }
         RowAction::NewOperation(setup) => {
@@ -1169,7 +1183,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                     crate::manufacture_operation_form::StrategyChoice::Face,
                 )
                 .seeded(&app.session.doc, program, shop);
-                w.form = Some(Form::Operation(Box::new(form)));
+                w.open_form(Form::Operation(Box::new(form)));
             }
         }
         RowAction::SaveTemplate(setup) => {
@@ -1180,9 +1194,10 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                 .find(|s| s["id"] == *setup)
                 .map(|s| text(&s["name"]).to_string())
                 .unwrap_or_default();
-            w.form = Some(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
+            w.open_form(Form::SaveTemplate(Box::new(crate::manufacture_templates::SaveTemplateForm { setup, name, ..Default::default() })));
         }
         RowAction::EditOperation(id) => {
+            w.error = None;
             w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f)));
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
