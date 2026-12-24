@@ -271,7 +271,7 @@ fn a_vise_the_library_changed_is_kept_off_as_drawn_until_its_copy_is_updated() {
         assert_eq!(drawn.meshes.len(), 3);
         let points = || drawn.meshes.iter().flat_map(|(_, m)| m.positions.iter());
         let to_wcs = crate::cmd::manufacture_fixture_solids::design_to_wcs(&setup.wcs);
-        let seen = |k: usize| points().map(|p| to_wcs[0][k] * p.x + to_wcs[1][k] * p.y + to_wcs[2][k] * p.z + to_wcs[3][k]);
+        let seen = |k: usize| points().map(move |p| to_wcs[0][k] * p.x + to_wcs[1][k] * p.y + to_wcs[2][k] * p.z + to_wcs[3][k]);
         for k in 0..3 {
             let low = kept.boxes.iter().map(|b| b.min[k]).fold(f64::INFINITY, f64::min);
             let high = kept.boxes.iter().map(|b| b.max[k]).fold(f64::NEG_INFINITY, f64::max);
