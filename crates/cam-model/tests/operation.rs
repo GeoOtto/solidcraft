@@ -185,7 +185,7 @@ fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() 
 #[test]
 fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     use solidcraft_cam_model::{HeightFrom as F, HeightLevels, HeightRef, HeightRefs, ResolvedHeights, UnresolvedHeight};
-    let r = |from: F, offset: f64| HeightRef { from, offset };
+    let r = |from: F, offset: f64| HeightRef { from, offset, follows: false };
     let refs = HeightRefs {
         top: r(F::StockTop, -0.5),
         bottom: r(F::Top, -6.0),
