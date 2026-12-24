@@ -469,7 +469,7 @@ pub struct FixtureUse {
 }
 
 /// Where a fixture holding the stock is joined to it: `point` of the jaws lines up with `to`, along
-/// the jaws and in height. Across them the jaws still close on the stock's sides.
+/// the jaws and in height. Across them the jaws close on the stock's sides unless `across` says where.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StockJoint {
     pub point: JawPoint,
@@ -488,6 +488,11 @@ pub struct StockJoint {
     /// as without one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_grip: bool,
+    /// Where the vise stands across its jaws too, mm from `to` away from the fixed jaw: the face the
+    /// fixed jaw grips with, or the middle line between self-centering jaws. `None`: the jaws close
+    /// on the stock's sides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across: Option<f64>,
 }
 
 /// A point on a vise's jaws to join by.
@@ -713,6 +718,10 @@ pub enum JointMiss {
     Above { by: f64 },
     /// The stock's bottom would be `by` mm under the floor of the jaws.
     UnderFloor { by: f64 },
+    /// Across the jaws, the stock is `by` mm clear of the fixed jaw or wholly past it.
+    OffJaw { by: f64 },
+    /// Across the jaws, a jaw stands `by` mm inside solid stock.
+    InStock { by: f64 },
 }
 
 impl SetupFinding {

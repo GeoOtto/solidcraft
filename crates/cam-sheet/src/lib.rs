@@ -786,6 +786,8 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             match miss {
                 JointMiss::PastEnd { by } => format!("{fixture}: joined past the end of the stock, its jaws are {} clear of it", length(*by, units, true)),
                 JointMiss::Above { by } => format!("{fixture}: joined too low, the stock is {} above its jaws", length(*by, units, true)),
+                JointMiss::OffJaw { by } => format!("{fixture}: joined off the stock, its fixed jaw is {} from it", length(*by, units, true)),
+                JointMiss::InStock { by } => format!("{fixture}: joined too far across, a jaw is {} inside the stock", length(*by, units, true)),
                 JointMiss::UnderFloor { by } => {
                     format!("{fixture}: joined too high, the stock would go {} into the floor of the vise", length(*by, units, true))
                 }

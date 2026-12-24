@@ -264,3 +264,25 @@ fn a_fixture_drawn_under_the_stock_as_a_guess_is_kept_clear_of_and_said() {
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert!(k.unchecked.is_empty() && k.boxes.len() == 3, "{:?}", k.unchecked);
 }
+
+/// The library numbers George's self-centering vises had until 2026-12-24: the seat on one jaw's
+/// face, not on the middle line, so the stock stood on top of a jaw and nothing said so.
+#[test]
+fn stock_standing_inside_a_jaw_is_said_and_the_vise_still_kept_clear_of() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut def = vise(&hash);
+    def.slide = def.slide.map(|s| solidcraft_doc::manufacture::model::Slide { centering: true, ..s });
+    let said = |def: &solidcraft_doc::manufacture::model::FixtureDef| {
+        let k = fixture_keepout(&setup(stock(), def.clone(), plain()), &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+        assert_eq!(k.boxes.len(), 3);
+        k.unchecked
+    };
+    // The seat is still at Y 0, the fixed jaw's face; the jaws are 50 apart in the model.
+    let wrong = said(&def);
+    assert!(matches!(&wrong[..], [(id, why)] if id == "vise" && why.starts_with("the stock stands inside its ")), "{wrong:?}");
+    if let Some(seat) = def.seat.as_mut() {
+        seat.frame.origin[1] = 25.0;
+    }
+    assert!(said(&def).is_empty());
+}
