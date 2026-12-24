@@ -30,8 +30,8 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
     Engrave, EngraveContent, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind,
-    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer,
-    WorkOffset,
+    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, Tabs, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind,
+    TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -3598,6 +3598,7 @@ pub(crate) fn show(
     refresh_bore_count(app, form);
     crate::frame_watch::step(app, "toolpath form: Bore passes");
     refresh_tool_fit(app, Some(ui.ctx()), form);
+    refresh_starting_tabs(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     if matches!(form.pick_into, PickInto::Height(_) | PickInto::Tabs) {
@@ -4394,6 +4395,16 @@ pub(crate) fn refresh_tool_fit(app: &SolveApp, ctx: Option<&egui::Context>, form
         let job = begin_picks_fit(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &kind)?;
         Some(move |stop: &AtomicBool| job.run(stop))
     });
+}
+
+/// A contour's tab boxes nobody typed in follow the picks. Between two reads they stay as they are.
+pub(crate) fn refresh_starting_tabs(app: &SolveApp, form: &mut OperationForm) {
+    let start = match &form.tool_fit.read {
+        Some(PicksRead { tabs: Some(tabs), .. }) => tabs.clone(),
+        None if !form.geometry.is_empty() => return,
+        _ => Tabs::starting(0.0, 0.0),
+    };
+    form.contour_tabs.follow(&app.session.doc, &start);
 }
 
 /// What the form says of a tool too big for the picks: first where it doesn't go in, in orange,

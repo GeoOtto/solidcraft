@@ -2064,6 +2064,43 @@ fn contour_tabs_are_off_until_ticked_and_read_back() {
     assert!(!OperationForm::edit(&app.session.doc, &p, &op).unwrap().contour_tabs.on);
 }
 
+/// Taller tabs on a thick part, more of them round a long outline; a typed number and a saved one stay.
+#[test]
+fn contour_tabs_start_by_the_part_until_typed() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.box", json!({"length": 900, "width": 300, "height": 60, "corner": [0, 0, 0], "operation": "join", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let mm =
+        |app: &SolveApp, form: &OperationForm, text: &str| form.eval(&app.session.doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap();
+    let small = (form.contour_tabs.count.clone(), form.contour_tabs.height.clone());
+    assert_eq!(small.0, "4");
+    assert!((mm(&app, &form, &small.1) - 0.04 * 25.4).abs() < 1e-3, "{}", small.1);
+    let shown = |app: &SolveApp, form: &mut OperationForm| {
+        refresh_tool_fit(app, None, form);
+        refresh_starting_tabs(app, form);
+        (form.contour_tabs.count.clone(), form.contour_tabs.height.clone())
+    };
+    assert_eq!(shown(&app, &mut form), small, "nothing picked");
+    // 2400 mm round, 60 thick: 16 tabs, 6 mm (.2362 in) up to .24 in.
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let (count, height) = shown(&app, &mut form);
+    assert_eq!(count, "16");
+    assert!((mm(&app, &form, &height) - 0.24 * 25.4).abs() < 1e-3, "{height}");
+    // Typed: it stays, and the other box still follows.
+    form.contour_tabs.count = "10".into();
+    form.geometry.clear();
+    assert_eq!(shown(&app, &mut form), ("10".into(), small.1.clone()), "nothing picked any more");
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert_eq!(shown(&app, &mut form), ("10".into(), height));
+    // Saved with its own numbers: they stay.
+    let saved = solidcraft_engine::doc::manufacture::model::Tabs::starting(0.0, 0.0);
+    form.contour_tabs = crate::manufacture_contour_tabs::TabRows::read(&app.session.doc, Some(&saved));
+    assert_eq!(shown(&app, &mut form), small);
+}
+
 /// Clicks put the tabs where they land, leave the edges to cut alone, and take a tab out again; a
 /// click at another height over a place is that place. With the last out they are even again.
 #[test]
