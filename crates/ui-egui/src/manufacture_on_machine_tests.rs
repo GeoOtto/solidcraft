@@ -84,3 +84,36 @@ fn a_ticked_place_starts_at_the_middle_of_the_table() {
     rows.tick(true);
     assert_eq!(rows.x, "2 in");
 }
+
+/// No Fixture library section beside the fixture cards (George, 2026-12-23): where the setup
+/// stands on the machine is under More on the card of the fixture on the table.
+#[test]
+fn the_place_on_the_machine_is_on_the_card_of_the_fixture_on_the_table() {
+    let mut h = crate::scenario::Harness::new();
+    let mut f = on(OnMachine { machine: Some("m".into()), table: Some(table()), ..OnMachine::default() });
+    let mut words = |f: &mut WorkholdingFields, events: Vec<egui::Event>| -> Vec<(String, egui::Pos2)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 1600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let output = h.ctx.run_ui(input, |ui| crate::manufacture_workholding::show(&mut h.app, ui, f));
+        crate::test_support::text_shapes(&output).map(|t| (t.galley.text().to_string(), t.visual_bounding_rect().center())).collect()
+    };
+    let has = |all: &[(String, egui::Pos2)], text: &str| all.iter().find(|(t, _)| t.eq_ignore_ascii_case(text)).map(|(_, at)| *at);
+    words(&mut f, vec![]);
+    let folded = words(&mut f, vec![]);
+    assert_eq!(has(&folded, tr!("ui.cam.fix_library")), None, "{folded:?}");
+    assert_eq!(has(&folded, tr!("ui.cam.on_machine")), None, "folded away: {folded:?}");
+    let pos = has(&folded, tr!("ui.cam.fix_more")).expect("More on the card");
+    let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    words(&mut f, vec![egui::Event::PointerMoved(pos)]);
+    words(&mut f, vec![click(true)]);
+    words(&mut f, vec![click(false)]);
+    let mut open = Vec::new();
+    for _ in 0..30 {
+        open = words(&mut f, vec![]);
+    }
+    assert!(has(&open, tr!("ui.cam.on_machine")).is_some(), "{open:?}");
+    assert_eq!(has(&open, tr!("ui.cam.on_machine_x")), None, "no place until it is ticked: {open:?}");
+    f.build.on_machine.tick(true);
+    let ticked = words(&mut f, vec![]);
+    assert!(has(&ticked, tr!("ui.cam.on_machine_x")).is_some(), "{ticked:?}");
+}
