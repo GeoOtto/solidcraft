@@ -2385,16 +2385,7 @@ fn bore_starts(
 /// an operation before it, in this setup or one its stock comes from, gets there on that centre, or
 /// where that can't be told. The part's own floor under a bore is left as it is.
 #[allow(clippy::too_many_arguments)]
-fn loosen_cores(
-    s: &Session,
-    st: &ModelState,
-    setup: &Setup,
-    oi: usize,
-    frame: &Frame,
-    bottom: f64,
-    g: &mut Geometry,
-    stop: Option<&AtomicBool>,
-) {
+fn loosen_cores(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, bottom: f64, g: &mut Geometry, stop: Option<&AtomicBool>) {
     let program = &s.doc.manufacture;
     let on_part = |b: &BoreHole| {
         let p = frame.point_out([b.at.x, b.at.y, bottom - UNDER_FLOOR]);
