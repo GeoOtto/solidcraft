@@ -21,6 +21,16 @@ pub enum FloorSides {
     Closed,
     /// Walls beside it, and sides where the floor runs out: cleared off those.
     Open,
+    /// As [`Self::Open`], with the bottom set below the floor on purpose: the part under the pick
+    /// is cut away, so it is not in the tool's way.
+    CutInto,
+}
+
+impl FloorSides {
+    /// Whether the floor is cleared off sides it runs out on.
+    pub fn run_off(self) -> bool {
+        matches!(self, Self::Open | Self::CutInto)
+    }
 }
 
 /// How far (mm) an area must pass a pick to count as run off it, and how far inside the pick the
@@ -31,7 +41,8 @@ const CLEARLY: f64 = 0.05;
 /// grown by `reach`, kept `within` (the stock with room round it), and the part standing above
 /// the floor (`part`, never smaller than it is) is taken away; the piece the pick lies on is what
 /// is cleared, up to the part's walls and no farther. An open pick the part stands on is left as
-/// picked: its floor is not at the operation's depth.
+/// picked: its floor is not at the operation's depth. One cut into on purpose stands on nothing: the
+/// part under it goes.
 pub(crate) fn run_off<K: Regions>(
     kernel: &K,
     picked: &[Region2],
@@ -46,7 +57,15 @@ pub(crate) fn run_off<K: Regions>(
     for (i, pick) in picked.iter().enumerate() {
         let one = std::slice::from_ref(pick);
         let mut area = vec![pick.clone()];
-        if sides.get(i) == Some(&FloorSides::Open) {
+        let side = sides.get(i).copied().unwrap_or_default();
+        if side.run_off() {
+            let less;
+            let part = if side == FloorSides::CutInto && !part.is_empty() {
+                less = boolean(part, one, BoolOp::Cut)?;
+                &less
+            } else {
+                part
+            };
             let inside = offset_regions(kernel, one, -CLEARLY)?;
             let stands_on = !inside.is_empty() && !part.is_empty() && !boolean(&inside, part, BoolOp::Intersect)?.is_empty();
             if !inside.is_empty() && !stands_on {

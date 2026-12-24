@@ -6566,6 +6566,41 @@ fn clear_by_then(before: &[Move], at: [f64; 3], r: f64, floor: f64, stock: [[f64
         .all(|p| been.iter().any(|b| (p[0] - b[0]).det_hypot(p[1] - b[1]) <= r + 0.02))
 }
 
+/// A floor whose bottom is set .25 below it on purpose is still cleared off its open ends (Verify
+/// Vera on #749): the metal under it is what is cut, not a wall. What stands beside it is kept,
+/// also a shelf lower than the floor and higher than the cut.
+#[test]
+fn a_floor_cut_into_on_purpose_is_cleared_off_its_open_ends_but_not_into_a_shelf() {
+    use solidcraft_cam_toolpath::FloorSides;
+    let r = tool().diameter / 2.0;
+    // A slot X 30 to 60 right across, or up to Y 40 with a shelf from there .1 below the floor.
+    let run = |to: f64| {
+        let slot = region(rect(30.0, 0.0, 60.0, to), vec![]);
+        let sides = vec![region(rect(0.0, 0.0, 30.0, 50.0), vec![]), region(rect(60.0, 0.0, 100.0, 50.0), vec![])];
+        let (setup, mut geo) = open_floor(slot, sides);
+        geo.floors = vec![FloorSides::CutInto];
+        if to < 50.0 {
+            // The part up to -5 is the floor and all but the shelf; the shelf's own slab ends at -5.1.
+            let (low, mut up) = (geo.obstacles[0].clone(), geo.obstacles[0].clone());
+            let u = Loop2::polygon(&[(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (60.0, 50.0), (60.0, to), (30.0, to), (30.0, 50.0), (0.0, 50.0)].map(|(x, y)| Vec2::new(x, y)));
+            (up.regions, up.bottom) = (vec![region(u, vec![])], -5.1);
+            geo.obstacles[0].top = -5.1;
+            assert_eq!(low.top, up.top);
+            geo.obstacles.push(up);
+        }
+        let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.25, 5.25, 4.0), rest: false };
+        let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+        let deep: Vec<[f64; 3]> = tp.moves.iter().filter(|m| (m.to[2] + 5.25).abs() < 1e-9).map(|m| m.to).collect();
+        assert!(!deep.is_empty(), "{:?}", tp.findings);
+        assert!(deep.iter().filter(|p| p[1] > 0.0 && p[1] < 50.0).all(|p| p[0] > 30.0 + r - 0.01 && p[0] < 60.0 - r + 0.01), "off the walls");
+        deep.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])))
+    };
+    let (y0, y1) = run(50.0);
+    assert!(y0 < 0.0 && y1 > 50.0, "{y0} {y1}");
+    let (y0, y1) = run(40.0);
+    assert!(y0 < 0.0 && y1 < 40.0 - r + 0.01, "{y0} {y1}");
+}
+
 #[test]
 fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
     // George's SurfCAM bar (2026-12-22). Three floors 5 mm down: a slot right across the part, a

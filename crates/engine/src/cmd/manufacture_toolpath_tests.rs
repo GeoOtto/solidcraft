@@ -1419,8 +1419,8 @@ fn a_blind_pockets_edges_clear_its_floor() {
         }
     }
     // Nor under a slot open at both ends, by an edge of its floor.
-    run(&mut s, "solid.box", json!({"length": 10, "width": 50, "height": 5, "corner": [40, -5, 15], "operation": "cut", "targets": ["Part"]}));
-    let foot = edge_where(&s, |p| (p.x - 40.0).abs() < 1e-6 && (p.z - 15.0).abs() < 1e-6);
+    run(&mut s, "solid.box", json!({"length": 10, "width": 50, "height": 5, "corner": [31, -5, 15], "operation": "cut", "targets": ["Part"]}));
+    let foot = edge_where(&s, |p| (p.x - 31.0).abs() < 1e-6 && (p.z - 15.0).abs() < 1e-6);
     for strategy in EDGE_STRATEGIES {
         let (found, reach) = cut_inside(&mut s, &setup, strategy, &[&foot], (20.0, 13.0));
         let said = |f: &Finding| matches!(&f.kind, FindingKind::PickLeftOut { why, .. } | FindingKind::NotMade { why, .. } if why.contains("bottom is below the floor"));
