@@ -443,10 +443,25 @@ fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from
 /// Pocket, 2D Adaptive and 2D Contour, off the picks as Generate reads them). Generates nothing.
 /// `None`: another operation, an open contour, or picks that can't be read.
 pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<ToolFit> {
+    begin_picks_fit(s, setup, editing, tool, kind)?.run(&AtomicBool::new(false))
+}
+
+/// What [`picks_fit`] reads, taken off the design so it can be worked out away from the window's
+/// thread: the part's sections take long on a big plate (Verify Vera, 2026-12-23).
+pub struct PicksFitJob {
+    st: Arc<ModelState>,
+    bodies: Vec<String>,
+    frame: Frame,
+    tool: Tool,
+    strategy: Strategy,
+}
+
+/// The read [`picks_fit`] makes, not made yet. `None` where there is none to make.
+pub fn begin_picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<PicksFitJob> {
     let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return None };
-    let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } | Strategy::Contour2d { passes, .. }) = strategy else {
+    if !matches!(strategy, Strategy::Pocket2d { .. } | Strategy::Adaptive2d { .. } | Strategy::Contour2d { .. }) {
         return None;
-    };
+    }
     let program = &s.doc.manufacture;
     let tool = program.tool(tool)?;
     let setup = match editing {
@@ -455,7 +470,20 @@ pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, ki
     }?;
     let frame = Frame::of_operation(&setup.wcs, &unsaved(editing, tool, kind)).ok()?;
     let st = s.world_state().ok()?;
-    let bodies = &setup.part_bodies;
+    Some(PicksFitJob { st, bodies: setup.part_bodies.clone(), frame, tool: tool.clone(), strategy: strategy.clone() })
+}
+
+impl PicksFitJob {
+    /// The answer; `None` as [`picks_fit`] says, or once `stop` is set.
+    pub fn run(&self, stop: &AtomicBool) -> Option<ToolFit> {
+        fit_of(&self.st, &self.bodies, &self.frame, &self.tool, &self.strategy, stop)
+    }
+}
+
+fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strategy: &Strategy, stop: &AtomicBool) -> Option<ToolFit> {
+    let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } | Strategy::Contour2d { passes, .. }) = strategy else {
+        return None;
+    };
     // Each area with the side its tool is on, and the heights its open sides are read at.
     let mut areas: Vec<(Region2, Side, Option<f64>)> = Vec::new();
     match strategy {
@@ -464,17 +492,20 @@ pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, ki
             let depth = passes.bottom + passes.axial_stock_to_leave;
             let (mut regions, mut floors, mut heights) = (Vec::new(), Vec::new(), Vec::new());
             for reference in faces {
-                let (read, z) = if names_edge(&st, bodies, reference) {
-                    let read = cleared_loop(&st, bodies, &frame, Some(tool), reference, from_outside, depth).ok()?;
+                if stop.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let (read, z) = if names_edge(st, bodies, reference) {
+                    let read = cleared_loop(st, bodies, frame, Some(tool), reference, from_outside, depth).ok()?;
                     (read.regions.into_iter().map(|r| (r, read.sides)).collect::<Vec<_>>(), None)
                 } else {
-                    let (b, i) = locate(&st, bodies, reference, RefKind::Face).ok()?;
-                    let z = height_of(&frame, b, i);
+                    let (b, i) = locate(st, bodies, reference, RefKind::Face).ok()?;
+                    let z = height_of(frame, b, i);
                     // From outside, a floor the bottom goes below is the part that stays.
                     let stays =
                         from_outside && z.is_some_and(|z| solidcraft_cam_toolpath::floor_over(z, solidcraft_cam_toolpath::lowest_cut(passes)));
-                    let sides = |r: &Region2| if stays { FloorSides::Outline } else { floor_sides(&frame, b, i, r, from_outside, tool) };
-                    (floor(&frame, b, i, reference).ok()?.into_iter().map(|r| (r.clone(), sides(&r))).collect(), z)
+                    let sides = |r: &Region2| if stays { FloorSides::Outline } else { floor_sides(frame, b, i, r, from_outside, tool) };
+                    (floor(frame, b, i, reference).ok()?.into_iter().map(|r| (r.clone(), sides(&r))).collect(), z)
                 };
                 heights.extend(read.iter().map(|_| z));
                 let (r, f): (Vec<_>, Vec<_>) = read.into_iter().unzip();
@@ -491,20 +522,23 @@ pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, ki
             }));
         }
         Strategy::Contour2d { edges, side, open_chain: false, .. } if !edges.is_empty() => {
-            let read = edge_loops(&st, bodies, &frame, edges, true).ok()?;
+            let read = edge_loops(st, bodies, frame, edges, true).ok()?;
             areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
         }
         _ => return None,
     }
     let mut fit = ToolFit::default();
     for (region, side, open_at) in &areas {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
         let region = std::slice::from_ref(region);
         let open = match open_at {
-            Some(z) => open_sides(&st, bodies, &frame, region, *z).ok()?,
+            Some(z) => open_sides(st, bodies, frame, region, *z).ok()?,
             None => Vec::new(),
         };
-        let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, solidcraft_cam_toolpath::Stop::NEVER)
-            .ok()?;
+        let quit = solidcraft_cam_toolpath::Stop::on(stop);
+        let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, quit).ok()?;
         fit = fit.with(one);
     }
     (fit.pockets > 0).then_some(fit)

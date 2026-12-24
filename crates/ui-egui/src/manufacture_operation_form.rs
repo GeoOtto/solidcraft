@@ -36,9 +36,11 @@ use solidcraft_kernel::threads as kernel_threads;
 use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, ToolFit, bore_passes, flute_passes, picks_fit, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, ToolFit, begin_picks_fit, bore_passes, flute_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -586,7 +588,7 @@ pub struct OperationForm {
     /// change ([`refresh_bore_count`]).
     pub(crate) bore_count: BoreCount,
     /// How the tool goes with the picked walls ([`refresh_tool_fit`]).
-    pub(crate) tool_fit: PicksFit,
+    pub(crate) tool_fit: PartRead<ToolFit>,
     pub bore_direction: usize,
     /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
@@ -1010,7 +1012,7 @@ impl OperationForm {
             bore_finish: "1".into(),
             bore_passes: tr!("ui.cam_op_bore_passes_all").to_string(),
             bore_count: BoreCount::default(),
-            tool_fit: PicksFit::default(),
+            tool_fit: PartRead::default(),
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
@@ -3477,7 +3479,7 @@ pub(crate) fn show(
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
-    refresh_tool_fit(app, form);
+    refresh_tool_fit(app, Some(ui.ctx()), form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     if matches!(form.pick_into, PickInto::Height(_)) {
@@ -4122,40 +4124,144 @@ fn open_chain_row(ui: &mut egui::Ui, form: &mut OperationForm) {
     }
 }
 
-/// How the tool goes with the picked walls, and what that was read from.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct PicksFit {
-    pub(crate) read: Option<ToolFit>,
-    /// The session, its revision, the tool, and what of the operation the read goes by.
-    built_from: Option<(u64, u64, String, Value)>,
+/// Something read off the part for the form's values, and what it was read from.
+#[derive(Clone, Debug)]
+pub(crate) struct PartRead<T> {
+    pub(crate) read: Option<T>,
+    built_from: Option<ReadKey>,
+    /// Being read, for the values it was started on.
+    pub(crate) job: Option<Arc<ReadJob<T>>>,
 }
 
-/// Read again how the tool goes with the picks when either changed. No answer while they can't be
-/// read, never one of other picks or another tool (Verify Vera, 2026-12-23).
-pub(crate) fn refresh_tool_fit(app: &SolveApp, form: &mut OperationForm) {
-    let reads = matches!(form.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Contour);
-    let kind = if reads && form.kept_kind.is_none() && !form.geometry.is_empty() { form.kind(&app.session.doc).ok() } else { None };
-    let Some(kind) = kind else {
-        form.tool_fit = PicksFit::default();
-        return;
-    };
-    // Not the values the fit doesn't go by, so typing a feed or a height never reads the part again.
+impl<T> Default for PartRead<T> {
+    fn default() -> Self {
+        Self { read: None, built_from: None, job: None }
+    }
+}
+
+/// The session, its revision, the tool, and what of the operation a read goes by.
+pub(crate) type ReadKey = (u64, u64, String, Value);
+
+/// A read of the part on a worker thread; stopped when nobody waits for it any more.
+#[derive(Debug)]
+pub(crate) struct ReadJob<T> {
+    of: ReadKey,
+    stop: Arc<AtomicBool>,
+    pub(crate) answer: Arc<OnceLock<Option<T>>>,
+}
+
+impl<T> Drop for ReadJob<T> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Starts `job` on a worker thread, which has the form drawn again when it is done.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_read<T, J>(ctx: &egui::Context, of: ReadKey, job: J) -> Option<ReadJob<T>>
+where
+    T: Send + Sync + 'static,
+    J: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+{
+    let (stop, answer) = (Arc::new(AtomicBool::new(false)), Arc::new(OnceLock::new()));
+    let (quit, put, ctx) = (Arc::clone(&stop), Arc::clone(&answer), ctx.clone());
+    std::thread::Builder::new()
+        .name("form's read of the part".into())
+        .spawn(move || {
+            // A panic leaves no answer rather than a form that waits for ever.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&quit))).unwrap_or(None);
+            let _ = put.set(read);
+            ctx.request_repaint();
+        })
+        .ok()?;
+    Some(ReadJob { of, stop, answer })
+}
+
+impl<T: Clone + Send + Sync + 'static> PartRead<T> {
+    /// Nothing to read: no answer, and the one being read is stopped.
+    fn clear(&mut self) {
+        self.read = None;
+        self.built_from = None;
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The answer for `key`, read again when that changed: on a worker thread with `ctx`, so a big
+    /// part never holds the form up, else at once. `begin` takes what is read off the design. No
+    /// answer while there is none for the values as they are now, never one of others (Verify
+    /// Vera, 2026-12-23).
+    pub(crate) fn follow<J>(&mut self, ctx: Option<&egui::Context>, key: ReadKey, begin: impl FnOnce() -> Option<J>)
+    where
+        J: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+    {
+        if self.built_from.as_ref() == Some(&key) {
+            return;
+        }
+        self.read = None;
+        self.built_from = None;
+        if let Some(job) = &self.job {
+            let Some(answer) = job.answer.get().cloned() else {
+                // One read at a time: an older one is stopped, and the next starts when it has ended.
+                if job.of != key {
+                    job.stop.store(true, Ordering::Relaxed);
+                }
+                return;
+            };
+            let current = job.of == key && !job.stop.load(Ordering::Relaxed);
+            self.job = None;
+            if current {
+                self.read = answer;
+                self.built_from = Some(key);
+                return;
+            }
+        }
+        let Some(job) = begin() else {
+            self.built_from = Some(key);
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ctx) = ctx {
+            match start_read(ctx, key.clone(), job) {
+                Some(job) => self.job = Some(Arc::new(job)),
+                // No thread to be had: no line rather than a form held up.
+                None => self.built_from = Some(key),
+            }
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
+        self.read = job(&AtomicBool::new(false));
+        self.built_from = Some(key);
+    }
+}
+
+/// `kind` with only the values a read of the picks goes by, `passes` those of its passes.
+fn read_by(kind: &Value, passes: &[&str]) -> Value {
     let mut by = kind.clone();
     let strategy = if by.get("strategy").is_some_and(Value::is_object) { by.get_mut("strategy") } else { Some(&mut by) };
     if let Some(at) = strategy.and_then(Value::as_object_mut) {
         at.retain(|k, _| ["strategy", "faces", "edges", "side", "from_outside", "open_chain", "passes"].contains(&k.as_str()));
         if let Some(p) = at.get_mut("passes").and_then(Value::as_object_mut) {
-            p.retain(|k, _| ["bottom", "axial_stock_to_leave", "radial_stock_to_leave"].contains(&k.as_str()));
+            p.retain(|k, _| passes.contains(&k.as_str()));
         }
     }
+    by
+}
+
+/// Read again how the tool goes with the picks when either changed ([`PartRead::follow`]).
+pub(crate) fn refresh_tool_fit(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    let reads = matches!(form.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Contour);
+    let kind = if reads && form.kept_kind.is_none() && !form.geometry.is_empty() { form.kind(&app.session.doc).ok() } else { None };
+    let Some(kind) = kind else { return form.tool_fit.clear() };
+    // Not the values the fit doesn't go by, so typing a feed or a height never reads the part again.
+    let by = read_by(&kind, &["bottom", "axial_stock_to_leave", "radial_stock_to_leave"]);
     let key = (app.session.uid, app.session.revision, form.tool.clone(), by);
-    if form.tool_fit.built_from.as_ref() == Some(&key) {
-        return;
-    }
-    form.tool_fit.read = serde_json::from_value::<OperationKind>(kind)
-        .ok()
-        .and_then(|k| picks_fit(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &k));
-    form.tool_fit.built_from = Some(key);
+    form.tool_fit.follow(ctx, key, || {
+        let kind = serde_json::from_value::<OperationKind>(kind).ok()?;
+        let job = begin_picks_fit(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &kind)?;
+        Some(move |stop: &AtomicBool| job.run(stop))
+    });
 }
 
 /// What the form says of a tool too big for the picks: first where it doesn't go in, in orange,
