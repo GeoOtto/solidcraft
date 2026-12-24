@@ -377,7 +377,7 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
             Hit {
                 what,
                 depth,
-                at_least: matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture")),
+                at_least: i.get("at_least").and_then(Value::as_bool).unwrap_or(false),
                 at: point(i.get("at")),
                 design_at: point(i.get("design_at")),
                 may_touch: i.get("may_touch").and_then(Value::as_bool).unwrap_or(false),
