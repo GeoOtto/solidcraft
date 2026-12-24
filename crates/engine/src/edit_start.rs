@@ -436,6 +436,7 @@ impl Session {
         self.sketch_finish_pending = false;
         self.evaluations = self.evaluations.saturating_add(usize::from(prepared.evaluated));
         self.revision = self.revision.saturating_add(1);
+        self.follow_finished_sketch();
         true
     }
 }
