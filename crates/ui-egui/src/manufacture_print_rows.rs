@@ -1137,7 +1137,9 @@ fn measure_now(app: &mut SolveApp, card: &mut Card) {
             } else {
                 tr!("ui.print_rows.measured", number = &number, size = &size)
             };
-            app.set_localized_status(text.to_string(), false);
+            let (how, also) = manufacture_print_list::ways(&v, &|mm| format_length(mm, &unit, PLACES));
+            let text: Vec<String> = [Some(text.to_string()), how, also].into_iter().flatten().collect();
+            app.set_localized_status(text.join(" "), false);
         }
         Err(e) => {
             measuring.faces.clear();
