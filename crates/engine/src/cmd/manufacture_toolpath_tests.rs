@@ -1371,7 +1371,7 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     // On it or a hair over, never into it. The measure may read .0051 low (twice the facets' slack,
     // 2 x (.00125 + the body's tolerance), and 1e-4 of arithmetic): the search stops within that of
     // the floor, then backs off by it.
-    assert!(low >= 17.8 - 1e-6 && low < 17.8 + 0.011, "{low}");
+    assert!((17.8 - 1e-6..17.8 + 0.011).contains(&low), "{low}");
 
     // A countersink for a floor: a .5 in counterbore whose floor is a cone from .5 in down to the
     // .266 in hole. Its rims come in pieces, and it still goes all the way round.
