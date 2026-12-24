@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{MoveKind, Setup, Stock, Toolpath};
 
 use cam_sim::Obstacle;
 use cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, conservative_erosion};
@@ -139,6 +139,11 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let Some(su) = m.setup(id) else { continue };
         let mut ops = Vec::new();
         for (_, t) in paths {
+            // A Manual NC entry (a stop, a note) runs with no tool and cuts nothing; `manual_note`
+            // says what it does.
+            if t.tool.is_empty() && t.moves.iter().all(|mv| matches!(mv.kind, MoveKind::Manual { .. })) {
+                continue;
+            }
             match m.tool(&t.tool) {
                 Some(tool) => {
                     if id == last {

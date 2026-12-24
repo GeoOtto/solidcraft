@@ -1812,3 +1812,14 @@ fn simulate_says_plainly_what_a_manual_nc_entry_does_instead_of_simulating_it() 
     assert!(manual_note(&entry(ManualAction::PassThrough { lines: vec!["M50".into()] })).is_some_and(|n| n.contains("typed lines")));
     assert!(manual_note(&entry(ManualAction::BreakCheck { tool: Some("em".into()), tolerance: 0.254 })).is_some_and(|n| n.contains("tool setter")));
 }
+
+/// An optional stop has no tool: Simulate and Post don't name one as missing in red.
+#[test]
+fn a_manual_nc_entry_is_never_said_to_use_a_missing_tool() {
+    let (mut s, setup) = too_deep_pocket();
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"});
+    run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}));
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(!r["alerts"].to_string().contains("not in the program") && !r["unchecked"].to_string().contains("not in the program"), "{r}");
+    assert!(r["warnings"].to_string().contains("the machine stops here"), "{r}");
+}
