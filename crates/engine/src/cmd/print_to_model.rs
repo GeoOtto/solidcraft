@@ -41,6 +41,8 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to
          STEP until a row is accepted. One undo step.",
     )];
 
+/// What the note of a size not found on the model says before [`NOT_OKD`].
+pub(super) const NOT_FOUND_WORDS: &str = "  not found on the model";
 /// What every note says until a person accepts its row.
 pub(crate) const NOT_OKD: &str = "(not OK'd)";
 
@@ -100,7 +102,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         let words = match feature.kind {
             FeatureKind::Note | FeatureKind::Finish => "",
             FeatureKind::Gdt => "  GD&T: point it at its face",
-            _ => "  not found on the model",
+            _ => NOT_FOUND_WORDS,
         };
         let text = with_words(&note_text(feature, inch), words);
         let size = size.filter(|m| !m.candidates.is_empty()).map(|m| print_size(s, feature, m));
@@ -388,7 +390,7 @@ impl PrintKey {
 
 /// Where a row's tolerance comes from: printed with it, else the title block's default for its
 /// decimal places as printed (the match picks that default by the places, never the model).
-fn tolerance_from(f: &Feature) -> Option<ToleranceFrom> {
+pub(super) fn tolerance_from(f: &Feature) -> Option<ToleranceFrom> {
     if f.upper.is_some() || f.lower.is_some() {
         Some(ToleranceFrom::Print)
     } else if f.default_applied {
