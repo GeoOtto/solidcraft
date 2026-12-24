@@ -1259,6 +1259,29 @@ fn a_pocket_clears_inside_a_picked_edge_loop() {
     assert!(found.contains("goes round the part itself"), "{found}");
 }
 
+/// From outside, with the bottom set below the floor inside a picked edge: an edge names no floor to
+/// cut into, so nothing is cut there and it says to raise the bottom, for a floor closed in by walls
+/// and for one open on three sides (Verify Vera on #749). At its floor each is cleared.
+#[test]
+fn from_outside_an_edge_whose_floor_is_over_the_bottom_is_left_out_and_said() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 15, "width": 50, "height": 15, "corner": [50, -5, 5], "operation": "cut", "targets": ["Part"]}));
+    for (y, floor) in [(10.0, 15.0), (0.0, 5.0)] {
+        let edge = level_edge_at(&s, y, floor);
+        for (bottom, cut) in [(floor, true), (floor - 2.0, false)] {
+            let mut kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [edge], "passes": passes(20.0, bottom)});
+            kind["optimal_load"] = json!(1.0);
+            kind["from_outside"] = json!(true);
+            let op = add_op(&mut s, &setup, kind);
+            let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+            let found = g["generated"][0]["findings"].to_string();
+            assert_eq!(found.contains("raise the bottom to that floor"), !cut, "edge at Y {y}, bottom {bottom}: {found}");
+            let low = moves_of(&mut s, &op).iter().any(|m| m.to[2] < 20.0 - 1e-6 && !matches!(m.kind, MoveKind::Section { .. }));
+            assert_eq!(low, cut, "edge at Y {y}, bottom {bottom}: {found}");
+        }
+    }
+}
+
 /// How many of `found` are notes holding `text`.
 fn notes(found: &[Finding], text: &str) -> usize {
     found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text: t, .. } if t.contains(text))).count()
