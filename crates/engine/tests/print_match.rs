@@ -2493,3 +2493,50 @@ fn a_chamfers_places_are_counted() {
     let r = row(&reply, 2);
     assert!(r["notes"].to_string().contains("the print calls out 3, the model has 4 chamfers"), "{r}");
 }
+
+/// The list says which rows were looked for on the model and which never are, and how many places
+/// the print calls out and the model has (George, 2026-12-24).
+#[test]
+fn the_list_says_what_was_looked_for() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[0, 0, 10], [60, 0, 10], [0, 40, 10], [60, 40, 10]], "distance": 1}));
+    let chamfer = |n: u64, leg: f64, deg: f64, count: Option<u64>| json!({"number": n, "page": 1, "kind": "chamfer", "value": leg, "places": 1, "degrees": deg, "count": count, "lines": ["AS DRAWN"]});
+    let callouts = json!([
+        chamfer(1, 1.0, 45.0, Some(4)),
+        chamfer(2, 1.0, 45.0, Some(3)),
+        chamfer(3, 1.0, 45.0, None),
+        chamfer(4, 1.0, 30.0, Some(4)),
+        {"number": 5, "page": 1, "kind": "note", "lines": ["HARDEN THIS FACE ONLY"]},
+    ]);
+    let params = json!({
+        "callouts": callouts,
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99998", "revision": "A"},
+        "print": {"file": "2-99998_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    let listed = run(&mut s, "print.rows", json!({}));
+    let rows = listed["prints"][0]["rows"].as_array().unwrap();
+    let said = |k: usize| (rows[k]["looked"].as_str().unwrap_or("-"), rows[k]["count"].as_u64(), rows[k]["places"].as_u64());
+    assert_eq!(said(0), ("found", Some(4), Some(4)), "{listed}");
+    assert_eq!(said(1), ("found", Some(3), Some(4)), "{listed}");
+    assert_eq!(said(2), ("found", Some(1), Some(4)), "{listed}");
+    assert_eq!(said(3), ("not_found", Some(4), None), "{listed}");
+    assert_eq!((said(4).0, rows[4]["kind"].as_str()), ("not_looked_for", Some("note")), "{listed}");
+    assert!(rows.iter().all(|r| r["makes_dimension"].is_null()), "a chamfer is kept as its note: {listed}");
+
+    // A chamfer row an older build put on the model, before chamfers were looked for.
+    let manufacture = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    manufacture.prints[0].rows[3].why = Some("nothing on the model matched it".into());
+    let listed = run(&mut s, "print.rows", json!({}));
+    assert_eq!(listed["prints"][0]["rows"][3]["looked"], "read_again", "{listed}");
+
+    // Accepted, it is an OK'd note, and still says how many places it has.
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    assert!(done["accepted"][0]["kept_as_note"].is_string(), "{done}");
+    let listed = run(&mut s, "print.rows", json!({}));
+    let first = &listed["prints"][0]["rows"][0];
+    assert_eq!((&first["state"], &first["places"]), (&json!("accepted"), &json!(4)), "{listed}");
+}

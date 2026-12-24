@@ -297,6 +297,20 @@ pub struct PrintRowListed {
     pub upper_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lower_mm: Option<f64>,
+    /// Whether the model was searched for it: `found` (see `sizes`), `not_found`, `not_looked_for`
+    /// (a note, a GD&T frame or a finish, which are never matched) or `read_again` (a chamfer read
+    /// by a build that didn't look for them). None for a row kept by an older build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looked: Option<String>,
+    /// What accepting it with a tolerance makes: a dimension on the model, else its OK'd note.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub makes_dimension: bool,
+    /// How many places the print calls out (1 when it gives no number).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// How many places of the model have the first of `sizes`: holes and chamfers only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub places: Option<u32>,
     /// `print`, `title_block` or `typed`, when it has a tolerance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tolerance_from: Option<String>,

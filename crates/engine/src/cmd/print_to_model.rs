@@ -96,7 +96,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let inch = list.units == PrintUnits::Inches;
     let mut off = |feature: &Feature, size: Option<&Matched>, why: &str| {
         let words = match feature.kind {
-            FeatureKind::Note => "",
+            FeatureKind::Note | FeatureKind::Finish => "",
             FeatureKind::Gdt => "  GD&T: point it at its face",
             _ => "  not found on the model",
         };
@@ -112,7 +112,8 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         let why = match (feature.kind, size) {
             (FeatureKind::Note, _) => Some("a note on the print, not a size"),
             (FeatureKind::Gdt, _) => Some("a GD&T frame: which face it controls is not read yet"),
-            (_, None) => Some("nothing on the model matched it"),
+            (FeatureKind::Finish, _) => Some("a surface finish, not a size"),
+            (_, None) => Some(not_found(feature.kind)),
             _ => None,
         };
         if let Some(why) = why {
@@ -121,7 +122,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let Some(matched) = size else { continue };
         let Some(best) = matched.candidates.first() else {
-            off(feature, Some(matched), "nothing on the model matched it");
+            off(feature, Some(matched), not_found(feature.kind));
             continue;
         };
         let at = match pointed_at(feature.number) {
@@ -325,6 +326,14 @@ fn print_size(f: &Feature, m: &Matched) -> PrintSize {
         .collect();
     PrintSize { kind, status: m.status.clone(), nominal: m.value_mm, upper, lower, count: f.count.max(1), candidates }
 }
+
+/// Why a size that was looked for is not on the model. A chamfer says so in its own words: builds
+/// before chamfers were looked for wrote the other ones, and that row has to be read again.
+fn not_found(kind: FeatureKind) -> &'static str {
+    if kind == FeatureKind::Chamfer { "no chamfer on the model matched it" } else { NOTHING_MATCHED }
+}
+
+pub(super) const NOTHING_MATCHED: &str = "nothing on the model matched it";
 
 fn face_of(v: &Value) -> Option<PrintFace> {
     Some(PrintFace {
