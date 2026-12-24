@@ -252,6 +252,10 @@ pub struct SetupUpdateParams {
     /// tool's own speeds or the built-in ones, marked so; a changed machine alone changes none.
     #[serde(default)]
     pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that keeps it read beside its window. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -355,6 +359,10 @@ pub struct OperationCreateParams {
     /// built-in ones, marked so.
     #[serde(default)]
     pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// With `feeds_folder`: values given in this call that nobody typed (a form's own starting
     /// steps), so the table may fill them too.
     #[serde(default)]
@@ -430,6 +438,10 @@ pub struct OperationUpdateParams {
     /// built-in ones, marked so.
     #[serde(default)]
     pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that saves the values it shows. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// With `feeds_folder`: values to take from the shop's table again, typed or not.
     #[serde(default)]
     pub fill: Vec<FillField>,
@@ -511,6 +523,21 @@ pub struct SetupUpdated {
     /// fit the operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feeds_kept: Vec<String>,
+    /// The later setups whose zero was taken from this one's and followed it (George, 2026-12-21:
+    /// "i would like it to follow").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followed: Vec<FollowedZero>,
+}
+
+/// A setup whose zero followed an earlier setup's zero it was taken from.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FollowedZero {
+    pub setup: String,
+    /// How far its zero moved, mm (0 when it could not follow).
+    pub by: f64,
+    /// Why it could not follow, in words; its zero then stayed where it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// The result of the operation commands that make or change one.
