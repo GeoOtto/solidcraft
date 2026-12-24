@@ -25,9 +25,9 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation,
-    OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed,
-    ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent,
+    HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole,
+    ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -444,7 +444,15 @@ pub struct OperationForm {
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
     pub chamfer_width: String,
+    /// The Width (mm) of a 2D chamfer saved before Width meant the extra past a modelled chamfer
+    /// (2026-12-22): saved with the same length, however typed, it keeps that meaning (cut as
+    /// before, red until checked); a new Width, or a modelled chamfer picked, gives the new one.
+    pub(crate) chamfer_width_saved_old: Option<f64>,
     pub tip_offset: String,
+    /// 2D chamfer: chamfer or round, and the stepped cut's cusp (mm), carried as read until the
+    /// form shows them (Fern).
+    pub chamfer_profile: EdgeProfile,
+    pub chamfer_cusp: f64,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
     /// size, and Climb or Conventional ([`BORE_DIRECTIONS`]).
     pub bore_pitch: String,
@@ -536,6 +544,8 @@ pub struct OperationForm {
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
     pub saved_passes: Option<Passes>,
+    /// The operation being edited, as it was saved: what [`keep_saved`] goes by.
+    pub as_saved: Option<AsSaved>,
     /// While the text's box is dragged in the view: where in the box it was grabbed (WCS X and
     /// Y from the start).
     pub drag_grab: Option<[f64; 2]>,
@@ -594,7 +604,7 @@ fn program_of(program: &Value) -> Manufacture {
 /// A unit typed into the box still counts (`15 in` is 381 mm/min).
 /// Shown to one decimal the way the shop reads a feed (George, 2026-12-07: "the rpms and
 /// feedrates can be rounded"); a box left as shown still saves the exact value (see [`exact`]).
-fn mm_per_min(doc: &Document, v: f64) -> String {
+pub(crate) fn mm_per_min(doc: &Document, v: f64) -> String {
     let unit = length_input::unit(doc);
     let scale = if unit == "in" { 25.4 } else { 1.0 };
     let text = trim_number((v / scale * 10.0).round() / 10.0);
@@ -602,7 +612,7 @@ fn mm_per_min(doc: &Document, v: f64) -> String {
 }
 
 /// A spindle speed shown whole, the way the shop reads it; saved exact when left as shown.
-fn shown_rpm(v: f64) -> String {
+pub(crate) fn shown_rpm(v: f64) -> String {
     remember("rpm", &trim_number(v.round()), v)
 }
 
@@ -757,7 +767,10 @@ impl OperationForm {
             contour_tabs: None,
             contour_entry: None,
             chamfer_width: len(0.5),
+            chamfer_width_saved_old: None,
             tip_offset: len(0.5),
+            chamfer_profile: EdgeProfile::Chamfer,
+            chamfer_cusp: DEFAULT_CHAMFER_CUSP,
             rest: false,
             serial: false,
             text: String::new(),
@@ -807,6 +820,7 @@ impl OperationForm {
             probe_angle: AngleSettings::default(),
             probe_print: Default::default(),
             saved_passes: None,
+            as_saved: None,
             drag_grab: None,
             ask_again: None,
             measured: false,
@@ -855,6 +869,7 @@ impl OperationForm {
         self.ramp_angle = deg(d.ramp_angle);
         self.finish_stepover = len(d.finish_stepover);
         self.tip_offset = len(d.chamfer_tip_offset);
+        self.chamfer_cusp = d.chamfer_cusp;
         self.dwell = trim_number(d.drill_dwell);
         self.rigid = d.rigid_tap;
         self.heavy_bite = usize::from(d.heavy_bite.min(1));
@@ -925,6 +940,7 @@ impl OperationForm {
         if form.kept_kind.is_none() && made_name(doc, p.tool(&o.tool), form.strategy, &o.name) {
             form.auto_name = o.name.clone();
         }
+        form.as_saved = serde_json::to_value(o).ok().map(|op| AsSaved { op, speeds: form.speeds_shown() });
         Some(form)
     }
 
@@ -1019,10 +1035,13 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset, .. } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, .. } => {
                 self.geometry = edges.clone();
                 self.chamfer_width = len(*width);
+                self.chamfer_width_saved_old = (!*past_model).then_some(*width);
                 self.tip_offset = len(*tip_offset);
+                self.chamfer_profile = *profile;
+                self.chamfer_cusp = *cusp;
             }
             Strategy::Drill { holes, cycle, chamfer } => {
                 self.geometry = holes.clone();
@@ -1330,7 +1349,8 @@ impl OperationForm {
         let len = |text: &str, label: String| -> Result<f64, String> {
             self.eval(doc, text, ValueKind::Length).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()))
         };
-        if self.strategy == StrategyChoice::Probe && !self.from_stock && self.geometry.is_empty() {
+        let alone = self.from_stock && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.found_on_stock());
+        if self.strategy == StrategyChoice::Probe && !alone && self.geometry.is_empty() {
             return Err(tr!("ui.cam_op_need_probe_target").to_string());
         }
         if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
@@ -1471,12 +1491,21 @@ impl OperationForm {
                 Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
-            StrategyChoice::Chamfer => Strategy::Chamfer2d {
-                edges: geometry,
-                width: len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?,
-                tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
-                leads: None,
-            },
+            StrategyChoice::Chamfer => {
+                let width = len(&self.chamfer_width, tr!("ui.cam_op_chamfer_width").to_string())?;
+                Strategy::Chamfer2d {
+                    // Saved before Width meant the extra past a modelled chamfer: kept so unless the
+                    // length itself changed (retyping it, in other units, or as the form shows it to six
+                    // places of an inch, is no change).
+                    past_model: self.chamfer_width_saved_old.is_none_or(|old| (old - width).abs() > SAME_WIDTH_MM),
+                    edges: geometry,
+                    width,
+                    tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
+                    leads: None,
+                    profile: self.chamfer_profile,
+                    cusp: self.chamfer_cusp,
+                }
+            }
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
             StrategyChoice::Drill => {
                 let peck = || len(&self.peck, tr!("ui.cam_op_peck").to_string());
@@ -1535,7 +1564,7 @@ impl OperationForm {
         };
         Ok(Probe {
             probe,
-            target: if self.from_stock { Vec::new() } else { target },
+            target,
             overtravel: len(&self.overtravel, tr!("ui.cam_op_overtravel"))?,
             feed: eval_feed(doc, &self.probe_feed)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_probe_feed"), reason = &e.to_string()))?,
@@ -1764,6 +1793,11 @@ impl OperationForm {
         offered.get(self.compensation).copied().unwrap_or_default()
     }
 
+    /// The speed and feed boxes as they read.
+    fn speeds_shown(&self) -> [String; 3] {
+        [self.spindle_rpm.clone(), self.cutting_feed.clone(), self.plunge_feed.clone()]
+    }
+
     /// The command and parameters OK runs: `cam.operation.create` for a new operation, else
     /// `cam.operation.update`.
     pub(crate) fn command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
@@ -1811,6 +1845,18 @@ impl OperationForm {
         {
             o.insert("name".into(), json!(name));
         }
+        if let Some(saved) = &self.as_saved {
+            keep_saved(&saved.op, &mut p);
+            // Speeds and feeds are shown rounder than they are saved, so these go by the text.
+            for ((key, was), now) in ["spindle_rpm", "cutting_feed", "plunge_feed"].into_iter().zip(&saved.speeds).zip(self.speeds_shown()) {
+                if *was == now
+                    && self.strategy != StrategyChoice::Probe
+                    && let (Some(v), Some(o)) = (saved.op.get(key), p.as_object_mut())
+                {
+                    o.insert(key.into(), v.clone());
+                }
+            }
+        }
         match &self.editing {
             Some(op) => {
                 if let Some(o) = p.as_object_mut() {
@@ -1825,6 +1871,44 @@ impl OperationForm {
                 Ok(("cam.operation.create", p))
             }
         }
+    }
+}
+
+/// An operation as the form was opened on it, and what its speed and feed boxes read then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AsSaved {
+    op: Value,
+    speeds: [String; 3],
+}
+
+/// Half of the last decimal place a length box shows (a millionth of an inch), in mm, and a hair.
+const SHOWN_TO: f64 = 1.3e-5;
+
+/// Puts back each number of `now` that is the saved one but for the box's rounding. Without it,
+/// opening a finished toolpath and changing nothing makes it all over again (ShopPC-01,
+/// 2026-12-23).
+fn keep_saved(saved: &Value, now: &mut Value) {
+    match (saved, now) {
+        (Value::Object(saved), Value::Object(now)) => {
+            for (key, v) in now.iter_mut() {
+                if let Some(was) = saved.get(key) {
+                    keep_saved(was, v);
+                }
+            }
+        }
+        (Value::Array(saved), Value::Array(now)) if saved.len() == now.len() => {
+            for (was, v) in saved.iter().zip(now.iter_mut()) {
+                keep_saved(was, v);
+            }
+        }
+        (Value::Number(was), now) => {
+            if let (Some(a), Some(b)) = (was.as_f64(), now.as_f64())
+                && (a - b).abs() <= SHOWN_TO
+            {
+                *now = Value::Number(was.clone());
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2633,13 +2717,20 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     }
 }
 
-/// A modelled chamfer's size into the form: its width (with a note saying so) and its angle,
-/// which [`chamfer_angle_off`] checks against the chosen tool.
+/// A modelled chamfer picked: Width becomes what is cut past it, 0 to cut it as modelled
+/// (George, 2026-12-22, like Fusion), with a note giving the modelled chamfer's own width; and
+/// its angle, which [`chamfer_angle_off`] checks against the chosen tool.
 fn take_chamfer_size(app: &SolveApp, form: &mut OperationForm, size: solidcraft_engine::cmd::manufacture_plane::ChamferFace) {
-    form.chamfer_width = length_input::shown(&app.session.doc, size.width);
+    form.chamfer_width = length_input::shown(&app.session.doc, 0.0);
+    form.chamfer_width_saved_old = None;
     form.modelled_chamfer_angle = Some(size.angle);
-    form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.chamfer_width).to_string());
+    let modelled = length_input::shown(&app.session.doc, size.width);
+    form.note = Some(tr!("ui.cam_op_chamfer_past_model", width = &modelled).to_string());
 }
+
+/// Two Width lengths closer than this (mm) are the same Width: above the form's own rounding
+/// (six places of the design's unit, 0.0000005 in = 0.0000127 mm), far below a width anyone types.
+const SAME_WIDTH_MM: f64 = 1e-4;
 
 /// Chamfer mill sides this far (radians) from the modelled chamfer's slope don't cut it as modelled.
 const CHAMFER_ANGLE_OFF: f64 = 0.5 * std::f64::consts::PI / 180.0;

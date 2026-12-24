@@ -14,7 +14,8 @@ use solidcraft_geom::{Mesh, UnitVec3};
 use super::measure_shape::{Shape, Slot, add_round, centre};
 use crate::params::bad;
 use crate::schema::inspect::{
-    MEASURE_ITEM_COUNT, MEASURE_MAX_ITEMS, MEASURE_TOO_MANY, MeasureKind, MeasureResult, Measured, MeasuredItems, Spacing, SpacingPattern,
+    MEASURE_ITEM_COUNT, MEASURE_MAX_ITEMS, MEASURE_TOO_MANY, MeasureKind, MeasureResult, Measured, MeasuredItems, MeasuredSetup, Spacing,
+    SpacingPattern,
 };
 use crate::{Result, Sel, Session};
 use solidcraft_kernel::api::record::brep::{Curve, Frame};
@@ -514,14 +515,10 @@ fn describe_as(s: &Session, st: &solidcraft_doc::ModelState, sel: &Sel, measure:
         // lie on it), its closest distance marked approximate where no exact solve takes it.
         // Hostile input: too many points, or points that are not finite, measure nothing.
         Sel::ToolpathPoint { .. } | Sel::ToolpathMove { .. } if !toolpath_sel_ok(sel) => None,
-        Sel::ToolpathPoint { operation, index, point } => Some(Item {
-            geo: Geo::Points(vec![*point]),
-            dir: None,
-            json: json!({"type": "toolpath_point", "operation": operation, "move": index, "position": point}),
-            shape: Shape::Point(*point),
-            slot: None,
-            exact: Some(Exact::Point(*point)),
-        }),
+        Sel::ToolpathPoint { operation, index, point } => {
+            let json = json!({"type": "toolpath_point", "operation": operation, "move": index, "position": point});
+            Some(Item { geo: Geo::Points(vec![*point]), dir: None, json, shape: Shape::Point(*point), slot: None, exact: Some(Exact::Point(*point)) })
+        }
         Sel::ToolpathMove { operation, index, points } => {
             let json = json!({"type": "toolpath_move", "operation": operation, "move": index, "length_mm": polyline_len(points)});
             match points.as_slice() {
@@ -1168,8 +1165,24 @@ pub(crate) fn measure_items(s: &Session, items: &Value) -> Result<Value> {
             None => bad(cmd, "an item can't be measured (pick vertices, edges, faces, bodies, sketch curves or profiles)"),
         })?);
     }
+    // With a toolpath picked, everything reads in one setup: the first toolpath pick's.
+    let setup = sels.iter().find_map(|x| match x {
+        Sel::ToolpathPoint { operation, .. } | Sel::ToolpathMove { operation, .. } => {
+            super::manufacture_toolpath::operation_setup_frame(s, operation)
+        }
+        _ => None,
+    });
+    if let Some((name, frame)) = &setup {
+        for item in &mut described {
+            if let Shape::Point(p) = item.shape {
+                item.json["setup"] = json!(name);
+                item.json["setup_position"] = json!(frame.seen_from_zero(p));
+            }
+        }
+    }
     let mut out =
         MeasuredItems { items: described.iter().map(|d| d.json.as_object().cloned().unwrap_or_default()).collect(), ..MeasuredItems::default() };
+    out.setup = setup.map(|(name, f)| MeasuredSetup { name, turned: !f.along_design_axes(), x: f.x, y: f.y, z: f.z });
     if described.len() > 2 {
         out.spacing = Some(spacing(cmd, &described)?);
     }
@@ -1327,6 +1340,18 @@ pub(crate) fn measure_items(s: &Session, items: &Value) -> Result<Value> {
         }
     }
     serde_json::to_value(MeasureResult { measured: Measured::Items(Box::new(out)), param_warnings: Vec::new() }).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// The way from `a` to `b` along X, then Y, then Z, as its four corners: along the axes of the
+/// setup `result` (what [`measure_items`] gave) reads in, or the design's without one.
+pub fn axis_path(result: &Value, a: Vec3, b: Vec3) -> [Vec3; 4] {
+    let axis = |k: &str| serde_json::from_value::<[f64; 3]>(result["setup"][k].clone()).ok();
+    let (Some(x), Some(y), Some(z)) = (axis("x"), axis("y"), axis("z")) else {
+        return [a, Vec3::new(b.x, a.y, a.z), Vec3::new(b.x, b.y, a.z), b];
+    };
+    let from_a = super::manufacture_toolpath::Frame { origin: a.into(), x, y, z };
+    let [dx, dy, _] = from_a.point_in(b.into());
+    [a, from_a.point_out([dx, 0.0, 0.0]).into(), from_a.point_out([dx, dy, 0.0]).into(), b]
 }
 
 impl MeasuredItems {
