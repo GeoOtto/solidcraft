@@ -1871,6 +1871,7 @@ fn a_setup_whose_stock_is_off_has_a_mark_that_opens_the_list() {
     use crate::scenario::{clear_handles, handle_at};
     let mut h = Harness::new();
     h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
     h.app.run("document.units", json!({"units": "in"})).unwrap();
     h.app.run("solid.box", json!({"length": 12, "width": 4, "height": 1, "body_name": "Part"})).unwrap();
     let feature = json!(h.app.session.doc.features.last().unwrap().id);
