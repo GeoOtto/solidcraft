@@ -37,7 +37,7 @@ pub(crate) fn land_fast(moves: &mut Vec<Move>, radius: f64, corner: f64, plunge:
     }
     let mut out: Vec<Move> = Vec::with_capacity(moves.len());
     // What was fed along so far: from, to, and the higher end's height.
-    let mut cut: Vec<([f64; 2], [f64; 2], f64)> = Vec::new();
+    let mut cut: Vec<Fed> = Vec::new();
     let mut at: Option<[f64; 3]> = None;
     for m in std::mem::take(moves) {
         if m.kind.is_marker() {
@@ -57,37 +57,126 @@ pub(crate) fn land_fast(moves: &mut Vec<Move>, radius: f64, corner: f64, plunge:
                 out.push(Move { to: [to[0], to[1], above], feed: fast, ..m.clone() });
             }
         }
-        match &m.kind {
-            MoveKind::Linear => cut.push(([p[0], p[1]], [to[0], to[1]], p[2].max(to[2]))),
-            MoveKind::Arc { center, normal, ccw } if normal[0] == 0.0 && normal[1] == 0.0 => {
-                let c = [center[0], center[1]];
-                let r = (p[0] - c[0]).det_hypot(p[1] - c[1]);
-                let from = (p[1] - c[1]).det_atan2(p[0] - c[0]);
-                let way = if *ccw == (normal[2] > 0.0) { 1.0 } else { -1.0 };
-                let turn = std::f64::consts::TAU;
-                let mut sweep = (way * ((to[1] - c[1]).det_atan2(to[0] - c[0]) - from)).rem_euclid(turn);
-                if sweep < 1e-9 {
-                    sweep = turn;
-                }
-                let n = (sweep * r / (CHORD * radius)).ceil().clamp(1.0, 1e4) as usize;
-                let on = |k: usize| {
-                    let a = from + way * sweep * k as f64 / n as f64;
-                    [c[0] + r * a.det_cos(), c[1] + r * a.det_sin()]
-                };
-                let high = p[2].max(to[2]);
-                cut.extend((0..n).map(|k| (on(k), on(k + 1), high)));
-            }
-            _ => {}
-        }
+        feed_along(&m.kind, p, to, radius, &mut cut);
         out.push(m);
     }
     *moves = out;
     Ok(())
 }
 
+/// A straight stretch fed along: from, to, and the higher end's height.
+type Fed = ([f64; 2], [f64; 2], f64);
+
+/// Adds the feed move of `kind` from `p` to `to` to `cut`, an arc in chords.
+fn feed_along(kind: &MoveKind, p: [f64; 3], to: [f64; 3], radius: f64, cut: &mut Vec<Fed>) {
+    match kind {
+        MoveKind::Linear => cut.push(([p[0], p[1]], [to[0], to[1]], p[2].max(to[2]))),
+        MoveKind::Arc { center, normal, ccw } if normal[0] == 0.0 && normal[1] == 0.0 => {
+            let c = [center[0], center[1]];
+            let r = (p[0] - c[0]).det_hypot(p[1] - c[1]);
+            let from = (p[1] - c[1]).det_atan2(p[0] - c[0]);
+            let way = if *ccw == (normal[2] > 0.0) { 1.0 } else { -1.0 };
+            let turn = std::f64::consts::TAU;
+            let mut sweep = (way * ((to[1] - c[1]).det_atan2(to[0] - c[0]) - from)).rem_euclid(turn);
+            if sweep < 1e-9 {
+                sweep = turn;
+            }
+            let n = (sweep * r / (CHORD * radius)).ceil().clamp(1.0, 1e4) as usize;
+            let on = |k: usize| {
+                let a = from + way * sweep * k as f64 / n as f64;
+                [c[0] + r * a.det_cos(), c[1] + r * a.det_sin()]
+            };
+            let high = p[2].max(to[2]);
+            cut.extend((0..n).map(|k| (on(k), on(k + 1), high)));
+        }
+        _ => {}
+    }
+}
+
+/// The rings of points looked at under the tool, as shares of its radius, and the points on each. The
+/// outer one stands in from the edge: stock the tool only grazes on its way down is no hit.
+const RINGS: [(f64, usize); 3] = [(0.0, 1), (0.45, 6), (0.8, 12)];
+
+/// With this many of the points of [`RINGS`] on stock, the tool is on stock.
+const HITS: usize = 5;
+
+/// Stock no higher than this over the tip (mm) is a floor's skin, not a bite.
+const SKIN: f64 = 0.25;
+
+/// The worst place the tool comes straight down into stock ([`into_stock`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct IntoStock {
+    /// The bottom of the way down.
+    pub at: [f64; 3],
+    /// How high stock stood over it (mm).
+    pub depth: f64,
+}
+
+/// The worst way straight down in `moves` that ends in stock neither they nor an operation before
+/// had cut. It is read from the moves alone, knowing nothing of why the tool came down there, so
+/// it names a start let into stock by any fault. `stock(z)` is the stock standing from `z` up before
+/// `moves` (`None`, not known: all of it stands), and `top` its highest point.
+pub(crate) fn into_stock(
+    moves: &[Move],
+    radius: f64,
+    top: f64,
+    stock: &dyn Fn(f64) -> Option<Vec<solidcraft_math::Region2>>,
+    stop: Stop,
+) -> Result<Option<IntoStock>, ToolpathError> {
+    let mut worst: Option<IntoStock> = None;
+    if !(radius > 0.0 && radius.is_finite() && top.is_finite()) {
+        return Ok(worst);
+    }
+    let mut cut: Vec<Fed> = Vec::new();
+    // The stock at the height last asked for: starts come level by level.
+    let mut held: Option<(f64, Option<Vec<solidcraft_math::Region2>>)> = None;
+    let mut at: Option<[f64; 3]> = None;
+    let mut coming = moves.iter().filter(|m| !m.kind.is_marker()).peekable();
+    while let Some(m) = coming.next() {
+        let to = m.to;
+        let Some(p) = at.replace(to) else { continue };
+        let straight = |a: [f64; 3], b: [f64; 3]| a[0] == b[0] && a[1] == b[1] && b[2] < a[2];
+        // A way down in several moves is looked at where it ends.
+        let ends = !coming.peek().is_some_and(|n| straight(to, n.to));
+        if straight(p, to) && ends && to[2] < top - SKIN {
+            stop.check()?;
+            let near: Vec<&Fed> = cut.iter().filter(|(a, b, high)| *high < top && apart([to[0], to[1]], *a, *b) <= 2.0 * radius).collect();
+            // The points of the tool's end with stock over them, and how high it stands.
+            let mut on: Vec<([f64; 2], f64)> = Vec::new();
+            for (share, n) in RINGS {
+                for k in 0..n {
+                    let turn = std::f64::consts::TAU * k as f64 / n as f64;
+                    let q = [to[0] + share * radius * turn.det_cos(), to[1] + share * radius * turn.det_sin()];
+                    let stands = near.iter().filter(|(a, b, _)| apart(q, *a, *b) <= radius).fold(top, |least, (_, _, high)| least.min(*high));
+                    if stands > to[2] + SKIN {
+                        on.push((q, stands - to[2]));
+                    }
+                }
+            }
+            if on.len() >= HITS {
+                if held.as_ref().is_none_or(|(z, _)| *z != to[2]) {
+                    held = Some((to[2], stock(to[2] + SKIN)));
+                }
+                if let Some((_, Some(standing))) = &held {
+                    on.retain(|(q, _)| {
+                        let q = solidcraft_math::Vec2::new(q[0], q[1]);
+                        standing.iter().any(|g| g.outer.contains(q) && !g.holes.iter().any(|h| h.contains(q)))
+                    });
+                }
+                let depth = on.iter().fold(0.0, |most: f64, (_, d)| most.max(*d));
+                if on.len() >= HITS && worst.is_none_or(|w| depth > w.depth) {
+                    worst = Some(IntoStock { at: to, depth });
+                }
+            }
+        }
+        feed_along(&m.kind, p, to, radius, &mut cut);
+    }
+    Ok(worst)
+}
+
 /// Whether every square of `side` under the tool of `radius` over `at` lies within `reach` of one
 /// of the moves `cut` no higher than `at`.
-fn covered(cut: &[([f64; 2], [f64; 2], f64)], at: [f64; 3], radius: f64, side: f64, reach: f64) -> bool {
+fn covered(cut: &[Fed], at: [f64; 3], radius: f64, side: f64, reach: f64) -> bool {
     let near: Vec<([f64; 2], [f64; 2])> = cut
         .iter()
         .filter(|(a, b, high)| *high <= at[2] + LEVEL && apart([at[0], at[1]], *a, *b) <= radius + reach)
@@ -122,6 +211,14 @@ mod tests {
 
     /// Three passes 4 mm apart at Z -5 with a 10 mm tool, then up, over and down at `x`, `y` to -5.
     fn landed(x: f64, y: f64, corner: f64) -> Vec<Move> {
+        let mut moves = landed_all(x, y);
+        let n = moves.len();
+        land_fast(&mut moves, 5.0, corner, 100.0, 1500.0, Stop::NEVER).unwrap();
+        moves.split_off(n - 1)
+    }
+
+    /// [`landed`], all of it, before the way down is made fast.
+    fn landed_all(x: f64, y: f64) -> Vec<Move> {
         let mut moves = vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, -5.0], 100.0)];
         for (k, y) in [0.0, 4.0, 8.0].into_iter().enumerate() {
             let (a, b) = if k % 2 == 0 { (0.0, 40.0) } else { (40.0, 0.0) };
@@ -131,9 +228,7 @@ mod tests {
         moves.push(mv(MoveKind::Rapid, [40.0, 8.0, 10.0], 0.0));
         moves.push(mv(MoveKind::Rapid, [x, y, 10.0], 0.0));
         moves.push(mv(MoveKind::Linear, [x, y, -5.0], 100.0));
-        let n = moves.len();
-        land_fast(&mut moves, 5.0, corner, 100.0, 1500.0, Stop::NEVER).unwrap();
-        moves.split_off(n - 1)
+        moves
     }
 
     /// Down at the link feed to the landing over a column cut to its rim, and only there.
@@ -164,5 +259,28 @@ mod tests {
         let before = moves.clone();
         land_fast(&mut moves, 5.0, 0.0, 100.0, 1500.0, Stop::NEVER).unwrap();
         assert_eq!(moves, before);
+    }
+
+    /// A straight way down onto a pass is no hit; one onto what the passes left is, as deep as the stock over
+    /// it, unless the stock is known to be gone from there.
+    #[test]
+    fn a_way_down_into_stock_is_found() {
+        let (z, r) = (-5.0, 5.0);
+        let known = |hits: bool| {
+            move |_: f64| {
+                let b = if hits { 100.0 } else { 9.0 };
+                let c = [[-9.0, -9.0], [b, -9.0], [b, b], [-9.0, b]].map(|p| solidcraft_math::Vec2::new(p[0], p[1]));
+                let segs = (0..4).map(|k| solidcraft_math::Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
+                Some(vec![solidcraft_math::Region2 { outer: solidcraft_math::Loop2 { segs }, holes: Vec::new() }])
+            }
+        };
+        // The first way down, into the block's corner, is a hit of its own: left out here.
+        let after = |x: f64, y: f64| landed_all(x, y).split_off(1);
+        let found = |x: f64, y: f64, hits: bool| into_stock(&after(x, y), r, 0.0, &known(hits), Stop::NEVER).unwrap();
+        assert_eq!(found(20.0, 4.0, true), None);
+        let hit = found(20.0, 30.0, true).unwrap();
+        assert!(hit.at == [20.0, 30.0, z] && hit.depth == 5.0, "{hit:?}");
+        assert_eq!(found(20.0, 30.0, false), None);
+        assert!(into_stock(&after(20.0, 30.0), r, 0.0, &|_| None, Stop::NEVER).unwrap().is_some());
     }
 }

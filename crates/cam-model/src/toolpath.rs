@@ -195,6 +195,10 @@ pub enum FindingKind {
     /// tool stays in such stock for `length` without a break (mm). Named once an operation. The
     /// cut is made all the same, so it is red.
     StockNotRoughed { depth: f64, length: f64 },
+    /// A roughing's tool comes straight down into stock nothing has cut, `depth` (mm) of it, though
+    /// it was to ramp in: the worst such place of the operation. It is cut all the same, so it is
+    /// red.
+    StraightIntoStock { depth: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -368,6 +372,7 @@ impl FindingKind {
             | Self::HoleNotOpen { .. }
             | Self::DeeperThanFlutes { .. }
             | Self::StockNotRoughed { .. }
+            | Self::StraightIntoStock { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
             | Self::DrillsIntoFixture { .. }

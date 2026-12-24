@@ -4940,6 +4940,7 @@ pub fn clear_level_air<K: Regions>(
     air: Option<&[Region2]>,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     clear_level_kept(kernel, area, material, cutter, z, ae, feeds, entry, style, stop, progress, spread, air, &Kept::default())
+        .map(|c| (c.moves, c.findings))
 }
 
 /// The passes worked out for the levels of one operation: on a part with upright walls one level
@@ -5056,7 +5057,7 @@ pub fn clear_level_kept<K: Regions>(
     spread: Option<Spread<'_>>,
     air: Option<&[Region2]>,
     kept: &Kept,
-) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+) -> Result<Cleared, ToolpathError> {
     let r = cutter.radius;
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
@@ -5141,9 +5142,43 @@ pub fn clear_level_kept<K: Regions>(
         Area::Floor(_) => std::sync::Arc::new(work()?),
     };
     progress(PLAN_SHARE);
-    let made = cut_worked(kernel, &worked, cutter, &passes, &[z], ae, feeds, stop)?;
+    let (moves, findings) = cut_worked(kernel, &worked, cutter, &passes, &[z], ae, feeds, stop)?;
+    let uncut = match area {
+        Area::ToolCentre(t) => left_uncut(kernel, t, &worked.plan, r),
+        Area::Floor(_) => Vec::new(),
+    };
     progress(1.0);
-    Ok(made)
+    Ok(Cleared { moves, findings, uncut })
+}
+
+/// One level cleared ([`clear_level_kept`]).
+pub struct Cleared {
+    pub moves: Vec<Move>,
+    pub findings: Vec<Finding>,
+    /// The places of the area given (the tool's centre) where stock is left standing at this level
+    /// all the same: nothing may come down there from above as if it were cut ([`left_uncut`]).
+    pub uncut: Vec<Region2>,
+}
+
+/// Where in `area` (the tool's centre) `plan` leaves stock standing: the pieces with no way in,
+/// the floor the fronts did not reach, and the tool's width round a post. Every such place is in
+/// the findings too; this is for the levels above, which count what a level cut as open air.
+fn left_uncut<K: Regions>(kernel: &K, area: &[Region2], plan: &Plan, r: f64) -> Vec<Region2> {
+    let mut left: Vec<Region2> =
+        plan.no_entry.iter().filter_map(|n| crate::rough3d::piece_at(area, n.at)).filter_map(|k| area.get(k).cloned()).collect();
+    for piece in &plan.pieces {
+        if piece.unreached.is_some() {
+            let whole = std::slice::from_ref(&piece.region);
+            let swept = piece.fronts.last().filter(|_| !piece.blended).map(|f| crate::remaining::combine(kernel, whole, &f.region, BoolOp::Cut));
+            match swept {
+                Some(Ok(rest)) => left.extend(rest),
+                // No fronts, or not known what they swept: none of it counts as cut.
+                _ => left.push(piece.region.clone()),
+            }
+        }
+        left.extend(piece.fronts.iter().filter_map(|f| f.post).map(|(Post::Standing(p) | Post::Unmeasured(p))| disk(p, r)));
+    }
+    left
 }
 
 /// Up and down over `p` to `z_above`, the floor of the level above: fast where the level before was
