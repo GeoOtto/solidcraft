@@ -973,6 +973,10 @@ pub struct GpuScene {
     pub ghost: Vec<u8>,
     /// Translucent triangles drawn through everything (a cut's tool body).
     pub xray: Vec<u8>,
+    /// Translucent triangles drawn through everything where they face the eye (outward-wound),
+    /// under the lines on top: one light layer over the model however the view turns, with
+    /// nothing sorted (a CAM setup's stock). Never cut away by a section.
+    pub skin: Vec<u8>,
     /// Lines drawn first, under everything (the ground grid: the model hides it, it never
     /// hides the model).
     pub under: Vec<u8>,
@@ -1529,6 +1533,10 @@ impl GpuScene {
         }
         self.xray.extend_from_slice(&c.0.to_le_bytes());
         self.xray.extend_from_slice(&NO_VALUE.to_le_bytes());
+    }
+    /// A vertex of a see-through skin's triangle (see [`GpuScene::skin`]).
+    pub fn skin_tri(&mut self, p: [f32; 3], n: [f32; 3], c: PaletteIndex) {
+        push_tri(&mut self.skin, p, n, c, NO_VALUE);
     }
     /// A line under everything (see [`GpuScene::under`]).
     pub fn under_line(&mut self, a: [f32; 3], b: [f32; 3], c: PaletteIndex, width: f32) {
@@ -2785,6 +2793,7 @@ struct Batches {
     ink: Option<Batch>,
     ghost: Option<Batch>,
     xray: Option<Batch>,
+    skin: Option<Batch>,
     under: Option<Batch>,
     guide_trans: Option<Batch>,
     guide_lines: Option<Batch>,
@@ -3086,6 +3095,7 @@ impl Batches {
             self.ink = own("sc_ink", &sc.ink, LINE_SIZE);
             self.ghost = own("sc_ghost", &sc.ghost, TRI_SIZE);
             self.xray = own("sc_xray", &sc.xray, TRI_SIZE);
+            self.skin = own("sc_skin", &sc.skin, TRI_SIZE);
             self.under = own("sc_under", &sc.under, LINE_SIZE);
             self.guide_trans = own("sc_guide_trans", &sc.guide_trans, TRI_SIZE);
             self.guide_lines = own("sc_guide_lines", &sc.guide_lines, LINE_SIZE);
@@ -3768,6 +3778,8 @@ pub struct Renderer {
     glass_near: wgpu::RenderPipeline,
     ghost: wgpu::RenderPipeline,
     xray: wgpu::RenderPipeline,
+    /// The faces toward the eye of [`GpuScene::skin`], through everything.
+    skin: wgpu::RenderPipeline,
     /// A preview's opaque faces again, over the x-ray highlights, where they are nearest (depth
     /// test ≤ against their own depth, no depth write).
     preview_over: wgpu::RenderPipeline,
@@ -4448,9 +4460,10 @@ impl Renderer {
             })
         };
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
-        let see_through_depth = || split_push(pushed(wgpu::CompareFunction::LessEqual, false, SEE_THROUGH_BIAS));
-        let glass = |label: &str, cull: wgpu::Face| {
-            let (ds, push) = see_through_depth();
+        let see_through_depth = || pushed(wgpu::CompareFunction::LessEqual, false, SEE_THROUGH_BIAS);
+        // See-through triangles of one side only (the other, `cull`, left out).
+        let one_side = |label: &str, fs: &str, cull: wgpu::Face, ds: Option<wgpu::DepthStencilState>| {
+            let (ds, push) = split_push(ds);
             let push = face_push(push);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -4466,7 +4479,7 @@ impl Renderer {
                 multisample: wgpu::MultisampleState { count: t.samples.max(1), mask: !0, alpha_to_coverage_enabled: false },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs_tri"),
+                    entry_point: Some(fs),
                     targets: &[Some(wgpu::ColorTargetState { format: t.format, blend: alpha, write_mask: wgpu::ColorWrites::ALL })],
                     compilation_options: Default::default(),
                 }),
@@ -4477,7 +4490,7 @@ impl Renderer {
         // See-through instanced meshes: blended, depth tested, not written; `cull` for glass.
         let placed_see_through = [Some(shared_layout()), Some(instance_layout())];
         let see_through = |label: &str, source: TriSource, cull: Option<wgpu::Face>| {
-            let (ds, push) = see_through_depth();
+            let (ds, push) = split_push(see_through_depth());
             let push = face_push(push);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -4810,10 +4823,11 @@ impl Renderer {
                 pipeline("sc_tris_hl", "vs_tri", "fs_tri", tri_layout(), highlight_depth(t.depth), alpha),
                 pipeline("sc_trans", "vs_tri", "fs_tri", tri_layout(), depth(wgpu::CompareFunction::LessEqual, false), alpha),
                 pipeline("sc_faded", "vs_tri", "fs_tri", tri_layout(), pushed(wgpu::CompareFunction::LessEqual, false, SEE_THROUGH_BIAS), alpha),
-                glass("sc_glass_far", wgpu::Face::Front),
-                glass("sc_glass_near", wgpu::Face::Back),
+                one_side("sc_glass_far", "fs_tri", wgpu::Face::Front, see_through_depth()),
+                one_side("sc_glass_near", "fs_tri", wgpu::Face::Back, see_through_depth()),
                 pipeline("sc_ghost", "vs_tri", "fs_tri", tri_layout(), pushed(wgpu::CompareFunction::LessEqual, false, GHOST_BIAS), alpha),
                 pipeline("sc_xray", "vs_tri", "fs_tri", tri_layout(), depth(wgpu::CompareFunction::Always, false), alpha),
+                one_side("sc_skin", "fs_tri_all", wgpu::Face::Back, depth(wgpu::CompareFunction::Always, false)),
                 see_through_instanced(TriSource::Instanced, ""),
                 solid("sc_tris_hl_instanced", "fs_tri", None, highlight_depth(t.depth), TriSource::Instanced),
                 solid("sc_tris_hl_planned", "fs_tri", None, highlight_depth(t.depth), TriSource::Planned),
@@ -4921,6 +4935,7 @@ impl Renderer {
                 glass_near,
                 ghost,
                 xray,
+                skin,
                 (glass_far_smooth, glass_near_smooth, trans_smooth),
                 tri_hl_instanced,
                 tri_hl_planned,
@@ -5063,6 +5078,7 @@ impl Renderer {
                 glass_near,
                 ghost,
                 xray,
+                skin,
                 preview_over,
                 line,
                 line_hidden,
@@ -6538,6 +6554,7 @@ impl Renderer {
         pass.set_bind_group(0, scene_bind(pv, &res.bind), &[]);
         tris(pass, &res.xray, &pv.xray);
         pass.set_bind_group(0, scene_bind(m, &res.bind), &[]);
+        tris(pass, &res.skin, &m.skin);
         lines(pass, &res.overlay, &m.overlays);
         if let Some(mv) = moving {
             pass.set_bind_group(0, scene_bind(mv, &res.moving_bind), &[]);
@@ -8795,6 +8812,46 @@ mod glass_tests {
             assert_eq!(over, Some(preview_alone), "the preview covers the pick it grows from ({at})");
             assert_ne!(covered[0], covered[1], "a body in front of both still shows the pick through it ({at})");
             assert_ne!(no_preview[0], no_preview[1], "with no preview the pick shows as before ({at})");
+        }
+    }
+
+    /// A see-through skin (a CAM setup's stock) shows through a body in front of it, only where it
+    /// faces the eye, and never over a line on top. Skipped without a GPU.
+    #[test]
+    fn a_skin_shows_through_a_body_only_where_it_faces_the_eye() {
+        let square = |sc: &mut GpuScene, z: f32, up: bool, skin: bool| {
+            let c = sc.color(if skin { [255, 200, 0, 90] } else { [128, 128, 128, 255] });
+            let at = |x: f32, y: f32| [x, y, z];
+            for [a, b, d] in [[at(-9.0, -9.0), at(9.0, -9.0), at(9.0, 9.0)], [at(-9.0, -9.0), at(9.0, 9.0), at(-9.0, 9.0)]] {
+                for p in if up { [a, b, d] } else { [a, d, b] } {
+                    let n = [0.0, 0.0, if up { 1.0 } else { -1.0 }];
+                    if skin { sc.skin_tri(p, n, c) } else { sc.tri(p, n, c) }
+                }
+            }
+        };
+        for oit in [false, true] {
+            // A body at z 10 (the eye looks down from +z), and under it the skin's sides.
+            let pixel = |sides: &[bool], line: bool| {
+                let mut sc = GpuScene::default();
+                square(&mut sc, 10.0, true, false);
+                for &up in sides {
+                    square(&mut sc, 0.0, up, true);
+                }
+                if line {
+                    let c = sc.color([0, 0, 255, 255]);
+                    sc.line([-9.0, 0.0, -5.0], [9.0, 0.0, -5.0], c, 8.0, true);
+                }
+                middle_pixel_with_layers(wgpu::TextureFormat::Rgba8Unorm, None, sc, GpuScene::default(), [None, None], oit, 1, [0.0; 4])
+            };
+            let Some(body) = pixel(&[], false) else {
+                crate::test_env::skip_unless_required(crate::test_env::required(), &"no GPU adapter");
+                return;
+            };
+            assert_eq!(pixel(&[false], false), Some(body), "the side away from the eye is left out (oit {oit})");
+            let near = pixel(&[true], false);
+            assert_ne!(near, Some(body), "the side toward the eye shows through the body (oit {oit})");
+            assert_eq!(pixel(&[false, true], false), near, "one layer, never a stack of both sides (oit {oit})");
+            assert_eq!(pixel(&[true], true), pixel(&[], true), "a line on top stays clear of it (oit {oit})");
         }
     }
 
