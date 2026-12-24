@@ -2273,6 +2273,7 @@ fn geometry(
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
             let depth = passes.bottom + passes.axial_stock_to_leave;
             let mut stays = false;
+            let mut floors_cut_into = 0;
             let mut edges_left: Vec<String> = Vec::new();
             for reference in faces {
                 if names_edge(st, bodies, reference) {
@@ -2321,7 +2322,12 @@ fn geometry(
                                 under / MM_PER_INCH
                             );
                             read_notes.push(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: b.name.clone(), why } });
+                            floors_cut_into += 1;
                         }
+                        let sides = |r: &Region2| match sides(r) {
+                            FloorSides::Open if into.is_some() => FloorSides::CutInto,
+                            sides => sides,
+                        };
                         stays |= from_outside && over && regions.iter().any(|r| walls_beside(frame, b, i, r));
                         g.floor_heights.extend(regions.iter().map(|_| z.filter(|_| into.is_none())));
                         g.floors.extend(regions.iter().map(sides));
@@ -2378,7 +2384,7 @@ fn geometry(
             // body as its stack of prisms (a superset of it); the strategy keeps off the slabs
             // its levels reach.
             // A floor with open sides is run off them up to the same prisms.
-            let open = g.floors.contains(&FloorSides::Open);
+            let open = g.floors.iter().any(|f| f.run_off());
             if (from_outside || open) && !faces.is_empty() {
                 let instead = match open {
                     true => "so its open sides were cut as walls",
@@ -2398,9 +2404,10 @@ fn geometry(
                         Err(e) => read_notes.push(not_kept(name, format!("{name}'s shape could not be read ({e}), {instead}"))),
                     }
                 }
-                // Nothing to say where the part stands: no floor is run off its open sides.
-                if read_notes.iter().any(|f| matches!(f.kind, FindingKind::PartNotKept { .. })) {
-                    for f in g.floors.iter_mut().filter(|f| **f == FloorSides::Open) {
+                // Nothing to say where the part stands: no floor is run off its open sides. A floor
+                // cut into on purpose is said the same way, but the part was read.
+                if read_notes.iter().filter(|f| matches!(f.kind, FindingKind::PartNotKept { .. })).count() > floors_cut_into {
+                    for f in g.floors.iter_mut().filter(|f| f.run_off()) {
                         *f = FloorSides::Closed;
                     }
                 }
