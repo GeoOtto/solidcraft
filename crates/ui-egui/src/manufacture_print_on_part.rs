@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use cad_values::{Loop2, Vec2};
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::print_progress::PrintStep;
 use solidcraft_engine::doc::canvas::{Canvas, CanvasCorners};
 use solidcraft_engine::doc::manufacture_print::PrintRecord;
 use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
@@ -222,15 +223,19 @@ fn start(app: &mut SolveApp, plane: u64, pdf: String) {
         Err(e) => return app.set_status(e.to_string(), true),
     };
     let (tx, done) = std::sync::mpsc::channel();
+    let progress = manufacture_print_rows::start_work(PrintStep::Laying);
     let started = std::thread::Builder::new().name("print-on-part".into()).spawn(move || {
-        let _ = tx.send(solidcraft_engine::cmd::print_lay_ahead(input));
+        let _ = tx.send(progress.run(|| solidcraft_engine::cmd::print_lay_ahead(input)));
     });
     match started {
         Ok(_) => {
             app.set_localized_status(tr!("ui.print_on_part.laying").to_string(), false);
             LAYING.with(|l| *l.borrow_mut() = Some(Laying { document: app.session.document_id.clone(), plane, pdf, done }));
         }
-        Err(e) => app.set_status(e.to_string(), true),
+        Err(e) => {
+            manufacture_print_rows::end_work();
+            app.set_status(e.to_string(), true);
+        }
     }
 }
 
@@ -250,6 +255,9 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
         l.take().map(|k| (k, answer))
     });
     let Some((was, answer)) = done else { return };
+    if manufacture_print_rows::end_work_stopped(app) {
+        return;
+    }
     if was.document != app.session.document_id {
         return;
     }

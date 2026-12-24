@@ -261,6 +261,7 @@ mod desktop {
     use solidcraft_io::print_views::{FoundView, Left, ModelView, Side, look_for_views, stated_scales, toward_reader};
     use solidcraft_kernel::hlr::{self, Visibility};
 
+    use super::super::print_progress::{self, PRINT_STOPPED};
     use super::*;
 
     /// Most pages looked through for views, and most bodies and edges a side is drawn from.
@@ -377,8 +378,14 @@ mod desktop {
         }
         let text = solidcraft_io::print_read::read_print_text(&bytes).map_err(|e| e.to_string())?;
         let bodies: Vec<_> = input.state.bodies.iter().filter(|b| input.bodies.contains(&b.name)).map(|b| &b.body).collect();
+        // Told to this thread's progress, and asked by the threads the sides are drawn on too.
+        let told = print_progress::current();
+        let stop = || told.as_ref().is_some_and(|p| p.stopped());
         let started = std::time::Instant::now();
-        let seen = model_views_of(&bodies, &Side::ALL, &|| started.elapsed() > HLR_TIME);
+        let seen = model_views_of(&bodies, &Side::ALL, &|| stop() || started.elapsed() > HLR_TIME);
+        if stop() {
+            return Err(PRINT_STOPPED.into());
+        }
         let mut out = Made { ready: Vec::new(), left: Vec::new() };
         // Matched by every edge, hidden ones and all, a casting's views come out too unlike the print
         // to find, so it is said.
@@ -390,6 +397,9 @@ mod desktop {
             out.left.push(format!("only the first {MAX_PAGES} pages were looked at"));
         }
         for page in text.pages.iter().take(MAX_PAGES) {
+            if stop() {
+                return Err(PRINT_STOPPED.into());
+            }
             let n = page.number;
             let lines = match read_page_lines(&bytes, n) {
                 Ok(l) => l,
@@ -407,7 +417,10 @@ mod desktop {
             let outside = looked.views;
             let mut cut_short = Vec::new();
             let (found, sections) =
-                if outside.is_empty() { (outside, Vec::new()) } else { with_sections(&bodies, &lines, &page.spans, outside, &mut cut_short) };
+                if outside.is_empty() { (outside, Vec::new()) } else { with_sections(&bodies, &lines, &page.spans, outside, &mut cut_short, &stop) };
+            if stop() {
+                return Err(PRINT_STOPPED.into());
+            }
             let on_part = |l: &&Left| matches!(l, Left::Named(t) if sections.iter().any(|c| c.title == *t));
             out.left.extend(looked.left.iter().filter(|l| !on_part(l)).map(|l| left_line(n, l, [lines.width_mm, lines.height_mm])));
             if found.is_empty() {
@@ -482,9 +495,10 @@ mod desktop {
         spans: &[TextSpan],
         mut views: Vec<FoundView>,
         cut_short: &mut Vec<String>,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> (Vec<FoundView>, Vec<PartCut>) {
         let started = std::time::Instant::now();
-        let late = || started.elapsed() > SECTION_TIME;
+        let late = || stop() || started.elapsed() > SECTION_TIME;
         let outside = views.len();
         let mut sections = Vec::new();
         for line in cutting_lines(lines, spans, &views[..outside]) {
