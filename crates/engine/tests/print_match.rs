@@ -1166,8 +1166,37 @@ fn a_prints_section_is_laid_on_a_cut_where_its_line_is() {
     // Laid again it is kept once; taken off, its cut goes with it.
     run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
     assert_eq!(s.doc.saved_sections.len(), 1);
+    let canvas = |s: &Session| s.doc.manufacture.prints[0].laid.iter().find(|v| v.side == "section b-b").unwrap().canvas;
+    let show = |s: &mut Session, on: bool| {
+        run(s, "print.edit_views", json!({"plane": plane, "canvases": [canvas(s)], "visible": on}));
+    };
+    // Named otherwise by a person, the canvas still cuts the part where it lies.
+    let id = canvas(&s);
+    s.doc_mut().canvases.iter_mut().find(|c| c.id.number() == Some(id)).unwrap().name = "Bore".into();
+    show(&mut s, true);
+    assert!((s.section[0].origin.x - 15.0).abs() < 1e-9);
+    show(&mut s, false);
+    assert!(s.section.is_empty());
+    // Without its saved cut too.
+    let saved = s.doc.saved_sections.clone();
+    s.doc_mut().saved_sections.clear();
+    show(&mut s, true);
+    assert!((15.0..15.51).contains(&s.section[0].origin.x));
+    show(&mut s, false);
+    assert!(s.section.is_empty());
+    s.doc_mut().saved_sections = saved;
     run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
     assert!(s.doc.saved_sections.is_empty());
+    // A person's own saved section of the name a print's would take is neither written over nor
+    // taken off with the print's.
+    run(&mut s, "inspect.section", json!({"plane": {"origin": [30, 0, 0], "normal": [1, 0, 0]}}));
+    run(&mut s, "inspect.section.save", json!({"name": "Print: Section B-B"}));
+    let names = |s: &Session| s.doc.saved_sections.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    assert_eq!(names(&s), ["Print: Section B-B", "Print: Section B-B 2"]);
+    run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
+    assert_eq!(names(&s), ["Print: Section B-B"]);
+    assert!((s.doc.saved_sections[0].planes[0].origin.x - 30.0).abs() < 1e-9);
 }
 
 #[test]

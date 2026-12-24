@@ -543,29 +543,87 @@ pub(super) fn keep_cut(s: &mut Session, name: &str, origin: Vec3, normal: Vec3) 
     }
 }
 
-/// Show the saved section `name` in place of the one on show, when there is one.
-pub(super) fn show_cut(s: &mut Session, name: &str) {
-    if let Some(state) = s.doc.saved_sections.iter().find(|x| x.name == name).and_then(|x| state_of(x).ok()) {
-        s.set_section_state(state);
+/// A print's section laid on the part (`print.lay_views`): its canvas, and the plane that stands on.
+pub(super) struct PrintCut {
+    pub canvas: u64,
+    pub name: String,
+    pub plane: cad_values::Plane,
+}
+
+impl PrintCut {
+    /// Furthest a section's canvas is laid off its cut, mm, so it is not half in the face.
+    pub const LIFT_MM: f64 = 0.5;
+
+    /// Whether the canvas lies on the cut of a plane through `origin`: the cut is known by where it
+    /// is, since a person may name the canvas and the saved section as they like.
+    fn is_on(&self, origin: Vec3, normal: Vec3) -> bool {
+        let off = solidcraft_kernel::affine::distance_along(origin.into(), normal.into(), self.plane.origin.into());
+        normal == self.plane.normal() && (-1e-6..=Self::LIFT_MM + 1e-6).contains(&off)
+    }
+
+    /// The saved section that cuts there alone, the one of the canvas's name first.
+    fn saved(&self, s: &Session) -> Option<usize> {
+        let ours = |x: &&SavedSection| matches!(x.planes.as_slice(), [c] if !c.hidden && c.slice.is_none() && self.is_on(c.origin, c.normal));
+        let all = &s.doc.saved_sections;
+        all.iter().position(|x| x.name == self.name && ours(&x)).or_else(|| all.iter().position(|x| ours(&x)))
+    }
+
+    /// [`Self::saved`] when the print made it: not one a person named, nor another print's.
+    fn made(&self, s: &Session) -> Option<usize> {
+        self.saved(s).filter(|i| {
+            let named = s.doc.saved_sections.get(*i).map_or("", |x| x.name.as_str());
+            named == self.name || (named.starts_with("Print: ") && s.doc.canvases.iter().all(|c| c.name != named))
+        })
+    }
+
+    fn on_show(&self, s: &Session) -> bool {
+        matches!(s.section.as_slice(), [c] if self.is_on(c.origin, c.normal))
     }
 }
 
-/// Take the section on show away when it is one of the saved ones `names`.
-pub(super) fn stop_cuts(s: &mut Session, names: &[String]) {
-    let shown =
-        s.doc.saved_sections.iter().filter(|x| names.contains(&x.name)).filter_map(|x| state_of(x).ok()).any(|x| same_planes(&x.planes, &s.section));
-    if shown {
+/// Cut the part where a print's section is, in place of the section on show: as it was saved, else
+/// (deleted, or changed by hand) at its canvas.
+pub(super) fn show_cut(s: &mut Session, cut: &PrintCut) {
+    let saved = cut.saved(s).and_then(|i| s.doc.saved_sections.get(i)).and_then(|x| state_of(x).ok());
+    let state = saved.unwrap_or_else(|| crate::SectionState {
+        planes: vec![SectionPlane { id: 1, origin: cut.plane.origin, normal: cut.plane.normal() }],
+        hatch: s.section_hatch,
+        ..Default::default()
+    });
+    s.set_section_state(state);
+}
+
+/// Take the section on show away when it is one of these cuts.
+pub(super) fn stop_cuts(s: &mut Session, cuts: &[PrintCut]) {
+    if cuts.iter().any(|c| c.on_show(s)) {
         s.set_section_state(crate::SectionState { hatch: s.section_hatch, ..Default::default() });
     }
 }
 
-/// [`stop_cuts`], and forget them.
-pub(super) fn drop_cuts(s: &mut Session, names: &[String]) {
-    if names.is_empty() {
-        return;
+/// [`stop_cuts`], and forget the ones the print saved. A person's own saved sections stay.
+pub(super) fn drop_cuts(s: &mut Session, cuts: &[PrintCut]) {
+    stop_cuts(s, cuts);
+    for cut in cuts {
+        if let Some(i) = cut.made(s) {
+            s.doc_mut().saved_sections.remove(i);
+        }
     }
-    stop_cuts(s, names);
-    s.doc_mut().saved_sections.retain(|x| !names.contains(&x.name));
+}
+
+/// Carry the cuts with the part, before their canvases are: the saved ones, and the one on show.
+pub(super) fn carry_cuts(s: &mut Session, cuts: &[PrintCut], by: Vec3) {
+    for cut in cuts {
+        let shown = cut.on_show(s);
+        if let Some(i) = cut.made(s)
+            && let Some(x) = s.doc_mut().saved_sections.get_mut(i)
+        {
+            x.planes.iter_mut().for_each(|c| c.origin += by);
+        }
+        if shown {
+            let plane = cad_values::Plane { origin: cut.plane.origin + by, ..cut.plane };
+            show_cut(s, &PrintCut { canvas: cut.canvas, name: cut.name.clone(), plane });
+        }
+    }
 }
 
 /// Show a saved section in place of the one on show.
