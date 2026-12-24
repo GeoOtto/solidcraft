@@ -902,7 +902,7 @@ fn shop_held(doc: &Document, form: &OperationForm, field: Field) -> Held {
         return Held::Text(length_input::shown(doc, at));
     }
     plain.top.clone_from(&form.top);
-    plain.bottom.clone_from(&form.bottom);
+    plain.bottom = form.bottom_text().to_string();
     if let Some(tool) = doc.manufacture.tool(&form.tool) {
         plain.take_tool(doc, tool);
     }

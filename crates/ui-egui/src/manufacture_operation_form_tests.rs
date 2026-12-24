@@ -2421,6 +2421,67 @@ fn holes_of_the_same_diameter_or_in_a_range_come_in_one_press() {
     assert!(form.shown.rows.iter().any(|r| r.label.contains('5')), "{:?}", form.shown.rows.iter().map(|r| &r.label).collect::<Vec<_>>());
 }
 
+/// A .625 x .375 deep counterbore bored with a 1 in deep hole (Bill's check, 2026-12-23): the Bottom
+/// box says each goes to its own until a depth is typed, and holes of one depth show it.
+#[test]
+fn a_bore_s_holes_each_go_to_their_own_bottom_until_one_is_typed() {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    let mut go = |id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    go("document.units", json!({"units": "in"}));
+    go("solid.box", json!({"length": 4, "width": 3, "height": 1, "corner": [0, 0, -IN], "body_name": "Part"}));
+    for (x, radius, height) in [(1.0, 0.3125, 0.375), (2.0, 0.25, 1.0), (3.0, 0.25, 1.0)] {
+        go(
+            "solid.cylinder",
+            json!({"radius": radius, "height": height, "base": [x * IN, IN, 0], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    go("cam.tools.add", json!({"tools": [end_mill()]}));
+    let setup = go("cam.setup.create", json!({"stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}}))["setup"].as_str().unwrap().to_string();
+    let mut app = SolveApp::new(s, Services::default());
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Bore);
+    let holes = all_holes(&mut app, &form);
+    let of = |d: f64| holes.iter().filter(|h| (h.1 / IN - d).abs() < 1e-6).map(|h| h.0.clone()).collect::<Vec<_>>();
+    let (counterbore, through) = (of(0.625), of(0.5));
+    assert_eq!((counterbore.len(), through.len()), (1, 2), "{holes:?}");
+    let saved = |form: &OperationForm, app: &SolveApp| {
+        let (_, params) = form.command(&app.session.doc).unwrap();
+        let passes = &params["kind"]["passes"];
+        (passes["bottom"].as_f64().unwrap() / IN, passes["height_refs"]["bottom"]["follows"] == json!(true), params)
+    };
+    let each = tr!("ui.cam_op_hint_each_hole");
+    let deep = length_input::shown(&app.session.doc, -IN);
+
+    // One depth: shown, and still each hole's own.
+    form.geometry = through.clone();
+    measure(&mut app, &mut form);
+    assert_eq!(form.bottom, deep);
+    assert!(saved(&form, &app).1);
+    form.geometry.extend(counterbore);
+    measure(&mut app, &mut form);
+    assert_eq!((form.bottom.as_str(), form.bottom_text()), (each, deep.as_str()));
+    let (bottom, own, params) = saved(&form, &app);
+    assert!((bottom + 1.0).abs() < 1e-6 && own, "{params}");
+    // Opened again it says the same.
+    let op = run(&mut app, "cam.operation.create", params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    measure(&mut app, &mut edit);
+    assert_eq!(edit.bottom, each);
+    // A typed one is every hole's, also when it is the deepest; cleared and left, back to their own.
+    edit.bottom = "-1".into();
+    measure(&mut app, &mut edit);
+    let (bottom, own, _) = saved(&edit, &app);
+    assert!((bottom + 1.0).abs() < 1e-6 && !own && edit.bottom == "-1");
+    edit.bottom.clear();
+    edit.drive_defaults(&app.session.doc);
+    assert_eq!(edit.bottom, each);
+    // Another type of toolpath gets the height, not the words.
+    form.switch_strategy(&app.session.doc, None, StrategyChoice::Pocket);
+    assert_eq!(form.bottom, deep);
+}
+
 #[test]
 fn speeds_and_feeds_show_rounded_and_save_exact() {
     let (mut app, setup) = job();

@@ -4725,6 +4725,66 @@ fn a_drill_starts_over_a_counterbore_not_cut_yet_and_down_in_one_already_cut() {
     }
 }
 
+/// `passes` as the form saves them when nobody typed a bottom.
+fn each_to_its_own(mut passes: Value) -> Value {
+    let one = |key: &str, follows: bool| json!({"from": {"kind": "absolute"}, "offset": passes[key], "follows": follows});
+    let refs = json!({"top": one("top", false), "bottom": one("bottom", true), "clearance": one("clearance_height", false), "retract": one("retract_height", false)});
+    passes["height_refs"] = refs;
+    passes
+}
+
+/// A round counterbore and the hole under it in one Bore (Iggy, 2026-12-24): each stops at its own
+/// bottom. With one typed, both go to it.
+#[test]
+fn a_counterbore_bored_with_its_through_hole_keeps_its_floor_until_a_bottom_is_typed() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, bore) = counterbored_inch_plate();
+    let heights = json!({"top": IN, "bottom": 0.0, "stepdown": 2.5, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 1.6 * IN, "retract_height": 1.2 * IN, "ramp_angle": null, "lead_radius": 0.0});
+    for (passes, counterbore) in [(each_to_its_own(heights.clone()), 0.704), (heights, 0.0)] {
+        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": [bore, hole], "passes": passes});
+        let p = json!({"setup": setup, "tool": "mill", "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 500.0, "plunge_feed": 250.0});
+        let op = run(&mut s, "cam.operation.create", p)["operation"].as_str().unwrap().to_string();
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let moves = moves_of(&mut s, &op);
+        // The lowest the 3/16 mill goes wider than the .266 hole lets it: out at the counterbore's wall.
+        let wide = moves.iter().filter(|m| len([m.to[0] - IN, m.to[1] - IN, 0.0]) > 0.05 * IN && !matches!(m.kind, MoveKind::Section { .. }));
+        let low = wide.map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
+        assert!((low - counterbore).abs() < 1e-6, "{low} not {counterbore}");
+        let through = moves.iter().map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
+        assert!(through.abs() < 1e-6, "the hole goes through: {through}");
+        run(&mut s, "cam.operation.delete", json!({"operation": op}));
+    }
+}
+
+/// An open slot 5 deep picked with a hole 10 deep: the slot keeps its floor.
+#[test]
+fn a_slot_bored_with_a_deeper_hole_keeps_its_floor() {
+    let (mut s, setup) = plate();
+    run(&mut s, "solid.box", json!({"length": 14, "width": 13, "height": 6, "corner": [44, -1, 15], "operation": "cut", "targets": ["Part"]}));
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 8, "height": 10, "base": [48, 28, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    let side = |nx: f64, at: f64| {
+        face_named(&s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx > 0.99 && (point.x - at).abs() < 1e-9))
+    };
+    let round = face_named(&s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 8.0).abs() < 1e-6));
+    let end = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.y < -0.99 && (point.y - 12.0).abs() < 1e-9));
+    // The pocket's walls (a closed loop, 5 deep) too.
+    let picks = [side(1.0, 44.0), side(-1.0, 58.0), end, round, side(1.0, 10.0)];
+    let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": each_to_its_own(passes(20.0, 10.0))});
+    let op = add_op_with(&mut s, &setup, "T1", kind);
+    let g = geometry_of(&s, &op).unwrap();
+    assert_eq!((g.bores[0].bottom, g.open_slots[0].bottom, g.wall_bottoms.as_slice()), (Some(10.0), Some(15.0), &[Some(15.0)][..]));
+    let moves = moves_of(&mut s, &op);
+    let low = |x: [f64; 2], y: [f64; 2]| {
+        moves.iter().filter(|m| (x[0]..x[1]).contains(&m.to[0]) && (y[0]..y[1]).contains(&m.to[1])).map(|m| m.to[2]).fold(f64::INFINITY, f64::min)
+    };
+    assert_eq!((low([44.0, 58.0], [-30.0, 12.0]), low([40.0, 56.0], [20.0, 36.0]), low([10.0, 30.0], [10.0, 30.0])), (15.0, 10.0, 15.0));
+}
+
 /// The same for boring the small hole with a mill: over solid it starts at the stock's top.
 #[test]
 fn a_bore_starts_over_a_counterbore_not_cut_yet() {
@@ -6191,6 +6251,11 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
             let [h] = g.holes[..] else { panic!("{:?}", g.holes) };
             assert!(near(h.at.x, x * i) && near(h.at.y, i) && near(h.top, top * i) && near(h.depth, (top - bottom) * i), "{h:?}");
         }
+        // Any one piece stands for all of the wall, so a pick list counts it once.
+        for f in &wall {
+            let f = faces.iter().position(|n| format_geometry_ref("Part", n) == *f).unwrap();
+            assert_eq!(crate::cmd::manufacture_plane::whole_wall(&b, f).len(), pieces, "{x} {r}");
+        }
         // One hole however many of its walls are picked.
         for picks in [vec![wall[0].clone()], wall.clone()] {
             let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": heights(top, bottom)});
@@ -6220,6 +6285,13 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
         let g = geometry_of(&s, &op).unwrap();
         assert!(g.paths.len() == pieces && g.paths.iter().flatten().all(|q| matches!(q, Seg2::Arc { .. })), "{:?}", g.paths);
     }
+    // Counterbore and through holes in one Bore, nobody having typed a bottom: each to its own
+    // (Bill's check, 2026-12-23: all went to Z-1 and the part check showed 50 gouges).
+    let picks = [walls(1.0, 0.3125, 0.0, -0.375), walls(1.0, 0.203125, -0.375, -1.0), walls(2.0, 0.125, 0.0, -1.0)].concat();
+    let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": picks, "internal": true, "passes": each_to_its_own(heights(0.0, -1.0))});
+    let op = add_op(&mut s, &setup, kind);
+    let ends: Vec<f64> = geometry_of(&s, &op).unwrap().bores.iter().map(|b| b.bottom.unwrap() / i).collect();
+    assert!(ends.len() == 3 && ends.iter().zip([-0.375, -1.0, -1.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{ends:?}");
     // The counterbore cut whole: the 3/4 hole that is not round stops nothing beside it, and the
     // 10 mm cutter's center goes out to 5 mm from the wall and no further.
     let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": named(rim(1.0, 0.3125, -0.375)), "passes": heights(0.0, -0.375), "side": "inside"});
