@@ -62,7 +62,7 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
-    assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP10");
+    assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP50", "the main machining op");
     assert_eq!(h.app.session.doc.manufacture.setups[0].machine.as_deref(), Some("haas-umc-750"));
     // The next new setup starts on that machine.
     h.app.start("cam.setup.create");
@@ -346,11 +346,11 @@ fn a_later_setup_starts_from_what_the_last_one_left() {
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
     let prog = program(&mut h.app);
-    let first = new_setup_form(&h.app, &prog, 0);
+    let first = new_setup_form(&h.app, &prog);
     assert_eq!(first.stock.stock_type(), crate::manufacture_stock::StockType::RelativeBox);
     let a = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let prog = program(&mut h.app);
-    let second = new_setup_form(&h.app, &prog, 1);
+    let second = new_setup_form(&h.app, &prog);
     assert_eq!(second.stock.stock_type(), crate::manufacture_stock::StockType::FromSetup);
     let p = setup_params(&h.app.session.doc, &second).unwrap();
     assert_eq!(p["stock"], json!({"kind": "from_setup", "setup": a}));
@@ -716,7 +716,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
     h.app.run("document.units", json!({"units": "in"})).unwrap();
     let prog = program(&mut h.app);
-    let plain = new_setup_form(&h.app, &prog, 0);
+    let plain = new_setup_form(&h.app, &prog);
     let built_in = plain.clone().seeded(&h.app.session.doc, Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()));
     assert_eq!(format!("{built_in:?}"), format!("{plain:?}"), "the built-ins are today's form");
 
@@ -734,7 +734,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     forget_shop_defaults();
     let shop = shop_defaults(&mut h.app);
     assert_eq!(shop.as_ref(), Some(&d));
-    let mut f = new_setup_form(&h.app, &prog, 0).seeded(&h.app.session.doc, shop.clone());
+    let mut f = new_setup_form(&h.app, &prog).seeded(&h.app.session.doc, shop.clone());
     assert_eq!((f.stock.round_to.as_str(), f.stock.tenon_height.as_str()), ("0.125 in", "0.1 in"));
     f.machine = Some(String::new());
     let p = setup_params(&h.app.session.doc, &f).unwrap();

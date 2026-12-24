@@ -212,10 +212,10 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
     open(app);
     match id {
         "cam.setup.create" | "cam.setup.from_template" => {
-            let n = app.session.doc.manufacture.setups.len();
             let p = program(app);
             let shop = shop_defaults(app);
-            let mut form = new_setup_form(app, &p, n).seeded(&app.session.doc, shop);
+            let op_number = new_op_number(app, shop.as_ref());
+            let mut form = SetupForm { op_number, ..new_setup_form(app, &p).seeded(&app.session.doc, shop) };
             if id == "cam.setup.from_template" {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
@@ -533,7 +533,14 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
     (bodies, setups)
 }
 
-fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
+/// The op number a new setup starts with. The first setup's comes from the shop defaults, the
+/// built-in one when the shop has no file.
+fn new_op_number(app: &SolveApp, shop: Option<&solidcraft_cam_library::shop_defaults::ShopDefaults>) -> String {
+    let first = shop.map_or_else(|| solidcraft_cam_library::shop_defaults::ShopDefaults::default().first_op, |d| d.first_op);
+    solidcraft_engine::cmd::manufacture_output::next_op_number(&app.session, first).to_string()
+}
+
+fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, None);
     let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
     place.earlier = earlier_setups(program, None);
@@ -541,7 +548,7 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         editing: None,
         shop_reach: Default::default(),
         name: String::new(),
-        op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
+        op_number: new_op_number(app, None),
         offset: "G54".into(),
         offset_place: String::new(),
         offset_place_was: String::new(),

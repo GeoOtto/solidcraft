@@ -505,6 +505,42 @@ fn a_setup_with_nothing_to_cut_is_not_posted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// George, 2026-12-24: the main machining op always starts at 50, sometimes a pre-op at 40.
+#[test]
+fn a_new_setup_starts_at_op_50_and_goes_on_from_the_last_one() {
+    let mut s = Session::default();
+    s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let add = |s: &mut Session, params: Value| s.execute("cam.setup.create", &params).unwrap();
+    assert_eq!(next_op_number(&s, 50), 50);
+    assert_eq!(next_op_number(&s, 10), 10, "a shop that starts at 10");
+    add(&mut s, json!({"op_number": 40}));
+    assert_eq!(next_op_number(&s, 50), 50, "after a pre-op comes the main op");
+    add(&mut s, json!({"op_number": 50}));
+    assert_eq!(next_op_number(&s, 50), 60);
+    // A number typed in between goes on at the next ten, and one in the name counts too.
+    add(&mut s, json!({"name": "OP65 back"}));
+    assert_eq!(next_op_number(&s, 50), 70);
+    // A pre-op made last does not give the main op's number twice.
+    add(&mut s, json!({"op_number": 45}));
+    assert_eq!(next_op_number(&s, 50), 60);
+}
+
+/// With a Work Order loaded its own op numbers come first.
+#[test]
+fn a_new_setup_takes_the_work_orders_op_numbers() {
+    let mut s = Session::default();
+    s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let plan = |op: u32| solidcraft_cam_sheet::PlannedMachine { op: Some(op), resource: "VF-2SS".into() };
+    s.cam_job.machines = vec![plan(75), plan(40), plan(50)];
+    assert_eq!(next_op_number(&s, 50), 40);
+    s.cam_job.op_number = Some(50);
+    assert_eq!(next_op_number(&s, 50), 50, "the op the Work Order was opened on");
+    s.execute("cam.setup.create", &json!({"op_number": 50})).unwrap();
+    assert_eq!(next_op_number(&s, 50), 75);
+    s.execute("cam.setup.create", &json!({"op_number": 75})).unwrap();
+    assert_eq!(next_op_number(&s, 50), 80);
+}
+
 #[test]
 fn the_op_number_comes_from_the_setup_then_its_name_then_the_job() {
     let (s, setup, _) = session_with_setup("Op50 finish");
@@ -1700,7 +1736,7 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
         "spring_pass": true, "steep_angle": 45.0, "probe_clearance": 9.0, "engrave_height": 6.0, "engrave_depth": 0.5,
         "engrave_clearance": 5.0, "engrave_feed": 900.0, "engrave_plunge": 500.0, "stock_round_to": 3.0,
         "tenon_height": 4.0, "parallels_height": 25.0, "lead_radius_of_diameter": 0.4,
-        "free_feed": 3000.0
+        "free_feed": 3000.0, "first_op": 10
     });
     let (mut s, _, _) = session_with_setup("OP20");
     run(&mut s, "cam.shop_defaults.save", json!({"folder": folder, "defaults": changed, "base": null}));
