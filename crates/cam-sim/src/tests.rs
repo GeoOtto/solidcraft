@@ -5665,3 +5665,55 @@ fn a_stock_too_small_or_too_fine_for_a_picture_is_no_crash() {
     gone.cut_pose(&Cutter::from_tool(&flat(20.0)).unwrap(), Vec3::new(1.0, 1.0, -1.0), Vec3::Z);
     assert!(gone.picture(1000).is_err());
 }
+
+/// A box less a box, as a finished solid.
+struct Dented(BoxSolid, BoxSolid);
+
+impl Obstacle for Dented {
+    fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+        Ok(self.0.signed_distance(p)?.max(-self.1.signed_distance(p)?))
+    }
+    fn bounds(&self) -> (Vec3, Vec3) {
+        self.0.bounds()
+    }
+}
+
+#[test]
+fn a_solid_is_measured_against_the_whole_stock_it_was_made_of() {
+    let v = Vec3::new;
+    let stock = DexelStock::boxed([0.0; 3], [40.0, 30.0, 10.0], 0.5).unwrap();
+    let id = Rigid3::frame(v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)).unwrap();
+    let big = || BoxSolid { min: v(-1.0, -1.0, -1.0), max: v(41.0, 31.0, 11.0) };
+    let seen = |solid: &(dyn Obstacle + Sync), stock: &DexelStock| stock.against(solid, &id, &|| false).unwrap().unwrap();
+    // 1 mm bigger all round holds it all, and stands 1.73 off at its corners: less what lies
+    // between the last columns and the faces.
+    let whole = seen(&big(), &stock);
+    assert!(whole.short == 0.0 && whole.off > 1.5 && whole.off < 1.8, "{whole:?}");
+    // A dent .2 into the stock in the middle of its wide top, one in the middle of a side wall
+    // half way up, and one in the bottom: each is told, however far from every corner.
+    let dents = [
+        (v(19.7, 14.7, 9.8), v(20.3, 15.3, 12.0), 0.2),
+        (v(-2.0, 14.0, 4.0), v(0.3, 16.0, 6.0), 2.0),
+        (v(10.0, 10.0, -2.0), v(10.6, 10.6, 0.05), 0.05),
+    ];
+    for (min, max, short) in dents {
+        let told = seen(&Dented(big(), BoxSolid { min, max }), &stock);
+        assert!(near(told.short, short, 0.02), "{min:?}: {told:?}");
+    }
+    // The same dents kept in the room round the stock lose none of it.
+    let kept = seen(&Dented(big(), BoxSolid { min: v(10.0, 10.0, 10.2), max: v(30.0, 20.0, 12.0) }), &stock);
+    assert!(kept.short == 0.0, "{kept:?}");
+    // Two blocks joined by a wall one column thick: a solid without the wall is told.
+    let mut thin = DexelStock::boxed([0.0; 3], [40.0, 30.0, 10.0], 0.5).unwrap();
+    let cut = |stock: &mut DexelStock, y: f64| {
+        let t = path(vec![rapid([20.0, y, 20.0]), line([20.0, y, -1.0])]);
+        simulate(&t, &flat(10.0), stock, &SimOptions::default()).unwrap();
+    };
+    cut(&mut thin, 9.75);
+    cut(&mut thin, 20.25);
+    let wall = BoxSolid { min: v(19.0, 14.6, -2.0), max: v(21.0, 15.4, 12.0) };
+    assert!(seen(&big(), &thin).short == 0.0);
+    assert!(near(seen(&Dented(big(), wall), &thin).short, 10.0, 0.02));
+    // Stopped, it says nothing.
+    assert!(stock.against(&big(), &id, &|| true).unwrap().is_none());
+}

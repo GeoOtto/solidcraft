@@ -81,8 +81,9 @@ fn the_stock_after_a_pocket_is_a_solid_body_that_holds_the_real_stock_and_little
     assert_eq!(s.doc.components.iter().find(|c| c.id == owner).unwrap().name, name);
     assert!(s.doc.occurrence_of(owner).unwrap().grounded);
     let (grow, fit) = (r["grown_by"].as_f64().unwrap(), r["fit"].as_f64().unwrap());
-    // The plate's stock is about 79 mm across: the fit bound is twice the cell.
-    assert!((fit - 2.0 * CELL).abs() < 1e-12, "{r}");
+    // The plate's stock is about 79 mm across: the fit bound is half the cell, twice what the
+    // mesh is fitted at.
+    assert!((fit - 0.5 * CELL).abs() < 1e-12, "{r}");
     assert!((grow - solidcraft_cam_sim::process::snapshot_growth(CELL, fit)).abs() < 1e-12, "{r}");
     let (solid, lo, hi) = body(&s, &name);
     // Never smaller than the real stock.
@@ -90,7 +91,10 @@ fn the_stock_after_a_pocket_is_a_solid_body_that_holds_the_real_stock_and_little
     assert!(missed.is_empty(), "{} real-stock points outside the body, first {:?}", missed.len(), missed.first());
     // And at most `oversize` bigger: out past that is air.
     let oversize = r["oversize"].as_f64().unwrap();
-    assert!((oversize - (grow + fit + (std::f64::consts::SQRT_2 / 2.0 + 1.25) * CELL)).abs() < 1e-12, "{r}");
+    // Furthest off at a corner of the plate: the growth and up to half a cell of the grid's own
+    // rounding three ways at once, then what lies between two of the measured columns.
+    let furthest = 3.0_f64.sqrt() * (grow + 0.5 * CELL) + 0.5 * (2.0_f64.sqrt() + 1.0) * CELL;
+    assert!(oversize > grow && oversize < furthest, "{oversize} against {furthest}: {r}");
     let slack = oversize + 0.01;
     for p in
         [[20.0, 20.0, 15.0 + slack], [10.0 + slack, 20.0, 18.0], [30.0 - slack, 20.0, 18.0], [-2.0 - slack, 20.0, 10.0], [30.0, 20.0, 21.0 + slack]]
@@ -235,4 +239,33 @@ fn the_stock_mesh_is_fitted_finer_than_its_steps() {
     // No edge shorter than the cell: one try.
     let square = ClosedMesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], ..mesh };
     assert_eq!(super::fit_tolerances(&square, 0.25), vec![0.0625]);
+}
+
+#[test]
+fn a_tight_fit_that_cannot_be_made_gives_way_to_the_wider_one() {
+    let (mut s, setup, op) = pocketed();
+    let p = super::plan(&mut s, &setup, Some(&op)).unwrap();
+    let real = super::real_stock(&p, CELL, &|| false).unwrap();
+    let tried = std::cell::RefCell::new(Vec::new());
+    // The first room's mesh has a hole in it, so no solid comes of it.
+    let make = |room: f64| {
+        let (mut mesh, grow, fit) = super::stock_mesh(&p, CELL, room, &|| false)?;
+        if tried.borrow().is_empty() {
+            mesh.triangles.pop();
+        }
+        tried.borrow_mut().push(room);
+        Ok((mesh, grow, fit))
+    };
+    let f = super::fitted(CELL, &real, &make, &|| false, &mut |_| ()).unwrap();
+    assert_eq!(*tried.borrow(), super::ROOMS.map(|r| r * CELL));
+    assert!((f.fit - 2.0 * CELL).abs() < 1e-12 && f.faces > 6 && f.off > 0.0, "{} {} {}", f.fit, f.faces, f.off);
+    // When no room works the reason is given, and a stop asks for no second room.
+    let tries = std::cell::Cell::new(0);
+    let never = |_: f64| {
+        tries.set(tries.get() + 1);
+        Err(super::bad(super::CMD, format!("reason {}", tries.get())))
+    };
+    let why = |stop: bool| super::fitted(CELL, &real, &never, &|| stop, &mut |_| ()).err().unwrap().to_string();
+    assert!(why(false).contains("reason 2"));
+    assert!(why(true).contains("reason 3") && tries.get() == 3);
 }

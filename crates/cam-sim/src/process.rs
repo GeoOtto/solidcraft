@@ -123,6 +123,15 @@ impl InProcessStock {
         Ok(self.dexels.picture(max_triangles)?.moved(&self.frame))
     }
 
+    /// How a solid (in the design's coordinates) made of this stock compares with it
+    /// ([`DexelStock::against`]).
+    ///
+    /// # Errors
+    /// As [`DexelStock::against`].
+    pub fn against(&self, solid: &(dyn Obstacle + Sync), cancel: &dyn Fn() -> bool) -> Result<Option<crate::Against>, SimError> {
+        self.dexels.against(solid, &self.frame, cancel)
+    }
+
     /// The closed mesh to make a solid body of: the material joined wherever it only touched itself
     /// ([`DexelStock::joined_where_it_touches`]), in the design's coordinates.
     ///
@@ -489,21 +498,6 @@ fn cut_down(min: &mut [f64; 3], max: &mut [f64; 3], window: Option<&Window>) {
     }
 }
 
-/// A solid's box in a stock's frame: its design box's corners brought in.
-fn box_in(frame: &Rigid3, solid: &(dyn Obstacle + Sync)) -> (Vec3, Vec3) {
-    let (lo, hi) = solid.bounds();
-    let back = frame.inverse();
-    let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-    let mut max = -min;
-    for k in 0..8 {
-        let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
-        let p = back.point(c);
-        min = min.min(p);
-        max = max.max(p);
-    }
-    (min, max)
-}
-
 /// [`start_stock`], of a [`Window`] of the stock alone (a stock from another setup is whole).
 fn start_stock_in<'a>(
     setup: &Setup,
@@ -587,6 +581,21 @@ fn start_stock_in<'a>(
             Ok(Some(stock))
         }
     }
+}
+
+/// A solid's box in a stock's frame: its design box's corners brought in.
+pub(crate) fn box_in(frame: &Rigid3, solid: &(dyn Obstacle + Sync)) -> (Vec3, Vec3) {
+    let (lo, hi) = solid.bounds();
+    let back = frame.inverse();
+    let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut max = -min;
+    for k in 0..8 {
+        let c = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+        let p = back.point(c);
+        min = min.min(p);
+        max = max.max(p);
+    }
+    (min, max)
 }
 
 /// A solid grown by `.1` all round: its signed distance less the growth, which is exact in sign

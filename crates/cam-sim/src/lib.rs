@@ -63,7 +63,7 @@ pub use sim::{
     check_part_with_cuts, simulate,
 };
 pub use solid::ClosedMesh;
-pub use stock::{DexelStock, StockMesh};
+pub use stock::{Against, DexelStock, StockMesh};
 pub use time::{CycleTime, cycle_time};
 
 /// Why a simulation was refused. Every variant says what to fix.
