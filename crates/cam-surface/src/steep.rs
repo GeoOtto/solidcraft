@@ -2650,8 +2650,6 @@ mod tests {
 mod window_tests {
     use super::*;
 
-    /// A ball 6 mm round a sphere of radius 10, in a 30 mm square: passes across above it and,
-    /// between them, passes through it (left out, so the next guess is wrong and is redone).
     #[test]
     fn rows_a_boss_splits_are_finished_one_side_before_the_other() {
         // Rows 1 mm apart from x = 0 to 20, split between 8 and 12 from row 2 to 5, cut both ways.
@@ -2677,6 +2675,8 @@ mod window_tests {
         assert_eq!(sorted(out), sorted(rows));
     }
 
+    /// A ball 6 mm round a sphere of radius 10, in a 30 mm square: passes across above it and,
+    /// between them, passes through it (left out, so the next guess is wrong and is redone).
     #[test]
     fn passes_kept_are_the_same_on_1_2_3_and_8_threads_with_passes_left_out() {
         #![allow(clippy::unwrap_used, clippy::expect_used)]
