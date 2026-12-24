@@ -422,7 +422,7 @@ impl Player {
         Some(machine_at(&m.machine, wcs, *offset, length, pose.pose.tip, pose.pose.axis, previous))
     }
 
-    /// The stock as cut up to `t`, as a mesh with its crease lines; `stop` is asked while
+    /// The stock as cut up to `t`, ready to draw; `stop` is asked while
     /// cutting. Slow: for a thread of its own.
     ///
     /// # Errors
@@ -433,8 +433,8 @@ impl Player {
         let Some(c) = &self.copies else {
             let Some(stock) = self.playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
             // Half cut, a stock can have more faces than at its end: it is given twice the room.
-            let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
-            return Ok(shown(&operation, &mesh, self.cell, Vec::new()));
+            let picture = stock.picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+            return Ok(shown(&operation, picture, self.cell, Vec::new()));
         };
         // Each copy as far as the program has cut it at `t`: the holding vise's stock at that
         // point of its own program, moved into the copy's vise. Copies as far along share one cut.
@@ -445,8 +445,8 @@ impl Player {
             let at = progress.get(r).copied().unwrap_or(0.0);
             if !cut.iter().any(|(p, _)| *p == at) {
                 let Some(stock) = self.playback.stock_at(at, &cancel) else { return Err(STOPPED.into()) };
-                let mesh = stock.solid_mesh(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
-                cut.push((at, shown(&operation, &mesh, self.cell, Vec::new())));
+                let picture = stock.picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+                cut.push((at, shown(&operation, picture, self.cell, Vec::new())));
             }
             let Some((_, one)) = cut.iter().find(|(p, _)| *p == at) else { continue };
             let moved = c.moved_stock(run, one);

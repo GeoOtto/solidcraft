@@ -178,6 +178,27 @@ fn contour_tabs_read_none_from_older_files_and_round_trip() {
 }
 
 #[test]
+fn a_contours_first_tabs_go_by_the_plate_and_its_outline() {
+    use solidcraft_cam_model::{MAX_TABS, TabPlacement, Tabs};
+    const IN: f64 = 25.4;
+    let of = |plate: f64, outline: f64| {
+        let t = Tabs::starting(plate * IN, outline * IN);
+        let TabPlacement::Even { count } = t.placement else { panic!("{t:?}") };
+        assert!(t.ramp && (t.width / IN - 0.25).abs() < 1e-12, "{t:?}");
+        (count, (t.height / IN * 1e6).round() / 1e6)
+    };
+    assert_eq!(of(1.0, 48.0), (8, 0.1));
+    // Never under the shop's 4 of .040.
+    assert_eq!(of(0.25, 10.0), (4, 0.04));
+    assert_eq!(of(0.0, 0.0), (4, 0.04));
+    assert_eq!(of(f64::NAN, f64::INFINITY), (4, 0.04));
+    // Never over .125, however thick the block: they are cleaned off by hand.
+    assert_eq!(of(1.25, 48.0), (8, 0.125));
+    assert_eq!(of(4.0, 48.0), (8, 0.125));
+    assert_eq!(of(2.0, 1e6), (MAX_TABS, 0.125));
+}
+
+#[test]
 fn passes_saved_before_height_refs_read_none_and_none_is_left_out_of_the_file() {
     use solidcraft_cam_model::Passes;
     let json = r#"{"top":0.0,"bottom":-3.0,"stepdown":1.0,"stepover":2.0,"radial_stock_to_leave":0.0,"axial_stock_to_leave":0.0,

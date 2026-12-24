@@ -100,6 +100,14 @@ impl InProcessStock {
         Ok(self.dexels.solid_mesh(max_triangles)?.moved(&self.frame))
     }
 
+    /// The material as a picture in the design's coordinates ([`DexelStock::picture`]).
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn picture(&self, max_triangles: usize) -> Result<crate::StockPicture, SimError> {
+        Ok(self.dexels.picture(max_triangles)?.moved(&self.frame))
+    }
+
     /// The closed mesh to make a solid body of: the material joined wherever it only touched itself
     /// ([`DexelStock::joined_where_it_touches`]), in the design's coordinates.
     ///

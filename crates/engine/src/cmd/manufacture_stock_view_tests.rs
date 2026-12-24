@@ -414,3 +414,27 @@ fn a_body_as_stock_generates_shows_its_stock_and_is_checked_and_stops() {
         assert!(late.as_secs() < 5, "{late:?}");
     }
 }
+
+#[test]
+fn a_copy_in_another_vise_is_shaded_the_way_it_is_turned() {
+    let tri = |p: [[f64; 3]; 3]| ShownStock {
+        operation: "op-1".into(),
+        positions: p.to_vec().into(),
+        triangles: vec![[0, 1, 2]].into(),
+        normals: vec![[[1.0, 0.0, 0.0]; 3]].into(),
+        edges: vec![[p[0], p[1]]].into(),
+        cell: 0.5,
+        notes: Vec::new(),
+    };
+    let one = tri([[25.4, 0.0, 0.0], [25.4, 25.4, 0.0], [25.4, 0.0, 25.4]]);
+    let here = Frame { origin: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+    // The other vise: 10 in along X, turned a quarter turn, so its +X is the table's +Y.
+    let there = Frame { origin: [254.0, 0.0, 0.0], x: [0.0, 1.0, 0.0], y: [-1.0, 0.0, 0.0], z: [0.0, 0.0, 1.0] };
+    let both = joined(one.clone(), &moved_stock(&one, &here, &there));
+    assert_eq!(both.normals.len(), both.triangles.len(), "every triangle keeps its shading");
+    assert_eq!(both.triangles.to_vec(), [[0, 1, 2], [3, 4, 5]]);
+    assert_eq!(both.normals[0], [[1.0, 0.0, 0.0]; 3]);
+    assert_eq!(both.normals[1], [[0.0, 1.0, 0.0]; 3]);
+    assert_eq!(both.positions[3], [254.0, 25.4, 0.0]);
+    assert_eq!(both.edges[1], [[254.0, 25.4, 0.0], [228.6, 25.4, 0.0]]);
+}

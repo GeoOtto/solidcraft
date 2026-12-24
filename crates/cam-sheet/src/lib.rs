@@ -830,6 +830,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
                 length(*modelled, units, true)
             ),
         ),
+        FindingKind::DeeperThanFlutes { cut, flutes } => (
+            "deeper_than_flutes",
+            format!(
+                "Deeper than the flutes: each pass is {} deep and the tool has {} of flute. Type a smaller stepdown",
+                length(*cut, units, true),
+                length(*flutes, units, true)
+            ),
+        ),
         FindingKind::DrillsIntoFixture { fixture, depth } => (
             "drills_into_fixture",
             format!("The drill goes {} into {fixture} {place}: stop it higher or move the fixture", length(*depth, units, true)),

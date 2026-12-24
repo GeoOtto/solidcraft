@@ -1,4 +1,20 @@
 {
+  "ar": {
+    "prefs.manufacture.free_feed": "تغذية التفريغ التكيفي عند عدم القطع",
+    "prefs.manufacture.free_feed_help": "التغذية التي يبدأ بها كل تفريغ تكيفي ثنائي الأبعاد جديد لحركاته بين القطعات. 0 يحسبها: ثلاثة أضعاف تغذية القطع، حتى 200 in/min.",
+    "ui.cam_op_free_feed": "التغذية عند عدم القطع",
+    "ui.cam_op_free_feed_unit": "التغذية عند عدم القطع ({unit}/min)",
+    "ui.cam_op_tip_free_feed": "تغذية الحركات بين القطعات حين تكون الأداة كلها بعيدة عن الخامة. محسوبة الآن: ثلاثة أضعاف تغذية القطع، حتى 200 in/min، وتتبع تغذية القطع. اكتب رقمًا لتحديد قيمتك.",
+    "ui.cam_op_tip_free_feed_typed": "تغذية الحركات بين القطعات حين تكون الأداة كلها بعيدة عن الخامة. مكتوبة: تبقى على هذا الرقم عندما تتغير تغذية القطع. امسح الخانة ليُعاد حسابها."
+  },
+  "de": {
+    "prefs.manufacture.free_feed": "Adaptiv-Vorschub ohne Schnitt",
+    "prefs.manufacture.free_feed_help": "Der Vorschub, mit dem eine neue 2D-Adaptiv-Bahn für ihre Wege zwischen den Schnitten beginnt. 0 berechnet ihn: dreifacher Schnittvorschub, höchstens 200 in/min.",
+    "ui.cam_op_free_feed": "Vorschub ohne Schnitt",
+    "ui.cam_op_free_feed_unit": "Vorschub ohne Schnitt ({unit}/min)",
+    "ui.cam_op_tip_free_feed": "Der Vorschub der Wege zwischen den Schnitten, solange das ganze Werkzeug frei vom Rohteil ist. Jetzt berechnet: dreifacher Schnittvorschub, höchstens 200 in/min; er folgt dem Schnittvorschub. Für einen eigenen Wert eine Zahl eingeben.",
+    "ui.cam_op_tip_free_feed_typed": "Der Vorschub der Wege zwischen den Schnitten, solange das ganze Werkzeug frei vom Rohteil ist. Eingegeben: Er bleibt bei dieser Zahl, wenn sich der Schnittvorschub ändert. Feld leeren, um ihn wieder zu berechnen."
+  },
   "en": {
     "prefs.manufacture.free_feed": "Adaptive feed when not cutting",
     "prefs.manufacture.free_feed_help": "The feed a new 2D adaptive starts with for its moves between cuts. 0 works it out: three times the cutting feed, up to 200 in/min.",
@@ -6,5 +22,45 @@
     "ui.cam_op_free_feed_unit": "Feed when not cutting ({unit}/min)",
     "ui.cam_op_tip_free_feed": "The feed of the moves between cuts while the whole tool is clear of the stock. Worked out now: three times the cutting feed, up to 200 in/min, and it follows the cutting feed. Type a number to set your own.",
     "ui.cam_op_tip_free_feed_typed": "The feed of the moves between cuts while the whole tool is clear of the stock. Typed: it stays at this number when the cutting feed changes. Clear the box to work it out again."
+  },
+  "he": {
+    "prefs.manufacture.free_feed": "הזנת אדפטיבי כשאין חיתוך",
+    "prefs.manufacture.free_feed_help": "ההזנה שבה אדפטיבי דו-ממדי חדש מתחיל עבור התנועות בין החיתוכים. 0 מחשב אותה: פי שלושה מהזנת החיתוך, עד 200 in/min.",
+    "ui.cam_op_free_feed": "הזנה כשאין חיתוך",
+    "ui.cam_op_free_feed_unit": "הזנה כשאין חיתוך ({unit}/min)",
+    "ui.cam_op_tip_free_feed": "הזנת התנועות בין החיתוכים כשהכלי כולו רחוק מחומר הגלם. מחושבת כעת: פי שלושה מהזנת החיתוך, עד 200 in/min, והיא עוקבת אחרי הזנת החיתוך. הקלידו מספר כדי לקבוע ערך משלכם.",
+    "ui.cam_op_tip_free_feed_typed": "הזנת התנועות בין החיתוכים כשהכלי כולו רחוק מחומר הגלם. הוקלדה: היא נשארת במספר הזה כשהזנת החיתוך משתנה. נקו את התיבה כדי לחשב אותה שוב."
+  },
+  "ja": {
+    "prefs.manufacture.free_feed": "アダプティブの非切削時の送り",
+    "prefs.manufacture.free_feed_help": "新しい 2D アダプティブが切削間の移動に最初に使う送りです。0 なら自動計算します: 切削送りの 3 倍、上限 200 in/min。",
+    "ui.cam_op_free_feed": "非切削時の送り",
+    "ui.cam_op_free_feed_unit": "非切削時の送り ({unit}/min)",
+    "ui.cam_op_tip_free_feed": "工具全体が素材から離れているときの、切削間の移動の送りです。現在は自動計算: 切削送りの 3 倍、上限 200 in/min で、切削送りに追従します。数値を入力すると自分で設定できます。",
+    "ui.cam_op_tip_free_feed_typed": "工具全体が素材から離れているときの、切削間の移動の送りです。入力値: 切削送りが変わってもこの数値のままです。欄を空にすると再び自動計算します。"
+  },
+  "ko": {
+    "prefs.manufacture.free_feed": "어댑티브 비절삭 이송",
+    "prefs.manufacture.free_feed_help": "새 2D 어댑티브가 절삭 사이 이동에 처음 쓰는 이송입니다. 0이면 계산합니다: 절삭 이송의 3배, 최대 200 in/min.",
+    "ui.cam_op_free_feed": "비절삭 이송",
+    "ui.cam_op_free_feed_unit": "비절삭 이송({unit}/min)",
+    "ui.cam_op_tip_free_feed": "공구 전체가 소재에서 떨어져 있을 때 절삭 사이 이동의 이송입니다. 지금은 계산된 값입니다: 절삭 이송의 3배, 최대 200 in/min이며 절삭 이송을 따라갑니다. 직접 정하려면 숫자를 입력하세요.",
+    "ui.cam_op_tip_free_feed_typed": "공구 전체가 소재에서 떨어져 있을 때 절삭 사이 이동의 이송입니다. 입력한 값: 절삭 이송이 바뀌어도 이 숫자를 유지합니다. 칸을 비우면 다시 계산합니다."
+  },
+  "vi": {
+    "prefs.manufacture.free_feed": "Lượng chạy dao thích ứng khi không cắt",
+    "prefs.manufacture.free_feed_help": "Lượng chạy dao ban đầu của một đường thích ứng 2D mới cho các đoạn di chuyển giữa các lần cắt. 0 thì tự tính: gấp ba lượng chạy dao cắt, tối đa 200 in/min.",
+    "ui.cam_op_free_feed": "Lượng chạy dao khi không cắt",
+    "ui.cam_op_free_feed_unit": "Lượng chạy dao khi không cắt ({unit}/min)",
+    "ui.cam_op_tip_free_feed": "Lượng chạy dao của các đoạn di chuyển giữa các lần cắt khi toàn bộ dao đã rời khỏi phôi. Hiện được tính tự động: gấp ba lượng chạy dao cắt, tối đa 200 in/min, và thay đổi theo lượng chạy dao cắt. Nhập một số để tự đặt.",
+    "ui.cam_op_tip_free_feed_typed": "Lượng chạy dao của các đoạn di chuyển giữa các lần cắt khi toàn bộ dao đã rời khỏi phôi. Đã nhập: giữ nguyên số này khi lượng chạy dao cắt thay đổi. Xóa ô để tính lại."
+  },
+  "zh": {
+    "prefs.manufacture.free_feed": "自适应非切削时的进给",
+    "prefs.manufacture.free_feed_help": "新建二维自适应在两次切削之间移动时的初始进给。0 表示自动计算：切削进给的三倍，最高 200 in/min。",
+    "ui.cam_op_free_feed": "非切削时的进给",
+    "ui.cam_op_free_feed_unit": "非切削时的进给（{unit}/min）",
+    "ui.cam_op_tip_free_feed": "整把刀具离开毛坯时，两次切削之间移动的进给。当前为自动计算：切削进给的三倍，最高 200 in/min，并随切削进给变化。输入数字可自行设定。",
+    "ui.cam_op_tip_free_feed_typed": "整把刀具离开毛坯时，两次切削之间移动的进给。已输入：切削进给改变时仍保持此数值。清空此框可重新自动计算。"
   }
 }

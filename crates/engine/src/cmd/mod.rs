@@ -364,6 +364,7 @@ mod manufacture_toolpath_edit;
 pub mod manufacture_toolpath_inspect;
 mod manufacture_tools;
 mod manufacture_tools_link;
+pub mod manufacture_true_shape;
 pub mod manufacture_zero;
 mod markups;
 pub use markups::marked_body;

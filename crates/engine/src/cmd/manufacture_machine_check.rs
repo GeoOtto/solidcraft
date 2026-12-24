@@ -73,11 +73,11 @@ pub(crate) fn check_programs(
             missing.join(", ")
         ));
     }
-    let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
+    let posted: Vec<_> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| (o.name.as_str(), o.compensation)).collect();
     for p in programs {
         // A setup with one program names no program; a hand-loaded tool's own program is named.
         let of = if programs.len() > 1 { format!("O{}: ", p.number) } else { String::new() };
-        let read = cam_post::haas::read_back(&p.text, machine, &names);
+        let read = cam_post::haas::read_back_posted(&p.text, machine, &posted);
         let report = match check_posted(&read, machine, &m.tools, &offsets, None, cancel) {
             Ok(r) => r,
             Err(e) => {
