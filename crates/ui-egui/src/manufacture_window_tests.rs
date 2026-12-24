@@ -790,17 +790,12 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
 
 /// A job just opened in the Manufacture tab, two facing operations with no toolpaths yet.
 fn two_faces() -> Harness {
-    two_faces_under(1.0)
-}
-
-/// [`two_faces`] with stock `top` over the part.
-fn two_faces_under(top: f64) -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
     h.app.ui.tab = TAB.into();
     h.frames(2);
-    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": top}})).unwrap()["setup"]
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1010,8 +1005,7 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
 /// place while it is made again.
 #[test]
 fn a_generate_that_ends_with_warnings_moves_no_row() {
-    // 8 mm of stock over a Face that starts 1 over the part: its first pass is deep.
-    let mut h = two_faces_under(8.0);
+    let mut h = two_faces();
     let operations = &h.app.session.doc.manufacture.setups[0].operations;
     let (first, second) = (operations[0].id.clone(), operations[1].id.clone());
     let at = |h: &mut Harness, id: String| {
@@ -1022,6 +1016,14 @@ fn a_generate_that_ends_with_warnings_moves_no_row() {
     let row = at(&mut h, format!("cam:{second}")).unwrap();
     let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
     let quiet = |h: &Harness| all_made(h) && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none());
+    // Its bottom on a face the part does not have: made at the height it had, and said.
+    let setups = &mut std::sync::Arc::make_mut(&mut h.app.session.doc.manufacture).setups;
+    let kind = &mut setups[0].operations[0].kind;
+    let mut edited = serde_json::to_value(&*kind).unwrap();
+    let at_height = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    edited["passes"]["height_refs"] = json!({"top": at_height(21.0), "bottom": {"from": {"kind": "face", "face": "Part::gone"}, "offset": 0.0},
+        "clearance": at_height(35.0), "retract": at_height(25.0)});
+    *kind = serde_json::from_value(edited).unwrap();
     wait_for(&mut h, "the toolpaths", &quiet);
     let count = at(&mut h, format!("cam:warnings:{first}")).expect("its warnings are counted");
     let own = at(&mut h, format!("cam:{first}")).unwrap();
