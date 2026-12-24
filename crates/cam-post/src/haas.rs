@@ -2976,7 +2976,7 @@ fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], ra
                                 return Err(format!("move {n}: an arc of no radius in the profile that is not a corner the tool goes round"));
                             }
                             let (a, b) = (xy(cs) - xy(cc), xy(ct) - xy(cc));
-                            let turn = (a.x * b.y - a.y * b.x).atan2(a.dot(b));
+                            let turn = (a.x * b.y - a.y * b.x).det_atan2(a.dot(b));
                             let sweep = if *ccw == (sign > 0.0) { turn } else { -turn };
                             if sweep < 0.0 {
                                 return Err(format!("move {n}: the corner arc goes the long way round its corner"));

@@ -2206,7 +2206,7 @@ fn control_comp_ties_each_arc_point_to_its_own_radial() {
     let c = (0.1, 0.1);
     let on = |r: f64, deg: f64| {
         let a = deg.to_radians();
-        p(c.0 + r * a.cos(), c.1 + r * a.sin(), z)
+        p(c.0 + r * a.det_cos(), c.1 + r * a.det_sin(), z)
     };
     let build = |r: f64, lead_in_end: [f64; 3], mid_deg: f64, wall: f64| {
         vec![
