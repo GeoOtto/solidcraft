@@ -5,7 +5,7 @@
 
 use solidcraft_kernel::Body;
 use solidcraft_kernel_api::BoolOp;
-use solidcraft_math::Vec3;
+use solidcraft_math::{Vec3, Vec3Geom};
 
 /// A body's lowest and highest corner.
 pub(super) type Corners = ([f64; 3], [f64; 3]);
@@ -43,7 +43,7 @@ fn split(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> Option<Vec<C
         let high = Vec3::new(whole.1[0] + PAST, whole.1[1] + PAST, at[1]);
         let block = solidcraft_kernel::box_solid(low, high).ok()?;
         let Some(level) = solidcraft_kernel::boolean(body, &block, BoolOp::Intersect).ok()? else { continue };
-        found += level.volume_at(0.0).ok()?;
+        found += level.volume_at(0.0)?;
         let lumps = level.lumps().ok()?;
         let one = lumps.len() == 1;
         for lump in lumps {
@@ -56,7 +56,7 @@ fn split(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> Option<Vec<C
             }
         }
     }
-    let all = body.volume_at(0.0).ok()?;
+    let all = body.volume_at(0.0)?;
     ((found - all).abs() <= VOLUME_TOL * all).then_some(out)
 }
 
