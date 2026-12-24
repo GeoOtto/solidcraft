@@ -133,6 +133,9 @@ pub struct Request {
     pub(crate) auto_verify: bool,
     /// Open the file with an importer plugin (`file.import`) even when SolidCraft reads it too.
     pub plugin_import: bool,
+    /// The path is another CAM program's exported job: a new design from its model, with the job in
+    /// it (`cam.job.open`).
+    pub(crate) cam_job: bool,
     /// The person started this Open from Home. A plugin importer's refusal then leaves Home
     /// showing, as the dialog says nothing was opened (the command's start closed it).
     pub(crate) from_home: bool,
@@ -187,6 +190,7 @@ impl Request {
             new_tab_at: None,
             auto_verify: false,
             plugin_import: false,
+            cam_job: false,
             from_home: false,
             plugin_folders: None,
             print: false,
@@ -253,6 +257,7 @@ impl Request {
     }
     fn command(&self) -> (&'static str, Value) {
         match &self.kind {
+            Kind::Open if self.cam_job => ("cam.job.open", self.params()),
             Kind::Open if self.plugin_import => ("file.import", self.params()),
             Kind::Open => ("doc.open", self.open_params()),
             Kind::Insert if self.pcb => {
@@ -1215,7 +1220,7 @@ pub(crate) fn queue(app: &mut SolveApp, mut request: Request) -> Result<(), Stri
 /// Answer each ordinary open separately, including queued requests for the same file.
 /// Validate the caller's scope before looking at existing sessions or resolving paths.
 fn reuse_open(app: &mut SolveApp, request: &Request) -> Option<Result<(), String>> {
-    if request.kind != Kind::Open || request.plugin_import {
+    if request.kind != Kind::Open || request.plugin_import || request.cam_job {
         return None;
     }
     let reused: Result<Option<(String, bool)>, String> = solidcraft_engine::io::vfs::scoped(request.scope.clone(), || {
@@ -1322,7 +1327,7 @@ pub fn control(app: &mut SolveApp, req: crate::control::ControlRequest) -> Optio
         return Some(req);
     };
     let kind = match id {
-        "doc.open" | "file.import" => Kind::Open,
+        "doc.open" | "file.import" | "cam.job.open" => Kind::Open,
         "file.insert_step" | "file.insert_mesh" | "pointcloud.insert" => Kind::Insert,
         "file.export_view_dxf" => Kind::ExportDxf,
         "drawing.export" => Kind::ExportSheet,
@@ -1409,6 +1414,7 @@ pub fn control(app: &mut SolveApp, req: crate::control::ControlRequest) -> Optio
         new_tab_at,
         auto_verify: false,
         plugin_import: id == "file.import",
+        cam_job: id == "cam.job.open",
         from_home: false,
         plugin_folders: None,
         print: false,
@@ -3094,7 +3100,8 @@ fn land_now(app: &mut SolveApp, mut running: Running) {
                             request.answer(Err(err));
                             break 'open;
                         }
-                        if request.kind == Kind::Open {
+                        // An export is a hand-over, not a design to come back to.
+                        if request.kind == Kind::Open && !request.cam_job {
                             app.home.add_recent(&request.path);
                         }
                     }
@@ -3103,7 +3110,7 @@ fn land_now(app: &mut SolveApp, mut running: Running) {
                     // Shown as its bodies are meshed, framed from their outlines meanwhile; its Home
                     // picture is drawn once they all are.
                     let camera = app.cam;
-                    crate::open_meshing::start(app, (request.kind == Kind::Open && made.thumbnail).then(|| request.path.clone()));
+                    crate::open_meshing::start(app, (request.kind == Kind::Open && made.thumbnail && !request.cam_job).then(|| request.path.clone()));
                     // In place of the saved model the person may have turned around: their view stays.
                     if provisional.is_some() {
                         app.cam = camera;

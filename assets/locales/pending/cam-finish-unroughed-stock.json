@@ -1,5 +1,26 @@
 {
+  "ar": {
+    "ui.cam.finding.unroughed_stock": "يقطع التشطيب خامة لم يُزلها أي تخشين: {length} مم من حركات الغطس أو الانتقال بين المسارات تمر خلالها بتغذية الغطس. تأكد أن التخشين يعمل قبله."
+  },
+  "de": {
+    "ui.cam.finding.unroughed_stock": "Das Schlichten schneidet Material, das kein Schruppen abgetragen hat: {length} mm Eintauch- oder Verbindungswege zwischen den Bahnen gehen mit Eintauchvorschub hindurch. Prüfen, ob das Schruppen davor läuft."
+  },
   "en": {
     "ui.cam.finding.unroughed_stock": "Finishing cuts stock no roughing has taken: {length} mm of plunges or moves between passes go through it at the plunge feed. Check that the roughing runs before it."
+  },
+  "he": {
+    "ui.cam.finding.unroughed_stock": "הגימור חותך חומר ששום חספוס לא הוריד: {length} מ\"מ של צלילות או תנועות בין מעברים עוברים דרכו בהזנת הצלילה. ודאו שהחספוס רץ לפניו."
+  },
+  "ja": {
+    "ui.cam.finding.unroughed_stock": "仕上げが、荒加工で取られていない素材を切削します: 突っ込みやパス間の移動 {length} mm が突っ込み送りで素材の中を通ります。荒加工が先に実行されるか確認してください。"
+  },
+  "ko": {
+    "ui.cam.finding.unroughed_stock": "정삭이 황삭으로 제거되지 않은 소재를 깎습니다. 플런지나 패스 사이 이동 {length} mm가 플런지 이송으로 소재를 지나갑니다. 황삭이 먼저 실행되는지 확인하세요."
+  },
+  "vi": {
+    "ui.cam.finding.unroughed_stock": "Đường tinh cắt vào phôi chưa được phay thô: {length} mm đường đâm xuống hoặc di chuyển giữa các đường cắt đi xuyên qua đó với lượng chạy dao đâm xuống. Kiểm tra xem phay thô có chạy trước không."
+  },
+  "zh": {
+    "ui.cam.finding.unroughed_stock": "精加工切到了粗加工未去除的毛坯：有 {length} 毫米的下刀或刀路间移动以下刀进给穿过其中。请检查粗加工是否在它之前运行。"
   }
 }

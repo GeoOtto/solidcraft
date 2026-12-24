@@ -791,6 +791,33 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_contour_with_g41_is_timed_like_the_same_one_without() {
+    // The time is read off the program: with Wear its cut lies between G41 and G40, and those moves
+    // are timed only where the reader is told the operation writes the tool's centre.
+    use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
+    let (mut s, setup) = plate();
+    let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+    let mut p = passes(20.0, 15.0);
+    p["lead_radius"] = json!(4.0);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
+    with_machine(&mut s, &setup);
+    let dir = scratch("timed-comp");
+    let mut feeds = Vec::new();
+    for comp in ["computer", "wear"] {
+        run(&mut s, "cam.operation.update", json!({"operation": op, "compensation": comp}));
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        let path = dir.join(format!("{comp}.nc"));
+        let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.contains("G41"), comp == "wear", "{text}");
+        assert_eq!(posted["operation_times"][0]["operation"], json!(op), "{posted}");
+        feeds.push(posted["operation_times"][0]["feed"].as_f64().unwrap());
+    }
+    assert!(feeds[0] > 0.0 && (feeds[1] - feeds[0]).abs() < 0.05 * feeds[0], "computer and wear: {feeds:?} s");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The plate (`manufacture_toolpath` tests) with a 2D pocket on its floor (Z 15) set 1 mm below that
 /// floor: the toolpath goes into the part under it.
 fn too_deep_pocket() -> (Session, String) {
