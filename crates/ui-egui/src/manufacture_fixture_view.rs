@@ -187,28 +187,31 @@ pub(crate) fn shown_setup(app: &SolveApp) -> Option<(Setup, Option<StockBox>)> {
                 setup.workholding = now;
             }
             if setup.workholding.iter().any(|u| u.piece.is_some() || u.jaws.is_some()) {
-                setup = followed(app, setup);
+                setup = followed(app, setup).0;
             }
             return Some((setup, stock_box));
         }
         let mut setup = mfg.setup(f.editing.as_deref()?)?.clone();
         setup.workholding = uses()?;
-        return Some((followed(app, setup), None));
+        return Some(followed(app, setup));
     }
     let setup = match w.pick.as_ref()? {
         Pick::Setup(id) => mfg.setup(id).cloned(),
         Pick::Operation(op) => mfg.find_operation(op).and_then(|(si, _)| mfg.setups.get(si)).cloned(),
     };
-    setup.map(|s| (followed(app, s), None))
+    setup.map(|s| followed(app, s))
 }
 
 /// `setup` with its joined vises where the points they are joined to are now, and its pieces that
-/// are components of the design as they are there. Kept till the design
-/// or the setup changes: this is asked every frame.
-fn followed(app: &SolveApp, setup: Setup) -> Setup {
-    static KEPT: Mutex<Option<(String, Setup)>> = Mutex::new(None);
-    if setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none() && u.jaws.is_none()) {
-        return setup;
+/// are components of the design as they are there, with the box of a stock that has none of its own
+/// (a body, or what an earlier setup left). Kept till the design or the setup changes: this is
+/// asked every frame.
+fn followed(app: &SolveApp, setup: Setup) -> (Setup, Option<StockBox>) {
+    static KEPT: Mutex<Option<(String, (Setup, Option<StockBox>))>> = Mutex::new(None);
+    let moves = setup.workholding.iter().any(|u| u.joined.is_some() || u.piece.is_some() || u.jaws.is_some());
+    let boxless = matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
+    if setup.workholding.is_empty() || !(moves || boxless) {
+        return (setup, None);
     }
     let key = serde_json::to_string(&(app.session.document_id.to_string(), app.session.doc_revision(), &setup)).ok();
     let mut kept = KEPT.lock().ok();
@@ -217,7 +220,8 @@ fn followed(app: &SolveApp, setup: Setup) -> Setup {
     {
         return now.clone();
     }
-    let now = solidcraft_engine::cmd::manufacture_stock_joint::follow(&app.session, &setup).into_owned();
+    let (now, stock_box) = solidcraft_engine::cmd::manufacture_stock_joint::follow_boxed(&app.session, &setup);
+    let now = (now.into_owned(), stock_box);
     if let (Some(kept), Some(key)) = (kept.as_deref_mut(), key) {
         *kept = Some((key, now.clone()));
     }

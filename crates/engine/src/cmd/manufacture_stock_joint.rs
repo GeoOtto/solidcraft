@@ -106,6 +106,15 @@ pub fn follow<'a>(s: &Session, setup: &'a Setup) -> Cow<'a, Setup> {
     Cow::Owned(now)
 }
 
+/// [`follow`] with the box its fixtures are placed round when the stock has none of its own: a
+/// body, or what an earlier setup left. `None` for any other stock, or when it can't be measured.
+#[must_use]
+pub fn follow_boxed<'a>(s: &Session, setup: &'a Setup) -> (Cow<'a, Setup>, Option<StockBox>) {
+    let now = follow(s, setup);
+    let stock_box = super::manufacture_toolpath::fixture_stock_box(s, &now);
+    (now, stock_box)
+}
+
 /// Reads again where the points the vises of `setup` are joined to are, and gives what can't be
 /// read.
 pub(crate) fn refresh(s: &Session, setup: &mut Setup) -> Vec<SetupFinding> {
