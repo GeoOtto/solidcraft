@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::json;
 use solidcraft_kernel::FaceSurface;
 
-use super::{STOPPED, begin_stock_view};
+use super::{STOPPED, begin_stock_view, stock_toolpaths};
 use crate::cmd::manufacture_toolpath::tests::{add_op, face_named, floor_face, front_bottom_edge, passes, plate, probe_tool, run};
 
 fn bounds(p: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
@@ -48,6 +48,7 @@ fn the_stock_after_a_pocket_is_the_box_less_the_pocket_with_its_edges() {
     let (mut s, setup) = plate();
     let floor = floor_face(&s);
     let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
     assert_eq!(shown.operation, op);
     assert!(shown.notes.is_empty(), "{:?}", shown.notes);
@@ -140,6 +141,42 @@ fn a_probe_between_two_contours_takes_nothing_from_the_stock_and_puts_no_red_lin
     assert_eq!(red(&r, name(&s, &ops[2])), red(&plain, name(&bare, &two[1])), "{r}");
     let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("Probing (")).collect();
     assert!(said.len() == 1 && said[0].contains("not against the stock left") && probes.iter().all(|n| said[0].contains(n.as_str())), "{said:?}");
+}
+
+/// The stock display never makes a toolpath (Bill, 2026-12-23: a stopped Generate's toolpath came
+/// out of it 30 seconds later): an operation whose Generate was stopped stays without one until
+/// Generate, and the stock follows once it has one.
+#[test]
+fn the_stock_shown_never_makes_the_toolpath_a_stop_left_out() {
+    use crate::cmd::manufacture_toolpath::{begin_generate, operations_without_toolpath, toolpaths_made};
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
+    let stopped = begin_generate(&s, &json!({"operation": op})).unwrap().run(&AtomicBool::new(true), &|_, _| {});
+    assert_eq!(stopped.stopped, [op.as_str()]);
+    let before = stock_toolpaths(&s, &op);
+    assert!(before.missing);
+    let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes[0].contains("has no toolpath yet"), "{:?}", shown.notes);
+    let full = rounded_out(&shown, ([-2.0, -2.0, 0.0], [62.0, 42.0, 21.0]));
+    assert!((volume(&shown) - full).abs() < 1e-6, "uncut: {} vs {full}", volume(&shown));
+    assert_eq!(operations_without_toolpath(&s), [op.as_str()], "nothing was made");
+    assert_eq!(stock_toolpaths(&s, &op), before);
+    let made = toolpaths_made();
+    run(&mut s, "cam.operation.generate", json!({"operation": op}));
+    let after = stock_toolpaths(&s, &op);
+    assert!(toolpaths_made() > made && !after.missing && after.key != before.key);
+    let shown = begin_stock_view(&s, &op).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(shown.notes.is_empty() && volume(&shown) < full - 1000.0, "cut: {} of {full}, {:?}", volume(&shown), shown.notes);
+    // A probe after it that has not been generated takes nothing away from that stock.
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let east = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 60.0).abs() < 1e-9));
+    let probe = json!({"setup": setup, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+        "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"});
+    let probe = run(&mut s, "cam.operation.create", probe)["operation"].as_str().unwrap().to_string();
+    assert!(!stock_toolpaths(&s, &probe).missing);
+    let after = begin_stock_view(&s, &probe).unwrap().run(&AtomicBool::new(false)).unwrap();
+    assert!(after.notes.is_empty() && (volume(&after) - volume(&shown)).abs() < 1e-6, "{} {:?}", volume(&after), after.notes);
 }
 
 #[test]
