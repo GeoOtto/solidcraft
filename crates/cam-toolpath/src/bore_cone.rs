@@ -236,6 +236,7 @@ pub(crate) fn bore_cone(
                     limit: (1.0 - set.ae_limit / r).clamp(-1.0, 1.0).acos(),
                     length: 2.0 * PI * rc * (turns + 1.0),
                     mean: None,
+                    load: None,
                 },
             });
         }

@@ -90,6 +90,9 @@ pub enum FindingKind {
         length: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mean: Option<f64>,
+        /// The load typed (mm), so the warning can say how wide in inches (none: angles only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        load: Option<f64>,
     },
     /// A separate pocket (or piece of one) with no room for the entry helix: it is left uncut.
     /// `helix_diameter` is the hole the smallest helix tried would cut (mm).

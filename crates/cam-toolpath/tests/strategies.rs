@@ -3984,7 +3984,7 @@ fn findings_named_again_on_each_level_are_listed_once() {
     use solidcraft_cam_model::Finding;
     let at = |x: f64, z: f64| [x, 0.0, z];
     let corner = |a: f64| FindingKind::CornerEngagement { angle: a.to_radians(), area: 1.0, bound_area: 1.0 };
-    let over = |l: f64, mean: f64| FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: l, mean: Some(mean) };
+    let over = |l: f64, mean: f64| FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: l, mean: Some(mean), load: Some(1.0) };
     let levels = vec![
         Finding { at: at(10.0, -2.0), kind: corner(60.0) },
         Finding { at: at(30.0, -2.0), kind: corner(45.0) },

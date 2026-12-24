@@ -242,16 +242,17 @@ fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     let corner = finding_text(&FindingKind::CornerEngagement { angle: std::f64::consts::FRAC_PI_2, area: 1.0, bound_area: 0.5 });
     assert_eq!(corner, tr!("ui.cam.finding.corner_engagement", angle = "90").to_string());
     let over =
-        finding_text(&FindingKind::EngagementOverLimit { angle: std::f64::consts::FRAC_PI_3, limit: std::f64::consts::FRAC_PI_6, length: 2.5, mean: None });
+        finding_text(&FindingKind::EngagementOverLimit { angle: std::f64::consts::FRAC_PI_3, limit: std::f64::consts::FRAC_PI_6, length: 2.5, mean: None, load: None });
     assert_eq!(over, tr!("ui.cam.finding.engagement_over_limit", angle = "60", limit = "30", length = "2.50 mm").to_string());
-    // An Adaptive's: 90° for a 60° load is twice as wide, 180° four times.
+    // An Adaptive's, in lengths: 90° for a 60° load is twice as wide, 180° four times.
     let kind = FindingKind::EngagementOverLimit {
         angle: std::f64::consts::PI,
         limit: std::f64::consts::FRAC_PI_3,
         length: 2.5,
         mean: Some(std::f64::consts::FRAC_PI_2),
+        load: Some(1.5),
     };
-    assert_eq!(finding_text(&kind), tr!("ui.cam.finding.engagement_wider_along", wider = "100", length = "2.50 mm", worst = "300").to_string());
+    assert_eq!(finding_text(&kind), tr!("ui.cam.finding.engagement_wide_along", wide = "3.00 mm", length = "2.50 mm", worst = "6.00 mm", load = "1.50 mm").to_string());
     assert_eq!(finding_text(&FindingKind::NoEntry { helix_diameter: 3.0 }), tr!("ui.cam.finding.no_entry", diameter = "3.00 mm").to_string());
     assert_eq!(finding_text(&FindingKind::TooNarrow { needs: 6.0 }), tr!("ui.cam.finding.too_narrow", needs = "6.00 mm").to_string());
     let core = |loose| finding_text(&FindingKind::CoreLeft { diameter: 1.5, loose });

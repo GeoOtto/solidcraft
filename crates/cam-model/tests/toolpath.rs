@@ -26,7 +26,7 @@ fn a_toolpath_written_before_findings_reads_with_none() {
 fn findings_round_trip_with_their_kind_beside_the_point() {
     let t = path(vec![
         Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 } },
-        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None } },
+        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None, load: None } },
         Finding { at: [5.0, 5.0, -3.0], kind: FindingKind::Unreached },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
@@ -214,7 +214,7 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
     }
     let warns = [
         FindingKind::CornerEngagement { angle: 1.5, area: 2.0, bound_area: 2.5 },
-        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None },
+        FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None, load: None },
         FindingKind::NoEntry { helix_diameter: 12.0 },
         FindingKind::Unreached,
         FindingKind::TooNarrow { needs: 0.4 },
