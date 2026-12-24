@@ -939,6 +939,14 @@ fn a_pilot_hole_counts_only_as_deep_as_its_tool_cuts_its_whole_diameter() {
     assert!(at(&tool("drill", 0.0, None)).is_some_and(|d| (d - 8.0).abs() < 1e-12));
     assert_eq!(at(&tool("spot_drill", 0.0, Some(std::f64::consts::FRAC_PI_2))), None);
     assert_eq!(at(&tool("counter_sink", 0.0, None)), None);
+    // What a tool is counted on to open for a thread mill after it: the same points and rounds, only
+    // the middle of a pointed tool, and a boring bar's whole diameter from its tip.
+    assert_eq!(opens(&tool("ball_end_mill", 0.0, None)), (2.0, 2.0));
+    assert_eq!(opens(&tool("drill", 0.0, None)).0, 2.0);
+    for pointed in ["spot_drill", "center_drill", "counter_sink", "chamfer_mill"] {
+        assert_eq!(opens(&tool(pointed, 0.0, Some(std::f64::consts::FRAC_PI_2))), (0.0, 0.0), "{pointed}");
+    }
+    assert_eq!(opens(&tool("boring_bar", 0.0, None)), (2.0, 0.0));
 }
 
 /// The strategy's own toolpath kept for `op`, as stored.
@@ -2249,6 +2257,40 @@ fn a_thread_mill_over_a_hole_not_open_yet_is_red_at_it() {
     assert!(lowest < 0.81, "down in the open hole at a rapid: {lowest}");
 }
 
+/// When the stock left before it can't be read, the toolpaths before it still tell: a hole nothing
+/// drilled is red, not only the orange note, and a drilled one is not (Verify Vera).
+#[test]
+fn a_thread_mill_over_stock_that_could_not_be_read_is_red_until_its_hole_is_drilled() {
+    const IN: f64 = 25.4;
+    let (mut s, setup, hole, _) = counterbored_inch_plate();
+    let thread = json!({"kind": "three_axis", "strategy": "thread_mill", "holes": [hole], "internal": true, "pitch": IN / 18.0, "major_diameter": 0.3125 * IN});
+    let op = add_op_with(&mut s, &setup, "threader", thread);
+    let not_read = HolesOver { ends: Err("no simulation".into()), skipped: Vec::new(), used: Vec::new() };
+    let closed = |s: &mut Session| -> Vec<f64> {
+        run(s, "cam.operation.generate", json!({"operation": op}));
+        let moves = moves_of(s, &op);
+        let st = s.world_state().unwrap();
+        let mfg = &s.doc.manufacture;
+        let setup = &mfg.setups[0];
+        let oi = setup.operations.iter().position(|o| o.id == op).unwrap();
+        let (operation, tool) = (&setup.operations[oi], mfg.tool("threader").unwrap());
+        let (frame, strategy) = (Frame::of_wcs(&setup.wcs).unwrap(), strategy_of(operation).unwrap());
+        let (mut g, _, _) = geometry(&st, setup, &frame, strategy).unwrap();
+        let l = start_over_stock(s, &not_read, setup, operation, tool, &mut g).unwrap();
+        assert!(matches!(l.over, Over::Raw(_)));
+        let mut closed = holes_not_open(strategy, &l.over, &moves, tool, &g.threads);
+        assert!(matches!(closed.as_slice(), [h] if !h.sure), "one hole, and the raw stock can't be sure of it");
+        still_closed(s, &st, setup, oi, &frame, tool.diameter / 2.0, None, &mut closed);
+        closed.iter().map(|h| h.stands / IN).collect()
+    };
+    let found = closed(&mut s);
+    assert!(matches!(found.as_slice(), [stands] if *stands > 0.2), "{found:?}");
+    let drill = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "tip_through": true, "break_through": 0.02 * IN});
+    let p = json!({"setup": setup, "tool": "drill", "kind": drill, "before": op, "spindle_rpm": 3000.0, "cutting_feed": 250.0, "plunge_feed": 250.0});
+    run(&mut s, "cam.operation.create", p);
+    assert_eq!(closed(&mut s), Vec::<f64>::new(), "drilled right through");
+}
+
 /// A hole too narrow for the stock's cells on a big plate (.159 in on 20 x 20 in) reads as closed
 /// whether it is drilled or not: what the drill's own toolpath cut tells. The thread mill feeds
 /// all the way down here, which a hole nothing opened is red for as much as a rapid.
@@ -2275,7 +2317,10 @@ fn a_thread_mills_small_hole_on_a_big_plate_is_red_only_until_it_is_drilled() {
             d["shaft_diameter"] = json!(hole_dia * IN);
             d
         };
-        run(&mut s, "cam.tools.add", json!({"tools": [drill("pilot", 1, 0.8 * tool_dia), drill("drill", 3, hole_dia), threader]}));
+        let mut spot = tool_of("spot", 4, "spot_drill", hole_dia * IN);
+        spot["tip_angle"] = json!(90.0_f64.to_radians());
+        let ball = tool_of("ball", 5, "ball_end_mill", hole_dia * IN);
+        run(&mut s, "cam.tools.add", json!({"tools": [drill("pilot", 1, 0.8 * tool_dia), drill("drill", 3, hole_dia), threader, spot, ball]}));
         let around = json!({"side": 0.0, "top": 0.0, "bottom": 0.0});
         let setup = run(&mut s, "cam.setup.create", json!({"op_number": 50, "part_bodies": ["Part"], "stock_around": around}))["setup"]
             .as_str()
@@ -2297,9 +2342,16 @@ fn a_thread_mills_small_hole_on_a_big_plate_is_red_only_until_it_is_drilled() {
                 s,
                 "cam.operation.create",
                 json!({"setup": setup, "tool": with, "before": op, "spindle_rpm": 3000.0, "cutting_feed": 250.0, "plunge_feed": 250.0,
-                   "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}, "tip_through": true}}),
+                   "kind": {"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0},
+                       "tip_through": matches!(with, "pilot" | "drill")}}),
             );
         };
+        // As wide as the hole, but not at the bottom: a point and a round both leave metal there.
+        for with in ["spot", "ball"] {
+            drilled(&mut s, with);
+            let found = red(&mut s);
+            assert!(not_open(&found), "{hole_dia} after the {with} only: {found:?}");
+        }
         drilled(&mut s, "pilot");
         let found = red(&mut s);
         assert!(not_open(&found), "{hole_dia}: the thread mill won't go in a pilot: {found:?}");

@@ -1109,15 +1109,37 @@ fn drill_point(tool: &Tool) -> f64 {
 /// over-states the point of any wider tip), an end mill's corner. `None` for a tool whose hole
 /// is not trusted as a pilot (spot and centre drills, countersinks, taps and the rest).
 fn full_diameter_depth(tool: &Tool, depth: f64) -> Option<f64> {
+    full_diameter_from(tool).map(|short| depth - short).filter(|d| d.is_finite() && *d > 0.0)
+}
+
+/// How far (mm) above its tip `tool` first cuts its whole diameter; `None` for the tools
+/// [`full_diameter_depth`] does not trust.
+fn full_diameter_from(tool: &Tool) -> Option<f64> {
     use solidcraft_doc::manufacture::model::ToolKind;
-    let short = match tool.kind {
-        ToolKind::Drill | ToolKind::Reamer => drill_point(tool),
-        ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => tool.corner_radius.max(0.0),
+    match tool.kind {
+        ToolKind::Drill | ToolKind::Reamer => Some(drill_point(tool)),
+        ToolKind::FlatEndMill | ToolKind::BullNoseEndMill => Some(tool.corner_radius.max(0.0)),
         // A ball is round to its whole radius, whatever corner radius it was saved with.
-        ToolKind::BallEndMill => tool.corner_radius.max(tool.diameter / 2.0),
-        _ => return None,
-    };
-    Some(depth - short).filter(|d| d.is_finite() && *d > 0.0)
+        ToolKind::BallEndMill => Some(tool.corner_radius.max(tool.diameter / 2.0)),
+        _ => None,
+    }
+}
+
+/// What `tool` is counted on to open: the radius it cuts, and how far (mm) above its tip it first
+/// cuts that. A tool with a point or a taper is as wide as its diameter only at some height nobody
+/// gives here, so only its middle counts. The rest (a boring bar, a face, slot or thread mill) cut
+/// their diameter at the tip.
+fn opens(tool: &Tool) -> (f64, f64) {
+    use solidcraft_doc::manufacture::model::ToolKind;
+    if let Some(from) = full_diameter_from(tool) {
+        return (tool.diameter / 2.0, from);
+    }
+    match tool.kind {
+        ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink | ToolKind::ChamferMill | ToolKind::TaperedMill | ToolKind::Tap => {
+            (0.0, 0.0)
+        }
+        _ => (tool.diameter / 2.0, 0.0),
+    }
 }
 
 /// A drilled hole this much wider than the bore still counts as the bore's own size.
@@ -2415,7 +2437,7 @@ fn strategy_toolpath(
                     solidcraft_cam_toolpath::finish_feed::feed_down(&mut raw.moves, l.over.tops(), radius, l.over.inside(), clearance, feeds.plunge);
                     let mut closed = holes_not_open(strategy, &l.over, &raw.moves, tool, &geometry.threads);
                     if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
-                        closed.retain(|h| h.sure || !opened_before(s, st, setup, oi, frame, h.ends, radius, stop));
+                        still_closed(s, st, setup, oi, frame, radius, stop, &mut closed);
                     }
                     if stopped(stop) {
                         return Err(STOPPED.into());
@@ -2633,8 +2655,10 @@ struct Closed {
 
 /// The holes of `threads` a thread mill cutting inside comes down into through stock that may
 /// still stand there, at the feed as at a rapid: it can't cut its way down, so each is red.
-/// Nothing for any other strategy, when the stock itself could not be read (its own note says so),
-/// nor for less than the reader's skin.
+/// Nothing for any other strategy, nor for less than the reader's skin. When the stock could not be
+/// read, every hole it comes down in from the raw stock's top is listed and none is sure, so the
+/// toolpaths before it decide ([`still_closed`]); with no raw stock either, the operation is red
+/// already.
 fn holes_not_open(
     strategy: &Strategy,
     over: &Over<'_>,
@@ -2642,9 +2666,11 @@ fn holes_not_open(
     tool: &Tool,
     threads: &[ThreadHole],
 ) -> Vec<Closed> {
-    let (Strategy::ThreadMill { internal: true, .. }, Over::Left(_)) = (strategy, over) else {
+    let (Strategy::ThreadMill { internal: true, .. }, Over::Left(_) | Over::Raw(_)) = (strategy, over) else {
         return Vec::new();
     };
+    // The raw stock's top is the same everywhere: it shows no hole, open or not.
+    let read = matches!(over, Over::Left(_));
     let mut out: Vec<Option<Closed>> = threads.iter().map(|_| None).collect();
     let radius = 0.5 * tool.diameter.max(0.0);
     // Metal read `inside` the tool's edge is under the tool, not a wall beside it; a tool no wider
@@ -2657,10 +2683,26 @@ fn holes_not_open(
             continue;
         }
         let low = at[2] - stands;
-        let sure = radius > inside && over.tops().top_near(at[0], at[1], radius - inside).flatten().is_some_and(|top| top - low > skin);
+        let sure = read && radius > inside && over.tops().top_near(at[0], at[1], radius - inside).flatten().is_some_and(|top| top - low > skin);
         out[k] = Some(Closed { at, stands, ends: [[t.at.x, t.at.y, t.top], [t.at.x, t.at.y, low]], sure });
     }
     out.into_iter().flatten().collect()
+}
+
+/// Keeps the holes of `closed` that are not open when operation `oi` of `setup` starts: the sure
+/// ones, and those no operation before it opened ([`opened_before`]) for a tool of `radius`.
+#[allow(clippy::too_many_arguments)]
+fn still_closed(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    frame: &Frame,
+    radius: f64,
+    stop: Option<&AtomicBool>,
+    closed: &mut Vec<Closed>,
+) {
+    closed.retain(|h| h.sure || !opened_before(s, st, setup, oi, frame, h.ends, radius, stop));
 }
 
 /// Whether the operations before operation `oi` of `setup`, in it and in those its stock comes
@@ -2668,9 +2710,15 @@ fn holes_not_open(
 /// they cut all round at that radius at both ends, not only down the middle (a pilot the tool
 /// won't go in). From one side the lower end is reached through the upper, two sides may each open
 /// their half, and different operations may each cut some of the way round. A cutter counts by its
-/// cutting diameter: a small drill's thicker shank opens nothing, and a drill only down to where
-/// its point starts, for the cone it leaves is metal the thread mill can't come down through
-/// (Verify Vera). `ends` are on the hole's middle, where a thread mill always comes down. Stock
+/// cutting diameter: a small drill's thicker shank opens nothing, and a drill or a ball mill only
+/// down to where its point or its round starts, for the cone it leaves is metal the thread mill
+/// can't come down through (Verify Vera). A spot drill, countersink or chamfer tool opens only its
+/// middle ([`opens`]).
+///
+/// It leans to "yes", and a "yes" takes the red away: [`solidcraft_cam_toolpath::bore::reaches`]
+/// was made for a loose core, where "yes" is the safe answer, so it says yes to a near miss and to
+/// what it can't tell. That is why it is asked only where the stock is not sure: a ring too thin
+/// for its reading, or stock that could not be read at all. `ends` are on the hole's middle, where a thread mill always comes down. Stock
 /// that comes with the hole in it (a casting) has no operation that opened it, so a narrow one
 /// reads as not opened. `true` too when `stop` stopped it.
 #[allow(clippy::too_many_arguments)]
@@ -2695,7 +2743,7 @@ fn opened_before(
             return true;
         }
         let Some((f, (toolpath, _, _))) = read else { continue };
-        let (cutter, point) = program.tool(&earlier.tool).map_or((0.0, 0.0), |t| (t.diameter / 2.0, drill_point(t)));
+        let (cutter, point) = program.tool(&earlier.tool).map_or((0.0, 0.0), opens);
         for (end, open) in ends.iter().zip(&mut open) {
             for (k, open) in open.iter_mut().enumerate().filter(|(_, open)| !**open) {
                 let (y, x) = (std::f64::consts::TAU * k as f64 / ROUND as f64).det_sin_cos();
