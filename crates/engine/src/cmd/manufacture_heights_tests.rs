@@ -623,7 +623,7 @@ mod raw_stock {
                     let (a, b) = (w[0].to, w[1].to);
                     let d = [b[0] - a[0], b[1] - a[1]];
                     let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12)).clamp(0.0, 1.0);
-                    (a[0] + t * d[0] - p[0]).hypot(a[1] + t * d[1] - p[1]) <= 1.5 * IN + 1e-6
+                    (a[0] + t * d[0] - p[0]).det_hypot(a[1] + t * d[1] - p[1]) <= 1.5 * IN + 1e-6
                 });
                 assert!(under, "{:.2}, {:.2} in is not faced at {z}", p[0] / IN, p[1] / IN);
             }
