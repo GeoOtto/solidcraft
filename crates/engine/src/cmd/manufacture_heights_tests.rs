@@ -558,7 +558,7 @@ mod raw_stock {
     /// and a 2D Chamfer are made, come in over it and never rapid through it (Verify Vera, found by
     /// Wren on #683: they made nothing in such stock).
     #[test]
-    fn in_stock_of_two_bodies_holes_and_chamfers_come_in_over_the_higher_one() {
+    fn in_stock_of_two_bodies_holes_chamfers_and_faces_come_in_over_the_higher_one() {
         let (mut s, _) = job(0.0);
         let body = |s: &mut Session, name: &str, [l, w, h]: [f64; 3], [x, y, z]: [f64; 3]| {
             let corner = [x * IN, y * IN, z * IN];
@@ -602,6 +602,30 @@ mod raw_stock {
                 at = q.to;
             }
             assert_eq!(holes, usize::from(name == "drill"), "the hole under the pad is drilled");
+        }
+        // A Face with no area picked takes its area from the same box: all of the plate and the
+        // raised pad, from the pad's top down, and says so.
+        let kind = json!({"kind": "three_axis", "strategy": "face", "passes": heights(1.5, 1.0, 0.25, 2.0)});
+        let op = add(&mut s, &setup, "fm", &kind);
+        let g = generated(&mut s, &op);
+        let said = |text: &str| g["findings"].as_array().unwrap().iter().any(|f| f["text"].as_str().is_some_and(|t| t.contains(text)));
+        assert!(said("box around the stock body \"Blank, Pad\""), "{g}");
+        let m = moves(&mut s, &op);
+        assert!(m[0].kind == MoveKind::Rapid && m[0].to[2] > 1.5 * IN, "comes in at {:?}", m[0].to);
+        for z in [1.25, 1.0] {
+            let cuts: Vec<_> =
+                m.windows(2).filter(|w| w[1].kind == MoveKind::Linear && near(w[0].to[2] / IN, z) && near(w[1].to[2] / IN, z)).collect();
+            // Every quarter inch of the 6 x 4 plate lies under the 3 in cutter in one of the cuts.
+            for (i, j) in (0..=24).flat_map(|i| (0..=16).map(move |j| (i, j))) {
+                let p = [f64::from(i) * 0.25 * IN, f64::from(j) * 0.25 * IN];
+                let under = cuts.iter().any(|w| {
+                    let (a, b) = (w[0].to, w[1].to);
+                    let d = [b[0] - a[0], b[1] - a[1]];
+                    let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12)).clamp(0.0, 1.0);
+                    (a[0] + t * d[0] - p[0]).hypot(a[1] + t * d[1] - p[1]) <= 1.5 * IN + 1e-6
+                });
+                assert!(under, "{:.2}, {:.2} in is not faced at {z}", p[0] / IN, p[1] / IN);
+            }
         }
     }
 
