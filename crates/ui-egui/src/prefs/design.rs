@@ -106,6 +106,8 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
                     crate::scenario::publish_target(&format!("dialog:{}", tr!(app, "prefs.parameter_list_rows")), response.rect);
                 });
             });
+            let response = setting::dimension_dual_units(app, ui);
+            crate::scenario::publish_target("prefs:dimension_dual_units", response.rect);
             for (setting, help, target, legacy) in [
                 (
                     setting::step_values as fn(&mut SolveApp, &mut egui::Ui) -> egui::Response,

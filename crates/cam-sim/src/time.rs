@@ -58,9 +58,9 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
         t.rapid_length += len(d);
         t.rapid_s += d.iter().fold(0.0_f64, |m, v| m.max(v.abs())) / rapid_rate * 60.0;
     };
-    let first_move = toolpath.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. }));
+    let first_move = toolpath.moves.iter().position(|m| !m.kind.is_marker());
     for (index, m) in toolpath.moves.iter().enumerate() {
-        if matches!(m.kind, MoveKind::Section { .. }) {
+        if m.kind.is_marker() {
             continue;
         }
         // A Manual NC entry moves nothing here (the post took Z to machine home before it, which
@@ -152,7 +152,11 @@ pub fn cycle_time(toolpath: &Toolpath, rapid_rate: f64, start: Option<[f64; 3]>)
             }
         };
         match &m.kind {
-            MoveKind::Section { .. } | MoveKind::TextEngrave { .. } | MoveKind::Probe { .. } | MoveKind::Manual { .. } => {}
+            MoveKind::Section { .. }
+            | MoveKind::Compensation { .. }
+            | MoveKind::TextEngrave { .. }
+            | MoveKind::Probe { .. }
+            | MoveKind::Manual { .. } => {}
             MoveKind::Rapid => rapid(&mut t, from, m.to),
             MoveKind::Linear | MoveKind::ProbeMove => {
                 let l = len(sub(m.to, from));

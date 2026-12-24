@@ -5,11 +5,11 @@
 //! (2026-12-07).md`, with Verify Vera's rulings.
 
 use cad_geom::det::DetMath;
-use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_doc::manufacture::model::zero::{self, BoxOf, BoxSide, SetupAxis, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
 use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_math::Vec3;
 

@@ -669,6 +669,39 @@ pub fn read_thread(designation: &str) -> Result<ScrewThread, String> {
     kernel_threads::find(text).map(ScrewThread::of).map_err(|why| refusal(text, &why))
 }
 
+/// [`read_thread`], reading an inch number size the way a shop and most CAM systems write it, with
+/// no `#`: `6-32 UNC-3B` is a No. 6 (.138), never a thread 6 inches across.
+pub fn read_shop_thread(designation: &str) -> Result<ScrewThread, String> {
+    let text = designation.trim();
+    if is_bare_number_size(text)
+        && let Ok(read) = read_thread(&format!("#{text}"))
+    {
+        return Ok(read);
+    }
+    read_thread(text)
+}
+
+/// Whether `text` starts with a Unified number size and one of its own threads per inch, its `#`
+/// left out. No inch size has any of these pitches.
+fn is_bare_number_size(text: &str) -> bool {
+    /// Each number size with its coarse, fine and extra-fine threads per inch.
+    const SIZES: [(&str, &[&str]); 10] = [
+        ("0", &["80"]),
+        ("1", &["64", "72"]),
+        ("2", &["56", "64"]),
+        ("3", &["48", "56"]),
+        ("4", &["40", "48"]),
+        ("5", &["40", "44"]),
+        ("6", &["32", "40"]),
+        ("8", &["32", "36"]),
+        ("10", &["24", "32"]),
+        ("12", &["24", "28", "32"]),
+    ];
+    let Some((size, rest)) = text.split_once('-') else { return false };
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    SIZES.iter().any(|(s, per_inch)| *s == size && per_inch.contains(&&rest[..end]))
+}
+
 /// The refusal of a written ISO metric class that is none: the classes each side takes.
 fn not_a_class_why(class: &str) -> String {
     format!(
@@ -1219,6 +1252,23 @@ mod tests {
     use solidcraft_kernel::threads::ThreadProfile;
 
     const INCH: f64 = 25.4;
+
+    /// Shops, prints and Fusion write a number size with no `#` (comparison part 5, 2026-12-22).
+    #[test]
+    fn a_number_size_is_read_without_its_sign() {
+        for (name, major) in [
+            ("6-32 UNC-3B", 0.138),
+            ("#6-32 UNC-3B", 0.138),
+            ("10-32 UNF-2B", 0.19),
+            ("12-28 UNF-2B", 0.216),
+            ("1-8 UNC-2B", 1.0),
+            ("1/4-20 UNC-2B", 0.25),
+        ] {
+            let read = read_shop_thread(name).unwrap();
+            assert!((read.major_diameter / 25.4 - major).abs() < 1e-9, "{name}: {}", read.major_diameter / 25.4);
+        }
+        assert!(read_shop_thread("6-31 UNC").is_err() && read_shop_thread("").is_err());
+    }
 
     /// Every series is the catalogue's, in its order and under its name, and every size of each
     /// reads back through the service as a thread of that series under the same designation. The
