@@ -628,6 +628,8 @@ fn vf2() -> solidcraft_doc::manufacture::model::Machine {
         proshop_resources: vec![],
         tool_library: None,
         table: None,
+        tool_setter: None,
+        timing: Default::default(),
     }
 }
 
@@ -784,6 +786,7 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     assert_eq!(r["operations"][0]["generated"], json!(true), "{r}");
     assert!((r["cutting_distance"].as_f64().unwrap() - cut).abs() < 1e-6, "{r}");
     assert!(r["cycle_time"].as_f64().unwrap() > 0.0, "{r}");
+    assert!(r["cycle_time_leaves_out"].as_array().unwrap().iter().any(|w| w == "speeding up and slowing down"), "{r}");
     assert!(r["issues"].as_array().unwrap().iter().all(|i| i["kind"] != json!("not_generated")), "{r}");
     // Post writes the program beside its sheet, and the sheet names it.
     let dir = scratch("generated");
@@ -794,6 +797,52 @@ fn after_generate_simulate_times_the_real_toolpath_and_post_writes_its_program()
     assert!(text.contains("O02001") && text.contains("G54") && text.contains("S9000"), "{text}");
     let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("OP20.sheet.json")).unwrap();
     assert!(sheet.contains("OP20.nc"), "{sheet}");
+    // The posted time is the program's own, the same on the sheet, split by operation. This
+    // machine's tool change time is not known, so it is named and not counted.
+    let sheet: Value = serde_json::from_str(&sheet).unwrap();
+    let time = &sheet["setups"][0]["program_time"];
+    let parts = |v: &Value| ["feed_s", "rapid_s", "rotary_s", "tool_change_s", "dwell_s"].iter().map(|k| v[*k].as_f64().unwrap()).sum::<f64>();
+    let posted = p["cycle_time"].as_f64().unwrap();
+    assert!(posted > 0.0 && (parts(&time["total"]) - posted).abs() < 1e-6, "{p}");
+    assert_eq!(sheet["setups"][0]["cycle_time"], p["cycle_time"]);
+    assert!(time["sections"].as_array().unwrap().iter().any(|x| x["operation"] == json!(op)), "{time}");
+    assert_eq!(p["operation_times"][0]["operation"], json!(op), "{p}");
+    assert!(p["operation_times"][0]["feed"].as_f64().unwrap() > 0.0, "{p}");
+    // The cutting is the toolpath's own, to the program's rounding.
+    let (feed, made) = (time["total"]["feed_s"].as_f64().unwrap(), r["feed_time"].as_f64().unwrap());
+    assert!((feed - made).abs() < 0.02 * made, "{feed} against {made}");
+    assert_eq!(time["total"]["tool_change_s"], json!(0.0));
+    let left_out = p["cycle_time_leaves_out"].as_array().unwrap();
+    assert!(left_out.iter().any(|w| w.as_str().unwrap().starts_with("1 tool change (time not known")), "{left_out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_contour_with_g41_is_timed_like_the_same_one_without() {
+    // The time is read off the program: with Wear its cut lies between G41 and G40, and those moves
+    // are timed only where the reader is told the operation writes the tool's centre.
+    use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
+    let (mut s, setup) = plate();
+    let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+    let mut p = passes(20.0, 15.0);
+    p["lead_radius"] = json!(4.0);
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
+    with_machine(&mut s, &setup);
+    let dir = scratch("timed-comp");
+    let mut feeds = Vec::new();
+    for comp in ["computer", "wear"] {
+        if comp == "wear" {
+            run(&mut s, "cam.operation.update", json!({"operation": op, "compensation": comp}));
+        }
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        let path = dir.join(format!("{comp}.nc"));
+        let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.contains("G41"), comp == "wear", "{text}");
+        assert_eq!(posted["operation_times"][0]["operation"], json!(op), "{posted}");
+        feeds.push(posted["operation_times"][0]["feed"].as_f64().unwrap());
+    }
+    assert!(feeds[0] > 0.0 && (feeds[1] - feeds[0]).abs() < 0.05 * feeds[0], "computer and wear: {feeds:?} s");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1826,4 +1875,15 @@ fn simulate_says_plainly_what_a_manual_nc_entry_does_instead_of_simulating_it() 
     assert!(manual_note(&entry(ManualAction::Dwell { seconds: 1.0 })).is_some_and(|n| n.contains("waits")));
     assert!(manual_note(&entry(ManualAction::PassThrough { lines: vec!["M50".into()] })).is_some_and(|n| n.contains("typed lines")));
     assert!(manual_note(&entry(ManualAction::BreakCheck { tool: Some("em".into()), tolerance: 0.254 })).is_some_and(|n| n.contains("tool setter")));
+}
+
+/// An optional stop has no tool: Simulate and Post don't name one as missing in red.
+#[test]
+fn a_manual_nc_entry_is_never_said_to_use_a_missing_tool() {
+    let (mut s, setup) = too_deep_pocket();
+    let stop = json!({"kind": "three_axis", "strategy": "manual_nc", "action": "optional_stop"});
+    run(&mut s, "cam.operation.create", json!({"setup": setup, "kind": stop}));
+    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+    assert!(!r["alerts"].to_string().contains("not in the program") && !r["unchecked"].to_string().contains("not in the program"), "{r}");
+    assert!(r["warnings"].to_string().contains("the machine stops here"), "{r}");
 }

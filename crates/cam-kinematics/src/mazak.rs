@@ -86,5 +86,8 @@ pub fn mazak_vc_ez_16x() -> Machine {
         tool_library: None,
         // Not known: the pivot above is a placeholder, and nothing on file places the table.
         table: None,
+        // It touches a tool setter to check for a broken tool (George, 2026-12-22).
+        tool_setter: Some(true),
+        timing: Default::default(),
     }
 }
