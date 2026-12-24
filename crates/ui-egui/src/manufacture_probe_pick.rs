@@ -231,7 +231,8 @@ fn answer_clicks(app: &mut SolveApp, ctx: Option<&egui::Context>) {
             return;
         }
         o.clicks.pop_front();
-        o.take(ProbeOn::Fixture, met.unwrap_or(Ok(None)));
+        // A read that ended without an answer missed nothing.
+        o.take(ProbeOn::Fixture, met.unwrap_or_else(|| Err(tr!("ui.cam_op_probe_unread_fixture").to_string())));
     }
 }
 
