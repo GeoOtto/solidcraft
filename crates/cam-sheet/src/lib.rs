@@ -683,6 +683,9 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::ParallelsLeftOut { fixture }
         | SetupFinding::JointMisses { fixture, .. }
         | SetupFinding::JointLost { fixture, .. }
+        | SetupFinding::JawsAboveStock { fixture, .. }
+        | SetupFinding::JawsAbovePart { fixture, .. }
+        | SetupFinding::StockAboveBed { fixture, .. }
         | SetupFinding::OffsetDiffersFromFixture { fixture, .. }
         | SetupFinding::SoftJaws { fixture, .. } => call(fixture),
         // These name fixtures the setup does not hold, or none.
@@ -783,6 +786,16 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
                     format!("{fixture}: joined too high, the stock would go {} into the floor of the vise", length(*by, units, true))
                 }
             },
+        ),
+        SetupFinding::JawsAboveStock { fixture, by } => {
+            ("jaws_above_stock", format!("{fixture}: its jaws stand {} above the top of the stock", length(*by, units, true)))
+        }
+        SetupFinding::JawsAbovePart { fixture, by } => {
+            ("jaws_above_part", format!("{fixture}: its jaws stand {} above the top of the finished part", length(*by, units, true)))
+        }
+        SetupFinding::StockAboveBed { fixture, by } => (
+            "stock_above_bed",
+            format!("{fixture}: the stock sits {} above the vise bed: put parallels that high under it", length(*by, units, true)),
         ),
         SetupFinding::JointLost { fixture, why } => {
             ("joint_lost", format!("{fixture}: what it is joined to can't be found ({why}), so it is where it last was: join it again"))
