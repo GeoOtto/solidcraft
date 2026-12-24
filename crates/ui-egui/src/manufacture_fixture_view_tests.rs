@@ -199,10 +199,7 @@ fn a_saved_later_setup_draws_its_vise() {
     let first = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     crate::manufacture_window::open(&mut h.app);
     for stock in [json!({"kind": "from_setup", "setup": first}), json!({"kind": "body", "body": "Part"})] {
-        let made = h
-            .app
-            .run("cam.setup.create", json!({"stock": stock, "workholding": [{"def": def, "config": {}}]}))
-            .unwrap();
+        let made = h.app.run("cam.setup.create", json!({"stock": stock, "workholding": [{"def": def, "config": {}}]})).unwrap();
         let id = made["setup"].as_str().unwrap().to_string();
         if let Some(w) = h.app.manufacture.as_mut() {
             w.pick = Some(Pick::Setup(id.clone()));
