@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, JointMiss, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
+    Compensation, Coolant, Finding, FindingKind, FixtureUse, JointMiss, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
     Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
 
@@ -621,7 +621,7 @@ fn saw_steps(input: &SheetInput<'_>, setup: &Setup) -> Vec<String> {
 fn setup_findings(setup: &Setup, placed: &[SetupFinding], units: SheetUnits) -> Vec<SheetFinding> {
     let mut out: Vec<SheetFinding> = Vec::new();
     for f in setup.findings.iter().chain(placed) {
-        let line = setup_finding(f, units);
+        let line = setup_finding(&by_name(f, &setup.workholding), units);
         if !out.contains(&line) {
             out.push(line);
         }
@@ -646,6 +646,55 @@ fn soft_jaws(what: &SoftJawNote, units: SheetUnits) -> String {
         }
         SoftJawNote::NotReached { jaw } => format!("the part does not reach {jaw}, so nothing is cut out of it"),
     }
+}
+
+/// What to call the fixture of `workholding` with the use id `id` for a person to read: its own
+/// name, two of one name with their work offsets, where they have them. An id not there as it is.
+#[must_use]
+pub fn fixture_name(id: &str, workholding: &[FixtureUse]) -> String {
+    let Some(u) = workholding.iter().find(|u| u.use_id() == id) else { return id.to_string() };
+    let twice = workholding.iter().filter(|o| o.def.name == u.def.name).count() > 1;
+    let offset = u.offset.filter(|_| twice).and_then(work_offset_code);
+    offset.map_or_else(|| u.def.name.clone(), |code| format!("{} ({code})", u.def.name))
+}
+
+/// The same finding with the fixtures of `workholding` called as [`fixture_name`] has them.
+#[must_use]
+pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
+    let call = |id: &mut String| *id = fixture_name(id, workholding);
+    let mut out = f.clone();
+    match &mut out {
+        SetupFinding::StockHeldTwice { fixture, first: other } | SetupFinding::JointOffStation { fixture, on: other, .. } => {
+            call(fixture);
+            call(other);
+        }
+        SetupFinding::GripTooShallow { fixture, .. }
+        | SetupFinding::OpeningOutOfRange { fixture, .. }
+        | SetupFinding::TenonDoesNotFit { fixture, .. }
+        | SetupFinding::ModelMissing { fixture, .. }
+        | SetupFinding::ModelChanged { fixture, .. }
+        | SetupFinding::PartInWorkholding { fixture, .. }
+        | SetupFinding::PlaceGuessed { fixture }
+        | SetupFinding::JawSetMissing { fixture, .. }
+        | SetupFinding::JawSetPicked { fixture, .. }
+        | SetupFinding::OpeningNotOnStock { fixture, .. }
+        | SetupFinding::ParallelsLeftOut { fixture }
+        | SetupFinding::JointMisses { fixture, .. }
+        | SetupFinding::JointLost { fixture, .. }
+        | SetupFinding::OffsetDiffersFromFixture { fixture, .. }
+        | SetupFinding::SoftJaws { fixture, .. } => call(fixture),
+        // These name fixtures the setup does not hold, or none.
+        SetupFinding::FixtureMissing { .. }
+        | SetupFinding::FixtureTwiceInTemplate { .. }
+        | SetupFinding::ZeroNotFromTemplate { .. }
+        | SetupFinding::PreOpMissing { .. }
+        | SetupFinding::PreOpDiffers { .. }
+        | SetupFinding::OperationsNotFollowed { .. }
+        | SetupFinding::ZeroFollowed { .. }
+        | SetupFinding::OffsetPlaceDropped { .. }
+        | SetupFinding::Other => {}
+    }
+    out
 }
 
 /// A setup finding in shop words, for the sheet and the simulation summary. Every kind is shown,

@@ -21,6 +21,7 @@ use solidcraft_math::prelude::*;
 
 use crate::Stop;
 use crate::geom2::seg_meets_seg;
+use crate::place::Places;
 
 /// Ends this close (mm) are one joint: well inside what the kernel closes when it reads a loop.
 const JOINT: f64 = 1e-6;
@@ -119,7 +120,7 @@ fn grow_near(regions: &[Region2], d: f64, near: Near, clear: &impl Fn(&[Region2]
 }
 
 fn grow_within(regions: &[Region2], d: f64, near_by: Near, stop: Stop) -> Option<Vec<Region2>> {
-    let Near { joint, short, inside } = near_by;
+    let joint = near_by.joint;
     if !(d.is_finite() && d > 0.0) || regions.is_empty() {
         return None;
     }
@@ -133,19 +134,48 @@ fn grow_within(regions: &[Region2], d: f64, near_by: Near, stop: Stop) -> Option
             return None;
         }
     }
+    let (mut kept, mut unsure) = (Vec::new(), Vec::new());
+    for (piece, sure) in boundary_pieces(&loops, d, near_by, stop, |around| around == 0)? {
+        if sure { kept.push(piece) } else { unsure.push(piece) }
+    }
+    // Pieces a hair inside the growth (a short side beside a long one moves to within a
+    // hundred-thousandth of the long one's curve): left out, the others must still close into
+    // loops that hold the regions; failing that, with them in. Either way the boundary given is
+    // within SURELY_INSIDE of the exact one, and is only given when it closes and holds.
+    if unsure.is_empty() {
+        return closed(kept, &sides, joint);
+    }
+    if unsure.len() > MAX_UNSURE {
+        return None;
+    }
+    if let Some(grown) = closed(kept.clone(), &sides, joint) {
+        return Some(grown);
+    }
+    kept.extend(unsure);
+    closed(kept, &sides, joint)
+}
+
+/// The pieces the boundary at `d` from `loops` (lines and arcs, material to the left) is made of,
+/// on the side away from it: `away` tells by how often the loops wind round a point whether it is
+/// off the material. Each with whether it is surely one, or a hair (under `near_by.inside`) too
+/// near. `None` for a side of no length or a free-form one, and when stopped.
+fn boundary_pieces(loops: &[&Loop2], d: f64, near_by: Near, stop: Stop, away: impl Fn(i64) -> bool) -> Option<Vec<(Seg2, bool)>> {
+    let Near { joint, short, inside } = near_by;
+    let sides: Vec<&Seg2> = loops.iter().flat_map(|l| &l.segs).collect();
+    let alone: Vec<Region2> = loops.iter().map(|l| Region2 { outer: (*l).clone(), holes: Vec::new() }).collect();
+    let held: Vec<Places<'_>> = alone.iter().map(Places::new).collect();
     // A round corner's chord stands inside the exact growth by d (1 - cos(sweep / 2)).
     let on = 2e-7 * d + 1e-9;
     let mut curves: Vec<Seg2> = Vec::with_capacity(2 * sides.len());
     let mut tangent: Vec<[usize; 2]> = Vec::with_capacity(2 * sides.len());
-    for lp in &loops {
+    for lp in loops {
         curves_of(lp, d, near_by, &mut curves, &mut tangent)?;
     }
     tangent.resize(curves.len(), [usize::MAX; 2]);
     let boxes: Vec<_> = curves.iter().map(|c| c.bounds()).collect();
     let side_boxes: Vec<_> = sides.iter().map(|s| s.bounds()).collect();
 
-    let mut kept: Vec<Seg2> = Vec::new();
-    let mut unsure: Vec<Seg2> = Vec::new();
+    let mut kept: Vec<(Seg2, bool)> = Vec::new();
     for (k, c) in curves.iter().enumerate() {
         // Stopped: no answer, and what asks next hears the stop itself.
         if stop.check().is_err() {
@@ -195,28 +225,61 @@ fn grow_within(regions: &[Region2], d: f64, near_by: Near, stop: Stop) -> Option
             }
             // The full distance from every side: on the boundary unless it is inside a region.
             // One nearer by a hair (under SURELY_INSIDE) is neither surely on the boundary nor
-            // surely inside the growth: it is tried both ways below.
-            let around: i64 = loops.iter().map(|l| crate::grow::winding(l, m)).sum();
-            if around == 0 {
-                if near < d - on { unsure.push(piece) } else { kept.push(piece) }
+            // surely inside the growth.
+            let around: i64 = held.iter().map(|l| l.around(m)).sum();
+            if away(around) {
+                kept.push((piece, near >= d - on));
             }
         }
     }
-    // Pieces a hair inside the growth (a short side beside a long one moves to within a
-    // hundred-thousandth of the long one's curve): left out, the others must still close into
-    // loops that hold the regions; failing that, with them in. Either way the boundary given is
-    // within SURELY_INSIDE of the exact one, and is only given when it closes and holds.
-    if unsure.is_empty() {
-        return closed(kept, &sides, joint);
+    Some(kept)
+}
+
+/// How far (mm) an offset's side may stand from the distance asked before the offset is wrong,
+/// and how wide a piece it may leave out.
+const OFF: f64 = 0.01;
+
+/// Whether `offset` is `regions` (lines and arcs) offset by `distance`, whatever made it: every
+/// side of it stands the distance from theirs, and every piece of the boundary the offset should
+/// have ([`boundary_pieces`]) has it on the one side and not on the other, so no piece of it is
+/// lost and no hole filled in. The kernel's booleans have answered an offset with bands left out,
+/// or with the outline unmoved, and no error (10 of 161 outlines of one 3D Adaptive, 2026-12-23):
+/// that would run the tool its radius into a wall.
+pub(crate) fn is_offset(offset: &[Region2], regions: &[Region2], distance: f64) -> bool {
+    let d = distance.abs();
+    let grown = distance > 0.0;
+    // The regions' own loops, the material on the left whichever way they are drawn; shrunk, what
+    // lies outside them grows.
+    let turned = wound(regions, grown);
+    let loops: Vec<&Loop2> = turned.iter().collect();
+    let sides: Vec<(&Seg2, _)> = loops.iter().flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
+    let reach = d + 4.0 * OFF;
+    let far = |p: Vec2| {
+        let near = sides.iter().filter(|(_, b)| p.x >= b.min.x - reach && p.x <= b.max.x + reach && p.y >= b.min.y - reach && p.y <= b.max.y + reach);
+        near.map(|(s, _)| s.distance_to(p)).fold(f64::INFINITY, f64::min)
+    };
+    if !offset.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).all(|s| (far(s.mid()) - d).abs() <= OFF) {
+        return false;
     }
-    if unsure.len() > MAX_UNSURE {
-        return None;
+    let offset = wound(offset, true);
+    let held: Vec<(&Loop2, _)> = offset.iter().map(|l| (l, bounds_of(l))).collect();
+    let holds = |p: Vec2| {
+        let round = held.iter().filter(|(_, b)| b.is_some_and(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
+        round.map(|(l, _)| crate::grow::winding(l, p)).sum::<i64>() > 0
+    };
+    if sides.len() > MAX_SIDES {
+        return true;
     }
-    if let Some(grown) = closed(kept.clone(), &sides, joint) {
-        return Some(grown);
-    }
-    kept.extend(unsure);
-    closed(kept, &sides, joint)
+    // A hole that runs out over the outline takes nothing away out there.
+    let pieces = boundary_pieces(&loops, d, FINE, Stop::NEVER, |around| if grown { around <= 0 } else { around < 0 }).unwrap_or_default();
+    pieces.iter().all(|(c, _)| {
+        let Some(along) = c.derivative(0.5).normalized() else { return true };
+        // Nearer the sides than the distance on the left, further on the right. A gap or a neck
+        // narrower than that is not looked at.
+        let aside = along.perp() * (2.0 * OFF);
+        let (nearer, further) = (c.mid() + aside, c.mid() - aside);
+        (far(nearer) >= d - OFF || holds(nearer) == grown) && (far(further) <= d + OFF || holds(further) != grown)
+    })
 }
 
 /// The boundary pieces `kept` as regions, when they close into loops that hold every one of
@@ -233,16 +296,15 @@ fn closed(kept: Vec<Seg2>, sides: &[&Seg2], joint: f64) -> Option<Vec<Region2>> 
     let grown = regions_of(shut)?;
     // Whatever went wrong above, a growth that does not hold the regions it grew is never given:
     // the middle of every side must be inside it (a loop lost or nested wrongly leaves one out).
-    let held: Vec<(&Loop2, _)> = grown.iter().flat_map(|r| r.loops()).map(|l| (l, bounds_of(l))).collect();
-    let holds = |p: Vec2| {
-        let around: i64 = held
-            .iter()
-            .filter(|(_, b)| b.is_some_and(|(lo, hi): (Vec2, Vec2)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y))
-            .map(|(l, _)| crate::grow::winding(l, p))
-            .sum();
-        around != 0
-    };
+    let held: Vec<Places<'_>> = grown.iter().map(Places::new).collect();
+    let holds = |p: Vec2| held.iter().map(|r| r.around(p)).sum::<i64>() != 0;
     sides.iter().all(|s| holds(s.mid())).then_some(grown)
+}
+
+/// The loops of `regions`, the region's inside on the left of each (`left`) or on its right.
+fn wound(regions: &[Region2], left: bool) -> Vec<Loop2> {
+    let turn = |l: &Loop2, ccw: bool| if (l.signed_area() > 0.0) == ccw { l.clone() } else { l.reversed() };
+    regions.iter().flat_map(|r| std::iter::once(turn(&r.outer, left)).chain(r.holes.iter().map(move |h| turn(h, !left)))).collect()
 }
 
 /// The box round a loop's sides.
@@ -378,10 +440,13 @@ const MAX_PAIRS: usize = 25_000_000;
 /// Every side is cut where it meets a side of the other set; a piece is on the answer's boundary
 /// by where its middle lies (shared: inside the other; either: outside the other; less: `a`'s
 /// outside `b`, and `b`'s inside `a` turned round), and the pieces kept are joined end to start
-/// and nested, as [`grow_any`] does. No piece is refitted.
+/// and nested, as [`grow_any`] does. A stretch both boundaries run along ([`Along`]) is taken
+/// once, from `a`: where both have their area on the same side of it, it bounds what is shared
+/// and what is either; where they have it on opposite sides, it bounds `a` less `b`. No piece is
+/// refitted.
 ///
 /// `None`, and the caller asks the kernel, wherever that is not sure: a piece's middle within a
-/// hair of the other boundary (sides lying along each other), pieces that do not close into
+/// hair of the other boundary without running along it, pieces that do not close into
 /// loops that nest, or areas that do not add up: what both hold and what either holds must
 /// together be the two areas, and `a` less `b` with what both hold must be `a`'s. That last
 /// check is made on every answer, so a crossing missed or a piece misplaced is never given;
@@ -430,8 +495,8 @@ pub(crate) fn combine(a: &[Region2], b: &[Region2], op: BoolOp) -> Option<Vec<Re
             // of pieces of `a` outside `b` and pieces of `b`, so with that it shares no area
             // with `b`, however small.
             let mut of_b = Vec::new();
-            pieces_by_side(b, a, true, false, &mut of_b)?;
-            pieces_by_side(b, a, false, false, &mut of_b)?;
+            pieces_by_side(b, a, true, false, None, &mut of_b)?;
+            pieces_by_side(b, a, false, false, None, &mut of_b)?;
             let sides: Vec<(&Seg2, _)> = less.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
             let within = |m: Vec2| {
                 let near = sides.iter().any(|(s, b)| {
@@ -443,7 +508,7 @@ pub(crate) fn combine(a: &[Region2], b: &[Region2], op: BoolOp) -> Option<Vec<Re
                 });
                 !near && less.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, m)).sum::<i64>() != 0
             };
-            (!of_b.iter().any(|piece| within(piece.mid()))).then_some(less)
+            (!of_b.iter().any(|piece| within(piece.seg.mid()))).then_some(less)
         }
         BoolOp::Union | BoolOp::Intersect => {
             let either = combined(a, b, BoolOp::Union)?;
@@ -594,29 +659,123 @@ fn combined(a: &[Region2], b: &[Region2], op: BoolOp) -> Option<Vec<Region2>> {
     let mut kept = Vec::new();
     match op {
         BoolOp::Intersect => {
-            pieces_by_side(a, b, true, false, &mut kept)?;
-            pieces_by_side(b, a, true, false, &mut kept)?;
+            pieces_by_side(a, b, true, false, Some(Along::Same), &mut kept)?;
+            pieces_by_side(b, a, true, false, None, &mut kept)?;
         }
         BoolOp::Union => {
-            pieces_by_side(a, b, false, false, &mut kept)?;
-            pieces_by_side(b, a, false, false, &mut kept)?;
+            pieces_by_side(a, b, false, false, Some(Along::Same), &mut kept)?;
+            pieces_by_side(b, a, false, false, None, &mut kept)?;
         }
         BoolOp::Cut => {
-            pieces_by_side(a, b, false, false, &mut kept)?;
-            pieces_by_side(b, a, true, true, &mut kept)?;
+            pieces_by_side(a, b, false, false, Some(Along::Opposite), &mut kept)?;
+            pieces_by_side(b, a, true, true, None, &mut kept)?;
         }
     }
     if kept.is_empty() {
         return Some(Vec::new());
     }
-    regions_of(join(kept, JOINT)?)
+    let pieces: Vec<Seg2> = kept.iter().map(|k| k.seg).collect();
+    let loops = join_order(&pieces, JOINT, true)?;
+    regions_of(loops.into_iter().map(|of| tidied(of.into_iter().filter_map(|i| kept.get(i).copied()).collect())).collect::<Option<Vec<_>>>()?)
+}
+
+/// A piece of a side, and that side: its place in memory, only to tell one side from another.
+#[derive(Clone, Copy)]
+struct Piece {
+    seg: Seg2,
+    side: *const Seg2,
+}
+
+/// The shortest side (mm) [`combine`] hands back: the kernel refuses an outline with one as short
+/// as its own tolerance.
+const SHORTEST: f64 = 1e-5;
+
+/// `pieces`, end to start round a loop, as that loop: neighbors cut from one side are that side
+/// again, as in the kernel's answer, and corners the regions had stay (where two sides on one line
+/// meet is where a front's new stretch starts beside its old one). A side shorter than
+/// [`SHORTEST`] goes, a neighbor running on to where it ended.
+fn tidied(pieces: Vec<Piece>) -> Option<Loop2> {
+    let whole = |a: &Piece, b: &Piece| if std::ptr::eq(a.side, b.side) { crate::adaptive::join(&a.seg, &b.seg) } else { None };
+    let mut segs: Vec<Piece> = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        match segs.last_mut() {
+            Some(last) if let Some(seg) = whole(last, &p) => last.seg = seg,
+            _ => segs.push(p),
+        }
+    }
+    if segs.len() > 1
+        && let (Some(last), Some(first)) = (segs.last().copied(), segs.first_mut())
+        && let Some(seg) = whole(&last, first)
+    {
+        first.seg = seg;
+        segs.pop();
+    }
+    let mut segs: Vec<Seg2> = segs.into_iter().map(|p| p.seg).collect();
+    while let Some(i) = segs.iter().position(|s| s.length() < SHORTEST) {
+        let n = segs.len();
+        if n < 2 {
+            return None;
+        }
+        let (before, after) = ((i + n - 1) % n, (i + 1) % n);
+        let (from, to) = (segs[i].start(), segs[i].end());
+        if n > 2 && matches!(segs[after], Seg2::Line { .. }) && !matches!(segs[before], Seg2::Line { .. }) {
+            segs[after] = between(&segs[after], from, segs[after].end())?;
+        } else {
+            segs[before] = between(&segs[before], segs[before].start(), to)?;
+        }
+        segs.remove(i);
+    }
+    Some(Loop2 { segs })
+}
+
+/// `s` from `from` to `to`, both a hair from its own ends: an arc keeps its sweep, and one whose
+/// ends come together is the whole circle.
+fn between(s: &Seg2, from: Vec2, to: Vec2) -> Option<Seg2> {
+    match *s {
+        Seg2::Line { .. } => Some(Seg2::Line { a: from, b: to }),
+        Seg2::Arc { center, radius, start, sweep } if from.dist(to) < SHORTEST => {
+            (sweep.abs() > std::f64::consts::PI).then_some(Seg2::Arc { center, radius, start, sweep: std::f64::consts::TAU.copysign(sweep) })
+        }
+        Seg2::Arc { sweep, .. } => {
+            let (chord, half) = (to - from, sweep / 2.0);
+            let center = from.lerp(to, 0.5) + chord.perp() * (0.5 * half.det_cos() / half.det_sin());
+            let arm = from - center;
+            Some(Seg2::Arc { center, radius: arm.length(), start: arm.angle(), sweep })
+        }
+        _ => None,
+    }
+}
+
+/// Which way a piece of one boundary runs along a side of the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Along {
+    /// The same way: both have their area on the same side of it.
+    Same,
+    /// Against it: their areas lie on opposite sides of it.
+    Opposite,
+}
+
+/// How `piece` runs along `side`: every place on it within [`JOINT`] of `side`. `None` when it
+/// does not.
+fn runs_along(piece: &Seg2, side: &Seg2) -> Option<Along> {
+    let at = |t: f64| piece.point_at(t);
+    if [0.0, 0.25, 0.5, 0.75, 1.0].iter().any(|&t| side.distance_to(at(t)) > JOINT) {
+        return None;
+    }
+    let on = side.closest_param(at(0.55)) - side.closest_param(at(0.45));
+    if on == 0.0 || !on.is_finite() {
+        return None;
+    }
+    // Over half of the side away is a step across a circle's own start.
+    Some(if (on > 0.0) == (on.abs() < 0.5) { Along::Same } else { Along::Opposite })
 }
 
 /// The sides of `of` cut where they meet `other`'s, and the pieces whose middle is inside
-/// `other` (`inside`) or outside it kept, turned round when `turned`. `None` where a middle is
-/// within [`SURELY_APART`] of `other`'s boundary.
-fn pieces_by_side(of: &[Region2], other: &[Region2], inside: bool, turned: bool, kept: &mut Vec<Seg2>) -> Option<()> {
-    let loops: Vec<(&Loop2, Option<(Vec2, Vec2)>)> = other.iter().flat_map(|r| r.loops()).map(|l| (l, bounds_of(l))).collect();
+/// `other` (`inside`) or outside it kept, turned round when `turned`. A piece that runs along a
+/// side of `other` ([`runs_along`]) is kept when it runs `shared` way. `None` where a middle is
+/// within [`SURELY_APART`] of `other`'s boundary and the piece does not run along just one side.
+fn pieces_by_side(of: &[Region2], other: &[Region2], inside: bool, turned: bool, shared: Option<Along>, kept: &mut Vec<Piece>) -> Option<()> {
+    let places: Vec<Places<'_>> = other.iter().map(Places::new).collect();
     let sides: Vec<(&Seg2, _)> = other.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
     for c in of.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs) {
         let len = c.length();
@@ -643,23 +802,50 @@ fn pieces_by_side(of: &[Region2], other: &[Region2], inside: bool, turned: bool,
                 }
             }
         }
+        // Where a side of the other runs along this one and ends, too: neither crosses there.
+        for end in near.iter().flat_map(|s| [s.start(), s.end()]) {
+            if c.distance_to(end) <= JOINT {
+                let t = c.closest_param(end);
+                if t.is_finite() && cuts.iter().all(|had| (had - t).abs() * len > JOINT) {
+                    cuts.push(t);
+                }
+            }
+        }
         cuts.sort_by(f64::total_cmp);
+        // Two cuts within a joint of each other are one place: a crossing right at a corner.
+        // The side's own two ends stay as they are.
+        cuts.retain(|t| *t == 0.0 || *t == 1.0 || (t * len > JOINT && (1.0 - t) * len > JOINT));
+        cuts.dedup_by(|b, a| (*b - *a) * len <= JOINT);
+        if cuts.last() != Some(&1.0) {
+            cuts.push(1.0);
+        }
         for w in cuts.windows(2) {
             if (w[1] - w[0]) * len <= SHORT {
                 continue;
             }
             let piece = if w[0] == 0.0 && w[1] == 1.0 { *c } else { c.part(w[0], w[1]) };
             let m = piece.mid();
-            if near.iter().any(|s| s.distance_to(m) < SURELY_APART) {
-                return None;
+            let close: Vec<&Seg2> = near.iter().filter(|s| s.distance_to(m) < SURELY_APART).copied().collect();
+            // A short piece at a corner is near both its sides, and runs along one.
+            let mut ways = close.iter().filter_map(|side| runs_along(&piece, side));
+            match (ways.next(), ways.next()) {
+                (Some(way), None) => {
+                    if shared == Some(way) {
+                        kept.push(Piece { seg: piece, side: c });
+                    }
+                    continue;
+                }
+                // Where an arc leaves a side at a tangent: the piece starts or ends on the side, and
+                // its middle is far enough off it to tell, below, which way it leaves.
+                (None, _)
+                    if close.iter().all(|s| {
+                        s.distance_to(m) > 0.1 * JOINT && [piece.start(), piece.end()].iter().any(|p| s.distance_to(*p) <= 0.01 * JOINT)
+                    }) => {}
+                _ => return None,
             }
-            let around: i64 = loops
-                .iter()
-                .filter(|(_, b)| b.is_some_and(|(lo, hi)| m.x >= lo.x && m.x <= hi.x && m.y >= lo.y && m.y <= hi.y))
-                .map(|(l, _)| crate::grow::winding(l, m))
-                .sum();
+            let around: i64 = places.iter().map(|r| r.around(m)).sum();
             match around {
-                0 | 1 if (around == 1) == inside => kept.push(if turned { piece.reversed() } else { piece }),
+                0 | 1 if (around == 1) == inside => kept.push(Piece { seg: if turned { piece.reversed() } else { piece }, side: c }),
                 0 | 1 => {}
                 _ => return None,
             }
@@ -671,6 +857,13 @@ fn pieces_by_side(of: &[Region2], other: &[Region2], inside: bool, turned: bool,
 /// The pieces joined end to start into closed loops: each piece's end must be the start of
 /// exactly one other (or its own), else `None`.
 fn join(pieces: Vec<Seg2>, joint: f64) -> Option<Vec<Loop2>> {
+    let order = join_order(&pieces, joint, false)?;
+    Some(order.into_iter().map(|of| Loop2 { segs: of.into_iter().filter_map(|i| pieces.get(i).copied()).collect() }).collect())
+}
+
+/// [`join`] as the order the pieces run in round each loop. Where several pieces start at one
+/// place, the area touching itself there, `turning` goes on along the same part of the area.
+fn join_order(pieces: &[Seg2], joint: f64, turning: bool) -> Option<Vec<Vec<usize>>> {
     let cell = 4.0 * joint;
     let key = |p: Vec2| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64);
     let mut starts: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
@@ -694,6 +887,10 @@ fn join(pieces: Vec<Seg2>, joint: f64) -> Option<Vec<Loop2>> {
                             None => found = Some((j, off)),
                             Some((_, had)) if joint > JOINT && off < 0.1 * had => found = Some((j, off)),
                             Some((_, had)) if joint > JOINT && had < 0.1 * off => {}
+                            Some((had, had_off)) if turning => match sooner(s, &pieces[j], &pieces[had])? {
+                                true => found = Some((j, off)),
+                                false => found = Some((had, had_off)),
+                            },
                             Some(_) => return None,
                         }
                     }
@@ -717,15 +914,27 @@ fn join(pieces: Vec<Seg2>, joint: f64) -> Option<Vec<Loop2>> {
         let mut i = first;
         while !used[i] {
             used[i] = true;
-            segs.push(pieces[i]);
+            segs.push(i);
             i = next[i];
         }
         if i != first {
             return None;
         }
-        loops.push(Loop2 { segs });
+        loops.push(segs);
     }
     Some(loops)
+}
+
+/// Whether `a` is the next side round the area on `from`'s left, before `b`, both starting where
+/// `from` ends: that area lies clockwise from the way back along `from` to the next side out.
+/// `None` where they leave too near one way, or back along `from`.
+fn sooner(from: &Seg2, a: &Seg2, b: &Seg2) -> Option<bool> {
+    const ALIKE: f64 = 1e-4;
+    let back = (from.end_tangent() * -1.0).angle();
+    let turn = |s: &Seg2| (back - s.start_tangent().angle()).rem_euclid(std::f64::consts::TAU);
+    let (ta, tb) = (turn(a), turn(b));
+    let clear = |t: f64| t > ALIKE && t < std::f64::consts::TAU - ALIKE;
+    (clear(ta) && clear(tb) && (ta - tb).abs() > ALIKE).then_some(ta < tb)
 }
 
 /// Loops as regions: each counter-clockwise loop an outer boundary, each clockwise one a hole of
@@ -943,22 +1152,105 @@ mod tests {
         assert_eq!(apart.len(), 2);
     }
 
-    /// Sides along each other, a shared corner, the same region twice and a loop the wrong way
-    /// round are left to the kernel.
+    /// Regions with sides along each other, all or part of the way, are combined as the kernel
+    /// combines them: side by side, one in the other's corner, a hole filled, the same twice,
+    /// half a ring.
+    #[test]
+    fn regions_with_sides_along_each_other_are_combined_as_the_kernel_combines_them() {
+        let k = Solidcore;
+        let v = Vec2::new;
+        let plate = |x0: f64, y0: f64, x1: f64, y1: f64, holes: Vec<Loop2>| vec![Region2 { outer: rect(x0, y0, x1, y1), holes }];
+        let circle = |r: f64| Loop2::circle(v(20.0, 20.0), r);
+        let ring = |r0: f64, r1: f64| vec![Region2 { outer: circle(r1), holes: vec![circle(r0).reversed()] }];
+        let whole = plate(0.0, 0.0, 40.0, 40.0, vec![]);
+        let pocketed = plate(0.0, 0.0, 40.0, 40.0, vec![circle(9.0).reversed()]);
+        let half = k.region_boolean(&ring(5.0, 12.0), &plate(20.0, 0.0, 40.0, 40.0, vec![]), BoolOp::Intersect, BOOLEAN_TOLERANCE).expect("half");
+        let turned = vec![Region2 { outer: Loop2::circle_from(v(20.0, 20.0), 9.0, 2.0), holes: vec![] }];
+        let cases: Vec<(&str, Vec<Region2>, Vec<Region2>)> = vec![
+            ("side by side", whole.clone(), plate(40.0, 5.0, 60.0, 15.0, vec![])),
+            ("a whole side", whole.clone(), plate(40.0, 0.0, 60.0, 40.0, vec![])),
+            ("overlapping, two sides along", whole.clone(), plate(25.0, 0.0, 60.0, 40.0, vec![])),
+            ("in a corner", whole.clone(), plate(25.0, 25.0, 40.0, 40.0, vec![])),
+            ("over a corner", whole, plate(25.0, -10.0, 40.0, 17.0, vec![])),
+            ("the same", pocketed.clone(), pocketed.clone()),
+            ("a hole filled", pocketed.clone(), vec![Region2 { outer: circle(9.0), holes: vec![] }]),
+            ("a hole filled, its circle starting elsewhere", pocketed.clone(), turned),
+            ("a ring in a hole", pocketed.clone(), ring(6.0, 9.0)),
+            ("a ring round a hole", pocketed.clone(), ring(9.0, 12.0)),
+            ("half a ring", ring(5.0, 12.0), half.clone()),
+            ("half a ring over a hole", pocketed, half),
+        ];
+        for (what, a, b) in cases {
+            for (a, b) in [(&a, &b), (&b, &a)] {
+                for op in [BoolOp::Intersect, BoolOp::Union, BoolOp::Cut] {
+                    let quick = combine(a, b, op).unwrap_or_else(|| panic!("{what} {op:?}: not combined"));
+                    let slow = k.region_boolean(a, b, op, BOOLEAN_TOLERANCE).expect("boolean");
+                    assert!((area(&quick) - area(&slow)).abs() < 1e-6, "{what} {op:?}: {} against {}", area(&quick), area(&slow));
+                    if !quick.is_empty() && !slow.is_empty() {
+                        for (x, y) in [(&quick, &slow), (&slow, &quick)] {
+                            let extra = k.region_boolean(x, y, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("difference");
+                            assert!(area(&extra) < 1e-6, "{what} {op:?}: {} mm2 apart", area(&extra));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sides a hair apart, a shared corner, regions that touch at one place and a loop the wrong
+    /// way round are left to the kernel.
+    /// Sides a few millionths of a millimetre long came of corners that miss each other by a hair:
+    /// the kernel refuses an outline with one, and 3D Adaptive then cut the level in passes half as
+    /// wide (2026-12-23).
+    #[test]
+    fn a_combined_outline_has_no_side_too_short_for_the_kernel() {
+        let a = [Region2 { outer: rect(0.0, 0.0, 100.0, 50.0), holes: vec![] }];
+        for off in [2e-6, 5e-6, 9e-6] {
+            // Its corner a hair past `a`'s side, and a hair short of it.
+            for x in [100.0 + off, 100.0 - off] {
+                let step = Loop2::polygon(&[
+                    Vec2::new(60.0, -10.0),
+                    Vec2::new(130.0, -10.0),
+                    Vec2::new(130.0, 20.0),
+                    Vec2::new(x, 20.0),
+                    Vec2::new(x, 70.0),
+                    Vec2::new(60.0, 70.0),
+                ]);
+                let b = [Region2 { outer: step, holes: vec![] }];
+                for op in [BoolOp::Union, BoolOp::Intersect, BoolOp::Cut] {
+                    let Some(got) = combine(&a, &b, op) else { continue };
+                    let want = Solidcore.region_boolean(&a, &b, op, BOOLEAN_TOLERANCE).expect("kernel");
+                    assert!((area(&got) - area(&want)).abs() < 1e-2, "{op:?} {x}: {} for {}", area(&got), area(&want));
+                    let short = got.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| s.length()).fold(f64::INFINITY, f64::min);
+                    assert!(short >= SHORTEST, "{op:?} {x}: a side {short} long");
+                    Solidcore.region_boolean(&got, &a, BoolOp::Union, BOOLEAN_TOLERANCE).expect("an outline the kernel takes");
+                }
+            }
+        }
+    }
+
     #[test]
     fn what_cannot_be_combined_surely_is_none() {
         let plate = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Region2 { outer: rect(x0, y0, x1, y1), holes: vec![] }];
         let a = plate(0.0, 0.0, 10.0, 10.0);
         for op in [BoolOp::Intersect, BoolOp::Union, BoolOp::Cut] {
-            assert!(combine(&a, &plate(10.0, 2.0, 20.0, 8.0), op).is_none(), "side on side {op:?}");
-            assert!(combine(&a, &plate(5.0, 0.0, 20.0, 10.0), op).is_none(), "sides along each other {op:?}");
-            // A shared corner: nothing is taken off, and that much is sure.
-            let corner = combine(&a, &plate(10.0, 10.0, 20.0, 20.0), op);
-            assert_eq!(corner.map(|r| area(&r)), (op == BoolOp::Cut).then_some(100.0), "a shared corner {op:?}");
-            // A disc touching a side from inside: its two halves and the side's meet at one place.
+            assert!(combine(&a, &plate(10.000_005, 2.0, 20.0, 8.0), op).is_none(), "sides a hair apart {op:?}");
+            // A shared corner, and a disc touching a side from inside: the parts meet at one place,
+            // each going on along itself, and the kernel takes the outline.
             let touching = vec![Region2 { outer: Loop2::circle(Vec2::new(3.0, 5.0), 3.0), holes: vec![] }];
-            assert!(combine(&a, &touching, BoolOp::Cut).is_none(), "a disc touching a side");
-            assert!(combine(&a, &a, op).is_none(), "the same region {op:?}");
+            for (b, name) in [(plate(10.0, 10.0, 20.0, 20.0), "a shared corner"), (touching, "a disc touching a side")] {
+                let got = combine(&a, &b, op);
+                let want = Solidcore.region_boolean(&a, &b, op, BOOLEAN_TOLERANCE).expect("kernel");
+                println!("{name} {op:?}: {:?} for {}", got.as_ref().map(|r| (area(r), r.len())), area(&want));
+                if let Some(got) = got {
+                    assert!((area(&got) - area(&want)).abs() < 1e-6, "{name} {op:?}");
+                    let far = plate(-50.0, -50.0, 50.0, 4.0);
+                    let cut = |of: &[Region2]| {
+                        area(&Solidcore.region_boolean(of, &far, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("an outline the kernel takes"))
+                    };
+                    assert!((cut(&got) - cut(&want)).abs() < 1e-6, "{name} {op:?} cut again");
+                }
+            }
             let wrong = vec![Region2 { outer: rect(2.0, 2.0, 20.0, 8.0).reversed(), holes: vec![] }];
             assert!(combine(&a, &wrong, op).is_none(), "a loop the wrong way round {op:?}");
             assert_eq!(combine(&a, &[], op).map(|r| area(&r)), Some(if op == BoolOp::Intersect { 0.0 } else { 100.0 }));

@@ -267,7 +267,7 @@ fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Result<O
     for region in &room {
         let Some((lo, hi)) = bounds(region) else { continue };
         let mid = (lo + hi) * 0.5;
-        if kernel.region_place(region, mid).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+        if crate::place::place_of(kernel, region, mid)? == RegionPlace::Inside {
             return Ok(Some(mid));
         }
     }
@@ -608,7 +608,7 @@ impl<'a, K: Regions> Surroundings<'a, K> {
                 let known = [p, q].iter().find_map(|v| self.sides.borrow().get(&key(*v)).copied());
                 let inside = match known {
                     Some(inside) => inside,
-                    None => self.kernel.region_place(region, p).map_err(ToolpathError::kernel)? != RegionPlace::Outside,
+                    None => crate::place::place_of(self.kernel, region, p)? != RegionPlace::Outside,
                 };
                 self.sides.borrow_mut().extend([(key(p), inside), (key(q), inside)]);
                 return Ok(inside);
@@ -628,7 +628,8 @@ impl<'a, K: Regions> Surroundings<'a, K> {
 /// Whether a side of `region` runs into the band of `radius` round the line from `p` to `q`, by
 /// distances: from a point of the line, no side is nearer to the rest of a stretch than its
 /// distance less the stretch's half length. `None` when that can't tell (a side that only just
-/// reaches the band, or a curve that is neither a line nor an arc, whose distance is not exact).
+/// reaches the band, a curve that is neither a line nor an arc, whose distance is not exact, or a
+/// number that isn't finite).
 fn sides_in_band(region: &Region2, p: Vec2, q: Vec2, radius: f64) -> Option<bool> {
     let sides: Vec<&Seg2> = region.loops().flat_map(|lp| lp.segs.iter()).collect();
     if !sides.iter().all(|s| matches!(s, Seg2::Line { .. } | Seg2::Arc { .. })) {
@@ -637,6 +638,10 @@ fn sides_in_band(region: &Region2, p: Vec2, q: Vec2, radius: f64) -> Option<bool
     // Only the sides near the whole line matter to any stretch of it.
     let mid = p.lerp(q, 0.5);
     let half = p.dist(q) / 2.0;
+    // A comparison with a number that isn't finite would drop the side, and call the way clear.
+    if !(radius + half).is_finite() || sides.iter().any(|s| !s.distance_to(mid).is_finite()) {
+        return None;
+    }
     let near: Vec<&Seg2> = sides.into_iter().filter(|s| s.distance_to(mid) < radius + half).collect();
     let mut open = vec![(p, q)];
     let mut seen = 0;
@@ -970,5 +975,21 @@ mod tests {
         }
         assert!(told > 380, "the kernel was still asked for {} of 400", 400 - told);
         assert!((50..350).contains(&hit), "{hit}");
+    }
+
+    /// A number that isn't finite is never read as a clear way: the kernel is asked, and its
+    /// "undecided" counts as an overlap.
+    #[test]
+    fn a_move_or_side_that_is_not_finite_is_not_judged_by_distances() {
+        let square =
+            |far: f64| Region2 { outer: Loop2::polygon(&[Vec2::new(20.0, 0.0), Vec2::new(far, 0.0), Vec2::new(30.0, 10.0)]), holes: Vec::new() };
+        let (p, q) = (Vec2::new(0.0, 0.0), Vec2::new(5.0, 0.0));
+        assert_eq!(sides_in_band(&square(40.0), p, q, 3.0), Some(false));
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert_eq!(sides_in_band(&square(40.0), Vec2::new(bad, 0.0), q, 3.0), None);
+            assert_eq!(sides_in_band(&square(40.0), p, Vec2::new(0.0, bad), 3.0), None);
+            assert_eq!(sides_in_band(&square(40.0), p, q, bad), None);
+        }
+        assert_eq!(sides_in_band(&square(f64::NAN), p, q, 3.0), None);
     }
 }

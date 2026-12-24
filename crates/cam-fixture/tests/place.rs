@@ -2,8 +2,8 @@
 
 use solidcraft_cam_fixture::{PlaceError, Placement, hold_stock_in, jaw_points, joints, mount_place, place};
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, Mount, Opening, Parallels,
-    PartRole, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, StockJoint, Tenon, ZeroGeometry, ZeroPick,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, Mount,
+    Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, Stock, StockAxis, StockJoint, Tenon, ZeroGeometry, ZeroPick,
 };
 
 const EPS: f64 = 1e-9;
@@ -33,7 +33,17 @@ fn vise() -> FixtureDef {
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
         slide: Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering: false }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftFixed".into()], moving_bodies: vec!["SoftMoving".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![], grip_inset: None }],
+        jaw_sets: vec![JawSet {
+            name: "soft".into(),
+            fixed_bodies: vec!["SoftFixed".into()],
+            moving_bodies: vec!["SoftMoving".into()],
+            seat: None,
+            grips: Default::default(),
+            model: None,
+            frame: None,
+            replaces: vec![],
+            grip_inset: None,
+        }],
         seat: Some(Seat { frame: f([0.0, 0.0, 50.0], X, Z), jaw_height: 40.0, jaw_width: None }),
         mounts: vec![],
         stations: vec![],
@@ -93,7 +103,18 @@ fn dovetail() -> FixtureDef {
 }
 
 fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip, turn, on: None, parallels: None, cut: None }
+    FixtureConfig {
+        name: String::new(),
+        jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
+        opening: Opening::ToStock,
+        grip,
+        turn,
+        on: None,
+        parallels: None,
+        cut: None,
+    }
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
@@ -594,8 +615,10 @@ fn three_of_one_vise_stand_in_a_setup_each_by_its_own_id() {
 fn what_a_fixture_stands_on_is_named_by_its_use() {
     // Two of one plate: the vise stands on the second, which follows it; the first stands where
     // its place says.
-    let on_second =
-        FixtureConfig { on: Some(Mount { fixture: "plate-2".into(), station: 1, turn: QuarterTurn::R0, at: None }), ..config(QuarterTurn::R0, Some(20.0)) };
+    let on_second = FixtureConfig {
+        on: Some(Mount { fixture: "plate-2".into(), station: 1, turn: QuarterTurn::R0, at: None }),
+        ..config(QuarterTurn::R0, Some(20.0))
+    };
     let set = [
         used_as("plate", plate(), config(QuarterTurn::R0, None), Some(f([500.0, 0.0, -200.0], X, Z))),
         used_as("plate-2", plate(), config(QuarterTurn::R0, None), None),
@@ -612,7 +635,10 @@ fn what_a_fixture_stands_on_is_named_by_its_use() {
         used_as(
             "vise",
             vise(),
-            FixtureConfig { on: Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0, at: None }), ..config(QuarterTurn::R0, None) },
+            FixtureConfig {
+                on: Some(Mount { fixture: "plate".into(), station: 1, turn: QuarterTurn::R0, at: None }),
+                ..config(QuarterTurn::R0, None)
+            },
             Some(f([300.0, 0.0, -100.0], X, Z)),
         ),
     ];
@@ -667,7 +693,16 @@ fn a_centering_vise_moves_both_jaws_half_each_and_centers_the_stock() {
     // Standing idle on the table at 100 mm: both jaws out 25 mm from where its place puts it.
     let mut c = config(QuarterTurn::R0, None);
     c.opening = Opening::Value { mm: 100.0 };
-    let idle = FixtureUse { id: String::new(), def: centering_vise(), config: c, at: Some(f([0.0, 0.0, 0.0], X, Z)), offset: None, idle: false, group: None, joined: None };
+    let idle = FixtureUse {
+        id: String::new(),
+        def: centering_vise(),
+        config: c,
+        at: Some(f([0.0, 0.0, 0.0], X, Z)),
+        offset: None,
+        idle: false,
+        group: None,
+        joined: None,
+    };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Body"), [0.0, 0.0, 0.0], X);
     assert_frame(body(&r, "Fixed"), [0.0, -25.0, 0.0], X);
@@ -819,7 +854,16 @@ fn a_jaw_set_named_in_the_config_wins_over_the_pick() {
     // A vise standing idle on the table picks nothing.
     let mut c = config(QuarterTurn::R0, None);
     c.gripper = true;
-    let idle = FixtureUse { id: String::new(), def: vise_with_jaws(true), config: c, at: Some(f([500.0, 0.0, 0.0], X, Z)), offset: None, idle: false, group: None, joined: None };
+    let idle = FixtureUse {
+        id: String::new(),
+        def: vise_with_jaws(true),
+        config: c,
+        at: Some(f([500.0, 0.0, 0.0], X, Z)),
+        offset: None,
+        idle: false,
+        group: None,
+        joined: None,
+    };
     let q = place(&[idle], &stock(), None).unwrap();
     assert!(q.findings.is_empty() && q.fixtures[0].jaw_set.is_none(), "{q:?}");
 }
@@ -977,8 +1021,16 @@ fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do
     let q = place(&[uses(centering_vise(), cp)], &stock(), None).unwrap();
     assert!(near(q.parallels[0].min, [0.0, 0.0, -50.0]) && near(q.parallels[1].max, [80.0, 60.0, -30.0]), "{:?}", q.parallels);
     // Standing idle: the same.
-    let idle =
-        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)), offset: None, idle: false, group: None, joined: None };
+    let idle = FixtureUse {
+        id: String::new(),
+        def: centering_vise(),
+        config: FixtureConfig { grip: None, ..c.clone() },
+        at: Some(f([0.0; 3], X, Z)),
+        offset: None,
+        idle: false,
+        group: None,
+        joined: None,
+    };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Fixed"), [0.0, 35.0, 0.0], X);
     assert_frame(body(&r, "Moving"), [0.0, -35.0, 0.0], X);
@@ -1153,7 +1205,9 @@ fn a_vise_turned_on_the_riser_takes_the_stock_without_turning_the_riser() {
         let before = place(&set, &stock(), None).unwrap();
         let moved = hold_stock_in(&set, &stock(), None, "vise-2").unwrap();
         let after = place(&moved, &stock(), None).unwrap();
-        for (a, b) in [(before.fixtures[0].frame.x_axis, after.fixtures[0].frame.x_axis), (before.fixtures[0].frame.z_axis, after.fixtures[0].frame.z_axis)] {
+        for (a, b) in
+            [(before.fixtures[0].frame.x_axis, after.fixtures[0].frame.x_axis), (before.fixtures[0].frame.z_axis, after.fixtures[0].frame.z_axis)]
+        {
             assert!(near(a, b), "{turn:?}: {a:?} {b:?}");
         }
         assert!(near(apart(&before, 0, 1), apart(&after, 0, 1)) && near(apart(&before, 0, 2), apart(&after, 0, 2)), "{turn:?}");
@@ -1176,7 +1230,7 @@ fn vises_that_stand_on_each_other_are_refused_by_name() {
 
 fn joined(end: i8, floor: bool, at: [f64; 3], offset: [f64; 2]) -> StockJoint {
     let to = ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name: "+z".into(), at } };
-    StockJoint { point: JawPoint { end, floor }, to, at, offset, keep_grip: false }
+    StockJoint { point: JawPoint { end, floor }, to, at, near: None, offset, keep_grip: false }
 }
 
 /// A vise with jaws 100 mm wide.
@@ -1269,4 +1323,15 @@ fn two_vises_joined_to_one_long_part_both_hold_it_on_the_table_and_on_a_plate() 
     assert!((p.fixtures[1].frame.origin[0] - p.fixtures[0].frame.origin[0] - 240.0).abs() < 1e-9, "{p:?}");
     let off = |f: &SetupFinding| matches!(f, SetupFinding::JointOffStation { fixture, on, by } if fixture == "b" && on == "plate" && *by > 1.0);
     assert!(p.findings.iter().any(off), "{:?}", p.findings);
+}
+
+/// The line a vise slides on, and how far along it a click's ray passes.
+#[test]
+fn a_ray_says_how_far_along_the_jaws_it_passes() {
+    use solidcraft_cam_fixture::along_line;
+    let line = ([10.0, 5.0, 0.0], [1.0, 0.0, 0.0]);
+    // Straight down 25 mm past the point, beside the line; and slanted through it at 40 mm.
+    assert!((along_line(line, [35.0, 9.0, 100.0], [0.0, 0.0, -2.0]).unwrap() - 25.0).abs() < 1e-9);
+    assert!((along_line(line, [150.0, 5.0, 100.0], [-1.0, 0.0, -1.0]).unwrap() - 40.0).abs() < 1e-9);
+    assert_eq!(along_line(line, [0.0, 0.0, 9.0], [1.0, 0.0, 0.0]), None, "along the line itself");
 }
