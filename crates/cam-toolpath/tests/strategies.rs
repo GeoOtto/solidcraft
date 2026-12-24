@@ -801,6 +801,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
             floor: false,
             full: true,
             cone: None,
+            bottom: None,
         }],
         ..Default::default()
     };
@@ -6214,6 +6215,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
             floor: false,
             full: true,
             cone: None,
+            bottom: None,
         }],
         ..Default::default()
     };
@@ -6500,6 +6502,7 @@ fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
         floor: true,
         full: true,
         cone: None,
+        bottom: None,
     };
     let round = Geometry { bores: vec![hole, solidcraft_cam_toolpath::bore::BoreHole { at: Vec2::new(60.0, 20.0), ..hole }], ..Default::default() };
     let slot = Geometry { wall_loops: vec![region(rect(0.0, 0.0, 40.0, 24.0), vec![])], ..Default::default() };
@@ -7087,7 +7090,7 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         direction: CutDirection::Climb,
     };
     let bores = Geometry {
-        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None }],
+        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None }],
         ..Default::default()
     };
     let thread = Strategy::ThreadMill {
@@ -7154,6 +7157,7 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
         floor: false,
         full: true,
         cone: None,
+        bottom: None,
     };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
@@ -7617,7 +7621,17 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None };
+    let bore = |x: f64| BoreHole {
+        at: v(x, 25.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+        cone: None,
+        bottom: None,
+    };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [

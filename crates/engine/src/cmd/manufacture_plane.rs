@@ -51,6 +51,9 @@ const MAX_CHAMFER_FACES: usize = 10_000;
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
 fn scale(a: [f64; 3], k: f64) -> [f64; 3] {
     [a[0] * k, a[1] * k, a[2] * k]
 }
@@ -205,6 +208,69 @@ pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
             if !out.contains(p) {
                 out.push(*p);
             }
+        }
+    }
+    out
+}
+
+/// Every piece of the wall face `face` of `b` is on, itself first: [`whole_round_faces`], and for a
+/// hole or boss a STEP file drew free-form, the pieces round it, each the same cylinder as the
+/// piece it shares an edge with within [`true_shape`]'s .0001 in, over the same length of it. (Two
+/// opposite quarters, each up to .0001 in off round its own way, can read further apart than that.)
+/// For counting and lighting picks: the engine works the same hole out from any one of them.
+#[must_use]
+pub fn whole_wall(b: &ModelBody, face: usize) -> Vec<usize> {
+    let mut out = whole_round_faces(b, &[face]);
+    if solidcraft_kernel::face_surface(&b.body, face).is_some() {
+        return out;
+    }
+    let edges = b.edge_points();
+    // A free-form round piece: a point on its axis, the axis, the radius.
+    let round = |f: usize| {
+        if solidcraft_kernel::face_surface(&b.body, f).is_some() {
+            return None;
+        }
+        let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, f) else { return None };
+        Some((arr(origin), arr(axis.vec()), radius))
+    };
+    let Some((at, z, radius)) = round(face) else { return out };
+    // Where a face starts and ends along the axis.
+    let ends = |f: usize| -> Option<(f64, f64)> {
+        let on = edges.iter().filter(|(fs, _)| fs.iter().any(|x| *x as usize == f));
+        let along = on.flat_map(|(_, pts)| pts).map(|p| dot(sub(arr(*p), at), z));
+        along.fold(None, |s: Option<(f64, f64)>, h| Some(s.map_or((h, h), |(lo, hi)| (lo.min(h), hi.max(h)))))
+    };
+    let near = |a: f64, b: f64| (a - b).abs() <= solidcraft_cam_toolpath::resolve::TRUE_SHAPE;
+    let Some((lo, hi)) = ends(face) else { return out };
+    // A piece's radius, and its axis where the wall starts and ends.
+    type Piece = (f64, [[f64; 3]; 2]);
+    let piece = |(o, a, r): ([f64; 3], [f64; 3], f64)| -> Option<Piece> {
+        let up = dot(a, z);
+        (up.abs() >= 0.5).then(|| (r, [lo, hi].map(|h| add(o, scale(a, (h - dot(sub(o, at), z)) / up)))))
+    };
+    let apart = |a: [f64; 3], b: [f64; 3]| dot(sub(a, b), sub(a, b)).max(0.0).sqrt();
+    let same = |(r, [a, b]): &Piece, (s, [c, d]): &Piece| near(*r, *s) && near(apart(*a, *c), 0.0) && near(apart(*b, *d), 0.0);
+    let Some(first) = piece((at, z, radius)) else { return out };
+    let mut from = vec![(face, first)];
+    let mut k = 0;
+    while let Some((f, own)) = from.get(k).copied() {
+        k += 1;
+        for (fs, _) in edges.iter().filter(|(fs, _)| fs.iter().any(|x| *x as usize == f)) {
+            for g in fs.iter().map(|g| *g as usize) {
+                if from.iter().any(|(on, _)| *on == g) || !ends(g).is_some_and(|(l, h)| near(l, lo) && near(h, hi)) {
+                    continue;
+                }
+                if let Some(p) = round(g).and_then(piece)
+                    && same(&own, &p)
+                {
+                    from.push((g, p));
+                }
+            }
+        }
+    }
+    for (f, _) in from {
+        if !out.contains(&f) {
+            out.push(f);
         }
     }
     out

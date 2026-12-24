@@ -150,7 +150,7 @@ fn scene(form: &OperationForm) -> Scene {
 
 fn paint(ui: &egui::Ui, form: &OperationForm, doc: &Document, pic: Rect, hot: Option<CutDim>) {
     let mm = |text: &str| length_input::eval(doc, text, ValueKind::Length).ok();
-    let levels = match (mm(&form.top), mm(&form.bottom), mm(&form.stepdown)) {
+    let levels = match (mm(&form.top), mm(form.bottom_text()), mm(&form.stepdown)) {
         (Some(top), Some(bottom), Some(down)) if top > bottom && down > 0.0 => ((top - bottom) / down - 1e-6).ceil().clamp(1.0, 50.0) as usize,
         _ => 1,
     };
@@ -160,7 +160,7 @@ fn paint(ui: &egui::Ui, form: &OperationForm, doc: &Document, pic: Rect, hot: Op
             // A drill's top and bottom are each hole's own.
             CutDim::Top | CutDim::Bottom if drill => "",
             CutDim::Top => form.top.trim(),
-            CutDim::Bottom => form.bottom.trim(),
+            CutDim::Bottom => form.bottom_text().trim(),
             CutDim::Stepdown => form.stepdown.trim(),
             CutDim::Stepover => form.spacing_text(),
             CutDim::WallStock => form.radial_stock.trim(),
