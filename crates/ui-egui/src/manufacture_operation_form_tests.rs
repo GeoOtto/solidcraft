@@ -1244,6 +1244,64 @@ fn click_edge(app: &mut SolveApp, on: impl Fn(&Vec3) -> bool) {
     run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]}]}));
 }
 
+/// Small chamfers start at a round size of the design's own unit (Bill, 2026-12-24: 0.019685 in).
+#[test]
+fn a_new_chamfer_starts_at_a_round_width_in_inches_too() {
+    let (mut app, setup) = job();
+    for (unit, width) in [("mm", "0.5 mm"), ("in", "0.02 in")] {
+        run(&mut app, "document.units", json!({"units": unit}));
+        let p = program(&mut app);
+        let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+        assert_eq!([&form.chamfer_width, &form.hole_chamfer_size], [width, width], "{unit}");
+    }
+}
+
+/// Bill, 2026-12-24, on a 2D Chamfer: "Click the edges to cut" stayed red after the edges were
+/// picked, and with the edges un-picked the old toolpath stayed drawn beside "Edges: 0".
+#[test]
+fn picking_the_edges_clears_saves_red_line_and_un_picking_them_takes_the_toolpath_away() {
+    use crate::manufacture_window::Form;
+    let (app, setup) = job();
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    h.call("ui.resize", json!({"width": 1400, "height": 1000}));
+    crate::manufacture_window::open(&mut h.app);
+    let p = program(&mut h.app);
+    let form = OperationForm::new(&h.app.session.doc, &p, &setup, StrategyChoice::Contour);
+    let w = h.app.manufacture.as_mut().expect("window open");
+    (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
+    h.settle();
+    let error = |h: &crate::scenario::Harness| h.app.manufacture.as_ref().and_then(|w| w.error.clone());
+    let edges = |h: &crate::scenario::Harness| match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+        Some(Form::Operation(f)) => f.geometry.len(),
+        _ => panic!("the form is open"),
+    };
+    let click = |h: &mut crate::scenario::Harness| {
+        click_edge(&mut h.app, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
+        h.frames(2);
+    };
+    h.run(&json!([{"widget": tr!("ui.cam.save")}])).unwrap();
+    assert_eq!(error(&h).as_deref(), Some(tr!("ui.cam_op_need_edges")));
+    h.frames(2);
+    assert!(error(&h).is_some(), "it stays until the edges are there");
+    click(&mut h);
+    assert!(edges(&h) > 0 && error(&h).is_none(), "{:?}", error(&h));
+
+    let live = |h: &crate::scenario::Harness| h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_some());
+    for _ in 0..3000 {
+        h.frame();
+        if live(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(live(&h), "the Contour's toolpath is drawn");
+    click(&mut h);
+    assert_eq!(edges(&h), 0, "a second click takes the loop out");
+    assert!(!live(&h), "nothing is left to cut, so nothing is drawn");
+}
+
 /// A 2D chamfer saved before Width meant the extra past a modelled chamfer (2026-12-22) keeps
 /// its old meaning when saved again with its Width unchanged (cut as before, shown red), and takes
 /// the new one once Width is changed.

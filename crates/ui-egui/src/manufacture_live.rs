@@ -73,9 +73,10 @@ impl Live {
     }
 
     /// The form's type now, and the operation it edits. A toolpath of the type it had before says
-    /// nothing about the new one, so it is no longer drawn, not even faded, nor made.
-    pub(crate) fn type_is(&mut self, doc: &Document, editing: Option<&str>, choice: StrategyChoice) {
-        if self.choice.replace(choice).is_some_and(|was| was != choice) {
+    /// nothing about the new one, so it is no longer drawn, not even faded, nor made. Nor is one
+    /// whose picks were all taken out (`nothing_picked`).
+    pub(crate) fn type_is(&mut self, doc: &Document, editing: Option<&str>, choice: StrategyChoice, nothing_picked: bool) {
+        if self.choice.replace(choice).is_some_and(|was| was != choice) || nothing_picked {
             self.shown = None;
             self.job = None;
         }
@@ -83,7 +84,7 @@ impl Live {
             let (si, oi) = doc.manufacture.find_operation(id)?;
             StrategyChoice::of_kind(&doc.manufacture.setups.get(si)?.operations.get(oi)?.kind)
         });
-        self.other_type = editing.filter(|_| saved.is_some_and(|s| s != choice)).map(str::to_string);
+        self.other_type = editing.filter(|_| nothing_picked || saved.is_some_and(|s| s != choice)).map(str::to_string);
     }
 
     /// What to check on the form's toolpath, for the pop-up: why the form as it is now could not be
