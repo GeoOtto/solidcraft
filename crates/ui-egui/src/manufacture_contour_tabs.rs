@@ -108,18 +108,18 @@ pub(crate) fn pick(app: &SolveApp, form: &mut OperationForm) {
     form.contour_tabs.picked = (!places.is_empty()).then_some(places);
 }
 
-/// The picked places in the view, a dot and a number on each, while the form is open.
+/// The picked places in the view, a numbered dot on each, while the form is open.
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &crate::viewport::Proj) {
     let Some(crate::manufacture_window::Form::Operation(form)) = app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { return };
     if form.strategy != StrategyChoice::Contour || !form.contour_tabs.on {
         return;
     }
-    let colour = solidcraft_theme::Tokens::get().accent;
+    let tk = solidcraft_theme::Tokens::get();
     for (i, p) in form.contour_tabs.picked.iter().flatten().enumerate() {
         let Some(at) = proj.to_screen(solidcraft_kernel::api::Vec3::new(p[0], p[1], p[2])) else { continue };
-        painter.circle_filled(at, 4.5, colour);
-        let beside = at + egui::vec2(10.0, 0.0);
-        crate::manufacture_height_view::halo_text(painter, beside, egui::Align2::LEFT_CENTER, (i + 1).to_string(), colour);
+        painter.circle_filled(at, 8.0, tk.accent);
+        let font = crate::ui_kit::type_face::medium(tk.font_small);
+        painter.text(at, egui::Align2::CENTER_CENTER, (i + 1).to_string(), font, tk.on_accent);
     }
 }
 
