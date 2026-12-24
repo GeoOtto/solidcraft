@@ -235,7 +235,8 @@ fn check(setup: &Setup, tool: &Tool, t: &Toolpath, added: &[std::ops::Range<usiz
     // Poses no further apart than a cell, so a skin touch is within the erosion plus a cell.
     let defaults = cam_sim::SimOptions::default();
     let sim = cam_sim::SimOptions { collision_step: defaults.collision_step.min(cell), ..defaults };
-    let options = cam_sim::ProcessOptions { cell: Some(cell), sim, model: cam_sim::StockModel::Conservative, grow: 0.0 };
+    let options =
+        cam_sim::ProcessOptions { cell: Some(cell), sim, model: cam_sim::StockModel::Conservative, grow: 0.0, ..cam_sim::ProcessOptions::default() };
     let run = [cam_sim::SetupRun { setup, operations: vec![cam_sim::OperationRun { toolpath: t, tool }] }];
     let stock = cam_sim::process::run(&run, &[], &options, &|| false).ok()?;
     let report = stock.setups.first()?.operations.first()?.report.as_ref().ok()?;

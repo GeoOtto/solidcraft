@@ -76,13 +76,15 @@ impl PartialEq for ToolOf {
 struct StockOf {
     stock: Option<Arc<ShownStock>>,
     colour: Color32,
+    /// What ran into the stock is drawn in.
+    red: Color32,
     /// Physical pixels per egui point (the card's line widths are in pixels).
     ppp: f32,
 }
 
 impl PartialEq for StockOf {
     fn eq(&self, o: &StockOf) -> bool {
-        self.colour == o.colour && self.ppp == o.ppp && same(self.stock.as_ref(), o.stock.as_ref())
+        self.colour == o.colour && self.red == o.red && self.ppp == o.ppp && same(self.stock.as_ref(), o.stock.as_ref())
     }
 }
 
@@ -134,7 +136,7 @@ impl PlayScenes {
         let t = Tokens::get();
         let of = ToolOf { tool: shown.tool, machine: shown.machine, colours: [t.warning, t.text, t.border, t.text_dim], tail: shown.tail, ppp };
         self.tool.show(of, tool_scene);
-        self.stock.show(StockOf { stock: shown.stock, colour: stock_colour, ppp }, |of| {
+        self.stock.show(StockOf { stock: shown.stock, colour: stock_colour, red: t.error, ppp }, |of| {
             let mut sc = GpuScene::default();
             if let Some(stock) = &of.stock {
                 crate::manufacture_stock_view::scene_stock(&mut sc, stock, of.colour, crate::manufacture_stock_view::EDGE_WIDTH * of.ppp);
