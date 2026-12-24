@@ -4448,10 +4448,7 @@ fn stock_before(
             match toolpath_with(s, st, &o.id, only_flag(stop)) {
                 // Generate never refuses: one it could not make is an empty toolpath saying why,
                 // and it is skipped the same way.
-                Ok((t, _, _)) => match t.findings.iter().find_map(|f| match &f.kind {
-                    FindingKind::NotMade { why, .. } => Some(why.clone()),
-                    _ => None,
-                }) {
+                Ok((t, _, _)) => match super::manufacture_output::why_not_made(s, &t) {
                     Some(why) => skipped.push((o.name.clone(), why)),
                     None => runs.push((t, tool, o.id.as_str())),
                 },
@@ -4529,7 +4526,7 @@ pub(crate) fn stock_left_top(
                 continue;
             };
             let Some(t) = current_toolpath_in(s, st, &o.id) else { return Ok(None) };
-            match t.findings.iter().find_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why.clone()) } else { None }) {
+            match super::manufacture_output::why_not_made(s, &t) {
                 Some(why) => skipped.push((o.name.clone(), why)),
                 None => runs.push((t, tool, o.id.as_str())),
             }

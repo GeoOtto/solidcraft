@@ -858,6 +858,14 @@ pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) 
     (left_out, notes)
 }
 
+/// Why `t` cuts nothing, its lengths written in the design's units; `None` when it was made.
+pub(crate) fn why_not_made(s: &Session, t: &Toolpath) -> Option<String> {
+    t.findings.iter().find_map(|f| match &f.kind {
+        FindingKind::NotMade { why, lengths } => Some(model::note_text(why, lengths, |mm| length_in(mm, display_units(s).into()))),
+        _ => None,
+    })
+}
+
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
 /// units; `None` for any other finding.
 /// A length for a sheet line, in the design's units.
