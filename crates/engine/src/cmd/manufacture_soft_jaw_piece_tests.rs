@@ -230,9 +230,9 @@ fn only_a_change_to_the_jaws_puts_a_toolpath_out_of_date_and_their_pocket_stays_
     let before = key(&s);
     // The same with no component, as an older design has it.
     let piece = jaws(&s, &setup);
-    s.doc_mut().manufacture.setup_mut(&setup).unwrap().workholding[0].jaws = None;
+    super::super::manufacture::manufacture(&mut s).setup_mut(&setup).unwrap().workholding[0].jaws = None;
     assert_eq!(key(&s), before);
-    s.doc_mut().manufacture.setup_mut(&setup).unwrap().workholding[0].jaws = Some(piece.clone());
+    super::super::manufacture::manufacture(&mut s).setup_mut(&setup).unwrap().workholding[0].jaws = Some(piece.clone());
     assert_eq!((key(&s), pockets(&s)), (before.clone(), 2));
     change(&mut s, piece.component);
     assert_ne!(key(&s), before);
