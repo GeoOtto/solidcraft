@@ -1515,13 +1515,13 @@ fn made<K: Regions>(
             };
             comp_placed = comp.is_some();
             let cut = |holes: &[bore::BoreHole], comp: Option<bore::BoreComp<'_>>| bore::bore(holes, &spec, passes, tool, &feeds, comp, stop);
-            // The holes with room beside the fixtures for the cut but not for its compensation
+            // The bosses with room beside the fixtures for the cut but not for its compensation
             // leads, which are longer: cut without them and named, never left out for them.
             let mut without = Vec::new();
             let kept = match fixtures {
                 Some(fx) => {
                     let keep = fixtures::KeepOut::new(fx, tool, passes);
-                    // Each hole's own way in, less the compensation leads of those in `without`.
+                    // Each hole's or boss's own way in, less the compensation leads of those in `without`.
                     let clear = |holes: &[bore::BoreHole], without: &[bore::BoreHole], findings: &mut Vec<Finding>| {
                         let way = |h: &bore::BoreHole| {
                             let comp = comp.as_ref().filter(|_| !without.contains(h)).map(bore::BoreComp::all);
@@ -1533,8 +1533,10 @@ fn made<K: Regions>(
                             holes_clear_of(kernel, holes, way, &keep, findings, stop)
                         }
                     };
-                    if comp.is_some() {
-                        // The fixtures one hole's tool runs into, cut with its leads or without.
+                    // Inside a hole the leads run between its center and the wall's ring, never
+                    // farther out than the cut itself: only a boss can lose its leads to a fixture.
+                    if comp.is_some() && !*internal {
+                        // The fixtures one boss's tool runs into, cut with its leads or without.
                         let hits = |h: &bore::BoreHole, without: &[bore::BoreHole]| -> Result<Vec<Finding>, ToolpathError> {
                             let mut found = Vec::new();
                             clear(std::slice::from_ref(h), without, &mut found)?;
