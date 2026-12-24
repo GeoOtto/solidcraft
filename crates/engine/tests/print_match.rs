@@ -989,8 +989,12 @@ fn synthetic_print(lines: &[(f32, f32, &str)]) -> Vec<u8> {
     doc.finish()
 }
 
+/// The app keeps one print read ahead: the tests reading ahead take turns.
+static READING_AHEAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn a_print_pdf_is_read_in_the_app_and_put_on_the_model_in_one_step() {
+    let _alone = READING_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = drilled_block();
     let folder = tempfile::tempdir().unwrap();
     // "2X Ø.394 THRU" (Ø is WinAnsi 0xD8) and "2.362" in the drawing area.
@@ -1365,6 +1369,105 @@ fn read_print_finds_the_parts_approved_print_by_itself() {
     let none = find(&mut s, json!({"part": "NO-SUCH-PART", "customers_folder": customers}));
     assert!(none["path"].is_null() && none["why"].as_str().unwrap().contains("NO-SUCH-PART"), "{none}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The revision's print is taken when it is listed twice (the same folder reached two ways), two
+/// different prints of it are said to be two, and a folder that doesn't answer is named, never
+/// passed over as "no print" (a print there was "not found", then found a minute later, 2026-12-24).
+#[test]
+fn a_print_is_not_called_missing_when_it_is_there_twice_or_a_folder_does_not_answer() {
+    let root = tempfile::tempdir().unwrap();
+    let prints = |customer: &str| {
+        let folder = root.path().join(customer).join("2-77777").join("Approved_Prints");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    };
+    let (one, two) = (prints("A_CUSTOMER").join("2-77777_Rev_B.pdf"), prints("B_CUSTOMER").join("2-77777_Rev_B.pdf"));
+    let write = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::write(path, bytes).unwrap();
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(when).unwrap();
+    };
+    write(&one, b"%PDF-1.4");
+    write(&two, b"%PDF-1.4");
+    let mut s = Session::default();
+    let ask = json!({"part": "2-77777", "revision": "B", "customers_folder": root.path().to_string_lossy()});
+    let same = run(&mut s, "print.find", ask.clone());
+    assert!(same["path"].as_str().is_some_and(|p| p.ends_with("2-77777_Rev_B.pdf")) && same["how"] == "revision", "{same}");
+
+    write(&two, b"%PDF-1.4 another print");
+    let both = run(&mut s, "print.find", ask.clone());
+    assert!(both["path"].is_null() && both["why"].as_str().unwrap().contains("2 prints for revision B"), "{both}");
+    assert_eq!(both["choices"].as_array().unwrap().len(), 2, "{both}");
+
+    // A folder that can't be asked (here a link that goes round to itself).
+    #[cfg(unix)]
+    {
+        for customer in ["A_CUSTOMER", "B_CUSTOMER"] {
+            let approved = root.path().join(customer).join("2-77777").join("Approved_Prints");
+            std::fs::remove_dir_all(&approved).unwrap();
+            if customer == "A_CUSTOMER" {
+                std::os::unix::fs::symlink(&approved, &approved).unwrap();
+            }
+        }
+        let silent = run(&mut s, "print.find", ask);
+        let why = silent["why"].as_str().unwrap();
+        assert!(silent["path"].is_null() && why.contains("didn't answer") && why.contains("A_CUSTOMER"), "{silent}");
+        assert_eq!(silent["unread"].as_array().unwrap().len(), 1, "{silent}");
+    }
+}
+
+/// While a print is found and read the window can say which step it is on, and Stop ends it; the
+/// match made beside the window is the one `print.read` takes, until the design changes.
+#[test]
+fn print_work_says_its_step_and_stops() {
+    use solidcraft_engine::cmd::print_progress::{PRINT_STOPPED, PrintProgress, PrintStep};
+
+    let _alone = READING_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let folder = tempfile::tempdir().unwrap();
+    for customer in 0..20 {
+        std::fs::create_dir_all(folder.path().join(format!("CUSTOMER_{customer:02}"))).unwrap();
+    }
+    let input = solidcraft_engine::cmd::PrintFindInput {
+        part: Some("2-99997".into()),
+        customers_folder: Some(folder.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let finding = PrintProgress::new(PrintStep::Finding { done: 0, total: 0 });
+    let found = finding.run(|| solidcraft_engine::cmd::print_find_ahead(&input)).unwrap();
+    assert!(found.path.is_none() && found.unread.is_empty(), "{found:?}");
+    assert!(matches!(finding.step(), PrintStep::Finding { total: 20, .. }), "{:?}", finding.step());
+    finding.stop();
+    assert_eq!(finding.run(|| solidcraft_engine::cmd::print_find_ahead(&input)).unwrap_err(), PRINT_STOPPED);
+
+    let mut s = drilled_block();
+    let print = folder.path().join("2-99997_Rev_C.pdf");
+    std::fs::write(&print, synthetic_print(&[(300.0, 400.0, ".394"), (600.0, 300.0, "2.362")])).unwrap();
+    let path = print.to_string_lossy().into_owned();
+    let last_match = |step| matches!(step, PrintStep::Matching { done, total } if done == total && total > 0);
+    let reading = PrintProgress::new(PrintStep::Opening);
+    reading.run(|| solidcraft_engine::cmd::print_read_ahead_for(s.scratch(), &path, None, None)).unwrap();
+    assert!(last_match(reading.step()), "{:?}", reading.step());
+    // Put on the model with the match made ahead: nothing is measured or matched again.
+    let placing = PrintProgress::new(PrintStep::Laying);
+    let ahead = placing.run(|| run(&mut s, "print.read", json!({"path": path})));
+    assert_eq!(placing.step(), PrintStep::Laying, "matched again");
+    run(&mut s, "edit.undo", json!({}));
+    let plain = run(&mut s, "print.read", json!({"path": path}));
+    assert_eq!((&ahead["callouts_read"], &ahead["notes"]), (&plain["callouts_read"], &plain["notes"]));
+    run(&mut s, "edit.undo", json!({}));
+
+    // The design changed since: matched again on what is there now.
+    reading.run(|| solidcraft_engine::cmd::print_read_ahead_for(s.scratch(), &path, None, None)).unwrap();
+    let body = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "solid.move", json!({"bodies": [body], "translate": [5, 0, 0]}));
+    placing.run(|| run(&mut s, "print.read", json!({"path": path})));
+    assert!(last_match(placing.step()), "{:?}", placing.step());
+
+    // Stop: nothing comes of it.
+    reading.stop();
+    let copy = s.scratch();
+    assert_eq!(reading.run(|| solidcraft_engine::cmd::print_read_ahead_for(copy, &path, None, None)).unwrap_err(), PRINT_STOPPED);
 }
 
 /// The feature list saved from the model for ProShop's inspection rows (cam-plan "Feature list
