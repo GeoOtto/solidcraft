@@ -18,6 +18,7 @@
 //! hole is named by its cylindrical wall face.
 
 use cad_geom::det::DetMath;
+pub use solidcraft_cam_toolpath::flute_passes;
 use solidcraft_kernel::api::eval::CurveEval as _;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

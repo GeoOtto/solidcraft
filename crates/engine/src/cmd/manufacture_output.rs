@@ -634,6 +634,11 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::AngleProbeNotFirst { before } => {
                     format!("{op} measures the part's angle, but {before} runs before it, on the part before its angle is corrected")
                 }
+                FindingKind::DeeperThanFlutes { cut, flutes } => format!(
+                    "{op}: each pass is {} deep and the tool has {} of flute: type a smaller stepdown",
+                    length_in(*cut, units),
+                    length_in(*flutes, units)
+                ),
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::DrillsIntoFixture { fixture, depth } => {
                     format!("{op}: the drill goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
