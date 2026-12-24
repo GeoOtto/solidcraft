@@ -291,7 +291,7 @@ fn stock_standing_inside_a_jaw_is_said_and_the_vise_still_kept_clear_of() {
     };
     // The seat is still at Y 0, the fixed jaw's face; the jaws are 50 apart in the model.
     let wrong = said(&def);
-    assert!(matches!(&wrong[..], [(id, why)] if id == "vise" && why.starts_with("the stock stands inside its ")), "{wrong:?}");
+    assert!(matches!(&wrong[..], [(id, why)] if id == "vise" && solidcraft_doc::manufacture::model::kept_off_as_drawn(why)), "{wrong:?}");
     if let Some(seat) = def.seat.as_mut() {
         seat.frame.origin[1] = 25.0;
     }

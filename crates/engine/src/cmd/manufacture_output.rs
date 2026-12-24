@@ -771,6 +771,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                 }
                 // The setup's own line says it once, for every operation.
                 FindingKind::FixtureUnchecked { reason, .. } if reason == super::manufacture_fixture_keepout::PLACE_GUESSED => continue,
+                FindingKind::FixtureUnchecked { fixture, reason } if model::kept_off_as_drawn(reason) => {
+                    format!("{op} keeps off {} where it is drawn, but {reason}", fixture_of(fixture))
+                }
                 FindingKind::FixtureUnchecked { fixture, reason } => {
                     format!("{op} was made without fixture {} ({reason}), so it is not checked against it", fixture_of(fixture))
                 }

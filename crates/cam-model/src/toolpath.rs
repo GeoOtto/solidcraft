@@ -226,7 +226,8 @@ pub enum FindingKind {
     PartBlocked { body: String, length: f64 },
     /// The setup's fixture `fixture` (its `FixtureUse::use_id`) could not be checked (`reason`: its model is missing, has
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
-    /// program with one until it is checked.
+    /// program with one until it is checked. With a `reason` of [`kept_off_as_drawn`] the toolpath
+    /// does keep off it, and only where it stands is in doubt.
     FixtureUnchecked { fixture: String, reason: String },
     /// Rest roughing starts from what the operations before it leave, but `operation` (its name)
     /// could not be made (`why`): its cut is counted as nothing, so this toolpath assumes more
@@ -394,6 +395,17 @@ impl FindingKind {
             | Self::RestSkipped { .. } => false,
         }
     }
+}
+
+/// How the reason of a [`FindingKind::FixtureUnchecked`] begins for a fixture the toolpath does keep
+/// off, where it is drawn: only its place is in doubt.
+pub const STOCK_STANDS_IN: &str = "the stock stands inside its ";
+
+/// Whether a [`FindingKind::FixtureUnchecked`] of this `reason` is for a fixture the toolpath keeps
+/// off all the same ([`STOCK_STANDS_IN`]).
+#[must_use]
+pub fn kept_off_as_drawn(reason: &str) -> bool {
+    reason.starts_with(STOCK_STANDS_IN)
 }
 
 /// A [`FindingKind::StockChangeBroken`] in one sentence, the same on Generate, the setup sheet,

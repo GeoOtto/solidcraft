@@ -1,33 +1,41 @@
 {
   "en": {
+    "ui.cam.finding.fixture_doubted": "This toolpath keeps off {fixture} where it is drawn, but {reason}.",
     "ui.cam.fix_open_too_far": "{name} opens {most}, and this stock needs {needed}.",
     "ui.cam.fix_piece_elsewhere": "Moved in the design. The setup uses its own place, and Save puts it back there."
   },
   "ar": {
+    "ui.cam.finding.fixture_doubted": "يبتعد مسار الأداة هذا عن {fixture} حيث هو مرسوم، لكن: {reason}.",
     "ui.cam.fix_open_too_far": "تنفتح {name} حتى {most} فقط، وتحتاج هذه الخامة إلى {needed}.",
     "ui.cam.fix_piece_elsewhere": "نُقلت في التصميم. يستخدم الإعداد موضعه هو، والحفظ يعيدها إليه."
   },
   "de": {
+    "ui.cam.finding.fixture_doubted": "Diese Werkzeugbahn hält von {fixture} Abstand, wo es gezeichnet ist, aber: {reason}.",
     "ui.cam.fix_open_too_far": "{name} öffnet {most}, dieses Rohteil braucht {needed}.",
     "ui.cam.fix_piece_elsewhere": "In der Konstruktion verschoben. Die Aufspannung verwendet ihre eigene Lage, und Speichern setzt es dorthin zurück."
   },
   "he": {
+    "ui.cam.finding.fixture_doubted": "מסלול הכלי הזה מתרחק מ-{fixture} במקום שבו הוא מצויר, אבל: {reason}.",
     "ui.cam.fix_open_too_far": "{name} נפתחת עד {most}, וחומר הגלם הזה צריך {needed}.",
     "ui.cam.fix_piece_elsewhere": "הוזז בתכנון. ההגדרה משתמשת במקום שלה, ושמירה מחזירה אותו לשם."
   },
   "ja": {
+    "ui.cam.finding.fixture_doubted": "このツールパスは描かれている位置の {fixture} を避けていますが、次の問題があります: {reason}。",
     "ui.cam.fix_open_too_far": "{name} の開きは {most} までですが、この素材には {needed} 必要です。",
     "ui.cam.fix_piece_elsewhere": "設計内で移動されています。セットアップは自身の位置を使い、保存するとそこに戻ります。"
   },
   "ko": {
+    "ui.cam.finding.fixture_doubted": "이 공구 경로는 그려진 위치의 {fixture}을(를) 피하지만 다음 문제가 있습니다: {reason}.",
     "ui.cam.fix_open_too_far": "{name}은(는) {most}까지 열리는데 이 소재에는 {needed}이(가) 필요합니다.",
     "ui.cam.fix_piece_elsewhere": "설계에서 이동되었습니다. 셋업은 자체 위치를 사용하며, 저장하면 그 자리로 돌아갑니다."
   },
   "vi": {
+    "ui.cam.finding.fixture_doubted": "Đường chạy dao này tránh {fixture} ở chỗ nó được vẽ, nhưng: {reason}.",
     "ui.cam.fix_open_too_far": "{name} mở được {most}, còn phôi này cần {needed}.",
     "ui.cam.fix_piece_elsewhere": "Đã bị dời trong thiết kế. Lần gá dùng vị trí riêng của nó, và khi lưu sẽ đưa về đó."
   },
   "zh": {
+    "ui.cam.finding.fixture_doubted": "此刀路避开了所画位置上的 {fixture}，但是：{reason}。",
     "ui.cam.fix_open_too_far": "{name} 最多张开 {most}，而此坯料需要 {needed}。",
     "ui.cam.fix_piece_elsewhere": "已在设计中移动。装夹使用自己的位置，保存时会将其放回。"
   }

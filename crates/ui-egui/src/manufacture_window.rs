@@ -2926,6 +2926,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
         [one] => Some(one.clone()),
         _ => None,
     };
+    f.workholding.build.one_waits(&mut f.place.pick);
     take_setup_click(app, f, error);
     // A body newly picked as the stock is not part of the part to machine (it would cut itself),
     // unless the stock holds every body of the part.

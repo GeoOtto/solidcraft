@@ -28,6 +28,22 @@ use crate::viewport::Proj;
 /// How near a joint point (screen points) a press is on it.
 const GRAB_RADIUS: f32 = 11.0;
 
+impl Build {
+    /// One thing at a time takes the clicks in the view: a fixture's points or the setup's
+    /// placement, whichever was asked for last. Puts the other down.
+    pub(crate) fn one_waits(&mut self, pick: &mut Option<crate::manufacture_setup::PickFor>) {
+        let waits = |b: &Self| b.joining.is_some() || b.joint.is_some() || b.moving.is_some();
+        if waits(self) && pick.is_some() {
+            if self.waited {
+                (self.joining, self.joint, self.moving) = (None, None, None);
+            } else {
+                *pick = None;
+            }
+        }
+        self.waited = waits(self);
+    }
+}
+
 /// A joint point: the use it is on, and its place in that fixture's list (from 1; never shown).
 pub(crate) type At = (String, u32);
 
@@ -61,6 +77,8 @@ pub struct Build {
     pub on_machine: crate::manufacture_on_machine::OnMachine,
     /// The piece the next joint point clicked is for (a use id).
     pub moving: Option<String>,
+    /// Whether the form last saw a click waited for here ([`Build::one_waits`]).
+    pub waited: bool,
     /// The library's saved fixtures.
     pub saved: Vec<Saved>,
     /// What a saved fixture came in with that differs from how it was saved, or why it did not.
@@ -764,10 +782,9 @@ fn over(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<At> {
 
 /// Whether a press at `p` is on a joint point: the view then neither orbits nor selects.
 pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
-    if crate::manufacture_stock_joint::joining(app).is_some() {
-        return crate::manufacture_stock_joint::owns_pointer(app, proj, p);
-    }
-    crate::manufacture_joint_make::waiting(app) || crate::manufacture_vise_slide::owns_pointer(app, proj, p) || over(app, proj, p).is_some()
+    crate::manufacture_stock_joint::joining(app).is_some()
+        || crate::manufacture_joint_make::waiting(app)
+        || crate::manufacture_vise_slide::owns_pointer(app, proj, p) || over(app, proj, p).is_some()
 }
 
 /// A joint point clicked: the piece being moved goes there; else the next piece added will. A
