@@ -330,7 +330,9 @@ pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[Fixtu
         match &u.piece {
             Some(p) => stand(s, p.component, at),
             None if is_kept(&u.def) => {
-                let Some(piece) = in_the_design_itself(s, |s| make(s, &u.def, at))? else { continue };
+                // Typed work is never refused over it: without the component, the plate is the library's
+                // file, and the next save tries again.
+                let Some(piece) = or_as_it_was(s, |s| in_the_design_itself(s, |s| make(s, &u.def, at)).ok().flatten()) else { continue };
                 let setup = super::manufacture::manufacture(s).setup_mut(setup_id);
                 let mine = setup.and_then(|x| x.workholding.iter_mut().find(|x| x.use_id() == use_id));
                 mine.ok_or_else(|| bad(cmd, "the fixture went away while its component was made"))?.piece = Some(piece);
@@ -407,6 +409,18 @@ fn only_place(s: &Session, component: u64) -> Option<&solidcraft_doc::Occurrence
     let mut all = s.doc.occurrences.iter().filter(|o| o.component == component);
     let one = all.next()?;
     all.next().is_none().then_some(one)
+}
+
+/// What `make` made; when it made nothing, the design is as it was before the try.
+pub(super) fn or_as_it_was<T>(s: &mut Session, make: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
+    let (doc, visibility) = (s.doc.clone(), s.visibility.clone());
+    let made = make(s);
+    if made.is_none() {
+        s.visibility = visibility;
+        s.set_doc((*doc).clone());
+        s.refresh();
+    }
+    made
 }
 
 /// Runs `make` with the design itself active, whichever component is.

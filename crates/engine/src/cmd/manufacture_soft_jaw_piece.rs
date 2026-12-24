@@ -15,7 +15,7 @@ use solidcraft_doc::FeatureKind;
 use solidcraft_doc::manufacture::model::{DesignPiece, FixtureUse, PieceRead, Setup};
 use solidcraft_kernel::{Body, ExportBody, ExportProduct, StepHeader};
 
-use super::manufacture_fixture_piece::{PieceNow, bodies_of, in_the_design_itself, keep, kept, piece_now, stand, take_out};
+use super::manufacture_fixture_piece::{PieceNow, bodies_of, in_the_design_itself, keep, kept, or_as_it_was, piece_now, stand, take_out};
 use super::manufacture_fixture_solids::{FixtureSolid, frame_matrix, solids_where};
 use super::manufacture_soft_jaws::{cut_to_part, held, jaws_of};
 use crate::params::bad;
@@ -122,18 +122,6 @@ pub(super) fn settle(cmd: &str, s: &mut Session, setup: &Setup, u: &FixtureUse, 
         take_out(s, std::slice::from_ref(u));
     }
     Ok(())
-}
-
-/// What `make` made; when it made nothing, the design is as it was before the try.
-fn or_as_it_was<T>(s: &mut Session, make: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
-    let (doc, visibility) = (s.doc.clone(), s.visibility.clone());
-    let made = make(s);
-    if made.is_none() {
-        s.visibility = visibility;
-        s.set_doc((*doc).clone());
-        s.refresh();
-    }
-    made
 }
 
 /// Puts `text` in the import `feature` for what it had.

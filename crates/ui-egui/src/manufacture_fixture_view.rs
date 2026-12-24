@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use web_time::Instant;
@@ -369,19 +369,21 @@ fn not_drawn(app: &SolveApp) -> NotDrawn {
 /// What `piece`'s component is now against what it was made as, and its bodies' names, kept till
 /// the design changes: the cards and the view ask on every frame.
 pub(crate) fn piece_state(app: &SolveApp, piece: &DesignPiece) -> (PieceNow, Vec<String>) {
-    type Kept = ((String, u64), Vec<(DesignPiece, (PieceNow, Vec<String>))>);
+    type Kept = ((String, u64, Weak<Document>), Vec<(DesignPiece, (PieceNow, Vec<String>))>);
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
-    let design = (app.session.document_id.to_string(), app.session.doc_revision());
+    // The document itself too: undo puts another one in without a new revision.
+    let design = (app.session.document_id.to_string(), app.session.doc_revision(), Arc::downgrade(&app.session.doc));
+    let same = |of: &(String, u64, Weak<Document>)| (&of.0, of.1) == (&design.0, design.1) && of.2.ptr_eq(&design.2);
     let mut kept = KEPT.lock().ok();
     if let Some((of, all)) = kept.as_deref().and_then(Option::as_ref)
-        && *of == design
+        && same(of)
         && let Some((_, now)) = all.iter().find(|(p, _)| p == piece)
     {
         return now.clone();
     }
     let now = (piece_now(&app.session, piece), piece_bodies(&app.session, piece));
     if let Some(kept) = kept.as_deref_mut() {
-        if kept.as_ref().is_none_or(|(of, _)| *of != design) {
+        if kept.as_ref().is_none_or(|(of, _)| !same(of)) {
             *kept = Some((design, Vec::new()));
         }
         if let Some((_, all)) = kept {

@@ -136,6 +136,8 @@ fn save_as_template_names_a_plate_that_was_changed_in_the_design() {
     let corner = json!({"length": 20, "width": 20, "height": 20, "corner": [low.x, low.y, low.z], "operation": "cut", "targets": [body]});
     h.app.run("solid.box", corner).unwrap();
     assert_eq!(changed_in_design(&h.app, &setup), ["Ring plate"]);
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert!(changed_in_design(&h.app, &setup).is_empty(), "undone, it is the library's again");
 }
 
 /// George (2026-12-07): each VF-2SS vise has its own work offset and its zero is the fixed jaw
