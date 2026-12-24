@@ -11,7 +11,7 @@ use std::sync::Arc;
 use solidcraft_cam_part::{FacetSolid, PartSolid};
 use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores, check_part_with_cuts};
 use solidcraft_doc::manufacture::model::{
-    MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Toolpath,
+    MoveKind, MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel_api::Vec3;
 
@@ -32,6 +32,9 @@ pub struct PartHit {
     pub depth: f64,
     /// Whether `depth` is how far it went in ([`solidcraft_cam_sim::SimEvent::went_in`]).
     pub went_in: bool,
+    /// Of a gouge, where that is why: the part's inside corner radius there and the smaller one of
+    /// the tool that cuts into it, mm ([`Obstacle::corner_radius_cut`]).
+    pub corners: Option<(f64, f64)>,
     /// Where, in design coordinates.
     pub at: Vec3,
 }
@@ -189,9 +192,29 @@ impl Obstacle for Framed<'_> {
         self.inner.misses_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
     }
 
+    fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
+        self.inner.corner_radius_cut(v(self.frame.point_out(a(tip))), v(self.frame.dir_out(a(axis))), radius, corner, depth)
+    }
+
     fn holds_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<(f64, f64)> {
         self.inner.holds_cylinder(v(self.frame.point_out(a(base))), v(self.frame.dir_out(a(axis))), h0, h1, radius)
     }
+}
+
+/// The part's inside corner radius and the tool's own, where the gouge `e` is only the one being
+/// bigger than the other: what to change is then the tool or the model, not the toolpath.
+fn corners_of(part: &dyn Obstacle, t: &Toolpath, tool: &Tool, (radial, axial): (f64, f64), e: &solidcraft_cam_sim::SimEvent) -> Option<(f64, f64)> {
+    let m = t.moves.get(e.move_index)?;
+    let axis = v(m.axis);
+    // The tool the check looks at is grown by the stock to leave. A plunge is deepest in at its
+    // end, which the check's own place on the move may be a step short of.
+    let at = |tip: [f64; 3]| part.corner_radius_cut(v(tip) - axis * axial, axis, tool.diameter / 2.0 + radial, tool.corner_radius, e.depth);
+    // One along a wall is told at the first place it is met, which may be before the tool is at the
+    // corner radius all the way: then places on the way from there.
+    let part_way = |k: f64| std::array::from_fn(|i| e.at[i] + (m.to[i] - e.at[i]) * k);
+    let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
+    let theirs = at(e.at).or_else(|| at(m.to)).or_else(|| straight.then(|| [0.5, 0.25, 0.75, 0.1].into_iter().find_map(|k| at(part_way(k))))?)?;
+    Some((theirs, tool.corner_radius))
 }
 
 /// The stock an operation leaves (radial, axial), mm, from its passes; none for a strategy
@@ -678,6 +701,7 @@ fn check_inner(
                             kind: EventKind::FixtureCollision { part },
                             depth: h.depth,
                             went_in: false,
+                            corners: None,
                             at: v(frame.point_out(h.at)),
                         });
                     }
@@ -706,6 +730,15 @@ fn check_inner(
                 if trusted {
                     mine.made_against_part = Some(op_id.clone());
                 }
+                // Why, of as many of its gouges as are ever listed, the deepest.
+                let mut gouges: Vec<&solidcraft_cam_sim::SimEvent> = report.events.iter().filter(|e| matches!(e.kind, EventKind::Gouge)).collect();
+                gouges.sort_by(|a, b| b.depth.total_cmp(&a.depth).then(a.move_index.cmp(&b.move_index)));
+                let why: std::collections::BTreeMap<usize, (f64, f64)> = gouges
+                    .into_iter()
+                    .take(super::manufacture_output::MAX_PART_HITS)
+                    .take_while(|_| !cancel())
+                    .filter_map(|e| Some((e.move_index, corners_of(part_now, t, tool, (radial, axial), e)?)))
+                    .collect();
                 for e in report.events {
                     if matches!(e.kind, EventKind::Gouge | EventKind::PartCollision { .. } | EventKind::FixtureCollision { .. }) {
                         mine.hits.push(PartHit {
@@ -714,6 +747,7 @@ fn check_inner(
                             kind: e.kind,
                             depth: e.depth,
                             went_in: e.went_in,
+                            corners: matches!(e.kind, EventKind::Gouge).then(|| why.get(&e.move_index).copied()).flatten(),
                             at: v(frame.point_out(e.at)),
                         });
                     }

@@ -160,6 +160,17 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
 /// What a red line of a hit on a rapid starts with, so it stands out from every other.
 pub(crate) const RAPID: &str = "RAPID ";
 
+/// A gouge's words, where no more is known of it than that.
+const CUTS_IN: &str = "the tool cuts into the part";
+
+/// A gouge's words where the part's inside corner radius is bigger than the tool's own, `corners`
+/// the two in mm: George's shop words for what to look at, the model or the tool picked.
+fn corner_words((part, tool): (f64, f64), units: impl Into<SheetUnits>) -> String {
+    let units = units.into();
+    let tool = if tool < 1e-6 { "which is sharp".to_string() } else { length_words(tool, units) };
+    format!("the part's corner radius here ({}) is bigger than the tool's ({tool}), so the tool cuts into it", length_words(part, units))
+}
+
 /// [`issue_of`], told whether the move is a `rapid`: the words then say so first.
 pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid: bool, units: impl Into<SheetUnits>) -> SimulationIssue {
     use cam_sim::{EventKind as K, ToolPart};
@@ -172,7 +183,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
     let (kind, what) = match e.kind {
         K::RapidIntoStock { part: p } => ("rapid_into_stock", part(p).to_string()),
         K::StockCollision { part: p } => ("holder_hits_stock", format!("{} rubs material on a feed move", part(p))),
-        K::Gouge => ("gouge", "the tool cuts into the part".to_string()),
+        K::Gouge => ("gouge", CUTS_IN.to_string()),
         K::PartCollision { part: p } if rapid => ("part_collision", part(p).to_string()),
         K::PartCollision { part: p } => ("part_collision", format!("{} hits the part", part(p))),
         K::FixtureCollision { part: p } if rapid => ("fixture", part(p).to_string()),
@@ -342,6 +353,9 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 went_in: h.went_in,
             };
             let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
+            if let Some(corners) = h.corners {
+                issue.message = issue.message.replace(CUTS_IN, &corner_words(corners, units));
+            }
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
         })
