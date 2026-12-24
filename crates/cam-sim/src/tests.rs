@@ -3070,7 +3070,7 @@ fn same_findings(a: &PartReport, b: &PartReport, options: &PartCheckOptions, wha
     assert_eq!(a.events.len(), b.events.len(), "{what}");
     for (x, y) in a.events.iter().zip(&b.events) {
         assert!(within(x.depth, y.depth), "{what}: {x:?} against {y:?}");
-        assert_eq!(SimEvent { depth: 0.0, ..x.clone() }, SimEvent { depth: 0.0, ..y.clone() }, "{what}");
+        assert_eq!(SimEvent { depth: 0.0, ..*x }, SimEvent { depth: 0.0, ..*y }, "{what}");
     }
     assert_eq!(a.min_clearance.len(), b.min_clearance.len(), "{what}");
     for (m, (x, y)) in a.min_clearance.iter().zip(&b.min_clearance).enumerate() {

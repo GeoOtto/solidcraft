@@ -55,7 +55,7 @@ impl EventKind {
 /// For the part and fixtures, the depth is how far the tool's surface is inside the solid, the
 /// only thing a check of the surface sees: when the tool cuts right through a feature thinner
 /// than itself (a rib, a wall), that is at most half the feature's thickness, not how far the
-/// tool went in.
+/// tool went in ([`SimEvent::went_in`] is where that is known).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SimEvent {
     pub move_index: usize,
@@ -80,6 +80,11 @@ pub struct SimEvent {
     /// uncut stock is within the erosion too, and stays a problem (Verify Vera, 2026-12-19).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_cut_skin: bool,
+    /// Of the flutes in the part or a fixture on a move down the tool's axis: `depth` is how far
+    /// the tool's center went into it along that move (with the stock to leave), not only how far
+    /// it is from the nearest face.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went_in: bool,
 }
 
 /// Events, one per move and kind, the deepest kept. All of them are held until the run is over
@@ -97,7 +102,7 @@ impl Events {
     /// `within`: this pose's overlap is within the erosion (every pose must be for the event).
     fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: bool) {
         let at = [pose.tip.x, pose.tip.y, pose.tip.z];
-        self.put(SimEvent { move_index: pose.move_index, kind, depth, at, within_erosion: within, in_cut_skin: within && skin });
+        self.put(SimEvent { move_index: pose.move_index, kind, depth, at, within_erosion: within, in_cut_skin: within && skin, went_in: false });
     }
     /// A move and kind already found keeps its first place and the deepest depth.
     fn put(&mut self, e: SimEvent) {
@@ -478,7 +483,15 @@ pub(crate) fn simulate_asked(
         let kind = if rapid { EventKind::RapidIntoStock { part } } else { EventKind::StockCollision { part } };
         if !rapid && hit.within && hit.own && hit.depth <= 2.0 * erode {
             let at = [pose.tip.x, pose.tip.y, pose.tip.z];
-            skin_brushes.push(SimEvent { move_index: pose.move_index, kind, depth: hit.depth, at, within_erosion: true, in_cut_skin: hit.skin });
+            skin_brushes.push(SimEvent {
+                move_index: pose.move_index,
+                kind,
+                depth: hit.depth,
+                at,
+                within_erosion: true,
+                in_cut_skin: hit.skin,
+                went_in: false,
+            });
             continue;
         }
         events.add_within(&pose, kind, hit.depth, hit.within, hit.skin);
@@ -1287,7 +1300,9 @@ pub fn check_part_cancellable(
             break;
         }
     }
-    Ok(plan.report(toolpath, runs))
+    let mut report = plan.report(toolpath, runs);
+    plan.measure_down(&mut report, toolpath, (part, fixtures), cancel);
+    Ok(report)
 }
 
 /// How many poses one piece of [`check_part_on_cores`] holds at most: small enough that every core
@@ -1383,7 +1398,39 @@ pub(crate) fn check_part_in_pieces(
         Ok(found) => found,
         Err(e) => match e {},
     };
-    Ok(plan.report(toolpath, found))
+    let mut report = plan.report(toolpath, found);
+    let flutes = part.to_flutes.or(part.part);
+    plan.measure_down(&mut report, toolpath, (flutes.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle)), cancel);
+    Ok(report)
+}
+
+/// The most a move goes sideways, to its way down the tool's axis, to count as going down.
+const DOWN_SIDEWAYS: f64 = 0.1;
+
+/// How many times [`went_in`] asks the solid along one move, at most: a center that grazes a wall
+/// all the way is not in it by any length worth telling.
+const DOWN_ASKS: usize = 4000;
+
+/// How far a point going from `from` to `to` travels inside `solid`, mm, to within `tol`. `None`
+/// when that can't be told, or `cancel` says so.
+fn went_in(solid: &dyn Obstacle, from: Vec3, to: Vec3, tol: f64, cancel: &dyn Fn() -> bool) -> Option<f64> {
+    let length = from.dist(to);
+    // The point crosses no face nearer than the solid says one is; each crossing is stepped over
+    // in half the tolerance.
+    let least = tol * 0.5;
+    let (mut at, mut inside) = (0.0, 0.0);
+    for _ in 0..DOWN_ASKS {
+        if at >= length || cancel() {
+            break;
+        }
+        let d = solid.signed_distance(from.lerp(to, at / length)).ok().filter(|d| d.is_finite())?;
+        let step = d.abs().max(least).min(length - at);
+        if d < 0.0 {
+            inside += step;
+        }
+        at += step;
+    }
+    (at >= length).then_some(inside)
 }
 
 /// How many poses of a move the part check asks to clear at once at first, at least and at most.
@@ -2014,6 +2061,69 @@ impl PartPlan {
             }
         }
         found
+    }
+
+    /// The line move `m` goes down the tool's axis, from its highest to its lowest: a straight
+    /// move by itself, or a drilling cycle whole, however many pecks it takes.
+    fn way_down(&self, toolpath: &Toolpath, m: usize) -> Option<(Vec3, Vec3)> {
+        let first = self.spans.partition_point(|(s, _)| s.move_index < m);
+        let mut own = self.spans.get(first..)?.iter().map(|(s, _)| s).take_while(|s| s.move_index == m).peekable();
+        let axis = own.peek()?.axis_from;
+        let cycle = matches!(toolpath.moves.get(m)?.kind, MoveKind::Cycle { .. });
+        let mut way: Option<(Vec3, Vec3)> = None;
+        let mut straight = 0usize;
+        for s in own {
+            straight += 1;
+            if !s.fixed_axis() || straight > 1 && !cycle {
+                return None;
+            }
+            let drop = (s.from - s.to).dot(axis);
+            let aside = (s.from - s.to + axis * -drop).len();
+            if !(drop > 0.0 && aside <= DOWN_SIDEWAYS * drop) {
+                continue;
+            }
+            way = Some(match way {
+                None => (s.from, s.to),
+                Some((from, to)) => {
+                    (if (s.from - from).dot(axis) > 0.0 { s.from } else { from }, if (s.to - to).dot(axis) < 0.0 { s.to } else { to })
+                }
+            });
+        }
+        way
+    }
+
+    /// Gives each hit of the flutes on a move down the tool's axis the depth it went in by: the
+    /// nearest face of a floor drilled through is the one below, and .750 in down was said as .250
+    /// deep (SurfCAM row 215). Only where the tool's center goes into the solid: a side that
+    /// scrapes a wall all the way down is as deep as the wall is near (Verify Vera, 2026-12-24).
+    /// Measured over the whole move once every piece is in, so the pieces it was cut in don't show.
+    fn measure_down(
+        &self,
+        report: &mut PartReport,
+        toolpath: &Toolpath,
+        (flutes, fixtures): (Option<&dyn Obstacle>, Option<&dyn Obstacle>),
+        cancel: &dyn Fn() -> bool,
+    ) {
+        for e in &mut report.events {
+            if report.cancelled {
+                return;
+            }
+            let (solid, gouge) = match e.kind {
+                EventKind::Gouge => (flutes, true),
+                EventKind::PartCollision { part: ToolPart::Flutes } => (flutes, false),
+                EventKind::FixtureCollision { part: ToolPart::Flutes } => (fixtures, false),
+                _ => continue,
+            };
+            let (Some(solid), Some((from, to))) = (solid, self.way_down(toolpath, e.move_index)) else { continue };
+            let inside = went_in(solid, from, to, self.tol, cancel);
+            report.cancelled = inside.is_none() && cancel();
+            let Some(inside) = inside.filter(|l| *l > self.tol) else { continue };
+            // A gouge is measured with the stock to leave on, down the axis as every way.
+            let depth = inside + if gouge { self.axial } else { 0.0 };
+            if depth > e.depth {
+                (e.depth, e.went_in) = (depth, true);
+            }
+        }
     }
 
     /// What the runs found, given in path order, put together as one run over all the poses
