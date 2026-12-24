@@ -423,7 +423,11 @@ pub(crate) fn simulate_asked(
                 stretches.clear();
                 // A second look is mostly at moves back along the tool's own cut, close to the
                 // material all the way: the whole span at once, not pose by pose.
-                if asked.is_some() && span.fixed_axis() && n >= STRETCH && strip.clear_swept(&cutter, span.from, span.to, span.axis_from, |q| q == part) {
+                if asked.is_some()
+                    && span.fixed_axis()
+                    && n >= STRETCH
+                    && strip.clear_swept(&cutter, span.from, span.to, span.axis_from, |q| q == part)
+                {
                     continue;
                 }
                 if first <= n {
