@@ -2745,7 +2745,10 @@ pub const CORNER_ROUND: f64 = 0.2;
 /// Stock a front would leave standing between itself and a wall thinner than this share of the
 /// stepover is taken with that front (George 2026-12-11: thin stock breaks tools at deep
 /// stepdowns; "the load may float slightly"): the side cut there is up to `1 + THIN_WALL` times
-/// the stepover, over a short stretch, and its feed is slowed as any over-limit stretch is.
+/// the stepover, along the whole wall where a straight wall is left so, and its feed is slowed as
+/// any over-limit stretch is. That holds up to a stepover of the tool's radius; above it the share
+/// shrinks (see [`thin_wall`]). Two narrower passes there instead cut 8 minutes longer on a 30 in
+/// part (332.7 against 340.3 at a .750 in load, 2026-12-24) with the same widest cut.
 pub const THIN_WALL: f64 = 0.5;
 
 /// The thinnest wall (mm) a pass at the load `ae` leaves for the next one: thinner goes with it.
