@@ -269,6 +269,7 @@ fn face_hears_stop() {
 #[test]
 fn contour_hears_stop() {
     let st = |side, stepovers| Strategy::Contour2d {
+        open_chain: false,
         edges: vec![],
         passes: passes(),
         side,
@@ -317,6 +318,7 @@ fn slot_and_trace_hear_stop() {
 #[test]
 fn chamfer_hears_stop() {
     let edges = Strategy::Chamfer2d {
+        open_chain: false,
         edges: vec![],
         width: 0.03 * IN,
         tip_offset: 0.01 * IN,
