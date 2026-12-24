@@ -402,6 +402,99 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The print beside the list drags to any size and keeps it, and a row opened in the list is brought
+/// into sight on it and stays lit, on the model too (George, 2026-12-24).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_print_drags_to_any_size_and_shows_the_open_rows_callout() {
+    use crate::manufacture_print_view as view;
+    let folder = std::env::temp_dir().join(format!("solidcraft-print-window-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut h, plane, _) = read_print_on_a_block(&folder);
+    press(&mut h, Ask::ViewPrint { plane });
+    let drawn = |h: &mut crate::scenario::Harness| {
+        for _ in 0..500 {
+            h.frames(1);
+            if let Some((_, true)) = view::shown() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the page is drawn: {:?}", view::error());
+    };
+    drawn(&mut h);
+    h.frames(3);
+    let (canvas, zoom) = view::looked();
+    assert_eq!(zoom, 1.0);
+    let drag = |h: &mut crate::scenario::Harness, from: egui::Pos2, by: egui::Vec2| {
+        let button =
+            |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        h.frame_with(vec![egui::Event::PointerMoved(from)]);
+        h.frame_with(vec![button(from, true)]);
+        h.frame_with(vec![egui::Event::PointerMoved(from + by * 0.5)]);
+        h.frame_with(vec![egui::Event::PointerMoved(from + by)]);
+        h.frame_with(vec![button(from + by, false)]);
+        h.frames(3);
+    };
+    drag(&mut h, canvas.right_bottom() - egui::vec2(8.0, 8.0), egui::vec2(-150.0, -60.0));
+    let (smaller, _) = view::looked();
+    assert!(
+        (smaller.width() - canvas.width() + 150.0).abs() < 2.0 && (smaller.height() - canvas.height() + 60.0).abs() < 2.0,
+        "{canvas:?} {smaller:?}"
+    );
+    assert!((smaller.left_top() - canvas.left_top()).length() < 1.0, "its other corner stays: {canvas:?} {smaller:?}");
+    let kept = h.app.preferences.cam_print_window.expect("the size is kept");
+    press(&mut h, Ask::ViewPrint { plane });
+    press(&mut h, Ask::ViewPrint { plane });
+    drawn(&mut h);
+    h.frames(3);
+    let (again, _) = view::looked();
+    assert!((again.width() - kept[0] as f32).abs() < 1.0 && (again.height() - kept[1] as f32).abs() < 1.0, "{again:?} {kept:?}");
+
+    // The row opened: its callout comes to the middle, larger, and its faces stay lit with the
+    // pointer elsewhere.
+    let row = rows().into_iter().find(|r| r["text"] == "2.362").expect("the length");
+    let number = row["number"].as_u64().unwrap();
+    CARD.with(|c| c.borrow_mut().as_mut().unwrap().open = Some((plane, number)));
+    h.frame_with(vec![egui::Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.frames(3);
+    let area: Vec<f32> = row["area"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let (canvas, zoom) = view::looked();
+    let (_, callout) = view::tag_place(view::shown().unwrap().0, [area[0], area[1], area[2], area[3]]);
+    assert!(zoom > 1.5 && canvas.contains_rect(callout), "zoom {zoom}: {callout:?} in {canvas:?}");
+    assert!(!highlighted(&h.app).is_empty() && lights(&h.app), "its faces stay lit");
+    // The wheel zooms where the pointer is; a drag moves the page and never past its edge.
+    let at = canvas.center() + egui::vec2(40.0, 20.0);
+    let under = |r: egui::Rect| (at - r.min) / r.size();
+    let before = under(view::shown().unwrap().0);
+    h.frame_with(vec![egui::Event::PointerMoved(at)]);
+    let wheel = egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 60.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    h.frame_with(vec![wheel]);
+    h.frames(1);
+    let after = view::shown().unwrap().0;
+    assert!(view::looked().1 > zoom * 1.2, "{zoom} {}", view::looked().1);
+    assert!((under(after) - before).length() < 0.02, "{before:?} {:?}", under(after));
+    drag(&mut h, canvas.center(), egui::vec2(60.0, 0.0));
+    assert!((view::shown().unwrap().0.left() - after.left() - 60.0).abs() < 2.0);
+    for _ in 0..40 {
+        drag(&mut h, canvas.center(), egui::vec2(100.0, 0.0));
+    }
+    assert!(view::shown().unwrap().0.left() <= canvas.left() + 1.0, "never past the page's edge");
+    // Closed, nothing is lit.
+    CARD.with(|c| c.borrow_mut().as_mut().unwrap().open = None);
+    h.frame_with(vec![egui::Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.frames(2);
+    assert!(highlighted(&h.app).is_empty());
+    close(&mut h.app);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// The panel docks right of the view like the Browser and History, so its edge drags (George,
 /// 2026-12-22: "it cant be resized"), and closing it closes the list.
 #[test]

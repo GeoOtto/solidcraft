@@ -80,6 +80,8 @@ struct Card {
     drawn: bool,
     /// The faces of the row under the pointer last frame.
     hovered: Vec<Sel>,
+    /// The faces of the open row.
+    selected: Vec<Sel>,
     /// Each print's page pictures, read from its PDF once, by (plane, page).
     pages: HashMap<(u64, u32), Result<Vec<PagePicture>, String>>,
     /// Each scan row's picture, by (plane, balloon).
@@ -446,6 +448,7 @@ pub fn start(app: &mut SolveApp, _id: &str) {
         row: None,
         drawn: false,
         hovered: Vec::new(),
+        selected: Vec::new(),
         pages: HashMap::new(),
         pictures: HashMap::new(),
         pointing: None,
@@ -535,16 +538,17 @@ fn refresh(app: &mut SolveApp, card: &mut Card) {
 
 /// Does the card light anything now?
 pub(crate) fn lights(app: &SolveApp) -> bool {
-    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && !k.hovered.is_empty()))
+    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && !(k.hovered.is_empty() && k.selected.is_empty())))
 }
 
-/// The faces of the row under the pointer.
+/// The faces of the row under the pointer, else of the open one: it stays lit, so a person knows
+/// what to look for (George, 2026-12-24).
 pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     CARD.with(|c| {
         c.borrow()
             .as_ref()
             .filter(|k| k.document == app.session.document_id && k.read == app.session.revision)
-            .map_or_else(Vec::new, |k| k.hovered.clone())
+            .map_or_else(Vec::new, |k| if k.hovered.is_empty() { k.selected.clone() } else { k.hovered.clone() })
     })
 }
 
@@ -572,7 +576,11 @@ pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
             crate::manufacture_window::in_shop_unit(app, |app| {
                 refresh(app, &mut card);
                 let drawn = list::body(app, ui, &mut card);
+                if card.selected != drawn.selected {
+                    ui.ctx().request_repaint();
+                }
                 card.hovered = drawn.hovered;
+                card.selected = drawn.selected;
                 card.row = drawn.row;
                 card.drawn = true;
                 if let Some(ask) = drawn.ask {
@@ -702,6 +710,7 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     }
     if !std::mem::take(&mut card.drawn) {
         card.hovered.clear();
+        card.selected.clear();
         card.row = None;
     }
     // The callouts on the part, linked both ways with the rows, then the print beside the list.
@@ -715,7 +724,10 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let prints = card.reply.as_ref().ok().and_then(|r| r["prints"].as_array().cloned()).unwrap_or_default();
-        let from_print = crate::manufacture_print_view::show(app, ctx, &prints, card.row);
+        let from_print = crate::manufacture_print_view::show(app, ctx, &prints, card.row, card.open);
+        if from_print.sized.is_some() {
+            app.preferences.cam_print_window = from_print.sized;
+        }
         if let Some((plane, _)) = from_print.clicked {
             card.print = Some(plane);
             card.scroll_to = from_print.clicked;
