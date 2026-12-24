@@ -174,6 +174,15 @@ pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_too
 #[cfg(not(target_arch = "wasm32"))]
 static WORKING: Mutex<Vec<Arc<Vec<AtomicBool>>>> = Mutex::new(Vec::new());
 
+/// Whether a new worker waits, `stopped` workers told to stop being still at it. It starts beside
+/// one, which may be minutes from hearing its stop; of more, each edit under live updates would
+/// leave another behind, with its memory. With memory short (`low`) it waits for that one too (a
+/// value changed in an open form, 2026-12-23: two 3D toolpaths' memory at once).
+#[cfg(not(target_arch = "wasm32"))]
+fn held_up(stopped: usize, low: impl FnOnce() -> bool) -> bool {
+    stopped > 1 || stopped == 1 && low()
+}
+
 /// A worker's place among [`WORKING`], until dropped.
 #[cfg(not(target_arch = "wasm32"))]
 struct Turn(Arc<Vec<AtomicBool>>);
@@ -185,12 +194,10 @@ fn all_stopped(flags: &[AtomicBool]) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Turn {
-    /// Joins the workers; with memory short, only once those stopped before it have let go of
-    /// theirs (a value changed in an open form, 2026-12-23: two 3D toolpaths' memory at once).
+    /// Joins the workers, once those stopped before it are few enough ([`held_up`]).
     fn take(mine: &Arc<Vec<AtomicBool>>) -> Self {
         while !all_stopped(mine)
-            && WORKING.lock().is_ok_and(|w| w.iter().any(|o| all_stopped(o)))
-            && solidcraft_engine::cmd::manufacture_memory::low()
+            && held_up(WORKING.lock().map_or(0, |w| w.iter().filter(|o| all_stopped(o)).count()), solidcraft_engine::cmd::manufacture_memory::low)
         {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -751,6 +758,13 @@ mod tests {
         // The worker may have finished before Stop: either it is made or it is listed as stopped.
         let made = answer.unwrap()["generated"].as_array().map_or(0, Vec::len);
         assert_eq!(made + stopped.len(), 1);
+    }
+
+    #[test]
+    fn a_new_worker_starts_beside_one_stopped_worker_and_waits_for_more() {
+        assert!(!held_up(0, || true) && !held_up(1, || false));
+        assert!(held_up(1, || true), "memory short");
+        assert!(held_up(2, || false) && held_up(5, || false));
     }
 
     #[test]

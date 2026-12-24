@@ -44,7 +44,7 @@ pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEP
 use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, Move, MoveKind, Operation, OperationKind, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
+    Finding, FindingKind, HeightFrom, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
 };
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
@@ -420,8 +420,9 @@ fn cleared_loop(
     tool: &Tool,
     reference: &str,
     from_outside: bool,
-    depth: f64,
+    passes: &Passes,
 ) -> std::result::Result<ClearedLoop, String> {
+    let depth = passes.bottom + passes.axial_stock_to_leave;
     let found = edge_loops(st, bodies, frame, &[reference.to_string()], true)?;
     let (b, index) = locate(st, bodies, reference, RefKind::Edge)?;
     let mut area: Vec<Region2> = found.loops.iter().map(|(r, _, _)| r.clone()).collect();
@@ -433,7 +434,7 @@ fn cleared_loop(
         let edges = b.body.edge_faces_and_points();
         let up = edges.get(index).and_then(|(faces, _)| faces.iter().map(|f| *f as usize).find(|f| floor(frame, b, *f, reference).is_ok()));
         if let (Some(face), Some(region)) = (up, area.first()) {
-            sides = floor_sides(frame, b, face, region, from_outside, tool);
+            sides = floor_sides(frame, b, face, region, from_outside, tool, passes);
             opening = sides != FloorSides::Outline;
         }
         if from_outside && !opening {
@@ -539,10 +540,32 @@ fn walls_beside(frame: &Frame, b: &ModelBody, face: usize, region: &Region2) -> 
         .is_some_and(|met| !met.is_empty())
 }
 
+/// The height of the flat face `face` of `b`.
+fn height_of(frame: &Frame, b: &ModelBody, face: usize) -> Option<f64> {
+    match true_shape::face_surface(&b.body, face)? {
+        FaceSurface::Plane { point, .. } => Some(frame.height(point)),
+        _ => None,
+    }
+}
+
+/// How far (mm) under the face `face` of `b` the bottom was set on purpose: measured from that very
+/// face, with an offset below it.
+fn cut_into(st: &ModelState, bodies: &[String], passes: &Passes, b: &ModelBody, face: usize) -> Option<f64> {
+    let bottom = &passes.height_refs.as_deref()?.bottom;
+    let HeightFrom::Face { face: from } = &bottom.from else { return None };
+    let (of, index) = locate(st, bodies, from, RefKind::Face).ok()?;
+    (bottom.offset < 0.0 && index == face && std::ptr::eq(of, b)).then_some(-bottom.offset)
+}
+
 /// What the picked floor `region` stands beside. A top too narrow for the tool inside its own
 /// outline is run off its sides, not left as "the tool doesn't fit"; from outside, a top is the
-/// part that stays.
-fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from_outside: bool, tool: &Tool) -> FloorSides {
+/// part that stays, and so is a floor the operation goes below: a floor to cut has the bottom on
+/// it (SurfCAM row 215, 2026-12-24: the outside was left and the middle opening cleared).
+fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from_outside: bool, tool: &Tool, passes: &Passes) -> FloorSides {
+    if from_outside && height_of(frame, b, face).is_some_and(|z| solidcraft_cam_toolpath::floor_over(z, solidcraft_cam_toolpath::lowest_cut(passes)))
+    {
+        return FloorSides::Outline;
+    }
     if walls_beside(frame, b, face, region) {
         return if closed_in(frame, b, face, region) { FloorSides::Closed } else { FloorSides::Open };
     }
@@ -557,6 +580,11 @@ pub(crate) struct FloorPicks {
     /// Each area, and what stands beside it, index for index.
     pub(crate) regions: Vec<Region2>,
     pub(crate) floors: Vec<FloorSides>,
+    /// The height of each picked floor; `None` for an area inside an edge.
+    pub(crate) heights: Vec<Option<f64>>,
+    /// A floor beside the part's walls, read from outside as the part that stays because the
+    /// bottom is below it.
+    pub(crate) stays: bool,
     /// The bodies they came from.
     used: Vec<String>,
     /// The picks that could not be read, each with why.
@@ -567,20 +595,39 @@ pub(crate) struct FloorPicks {
     unread: Vec<Finding>,
 }
 
-/// Reads the picked `faces` (floors, or edges of an opening) to clear down to `depth`.
-pub(crate) fn floor_picks(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, faces: &[String], from_outside: bool, depth: f64) -> FloorPicks {
-    let mut out = FloorPicks { regions: Vec::new(), floors: Vec::new(), used: Vec::new(), left_out: Vec::new(), narrower_above: Vec::new(), unread: Vec::new() };
+/// Reads the picked `faces` (floors, or edges of an opening) to clear down to the bottom of `passes`.
+pub(crate) fn floor_picks(
+    st: &ModelState,
+    bodies: &[String],
+    frame: &Frame,
+    tool: &Tool,
+    faces: &[String],
+    from_outside: bool,
+    passes: &Passes,
+) -> FloorPicks {
+    let depth = passes.bottom + passes.axial_stock_to_leave;
+    let mut out = FloorPicks {
+        regions: Vec::new(),
+        floors: Vec::new(),
+        heights: Vec::new(),
+        stays: false,
+        used: Vec::new(),
+        left_out: Vec::new(),
+        narrower_above: Vec::new(),
+        unread: Vec::new(),
+    };
     for reference in faces {
         if names_edge(st, bodies, reference) {
-            match cleared_loop(st, bodies, frame, tool, reference, from_outside, depth) {
+            match cleared_loop(st, bodies, frame, tool, reference, from_outside, passes) {
                 Ok(read) => {
                     if read.narrower_above {
                         let start = read.regions.first().and_then(|r| r.outer.segs.first()).map(solidcraft_geom::Seg2Geom::start);
                         let at = start.map_or([0.0; 3], |p| [p.x, p.y, depth]);
                         out.narrower_above.push(at);
                     }
-                    out.unread.extend(not_read_over(&read.body, &read.unread));
+                    out.unread.extend(not_read_over(&read.body, "the bottom of the cut", &read.unread));
                     out.floors.extend(read.regions.iter().map(|_| read.sides));
+                    out.heights.extend(read.regions.iter().map(|_| None));
                     out.regions.extend(read.regions);
                     out.used.push(read.body);
                 }
@@ -589,7 +636,9 @@ pub(crate) fn floor_picks(st: &ModelState, bodies: &[String], frame: &Frame, too
             continue;
         }
         match locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
-            let sides = |regions: &[Region2]| -> Vec<FloorSides> { regions.iter().map(|r| floor_sides(frame, b, i, r, from_outside, tool)).collect() };
+            let sides = |regions: &[Region2]| -> Vec<FloorSides> {
+                regions.iter().map(|r| floor_sides(frame, b, i, r, from_outside, tool, passes)).collect()
+            };
             // A top cleared round from outside is the part that stays, read as it is: filling its
             // holes and inside corners would leave stock there (Verify Vera, 2026-12-23).
             let mut regions = floor(frame, b, i, reference)?;
@@ -598,9 +647,19 @@ pub(crate) fn floor_picks(st: &ModelState, bodies: &[String], frame: &Frame, too
                 regions = cleared_floor(frame, b, i, reference)?;
                 found = sides(&regions);
             }
-            Ok((regions, found, b))
+            let z = height_of(frame, b, i);
+            let over = z.is_some_and(|z| solidcraft_cam_toolpath::floor_over(z, solidcraft_cam_toolpath::lowest_cut(passes)));
+            let stays = from_outside && over && regions.iter().any(|r| walls_beside(frame, b, i, r));
+            let into = cut_into(st, bodies, passes, b, i).filter(|_| over && !from_outside);
+            Ok((regions, found, b, z, stays, into))
         }) {
-            Ok((regions, sides, b)) => {
+            Ok((regions, sides, b, z, stays, into)) => {
+                if let Some(under) = into {
+                    let why = format!("The bottom is set {:.4} in below the floor you picked, so the cut goes into that floor", under / MM_PER_INCH);
+                    out.unread.push(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: b.name.clone(), why } });
+                }
+                out.heights.extend(regions.iter().map(|_| z.filter(|_| into.is_none())));
+                out.stays |= stays;
                 // A floor beside the part's walls is cut itself, never read as the part that stays
                 // (George's SurfCAM bar, 2026-12-22, and Bill's face 31), off the sides it is open
                 // on.
@@ -611,17 +670,19 @@ pub(crate) fn floor_picks(st: &ModelState, bodies: &[String], frame: &Frame, too
             Err(why) => out.left_out.push((reference.clone(), why)),
         }
     }
-    // A floor opening in another picked one is cleared with it: every pick goes to the one bottom.
+    // A floor opening in another picked one is cleared with it, where the two go to one height.
     let mut i = 0;
     while i < out.regions.len() {
         let cut = |j: usize| out.floors.get(j).is_some_and(|f| *f != FloorSides::Outline);
         let lies = |a: usize, b: usize| matches!((out.regions.get(a), out.regions.get(b)), (Some(a), Some(b)) if lies_in(a, b));
-        let within = |j: usize| j != i && cut(j) && lies(i, j) && !(j > i && lies(j, i));
+        let ends = |j: usize| out.heights.get(j).copied().flatten().map_or(passes.bottom, |z| z.max(passes.bottom));
+        let within = |j: usize| j != i && cut(j) && !solidcraft_cam_toolpath::floor_over(ends(j), ends(i)) && lies(i, j) && !(j > i && lies(j, i));
         // The part's outline named by two of its edges is one outline.
         let again = |j: usize| !cut(j) && lies(i, j) && lies(j, i);
         if (cut(i) && (0..out.regions.len()).any(within)) || (!cut(i) && (0..i).any(again)) {
             out.regions.remove(i);
             out.floors.remove(i);
+            out.heights.remove(i);
         } else {
             i += 1;
         }
@@ -678,8 +739,7 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
     match strategy {
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
-            let depth = passes.bottom + passes.axial_stock_to_leave;
-            let read = floor_picks(st, bodies, frame, tool, faces, from_outside, depth);
+            let read = floor_picks(st, bodies, frame, tool, faces, from_outside, passes);
             areas.extend(read.regions.into_iter().zip(read.floors).map(|(r, sides)| match sides {
                 FloorSides::Outline if from_outside => (r, Side::Outside, None),
                 FloorSides::Open => (r, Side::Inside, Some(passes.bottom)),
@@ -741,15 +801,20 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
     let kept_off = made.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. } | FindingKind::PartBlocked { .. }));
     let depth = passes.bottom + passes.axial_stock_to_leave;
     // Read before the loop: with every pick a floor, From outside clears the picks themselves.
+    // One the bottom is below is read as the part that stays.
+    let over = |(b, face): (&ModelBody, usize)| {
+        let z = height_of(frame, b, face).filter(|z| solidcraft_cam_toolpath::floor_over(*z, solidcraft_cam_toolpath::lowest_cut(passes)))?;
+        (from_outside || cut_into(st, &setup.part_bodies, passes, b, face).is_none()).then_some(z)
+    };
     let beside = |(b, face): (&ModelBody, usize), reference: &str| {
-        floor(frame, b, face, reference).is_ok_and(|regions| regions.iter().all(|r| walls_beside(frame, b, face, r)))
+        over((b, face)).is_none() && floor(frame, b, face, reference).is_ok_and(|regions| regions.iter().all(|r| walls_beside(frame, b, face, r)))
     };
     let outside =
         from_outside && !faces.iter().filter_map(|f| Some((locate(st, &setup.part_bodies, f, RefKind::Face).ok()?, f))).all(|(at, f)| beside(at, f));
     let mut out = Vec::new();
     for reference in faces {
         if names_edge(st, &setup.part_bodies, reference) {
-            let Ok(read) = cleared_loop(st, &setup.part_bodies, frame, tool, reference, from_outside, depth) else { continue };
+            let Ok(read) = cleared_loop(st, &setup.part_bodies, frame, tool, reference, from_outside, passes) else { continue };
             if read.sides == FloorSides::Outline {
                 continue;
             }
@@ -769,6 +834,12 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
         }
         // A pick that could not be read is already named in red.
         let Ok((b, face)) = locate(st, &setup.part_bodies, reference, RefKind::Face) else { continue };
+        let over = over((b, face));
+        if outside && over.is_some() {
+            continue;
+        }
+        // A floor over the bottom is cut to itself.
+        let depth = over.map_or(depth, |z| z + passes.axial_stock_to_leave);
         // From outside a top is the part that stays, read as it is.
         let Ok(regions) = (if outside && !beside((b, face), reference) { floor(frame, b, face, reference) } else { cleared_floor(frame, b, face, reference) }) else { continue };
         for region in &regions {
@@ -2382,13 +2453,13 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
 /// The sections [`standing_over`] read, and the stretches of heights (from, to) it could not.
 type Standing = (Vec<OwnSection>, Vec<(f64, f64)>);
 
-/// The red line for the tallest of `unread`, the stretches of heights (mm over the picked edges)
-/// `name` could not be read at.
-fn not_read_over(name: &str, unread: &[(f64, f64)]) -> Option<Finding> {
+/// The red line for the tallest of `unread`, the stretches of heights (mm over `what`) `name` could
+/// not be read at.
+fn not_read_over(name: &str, what: &str, unread: &[(f64, f64)]) -> Option<Finding> {
     let (lo, hi) = unread.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
     let (from, to) = (lo.max(0.0) / MM_PER_INCH, hi / MM_PER_INCH);
     let why = format!(
-        "{name} could not be read from {from:.4} in to {to:.4} in over the picked edges, so the tool was not kept out of it there: a fillet may be nicked"
+        "{name} could not be read from {from:.4} in to {to:.4} in over {what}, so the tool was not kept out of it there: a fillet may be nicked"
     );
     Some(Finding { at: [0.0; 3], kind: FindingKind::PartNotKept { body: name.to_string(), why } })
 }
@@ -2518,7 +2589,7 @@ fn own_part(st: &ModelState, frame: &Frame, tool: &Tool, picked: &[String], leve
                     own.extend(sections);
                     unread.extend(missed);
                 }
-                findings.extend(not_read_over(name, &unread));
+                findings.extend(not_read_over(name, "the picked edges", &unread));
             }
             Err(e) => findings.push(Finding {
                 at: [0.0; 3],
@@ -2568,8 +2639,7 @@ fn geometry(
         Strategy::Face { .. } => {}
         Strategy::Pocket2d { faces, passes, .. } | Strategy::Adaptive2d { faces, passes, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
-            let depth = passes.bottom + passes.axial_stock_to_leave;
-            let read = floor_picks(st, bodies, frame, tool, faces, from_outside, depth);
+            let read = floor_picks(st, bodies, frame, tool, faces, from_outside, passes);
             for (reference, why) in &read.left_out {
                 leave_out(reference, why.clone());
             }
@@ -2590,6 +2660,11 @@ fn geometry(
             }
             g.regions = read.regions;
             g.floors = read.floors;
+            g.floor_heights = read.heights;
+            if read.stays {
+                let text = "The bottom is below the floor you picked, so From outside clears the stock around the part and leaves that floor. To cut the floor, set the bottom to it";
+                read_notes.push(Finding { at: [0.0; 3], kind: FindingKind::note(text, &[]) });
+            }
             used.extend(read.used);
             if from_outside && g.floors.contains(&FloorSides::Closed) && !g.floors.contains(&FloorSides::Outline) {
                 read_notes.push(Finding {
@@ -3654,7 +3729,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             let Ok((toolpath, _, _)) = made else { continue };
             toolpath
         } else {
-            let Some((toolpath, _)) = cached(s, st, &earlier.id) else { return false };
+            let Some(toolpath) = held_for_view(s, st, &earlier.id) else { return false };
             toolpath
         };
         // Each hole it made: the middle of its full diameter's foot, and that diameter.
@@ -4962,6 +5037,17 @@ fn cached(s: &Session, st: &ModelState, op_id: &str) -> Option<(Arc<Toolpath>, T
     kept.iter_mut()
         .filter(|e| e.session == s.uid && e.operation == op_id)
         .find_map(|e| current(s, Some(st), e, &files).then(|| (e.toolpath.clone(), e.stats.clone())))
+}
+
+/// [`cached`] for what a form shows, asked on the window's thread: by the fixture files as held, never
+/// waiting for the drive they are on, and with the keys worked out before the store is locked
+/// (a Generate holds it to keep what it made). Never what a program is posted from.
+pub(super) fn held_for_view(s: &Session, st: &ModelState, op_id: &str) -> Option<Arc<Toolpath>> {
+    let files = Files::held(s);
+    key_kept(s, op_id, &files);
+    let mut kept = store();
+    let mut mine = kept.iter_mut().filter(|e| e.session == s.uid && e.operation == op_id);
+    mine.find_map(|e| current(s, Some(st), e, &files).then(|| e.toolpath.clone()))
 }
 
 /// What a stopped generate answers (never kept: a failure is never cached).
