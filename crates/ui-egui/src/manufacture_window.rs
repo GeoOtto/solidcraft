@@ -952,7 +952,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
         (Some(Form::Operation(f)), true) => {
-            w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+            w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy, f.nothing_picked());
             w.live.wait = f.wait_for_heights();
             Some(f.draft(&app.session.doc, &program))
         }
@@ -999,7 +999,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             // Live updates off, a form open: another type picked in it still takes the saved
             // toolpath off the screen.
             if let Some(Form::Operation(f)) = &w.form {
-                w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy);
+                w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy, f.nothing_picked());
             }
         }
     }
@@ -1892,7 +1892,9 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
         let mut lines = Vec::new();
         match zero {
             ZeroCheck::Holds => {}
-            ZeroCheck::Moved { by } => lines.push(Line::words(&tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")), true)),
+            ZeroCheck::Moved { by } => {
+                lines.push(Line::words(&tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")), true))
+            }
             ZeroCheck::Unresolved(why) => lines.push(Line::words(&tr!("ui.cam.zero_unread", why = &why), true)),
         }
         match stock {
