@@ -5,13 +5,13 @@
 use egui::{Pos2, Stroke};
 use solidcraft_engine::cmd::manufacture_stock_joint::{JawLine, JointTarget, along_line, jaw_line, joint_where_it_stands};
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::JawPoint;
+use solidcraft_engine::doc::manufacture::model::{FixtureUse, JawPoint};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_joint_make::round_start;
-use crate::manufacture_stock_joint::{back_to_automatic, join, joining, made};
+use crate::manufacture_stock_joint::{Made, back_to_automatic, join, joining, made};
 use crate::manufacture_window::{Form, in_shop_unit};
 use crate::manufacture_workholding::WorkholdingFields;
 use crate::viewport::Proj;
@@ -35,6 +35,14 @@ pub struct Sliding {
     pub first: Option<JointTarget>,
 }
 
+/// The vises that can be slid in one preview, and the lines they slide on. Placing the vises is too
+/// slow to do for every frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slides {
+    made: Made,
+    vises: Vec<(String, JawLine)>,
+}
+
 fn fields(app: &SolveApp) -> Option<&WorkholdingFields> {
     match app.manufacture.as_ref()?.form.as_ref()? {
         Form::Setup(f) => Some(&f.workholding),
@@ -49,15 +57,31 @@ fn fields_mut(app: &mut SolveApp) -> Option<&mut WorkholdingFields> {
     }
 }
 
-/// Each vise that can be slid, and the line it slides on.
+/// Works out the vises that can be slid and their lines again when the preview is a new one.
+fn follow_preview(app: &mut SolveApp) {
+    let Some(made) = made(app) else {
+        if let Some(f) = fields_mut(app) {
+            f.build.slides = None;
+        }
+        return;
+    };
+    if fields(app).and_then(|f| f.build.slides.as_ref()).is_some_and(|s| std::sync::Arc::ptr_eq(&s.made, &made)) {
+        return;
+    }
+    let (setup, stock_box) = &*made;
+    let can = |u: &&FixtureUse| u.joined.is_some() || joint_where_it_stands(setup, u.use_id()).is_some();
+    let line = |u: &FixtureUse| Some((u.use_id().to_string(), jaw_line(setup, *stock_box, u.use_id())?));
+    let vises = setup.workholding.iter().filter(can).filter_map(line).collect();
+    if let Some(f) = fields_mut(app) {
+        f.build.slides = Some(Slides { made, vises });
+    }
+}
+
+/// Each vise shown that can be slid, and the line it slides on, as [`follow_preview`] last had it.
 fn vises(app: &SolveApp) -> Vec<(String, JawLine)> {
-    let (Some(f), Some(made)) = (fields(app), made(app)) else { return Vec::new() };
-    let can = |id: &str, joined: bool| joined || joint_where_it_stands(&made.0, id).is_some();
-    let shown = f.uses.iter().filter(|u| u.holds() && !f.hidden.iter().any(|h| h == u.use_id()));
-    shown
-        .filter(|u| can(u.use_id(), u.joined.is_some()))
-        .filter_map(|u| Some((u.use_id().to_string(), jaw_line(&made.0, made.1, u.use_id())?)))
-        .collect()
+    let Some(f) = fields(app) else { return Vec::new() };
+    let shown = |id: &str| f.uses.iter().any(|u| u.use_id() == id && u.holds()) && !f.hidden.iter().any(|h| h == id);
+    f.build.slides.iter().flat_map(|s| &s.vises).filter(|(id, _)| shown(id)).cloned().collect()
 }
 
 /// The vise whose handle is under `p`, nearest first.
@@ -138,6 +162,7 @@ pub(crate) fn put_back(app: &mut SolveApp) {
 
 /// Follow a drag until the button is let go, then draw the handles.
 pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
+    follow_preview(app);
     let sliding = fields(app).and_then(|f| f.build.sliding.clone());
     if let Some(s) = &sliding {
         if !ui.input(|i| i.pointer.primary_down()) {
