@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use model::{Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffset};
+use model::{Compensation, Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffset};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
@@ -56,12 +56,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("new")
         .contract(&OP_CREATE)
         .output(output_schema_for::<OperationId>)
-        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before?: operation id → operation: id"),
+        .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id → operation: id"),
     CommandSpec::new("cam.operation.update", "Edit Operation", crate::checked!("cam.operation.update", operation_update))
         .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
-        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; kind?; suppressed?; clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with) → operation: id"),
+        .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Operation", crate::checked!("cam.operation.delete", operation_delete))
         .icon("delete")
         .contract(&OP_DELETE)
@@ -852,6 +852,10 @@ fn command_kind(v: &Value) -> Value {
     v
 }
 
+fn read_compensation(cmd: &str, v: &Value) -> Result<Compensation> {
+    serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`compensation` must be computer, wear, inverse_wear or control"))
+}
+
 fn read_coolant(cmd: &str, v: &Value) -> Result<Coolant> {
     serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "`coolant` must be off, flood, mist, through_tool, air or air_through_tool"))
 }
@@ -959,7 +963,7 @@ macro_rules! typed_operations {
                 .icon($icon)
                 .contract(&OP_CREATE)
                 .output(output_schema_for::<OperationId>)
-                .params("as cam.operation.create with kind's strategy filled in: setup: id; tool: tool id; kind: this type's settings (3-axis unless kind says positional); name?; preset?; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; before? → operation: id"),
+                .params("as cam.operation.create with kind's strategy filled in: setup: id; tool: tool id; kind: this type's settings (3-axis unless kind says positional); name?; preset?; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; before? → operation: id"),
         )*];
     };
 }
@@ -1023,7 +1027,7 @@ fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Val
             Some(v) => read_coolant(cmd, v)?,
             None => coolant,
         },
-        compensation: Default::default(),
+        compensation: r.compensation.as_ref().map(|v| read_compensation(cmd, v)).transpose()?.unwrap_or_default(),
         kind,
         suppressed: false,
         edits: Vec::new(),
@@ -1085,6 +1089,9 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = &r.coolant {
         op.coolant = read_coolant(CMD, v)?;
+    }
+    if let Some(v) = &r.compensation {
+        op.compensation = read_compensation(CMD, v)?;
     }
     if let Some(v) = &r.kind {
         op.kind = read_kind(CMD, v)?;
