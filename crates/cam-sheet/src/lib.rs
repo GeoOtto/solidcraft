@@ -679,6 +679,15 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
         }
+        FindingKind::CoreLeft { diameter, loose } => {
+            let other = match units {
+                DisplayUnits::Inches => DisplayUnits::Millimetres,
+                DisplayUnits::Millimetres => DisplayUnits::Inches,
+            };
+            let (across, also) = (length(*diameter, units, true), length(*diameter, other, true));
+            let then = if *loose { ": it can come loose" } else { "" };
+            ("core_left", format!("A core {across} ({also}) across is left standing in the middle of the bore {place}{then}"))
+        }
         FindingKind::HolderLimited { lift } => {
             ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
         }
@@ -742,6 +751,20 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }
+        FindingKind::UnroughedStock { length: run } => (
+            "unroughed_stock",
+            format!(
+                "Finishing cuts stock no roughing has taken {place}: {} of plunges or moves between passes go through it at the plunge feed. Check that the roughing runs before it",
+                length(*run, units, true)
+            ),
+        ),
+        FindingKind::HoleNotOpen { stands } => (
+            "hole_not_open",
+            format!(
+                "Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first",
+                length(*stands, units, true)
+            ),
+        ),
         FindingKind::HeightUnresolved { height, why } => {
             ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
         }
