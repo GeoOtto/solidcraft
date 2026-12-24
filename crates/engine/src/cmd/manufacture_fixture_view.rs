@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use solidcraft_cam_fixture::StockBox;
+use solidcraft_cam_sheet::{by_name, fixture_name};
 
 use super::manufacture_fixture_solids::{Unchecked, solids_of};
 use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Wcs};
@@ -22,9 +23,10 @@ pub struct ShownFixtures {
     pub boxes: Vec<(String, [f64; 3], [f64; 3])>,
     /// The WCS-to-design matrix (by columns) the boxes are placed with.
     pub to_design: [[f64; 4]; 4],
-    /// Fixtures with nothing to draw (no library folder, a missing or changed model), and why.
+    /// Fixtures with nothing to draw (no library folder, a missing or changed model) by their own
+    /// names, and why.
     pub unchecked: Vec<Unchecked>,
-    /// What to know about soft jaws cut to the part.
+    /// What to know about soft jaws cut to the part, the fixtures by their own names.
     pub soft_jaws: Vec<SetupFinding>,
     /// Only part of the workholding is in `meshes`: the models had more than
     /// [`MAX_SHOWN_TRIANGLES`] triangles, a body would not mesh, or the work was cancelled. The
@@ -68,8 +70,8 @@ pub fn shown_with_part(
         meshes: Vec::new(),
         boxes: Vec::new(),
         to_design,
-        unchecked: solids.unchecked.clone(),
-        soft_jaws: cut.findings,
+        unchecked: solids.unchecked.iter().map(|u| Unchecked { fixture: fixture_name(&u.fixture, &setup.workholding), ..u.clone() }).collect(),
+        soft_jaws: cut.findings.iter().map(|f| by_name(f, &setup.workholding)).collect(),
         cut_short: false,
     };
     let mut triangles = 0;
