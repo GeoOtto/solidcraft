@@ -82,6 +82,21 @@ pub struct Geometry {
     pub paths: Vec<Vec<Seg2>>,
     /// The Z of the face the chosen edges are on, for a 2D chamfer (`None`: the stock's top).
     pub top: Option<f64>,
+    /// For a 2D chamfer whose picked edges lie at different heights: the Z of each of `regions`
+    /// and of `openings`, index for index (George, 2026-12-07: each pick is chamfered at its own
+    /// height). Empty, or shorter than its list, the rest are at `top`.
+    pub region_tops: Vec<f64>,
+    pub opening_tops: Vec<f64>,
+    /// For a 2D chamfer picked by the bottom edges of chamfers already modelled on the part:
+    /// where each is (on its top) and its face's angle from the tool axis (radians), which the
+    /// strategy checks against its tool's.
+    pub modelled_chamfers: Vec<([f64; 3], f64)>,
+    /// For a 2D chamfer, how wide the chamfer already modelled on each of `regions` and of
+    /// `openings` is (mm, across the top, from the wall), index for index; 0 or missing for a
+    /// sharp edge. The operation's width is cut past it (George, 2026-12-22, like Fusion: width 0
+    /// on a modelled chamfer cuts it as modelled).
+    pub region_chamfers: Vec<f64>,
+    pub opening_chamfers: Vec<f64>,
     /// Holes (or bosses, for an external thread) to thread mill, with their diameters.
     pub threads: Vec<ThreadHole>,
     /// The features a probing operation measures.
@@ -584,32 +599,81 @@ fn made<K: Regions>(
             }
             None => slot::slot(&geometry.paths, passes, &feeds, stop)?,
         },
-        Strategy::Chamfer2d { width, tip_offset, .. } => {
+        Strategy::Chamfer2d { width, tip_offset, profile, cusp, past_model, .. } => {
             let stock_top = face::stock_top(&setup.stock, work_plane.as_ref())?;
-            let mut heights = chamfer::ChamferHeights {
-                top: geometry.top.unwrap_or(stock_top),
-                retract: stock_top + drill::DEFAULT_RETRACT_ABOVE,
-                clearance: stock_top + drill::DEFAULT_CLEARANCE_ABOVE,
-            };
-            // Among fixtures: the heights raised over them, each loop cut where it would enter one.
+            let levels = chamfer_levels(geometry, geometry.top.unwrap_or(stock_top));
+            // Retract and clearance over the stock and over the highest picked edge.
+            let over = levels.iter().map(|l| l.0).fold(stock_top, f64::max);
+            let mut retract = over + drill::DEFAULT_RETRACT_ABOVE;
+            let mut clearance = over + drill::DEFAULT_CLEARANCE_ABOVE;
+            // Among fixtures: the heights raised over them, each loop cut where it would enter
+            // one. The keep-out is read at every level's own cutting height (`chamfer_around`
+            // takes `K(z)` at that level's top less the chamfer depth).
             let keep = fixtures.map(|fx| {
-                heights.retract = fixtures::KeepOut::clearance_over(fx, heights.retract);
-                heights.clearance = heights.clearance.max(heights.retract);
-                fixtures::KeepOut::for_holes(fx, tool, heights.retract)
+                retract = fixtures::KeepOut::clearance_over(fx, retract);
+                clearance = clearance.max(retract);
+                fixtures::KeepOut::for_holes(fx, tool, retract)
             });
-            let (moves, found) = chamfer::chamfer_around(
-                kernel,
-                &geometry.regions,
-                &geometry.openings,
-                tool,
-                *width,
-                *tip_offset,
-                heights,
-                keep.as_ref(),
-                &feeds,
-                stop,
-            )?;
-            findings = found;
+            let mut moves = Vec::new();
+            // Highest level first, each picked loop at its own height; every level ends at
+            // clearance, so the move to the next comes over everything.
+            for (top, modelled, regions, openings) in &levels {
+                let heights = chamfer::ChamferHeights { top: *top, retract, clearance };
+                // The width past a modelled chamfer, so the whole chamfer from the sharp corner it
+                // replaced is the model's plus the operation's. An operation saved before Width
+                // meant that is cut as it was, never twice as wide, and shown red until saved.
+                let whole = solidcraft_cam_model::chamfer_whole_width(*width, *modelled, *past_model);
+                // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
+                // 2026-12-21: ball mills, and edge rounds).
+                let cut = if tool.tip_angle.is_some() && profile.is_chamfer() {
+                    chamfer::chamfer_around(kernel, regions, openings, tool, whole, *tip_offset, heights, keep.as_ref(), &feeds, stop)
+                } else {
+                    chamfer::chamfer_stepped(kernel, regions, openings, tool, *profile, whole, *cusp, heights, keep.as_ref(), &feeds, stop)
+                };
+                match cut {
+                    Ok((m, found)) => {
+                        // A cut past a modelled chamfer is said, so its depth past the model is
+                        // never a surprise and Simulate's check knows it was asked for (Verify
+                        // Vera): the width past it, and the whole chamfer from the sharp edge.
+                        if *modelled > 0.0 && !m.is_empty() {
+                            let at = regions.iter().chain(openings).find_map(|r| r.outer.segs.first().and_then(probe::seg_start));
+                            let at = at.map_or([0.0, 0.0, *top], |p| [p.x, p.y, *top]);
+                            let kind = match past_model {
+                                true => FindingKind::note(PAST_MODELLED_NOTE, &[*width, whole]),
+                                false => FindingKind::ChamferWidthUnconfirmed { width: *width, modelled: *modelled },
+                            };
+                            findings.push(Finding { at, kind });
+                        }
+                        moves.extend(m);
+                        findings.extend(found);
+                    }
+                    // A level the tool reaches nowhere is named and the others are cut
+                    // (George's rule: a toolpath, never a refusal); alone, it refuses as before.
+                    Err(ToolpathError::TooNarrow { x, y, needs }) if levels.len() > 1 => {
+                        findings.push(Finding { at: [x, y, *top], kind: FindingKind::TooNarrow { needs } });
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            // A chamfer mill on a modelled chamfer of another angle cuts a different chamfer, and
+            // can cut into the face beside it (Verify Vera): said with both angles. On a tilted
+            // (3+2) work plane "vertical" is not the tool's way.
+            if let Some(tip) = tool.tip_angle.filter(|_| profile.is_chamfer()) {
+                let half = tip / 2.0;
+                for (at, angle) in &geometry.modelled_chamfers {
+                    if (angle - half).abs() > MODELLED_ANGLE_TOL {
+                        findings.push(Finding { at: *at, kind: FindingKind::note(modelled_angle_note(*angle, tip, work_plane.is_some()), &[]) });
+                    }
+                }
+            }
+            if moves.is_empty() {
+                // Every level too narrow: refused as a single level is.
+                if let Some(f) = findings.iter().find(|f| matches!(f.kind, FindingKind::TooNarrow { .. }))
+                    && let FindingKind::TooNarrow { needs } = f.kind
+                {
+                    return Err(ToolpathError::TooNarrow { x: f.at[0], y: f.at[1], needs });
+                }
+            }
             moves
         }
         Strategy::Adaptive2d { passes, optimal_load, from_outside, heavy_bite, rest, .. } => {
@@ -1131,6 +1195,70 @@ fn strategy_words(s: &Strategy) -> &'static str {
 fn preset_stepover(op: &Operation, tool: &Tool) -> Option<f64> {
     op.preset.and_then(|i| tool.presets.get(i)).and_then(|p| p.stepover).filter(|v| v.is_finite() && *v > 0.0)
 }
+
+/// A 2D chamfer's picks grouped by height and modelled chamfer, highest first:
+/// `(Z, modelled width, regions, openings)`, each loop at its `region_tops`/`opening_tops` entry
+/// or else at `top`, with its `region_chamfers`/`opening_chamfers` entry or else 0. Heights (and
+/// modelled widths) closer than [`LEVEL_TOL`] are one level. Always at least one level (empty
+/// lists at `top` when nothing was picked), so the strategy reports as before.
+fn chamfer_levels(g: &Geometry, top: f64) -> Vec<(f64, f64, Vec<Region2>, Vec<Region2>)> {
+    let mut levels: Vec<(f64, f64, Vec<Region2>, Vec<Region2>)> = Vec::new();
+    let mut add = |z: f64, modelled: f64, region: &Region2, opening: bool| {
+        let z = if z.is_finite() { z } else { top };
+        let modelled = if modelled.is_finite() { modelled.max(0.0) } else { 0.0 };
+        let i = match levels.iter().position(|l| (l.0 - z).abs() <= LEVEL_TOL && (l.1 - modelled).abs() <= LEVEL_TOL) {
+            Some(i) => i,
+            None => {
+                levels.push((z, modelled, Vec::new(), Vec::new()));
+                levels.len() - 1
+            }
+        };
+        if let Some(l) = levels.get_mut(i) {
+            if opening { l.3.push(region.clone()) } else { l.2.push(region.clone()) }
+        }
+    };
+    for (i, r) in g.regions.iter().enumerate() {
+        add(g.region_tops.get(i).copied().unwrap_or(top), g.region_chamfers.get(i).copied().unwrap_or(0.0), r, false);
+    }
+    for (i, r) in g.openings.iter().enumerate() {
+        add(g.opening_tops.get(i).copied().unwrap_or(top), g.opening_chamfers.get(i).copied().unwrap_or(0.0), r, true);
+    }
+    if levels.is_empty() {
+        levels.push((top, 0.0, Vec::new(), Vec::new()));
+    }
+    levels.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
+    levels
+}
+
+/// How far a modelled chamfer's angle may differ from the chamfer mill's half angle before it is
+/// said (0.5°).
+pub const MODELLED_ANGLE_TOL: f64 = 0.5 * std::f64::consts::PI / 180.0;
+
+/// The note for a modelled chamfer at `angle` from the tool axis (radians) cut with a chamfer
+/// mill whose included angle is `tip`, naming both angles.
+pub fn modelled_angle_note(angle: f64, tip: f64, tilted: bool) -> String {
+    format!(
+        "The chamfer in the model is {:.1}° from {}; this {}° chamfer mill cuts {:.1}°, so the chamfer won't match the model, and it may cut into the face beside it. Check it in Simulate.",
+        angle.to_degrees(),
+        if tilted { "the tool" } else { "vertical" },
+        included_degrees(tip),
+        (tip / 2.0).to_degrees()
+    )
+}
+
+/// A tool's included angle as its label gives it: whole degrees bare (90), else to 0.1° (82.5).
+fn included_degrees(angle: f64) -> String {
+    let d = (angle.to_degrees() * 10.0).round() / 10.0;
+    if d.fract() == 0.0 { format!("{d:.0}") } else { format!("{d:.1}") }
+}
+
+/// The note on a 2D chamfer cut past a chamfer already modelled on the part: its lengths are
+/// the width past the model and the whole chamfer from the sharp edge it replaced. Simulate reads
+/// it to know the cut past the model was asked for.
+pub const PAST_MODELLED_NOTE: &str = "Cut {} past the modeled chamfer, as set ({} from the sharp edge)";
+
+/// Two chamfer picks closer in height than this (mm) are cut as one level.
+const LEVEL_TOL: f64 = 1e-6;
 
 /// The note on a 2D adaptive whose optimal load is more than its passes take
 /// ([`adaptive::most_load`]): its lengths are the load asked for and the load it was cut at.

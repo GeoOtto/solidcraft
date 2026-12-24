@@ -38,6 +38,9 @@ pub struct ShopDefaults {
     pub finish_stepover: f64,
     /// How far past the chamfer a chamfer runs the tool's point.
     pub chamfer_tip_offset: f64,
+    /// The largest ridge a stepped 2D chamfer or edge radius leaves between steps (0.001 in,
+    /// George 2026-12-21).
+    pub chamfer_cusp: f64,
     /// Seconds a plain drilling cycle waits at the bottom.
     pub drill_dwell: f64,
     /// Tapping cycles tap rigid.
@@ -86,6 +89,7 @@ impl Default for ShopDefaults {
             ramp_angle: 3.0,
             finish_stepover: 0.254,
             chamfer_tip_offset: 0.5,
+            chamfer_cusp: solidcraft_cam_model::DEFAULT_CHAMFER_CUSP,
             drill_dwell: 0.0,
             rigid_tap: true,
             heavy_bite: 0,
@@ -151,6 +155,7 @@ impl ShopDefaults {
         check("ramp_angle", self.ramp_angle, 0.0, true, 90.0);
         check("finish_stepover", self.finish_stepover, 0.0, true, MAX_LENGTH);
         check("chamfer_tip_offset", self.chamfer_tip_offset, 0.0, false, MAX_LENGTH);
+        check("chamfer_cusp", self.chamfer_cusp, 0.0, true, MAX_LENGTH);
         check("drill_dwell", self.drill_dwell, 0.0, false, 60.0);
         check("steep_angle", self.steep_angle, 0.0, true, 89.999);
         check("probe_clearance", self.probe_clearance, 0.0, true, MAX_LENGTH);
@@ -210,6 +215,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         ramp_angle,
         finish_stepover,
         chamfer_tip_offset,
+        chamfer_cusp,
         drill_dwell,
         steep_angle,
         probe_clearance,
@@ -259,6 +265,7 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         ramp_angle,
         finish_stepover,
         chamfer_tip_offset,
+        chamfer_cusp,
         drill_dwell,
         rigid_tap,
         heavy_bite,
