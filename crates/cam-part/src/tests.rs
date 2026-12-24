@@ -1942,7 +1942,7 @@ fn a_body_with_a_bare_face_is_never_read_as_stock_off_its_facets() {
         assert!(crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[]).is_ok(), "{name}");
         for face in 0..body.face_count() {
             let part = crate::FacetSolid::with_bare_faces(solid(), 0.01, 0.01, &[face]).unwrap();
-            assert_eq!((part.bare_faces(), part.under()), (1, None));
+            assert_eq!((part.bare_faces(), part.over()), (1, None));
             let why = crate::FacetSolid::stock_with_bare_faces(solid(), 0.01, &[face]).map(|s| s.bare_faces());
             assert!(why.as_ref().is_err_and(|w| w.starts_with("1 face(s)")), "{name} face {face}: {why:?}");
         }
@@ -1986,8 +1986,9 @@ fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_
     let facets = crate::FacetSolid::from_part(PartSolid::new(vec![plate]).unwrap(), 0.00125, 1e-4).unwrap();
     let off = r * std::f64::consts::FRAC_1_SQRT_2;
     let middle = Vec3::new(20.0 + 6.35 + 0.79375 - off, 20.0, 17.4625 + 0.79375 + off);
-    let d = facets.signed_distance(middle).unwrap();
-    assert!(d <= r + 1e-9 && d >= r - facets.under().unwrap(), "{d}");
+    let (d, most, over) = (facets.signed_distance(middle).unwrap(), facets.most_at(middle), facets.over().unwrap());
+    assert!(d <= r + 1e-9 && d >= r - over, "{d}");
+    assert!(most >= r - 1e-9 && most <= r + over, "{most}");
     // The kernel's own bound measures to the whole plane of the top, which runs on over the hole.
     assert!(facets.exact().signed_distance(middle).unwrap() < r / 2.0);
 }
@@ -2026,6 +2027,8 @@ fn never_above(body: &solidcraft_kernel::Body, bare: &[usize], truth: impl Fn(Ve
             }
             let checked = check.signed_distance(p).unwrap();
             let want_exact = exact.signed_distance(p).unwrap();
+            let most = check.most_at(p);
+            assert!(most >= want - 1e-9, "the most at {p:?}: {most} under {want}");
             assert!(checked <= want_exact.max(want) + 1e-9 || checked < -gate, "check at {p:?}: {checked} above the exact {want_exact}");
             assert!(want_exact >= -gate || checked < -gate + 1e-9, "check at {p:?}: the gouge {want_exact} reads {checked}");
             over = over.max(check.mesh_distance(p).0 - tight - want);
@@ -2068,6 +2071,10 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     let part = crate::FacetSolid::from_part(PartSolid::new(vec![block.clone()]).unwrap(), 0.00125, 0.01).unwrap();
     let below = part.signed_distance(Vec3::new(20.0, 15.0, -1.0)).unwrap();
     assert!((1.0 - 0.003..=1.0).contains(&below), "{below}");
+    let (most, over) = (part.most_at(Vec3::new(20.0, 15.0, -1.0)), part.over().unwrap());
+    assert!((1.0..=1.0 + over).contains(&most) && over < 0.006, "{most}, over by {over}");
+    let beside = part.most_at(Vec3::new(41.0, 31.0, 21.0)) - 3.0_f64.sqrt();
+    assert!(beside > 0.1, "the corner's own allowance is not read beside it: {beside}");
 
     // One far looser (.87 mm, SurfCAM row 39) in a corner of the same faces' long facets: right by
     // it, and a part's length away the faces that run to it are measured closely again.

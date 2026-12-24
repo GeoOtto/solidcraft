@@ -2103,9 +2103,10 @@ fn section_joins(frame: &Frame, b: &ModelBody, z: f64) -> impl Iterator<Item = f
     [1e-4, 1e-3, 1e-2].into_iter().filter(move |join| *join <= most)
 }
 
-/// The height up `frame` of each of `b`'s flat faces square to the tool axis.
+/// The height up `frame` of each of `b`'s flat faces square to the tool axis, those drawn
+/// free-form among them, as [`prisms_read`] takes them for levels.
 fn flat_heights(frame: &Frame, b: &ModelBody) -> impl Iterator<Item = f64> {
-    (0..b.body.face_count()).filter_map(|f| match solidcraft_kernel::face_surface(&b.body, f) {
+    (0..b.body.face_count()).filter_map(|f| match true_shape::face_surface(&b.body, f) {
         Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-6 => Some(frame.height(point)),
         _ => None,
     })
@@ -3226,25 +3227,25 @@ fn wall_loop(frame: &Frame, b: &ModelBody, face: usize, reference: &str) -> std:
         return Err(format!("`{reference}` is not a wall along the tool axis: pick the slot's walls"));
     }
     let mut free = false;
-    let edges: Vec<Vec<Vec3>> = b
-        .body
-        .edge_faces_and_points()
-        .into_iter()
+    let all = b.edge_points();
+    let edges: Vec<&[Vec3]> = all
+        .iter()
         .enumerate()
         .filter(|(_, (fs, _))| fs.iter().any(|f| *f as usize == face))
         .map(|(i, (_, pts))| {
             free |= true_shape::is_free_form_edge(&b.body, i);
-            pts
+            pts.as_slice()
         })
         .collect();
-    let (lo, hi) =
-        span(edges.iter().flatten().map(|p| frame.height(*p))).ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
+    let (lo, hi) = span(edges.iter().copied().flatten().map(|p| frame.height(*p)))
+        .ok_or_else(|| format!("`{reference}`: the wall's edges could not be read"))?;
     if hi - lo <= 1e-6 {
         return Err(format!("`{reference}` has no height: pick the slot's walls"));
     }
     // The wall's level edges, seen from above, lie on its loop.
     let on: Vec<Vec2> = edges
         .iter()
+        .copied()
         .filter(|pts| span(pts.iter().map(|p| frame.height(*p))).is_some_and(|(a, z)| z - a <= 1e-6))
         .flatten()
         .map(|p| {
@@ -3493,18 +3494,16 @@ const CLEAR_WITHIN: f64 = 1e-4;
 /// round the hole; the part check looks at every move after. A part that can't be measured is left
 /// to that check, which says so.
 fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, passes: &solidcraft_doc::manufacture::model::Passes, stop: Stop<'_>, g: &mut Geometry) {
-    use solidcraft_cam_sim::Obstacle;
     if g.bores.iter().all(|h| h.cone.is_none()) {
         return;
     }
     let part: Vec<_> = bodies.iter().filter_map(|n| st.body(n)).map(|b| b.body.clone()).collect();
     let Ok(part) = solidcraft_cam_part::PartSolid::new(part) else { return };
     let Ok(part) = solidcraft_cam_part::FacetSolid::from_part(part, CONE_FACETS, CLEAR_WITHIN) else { return };
-    // What a touching wall may read under its true distance. With a face that has no facets that
-    // is not known, and a clear cone could read as not clear: left to the part check.
-    let Some(under) = part.under() else { return };
-    let under = under + CLEAR_WITHIN;
-    let part = super::manufacture_part_check::Framed { inner: &part, frame: *frame };
+    // What a touching wall may read over its true distance. With a face that has no facets that
+    // is not known: left to the part check.
+    let Some(over_by) = part.over() else { return };
+    let over_by = over_by + CLEAR_WITHIN;
     let (r, Some(corner)) = (tool.diameter / 2.0, bore_cone::corner_of(tool)) else { return };
     let flat = (r - corner).max(0.0);
     let turn = 2.0 * std::f64::consts::PI;
@@ -3523,8 +3522,12 @@ fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, 
         let clear = |z: f64| -> bool {
             let (rc, tip) = touch.tool(z, 0.0);
             let rc = rc.max(0.0);
-            // A part that can't be measured there is left to the part check.
-            let free = |x: f64, y: f64, z: f64| part.signed_distance(Vec3::new(x, y, z)).map_or(true, |d| d >= corner - under);
+            // Read at its most, so all that truly clears does, and a loose corner of the part
+            // counts beside itself only.
+            let free = |x: f64, y: f64, z: f64| {
+                let [x, y, z] = frame.point_out([x, y, z]);
+                part.most_at(Vec3::new(x, y, z)) >= corner - CLEAR_WITHIN
+            };
             for i in 0..16 {
                 let (ax, ay) = ((turn * f64::from(i) / 16.0).cos(), (turn * f64::from(i) / 16.0).sin());
                 let middle = [hole.at.x + rc * ax, hole.at.y + rc * ay];
@@ -3559,7 +3562,7 @@ fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, 
             cone.reach = Some((high, low));
             continue;
         };
-        // How far towards `bad` the tool is clear, to within `under`; `hint` is where the cone before
+        // How far towards `bad` the tool is clear, to within `over_by`; `hint` is where the cone before
         // stopped, so forty alike are each looked at there first.
         let end = |bad: f64, hint: Option<f64>| {
             if good == bad || clear(bad) {
@@ -3567,14 +3570,14 @@ fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, 
             }
             let (mut ok, mut no) = (good, bad);
             if let Some(h) = hint.filter(|h| (h - good) * (h - bad) < 0.0) {
-                for z in [h, h + under * (bad - good).signum()] {
+                for z in [h, h + over_by * (bad - good).signum()] {
                     if (z - ok) * (z - no) < 0.0 {
                         if clear(z) { ok = z } else { no = z }
                     }
                 }
             }
             for _ in 0..40 {
-                if (ok - no).abs() <= 1.01 * under {
+                if (ok - no).abs() <= 1.01 * over_by {
                     break;
                 }
                 let m = 0.5 * (ok + no);
@@ -3587,7 +3590,7 @@ fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, 
         let ends = (end(low, hint.map(|h| h.0)), end(high, hint.map(|h| h.1)));
         before = Some((alike, ends));
         // Off what is in the way by all the measure may have missed.
-        let back = |ok: f64, bad: f64| if ok == bad { ok } else if good > ok { (ok + under).min(good) } else { (ok - under).max(good) };
+        let back = |ok: f64, bad: f64| if ok == bad { ok } else if good > ok { (ok + over_by).min(good) } else { (ok - over_by).max(good) };
         cone.reach = Some((back(ends.0, low), back(ends.1, high)));
     }
 }

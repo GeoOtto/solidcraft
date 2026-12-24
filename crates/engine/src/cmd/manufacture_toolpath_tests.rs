@@ -3163,10 +3163,36 @@ fn a_hole_s_cone_is_bored_from_the_bore_before_it_and_stops_over_a_floor() {
     let made = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     assert!(made["generated"][0]["findings"].to_string().contains("under this cone"), "{made}");
     let low = moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
-    // On it or a hair over, never into it. The measure may read .0051 low (twice the facets' slack,
+    // On it or a hair over, never into it. The measure may read .0051 over (twice the facets' slack,
     // 2 x (.00125 + the body's tolerance), and 1e-4 of arithmetic): the search stops within that of
     // the floor, then backs off by it.
     assert!((17.8 - 1e-6..17.8 + 0.011).contains(&low), "{low}");
+
+    // A corner of the plate far from the hole .15 mm loose, as a STEP file's can be: the ball
+    // still stops where it did. Its allowance (.3 mm) is more than the way to the floor.
+    let g = geometry_of(&s, &op).unwrap();
+    let st = s.world_state().unwrap();
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(&op).unwrap();
+    let frame = Frame::of_operation(&mfg.setups[si].wcs, &mfg.setups[si].operations[oi]).unwrap();
+    let heights: solidcraft_doc::manufacture::model::Passes = serde_json::from_value(passes(20.0, 18.0)).unwrap();
+    let reach = |st: &ModelState| {
+        let mut g = g.clone();
+        g.bores[0].cone.as_mut().unwrap().reach = None;
+        cone_reaches(st, &["Part".to_string()], &frame, mfg.tool("T4").unwrap(), &heights, Stop::NEVER, &mut g);
+        g.bores[0].cone.unwrap().reach.unwrap()
+    };
+    let mut loose = ModelState::clone(&st);
+    let body = &mut loose.bodies.iter_mut().find(|b| b.name == "Part").unwrap().body;
+    let mut record = body.record().clone();
+    let corner = record.vertices.iter_mut().find(|v| v.point == [0.0; 3]).unwrap();
+    (corner.point, corner.tolerance) = ([0.05; 3], 0.15);
+    *body = solidcraft_kernel::Body::from_record(record).unwrap();
+    let exact = solidcraft_cam_part::PartSolid::new(vec![body.clone()]).unwrap();
+    assert!(solidcraft_cam_part::FacetSolid::from_part(exact, CONE_FACETS, CLEAR_WITHIN).unwrap().loose_facets() > 0);
+    let (tight, far) = (reach(&st), reach(&loose));
+    assert!(tight.0 > 18.0 + 0.1, "the floor does not stop it: {tight:?}");
+    assert_eq!(tight, far);
 }
 
 #[test]
@@ -6629,6 +6655,12 @@ fn a_short_or_bowed_free_form_wall_is_no_hole_and_gives_no_direction() {
     let flat_to_a_cut = |f: usize| matches!(true_shape::face_surface(&b.body, f), Some(FaceSurface::Plane { .. }));
     assert!(!matches!(held(bowed), Some(FaceSurface::Plane { .. })) && held(strip).is_none(), "{:?} {:?}", held(bowed), held(strip));
     assert!(flat_to_a_cut(bowed) && flat_to_a_cut(flat));
+    // Looked at along X, both are levels a section keeps clear of.
+    let along_x = Frame { origin: [0.0; 3], x: [0.0, 1.0, 0.0], y: [0.0, 0.0, 1.0], z: [1.0, 0.0, 0.0] };
+    let levels: Vec<f64> = flat_heights(&along_x, &b).map(|h| h / i).collect();
+    for x in [0.0, 4.0] {
+        assert!(levels.iter().any(|h| (h - x).abs() <= 0.0001), "{x}: {levels:?}");
+    }
 
     let near = [0.0; 3];
     for (face, edge, ok) in [(bowed, bowed_edge, false), (flat, flat_edge, true)] {
@@ -6670,8 +6702,7 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
         (0..all.len()).filter(|e| round(&all[*e].1, x, r) && all[*e].1.iter().all(|p| (p.z / i - z).abs() < 1e-6)).collect()
     };
     let walls = |x: f64, r: f64, top: f64, bottom: f64| -> Vec<String> {
-        let faces_on =
-            |z: f64| -> std::collections::BTreeSet<u32> { rim(x, r, z).into_iter().flat_map(|e| all[e].0.iter().copied()).collect() };
+        let faces_on = |z: f64| -> std::collections::BTreeSet<u32> { rim(x, r, z).into_iter().flat_map(|e| all[e].0.iter().copied()).collect() };
         faces_on(top).intersection(&faces_on(bottom)).map(|f| format_geometry_ref("Part", &faces[*f as usize])).collect()
     };
     let named = |es: Vec<usize>| -> Vec<String> { es.into_iter().map(|e| format_geometry_ref("Part", &edges[e])).collect() };
@@ -6736,6 +6767,11 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
     let op = add_op(&mut s, &setup, kind);
     let ends: Vec<f64> = geometry_of(&s, &op).unwrap().bores.iter().map(|b| b.bottom.unwrap() / i).collect();
     assert!(ends.len() == 3 && ends.iter().zip([-0.375, -1.0, -1.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{ends:?}");
+    // The section read for a loosely written file has the round holes as arcs too.
+    let halfway = solidcraft_math::Plane { origin: Vec3::new(0.0, 0.0, -0.7 * i), x: Vec3::X, y: Vec3::Y };
+    let joined = resolve::section_regions_joined(&Solidcore, &b.body, &halfway, 1e-4).unwrap();
+    let arcs = |h: &&Loop2| h.segs.iter().all(|q| matches!(q, Seg2::Arc { .. }));
+    assert_eq!((joined.len(), joined[0].holes.len(), joined[0].holes.iter().filter(arcs).count()), (1, 3, 2), "{joined:?}");
     // The counterbore cut whole: the 3/4 hole that is not round stops nothing beside it, and the
     // 10 mm cutter's center goes out to 5 mm from the wall and no further.
     let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": named(rim(1.0, 0.3125, -0.375)), "passes": heights(0.0, -0.375), "side": "inside"});

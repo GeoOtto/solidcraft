@@ -400,13 +400,27 @@ impl FacetSolid {
         &self.exact
     }
 
-    /// How far (mm) a distance given may lie under the true one: never above it, so a test at
-    /// `want` less this passes everything that truly clears `want`. `None` with a bare face:
-    /// beside one the exact part answers, which measures to a face's whole surface (a plate's top
-    /// runs on over a hole in it), so a distance may lie under the true one by any amount.
+    /// The most (mm) the true distance at `p` can be, never under it: a test that this is at
+    /// least `want` passes everything that truly clears `want`. A corner or an edge of a looser
+    /// tolerance than its body's raises it only beside itself.
     #[must_use]
-    pub fn under(&self) -> Option<f64> {
-        (self.bare_faces() == 0).then(|| 2.0 * self.slack())
+    pub fn most_at(&self, p: Vec3) -> f64 {
+        let mut most = f64::INFINITY;
+        for (b, m) in self.bodies.iter().zip(&self.exact.members) {
+            // A body reads no less than the gap to its box, so one further off can't lower it.
+            if box_gap(p, b.lo, b.hi) < most {
+                most = most.min(b.between(m, p).high);
+            }
+        }
+        most
+    }
+
+    /// How far over the true distance [`FacetSolid::most_at`] may lie, mm, away from any corner
+    /// or edge of a looser tolerance than its body's. `None` with a bare face: beside one it may
+    /// lie over by any amount.
+    #[must_use]
+    pub fn over(&self) -> Option<f64> {
+        (self.bare_faces() == 0).then(|| 2.0 * self.bodies.iter().map(|b| b.slack).fold(0.0, f64::max))
     }
 
     /// How many triangles the part is measured on.
