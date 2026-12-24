@@ -510,6 +510,15 @@ fn hostile_programs_never_panic() {
 }
 
 #[test]
+fn only_a_g68_by_a_checked_variable_is_a_probed_turn() {
+    let text = "%\nO01000\nIF[ABS[#520]GT0.5]#3000=2(ANGLE)\nG68 X0. Y0. R#520\nG69\nG68 X0. Y0. R1.5\nG69\nG68 X0. Y0. R#521\nG69\n#520=1.\nG68 X0. Y0. R#520\nN90 IF[ABS[#520]GT0.75]#3000=2(ANGLE)\nN95 G68 X0. Y0. R#520\nG69\nM30\n%";
+    // #520 turns under 0.5 then 0.75: the larger. The typed R1.5, the unchecked #521 and the
+    // turn after `#520=1.` (its check dropped) are not probed turns.
+    assert_eq!(crate::haas::probed_turns(text), vec![(520, 0.75)]);
+    assert!(crate::haas::probed_turns("G68 X0. Y0. R#520").is_empty());
+}
+
+#[test]
 fn a_program_turned_by_a_probed_angle_reads_unturned_and_says_how_far_it_may_turn() {
     use solidcraft_cam_model::AngleUse;
     let paths = [super::angle_probe("Probe angle", 2.0, AngleUse::Rotate), super::face("Face A")];
@@ -684,15 +693,6 @@ fn a_program_turned_by_a_probed_angle_reads_turned_when_the_angle_is_given() {
     );
     let face = r.motions.iter().find(|m| m.section.as_deref() == Some("FACE A") && matches!(m.kind, NcMotionKind::Linear)).unwrap();
     assert!(face.unknown.contains(&'X') && face.unknown.contains(&'Y'), "{face:?}");
-}
-
-#[test]
-fn only_a_g68_by_a_checked_variable_is_a_probed_turn() {
-    let text = "%\nO01000\nIF[ABS[#520]GT0.5]#3000=2(ANGLE)\nG68 X0. Y0. R#520\nG69\nG68 X0. Y0. R1.5\nG69\nG68 X0. Y0. R#521\nG69\n#520=1.\nG68 X0. Y0. R#520\nN90 IF[ABS[#520]GT0.75]#3000=2(ANGLE)\nN95 G68 X0. Y0. R#520\nG69\nM30\n%";
-    // #520 turns under 0.5 then 0.75: the larger. The typed R1.5, the unchecked #521 and the
-    // turn after `#520=1.` (its check dropped) are not probed turns.
-    assert_eq!(crate::haas::probed_turns(text), vec![(520, 0.75)]);
-    assert!(crate::haas::probed_turns("G68 X0. Y0. R#520").is_empty());
 }
 
 /// The program's length step is the control's for its units: 0.0001 in for the post's inch
