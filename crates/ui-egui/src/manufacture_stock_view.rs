@@ -325,7 +325,7 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
 }
 
 /// The width of the stock's edges, points.
-const EDGE_WIDTH: f32 = 1.2;
+pub(crate) const EDGE_WIDTH: f32 = 1.2;
 
 /// What the model scene draws of the stock, kept on the graphics card while the camera moves.
 /// Before 2026-12-23 every face toward the eye and every edge was projected and made again on
@@ -386,7 +386,9 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
     });
 }
 
-fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, colour: Color32, width: f32) {
+/// A stock into a scene: its faces see-through ([`GpuScene::skin`](crate::gpu::GpuScene)) and its
+/// edges `width` pixels wide.
+pub(crate) fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, colour: Color32, width: f32) {
     let [r, g, b, _] = colour.to_array();
     let face = sc.color([r, g, b, FACE_ALPHA]);
     let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());

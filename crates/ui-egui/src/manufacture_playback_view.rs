@@ -23,6 +23,9 @@ use solidcraft_viewport::vec::Vec3Ops;
 use crate::viewport::Proj;
 use crate::{SolveApp, ui_kit};
 
+#[path = "manufacture_playback_scene.rs"]
+pub(crate) mod scene;
+
 /// How many times faster than the machine the playback can run.
 pub(crate) const SPEEDS: [f64; 9] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0];
 
@@ -606,26 +609,48 @@ fn paint_tool(painter: &egui::Painter, proj: &Proj, tip: Vec3, axis: Vec3, outli
     }
 }
 
-/// Draws the played stock and the tool where it is now.
-pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
-    if app.manufacture.as_ref().is_none_or(|w| !w.is_on(&app.session.document_id)) {
-        return;
-    }
-    let shared = state(painter.ctx());
+/// What an open playback shows now: the tool and the stock as cut so far.
+fn shown(app: &SolveApp, ctx: &egui::Context) -> Option<scene::Shown> {
+    app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
+    let shared = state(ctx);
     let (stock, player, at) = {
-        let Ok(st) = shared.lock() else { return };
-        if !st.on {
-            return;
-        }
-        let Some((_, player)) = st.player.clone() else { return };
+        let st = shared.lock().ok().filter(|st| st.on)?;
+        let (_, player) = st.player.clone()?;
         (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at)
     };
+    let tool = player.pose(at).zip(player.tool(at)).map(|(at, outline)| {
+        let (tip, axis) = (at.pose.tip, at.pose.axis);
+        scene::Tool { tip: Vec3::new(tip.x, tip.y, tip.z), axis: Vec3::new(axis.x, axis.y, axis.z), outline }
+    });
+    Some(scene::Shown { tool, stock })
+}
+
+/// Where an open playback is (s): while it changes, the view is drawn as while the camera moves.
+pub(crate) fn at(ctx: &egui::Context) -> Option<f64> {
+    state(ctx).lock().ok().filter(|st| st.on).map(|st| st.at)
+}
+
+/// The layer that draws an open playback on the graphics card, beside the model.
+pub(crate) fn layer(app: &mut SolveApp, ctx: &egui::Context) -> Option<crate::gpu::PlayLayer> {
+    let Some(shown) = shown(app, ctx) else {
+        app.viewport.play = scene::PlayScenes::default();
+        return None;
+    };
+    Some(app.viewport.play.layer(shown, ctx.pixels_per_point()))
+}
+
+/// Draws the played stock and the tool where there is no graphics card to ([`layer`]), as in
+/// tests: with no depth there, the tool is drawn over the rest.
+pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
+    if app.viewport.gpu.is_some() {
+        return;
+    }
+    let Some(scene::Shown { tool, stock }) = shown(app, painter.ctx()) else { return };
     if let Some(stock) = stock {
         crate::manufacture_stock_view::paint_stock(painter, proj, &stock);
     }
-    if let (Some(at), Some(outline)) = (player.pose(at), player.tool(at)) {
-        let (tip, axis) = (at.pose.tip, at.pose.axis);
-        paint_tool(painter, proj, Vec3::new(tip.x, tip.y, tip.z), Vec3::new(axis.x, axis.y, axis.z), &outline);
+    if let Some(tool) = tool {
+        paint_tool(painter, proj, tool.tip, tool.axis, &tool.outline);
     }
 }
 

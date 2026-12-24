@@ -374,6 +374,7 @@ pub(crate) fn view_frame(
         moving: None,
         motions: Default::default(),
         ground: None,
+        play: None,
     }
 }
 
