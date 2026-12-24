@@ -4066,9 +4066,10 @@ fn cut_worked<K: Regions>(
                         start_arc = Some(in_arc);
                         started = Some(sh);
                     }
-                    let segs: &[Seg2] = started.map_or(ended, |s| s.both.as_slice());
+                    let mut segs: &[Seg2] = started.map_or(ended, |s| s.both.as_slice());
                     let kept: Vec<(f64, f64, f64)>;
-                    let slowed = match started {
+                    let whole = slowed;
+                    let mut slowed = match started {
                         Some(s) => {
                             kept = after_start(slowed, s.at_start, sample_spacing(cutter.radius));
                             &kept
@@ -4139,7 +4140,12 @@ fn cut_worked<K: Regions>(
                         lead_in(&mut path)?;
                         path.segs_at_slowed(segs, z, slowed);
                     } else if !chain.closed {
-                        let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
+                        // Down at the pass's own start: cut from there, its run along the wall too.
+                        if started.is_some() {
+                            (segs, slowed) = (ended, whole);
+                            last_end = segs.last().map(|s| (s.end(), s.end_tangent()));
+                        }
+                        let q = segs.first().map(|s| s.start()).unwrap_or(q);
                         // Eased out of the last cut before the lift, and into this one after it
                         // (George 2026-12-16: "ease in and out of each of the short passes").
                         if start_arc.is_none()
@@ -5163,6 +5169,73 @@ mod tests {
         }
         assert_eq!(thin_wall(7.5, 5.0), 1.25);
         assert_eq!(thin_wall(10.0, 5.0), 0.0);
+    }
+
+    /// A pass eased onto where it leaves the wall is cut from its own start when its link is
+    /// refused and the tool lifts to it: the tool lands there, and a move written from the pass's
+    /// second piece would run across, or be an arc off its circle (Verify Vera, 2026-12-23).
+    #[test]
+    fn a_pass_lifted_to_is_cut_from_its_own_start() {
+        use solidcraft_cam_model::MoveKind;
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let l = Loop2::polygon(&[(0.0, 0.0), (60.0, 0.0), (60.0, 18.0), (30.0, 18.0), (30.0, 40.0), (0.0, 40.0)].map(|(x, y)| Vec2::new(x, y)));
+        let cutter = Cutter { radius: 5.0, centre_cutting: None };
+        let feeds = Feeds {
+            spindle_rpm: 8000.0,
+            cutting: 1000.0,
+            plunge: 300.0,
+            ramp: 500.0,
+            coolant: Default::default(),
+            feed_plane: None,
+            light_cuts: 1.5,
+        };
+        let passes = Passes {
+            top: 0.0,
+            bottom: -2.0,
+            stepdown: 2.0,
+            stepover: 4.0,
+            radial_stock_to_leave: 0.0,
+            axial_stock_to_leave: 0.0,
+            clearance_height: 15.0,
+            retract_height: 5.0,
+            ramp_angle: None,
+            lead_radius: 0.0,
+            helix_diameter: None,
+            feed_height: None,
+            height_refs: None,
+            leads: None,
+        };
+        let run = |refuse: bool| {
+            crate::pocket::REFUSE_LINKS.with(|c| c.set(refuse));
+            let made = adaptive(&kernel, &[Region2 { outer: l.clone(), holes: vec![] }], cutter, &passes, 4.0, &feeds, Stop::NEVER);
+            crate::pocket::REFUSE_LINKS.with(|c| c.set(false));
+            let moves = made.expect("a path").0;
+            let lifts = moves.windows(2).filter(|w| w[0].to[2] < 0.0 && w[1].to[2] > 0.0).count();
+            let mut pieces = Vec::new();
+            for w in moves.windows(2) {
+                let [a, b] = [w[0].to, w[1].to].map(|p| Vec2::new(p[0], p[1]));
+                if let MoveKind::Arc { center, .. } = &w[1].kind {
+                    let c = Vec2::new(center[0], center[1]);
+                    assert!((a.dist(c) - b.dist(c)).abs() < 1e-6, "an arc from {a:?} to {b:?} about {c:?}");
+                }
+                if w[1].role == solidcraft_cam_model::MoveRole::Cut && (w[0].to[2] - w[1].to[2]).abs() < 1e-9 {
+                    pieces.push((a, b));
+                }
+            }
+            (lifts, pieces)
+        };
+        let ((linked, had), (lifted, cut)) = (run(false), run(true));
+        assert!(lifted > linked, "{lifted} lifts, {linked} with links");
+        // The same passes, and with them the step along the wall that an eased pass leaves out.
+        let wall = |p: Vec2| l.segs.iter().map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min) - cutter.radius;
+        let mut along = 0.0;
+        for (a, b) in cut {
+            if !had.iter().any(|(c, d)| c.dist(a) < 1e-6 && d.dist(b) < 1e-6) {
+                assert!([a, b, a.lerp(b, 0.5)].iter().all(|p| wall(*p).abs() < 1e-6), "a cut of its own from {a:?} to {b:?}");
+                along += a.dist(b);
+            }
+        }
+        assert!(along > 1.0 && along < WALL_RUN * 4.0, "{along} mm along the wall");
     }
 
     #[test]

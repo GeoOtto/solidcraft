@@ -16,8 +16,10 @@ use crate::geom2::angle_on_arc;
 /// thousands of times less.
 const NEAR: f64 = 1e-8;
 
-/// A place level with a side's end or an arc's top this closely (mm) is not sure here either.
-const LEVEL: f64 = 1e-9;
+/// A place level with a side's end or an arc's top this closely (mm) is not sure here either: a
+/// loop's corners may stand up to [`crate::offset::BOOLEAN_TOLERANCE`] apart, and a line through
+/// such a gap crosses neither side.
+const LEVEL: f64 = 2e-6;
 
 /// Most bands a region's height is cut into.
 const MAX_BANDS: usize = 4096;
@@ -53,7 +55,7 @@ pub(crate) fn place_of<K: Regions>(kernel: &K, region: &Region2, p: Vec2) -> Res
 fn crossings(s: &Seg2, p: Vec2) -> Option<usize> {
     match *s {
         Seg2::Line { a, b } => {
-            if p.y > a.y.max(b.y) + NEAR || p.y < a.y.min(b.y) - NEAR || p.x > a.x.max(b.x) + NEAR {
+            if p.y > a.y.max(b.y) + LEVEL || p.y < a.y.min(b.y) - LEVEL || p.x > a.x.max(b.x) + NEAR {
                 return Some(0);
             }
             if p.x >= a.x.min(b.x) - NEAR && s.distance_to(p) <= NEAR {
@@ -67,7 +69,7 @@ fn crossings(s: &Seg2, p: Vec2) -> Option<usize> {
         }
         Seg2::Arc { center, radius, start, sweep } => {
             let up = p.y - center.y;
-            if up.abs() > radius + NEAR || p.x > center.x + radius + NEAR {
+            if up.abs() > radius + LEVEL || p.x > center.x + radius + NEAR {
                 return Some(0);
             }
             if (up.abs() - radius).abs() <= LEVEL
@@ -102,8 +104,8 @@ impl<'a> Places<'a> {
     pub(crate) fn new(region: &'a Region2) -> Places<'a> {
         let sides: Vec<(Seg2, solidcraft_math::Aabb2, usize)> =
             region.loops().enumerate().flat_map(|(k, l)| l.segs.iter().map(move |s| (*s, s.bounds(), k))).collect();
-        let low = sides.iter().map(|(_, b, _)| b.min.y).fold(f64::INFINITY, f64::min) - NEAR;
-        let high = sides.iter().map(|(_, b, _)| b.max.y).fold(f64::NEG_INFINITY, f64::max) + NEAR;
+        let low = sides.iter().map(|(_, b, _)| b.min.y).fold(f64::INFINITY, f64::min) - LEVEL;
+        let high = sides.iter().map(|(_, b, _)| b.max.y).fold(f64::NEG_INFINITY, f64::max) + LEVEL;
         let n = sides.len().clamp(1, MAX_BANDS);
         let band = (high - low) / n as f64;
         let mut bands = Vec::new();
@@ -111,7 +113,7 @@ impl<'a> Places<'a> {
             bands.resize(n, Vec::new());
             let at = |y: f64| (((y - low) / band).max(0.0) as usize).min(n - 1);
             for (i, (_, b, _)) in sides.iter().enumerate() {
-                for held in &mut bands[at(b.min.y - NEAR)..=at(b.max.y + NEAR)] {
+                for held in &mut bands[at(b.min.y - LEVEL)..=at(b.max.y + LEVEL)] {
                     held.push(i as u32);
                 }
             }
@@ -144,7 +146,7 @@ impl<'a> Places<'a> {
         let mut crossed: Vec<usize> = Vec::new();
         for &i in self.bands.get(k as usize)? {
             let (s, b, of) = self.sides.get(i as usize)?;
-            if p.x > b.max.x + NEAR || p.y < b.min.y - NEAR || p.y > b.max.y + NEAR {
+            if p.x > b.max.x + NEAR || p.y < b.min.y - LEVEL || p.y > b.max.y + LEVEL {
                 continue;
             }
             crossed.extend(std::iter::repeat_n(*of, crossings(s, p)?));

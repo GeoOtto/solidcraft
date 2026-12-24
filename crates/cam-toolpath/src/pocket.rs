@@ -435,11 +435,21 @@ pub(crate) struct SweptSplit<'a> {
     pub bite: Option<crate::bite::Bite<'a>>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Refuse every link between passes, so each is lifted to.
+    pub(crate) static REFUSE_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl SweptSplit<'_> {
     /// Whether the straight links from `a` through `points` may run: see
     /// [`crate::bite::Bite::steps_in`].
     pub(crate) fn allows(&self, a: Vec2, points: &[Vec2]) -> Result<bool, ToolpathError> {
         let Some(bite) = &self.bite else { return Ok(true) };
+        #[cfg(test)]
+        if REFUSE_LINKS.with(std::cell::Cell::get) {
+            return Ok(false);
+        }
         let mut from = a;
         let way: Vec<Seg2> = points
             .iter()
