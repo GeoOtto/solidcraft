@@ -49,7 +49,8 @@ It is our own neutral format: nothing in it is ProShop's. Written by `crates/cam
 |---|---|---|
 | `number` | number | The balloon number |
 | `kind` | string | `diameter`, `linear`, `radius`, `angle`, `thread`, `gdt`, `finish`, `note` |
-| `count` | number | How many places it applies to (4 for "4X"); 1 when absent |
+| `count` | number, optional | How many places it applies to (4 for "4X"). Left out when the print says TYP with no number and nobody has said how many: a reader never takes that as 1 (changed 2026-12-24) |
+| `places_list` | list, optional | Each place of a callout with a `count` of 2 or more: `{sub, label, at, model_value}`. `label` is the balloon and sub-number (`24.1`), `at` a point on it in the model's coordinates and `model_value` its measured size, both in the print's units. ProShop keeps one reading a dim, so a reader writes one row a place, tagged with its `label`. When the model does not have exactly `count` of them the list is left out, a warning says so and the row is not `accepted_by_person` (added 2026-12-24 within version 1; proshop-project #50) |
 | `nominal_text` | string | The callout as printed |
 | `tolerance_text` | string or null | Its tolerance as printed, when it has its own |
 | `nominal` | number or null | The nominal value |

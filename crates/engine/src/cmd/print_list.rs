@@ -13,10 +13,12 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use solidcraft_cam_sheet::features::{self as fl, Feature, FeatureKind, FeatureList, FeatureOp, FeatureStatus, PartId, PrintFile, PrintUnits};
+use solidcraft_cam_sheet::features::{
+    self as fl, Feature, FeatureKind, FeatureList, FeatureOp, FeaturePlace, FeatureStatus, PartId, PrintFile, PrintUnits,
+};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Operation, Setup};
-use solidcraft_doc::manufacture_print::{CheckOp, PrintAnnotation, PrintCandidate, PrintRecord, PrintRow};
+use solidcraft_doc::manufacture_print::{CheckOp, PrintAnnotation, PrintCandidate, PrintPlace, PrintRecord, PrintRow};
 
 use super::CommandSpec;
 use super::manufacture_toolpath::{RefKind, locate};
@@ -275,6 +277,28 @@ fn in_units(f: &mut Feature, from: PrintUnits, to: PrintUnits) {
     f.places = f.places.map(|_| if to == PrintUnits::Inches { TURNED_PLACES_INCH } else { TURNED_PLACES_MM });
 }
 
+/// The places of a callout that covers several, each with its label, point and measured size.
+fn places_in(row: &PrintRow, scale: f64) -> Vec<FeaturePlace> {
+    let model_value = row.size.as_ref().and_then(|z| z.candidates.first()).map(|c| tidy(c.size / scale));
+    let place =
+        |p: &PrintPlace| FeaturePlace { sub: p.sub, label: format!("{}.{}", row.number, p.sub), at: p.at.map(|v| tidy(v / scale)), model_value };
+    row.places.iter().map(place).collect()
+}
+
+/// Why a row's places can't each be a row in ProShop, for a size on the model. A note, a GD&T
+/// frame or a finish is on no place of the model.
+fn places_short(f: &Feature) -> Option<String> {
+    if matches!(f.kind, FeatureKind::Note | FeatureKind::Gdt | FeatureKind::Finish | FeatureKind::Other) {
+        return None;
+    }
+    match (f.count, f.places_list.len()) {
+        (0, _) => Some("TYP, and nobody has said how many places: say it on the print card".to_owned()),
+        (1, _) => None,
+        (count, places) if usize::try_from(count).ok() == Some(places) => None,
+        (count, _) => Some(format!("the print calls out {count} places and they were not all told apart on the model: a person checks it")),
+    }
+}
+
 /// The list of one print as the model has it now.
 pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>) -> (FeatureList, usize, usize) {
     let units = record.units.unwrap_or(PrintUnits::Inches);
@@ -307,8 +331,17 @@ pub(super) fn list_of(s: &Session, record: &PrintRecord, created: Option<String>
         }
         f.number = n;
         // TYP with no number: how many is what a person said.
-        f.count = row.count_said.unwrap_or(f.count);
-        let accepted = row.accepted && standing(s, row);
+        f.count = if row.count_unknown() { 0 } else { row.count_said.unwrap_or(f.count) };
+        f.places_list = places_in(row, scale);
+        let mut accepted = row.accepted && standing(s, row);
+        // ProShop takes a row a place, so an accepted callout lists as many as it counts.
+        if let Some(why) = places_short(&f) {
+            list.warnings.push(format!("F{n}: {why}"));
+            if accepted {
+                accepted = false;
+                f.status = FeatureStatus::NeedsReview;
+            }
+        }
         f.accepted_by_person = accepted;
         if accepted {
             f.status = FeatureStatus::Confirmed;
