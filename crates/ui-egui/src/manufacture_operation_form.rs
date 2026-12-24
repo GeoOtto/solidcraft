@@ -2103,7 +2103,7 @@ pub(crate) fn hole_rims(at: &Level, selection: &[Sel]) -> Vec<String> {
         if !edge_is_level(st, at.session, at.setup, at.plane, body, *index) {
             continue;
         }
-        let all = b.body.edge_faces_and_points();
+        let all = b.edge_points();
         let on_wall = all
             .get(*index)
             .is_some_and(|(faces, _)| faces.iter().any(|f| face_level(st, at.session, at.setup, at.plane, body, *f as usize) == FaceLevel::Along));

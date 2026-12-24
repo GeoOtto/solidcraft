@@ -192,7 +192,7 @@ pub fn flat_wall(body: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> bo
 pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> bool {
     let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return false };
     let Some(f) = frame_of(su, plane) else { return false };
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let Some((_, pts)) = all.get(edge) else { return false };
     let heights: Vec<f64> = pts.iter().map(|p| f.point_in(arr(*p))[2]).collect();
     match heights.first() {
@@ -206,7 +206,7 @@ pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&P
 /// to the plane; else the edge alone. Alt-click asks for the edge alone and skips this.
 pub fn edge_loop(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Vec<usize> {
     let Some(b) = st.body(body) else { return vec![edge] };
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let Some((faces, _)) = all.get(edge) else { return vec![edge] };
     let mut faces: Vec<usize> = faces.iter().map(|f| *f as usize).collect();
     faces.sort_by_key(|f| face_level(st, s, setup, plane, body, *f) != FaceLevel::Facing);
@@ -260,7 +260,7 @@ fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(
     if !(angle.is_finite() && angle > LEVEL && angle < std::f64::consts::FRAC_PI_2 - LEVEL) {
         return None;
     }
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let heights: Vec<f64> = b
         .body
         .topology()
@@ -289,7 +289,7 @@ fn faces_tool(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> bool {
     if let Ok(Some([_, hi])) = b.body.face_normal_angle_interval(face, z) {
         return hi < std::f64::consts::FRAC_PI_2 - LEVEL;
     }
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let Some(p) = b
         .body
         .topology()
@@ -318,7 +318,7 @@ pub fn chamfer_edges(st: &ModelState, s: &Session, setup: &str, plane: Option<&P
             (c.angle - first.angle).abs() <= SAME_ANGLE && (l - low).abs() <= LEVEL_MM && (c.height - first.height).abs() <= LEVEL_MM
         })
     };
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let topology = b.body.topology();
     let (mut seen, mut queue, mut edges) = (vec![face], vec![face], Vec::new());
     while let Some(at) = queue.pop() {
@@ -360,7 +360,7 @@ pub fn hole_countersink(
 ) -> Option<ChamferFace> {
     let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
     let b = st.body(body)?;
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let mut beside: Vec<usize> = Vec::new();
     if let Some((faces, _)) = edge.and_then(|e| all.get(e)) {
         beside.extend(faces.iter().map(|g| *g as usize));
@@ -389,7 +389,7 @@ pub fn chamfer_of_edge(
     edge: usize,
 ) -> Option<(Vec<usize>, ChamferFace)> {
     let b = st.body(body)?;
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let (faces, _) = all.get(edge)?;
     faces.iter().find_map(|f| chamfer_edges(st, s, setup, plane, body, *f as usize).filter(|(edges, _)| edges.contains(&edge)))
 }
@@ -410,7 +410,7 @@ fn plane_of_face(st: &ModelState, setup: &Setup, face: &str, x_edge: Option<&str
     let x = match x_edge {
         Some(edge) => {
             let (eb, ei) = locate(st, &setup.part_bodies, edge, RefKind::Edge)?;
-            let all = eb.body.edge_faces_and_points();
+            let all = eb.edge_points();
             let pts: Vec<[f64; 3]> = all.get(ei).map(|(_, p)| p.iter().map(|q| wcs.point_in(arr(*q))).collect()).unwrap_or_default();
             let (Some(a), Some(e)) = (pts.first().copied(), pts.last().copied()) else {
                 return Err(format!("`{edge}`: the edge could not be read"));
