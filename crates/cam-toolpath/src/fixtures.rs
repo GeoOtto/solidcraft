@@ -34,6 +34,7 @@ use solidcraft_kernel_api::regions::Regions;
 
 use solidcraft_math::prelude::*;
 
+use crate::{Loop2, ToolpathError, Vec2};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::probe::Obstacle;
 
