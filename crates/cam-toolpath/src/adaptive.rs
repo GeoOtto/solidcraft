@@ -2226,6 +2226,21 @@ fn piece_plan_rounding<K: Regions>(
                 continue;
             }
         }
+        // Two sides of a front closing in by more than the tool's radius each meet with a rib
+        // standing between them the tool never cut (a 2 in face mill at a 1.5 in load left one
+        // .3 in wide the length of George's step part, 2026-12-24): again, no wider than the
+        // radius, where whatever the front closes over is within the tool's reach of the last.
+        if let Some(((next, chains), w, _)) = &built
+            && chains.is_empty()
+            && *w > r + TOL
+            && widest > r
+            && next.iter().map(area_of).sum::<f64>() > prev.iter().map(area_of).sum::<f64>() + POST_LEAST
+            && matches!(reached_the_wall(kernel, &piece, &prev, r, stop), Ok((Some(_), _)))
+        {
+            widest = r;
+            (rounder, met) = (was_rounder, was_met);
+            continue;
+        }
         widest = f64::INFINITY;
         // The kernel refusing every try ends the fronts here: what they left is reported as
         // unreached (George's rule: a toolpath with its problems named, not a refusal), unless

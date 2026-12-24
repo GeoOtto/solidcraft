@@ -1933,6 +1933,44 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
 }
 
+/// Two sides of a face closing in on its middle, each farther than the tool's radius: the middle
+/// is cut too, not left as a rib with no pass over it (George's step part, 2026-12-24: a 2 in face
+/// mill at a 1.5 in load left one the length of the part).
+#[test]
+fn a_face_at_a_load_past_the_radius_leaves_no_rib_down_its_middle() {
+    let (r, w) = (5.0, 80.0);
+    for load in [1.2, 1.5, 1.6] {
+        for h in [12.0, 14.0, 17.0, 20.0, 24.0, 30.0] {
+            let tc = vec![region(rect(-2.0 * r, -2.0 * r, w + 2.0 * r, h + 2.0 * r), vec![])];
+            let air = vec![region(rect(-2.0 * r, -2.0 * r, w + 2.0 * r, h + 2.0 * r), vec![rect(-r - 0.01, -r - 0.01, w + r + 0.01, h + r + 0.01)])];
+            let entry =
+                adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+            let (moves, found) = adaptive::clear_level_air(
+                &K,
+                adaptive::Area::ToolCentre(&tc),
+                Some(&[region(rect(0.0, 0.0, w, h), vec![])]),
+                Cutter { radius: r, centre_cutting: None, corner: 0.0 },
+                -1.0,
+                load * r,
+                &feeds(),
+                &entry,
+                adaptive::FrontStyle::Sharp,
+                Stop::NEVER,
+                &|_| {},
+                None,
+                Some(&air),
+            )
+            .unwrap();
+            let cuts = cut_points_at(&moves, -1.0, 0.25);
+            let left: Vec<Vec2> = (0..=w as usize)
+                .flat_map(|i| (0..=(2.0 * h) as usize).map(move |j| v(i as f64, j as f64 / 2.0)))
+                .filter(|q| !cuts.iter().any(|c| c.dist(*q) <= r + 0.05))
+                .collect();
+            assert!(left.is_empty(), "{h} wide at {load} of the radius: {} spots left, e.g. {:?}; {found:?}", left.len(), left[0]);
+        }
+    }
+}
+
 /// Both ways (George, 2026-12-23: "sometimes i will run them both ways"): the open passes of a step
 /// are cut climb and conventional in turn, so the tool goes back less; the same passes are cut, a
 /// pass along the wall still climbs, and a pass cut back is left and entered on its own cut floor.
