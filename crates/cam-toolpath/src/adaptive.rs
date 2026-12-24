@@ -850,7 +850,10 @@ fn piece_plan<K: Regions>(
     }
     let mut planned = match planned {
         Some(p) => p,
-        None => piece_plan_whole(kernel, piece, r, ae, radii, style, stop, reached, air)?,
+        None => {
+            let p = piece_plan_whole(kernel, piece, r, ae, radii, style, stop, reached, air)?;
+            if style == FrontStyle::Sharp { from_one_side(kernel, p, r, ae, radii, stop)? } else { p }
+        }
     };
     if style == FrontStyle::Sharp {
         let walls = boundary_segs(std::slice::from_ref(&planned.region));
@@ -862,6 +865,53 @@ fn piece_plan<K: Regions>(
         }
     }
     Ok(planned)
+}
+
+/// The passes from one patch of air are taken only at this share of the length of those from all of
+/// them, or less: about as long, the ones from all have shorter ways between.
+const ONE_SIDE_LEAST: f64 = 0.9;
+
+/// Passes no longer than this many times the shortest there could be (the stock's area over the
+/// side load) are not worth planning again from one patch of air: those from one came out at 1.0 to
+/// 1.2 of it, and those they were better than at 1.7 to 2.1 (2026-12-24).
+const ONE_SIDE_WORTH: f64 = 1.3;
+
+/// `planned`, whose passes grow from several patches of air at once, or the passes that grow from the
+/// largest of them alone where those are shorter. Growing from all, every pass is as narrow as the
+/// one that must be narrowest (round a small hole, each circle wider than the last), and the
+/// tool goes to and fro between them: a block faced off over a part with a hole cut before it
+/// took 167 in and 9 starts for 47 in of stock (George's part 9, 2026-12-24).
+fn from_one_side<K: Regions>(kernel: &K, planned: Piece, r: f64, ae: f64, radii: &[f64], stop: Stop) -> Result<Piece, ToolpathError> {
+    let Some(seed) = planned.seed.as_deref().filter(|s| s.len() > 1) else { return Ok(planned) };
+    let stock = area_of(&planned.region) - seed.iter().map(area_of).sum::<f64>();
+    let length = way_length(&planned, r, ae);
+    if length <= ONE_SIDE_WORTH * stock / ae {
+        return Ok(planned);
+    }
+    let Some(widest) = seed.iter().max_by(|a, b| area_of(a).total_cmp(&area_of(b))) else { return Ok(planned) };
+    let sound = |p: &Piece| p.unreached.is_none() && p.fronts.iter().all(|f| f.post.is_none());
+    let one = match piece_plan_whole(kernel, planned.region.clone(), r, ae, radii, FrontStyle::Sharp, stop, &|_| {}, Some(std::slice::from_ref(widest))) {
+        Ok(p) if p.seed.is_some() && (sound(&p) || !sound(&planned)) => p,
+        Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(planned),
+        Err(e) => return Err(e),
+    };
+    Ok(if way_length(&one, r, ae) < ONE_SIDE_LEAST * length { one } else { planned })
+}
+
+/// The length of `p`'s passes (mm), each start away from where the last pass ended as long as it
+/// takes ([`RING_STRETCH`]).
+fn way_length(p: &Piece, r: f64, ae: f64) -> f64 {
+    let mut at = p.centre;
+    let mut sum = 0.0;
+    for c in p.fronts.iter().flat_map(|f| &f.chains).chain(&p.ring) {
+        let (Some(a), Some(b)) = (c.segs.first(), c.segs.last()) else { continue };
+        if a.start().dist(at) > BESIDE_STEPOVERS * ae {
+            sum += RING_STRETCH * 2.0 * r;
+        }
+        sum += c.segs.iter().map(|s| s.length()).sum::<f64>();
+        at = b.end();
+    }
+    sum
 }
 
 /// `segs` with each sharp turn towards the cleared floor (to the left: a front's region lies on
