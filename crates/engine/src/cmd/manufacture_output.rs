@@ -1158,6 +1158,26 @@ pub(crate) fn op_number(setup: &Setup, job: &JobContext) -> Option<u32> {
     setup.op_number.or_else(|| sheet::op_number_in(&setup.name)).or(job.op_number)
 }
 
+/// The op number of the shop's main machining op, where a design's setups start (George, 2026-12-24:
+/// "the main machining op always starts at 50, but occasionally we'll start at 40 for like a
+/// pre-squaring or like dovetailing a piece").
+const MAIN_OP: u32 = 50;
+
+/// The op number a new setup starts with. The first is the op the Work Order was opened on, else
+/// the first op it plans a machine for, else [`MAIN_OP`]. The next is the Work Order's next planned
+/// op, else the next ten after the last setup's (40, 50, 60), never one a setup has already.
+pub fn next_op_number(s: &Session) -> u32 {
+    let own = |setup: &Setup| setup.op_number.or_else(|| sheet::op_number_in(&setup.name));
+    let used: Vec<u32> = s.doc.manufacture.setups.iter().filter_map(own).collect();
+    let mut planned: Vec<u32> = s.cam_job.machines.iter().filter_map(|machine| machine.op).collect();
+    planned.sort_unstable();
+    let Some(&last) = used.last() else {
+        return s.cam_job.op_number.or(planned.first().copied()).unwrap_or(MAIN_OP);
+    };
+    let tens = (1..).map_while(|n| (last / 10).checked_add(n)?.checked_mul(10));
+    planned.into_iter().filter(|op| *op > last).chain(tens).find(|op| !used.contains(op)).unwrap_or(MAIN_OP)
+}
+
 /// The folder in the job's sheet folder for programs of a setup with no op number, beside the
 /// `OP<n>` ones.
 const NO_OP_FOLDER: &str = "No op number";

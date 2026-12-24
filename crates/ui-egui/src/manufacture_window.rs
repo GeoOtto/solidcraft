@@ -242,10 +242,9 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
     open(app);
     match id {
         "cam.setup.create" | "cam.setup.from_template" => {
-            let n = app.session.doc.manufacture.setups.len();
             let p = program(app);
             let shop = setup_defaults(app);
-            let mut form = new_setup_form(app, &p, n).seeded(&app.session.doc, shop);
+            let mut form = new_setup_form(app, &p).seeded(&app.session.doc, shop);
             if id == "cam.setup.from_template" {
                 form.template = crate::manufacture_templates::TemplateChoice::starting(crate::manufacture_templates::Start::First);
             }
@@ -669,7 +668,7 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
     (bodies, setups)
 }
 
-pub(crate) fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
+pub(crate) fn new_setup_form(app: &SolveApp, program: &Value) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, None);
     // A fixture that is a component of the design is never taken for the part.
     let fixtures = solidcraft_engine::cmd::manufacture_fixture_piece::fixture_piece_bodies(&app.session);
@@ -679,7 +678,7 @@ pub(crate) fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> Setup
         editing: None,
         shop_reach: Default::default(),
         name: String::new(),
-        op_number: if n == 0 { "10".into() } else { format!("{}", (n + 1) * 10) },
+        op_number: solidcraft_engine::cmd::manufacture_output::next_op_number(&app.session).to_string(),
         offset: "G54".into(),
         offset_place: String::new(),
         offset_place_was: String::new(),

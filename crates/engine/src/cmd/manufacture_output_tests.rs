@@ -576,6 +576,41 @@ fn a_setup_with_nothing_to_cut_is_not_posted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// George, 2026-12-24: the main machining op always starts at 50, sometimes a pre-op at 40.
+#[test]
+fn a_new_setup_starts_at_op_50_and_goes_on_from_the_last_one() {
+    let mut s = Session::default();
+    s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let add = |s: &mut Session, params: Value| s.execute("cam.setup.create", &params).unwrap();
+    assert_eq!(next_op_number(&s), 50);
+    add(&mut s, json!({"op_number": 40}));
+    assert_eq!(next_op_number(&s), 50, "after a pre-op comes the main op");
+    add(&mut s, json!({"op_number": 50}));
+    assert_eq!(next_op_number(&s), 60);
+    // A number typed in between goes on at the next ten, and one in the name counts too.
+    add(&mut s, json!({"name": "OP65 back"}));
+    assert_eq!(next_op_number(&s), 70);
+    // A pre-op made last does not give the main op's number twice.
+    add(&mut s, json!({"op_number": 45}));
+    assert_eq!(next_op_number(&s), 60);
+}
+
+/// With a Work Order loaded its own op numbers come first.
+#[test]
+fn a_new_setup_takes_the_work_orders_op_numbers() {
+    let mut s = Session::default();
+    s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let plan = |op: u32| solidcraft_cam_sheet::PlannedMachine { op: Some(op), resource: "VF-2SS".into() };
+    s.cam_job.machines = vec![plan(75), plan(40), plan(50)];
+    assert_eq!(next_op_number(&s), 40);
+    s.cam_job.op_number = Some(50);
+    assert_eq!(next_op_number(&s), 50, "the op the Work Order was opened on");
+    s.execute("cam.setup.create", &json!({"op_number": 50})).unwrap();
+    assert_eq!(next_op_number(&s), 75);
+    s.execute("cam.setup.create", &json!({"op_number": 75})).unwrap();
+    assert_eq!(next_op_number(&s), 80);
+}
+
 #[test]
 fn the_op_number_comes_from_the_setup_then_its_name_then_the_job() {
     let (s, setup, _) = session_with_setup("Op50 finish");
