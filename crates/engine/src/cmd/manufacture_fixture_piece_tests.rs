@@ -239,3 +239,31 @@ fn a_fixture_from_the_library_stays_drawn_from_it() {
     let setup = create(&mut s, &[plate("p", &def, 300.0)]);
     assert!(uses(&s, &setup)[0].piece.is_none());
 }
+
+#[test]
+fn each_setup_has_its_own_plate_and_a_change_to_one_is_not_the_others() {
+    let (dir, mut s, def) = job();
+    let first = create(&mut s, &[plate("p", &def, 300.0)]);
+    let second = create(&mut s, &[plate("p", &def, 300.0)]);
+    let full = volume(&checked(&s, &first, Some(dir.path())).0);
+    let id = component(&s, &first);
+    assert_ne!(component(&s, &second), id);
+    cut_a_corner(&mut s, id);
+    assert!((full - volume(&checked(&s, &first, Some(dir.path())).0) - IN * IN * IN).abs() < 1e-3);
+    let (other, now) = checked(&s, &second, Some(dir.path()));
+    assert!((volume(&other) - full).abs() < 1e-6);
+    assert!(!now.findings.iter().any(|f| matches!(f, SetupFinding::PieceEdited { .. })), "{:?}", now.findings);
+}
+
+#[test]
+fn a_plate_in_a_rolled_back_timeline_is_not_checked_until_it_is_rolled_on() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    s.doc_mut().marker = Some(1);
+    s.refresh();
+    let (solids, _) = checked(&s, &setup, Some(dir.path()));
+    assert!(solids.solids.is_empty() && solids.unchecked[0].reason.contains("rolled back"), "{:?}", solids.unchecked);
+    s.doc_mut().marker = None;
+    s.refresh();
+    assert!(checked(&s, &setup, Some(dir.path())).0.unchecked.is_empty());
+}
