@@ -234,6 +234,7 @@ mod manufacture_height_view;
 pub mod manufacture_inspect;
 mod manufacture_joint_make;
 mod manufacture_label_icons;
+pub mod manufacture_job;
 mod manufacture_live;
 pub mod manufacture_manual_form;
 pub mod manufacture_material;
@@ -1168,6 +1169,8 @@ pub struct SolveApp {
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
     /// The Manufacture window's last Simulate or Post answer.
     pub(crate) manufacture_actions: manufacture_actions::State,
+    /// Open Work Order, Open Job and Name Setups (`manufacture_job`).
+    pub(crate) manufacture_job: manufacture_job::State,
     /// The docked Tools panel's state, once opened.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
@@ -1719,6 +1722,7 @@ impl SolveApp {
             design_report: None,
             manufacture: None,
             manufacture_actions: Default::default(),
+            manufacture_job: Default::default(),
             manufacture_tools: None,
             bom: None,
             material_card_review: None,
@@ -4156,6 +4160,9 @@ impl SolveApp {
         }
         if id == "document.inspect" {
             design_report::open(self);
+            return;
+        }
+        if manufacture_job::start(self, id) {
             return;
         }
         if id == "ui.key_tips" {
@@ -6744,6 +6751,7 @@ impl SolveApp {
         frame_watch::step(self, "panels and dialogs");
         manufacture_window::show(self, ui.ctx());
         manufacture_warnings::show(self, ui.ctx());
+        manufacture_job::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
