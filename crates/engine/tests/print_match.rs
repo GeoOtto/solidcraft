@@ -2593,7 +2593,7 @@ fn a_counterbores_diameter_is_accepted_as_a_dimension() {
     run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 50, "base": [30, 20, 0], "axis": [0, 0, 1], "operation": "cut"}));
     run(&mut s, "solid.cylinder", json!({"radius": 10, "height": 18, "base": [30, 20, 32], "axis": [0, 0, 1], "operation": "cut"}));
     let params = json!({
-        "callouts": [{"number": 1, "page": 1, "kind": "dimension", "diameter_sign": true, "value": 20.0, "places": 1, "deviations": [0.1, -0.1], "lines": ["\u{00D8}20.0"]}],
+        "callouts": [{"number": 1, "page": 1, "kind": "hole", "diameter_sign": true, "value": 20.0, "places": 1, "deviations": [0.1, -0.1], "lines": ["\u{00D8}20.0"]}],
         "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
         "part": {"number": "2-99994"},
         "print": {"file": "2-99994.pdf"},
