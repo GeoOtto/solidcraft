@@ -83,6 +83,35 @@ impl SheetUnits {
         };
         format!("{first} [{}]", one(other))
     }
+
+    /// `text` with the first unit's lengths alone, each length [`SheetUnits::write`] put after one
+    /// in brackets left out: the screen's lines, where the sheet's have both. Any other bracket
+    /// (a name's) stays.
+    #[must_use]
+    pub fn first_alone(self, text: &str) -> String {
+        if !self.dual {
+            return text.to_string();
+        }
+        let other: &[&str] = match self.first {
+            DisplayUnits::Inches => &["mm", "cm³", "mm³"],
+            DisplayUnits::Millimetres => &["\"", "in", "in³"],
+        };
+        let is_other = |inner: &str| other.iter().any(|u| inner.strip_suffix(u).is_some_and(|n| n.trim_end().parse::<f64>().is_ok()));
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once(" [") {
+            out.push_str(before);
+            rest = match after.split_once(']') {
+                Some((inner, tail)) if is_other(inner) => tail,
+                _ => {
+                    out.push_str(" [");
+                    after
+                }
+            };
+        }
+        out.push_str(rest);
+        out
+    }
 }
 
 fn dual_by_default() -> bool {

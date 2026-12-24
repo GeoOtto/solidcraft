@@ -203,6 +203,27 @@ struct PartIssues {
     unchecked: Vec<String>,
 }
 
+/// `out` as a command answers it: its lines are read on the screen, so their lengths are in the
+/// design's unit alone (George: the shop works in inches only). The setup sheet's, written from the
+/// same lines, keep both.
+fn on_screen(cmd: &str, out: impl serde::Serialize, units: SheetUnits) -> Result<Value> {
+    fn alone(v: &mut Value, units: SheetUnits, said: bool) {
+        match v {
+            Value::String(line) if said => *line = units.first_alone(line),
+            Value::Array(all) => all.iter_mut().for_each(|v| alone(v, units, said)),
+            Value::Object(all) => {
+                for (key, v) in all.iter_mut() {
+                    alone(v, units, matches!(key.as_str(), "alerts" | "unchecked" | "warnings" | "message" | "why"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(out).map_err(|e| bad(cmd, e.to_string()))?;
+    alone(&mut value, units, false);
+    Ok(value)
+}
+
 /// The one line that says what a setup's probe operations were and were not checked against:
 /// Generate looks at the part and the fixture bodies (`cam_toolpath::probe`) and names each
 /// library fixture in red. None when the setup has no probe operation.
@@ -806,7 +827,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
     out.issues.splice(0..0, hits);
     out.warnings.extend(notes);
-    serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+    on_screen(CMD, out, units)
 }
 
 /// The setup's op number: its own, else `OP<n>` in its name, else the job's.
@@ -1065,7 +1086,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             warnings,
             ..PostResult::default()
         };
-        return serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
+        return on_screen(CMD, out, units);
     }
     // The first program is the file asked for; a hand-loaded tool's own program goes beside it,
     // named with its program number.
@@ -1156,7 +1177,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked,
         alerts,
     };
-    serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+    on_screen(CMD, out, units)
 }
 
 fn job_value(job: &JobContext) -> Value {

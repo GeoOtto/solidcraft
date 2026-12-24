@@ -805,6 +805,17 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
     assert!(posted["alerts"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().starts_with("a tool meets the part")), "{posted}");
     let sheet = std::fs::read_to_string(dir.join("Setup sheet").join("OP10.sheet.json")).unwrap();
     assert!(sheet.contains("WARNING: a tool meets the part"), "the sheet says it: {sheet}");
+    // On the screen in the design's unit alone; the sheet's same line has the other one too.
+    let line = |of: &Value, what: &str| {
+        let all = of.as_array().unwrap().iter().filter_map(Value::as_str);
+        all.filter(|w| w.contains(what)).map(str::to_string).next().unwrap_or_default()
+    };
+    let what = "the tool cuts into the part";
+    let read: Value = serde_json::from_str(&sheet).unwrap();
+    let (shown, printed) = (line(&posted["alerts"], what), line(&read["warnings"], what));
+    assert!(shown.contains("mm deep") && !shown.contains('['), "{shown}");
+    assert!(printed.contains(" in] deep"), "{printed}");
+    assert!(!posted["part_hits"][0]["message"].as_str().unwrap().contains('['), "{posted}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

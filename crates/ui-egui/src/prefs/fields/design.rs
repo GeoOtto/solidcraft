@@ -28,7 +28,7 @@ macro_rules! design_preferences {
             designs_folder: String = String::new(), PAGE_DESIGN;
             /// A model dimension (PMI) also says its size in the other unit, as a shop print does:
             /// `2.387 [60.62]` in an inch design (George, 2026-12-21: "id like to always show dual
-            /// dims"), and so do the setup sheet and a post's red lines. On by default, built-in designs too; off: the design unit alone, as before.
+            /// dims"), and so does the setup sheet. On by default, built-in designs too; off: the design unit alone, as before.
             dimension_dual_units: bool = true, PAGE_DESIGN => check_id_help("prefs.dimension_dual_units", "prefs.dimension_dual_units_help");
             /// A double-click on a component, in the browser or on its face in the view, opens a linked
             /// one's design with the assembly around it (`edit_in_place`) and activates any other. Off:
