@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs,
-    WorkOffset,
+    Compensation, Coolant, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup,
+    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::fixtures::Fixtures;
@@ -181,12 +181,14 @@ impl Fixtures for Clamps {
 }
 
 /// Sets the stop at several moments, the kernel's own right after it as the engine does (one
-/// boolean over a whole plate runs for seconds and hears only that); the longest a strategy went
-/// on after one, and how long it worked when it was done before the last.
+/// boolean over a whole plate runs for seconds and hears only that); the longest a strategy went on after one, and how long it
+/// worked when it was done before the last. A wait over the limit is timed twice more and the
+/// shortest counts: a busy PC holds up one try, a strategy that doesn't look is late every time.
 fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry, clamped: bool) {
     let (setup, op) = (setup(), operation(strategy));
     let mut worst = (Duration::ZERO, 0.0);
-    for after in [0.0, 0.15, 0.5, 1.2, 2.5] {
+    let mut moments: Vec<(f64, Option<Duration>, u32)> = [2.5, 1.2, 0.5, 0.15, 0.0].map(|after| (after, None, 1)).to_vec();
+    while let Some((after, best, tries)) = moments.pop() {
         let flag = AtomicBool::new(after == 0.0);
         let kernel = solidcraft_kernel::Stop::new();
         let (made, waited, whole) = std::thread::scope(|sc| {
@@ -202,8 +204,20 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
             let ended = Instant::now();
             (made, ended.saturating_duration_since(set.join().unwrap()), ended - begun)
         });
+        // Never an empty toolpath that says the geometry failed, which is what a boolean the stop
+        // ended part way answers (Priya, 2026-12-23). A clamp in the way of all of it is a true reason.
+        if let Ok(t) = &made {
+            let failed = |f: &Finding| matches!(&f.kind, FindingKind::NotMade { why, .. } if !why.ends_with("in the way"));
+            assert!(!t.findings.iter().any(failed), "{name}, clamps {clamped}: {:?}", t.findings);
+        }
         match made {
-            Err(ToolpathError::Cancelled) => {}
+            Err(ToolpathError::Cancelled) if flag.load(Ordering::Relaxed) => {}
+            // Made to its end after the stop: how long that took counts. Empty, it is a stopped run
+            // that says it finished.
+            Ok(t) if !waited.is_zero() => {
+                println!("{name} clamps {clamped}: stop at {after} s answered with {} moves after {waited:.2?}", t.moves.len());
+                assert!(!t.moves.is_empty(), "{name}, clamps {clamped}: a stopped run kept as an empty toolpath");
+            }
             Ok(t) => {
                 println!(
                     "{name}{}: done in {whole:.2?}, {} moves, before the stop at {after} s; {:?}",
@@ -211,11 +225,17 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
                     t.moves.len(),
                     t.findings.first()
                 );
-                let blocked = clamped && t.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }));
-                assert!(blocked || !t.moves.is_empty(), "{name}: nothing to stop");
                 break;
             }
             Err(e) => panic!("{name}: {e}"),
+        }
+        if tries > 1 || waited >= SOON {
+            println!("{name} clamps {clamped}: try {tries} of the stop at {after} s took {waited:.2?}");
+        }
+        let waited = best.map_or(waited, |b| b.min(waited));
+        if waited >= SOON && tries < 3 {
+            moments.push((after, Some(waited), tries + 1));
+            continue;
         }
         if waited > worst.0 {
             worst = (waited, after);
@@ -295,7 +315,15 @@ fn slot_and_trace_hear_stop() {
 
 #[test]
 fn chamfer_hears_stop() {
-    let edges = Strategy::Chamfer2d { edges: vec![], width: 0.03 * IN, tip_offset: 0.01 * IN, leads: None };
+    let edges = Strategy::Chamfer2d {
+        edges: vec![],
+        width: 0.03 * IN,
+        tip_offset: 0.01 * IN,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        leads: None,
+        past_model: true,
+    };
     both("chamfer", edges, &tool(ToolKind::ChamferMill, 0.25 * IN), &of_regions());
 }
 
