@@ -81,9 +81,11 @@ pub(crate) struct Cube {
 impl Cube {
     /// The largest cube about `p` whose middle lies on `p`'s side, no face being nearer to `p`
     /// than `room`: its middle is at most half of `room` away. `None` where even the smallest is
-    /// too large. It is the same cube for every point and in every order asked, so a check says
+    /// too large, or its second and third ask would be moved no further than faces may stand apart
+    /// at their edges (`tolerance`, as [`step_in`]): one middle answers for many points, so all
+    /// three must count. It is the same cube for every point and in every order asked, so a check says
     /// the same on any number of cores.
-    pub(crate) fn about(p: Vec3, room: f64) -> Option<Cube> {
+    pub(crate) fn about(p: Vec3, room: f64, tolerance: f64) -> Option<Cube> {
         let level = (CUBES.0..=CUBES.1).rev().find(|&l| side_of(l) * 3.0_f64.sqrt() <= room)?;
         let at = [p.x, p.y, p.z].map(|x| (x / side_of(level)).floor());
         // Past any part, and past what an i32 holds exactly.
@@ -91,7 +93,8 @@ impl Cube {
             return None;
         }
         #[allow(clippy::cast_possible_truncation)]
-        Some(Cube { level, at: at.map(|x| x as i32) })
+        let cube = Cube { level, at: at.map(|x| x as i32) };
+        (cube.step() > tolerance).then_some(cube)
     }
 
     pub(crate) fn middle(self) -> Vec3 {
@@ -204,7 +207,7 @@ mod tests {
         for k in 0..20_000_u32 {
             let x = |a: f64| (f64::from(k) * a).sin() * 40.0;
             let (p, room) = (Vec3::new(x(0.71), x(1.37), x(2.11)), 0.4 + f64::from(k % 400) * 0.05);
-            let Some(cube) = Cube::about(p, room) else {
+            let Some(cube) = Cube::about(p, room, 0.01) else {
                 assert!(room < 0.25 * 3.0_f64.sqrt(), "{room}");
                 continue;
             };
@@ -214,10 +217,13 @@ mod tests {
             assert!(to + cube.step() < room, "{to} and {} of {room}", cube.step());
             assert!(cube.step() >= FURTHEST_SOLVED, "past a wrong line");
             // Another point of the cube with as much room asks the same one.
-            assert_eq!(Cube::about(cube.middle(), room), Some(cube));
+            assert_eq!(Cube::about(cube.middle(), room, 0.01), Some(cube));
         }
         assert_eq!(seen.len(), 6, "{seen:?}");
-        assert_eq!((Cube::about(Vec3::ZERO, f64::NAN), Cube::about(Vec3::new(1e300, 0.0, 0.0), 9.0)), (None, None));
+        assert_eq!((Cube::about(Vec3::ZERO, f64::NAN, 0.01), Cube::about(Vec3::new(1e300, 0.0, 0.0), 9.0, 0.01)), (None, None));
+        // On a loose body the smallest cube's other two asks would not get past a gap at an edge.
+        let level = |room: f64, tolerance: f64| Cube::about(Vec3::ZERO, room, tolerance).map(|c| c.level);
+        assert_eq!((level(0.5, 0.09), level(0.5, 0.1), level(0.9, 0.1), level(0.9, 0.2)), (Some(-2), None, Some(-1), None));
     }
 
     #[test]

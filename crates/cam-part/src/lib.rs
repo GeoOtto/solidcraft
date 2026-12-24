@@ -553,7 +553,7 @@ impl PartSolid {
         let bounds: Vec<f64> = points.iter().map(|&p| self.beyond(m, p)).collect();
         let on_a_loose_line = |p: Vec3| doubt.loose.iter().any(|l| l.holds(p));
         let cubes: Vec<Option<sides::Cube>> =
-            points.iter().zip(&bounds).map(|(&p, &room)| sides::Cube::about(p, room).filter(|_| !on_a_loose_line(p))).collect();
+            points.iter().zip(&bounds).map(|(&p, &room)| sides::Cube::about(p, room, m.tolerance).filter(|_| !on_a_loose_line(p))).collect();
         let mut told: Vec<Option<PointClass>> = self.by_cubes(doubt, body, &cubes)?;
         let left: Vec<usize> = (0..points.len()).filter(|&i| told.get(i).is_some_and(Option::is_none)).collect();
         if !left.is_empty() {
