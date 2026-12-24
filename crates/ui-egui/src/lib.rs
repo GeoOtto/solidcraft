@@ -219,6 +219,7 @@ pub mod manufacture_actions;
 mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
+mod manufacture_figure_words;
 mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;

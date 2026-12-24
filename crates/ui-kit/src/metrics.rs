@@ -97,10 +97,10 @@ pub(super) fn note_row_need(ui: &Ui, width: f32) {
     }
 }
 
-/// [`note_row_need`] for a row whose label column has to be `label` wide. A label longer than the
-/// widest column any row gets is cut at every width, so it asks for no more than that.
+/// [`note_row_need`] for a row whose label column has to be `label` wide: half the row, and a
+/// picture's room.
 fn note_label_need(ui: &Ui, label: f32) {
-    note_row_need(ui, label.min(Tokens::get().form_label_width * LABEL_COLUMN_MAX) * 2.0);
+    note_row_need(ui, label * 2.0);
 }
 
 /// Allocate exactly one control-height row. Long labels elide; controls cannot widen the card.
@@ -143,9 +143,17 @@ pub(super) fn label_column(ui: &Ui, text: &str, row_width: f32) -> f32 {
         None => natural,
     };
     let grow = ui.stack().iter().find_map(|node| node.tags().get_downcast::<egui::Id>(super::layout::GROW_LABEL)).copied();
+    let measured = ui.stack().iter().any(|node| node.tags().contains(super::layout::ROWS_MEASURED));
     let column = |widest: f32| {
         let needed = widest + t.space_4;
-        if grow.is_some() { needed.max(base).min(row_width * 0.7) } else { needed.clamp(base, base * LABEL_COLUMN_MAX).min(row_width * 0.5) }
+        if measured {
+            // The form gives these rows the width their labels need, so no label stops at the cap.
+            needed.max(base).min(row_width * 0.5)
+        } else if grow.is_some() {
+            needed.max(base).min(row_width * 0.7)
+        } else {
+            needed.clamp(base, base * LABEL_COLUMN_MAX).min(row_width * 0.5)
+        }
     };
     // #32529: this label widens the column, but the rows above it are already laid out with
     // the narrower one (a new window's first frame: Move's Object, Selection and Move Type
