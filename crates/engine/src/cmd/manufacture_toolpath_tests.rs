@@ -1835,15 +1835,59 @@ fn a_slab_a_hair_thick_is_still_read_clear_of_its_flat_faces() {
     assert!(pad.regions.iter().all(|r| Solidcore.regions_overlap(&off, r, 1e-9) == Some(false)));
 }
 
+/// A slice nearer a flat face than a STEP's stated uncertainty is read clear of it: the kernel gives
+/// that face's edges with the slice's, and a floor inside a ledge .005 up came back solid with the
+/// ledge open (Fusion comparison part 9's counterbore, 2026-12-24).
+#[test]
+fn a_slice_just_under_a_ledge_reads_the_floor_inside_it_open() {
+    use solidcraft_kernel_api::{BoolOp, Vec3};
+    let mut b = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 40.0, 20.0)).unwrap();
+    // The floor, the ledge round it, and a shelf at each side of the part.
+    let cuts = [
+        ([10.0, 10.0, 10.0], [30.0, 30.0]),
+        ([9.0, 9.0, 10.05], [31.0, 31.0]),
+        ([-1.0, -1.0, 10.1], [3.0, 41.0]),
+        ([37.0, -1.0, 10.112], [41.0, 41.0]),
+    ];
+    for (lo, hi) in cuts {
+        let hole = solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], 25.0)).unwrap();
+        b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
+    }
+    let part = through_step(&b, 0.01);
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let solid = |z: f64, x: f64| {
+        let dot = [(x, 20.0), (x + 0.1, 20.0), (x + 0.1, 20.1), (x, 20.1)].map(|(x, y)| Vec2::new(x, y));
+        let dot = Region2 { outer: Loop2::polygon(&dot), holes: vec![] };
+        section_clear(&frame, &part, &[z]).unwrap().iter().any(|r| Solidcore.regions_overlap(&dot, r, 1e-9) == Some(true))
+    };
+    // Just over the floor and just under and over the first ledge: the floor open, the wall solid.
+    for (z, ledge) in [(10.004, true), (10.045, true), (10.054, false)] {
+        assert_eq!((solid(z, 20.0), solid(z, 9.5), solid(z, 5.0)), (false, ledge, true), "at {z}");
+    }
+    // Between the two shelves, .012 apart, no height is clear of both.
+    assert!(section_clear(&frame, &part, &[10.103, 10.106, 10.109]).unwrap_err().contains("could not be read"));
+}
+
 /// A contour whose open sides can't be read is still made, and says so (Fusion comparison parts 7
-/// and 9, 2026-12-23: the whole operation was lost). A 20 x 20 floor at Z10, with ledges round it
-/// .005 above each of the three heights the read is tried at, in a part whose STEP states .01.
+/// and 9, 2026-12-23: the whole operation was lost). A 20 x 20 floor at Z10.
+/// Two shelves .012 apart about each of the three heights the read is tried at, in a part whose STEP
+/// states .01: no height there is clear of both (`clear_of_flats`).
 #[test]
 fn a_contour_whose_open_sides_cannot_be_read_is_made_and_said() {
     use solidcraft_kernel_api::{BoolOp, Vec3};
     let mut b = solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 40.0, 20.0)).unwrap();
-    for (out, from) in [(0.0, 10.0), (1.0, 10.025), (2.0, 10.065), (3.0, 10.205)] {
-        let hole = solidcraft_kernel::box_solid(Vec3::new(10.0 - out, 10.0 - out, from), Vec3::new(30.0 + out, 30.0 + out, 25.0)).unwrap();
+    let shelf = |x: f64, y: f64, z: f64| ([x, y, z], [x + 4.0, y + 6.0]);
+    let cuts = [
+        ([10.0, 10.0, 10.0], [30.0, 30.0]),
+        shelf(-1.0, 2.0, 10.014),
+        shelf(37.0, 2.0, 10.026),
+        shelf(-1.0, 17.0, 10.054),
+        shelf(37.0, 17.0, 10.066),
+        shelf(-1.0, 32.0, 10.194),
+        shelf(37.0, 32.0, 10.206),
+    ];
+    for (lo, hi) in cuts {
+        let hole = solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], 25.0)).unwrap();
         b = solidcraft_kernel::boolean(&b, &hole, BoolOp::Cut).unwrap().unwrap();
     }
     let path = std::env::temp_dir().join(format!("solidcraft-open-sides-{}.step", std::process::id()));
@@ -1854,7 +1898,7 @@ fn a_contour_whose_open_sides_cannot_be_read_is_made_and_said() {
     let st = s.world_state().unwrap();
     let part = &st.bodies[0];
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    assert!(section_clear(&frame, part, &[10.02, 10.06, 10.2]).unwrap_err().contains("does not close"));
+    assert!(section_clear(&frame, part, &[10.02, 10.06, 10.2]).unwrap_err().contains("could not be read"));
     let names = solidcraft_doc::naming::edge_names(part);
     let on = |p: &solidcraft_kernel_api::Vec3| (p.y - 10.0).abs() < 1e-6 && (p.z - 10.0).abs() < 1e-6;
     let edge = part.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the floor's front edge");
@@ -1914,7 +1958,7 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     let part = plate_from_step(0.01);
     assert!((part.body.tolerance() - 0.01).abs() < 1e-12, "{}", part.body.tolerance());
     // The cause, as the kernel stands: refused 0.001 up, read 0.02 up. `section_clear` reads the
-    // lower one too, its curves' ends joined a little further apart.
+    // lower one too, clear of the face.
     let refused = resolve::section_regions(&Solidcore, &part.body, &frame.plane_at(0.001).unwrap());
     assert!(refused.unwrap_err().to_string().contains("does not close"));
     assert!(section_clear(&frame, &part, &[0.001]).is_ok());
