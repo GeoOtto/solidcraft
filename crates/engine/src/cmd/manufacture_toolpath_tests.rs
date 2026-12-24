@@ -630,7 +630,15 @@ fn from_outside_carried_or_body_stock_is_cleared_round_the_part_and_the_picked_f
         for w in moves.windows(2) {
             let (a, b) = (w[0].to, w[1].to);
             for k in 0..=20 {
-                let [x, y, z] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f64::from(k) / 20.0);
+                let t = f64::from(k) / 20.0;
+                let [mut x, mut y, z] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+                // On the arc itself, not its chord.
+                if let MoveKind::Arc { center: c, ccw, .. } = w[1].kind {
+                    let (from, to) = ((a[1] - c[1]).det_atan2(a[0] - c[0]), (b[1] - c[1]).det_atan2(b[0] - c[0]));
+                    let turn = if ccw { (to - from).rem_euclid(std::f64::consts::TAU) } else { -(from - to).rem_euclid(std::f64::consts::TAU) };
+                    let r = (a[0] - c[0]).det_hypot(a[1] - c[1]);
+                    (x, y) = (c[0] + r * (from + t * turn).det_cos(), c[1] + r * (from + t * turn).det_sin());
+                }
                 let off = (-x).max(x - 60.0).max(0.0).det_hypot((-y).max(y - 40.0).max(0.0));
                 assert!(z > 20.0 - 1e-9 || off > 5.0 - 0.02, "{stock}: {:?} to {:?}", w[0], w[1]);
             }
