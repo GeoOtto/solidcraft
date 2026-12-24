@@ -4676,7 +4676,7 @@ impl<T> Default for PartRead<T> {
 }
 
 /// The session, its revision, the tool, and what of the operation a read goes by.
-type ReadKey = (u64, u64, String, Value);
+pub(crate) type ReadKey = (u64, u64, String, Value);
 
 /// A read of the part on a worker thread; stopped when nobody waits for it any more.
 #[derive(Debug)]
@@ -4714,6 +4714,11 @@ where
 }
 
 impl<T: Clone + Send + Sync + 'static> PartRead<T> {
+    /// Whether the read for `key` has ended, with an answer or without one.
+    pub(crate) fn settled(&self, key: &ReadKey) -> bool {
+        self.built_from.as_ref() == Some(key)
+    }
+
     /// Nothing to read: no answer, and the one being read is stopped.
     fn clear(&mut self) {
         self.read = None;
@@ -4727,7 +4732,7 @@ impl<T: Clone + Send + Sync + 'static> PartRead<T> {
     /// part never holds the form up, else at once. `begin` takes what is read off the design. No
     /// answer while there is none for the values as they are now, never one of others (Verify
     /// Vera, 2026-12-23).
-    fn follow<J>(&mut self, ctx: Option<&egui::Context>, key: ReadKey, begin: impl FnOnce() -> Option<J>)
+    pub(crate) fn follow<J>(&mut self, ctx: Option<&egui::Context>, key: ReadKey, begin: impl FnOnce() -> Option<J>)
     where
         J: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
     {

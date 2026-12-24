@@ -4,16 +4,22 @@
 //! behind them. The stock always covers the part, so the form asks which is meant first.
 //!
 //! The engine works out what a click meets, what each pick's face looks like now and why one can't
-//! be probed (`manufacture_probe_picks`); nothing here measures the model.
+//! be probed (`manufacture_probe_picks`); nothing here measures the model. A fixture's model may
+//! have to come from the shop drive, so what needs one is read beside the window: the last answer
+//! is drawn until the new one is there, and clicks on a fixture are taken in turn (Gus, 2026-12-24).
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::Stroke;
-use solidcraft_engine::cmd::manufacture_probe_picks::{ProbeOn, pick_outlines, probe_pick, stock_edges};
+use solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed;
+use solidcraft_engine::cmd::manufacture_probe_picks::{ProbeOn, begin_probe_look, probe_pick};
 use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::{Probe, Setup, Stock, ZeroGeometry, ZeroPick};
 use solidcraft_theme::Tokens;
 
 use crate::SolveApp;
-use crate::manufacture_operation_form::{OperationForm, PickInto, StrategyChoice, tip};
+use crate::manufacture_operation_form::{OperationForm, PartRead, PickInto, StrategyChoice, tip};
 use crate::manufacture_window::Form;
 use crate::ui_kit;
 use crate::viewport::Proj;
@@ -40,15 +46,38 @@ pub struct ProbePicks {
     note: Option<String>,
     /// The row the pointer is on.
     hover: Option<usize>,
+    /// The last answer, and the read of the next.
     seen: Seen,
+    seeing: PartRead<Seen>,
+    /// Clicks on the fixtures not answered yet, first in front, each with its number.
+    clicks: VecDeque<Click>,
+    clicked: u64,
+    hit: PartRead<Hit>,
 }
 
-/// The picks as the engine sees them now, and what that was read for.
+/// A click in the view, as the ray under the pointer in design coordinates.
+#[derive(Clone, Debug)]
+struct Click {
+    number: u64,
+    origin: [f64; 3],
+    direction: [f64; 3],
+}
+
+/// What a click met: a face to touch, nothing, or why it can't be probed.
+type Hit = Result<Option<ZeroPick>, String>;
+
+/// The picks as the engine saw them, each with its face's outline or why it can't be probed.
 #[derive(Clone, Debug, Default)]
 struct Seen {
-    key: String,
-    faces: Vec<Result<Vec<Line>, String>>,
+    faces: Vec<(ZeroPick, Result<Vec<Line>, String>)>,
     stock: Vec<Line>,
+}
+
+impl Seen {
+    /// What was seen of `pick`; `None` while it is still being read.
+    fn face(&self, pick: &ZeroPick) -> Option<&Result<Vec<Line>, String>> {
+        self.faces.iter().find(|(p, _)| p == pick).map(|(_, seen)| seen)
+    }
 }
 
 impl ProbePicks {
@@ -71,6 +100,7 @@ impl ProbePicks {
     pub(crate) fn choose(&mut self, on: usize) {
         self.on = on.min(FIXTURE);
         self.note = None;
+        self.clicks.clear();
         if self.on != PART {
             let mut all = std::mem::take(&mut self.picks);
             all.append(&mut self.aside);
@@ -87,6 +117,8 @@ impl ProbePicks {
     /// the whole stock does not answer.
     pub(crate) fn needs(&self, no_walls: bool) -> Option<&'static str> {
         match self.on {
+            // Not saved without the face that was clicked last.
+            FIXTURE if !self.clicks.is_empty() => Some(tr!("ui.cam_op_probe_reading_fixture")),
             PART => no_walls.then(|| tr!("ui.cam_op_need_probe_target")),
             _ if !self.picks.is_empty() => None,
             STOCK => (!self.by_walls || no_walls).then(|| tr!("ui.cam_op_probe_need_stock")),
@@ -115,6 +147,23 @@ impl ProbePicks {
             None => self.picks.push(pick),
         }
     }
+
+    /// A click on the fixtures, answered in its turn ([`answer_clicks`]).
+    fn wait_for(&mut self, origin: [f64; 3], direction: [f64; 3]) {
+        self.note = None;
+        self.clicked += 1;
+        self.clicks.push_back(Click { number: self.clicked, origin, direction });
+    }
+
+    /// Takes what a click on `on` met.
+    fn take(&mut self, on: ProbeOn, hit: Hit) {
+        match hit {
+            Ok(Some(pick)) => self.toggle(pick),
+            Ok(None) if on == ProbeOn::Stock => self.note = Some(tr!("ui.cam_op_probe_missed_stock").to_string()),
+            Ok(None) => self.note = Some(tr!("ui.cam_op_probe_missed_fixture").to_string()),
+            Err(why) => self.note = Some(why),
+        }
+    }
 }
 
 /// The open operation form's setup and choice, when a click goes to the stock or a fixture.
@@ -131,19 +180,58 @@ fn picks_mut(app: &mut SolveApp) -> Option<&mut ProbePicks> {
     }
 }
 
-/// Reads the picks' faces again when the picks, the design or the fixture folder changed.
-fn refresh(app: &mut SolveApp) {
+/// Reads the picks' faces again when the picks, the design or a fixture's file changed, on a worker
+/// thread with `ctx`. The last answer stays until the new one is there.
+fn refresh(app: &mut SolveApp, ctx: Option<&egui::Context>) {
     let Some((f, setup)) = open(app) else { return };
     let o = &f.probe_on;
-    let key =
-        format!("{}|{}|{}|{}|{:?}|{:?}", app.session.document_id, app.session.revision, setup.id, o.on, app.session.cam_fixture_folder, o.picks);
-    if o.seen.key == key {
+    let s = &app.session;
+    let by = serde_json::json!([o.on, s.cam_fixture_folder, fixture_files_changed(), o.picks]);
+    let key = (s.uid, s.revision, setup.id.clone(), by);
+    let mut seeing = o.seeing.clone();
+    if seeing.settled(&key) {
         return;
     }
-    let faces = pick_outlines(&app.session, setup, &o.picks);
-    let stock = if o.on == STOCK { stock_edges(&app.session, setup) } else { Vec::new() };
+    seeing.follow(ctx, key, || {
+        let (picks, on_stock) = (o.picks.clone(), o.on == STOCK);
+        let look = begin_probe_look(s, setup, !on_stock && !picks.is_empty());
+        Some(move |stop: &AtomicBool| {
+            let faces = match &look {
+                Ok(look) => look.outlines(&picks, &|| stop.load(Ordering::Relaxed)),
+                Err(why) => picks.iter().map(|_| Err(why.clone())).collect(),
+            };
+            let stock = look.ok().filter(|_| on_stock).map(|l| l.stock_edges()).unwrap_or_default();
+            Some(Seen { faces: picks.into_iter().zip(faces).collect(), stock })
+        })
+    });
     if let Some(o) = picks_mut(app) {
-        o.seen = Seen { key, faces, stock };
+        if let Some(seen) = &seeing.read {
+            o.seen = seen.clone();
+        }
+        o.seeing = seeing;
+    }
+}
+
+/// Answers the clicks waiting on the fixtures, one after the other, on a worker thread with `ctx`.
+fn answer_clicks(app: &mut SolveApp, ctx: Option<&egui::Context>) {
+    while let Some((f, setup)) = open(app)
+        && let Some(c) = f.probe_on.clicks.front().cloned()
+    {
+        // By its number alone: a click is about the design as it was when it was made.
+        let key = (app.session.uid, c.number, setup.id.clone(), serde_json::Value::Null);
+        let mut hit = f.probe_on.hit.clone();
+        hit.follow(ctx, key.clone(), || {
+            let look = begin_probe_look(&app.session, setup, true);
+            Some(move |_: &AtomicBool| Some(look.and_then(|l| l.click(ProbeOn::Fixture, c.origin, c.direction))))
+        });
+        let (settled, met) = (hit.settled(&key), hit.read.clone());
+        let Some(o) = picks_mut(app) else { return };
+        o.hit = hit;
+        if !settled {
+            return;
+        }
+        o.clicks.pop_front();
+        o.take(ProbeOn::Fixture, met.unwrap_or(Ok(None)));
     }
 }
 
@@ -153,12 +241,12 @@ pub(crate) fn view(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     if open(app).is_none() {
         return;
     }
-    refresh(app);
     if let Some(p) = clicked.filter(|p| !crate::shell::covered(app, *p)) {
         click(app, proj, p);
-        refresh(app);
         ui.ctx().request_repaint();
     }
+    answer_clicks(app, Some(ui.ctx()));
+    refresh(app, Some(ui.ctx()));
     let Some((f, _)) = open(app) else { return };
     let o = &f.probe_on;
     let tk = Tokens::get();
@@ -175,8 +263,8 @@ pub(crate) fn view(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
     };
     let whole = f.stock_alone();
     draw(&o.seen.stock, Stroke::new(if whole { 2.5 } else { 1.0 }, if whole { tk.sel_edge } else { tk.text_dim }));
-    for (i, lines) in o.seen.faces.iter().enumerate() {
-        if let Ok(lines) = lines {
+    for (i, pick) in o.picks.iter().enumerate() {
+        if let Some(Ok(lines)) = o.seen.face(pick) {
             draw(lines, Stroke::new(if o.hover == Some(i) { 5.0 } else { 3.0 }, tk.sel_edge));
         }
     }
@@ -189,15 +277,14 @@ fn click(app: &mut SolveApp, proj: &Proj, p: egui::Pos2) {
     if f.pick_into != PickInto::Geometry {
         return;
     }
-    let on = if f.probe_on.on == STOCK { ProbeOn::Stock } else { ProbeOn::Fixture };
     let (o, d) = proj.ray(p);
-    let hit = probe_pick(&app.session, setup, on, [o.x, o.y, o.z], [d.x, d.y, d.z]);
+    let (origin, direction) = ([o.x, o.y, o.z], [d.x, d.y, d.z]);
+    // The stock is in the design: nothing to wait for.
+    let hit = (f.probe_on.on == STOCK).then(|| probe_pick(&app.session, setup, ProbeOn::Stock, origin, direction));
     let Some(picks) = picks_mut(app) else { return };
     match hit {
-        Ok(Some(pick)) => picks.toggle(pick),
-        Ok(None) if on == ProbeOn::Stock => picks.note = Some(tr!("ui.cam_op_probe_missed_stock").to_string()),
-        Ok(None) => picks.note = Some(tr!("ui.cam_op_probe_missed_fixture").to_string()),
-        Err(why) => picks.note = Some(why),
+        Some(hit) => picks.take(ProbeOn::Stock, hit),
+        None => picks.wait_for(origin, direction),
     }
 }
 
@@ -267,7 +354,7 @@ pub(crate) fn rows(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm)
         if ui.rect_contains_pointer(line.response.rect) {
             hover = Some(i);
         }
-        if let Some(Err(why)) = o.seen.faces.get(i).filter(|_| o.seen.faces.len() == o.picks.len()) {
+        if let Some(Err(why)) = o.seen.face(pick) {
             ui_kit::status_line(ui, why, ui_kit::StatusTone::Error);
         }
     }
@@ -276,7 +363,9 @@ pub(crate) fn rows(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm)
         o.picks.remove(i);
         o.note = None;
     }
-    if let Some(note) = &o.note {
+    if !o.clicks.is_empty() {
+        ui_kit::status_line(ui, tr!("ui.cam_op_probe_reading_fixture"), ui_kit::StatusTone::Dim);
+    } else if let Some(note) = &o.note {
         ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
     }
     true
