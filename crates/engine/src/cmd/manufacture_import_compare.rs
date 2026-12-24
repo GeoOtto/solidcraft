@@ -12,12 +12,14 @@
 //! before it makes it "not yet compared" again.
 //!
 //! Differences in air are not counted (Verify Vera's ruling on #570): where both cuts lie above
-//! the Conservative in-process stock that the operations before it leave, grown by the larger
-//! tool's radius and the tolerance, the two toolpaths only lead in or link differently there.
-//! Those are said in a plain note, never counted as a match by themselves; anything that reaches
-//! the stock is counted as before. When that stock can't be made, every difference counts and
-//! the note says why. Rapids and links are still checked against the part and the fixtures by
-//! the part check: the compare only judges whether the cut matches.
+//! the Conservative in-process stock that the operations before it leave, grown by the tolerance,
+//! or beside it, the two toolpaths only lead in, link or run out differently there. The tools'
+//! radii are in what each cut sweeps already, so the stock isn't grown by them too: a facing that
+//! runs a little further past the stock than its original read as too deep (Verify Vera,
+//! 2026-12-24). Those are said in a plain note, never counted as a match by themselves; anything
+//! that reaches the stock is counted as before. When that stock can't be made, every difference
+//! counts and the note says why. Rapids and links are still checked against the part and the
+//! fixtures by the part check: the compare only judges whether the cut matches.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Weak};
@@ -70,13 +72,18 @@ pub(super) fn original_tool<'a>(program: &'a Manufacture, setup: &Setup, op: &Op
     program.tool(&original_of(setup, op)?.tool)
 }
 
+/// Which rules a compare is made by, part of its [`key`]: raised when they change, so a result kept
+/// in a design from before reads "not yet compared". 2: the stock is no longer grown by the tool's
+/// radius (Verify Vera, 2026-12-24).
+const RULES: u32 = 2;
+
 /// The key of what a compare of `op` reads now: its toolpath's moves, the original's moves hash,
 /// both tools, the stock, and the setup's zero and operations before it (they decide what is
-/// air). `None` when there is no original to compare with.
+/// air), under [`RULES`]. `None` when there is no original to compare with.
 pub(super) fn key(setup: &Setup, op: &Operation, tool: &Tool, original_tool: &Tool, toolpath: &Toolpath) -> Option<String> {
     let original = locked::locked_of(&original_of(setup, op)?.kind)?;
     let before: Vec<&Operation> = setup.operations.iter().take_while(|o| o.id != op.id).collect();
-    let bytes = serde_json::to_vec(&(&toolpath.moves, &original.moves_hash, tool, original_tool, &setup.stock, &before, &setup.wcs)).ok()?;
+    let bytes = serde_json::to_vec(&(RULES, &toolpath.moves, &original.moves_hash, tool, original_tool, &setup.stock, &before, &setup.wcs)).ok()?;
     Some(locked::sha256_hex(&bytes))
 }
 
@@ -558,7 +565,7 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Where there is stock before an operation, as an [`AirMap`] over the compare's area in
 /// `rebuilt`'s frame: the Conservative in-process stock that `chain` ([`chain_toolpaths`]) leaves,
-/// grown by the larger tool's radius and the tolerance. `Err` says, in shop words, why it could
+/// grown by the tolerance (what each tool sweeps is in the compare's columns already). `Err` says, in shop words, why it could
 /// not be made.
 #[allow(clippy::too_many_arguments)]
 fn air_map(
@@ -604,8 +611,7 @@ fn air_map(
     let end = done.end();
     let frame = toolpath_frame(&setup.wcs, rebuilt).map_err(|e| e.to_string())?;
     let view = end.view(&frame);
-    let grow = tool.diameter.max(original_tool.diameter) / 2.0 + ImportedFrom::COMPARE_TOLERANCE;
-    AirMap::sample(lo, hi, end.dexels.cell(), grow, |x, y| view.top_at(x, y).map_err(|e| e.to_string()))
+    AirMap::sample(lo, hi, end.dexels.cell(), ImportedFrom::COMPARE_TOLERANCE, |x, y| view.top_at(x, y).map_err(|e| e.to_string()))
 }
 
 #[cfg(test)]
