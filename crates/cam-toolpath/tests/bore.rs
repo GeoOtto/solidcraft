@@ -748,7 +748,8 @@ fn holes_of_one_operation_each_stop_at_their_own_bottom() {
     near(lowest(own(Some(-0.375 * IN)), &Passes { axial_stock_to_leave: 0.01 * IN, ..p.clone() }), [-0.99, -0.365]);
     // One that ends over the operation's top is left out and said; the others are cut.
     let (moves, found) = run(&[own(Some(IN)), own(Some(-0.375 * IN))], &spec(true), &p, &mill(8.0));
-    assert!(rings(&moves).len() == 1 && found.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{found:?}");
+    let alone = rings(&run(&[own(Some(-0.375 * IN))], &spec(true), &p, &mill(8.0)).0).len();
+    assert!(rings(&moves).len() == alone && found.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{found:?}");
     // A drilled hole down to the counterbore's own floor counts as through it.
     let open = BoreHole { start_diameter: Some(12.0), start_bottom: Some(-0.375 * IN), ..own(Some(-0.375 * IN)) };
     assert!(passes_in(&open, &spec(true), &p, &mill(8.0)) < passes_in(&BoreHole { bottom: None, ..open }, &spec(true), &p, &mill(8.0)));
