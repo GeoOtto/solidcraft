@@ -738,8 +738,10 @@ pub(crate) fn draw_dims(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dr
             continue;
         }
         // Where the model has it now; a dimension whose geometry is gone stays where it was, in
-        // the colour a failing dimension has.
-        let (sketch, lost) = view.now.as_ref().map_or((&p.sketch, &[][..]), |n| (&n.sketch, &n.lost[..]));
-        crate::browser::sketch_dims(app, painter, proj, view.id, sketch, plane, lost, true, drawn);
+        // the colour a failing dimension has, and so does one outside its own limits (George,
+        // 2026-12-23).
+        let sketch = view.now.as_ref().map_or(&p.sketch, |n| &n.sketch);
+        let failing: Vec<String> = view.now.iter().flat_map(|n| n.lost.iter().chain(&n.outside)).cloned().collect();
+        crate::browser::sketch_dims(app, painter, proj, view.id, sketch, plane, &failing, true, drawn);
     }
 }
