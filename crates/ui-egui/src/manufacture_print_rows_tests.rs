@@ -621,9 +621,73 @@ fn a_row_says_what_accept_does_and_only_a_size_not_found_is_red() {
         assert!(shown.contains(words), "row {}: {shown}", k + 1);
         assert_eq!(shown.contains("The model has all 4 places."), k == 0, "row {}: {shown}", k + 1);
         assert_eq!(shown.contains("Keep as note"), k == 1 || k == 2, "row {}: {shown}", k + 1);
-        // Pointing at a face stands beside Accept only where the model gave none.
-        assert_eq!(shown.contains("Point at face"), k == 1 || k == 2, "row {}: {shown}", k + 1);
+        // Picking a face stands beside Accept only where the model gave none, and says what for.
+        assert_eq!(shown.contains("Pick the chamfer"), k == 1, "row {}: {shown}", k + 1);
+        assert_eq!(shown.contains("Move note to a face"), k == 2, "row {}: {shown}", k + 1);
     }
+    close(&mut h.app);
+}
+
+/// A TYP with no number asks how many places it covers before it can be accepted, then shows its
+/// sub-numbers; a size not found is measured between two faces clicked one after the other
+/// (George, 2026-12-24).
+#[test]
+fn a_typ_asks_how_many_and_a_distance_is_measured_between_two_faces_clicked() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    h.app.run("solid.chamfer", json!({"edges": [[0, 0, 10], [60, 0, 10], [0, 40, 10], [60, 40, 10]], "distance": 1})).unwrap();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "chamfer", "value": 1.0, "places": 1, "degrees": 45.0, "deviations": [0.1, -0.1], "lines": ["1.0 X 45\u{00B0} TYP"]},
+            {"number": 2, "page": 1, "kind": "dimension", "value": 75.0, "places": 1, "deviations": [20.0, -20.0], "lines": ["75.0 \u{00B1}20"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99997", "revision": "A"},
+        "print": {"file": "2-99997_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let plane = h.app.run("print.to_model", params).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    let open_row = |h: &mut crate::scenario::Harness, n: u64| {
+        CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, n)));
+        h.frames(3);
+        said(h)
+    };
+    let ask = |h: &mut crate::scenario::Harness, ask: Ask| {
+        let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+        run_ask(&mut h.app, &mut card, ask);
+        CARD.with(|c| *c.borrow_mut() = Some(card));
+    };
+    let shown = open_row(&mut h, 1);
+    assert!(shown.contains("How many places does it cover?"), "{shown}");
+    assert_eq!(CARD.with(|c| c.borrow().as_ref().unwrap().counts[&(plane, 1)].clone()), "4", "it starts at what the model has");
+    ask(&mut h, Ask::Places { plane, number: 1, count: 4 });
+    let shown = open_row(&mut h, 1);
+    assert!(!shown.contains("How many places") && ["1.1", "1.2", "1.3", "1.4"].iter().all(|l| shown.contains(l)), "{shown}");
+
+    // The two long sides, clicked one after the other, each a plain click that drops the last one.
+    let body = h.app.session.model.state().bodies[0].name.clone();
+    let count = h.app.session.model.state().bodies[0].body.face_count();
+    ask(&mut h, Ask::Measure { plane, number: 2, need: 2 });
+    assert!(open_row(&mut h, 2).contains("Click the first face on the part."));
+    let far: Vec<usize> = (0..count).filter(|k| {
+        matches!(solidcraft_kernel::face_surface(&h.app.session.model.state().bodies[0].body, *k), Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) if Vec3::from(normal).x.abs() > 0.999)
+    }).collect();
+    assert_eq!(far.len(), 2, "{far:?}");
+    let click = |h: &mut crate::scenario::Harness, index: usize| {
+        h.app.session.selection = vec![Sel::Face { body: body.clone(), index, point: Vec3::new(0.0, 0.0, 0.0) }];
+        h.frames(2);
+    };
+    click(&mut h, far[0]);
+    assert_eq!(highlighted(&h.app).len(), 1, "the face picked stays lit");
+    assert!(said(&h).contains("Now click the second face."));
+    click(&mut h, far[1]);
+    assert!(!pointing(&h.app));
+    let row = rows().into_iter().find(|r| r["number"] == 2).unwrap();
+    assert!(row["status"] == "matched" && (row["sizes"][0]["model_mm"].as_f64().unwrap() - 60.0).abs() < 1e-6, "{row}");
+    assert_eq!(row["makes_dimension"], true);
     close(&mut h.app);
 }
 
