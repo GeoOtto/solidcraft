@@ -965,6 +965,7 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let taken = f.uses.get(i).map(|u| offsets_taken(f, u.use_id())).unwrap_or_default();
     let mut hidden = f.uses.get(i).is_some_and(|u| f.hidden.iter().any(|h| h == u.use_id()));
     let was_hidden = hidden;
+    let on_table = crate::manufacture_on_machine::on_the_table(doc, f, i);
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u, stock_height);
     let remove = card_head(ui, u, on_name.as_deref(), &mut hidden);
@@ -1148,6 +1149,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         if !u.holds() {
             parallels = jaw_rows(doc, ui, u, shop_height, stock_height, &own, shop.as_ref());
         }
+        if on_table {
+            crate::manufacture_on_machine::show_rows(ui, &mut f.build.on_machine, &u.def.name);
+        }
         if can_save {
             ui_kit::text_row(ui, tr!("ui.cam.fix_save_name"), &mut u.save_name, tr!("ui.cam.fix_save_name_hint"));
             save = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_save"), "save", true, false).clicked();
@@ -1293,6 +1297,8 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
         ui_kit::text(ui, note, ui_kit::Text::Error("cam_fix_library_note"));
     }
     let mut add = |ui: &mut egui::Ui, f: &mut WorkholdingFields| {
+        // Its folder is set in Preferences; it is asked for here only while it can't be read
+        // (George, 2026-12-23: no fixture library section beside the fixture cards).
         if unread {
             library_rows(app, ui, f);
         }
@@ -1326,9 +1332,6 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields) {
         build::remove(f, i);
     }
     build::show_save(ui, f);
-    if !unread {
-        ui_kit::section(ui, "cam_fix_library", tr!("ui.cam.fix_library"), false, |ui| library_rows(app, ui, f));
-    }
     build::give_places(f);
 }
 
