@@ -29,6 +29,8 @@ pub const MAX_JOB_FILE_BYTES: u64 = 1 << 20;
 /// The most stock rows, ops and fixtures read; the rest are dropped with a note.
 pub const MAX_STOCK_ROWS: usize = 64;
 pub const MAX_JOB_OPS: usize = 200;
+/// The most letters after an OP number (`50.a`).
+const MAX_OP_LETTERS: usize = 4;
 pub const MAX_JOB_FIXTURES: usize = 200;
 /// The longest free text (an op's description, a status, a note, a material) kept, in characters.
 pub const MAX_TEXT_LEN: usize = 256;
@@ -98,6 +100,14 @@ pub struct StockRow {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JobOp {
     pub op: u32,
+    /// The letters after the number, for an op the shop numbers like `50.a`. OP50 and OP50.a are
+    /// two ops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<String>,
+    /// Whether the op is cut on a machine, as the shop's system says. `false` gives no setup its
+    /// name; `None` when the file doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machining: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +118,20 @@ pub struct JobOp {
     pub setup_minutes: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_minutes: Option<f64>,
+}
+
+impl JobOp {
+    /// The op as the shop writes it: `50`, or `50.a`.
+    pub fn number(&self) -> String {
+        match &self.letter {
+            Some(l) => format!("{}.{l}", self.op),
+            None => self.op.to_string(),
+        }
+    }
+
+    fn is_same_op(&self, other: &JobOp) -> bool {
+        self.op == other.op && self.letter.as_deref().map(str::to_ascii_lowercase) == other.letter.as_deref().map(str::to_ascii_lowercase)
+    }
 }
 
 /// A fixture the Work Order names.
@@ -246,7 +270,7 @@ pub fn from_json(text: &str) -> Result<JobFile, String> {
     if let Some(rows) = list(root, "ops", MAX_JOB_OPS, notes) {
         for (i, row) in rows.iter().enumerate() {
             match job_op(row, notes) {
-                Some(op) if out.ops.iter().any(|o| o.op == op.op) => notes.push(format!("OP{} is listed twice; the second is left out", op.op)),
+                Some(op) if out.ops.iter().any(|o| o.is_same_op(&op)) => notes.push(format!("OP{} is listed twice; the second is left out", op.number())),
                 Some(op) => out.ops.push(op),
                 None => notes.push(format!("op row {} has no usable op number, so it is left out", i + 1)),
             }
@@ -288,13 +312,20 @@ pub fn merge_into(job: &mut JobContext, file: JobFile, now: Option<i64>) -> Resu
     agree(&mut job.revision, file.revision, "--rev", "the revision", same_id)?;
     agree(&mut job.sheet_folder, file.programs_folder, "--sheet-folder", "the programs folder", same_folder)?;
     agree(&mut job.link, file.link, "--job-link", "the Work Order link", |a, b| a == b)?;
-    for op in &file.ops {
+    // A setup, its folder and its program number are kept by whole OP number, so a lettered op can't
+    // fill them: OP50.a's machine must never be read as OP50's.
+    let lettered: Vec<String> = file.ops.iter().filter(|o| o.letter.is_some() && o.machining != Some(false)).map(|o| format!("OP{}", o.number())).collect();
+    if !lettered.is_empty() {
+        job.notes.push(format!("No setup is named from {}: an op with a letter can't name one yet", lettered.join(", ")));
+    }
+    for op in file.ops.iter().filter(|o| o.letter.is_none()) {
         if let Some(resource) = &op.resource {
             match job.machines.iter().find(|m| m.op == Some(op.op)) {
                 Some(m) if !same_id(&m.resource, resource) => {
                     return Err(disagree("--machine", &format!("OP{}", op.op), &m.resource, resource));
                 }
                 Some(_) => {}
+                None if op.machining == Some(false) => {}
                 None => job.machines.push(PlannedMachine { op: Some(op.op), resource: resource.clone() }),
             }
         }
@@ -587,7 +618,7 @@ fn stock_row(n: usize, row: &Value, unit: Option<f64>, lengths_dropped: &mut boo
     Some(row)
 }
 
-fn minutes(v: Option<&Value>, key: &str, op: u32, notes: &mut Vec<String>) -> Option<f64> {
+fn minutes(v: Option<&Value>, key: &str, op: &str, notes: &mut Vec<String>) -> Option<f64> {
     let v = v.filter(|v| !v.is_null())?;
     match v.as_f64().filter(|x| x.is_finite() && *x >= 0.0 && *x <= MAX_MINUTES) {
         Some(x) => Some(x),
@@ -598,12 +629,37 @@ fn minutes(v: Option<&Value>, key: &str, op: u32, notes: &mut Vec<String>) -> Op
     }
 }
 
+/// An op as a number (`50`) or as text, with or without letters (`"50"`, `"50.a"`).
+fn op_number(v: &Value) -> Option<(u32, Option<String>)> {
+    let Value::String(s) = v else {
+        return v.as_u64().and_then(|n| u32::try_from(n).ok()).map(|n| (n, None));
+    };
+    let (digits, letter) = match s.trim().split_once('.') {
+        Some((d, l)) => (d, Some(l)),
+        None => (s.trim(), None),
+    };
+    let fits = |l: &str| (1..=MAX_OP_LETTERS).contains(&l.len()) && l.bytes().all(|c| c.is_ascii_alphabetic());
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) || letter.is_some_and(|l| !fits(l)) {
+        return None;
+    }
+    Some((digits.parse().ok()?, letter.map(str::to_string)))
+}
+
 fn job_op(row: &Value, notes: &mut Vec<String>) -> Option<JobOp> {
     let m = row.as_object()?;
-    let op = m.get("op").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())?;
+    let (op, letter) = op_number(m.get("op")?)?;
+    let shown = JobOp { op, letter: letter.clone(), ..JobOp::default() }.number();
+    let machining = match m.get("machining") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            notes.push(format!("OP{shown}'s machining is not true or false, so it is left out"));
+            None
+        }
+    };
     let resource = match m.get("resource") {
         None | Some(Value::Null) => None,
-        Some(Value::String(s)) => match job::check_id(&format!("OP{op}'s resource"), s) {
+        Some(Value::String(s)) => match job::check_id(&format!("OP{shown}'s resource"), s) {
             Ok(r) => Some(r),
             Err(e) => {
                 notes.push(e);
@@ -611,17 +667,19 @@ fn job_op(row: &Value, notes: &mut Vec<String>) -> Option<JobOp> {
             }
         },
         Some(_) => {
-            notes.push(format!("OP{op}'s resource is not text, so it is left out"));
+            notes.push(format!("OP{shown}'s resource is not text, so it is left out"));
             None
         }
     };
     Some(JobOp {
         op,
+        letter,
+        machining,
         description: text_of(m, "description", job::MAX_OP_NAME_LEN, notes),
         kind: text_of(m, "kind", MAX_TEXT_LEN, notes),
         resource,
-        setup_minutes: minutes(m.get("setup_minutes"), "setup_minutes", op, notes),
-        run_minutes: minutes(m.get("run_minutes"), "run_minutes", op, notes),
+        setup_minutes: minutes(m.get("setup_minutes"), "setup_minutes", &shown, notes),
+        run_minutes: minutes(m.get("run_minutes"), "run_minutes", &shown, notes),
     })
 }
 

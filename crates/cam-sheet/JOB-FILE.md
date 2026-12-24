@@ -90,7 +90,7 @@ The simplest writer passes only `--job` and puts everything in the file.
     }
   ],
   "ops": [
-    { "op": 50, "description": "Mill top", "kind": "CNC", "resource": "VM-05", "setup_minutes": 30, "run_minutes": 4.5 }
+    { "op": 50, "description": "Mill top", "kind": "CNC", "machining": true, "resource": "VM-05", "setup_minutes": 30, "run_minutes": 4.5 }
   ],
   "fixtures": [
     { "id": "FX-0123", "ops": [50], "link": "https://erp.example.com/fixtures/FX-0123" }
@@ -154,7 +154,7 @@ There is no customer name: SolidCraft does not need one.
 | `wall` | number | A tube's wall |
 | `inventory_id` | string | The stock's own id in your inventory, shown as written |
 | `note` | string | Shown as written |
-| `ops` | list of integers | The OP numbers this stock is for. When several rows could serve an op, SolidCraft presets none of them and says so, so give `ops` whenever you have it |
+| `ops` | list of integers | The OP numbers this stock is for (whole numbers only). When several rows could serve an op, SolidCraft presets none of them and says so, so give `ops` whenever you have it |
 
 Sizes are a starting value for the setup's stock, not a measurement.
 
@@ -162,9 +162,10 @@ Sizes are a starting value for the setup's stock, not a measurement.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `op` | integer | The shop's OP number (required; a row without one is left out) |
+| `op` | integer or string | The shop's OP number (required; a row without one is left out): `50`, `"50"`, or `"50.a"` for an op with one to four letters after a point. `50` and `"50.a"` are two ops. SolidCraft can't name a setup from an op with letters yet, and says so |
+| `machining` | true or false | Whether the op is cut on a machine. `false` keeps its `resource` from naming a setup, so give it on every op that has a `resource` |
 | `description` | string | What the op is (`"DT Dovetail"`); the same as `--op-name` |
-| `kind` | string | Its type; an op whose kind says outside or inspect gets no setup |
+| `kind` | string | Its type, as written. It decides nothing: `machining` does |
 | `resource` | string | The machine or work center it is planned on; the same as `--machine`. SolidCraft maps it to one of its machines only through an exact table, never by part of a name |
 | `setup_minutes` | number | Planned setup time |
 | `run_minutes` | number | Planned run time per part |
@@ -176,7 +177,7 @@ An op listed twice keeps its first row.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `id` | string | The fixture's id, matched exactly (ignoring case) to SolidCraft's fixture library (required) |
-| `ops` | list of integers | The OP numbers it is used in |
+| `ops` | list of integers | The OP numbers it is used in (whole numbers only) |
 | `link` | string | Its record page, opened only on a press |
 
 ### `folders`
