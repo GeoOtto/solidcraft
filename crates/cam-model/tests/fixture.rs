@@ -60,6 +60,7 @@ fn vise() -> FixtureDef {
             on: None,
             parallels: Some(Parallels { height: 34.925, fixed_thickness: 3.175, moving_thickness: 4.7625, length: Some(152.4) }),
             cut: None,
+            reversed: None,
         }],
         datums: vec![],
     }
@@ -116,6 +117,7 @@ fn workholding_and_a_tenon_round_trip() {
                     on: None,
                     parallels: None,
                     cut: None,
+                    reversed: None,
                 },
                 at: Some(Frame::IDENTITY),
                 offset: None,
@@ -150,6 +152,7 @@ fn a_config_with_only_a_name_takes_the_defaults() {
             on: None,
             parallels: None,
             cut: None,
+            reversed: None,
         }
     );
 }

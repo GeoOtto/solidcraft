@@ -358,6 +358,7 @@ pub mod manufacture_playback;
 pub mod manufacture_probe_picks;
 mod manufacture_program_names;
 mod manufacture_rebuild;
+pub mod manufacture_reversed_jaws;
 pub mod manufacture_saw_cut;
 mod manufacture_scribe;
 mod manufacture_shop_defaults;

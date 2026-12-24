@@ -79,7 +79,7 @@ pub(crate) fn vise(sha256: &str) -> FixtureDef {
 }
 
 pub(crate) fn plain() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None, cut: None }
+    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None, cut: None, reversed: None }
 }
 
 /// A setup with the default WCS (the design's), `stock`, and the vise in `config`.
@@ -709,4 +709,79 @@ fn a_jaw_version_body_named_as_a_vise_body_is_taken_from_the_jaws_file_at_the_se
     // never the vise's own 40-high jaw.
     let b = fixed[0].solid.exact_bounds().unwrap();
     assert!(near(b.min, [-30.0, -20.0, -30.0]) && near(b.max, [90.0, 0.0, 0.0]), "{b:?}");
+}
+
+/// [`write_vise`]'s jaws made to be turned: thicker, on two bolts each, their backs stepped 20 back
+/// from half way up.
+fn write_stepped_vise(dir: &std::path::Path) -> String {
+    let mut s = Session::default();
+    let block = |corner: [i32; 3], size: [i32; 3]| json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner});
+    let with = |mut p: Value, more: Value| {
+        for (k, v) in more.as_object().unwrap() {
+            p[k.as_str()] = v.clone();
+        }
+        p
+    };
+    for (name, corner, size) in
+        [("Body", [-60, -80, 0], [120, 210, 50]), ("Fixed", [-60, -50, 50], [120, 50, 40]), ("Moving", [-60, 50, 50], [120, 50, 40])]
+    {
+        run(&mut s, "solid.box", with(block(corner, size), json!({"operation": "new_body", "body_name": name})));
+    }
+    // The step out of each back: what is left above Z 70 is 20 thick, its back 20 behind the grip.
+    for (name, corner) in [("Fixed", [-60, -50, 70]), ("Moving", [-60, 70, 70])] {
+        run(&mut s, "solid.box", with(block(corner, [120, 30, 20]), json!({"operation": "cut", "targets": [name]})));
+    }
+    for (name, y) in [("Fixed", -30), ("Moving", 80)] {
+        for x in [-30, 30] {
+            run(
+                &mut s,
+                "solid.cylinder",
+                json!({"radius": 4, "height": 60, "base": [x, y, 40], "axis": [0, 0, 1], "operation": "cut", "targets": [name]}),
+            );
+        }
+    }
+    let path = dir.join("vise.step");
+    run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
+    sha256_hex(&std::fs::read(&path).unwrap())
+}
+
+#[test]
+fn reversed_jaws_are_read_off_the_model_and_stand_turned_in_every_check() {
+    let dir = folder();
+    let hash = write_stepped_vise(dir.path());
+    let mut s = Session::default();
+    s.cam_fixture_folder = Some(dir.path().to_string_lossy().into_owned());
+    run(&mut s, "solid.box", json!({"length": 60, "width": 210, "height": 30, "body_name": "Part"}));
+    // 210 wide: more than the 200 the vise opens as made.
+    let mut workholding = serde_json::to_value(FixtureUse {
+        id: String::new(), def: vise(&hash), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None,
+    })
+    .unwrap();
+    let asked = |w: &Value| json!({"stock_around": {"side": 0, "top": 0, "bottom": 0}, "workholding": [w]});
+    let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&workholding)).unwrap();
+    // The grip face 30 in front of the bolts, the raised back 10 in front of them the other way:
+    // each jaw stands 40 further back turned.
+    assert_eq!(drawn.wide_reversed, vec![("vise".to_string(), 280.0)], "{:?}", drawn.open_too_far);
+    workholding["config"]["reversed"] = json!({"fixed": true, "moving": true});
+    let drawn = crate::cmd::manufacture_pick::preview(&s, &asked(&workholding)).unwrap();
+    assert!(drawn.open_too_far.is_empty() && drawn.reversed.is_empty(), "{drawn:?}");
+    run(&mut s, "cam.setup.create", asked(&workholding));
+    let st = s.doc.manufacture.setups[0].clone();
+    let turns = &st.workholding[0].config.reversed.as_ref().unwrap().turns;
+    let fixed = turns[0].fixed.as_ref().unwrap();
+    assert!((fixed.back - 40.0).abs() < 1e-6 && (fixed.rise - 20.0).abs() < 1e-6 && (fixed.about[1] + 30.0).abs() < 1e-6, "{fixed:?}");
+
+    let solids = fixture_solids(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    let Stock::Box { min, max, .. } = st.stock else { panic!("a box") };
+    let bounds = |name: &str| solids.solids.iter().find(|b| b.body == name).unwrap().solid.exact_bounds().unwrap();
+    // Turned, each jaw's low step reaches 30 under the stock, its raised part stands behind the
+    // stock's side: 70 from the step's edge to the back of the turned grip face.
+    let (one, two) = (bounds("Fixed"), bounds("Moving"));
+    assert!((one.max.y - (min[1] + 30.0)).abs() < 1e-6 && (two.min.y - (max[1] - 30.0)).abs() < 1e-6, "{one:?} {two:?}");
+    assert!((one.min.y - (min[1] - 20.0)).abs() < 1e-6 && (one.max.z - (min[2] + 20.0)).abs() < 1e-6, "{one:?}");
+    let obstacles = fixture_obstacles(&solids).unwrap();
+    let mid = [(min[0] + max[0]) / 2.0, min[1] + 1.0, min[2] + 1.0];
+    assert!(obstacles[0].1.signed_distance(Vec3::new(mid[0], mid[1], mid[2])).unwrap() > 0.0, "the stock's corner is clear");
+    assert!(obstacles[0].1.signed_distance(Vec3::new(mid[0], min[1] - 10.0, mid[2])).unwrap() < 0.0, "the raised part is behind it");
 }

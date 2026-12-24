@@ -292,6 +292,60 @@ pub struct FixtureConfig {
     /// the jaws as they are drawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<JawCut>,
+    /// Jaws taken off, turned end for end on their own bolts and put back, for a part wider than
+    /// the vise opens (George, 2026-12-24). `None`: both as they are drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversed: Option<ReversedJaws>,
+}
+
+/// Which jaws are turned end for end, and what that does to them, measured off the fixture's model.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReversedJaws {
+    #[serde(default)]
+    pub fixed: bool,
+    #[serde(default)]
+    pub moving: bool,
+    /// For each jaw version of the fixture whose jaws can be turned. Read off the model each time
+    /// the setup is saved; a version that is not here stands as it is drawn, and is said to
+    /// ([`SetupFinding::JawsNotReversed`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<JawsTurned>,
+}
+
+/// The jaws of one version turned round: `None` for one that can't be.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JawsTurned {
+    /// The jaw set's name; `None` for the jaws the model shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<JawTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<JawTurn>,
+}
+
+/// One jaw turned half round about the upright line in the middle of its bolts, so it goes back on
+/// the same bolts. mm, in the fixture model's frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JawTurn {
+    /// The bodies that turn: the jaw, not the nut it is bolted to.
+    pub bodies: Vec<String>,
+    /// A point on the line it turns about, which runs along the seat's Z.
+    pub about: Vec3,
+    /// How far its grip face moves away from the stock; below 0, toward it.
+    pub back: f64,
+    /// How much higher the stock has to sit in it than in the jaw as drawn, 0 and up.
+    pub rise: f64,
+}
+
+impl ReversedJaws {
+    /// What turning does to the fixed jaw and the moving jaw of version `set`: `None` for a jaw
+    /// that is not turned.
+    #[must_use]
+    pub fn of(&self, set: Option<&str>) -> [Option<&JawTurn>; 2] {
+        let turns = self.turns.iter().find(|t| t.set.as_deref() == set);
+        [turns.filter(|_| self.fixed).and_then(|t| t.fixed.as_ref()), turns.filter(|_| self.moving).and_then(|t| t.moving.as_ref())]
+    }
 }
 
 /// Soft jaws cut to the part they hold. mm.
@@ -641,6 +695,12 @@ pub enum SetupFinding {
     /// The opening needed is more than the jaws' listed most opening: a warning only, the jaws are
     /// still drawn and checked open to what the stock needs.
     OpeningOutOfRange { fixture: String, needed: f64, max: f64 },
+    /// The jaws would have to close to `needed` mm on the stock, and with the way they are turned
+    /// ([`FixtureConfig::reversed`]) they go down to `least` only.
+    OpeningTooSmall { fixture: String, needed: f64, least: f64 },
+    /// The setup turns jaws of `fixture` end for end, and its model does not show how the jaws
+    /// fitted would go back on: they are drawn and checked as they are made.
+    JawsNotReversed { fixture: String },
     /// The stock's tenon does not match the dovetail fixture: its width, height, angle, or the
     /// axis it runs along against the jaws.
     TenonDoesNotFit { fixture: String, reason: String },
@@ -794,6 +854,8 @@ impl SetupFinding {
             | SetupFinding::GripTooDeep { .. }
             | SetupFinding::ParallelsAboveJaws { .. }
             | SetupFinding::OpeningOutOfRange { .. }
+            | SetupFinding::OpeningTooSmall { .. }
+            | SetupFinding::JawsNotReversed { .. }
             | SetupFinding::TenonDoesNotFit { .. }
             | SetupFinding::ModelMissing { .. }
             | SetupFinding::ModelChanged { .. }

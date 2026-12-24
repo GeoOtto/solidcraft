@@ -18,6 +18,7 @@ pub mod edit;
 pub mod holding;
 pub mod number;
 pub mod place;
+pub mod reversed;
 pub mod saved;
 
 use serde_json::{Map, Value};
@@ -410,6 +411,9 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if let Some(p) = &c.parallels {
             check_parallels(p, c.grip)?;
         }
+        if let Some(r) = &c.reversed {
+            check_reversed(r)?;
+        }
         if let solidcraft_cam_model::Opening::Value { mm } = c.opening {
             length("opening", mm)?;
             if mm < 0.0 && !def.slide.is_some_and(|s| s.centering) {
@@ -434,6 +438,21 @@ pub fn check_cut(cut: &solidcraft_cam_model::JawCut) -> Result<(), String> {
         if !(d.is_finite() && (0.0..=MAX_LENGTH).contains(&d)) {
             return Err(format!("{what} must be a length of 0 or more"));
         }
+    }
+    Ok(())
+}
+
+/// Jaws turned end for end: numbers that can be used, and no more of them than a fixture has jaws.
+///
+/// # Errors
+/// What is wrong, in words.
+pub fn check_reversed(r: &solidcraft_cam_model::ReversedJaws) -> Result<(), String> {
+    let jaws = || r.turns.iter().flat_map(|t| [&t.fixed, &t.moving]).flatten();
+    if r.turns.len() > MAX_ITEMS + 1 || jaws().any(|t| t.bodies.len() > MAX_ITEMS) {
+        return Err(format!("the reversed jaws list more than {MAX_ITEMS} jaws"));
+    }
+    if jaws().any(|t| !reversed::usable(t)) {
+        return Err("the reversed jaws' numbers must be lengths".into());
     }
     Ok(())
 }

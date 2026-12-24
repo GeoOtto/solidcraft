@@ -778,14 +778,15 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
 
 /// Read a setup's workholding: each entry a CAM-model fixture use, the whole list checked around
 /// `stock` (`check_workholding`).
-fn read_workholding(cmd: &str, values: Vec<Value>, stock: &Stock) -> Result<Vec<model::FixtureUse>> {
+fn read_workholding(cmd: &str, s: &Session, values: Vec<Value>, stock: &Stock) -> Result<Vec<model::FixtureUse>> {
     if values.len() > mfg::MAX_WORKHOLDING {
         return Err(bad(cmd, format!("`workholding` holds more than {} fixtures", mfg::MAX_WORKHOLDING)));
     }
-    let mut out = Vec::with_capacity(values.len());
+    let mut out: Vec<model::FixtureUse> = Vec::with_capacity(values.len());
     for (i, v) in values.into_iter().enumerate() {
         out.push(serde_json::from_value(v).map_err(|e| bad(cmd, format!("`workholding[{i}]`: {e}")))?);
     }
+    super::manufacture_reversed_jaws::measure(s, &mut out);
     mfg::check_workholding(&out, stock).map_err(|e| bad(cmd, e))?;
     Ok(out)
 }
@@ -872,7 +873,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
     };
     place_origin(cmd, s, r.wcs.as_ref(), (&mut wcs, &mut stock, &part_bodies))?;
     let workholding = match r.workholding {
-        Some(v) => read_workholding(cmd, v, &stock)?,
+        Some(v) => read_workholding(cmd, s, v, &stock)?,
         None => Vec::new(),
     };
     let setup = Setup {
@@ -1070,7 +1071,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     let mut was = None;
     match r.workholding {
         Some(v) => {
-            setup.workholding = read_workholding(cmd, v, &setup.stock)?;
+            setup.workholding = read_workholding(cmd, s, v, &setup.stock)?;
             // What its soft jaws were set to stays until the setup is saved.
             super::manufacture_soft_jaws::keep_set_to(&mut setup.workholding, &before.workholding);
             // Another vise holding the stock, or the holding vise given another offset: the

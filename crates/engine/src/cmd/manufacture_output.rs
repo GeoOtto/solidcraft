@@ -632,11 +632,16 @@ fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
         .workholding
         .iter()
         .zip(&placed.fixtures)
-        .map(|(u, f)| sheet::SheetFixture {
-            id: f.id.clone(),
-            name: u.def.name.clone(),
-            jaws: f.jaw_set.clone(),
-            offset: u.offset.and_then(sheet::work_offset_code),
+        .map(|(u, f)| {
+            let set = f.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n));
+            let how = [f.jaw_set.clone(), solidcraft_cam_fixture::reversed::words(u, set)];
+            let how: Vec<String> = how.into_iter().flatten().collect();
+            sheet::SheetFixture {
+                id: f.id.clone(),
+                name: u.def.name.clone(),
+                jaws: (!how.is_empty()).then(|| how.join(", ")),
+                offset: u.offset.and_then(sheet::work_offset_code),
+            }
         })
         .collect();
     sheet::SetupExtras { workholding, placement_findings: placed.findings, ..sheet::SetupExtras::default() }
