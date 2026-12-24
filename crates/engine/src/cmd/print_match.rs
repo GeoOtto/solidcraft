@@ -334,7 +334,7 @@ fn push_round(sizes: &mut Vec<Size>, what: &'static str, size: f64, face: FaceRe
     }
     match sizes.iter_mut().find(|s| s.what == what && (s.size - size).abs() <= SAME_MM) {
         Some(s) => {
-            if s.faces.len() < 64 {
+            if s.faces.len() <= MAX_NAMED_FACES {
                 s.faces.push(face);
             }
         }
@@ -426,7 +426,7 @@ fn push_chamfer(sizes: &mut Vec<Size>, chamfer: &Chamfer, again: bool, face: &Fa
         }
         match sizes.iter_mut().find(|s| s.what == "chamfer" && s.degrees.is_some_and(|d| like((s.size, d)))) {
             Some(s) => {
-                if s.faces.len() < 64 {
+                if s.faces.len() <= MAX_NAMED_FACES {
                     s.faces.push(face.clone());
                 }
                 if !again {

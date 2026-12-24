@@ -719,7 +719,7 @@ fn title_end(line: &str) -> Option<usize> {
     let turned = lettered && word(at).is_some_and(|w| w.starts_with("ROTATED"));
     if turned {
         at += 1;
-        let of_turn = |w: &str| matches!(w, "CW" | "CCW" | "DEG" | "DEG." | "DEGREES") || w.trim_end_matches('\u{00B0}').parse::<f64>().is_ok();
+        let of_turn = |w: &str| matches!(w, "CW" | "CCW" | "DEG" | "DEG." | "DEGREES") || w.trim_end_matches('\u{00B0}').parse::<u16>().is_ok() || (w.ends_with('\u{00B0}') && !w.contains('X'));
         while word(at).is_some_and(of_turn) {
             at += 1;
         }
