@@ -3568,7 +3568,12 @@ pub fn next_front<K: Regions>(
             // region, built from every boundary segment instead.
             Err(ToolpathError::Kernel(_)) => {
                 let loops: Vec<Chain> = prev.iter().flat_map(|r| r.loops()).map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
-                grow_by_chains(kernel, prev, &loops, ae, stop)?
+                match grow_by_chains(kernel, prev, &loops, ae, stop) {
+                    // Refused as well, the region's own growth: a lump on a casting was left standing
+                    // for the want of it, and the next level fed through it (2026-12-24).
+                    Err(ToolpathError::Kernel(_)) => offset_regions_until(kernel, prev, ae, stop)?,
+                    other => other?,
+                }
             }
             other => other?,
         },
@@ -5529,12 +5534,16 @@ pub fn clear_level_kept<K: Regions>(
     };
     progress(PLAN_SHARE);
     let (moves, findings) = cut_worked(kernel, &worked, cutter, &passes, &[z], ae, feeds, stop)?;
+    let unreached = match area {
+        Area::ToolCentre(_) => floor_unreached(kernel, &worked.plan),
+        _ => Vec::new(),
+    };
     let uncut = match area {
         Area::ToolCentre(t) => left_uncut(kernel, t, &worked.plan, r),
         Area::Floor(_) => Vec::new(),
     };
     progress(1.0);
-    Ok(Cleared { moves, findings, uncut })
+    Ok(Cleared { moves, findings, uncut, unreached })
 }
 
 /// One level cleared ([`clear_level_kept`]).
@@ -5545,6 +5554,8 @@ pub struct Cleared {
     /// The places of the area given (the tool's centre) where stock is left standing at this level
     /// all the same: nothing may come down there from above as if it were cut ([`left_uncut`]).
     pub uncut: Vec<Region2>,
+    /// Of `uncut`, the floor the fronts of a piece the tool did get into never reached.
+    pub unreached: Vec<Region2>,
 }
 
 /// Where in `area` (the tool's centre) `plan` leaves stock standing: the pieces with no way in,
@@ -5555,6 +5566,16 @@ pub struct Cleared {
 fn left_uncut<K: Regions>(kernel: &K, area: &[Region2], plan: &Plan, r: f64) -> Vec<Region2> {
     let mut left: Vec<Region2> =
         plan.no_entry.iter().filter_map(|n| crate::rough3d::piece_at(area, n.at)).filter_map(|k| area.get(k).cloned()).collect();
+    left.extend(floor_unreached(kernel, plan));
+    for piece in &plan.pieces {
+        left.extend(piece.fronts.iter().filter_map(|f| f.post).map(|(Post::Standing(p) | Post::Unmeasured(p))| disk(p, r)));
+    }
+    left
+}
+
+/// The floor (the tool's centre) the fronts of `plan`'s pieces did not reach.
+fn floor_unreached<K: Regions>(kernel: &K, plan: &Plan) -> Vec<Region2> {
+    let mut left = Vec::new();
     for piece in &plan.pieces {
         if piece.unreached.is_some() {
             let whole = std::slice::from_ref(&piece.region);
@@ -5565,7 +5586,6 @@ fn left_uncut<K: Regions>(kernel: &K, area: &[Region2], plan: &Plan, r: f64) -> 
                 _ => left.push(piece.region.clone()),
             }
         }
-        left.extend(piece.fronts.iter().filter_map(|f| f.post).map(|(Post::Standing(p) | Post::Unmeasured(p))| disk(p, r)));
     }
     left
 }

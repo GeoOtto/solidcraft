@@ -354,6 +354,8 @@ struct LevelOut {
     nothing: bool,
     /// Where it left stock standing within its reach ([`Cleared::uncut`]).
     uncut: Vec<Region2>,
+    /// Of that, the floor its passes did not reach ([`Cleared::unreached`]).
+    unreached: Vec<Region2>,
     /// Why the level cut nothing, when it did not and nothing went wrong.
     quiet: Option<Quiet>,
     /// A step-up level no outline could clear: a point of it, for a flat to be named by.
@@ -400,6 +402,10 @@ pub const SHANK_PART_LEFT: &str =
 pub const SPINDLE_PART_LEFT: &str =
     "The spindle would hit the part, so some stock is left from height {} down. Sticking the tool out {} more clears the part";
 
+/// The red line where a level could not cut a lump of stock, so the levels below keep off it: they
+/// would else feed through it at more than one stepdown.
+pub const LUMP_LEFT: &str = "Some stock could not be cut at height {}, so it is left from there down";
+
 /// Said once where the holder is kept off standing stock and the passes leave ridges on the floor.
 pub const HOLDER_OVER_RIDGES_NOTE: &str =
     "The holder is kept clear of the stock left standing, but not of the ridges up to {} high the passes leave on a floor";
@@ -418,6 +424,9 @@ struct Standing {
     /// What a band and the ones above it keep a wide part off, by band, part and the height its low
     /// end is at where the cutter's rounded corner matters there.
     grown: std::sync::Mutex<std::collections::HashMap<(usize, usize, Option<u64>), std::sync::Arc<Vec<Region2>>>>,
+    /// Where (the tool's center) a level left a lump of stock it could not reach, by its height:
+    /// nothing below goes there.
+    lumps: std::sync::Mutex<Vec<Floor>>,
 }
 
 /// Where one wide part of the tool keeps the tool's center off, at a height.
@@ -442,6 +451,12 @@ struct Band {
 
 /// A level that was cut, and the stock it left standing within its reach ([`Cleared::uncut`]).
 type Floor = (f64, Vec<Region2>);
+
+/// The red line for the lumps the level at `z` could not reach.
+fn lumps_left(out: &mut Roughed, o: &LevelOut, z: f64) {
+    let p = o.unreached.first().and_then(|g| g.outer.segs.first()).map_or(solidcraft_math::Vec2::ZERO, |s| s.start());
+    out.findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::LeftUncut { why: LUMP_LEFT.to_string(), lengths: vec![z] } });
+}
 
 /// The height a way in to the level at `z` may come down from: `from`, or, where any of it, ramping
 /// from there in `moves`, lies over stock the level at `from` left standing, the lowest of the
@@ -797,7 +812,11 @@ fn rough_with<K: Regions + Sync>(
             let start = out.moves.last().map(|m| m.to);
             let o = job.level(z, from, done_at, Some(start), surface_stop, &|_| {}, None)?;
             let o = job.down_from_floor(o, z, from, done_at, start, &floors, surface_stop)?;
-            job.stands_after(&o, z, k.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(s.top), lowest)?;
+            let high = k.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(s.top);
+            job.stands_after(&o, z, high, lowest)?;
+            if job.lumps_after(&o, z, high)? {
+                lumps_left(&mut out, &o, z);
+            }
             keep(o, z, &mut held_off, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut quiet);
             k += 1;
             continue;
@@ -913,7 +932,12 @@ fn rough_with<K: Regions + Sync>(
                 }
             }
             o = job.down_from_floor(o, z, from, done_at, start, &floors, surface_stop)?;
-            job.stands_after(&o, z, j.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(s.top), lowest)?;
+            let high = j.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(s.top);
+            job.stands_after(&o, z, high, lowest)?;
+            let lumps = job.lumps_after(&o, z, high)?;
+            if lumps {
+                lumps_left(&mut out, &o, z);
+            }
             last = if o.cut {
                 Went::Cut
             } else if o.done {
@@ -925,6 +949,11 @@ fn rough_with<K: Regions + Sync>(
             k = j + 1;
             shown = shown.max(k as f64 / count as f64);
             surface_stop.report(shown);
+            if lumps {
+                // The levels below were worked out without the lump in their way.
+                held.iter_mut().for_each(Vec::clear);
+                break;
+            }
         }
     }
     let mut t = Sums::start();
@@ -1386,6 +1415,39 @@ impl<K: Regions + Sync> Job<'_, K> {
         Ok(Some(off))
     }
 
+    /// After the level at `z` is kept: the lumps of stock it could not reach, wider than the load
+    /// (less is a sliver the next level takes along), which the levels below keep off. Whether
+    /// there are any.
+    fn lumps_after(&self, o: &LevelOut, z: f64, high: f64) -> Result<bool, Rough3dError> {
+        let Some(stock) = self.stock().filter(|_| !o.unreached.is_empty()) else { return Ok(false) };
+        let work = || -> Result<bool, ToolpathError> {
+            let section = section_of(stock, z, high.max(z), self.s.tolerance)?;
+            let left = crate::remaining::meet(self.kernel, &o.unreached, &section)?;
+            Ok(!left.is_empty() && !offset_regions(self.kernel, &left, -self.s.ae / 2.0)?.is_empty())
+        };
+        match work() {
+            Ok(false) => return Ok(false),
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
+            // Not known to be a sliver: a lump.
+            Ok(true) | Err(_) => {}
+        }
+        let off = crate::remaining::grown(self.kernel, &o.unreached, self.s.tolerance).unwrap_or_else(|_| o.unreached.clone());
+        if let Ok(mut lumps) = self.standing.lumps.lock() {
+            lumps.push((z, off));
+        }
+        Ok(true)
+    }
+
+    /// Where the tool's center may not be at `z` for the lumps the levels above could not reach.
+    fn lumps_off(&self, z: f64) -> Result<Vec<Region2>, ToolpathError> {
+        let lumps = self.standing.lumps.lock().map(|l| l.clone()).unwrap_or_default();
+        let mut off = Vec::new();
+        for (_, lump) in lumps.into_iter().filter(|(at, _)| *at > z + TOL_LINK) {
+            off = self.joined(off, lump)?;
+        }
+        Ok(off)
+    }
+
     /// [`Job::hold_off`] for the `i`th wide part alone.
     fn part_off(&self, z: f64, i: usize) -> Result<PartOff, ToolpathError> {
         let Some(&(lift, radius, _)) = self.wide().get(i) else { return Ok(PartOff::Clear) };
@@ -1720,6 +1782,17 @@ impl<K: Regions + Sync> Job<'_, K> {
                 Vec::new()
             }
         };
+        // Nor where a lump the levels above could not reach still stands. Refused, the level is left.
+        let off = self.lumps_off(z).and_then(|l| Ok((self.joined(hold_off.clone(), l.clone())?, l)));
+        let (beside_off, lumps_off) = match off {
+            Ok(off) => off,
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
+            Err(_) => {
+                let at = [at_lo[0], at_lo[1], z];
+                out.findings.push(Finding { at, kind: FindingKind::LeftUncut { why: LUMP_LEFT.to_string(), lengths: vec![z] } });
+                return Ok(out);
+            }
+        };
         sums.lap(&mut t, "holder against the stock standing");
         for (k, &slack) in slacks.iter().enumerate() {
             let level = self.outline(z, slack, (at_lo, at_hi), surface_stop)?;
@@ -1738,6 +1811,12 @@ impl<K: Regions + Sync> Job<'_, K> {
             left_at = Some(first);
             let here = regions_of(&level.loops, slack, STEPS * cell);
             let Ok(area) = crate::remaining::meet(kernel, &here, bounds) else { continue };
+            let area = if lumps_off.is_empty() || area.is_empty() {
+                area
+            } else {
+                let Ok(kept) = crate::remaining::combine(kernel, &area, &lumps_off, BoolOp::Cut) else { continue };
+                kept
+            };
             let before = skinned.is_some().then(|| area.clone());
             let area = if hold_off.is_empty() || area.is_empty() {
                 area
@@ -1839,7 +1918,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                     Err(_) => continue,
                 },
                 (None, Some(o)) => match beside
-                    .get_or_insert_with(|| self.beside(o, bounds, z, retract, self.beside_reach(), &hold_off).ok().flatten())
+                    .get_or_insert_with(|| self.beside(o, bounds, z, retract, self.beside_reach(), &beside_off).ok().flatten())
                     .as_ref()
                     .map(|b| self.air(o, b, &area, &here, z, stop, &mut out.findings))
                 {
@@ -1901,7 +1980,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 air.as_deref(),
                 kept,
             ) {
-                Ok(Cleared { moves, findings, mut uncut }) => {
+                Ok(Cleared { moves, findings, mut uncut, unreached }) => {
                     uncut.append(&mut standing);
                     sums.lap(&mut t, "clearing (2D adaptive)");
                     // Every move of the level is proved before it is kept (George: avoided faces
@@ -1932,6 +2011,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                         (cleared, _) => cleared,
                     };
                     out.uncut = uncut;
+                    out.unreached = unreached;
                     break;
                 }
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
@@ -2266,6 +2346,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                         done: true,
                         nothing: false,
                         uncut: Vec::new(),
+                        unreached: Vec::new(),
                         quiet: None,
                         missed: None,
                         held_off: None,

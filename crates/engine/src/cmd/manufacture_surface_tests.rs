@@ -170,24 +170,142 @@ fn a_machine_in_the_setup_keeps_its_spindle_off_the_stock() {
 }
 
 /// George, 2026-12-24: "this stock box is shrink wrapped to the part, and it's still going all the way
-/// around even though there's zero stock to cut there." A block the size of its stock with one corner
-/// to cut away: the first toolpath, rest on, stays by that corner.
+/// around even though there's zero stock to cut there." A block the size of its stock with a small
+/// step at each corner: the first toolpath, rest on, stays by the corners.
 #[test]
 fn a_first_adaptive_in_a_box_close_to_the_part_cuts_only_where_stock_is() {
     let mut s = Session::default();
-    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
-    run(&mut s, "solid.box", json!({"length": 68, "width": 60, "height": 10, "corner": [0, 0, 10], "operation": "join", "targets": ["Part"]}));
-    run(&mut s, "solid.box", json!({"length": 12, "width": 48, "height": 10, "corner": [68, 0, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    for (x, y) in [(0, 0), (76, 0), (0, 56), (76, 56)] {
+        run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 10, "corner": [x, y, 10], "operation": "cut", "targets": ["Part"]}));
+    }
     run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
     let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}});
     let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
     let mut kind = adaptive(json!([]));
-    (kind["rest"], kind["passes"]["top"]) = (json!(true), json!(20.0));
+    (kind["rest"], kind["passes"]["top"], kind["passes"]["stepdown"]) = (json!(true), json!(20.0), json!(3.0));
+    kind["passes"]["bottom"] = json!(10.0);
     let id = add_op(&mut s, &setup, kind);
     let (path, _) = made(&s, &id).unwrap().unwrap();
-    let low: Vec<_> = path.moves.iter().filter(|m| m.to[2] < 19.9).map(|m| m.to).collect();
-    assert!(low.iter().any(|p| p[2] < 11.1 && p[0] > 68.0 && p[1] > 48.0), "the corner is not cut: {:?}", path.findings);
-    assert!(low.iter().all(|p| p[0] > 40.0 && p[1] > 20.0), "the tool goes round where nothing is left: {low:?}");
+    for (x, y) in [(0.0, 0.0), (80.0, 0.0), (0.0, 60.0), (80.0, 60.0)] {
+        let near = |p: &[f64; 3]| p[2] < 10.1 && (p[0] - x).hypot(p[1] - y) < 7.0;
+        assert!(path.moves.iter().any(|m| near(&m.to)), "the corner at {x}, {y} is not cut: {:?}", path.findings);
+    }
+    // Four levels of the block's outline alone are 1,120: without the box to read, 1,457 was cut.
+    let cut = cut_length(&path);
+    assert!(cut < 1000.0, "{cut:.0} of cutting for four corners of 4 x 4");
+}
+
+/// A lump on a casting whose outline the kernel would not grow a round further was left standing at
+/// one level, 2 sq in of it, and the next level fed through it at twice the stepdown with flutes
+/// shorter than that (Simone, 2026-12-24). Judged by a height map of the casting, never by what
+/// the toolpath says of itself.
+#[test]
+fn no_level_cuts_deeper_than_its_stepdown_on_a_casting_with_high_lumps() {
+    const IN: f64 = 25.4;
+    let lumps = [([2.0, 1.5, 0.7], 1.0), ([5.5, 3.0, 0.6], 1.3), ([4.0, 0.0, 0.5], 0.6), ([7.8, 1.0, 0.4], 0.8), ([0.5, 4.5, 0.5], 0.9)];
+    let mut s = Session::default();
+    let boxed = |s: &mut Session, name: &str, size: [f64; 3], at: [f64; 3]| {
+        let [l, w, h] = size.map(|v| v * IN);
+        run(s, "solid.box", json!({"length": l, "width": w, "height": h, "corner": at.map(|v| v * IN), "operation": "new", "body_name": name}));
+    };
+    boxed(&mut s, "Part", [8.0, 5.0, 1.0], [0.0; 3]);
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 4.0 * IN, "width": 2.0 * IN, "height": IN, "corner": [2.0 * IN, 1.5 * IN, 0.5 * IN], "operation": "cut", "targets": ["Part"]}),
+    );
+    boxed(&mut s, "Casting", [8.4, 5.4, 1.4], [-0.2; 3]);
+    for (c, r) in lumps {
+        run(&mut s, "solid.sphere", json!({"center": c.map(|v| v * IN), "radius": r * IN, "operation": "join", "targets": ["Casting"]}));
+    }
+    let mut tool = end_mill();
+    for (k, v) in
+        [("diameter", 0.5), ("shaft_diameter", 0.5), ("flute_length", 0.25), ("shoulder_length", 0.25), ("body_length", 2.0), ("overall_length", 3.0)]
+    {
+        tool[k] = json!(v * IN);
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [tool]}));
+    let stock = json!({"op_number": 10, "part_bodies": ["Part"], "stock": {"kind": "body", "body": "Casting"}});
+    let setup = run(&mut s, "cam.setup.create", stock)["setup"].as_str().unwrap().to_string();
+    let mut kind = adaptive(json!([]));
+    kind["optimal_load"] = json!(0.1 * IN);
+    for (k, v) in [
+        ("top", 2.0),
+        ("bottom", 1.2),
+        ("stepdown", 0.2),
+        ("stepover", 0.1),
+        ("radial_stock_to_leave", 0.02),
+        ("clearance_height", 3.0),
+        ("retract_height", 2.5),
+    ] {
+        kind["passes"][k] = json!(v * IN);
+    }
+    let id = add_op(&mut s, &setup, kind);
+    let (path, _) = made(&s, &id).unwrap().unwrap();
+    // The casting's top over each square millimeter.
+    let (nx, ny) = (214_usize, 138_usize);
+    let centre = |i: usize, j: usize| (i as f64 + 0.5 - 0.2 * IN, j as f64 + 0.5 - 0.2 * IN);
+    let mut top: Vec<f64> = (0..nx * ny)
+        .map(|k| {
+            let (x, y) = centre(k % nx, k / nx);
+            let over = |&([a, b, c], r): &([f64; 3], f64)| {
+                let up = (r * IN).powi(2) - (x - a * IN).powi(2) - (y - b * IN).powi(2);
+                if up > 0.0 { c * IN + up.sqrt() } else { f64::NEG_INFINITY }
+            };
+            lumps.iter().map(over).fold(1.2 * IN, f64::max)
+        })
+        .collect();
+    let (mut at, mut deepest) = (path.moves[0].to, (0.0, [0.0; 3]));
+    let radius = 0.25 * IN;
+    for m in path.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+        let points: Vec<[f64; 3]> = match &m.kind {
+            MoveKind::Arc { center, ccw, .. } => {
+                let r = (at[0] - center[0]).hypot(at[1] - center[1]);
+                let from = (at[1] - center[1]).atan2(at[0] - center[0]);
+                let by = (m.to[1] - center[1]).atan2(m.to[0] - center[0]) - from;
+                let turn = std::f64::consts::TAU;
+                let by = if *ccw { by.rem_euclid(turn) } else { -(-by).rem_euclid(turn) };
+                let by = if by.abs() < 1e-9 { turn } else { by };
+                let n = (r * by.abs()).ceil().max(1.0) as usize;
+                let on = |k: usize| k as f64 / n as f64;
+                (1..=n)
+                    .map(|k| {
+                        let (sin, cos) = (from + by * on(k)).sin_cos();
+                        [center[0] + r * cos, center[1] + r * sin, at[2] + (m.to[2] - at[2]) * on(k)]
+                    })
+                    .collect()
+            }
+            _ => {
+                let n = (0..3).map(|k| (m.to[k] - at[k]).powi(2)).sum::<f64>().sqrt().ceil().max(1.0) as usize;
+                (1..=n).map(|k| std::array::from_fn(|c| at[c] + (m.to[c] - at[c]) * k as f64 / n as f64)).collect()
+            }
+        };
+        for p in points {
+            let near = |v: f64, n: usize| {
+                let mid = v + 0.2 * IN;
+                ((mid - radius).floor().max(0.0) as usize)..((mid + radius).ceil().clamp(0.0, n as f64) as usize)
+            };
+            for j in near(p[1], ny) {
+                for i in near(p[0], nx) {
+                    let (x, y) = centre(i, j);
+                    let cell = &mut top[j * nx + i];
+                    if (x - p[0]).hypot(y - p[1]) < radius && *cell > p[2] {
+                        if *cell - p[2] > deepest.0 {
+                            deepest = (*cell - p[2], p);
+                        }
+                        *cell = p[2];
+                    }
+                }
+            }
+        }
+        at = m.to;
+    }
+    assert!(deepest.0 < (0.2 + 0.01) * IN, "{:.3} in deep at {:?}", deepest.0 / IN, deepest.1.map(|v| v / IN));
+    assert!(!path.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", path.findings);
+    // The high lump is cut away, not only kept off.
+    let (i, j) = ((5.7 * IN) as usize, (3.2 * IN) as usize);
+    assert!(top[j * nx + i] < 1.2 * IN + 0.2, "the lump still stands to {:.3} in", top[j * nx + i] / IN);
 }
 
 /// A stop is never answered with a toolpath, a finished one or an empty one saying why, also where
