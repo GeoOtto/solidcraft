@@ -101,7 +101,7 @@ pub(crate) fn setup_shown(ctx: &egui::Context, ops: &[&str]) -> bool {
 /// The toolpaths drawn now: the current ones whose operations are selected, eyes off left out. Anything that picks or measures toolpaths in the view uses this set, so a hidden one
 /// can't be clicked.
 pub(crate) fn drawn_toolpaths(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
-    if picking_on_model(ctx) {
+    if picking_on_model(ctx) || crate::manufacture_playback_view::in_place_of_toolpaths(app, ctx) {
         return Vec::new();
     }
     let (h, s) = (hidden(ctx), selected(ctx));
@@ -138,7 +138,7 @@ pub(crate) fn picking_on_model(ctx: &egui::Context) -> bool {
 /// eye on), drawn faded until made again (George, 2026-12-08: the old path marked out of date):
 /// not the open form's operation, whose draft is drawn in its place. Never picked or measured.
 fn out_of_date_drawn(app: &SolveApp, ctx: &egui::Context) -> Vec<ShownToolpath> {
-    if picking_on_model(ctx) {
+    if picking_on_model(ctx) || crate::manufacture_playback_view::in_place_of_toolpaths(app, ctx) {
         return Vec::new();
     }
     let (h, s) = (hidden(ctx), selected(ctx));
@@ -339,6 +339,16 @@ pub(crate) fn shop_words_with(error: &str, pick: impl Fn(&str) -> Option<(String
         out.replace_range(from..i + j + 1, "");
     }
     out
+}
+
+/// The colours the drawn moves have now, by role and feed: what [`add_to_scene`] gives them.
+pub(crate) fn colours_now(app: &SolveApp) -> impl Fn(ShownRole, f64) -> Color32 {
+    let by_feed = if feed_colours(app) { feed_range(&shown_toolpaths(&app.session)) } else { None };
+    let t = Tokens::get();
+    move |role, feed| match by_feed {
+        Some(range) if role == ShownRole::Cut => feed_colour(&t, feed_place(feed, range)),
+        _ => role_colour(&t, role),
+    }
 }
 
 /// How an operation's moves are drawn: each in its role's colour, at these widths; faded when
@@ -974,7 +984,7 @@ fn draw_axis(painter: &egui::Painter, proj: &Proj, at: solidcraft_kernel::api::V
 }
 
 /// A rapid's dash and the gap after it, points.
-const RAPID_DASH: [f32; 2] = [6.0, 4.0];
+pub(crate) const RAPID_DASH: [f32; 2] = [6.0, 4.0];
 
 fn draw(painter: &egui::Painter, proj: &Proj, path: &DisplayPath, stroke: Stroke) {
     // A point behind the eye breaks the line there.

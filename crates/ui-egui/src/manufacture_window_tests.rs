@@ -845,7 +845,7 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
 }
 
 /// A job just opened in the Manufacture tab, two facing operations with no toolpaths yet.
-fn two_faces() -> Harness {
+pub(crate) fn two_faces() -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
@@ -880,7 +880,7 @@ fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
 }
 
 /// Draws frames until `done`, a minute at most.
-fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
+pub(crate) fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
     for _ in 0..1200 {
         h.frames(1);
         if done(h) {
