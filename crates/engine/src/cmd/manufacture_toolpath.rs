@@ -3808,8 +3808,8 @@ struct Entry {
     raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
-    /// The design revision it was last found current at.
-    checked: Option<u64>,
+    /// The design revision and the fixture library folder it was last found current at.
+    checked: Option<(u64, Option<String>)>,
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
@@ -4026,14 +4026,14 @@ fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
 
 /// Whether `e` still matches the design as it is now (and remembers the answer for this revision).
 fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
-    if e.checked == Some(s.doc_revision()) {
+    if e.checked.as_ref().is_some_and(|(revision, folder)| *revision == s.doc_revision() && *folder == s.cam_fixture_folder) {
         return true;
     }
     let ok = matches_key(&key_kept(s, &e.operation), e)
         && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
         && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
-        e.checked = Some(s.doc_revision());
+        e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone()));
         // Current for the design's own operation (OK saved the draft's values): it is that
         // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
         if !is_draft(s) {
@@ -4732,7 +4732,7 @@ fn made_toolpath(
             edits,
             raw,
             bodies,
-            checked: Some(s.doc_revision()),
+            checked: Some((s.doc_revision(), s.cam_fixture_folder.clone())),
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             paths,
