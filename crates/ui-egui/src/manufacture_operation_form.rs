@@ -229,6 +229,14 @@ impl StrategyChoice {
         })
     }
 
+    /// The type of a saved operation, if it has one with a form.
+    pub(crate) fn of_kind(kind: &OperationKind) -> Option<StrategyChoice> {
+        match kind {
+            OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => StrategyChoice::of(s),
+            OperationKind::MultiAxis(_) => None,
+        }
+    }
+
     fn of(s: &Strategy) -> Option<StrategyChoice> {
         Some(match s {
             Strategy::Face { .. } => StrategyChoice::Face,
@@ -732,6 +740,8 @@ pub struct OperationForm {
     pub drag_grab: Option<[f64; 2]>,
     /// The warning Save gave last; a second Save with the same values keeps them.
     pub ask_again: Option<String>,
+    /// The red line this form's own Save put up: it goes when what it asks for is there.
+    pub(crate) refused: Option<String>,
     /// Whether the heights were filled from the geometry once (a new form does it on its first
     /// draw).
     pub measured: bool,
@@ -753,6 +763,8 @@ pub struct OperationForm {
     /// The speeds, feeds and cuts as the form last filled them itself, in [`ShopField::ALL`]'s
     /// order; `None` for a box it never filled. One still holding that text follows the table.
     pub(crate) shop_filled: [Option<String>; 5],
+    /// Opened as a drill, which has no row for the cutting feed it was saved with.
+    cutting_feed_unseen: bool,
     /// An operation opened as it was saved, its tool and type not changed yet: its numbers stay
     /// as they are, even one the table gave and would give differently now.
     pub(crate) shop_as_saved: bool,
@@ -1034,7 +1046,7 @@ impl OperationForm {
             trace_chamfer: false,
             hole_chamfer: false,
             hole_chamfer_by: 0,
-            hole_chamfer_size: len(0.5),
+            hole_chamfer_size: len(small_chamfer(doc)),
             contour_tabs: None,
             contour_entry: None,
             contour_open_chain: false,
@@ -1045,7 +1057,7 @@ impl OperationForm {
             drill_depth: 0,
             tip_through: false,
             break_through: len(0.0),
-            chamfer_width: len(0.5),
+            chamfer_width: len(small_chamfer(doc)),
             chamfer_width_saved_old: None,
             tip_offset: len(0.5),
             chamfer_profile: EdgeProfile::Chamfer,
@@ -1110,6 +1122,7 @@ impl OperationForm {
             as_saved: None,
             drag_grab: None,
             ask_again: None,
+            refused: None,
             measured: false,
             note: None,
             auto_name: String::new(),
@@ -1118,6 +1131,7 @@ impl OperationForm {
             shop_feeds: Default::default(),
             clear: Default::default(),
             shop_filled: Default::default(),
+            cutting_feed_unseen: false,
             shop_as_saved: false,
             speed_base: None,
             exact: Default::default(),
@@ -1236,6 +1250,7 @@ impl OperationForm {
         match strategy.and_then(|s| StrategyChoice::of(s).map(|c| (c, s))) {
             Some((choice, s)) => {
                 form.strategy = choice;
+                form.cutting_feed_unseen = choice == StrategyChoice::Drill;
                 form.read_strategy(doc, s);
             }
             None => {
@@ -1992,7 +2007,16 @@ impl OperationForm {
                 _ => {}
             }
             (ours[1], ours[2]) = (true, true);
+        } else if self.cutting_feed_unseen && was == StrategyChoice::Drill && choice != StrategyChoice::Drill {
+            // A saved drill's cutting feed was never on the form: the tool's own, or blank for the
+            // shop's table to fill, not one that looks typed (Vera, 2026-12-23).
+            match tool.and_then(|t| t.presets.first()) {
+                Some(p) => self.put_speed(doc, SpeedBox::CuttingFeed, p.cutting_feed),
+                None => self.cutting_feed.clear(),
+            }
+            ours[1] = true;
         }
+        self.cutting_feed_unseen &= choice == StrategyChoice::Drill;
         let mut filled: [Option<String>; 5] = Default::default();
         for ((slot, field), ours) in filled.iter_mut().zip(ShopField::ALL).zip(ours) {
             *slot = ours.then(|| self.shop_text(field).clone());
@@ -2120,6 +2144,19 @@ impl OperationForm {
         }
     }
 
+    /// Whether what to cut is still to be picked: there is nothing to make a toolpath of.
+    pub(crate) fn nothing_picked(&self) -> bool {
+        self.kept_kind.is_none()
+            && !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces)
+            && self.geometry.is_empty()
+    }
+
+    /// Whether `refused`, what this form's Save said, still holds. A warning that the same Save
+    /// again goes past stays up until then.
+    fn still_refused(&self, doc: &Document, refused: &str) -> bool {
+        self.ask_again.as_deref() == Some(refused) || self.save_command(doc).is_err_and(|why| why == refused)
+    }
+
     pub(crate) fn kind(&self, doc: &Document) -> Result<Value, String> {
         if let Some(kept) = &self.kept_kind {
             return serde_json::to_value(kept).map_err(|e| e.to_string());
@@ -2131,7 +2168,7 @@ impl OperationForm {
         if self.strategy.is_probe() && !alone && self.geometry.is_empty() {
             return Err(tr!("ui.cam_op_need_probe_target").to_string());
         }
-        if !matches!(self.strategy.geometry(), Geometry::None | Geometry::Surface | Geometry::Surfaces) && self.geometry.is_empty() {
+        if self.nothing_picked() {
             return Err(match self.strategy.geometry() {
                 Geometry::Edges => tr!("ui.cam_op_need_edges").to_string(),
                 Geometry::Floors => tr!("ui.cam_op_need_floors").to_string(),
@@ -2635,9 +2672,8 @@ impl OperationForm {
         if let (Some(folder), false, Some(p)) = (self.shop_feeds.folder(), fill.is_empty(), p.as_object_mut()) {
             p.insert("feeds_folder".into(), json!(folder));
             // The window never waits on the drive for the numbers it already shows.
-            if self.shop_feeds.unreachable() {
-                p.insert("feeds_folder_away".into(), json!(true));
-            }
+            let how = if self.shop_feeds.unreachable() { "feeds_folder_away" } else { "feeds_folder_as_read" };
+            p.insert(how.into(), json!(true));
             p.insert("fill".into(), json!(fill));
         }
         Ok((id, p))
@@ -2676,6 +2712,8 @@ impl OperationForm {
             .filter(|f| match f {
                 ShopField::CuttingFeed => rpm && cutting,
                 ShopField::PlungeFeed => rpm && cutting && ours(*f),
+                // A bore drops by its pitch and shows no stepdown: nothing was cut with the table's.
+                ShopField::Stepdown => self.strategy != StrategyChoice::Bore && ours(*f),
                 f => ours(*f),
             })
             .map(ShopField::key)
@@ -2685,6 +2723,20 @@ impl OperationForm {
     /// Whether the size measured corrects a tool, rather than only being checked.
     fn corrects_tool(&self) -> bool {
         self.probe_corrects && PROBE_KINDS.get(self.probe_kind).is_some_and(|k| k.corrects_tool())
+    }
+
+    /// Why the surface speed or chip load being typed can't be read: the speed and feed would be
+    /// saved without it.
+    fn unread_link(&self) -> Result<(), String> {
+        match self.links.unread.iter().flatten().next() {
+            Some((label, text)) => Err(tr!("ui.cam_op_bad_value", field = *label, reason = text.trim()).to_string()),
+            None => Ok(()),
+        }
+    }
+
+    /// The compensation's name when it isn't Computer: said while the fold it sits in is closed.
+    pub(crate) fn compensation_word(&self) -> Option<&'static str> {
+        (self.compensation > 0).then(|| compensation_names(self.strategy).get(self.compensation).copied()).flatten()
     }
 
     /// The compensation the form asks for: Computer on a strategy that isn't offered the choice.
@@ -2722,8 +2774,12 @@ impl OperationForm {
             let rpm = self
                 .read_speed(doc, SpeedBox::Rpm)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
-            let cutting = feed(SpeedBox::CuttingFeed, tr!("ui.cam_op_cutting_feed").to_string())?;
             let plunge = feed(SpeedBox::PlungeFeed, tr!("ui.cam_op_plunge_feed").to_string())?;
+            // A drill shows one feed, the one down the hole; it stands in for a cutting feed that
+            // nothing filled, or Save would stop on a box nobody can see (Vera, 2026-12-23).
+            let one_feed = self.strategy == StrategyChoice::Drill && self.kept_kind.is_none() && self.cutting_feed.trim().is_empty();
+            let cutting = if one_feed { plunge } else { feed(SpeedBox::CuttingFeed, tr!("ui.cam_op_cutting_feed").to_string())? };
+            self.unread_link()?;
             (rpm, cutting, plunge, COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off))
         };
         let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
@@ -3489,6 +3545,16 @@ pub(crate) fn show(
         press = Press::DiameterRange;
     }
     let save = enter && does == EnterDoes::Save && form.choosing == Choosing::No;
+    // What Save asked for is there now: its red line goes (Bill, 2026-12-24: "Click the edges to
+    // cut" stayed red over the edges picked since).
+    if let Some(refused) = form.refused.take() {
+        if form.still_refused(&app.session.doc, &refused) {
+            form.refused = Some(refused);
+        } else if *error == Some(refused) {
+            *error = None;
+        }
+    }
+    let said = error.clone();
     let open = {
         let doc = &app.session.doc;
         let f = &*form;
@@ -3508,6 +3574,9 @@ pub(crate) fn show(
         }
         open
     };
+    if *error != said {
+        form.refused.clone_from(error);
+    }
     form.area = Some(egui::Rect::from_min_max(top, ui.min_rect().max));
     form.focus = ui.memory(|m| m.focused());
     match press {
@@ -3683,6 +3752,11 @@ fn pick_height(app: &mut SolveApp, form: &mut OperationForm, which: HeightPick) 
         HeightPick::Bottom => form.bottom = shown,
     }
     form.note = None;
+}
+
+/// The small chamfer a form starts with (mm), a round size in the design's own unit.
+fn small_chamfer(doc: &Document) -> f64 {
+    if length_input::unit(doc) == "in" { 0.02 * 25.4 } else { 0.5 }
 }
 
 /// What the form says when a click picked nothing it takes.
@@ -4892,17 +4966,11 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         ui.ctx().data_mut(|d| d.insert_persisted(id, true));
         form.more_opened = true;
     }
-    // Its row waits in the fold, so a choice other than Computer is said here.
+    // Its row waits in the fold, whose closed line names a choice other than Computer.
     let compensations = compensation_names(form.strategy);
     if compensations.len() > 1 {
         form.compensation = form.compensation.min(compensations.len() - 1);
     }
-    if form.compensation > 0
-        && let Some(name) = compensations.get(form.compensation)
-    {
-        ui_kit::status_line(ui, &format!("{}: {name}", tr!("ui.cam_op_compensation")), ui_kit::StatusTone::Dim);
-    }
-
     let more = ui_kit::section(ui, "cam_op_more", tr!("ui.cam_op_more"), false, |ui| {
         if !orientation_here && let Some(p) = orientation_rows(ui, form) {
             press = p;

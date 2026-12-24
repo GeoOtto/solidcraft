@@ -162,10 +162,10 @@ pub fn contour_passes<K: Regions>(
 /// ([`KeepOut::at`]); the tool lifts straight up there (`passes` must carry heights already
 /// raised over the fixtures, [`KeepOut::lift`]), and comes back in where the pass leaves the
 /// keep-out: down a ramp along the pass when a ramp angle is set and the stretch is long enough,
-/// else on a lead arc clear of the fixtures (slid along the pass a lead's width at a time, at
-/// most [`MAX_LEAD_SLIDES`] times; what it slides past is left uncut), else straight down, named
-/// once. Every stretch left out at the final depth is named by one
-/// [`FindingKind::FixtureBlocked`] with its length, per fixture and place.
+/// else on a lead arc clear of the fixtures (from behind the point, else from ahead of it, else
+/// slid along the pass a lead's width at a time, at most [`MAX_LEAD_SLIDES`] times; what it slides
+/// past is left uncut), else straight down, named once. Every stretch left out at the final depth
+/// is named by one [`FindingKind::FixtureBlocked`] with its length, per fixture and place.
 ///
 /// With `remaining`, the stock before the operation (a superset of what is there), each roughing
 /// pass is cut only where the tool could touch it at that depth and [`STOCK_MARGIN`] past there,
@@ -179,8 +179,8 @@ pub fn contour_passes<K: Regions>(
 ///
 /// With `comp` (cutter compensation at the control), every pass is cut on its compensation
 /// leads as [`contour_with`] cuts it, but a pass that lifts over tabs or is cut round a fixture,
-/// which is cut as Computer and named once. `remaining` is then left out of it: a pass in pieces
-/// has no place for the leads.
+/// which is cut as Computer and named once. A roughing pass that meets no stock is left out all the
+/// same; one that meets any is cut whole: a pass in pieces has no place for the leads.
 #[allow(clippy::too_many_arguments)]
 pub fn contour_passes_around<K: Regions>(
     kernel: &K,
@@ -199,9 +199,8 @@ pub fn contour_passes_around<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    // One roughing pass is not trimmed: only what steps in toward the edge. Under compensation
-    // every pass is a full lap: a pass in pieces has no place for the G41/G42 leads.
-    let mut remaining = remaining.filter(|_| stepovers > 1 && comp.is_none());
+    // One roughing pass is not trimmed: only what steps in toward the edge.
+    let mut remaining = remaining.filter(|_| stepovers > 1);
     if stepovers == 1 && finish_passes == 0 && tabs.is_none() && entry.is_none() && keep.is_none() {
         return contour_with(kernel, regions, cutter, side, passes, feeds, comp, stop);
     }
@@ -694,8 +693,8 @@ fn pass_round<K: Regions>(
                 Some((segs, leads)) => {
                     let fenced = match fence.filter(|f| !f.is_empty()) {
                         Some(f) => {
-                            let runs = clip::runs(kernel, &segs, true, f)?;
-                            runs.iter().any(|r| r.dropped.is_some()) || !clip::clear_of(kernel, &comp::pieces(&segs, &leads), f)?
+                            let runs = clip::runs(kernel, &segs, true, f, stop)?;
+                            runs.iter().any(|r| r.dropped.is_some()) || !clip::clear_of(kernel, &comp::pieces(&segs, &leads), f, stop)?
                         }
                         None => false,
                     };
@@ -703,6 +702,14 @@ fn pass_round<K: Regions>(
                         let p = segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start());
                         log.comp.lifted.get_or_insert([p.x, p.y, z]);
                     } else {
+                        // In no stock at all, left out; in any, cut whole.
+                        if let Some(stock) = stock
+                            && clip::runs_in_stock(kernel, &segs, &[], stock, stop)?.iter().all(|r| !r.kept())
+                        {
+                            log.air = true;
+                            continue;
+                        }
+                        log.cut = true;
                         first.get_or_insert(segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start()));
                         comp::cut(path, &segs, &leads, z_above, z, passes.ramp_angle, (passes.retract_height, passes.clearance_height), false)?;
                         continue;
@@ -716,8 +723,8 @@ fn pass_round<K: Regions>(
         if fence.is_some_and(|f| !f.is_empty()) || stock.is_some() {
             let f = fence.unwrap_or(&[]);
             let runs = match stock {
-                Some(stock) => clip::runs_in_stock(kernel, &segs, f, stock)?,
-                None => clip::runs(kernel, &segs, true, f)?,
+                Some(stock) => clip::runs_in_stock(kernel, &segs, f, stock, stop)?,
+                None => clip::runs(kernel, &segs, true, f, stop)?,
             };
             log.air |= runs.iter().any(|r| r.air);
             if runs.iter().any(|r| !r.kept()) {
@@ -727,7 +734,7 @@ fn pass_round<K: Regions>(
                 continue;
             }
             if let Some((a, b)) = lead
-                && !clip::clear_of(kernel, &[a, b], f)?
+                && !clip::clear_of(kernel, &[a, b], f, stop)?
             {
                 lead = None;
                 if passes.ramp_angle.is_none() {
@@ -741,7 +748,7 @@ fn pass_round<K: Regions>(
             && only.is_some()
             && let Some((mark, dir)) = ended
             && let Some((over, segs)) =
-                step_in(kernel, path, mark, dir, lp, paths, z, tool_radius, STEP_IN_MOST * passes.stepover, fence.unwrap_or(&[]))?
+                step_in(kernel, path, mark, dir, lp, paths, z, tool_radius, STEP_IN_MOST * passes.stepover, fence.unwrap_or(&[]), stop)?
         {
             path.back_to(mark);
             path.segs_at(&over, z);
@@ -750,7 +757,7 @@ fn pass_round<K: Regions>(
             if let Some((keep, place)) = &paths.keep
                 && lead_radius > MIN_LEAD
                 && let Some((_, out)) = lead_at(kernel, &segs, keep, *place, lead_radius)?
-                && clip::clear_of(kernel, &[out], fence.unwrap_or(&[]))?
+                && clip::clear_of(kernel, &[out], fence.unwrap_or(&[]), stop)?
             {
                 path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |p| p.segs_at(&[out], z));
             }
@@ -797,7 +804,7 @@ fn pass_round<K: Regions>(
             (None, Some((lead_in, lead_out))) => {
                 // Among fixtures the way round is kept out of them as the leads are.
                 let clear = match fence.filter(|f| !f.is_empty()) {
-                    Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f)?,
+                    Some(f) => clip::clear_of(kernel, &[rest_of_lead_circle(&lead_in)], f, stop)?,
                     None => true,
                 };
                 if !(clear && round_and_down(path, paths, &lead_in, &lead_out, z)) {
@@ -845,6 +852,7 @@ fn step_in<K: Regions>(
     tool_radius: f64,
     most: f64,
     fence: &Fence,
+    stop: Stop,
 ) -> Result<Option<(Vec<Seg2>, Vec<Seg2>)>, ToolpathError> {
     let (Some((keep, place)), Some(at)) = (&paths.keep, mark.checked_sub(1).and_then(|i| path.moves.get(i)).map(|m| m.to)) else {
         return Ok(None);
@@ -887,7 +895,7 @@ fn step_in<K: Regions>(
         for region in keep {
             inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
         }
-        if inside == (*place == RegionPlace::Inside) && clip::clear_of(kernel, &over, fence)? {
+        if inside == (*place == RegionPlace::Inside) && clip::clear_of(kernel, &over, fence, stop)? {
             return Ok(Some((over, segs)));
         }
     }
@@ -1063,8 +1071,14 @@ fn cut_runs<K: Regions>(
 }
 
 /// A lead arc onto the kept stretch `run` (length `len`, heights `base`) clear of `fence`: at
-/// its start, else slid along it a lead's width at a time (at most [`MAX_LEAD_SLIDES`] times,
-/// never onto a tab), with how far it slid. `None` with no lead wanted or none fitting.
+/// its start, from behind or else from ahead, or slid along it a lead's width at a time (at most
+/// [`MAX_LEAD_SLIDES`] times), never onto a tab or over one, with how far it slid. `None` with no
+/// lead wanted or none fitting.
+///
+/// A stretch that starts where the keep-out ends has no room behind it, and sliding left a lead's
+/// width of the wall standing right beside the part (George's comparison part 8, 2026-12-23). The
+/// lead-out's arc run backwards touches down at the same point from the open side; the tool stops
+/// there and goes on, as it stops at the stretch's other end.
 #[allow(clippy::too_many_arguments)]
 fn lead_on_run<K: Regions>(
     kernel: &K,
@@ -1089,10 +1103,14 @@ fn lead_on_run<K: Regions>(
             continue;
         }
         let rest = clip::from_distance(run, d);
-        if let Some((arc, _)) = lead_at(kernel, &rest, keep, *place, radius)?
-            && clip::clear_of(kernel, &[arc], fence)?
-        {
-            return Ok(Some((d, arc)));
+        let Some((behind, out)) = lead_at(kernel, &rest, keep, *place, radius)? else {
+            continue;
+        };
+        // Neither arc over a tab: it is at depth all along, beside as much of the wall as it is long.
+        for (arc, from, to) in [(behind, d - behind.length(), d), (out.reversed(), d, d + out.length())] {
+            if base.highest(from.max(0.0), to.min(len)) <= z + TOL && clip::clear_of(kernel, &[arc], fence, Stop::NEVER)? {
+                return Ok(Some((d, arc)));
+            }
         }
     }
     Ok(None)
@@ -1418,7 +1436,7 @@ mod tests {
         path.segs_at(&out, -3.0);
         let (mark, dir) = (path.moves.len(), out.last().unwrap().end_tangent().normalized().unwrap());
         let into = |paths: &CentreLoops| {
-            step_in(&Solidcore, &path, mark, dir, &paths.loops[0], paths, -3.0, 5.0, STEP_IN_MOST * 4.0, &[]).unwrap().is_some()
+            step_in(&Solidcore, &path, mark, dir, &paths.loops[0], paths, -3.0, 5.0, STEP_IN_MOST * 4.0, &[], Stop::default()).unwrap().is_some()
         };
         assert!(into(&ring(0.0, 4.0)), "the pass beside it");
         assert!(!into(&ring(0.0, 0.0)), "over a pass left out");
