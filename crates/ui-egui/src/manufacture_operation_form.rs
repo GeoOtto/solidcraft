@@ -43,6 +43,7 @@ use solidcraft_cam_library::shop_defaults::ShopDefaults;
 
 use crate::SolveApp;
 use crate::length_input;
+use crate::manufacture_shop_feeds::{ShopField, ShopValue, Source};
 use crate::ui_kit;
 use crate::ui_kit::BackingTooltipExt as _;
 
@@ -173,6 +174,27 @@ impl StrategyChoice {
     /// The tolerance a new operation starts at (mm): George's roughing or finishing one.
     fn tolerance(self) -> f64 {
         if self == StrategyChoice::Adaptive3d { rough_tolerance() } else { finish_tolerance() }
+    }
+
+    /// The program's word for the strategy, as the shop's table is asked for it; `None` for the
+    /// types the table does not cover (a probe, engraving).
+    fn model_word(self) -> Option<&'static str> {
+        Some(match self {
+            StrategyChoice::Probe | StrategyChoice::Engrave => return None,
+            StrategyChoice::Face => "face",
+            StrategyChoice::Contour => "contour2d",
+            StrategyChoice::Pocket => "pocket2d",
+            StrategyChoice::Drill => "drill",
+            StrategyChoice::Slot => "slot",
+            StrategyChoice::Chamfer => "chamfer2d",
+            StrategyChoice::Adaptive => "adaptive2d",
+            StrategyChoice::ThreadMill => "thread_mill",
+            StrategyChoice::Bore => "bore",
+            StrategyChoice::Trace => "trace",
+            StrategyChoice::Adaptive3d => "adaptive3d",
+            StrategyChoice::Parallel => "parallel3d",
+            StrategyChoice::SteepShallow => "steep_shallow3d",
+        })
     }
 
     fn of(s: &Strategy) -> Option<StrategyChoice> {
@@ -615,7 +637,29 @@ pub struct OperationForm {
     /// out, a new type or plane) refills only a height still holding that value: one the person
     /// typed stays (Ben, 2026-12-06).
     pub filled: Filled,
+    /// What the shop's speeds and feeds table gives for this tool, material and type.
+    pub(crate) shop_feeds: crate::manufacture_shop_feeds::Held,
+    /// The speeds, feeds and cuts as the form last filled them itself, in [`ShopField::ALL`]'s
+    /// order; `None` for a box it never filled. One still holding that text follows the table.
+    pub(crate) shop_filled: [Option<String>; 5],
+    /// An operation opened as it was saved, its tool and type not changed yet: its numbers stay
+    /// as they are, even one the table gave and would give differently now.
+    pub(crate) shop_as_saved: bool,
+    /// What the feed boxes were at which speed, for [`OperationForm::follow_speed`].
+    speed_base: Option<SpeedBase>,
 }
+
+/// The feeds as the form filled them and the speed they go with, so a typed speed moves them
+/// from the same start each time and never from a rounded step on the way.
+#[derive(Clone, Debug)]
+struct SpeedBase {
+    rpm: f64,
+    /// Each feed: its value at `rpm`, and the text it was last shown as.
+    feeds: [Option<(f64, String)>; 2],
+}
+
+/// The feed boxes a typed speed moves.
+const FEEDS: [ShopField; 2] = [ShopField::CuttingFeed, ShopField::PlungeFeed];
 
 /// The heights the form filled in by itself, as text; `None` for one it never filled (an edited
 /// operation's saved heights are the person's).
@@ -913,6 +957,10 @@ impl OperationForm {
             auto_name: String::new(),
             named_for: None,
             filled: Filled::default(),
+            shop_feeds: Default::default(),
+            shop_filled: Default::default(),
+            shop_as_saved: false,
+            speed_base: None,
         };
         form.filled = Filled {
             top: Some(form.top.clone()),
@@ -997,6 +1045,7 @@ impl OperationForm {
         form.editing = Some(o.id.clone());
         form.measured = true;
         form.filled = Filled::default();
+        form.shop_filled = Default::default();
         form.name = o.name.clone();
         form.tool = o.tool.clone();
 
@@ -1027,6 +1076,17 @@ impl OperationForm {
                 form.orientation = 0;
             }
         }
+        // The boxes the shop's table filled follow it again once the tool or type changes.
+        for filled in &o.feeds_filled {
+            let field = ShopField::of(filled.field);
+            if let Some(i) = ShopField::ALL.iter().position(|f| *f == field) {
+                let text = form.shop_text(field).clone();
+                if let Some(slot) = form.shop_filled.get_mut(i) {
+                    *slot = Some(text);
+                }
+            }
+        }
+        form.shop_as_saved = true;
         // A saved name the form made is the form's: it follows the tool and type, and an old
         // one (the size in mm, the description's lead) is made again on opening.
         if form.kept_kind.is_none() && made_name(doc, p.tool(&o.tool), form.strategy, &o.name) {
@@ -1320,6 +1380,153 @@ impl OperationForm {
             self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
+        // The tool's own values, until the shop's table answers for it.
+        self.shop_filled = ShopField::ALL.map(|f| Some(self.shop_text(f).clone()));
+        self.shop_feeds = Default::default();
+        self.shop_as_saved = false;
+        self.speed_base = None;
+    }
+
+    /// The box a table value goes in.
+    fn shop_text(&self, field: ShopField) -> &String {
+        match field {
+            ShopField::Rpm => &self.spindle_rpm,
+            ShopField::CuttingFeed => &self.cutting_feed,
+            ShopField::PlungeFeed => &self.plunge_feed,
+            ShopField::Stepdown => &self.stepdown,
+            ShopField::Stepover if self.is_adaptive() => &self.optimal_load,
+            ShopField::Stepover => &self.stepover,
+        }
+    }
+
+    fn shop_text_mut(&mut self, field: ShopField) -> &mut String {
+        match field {
+            ShopField::Rpm => &mut self.spindle_rpm,
+            ShopField::CuttingFeed => &mut self.cutting_feed,
+            ShopField::PlungeFeed => &mut self.plunge_feed,
+            ShopField::Stepdown => &mut self.stepdown,
+            ShopField::Stepover if self.is_adaptive() => &mut self.optimal_load,
+            ShopField::Stepover => &mut self.stepover,
+        }
+    }
+
+    fn is_adaptive(&self) -> bool {
+        matches!(self.strategy, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d)
+    }
+
+    /// The table's value for a box, and its text as the box shows it.
+    fn shop_value(&self, doc: &Document, field: ShopField) -> Option<(ShopValue, String)> {
+        let mut value = self.shop_feeds.answer()?.value(field)?.clone();
+        // A feed goes with a speed: beside another speed it is offered for each turn the same.
+        if FEEDS.contains(&field)
+            && let Some(at) = self.shop_feeds.answer().and_then(|a| a.value(ShopField::Rpm)).map(|v| v.value)
+            && shown_rpm(at) != self.spindle_rpm.trim()
+            && let Some(rpm) = self.typed_rpm(doc)
+        {
+            value.value *= rpm / at;
+            value.why.moved_to = Some(shown_rpm(rpm));
+        }
+        let shown = match field {
+            ShopField::Rpm => shown_rpm(value.value),
+            ShopField::CuttingFeed | ShopField::PlungeFeed => mm_per_min(doc, value.value),
+            ShopField::Stepdown | ShopField::Stepover => length_input::shown(doc, value.value),
+        };
+        Some((value, shown))
+    }
+
+    /// The speed in the box, when it reads as one.
+    fn typed_rpm(&self, doc: &Document) -> Option<f64> {
+        length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless).ok().filter(|v| v.is_finite() && *v > 0.0)
+    }
+
+    /// A new speed moves the feeds nobody typed, so each turn feeds the same (Vera, 2026-12-23:
+    /// half the speed at the full feed is twice the chip). A typed feed stays, and so do an
+    /// engraving's and a probe's, which go with no speed.
+    pub(crate) fn follow_speed(&mut self, doc: &Document) {
+        if matches!(self.strategy, StrategyChoice::Engrave | StrategyChoice::Probe) {
+            return;
+        }
+        let Some(rpm) = self.typed_rpm(doc) else { return };
+        let mut base = self.speed_base.take().unwrap_or(SpeedBase { rpm, feeds: [None, None] });
+        for (slot, field) in base.feeds.iter_mut().zip(FEEDS) {
+            let at = ShopField::ALL.iter().position(|f| *f == field);
+            let last = at.and_then(|i| self.shop_filled.get(i)).and_then(Option::as_ref);
+            let text = self.shop_text(field).clone();
+            if last != Some(&text) {
+                *slot = None;
+                continue;
+            }
+            match slot {
+                Some((feed, shown)) if *shown == text => {
+                    // Also when the speed is back where it started: the box is at the last one's.
+                    let to = mm_per_min(doc, *feed * rpm / base.rpm);
+                    self.shop_text_mut(field).clone_from(&to);
+                    if let Some(last) = at.and_then(|i| self.shop_filled.get_mut(i)) {
+                        *last = Some(to.clone());
+                    }
+                    *shown = to;
+                }
+                // Filled since: it goes with the speed there now.
+                _ => *slot = eval_feed(doc, &text).ok().map(|feed| (feed * base.rpm / rpm, text)),
+            }
+        }
+        self.speed_base = Some(base);
+    }
+
+    /// Whether the box holds the table's value, however it is written (`.25` for `0.25 in`).
+    fn holds_shop(&self, doc: &Document, field: ShopField, shown: &str) -> bool {
+        let text = self.shop_text(field);
+        if text.trim() == shown {
+            return true;
+        }
+        let read = |text: &str| match field {
+            ShopField::Rpm => length_input::eval(doc, text, ValueKind::Unitless).ok(),
+            _ => self.eval(doc, text, ValueKind::Length).ok(),
+        };
+        matches!((read(text), read(shown)), (Some(a), Some(b)) if (a - b).abs() <= 1e-6 * b.abs().max(1.0))
+    }
+
+    /// Put the table's value in a box.
+    pub(crate) fn use_shop(&mut self, doc: &Document, field: ShopField) {
+        let Some((_, shown)) = self.shop_value(doc, field) else { return };
+        self.shop_text_mut(field).clone_from(&shown);
+        match field {
+            ShopField::Stepdown => self.wall_cusp_typed = false,
+            ShopField::Stepover => self.cusp_typed = false,
+            _ => {}
+        }
+        if let Some(i) = ShopField::ALL.iter().position(|f| *f == field)
+            && let Some(last) = self.shop_filled.get_mut(i)
+        {
+            *last = Some(shown);
+        }
+    }
+
+    /// A new answer from the table: fill every box the person has not typed in. The answer already
+    /// puts the tool's preset for the material before the app's own speeds; the app's own stepdown
+    /// or stepover never replaces one the tool gives. A contour keeps its one full-depth
+    /// pass (George, 2026-12-07): there the table's stepdown is only offered.
+    pub(crate) fn take_shop(&mut self, doc: &Document) {
+        if self.shop_as_saved {
+            return;
+        }
+        let preset = doc.manufacture.tool(&self.tool).and_then(|t| t.presets.first());
+        for (i, field) in ShopField::ALL.into_iter().enumerate() {
+            if field == ShopField::Stepdown && self.strategy == StrategyChoice::Contour {
+                continue;
+            }
+            let Some((value, _)) = self.shop_value(doc, field) else { continue };
+            let ours = self.shop_filled.get(i).and_then(Option::as_ref) == Some(self.shop_text(field));
+            let tools_own = match field {
+                ShopField::Stepdown => preset.is_some_and(|p| p.stepdown.is_some()),
+                ShopField::Stepover => preset.is_some_and(|p| p.stepover.is_some()),
+                _ => false,
+            };
+            if ours && !(tools_own && value.from == Source::BuiltIn) {
+                self.use_shop(doc, field);
+            }
+        }
+        self.speed_base = None;
     }
 
     /// A new operation's name, the shop's way (George, 2026-12-06): the tool's code and what the
@@ -1399,12 +1606,18 @@ impl OperationForm {
             return;
         }
         let was = self.strategy;
+        // The boxes the form filled itself follow the shop's table into the new type.
+        let mut ours = [false; 5];
+        for ((ours, field), last) in ours.iter_mut().zip(ShopField::ALL).zip(&self.shop_filled) {
+            *ours = last.as_ref() == Some(self.shop_text(field));
+        }
         // The words a bore's Bottom box may hold are for holes: the height they stand for goes on.
         if self.bottom_text() != self.bottom {
             self.bottom = self.bottom_text().to_string();
             self.filled.bottom = Some(self.bottom.clone());
         }
         self.strategy = choice;
+        self.shop_as_saved = false;
         self.note = None;
         // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
         // default back (George, 2026-12-07). The ramp box is left as the programmer set it.
@@ -1416,6 +1629,7 @@ impl OperationForm {
                 (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, t.diameter * 0.5),
                 _ => self.stepdown.clone(),
             };
+            ours[3] = true;
         }
         self.pick_into = PickInto::Geometry;
         if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
@@ -1441,7 +1655,14 @@ impl OperationForm {
                 }
                 _ => {}
             }
+            (ours[1], ours[2]) = (true, true);
         }
+        let mut filled: [Option<String>; 5] = Default::default();
+        for ((slot, field), ours) in filled.iter_mut().zip(ShopField::ALL).zip(ours) {
+            *slot = ours.then(|| self.shop_text(field).clone());
+        }
+        self.shop_filled = filled;
+        self.speed_base = None;
     }
 
     /// Fill the heights from `measure`, the answer of `cam.geometry.measure` for the form's
@@ -1992,6 +2213,58 @@ impl OperationForm {
             }
         }
         serde_json::from_value::<Operation>(v).ok().map(|op| (self.setup.clone(), op))
+    }
+
+    /// What Save runs: [`OperationForm::command`], naming the boxes that still hold what the
+    /// shop's table gave, so the operation remembers where they came from and follows a later
+    /// change of its tool or material. The numbers shown are sent with them.
+    pub(crate) fn save_command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
+        let (id, mut p) = self.command(doc)?;
+        let fill = self.held_from_shop(doc);
+        if let (Some(folder), false, Some(p)) = (self.shop_feeds.folder(), fill.is_empty(), p.as_object_mut()) {
+            p.insert("feeds_folder".into(), json!(folder));
+            p.insert("fill".into(), json!(fill));
+        }
+        Ok((id, p))
+    }
+
+    /// What to say beside a tap's feeds: the program feeds a tap one pitch a turn whatever is
+    /// typed, and a tap with no pitch at the feed typed.
+    fn tap_feed_note(&self, doc: &Document) -> Option<String> {
+        let tool = doc.manufacture.tool(&self.tool).filter(|t| t.kind == ToolKind::Tap)?;
+        if self.strategy != StrategyChoice::Drill || CYCLES.get(self.cycle) != Some(&"tap") {
+            return None;
+        }
+        let Some(pitch) = tool.thread_pitch.filter(|p| p.is_finite() && *p > 0.0) else {
+            return Some(tr!("ui.cam_op_tap_no_pitch").to_string());
+        };
+        let feed = pitch * self.typed_rpm(doc)?;
+        let typed = eval_feed(doc, &self.plunge_feed).ok()?;
+        ((typed - feed).abs() > 5e-3 * feed).then(|| {
+            let (shown, unit) = (mm_per_min(doc, feed), length_input::unit(doc));
+            tr!("ui.cam_op_tap_feed_is_pitch", feed = &format!("{shown} {unit}/min")).to_string()
+        })
+    }
+
+    /// The boxes the form filled from the table and nobody typed in since. A feed beside a typed
+    /// speed is left out: the command would scale it to that speed, and what is saved must be
+    /// what is shown. So are the tool's own values, which would bring its coolant with them.
+    fn held_from_shop(&self, doc: &Document) -> Vec<&'static str> {
+        let ours = |field: ShopField| {
+            let last = ShopField::ALL.iter().position(|f| *f == field).and_then(|i| self.shop_filled.get(i)).and_then(Option::as_ref);
+            last == Some(self.shop_text(field))
+                && self.shop_value(doc, field).is_some_and(|(v, shown)| v.from != Source::ToolPreset && self.holds_shop(doc, field, &shown))
+        };
+        let (rpm, cutting) = (ours(ShopField::Rpm), ours(ShopField::CuttingFeed));
+        ShopField::ALL
+            .into_iter()
+            .filter(|f| match f {
+                ShopField::CuttingFeed => rpm && cutting,
+                ShopField::PlungeFeed => rpm && cutting && ours(*f),
+                f => ours(*f),
+            })
+            .map(ShopField::key)
+            .collect()
     }
 
     /// The compensation the form asks for: Computer on a strategy that isn't offered the choice.
@@ -2564,6 +2837,19 @@ fn library_key(app: &SolveApp, form: &OperationForm) -> Option<String> {
     (!folder.is_empty() && !name.is_empty()).then(|| format!("{folder}\n{name}"))
 }
 
+/// Ask the shop's table for this tool, material and type, and fill the untouched boxes from a
+/// new answer. A probe has no speeds, and an engraving keeps the shop's own engraving feeds.
+pub(crate) fn read_shop_feeds(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    let tool = app.session.doc.manufacture.tool(&form.tool).cloned();
+    let (Some(tool), Some(word), None) = (tool, form.strategy.model_word(), &form.kept_kind) else {
+        form.shop_feeds = Default::default();
+        return;
+    };
+    if crate::manufacture_shop_feeds::read_once(app, ctx, &mut form.shop_feeds, &form.setup, Some(word), &tool) {
+        form.take_shop(&app.session.doc);
+    }
+}
+
 /// Read the machine's library once each time its folder or name changes (it reads the shared
 /// drive): never every frame. A library that can't be read offers nothing.
 pub(crate) fn read_library(app: &mut SolveApp, form: &mut OperationForm) {
@@ -2688,6 +2974,7 @@ pub(crate) fn show(
     }
     form.name_by_default(&app.session.doc, program);
     form.drive_defaults(&app.session.doc);
+    read_shop_feeds(app, Some(ui.ctx()), form);
     read_library(app, form);
     holes_for_tool(app, form);
     refresh_shown(app, form);
@@ -2717,12 +3004,12 @@ pub(crate) fn show(
         let doc = &app.session.doc;
         let f = &*form;
         if save {
-            match f.command(doc) {
+            match f.save_command(doc) {
                 Ok(call) => *run = Some(call),
                 Err(e) => *error = Some(e),
             }
         }
-        let open = crate::manufacture_window::form_buttons(ui, || f.command(doc), run, error);
+        let open = crate::manufacture_window::form_buttons(ui, || f.save_command(doc), run, error);
         // A deep or tall engraving: the same Save again keeps it.
         let warning = f.engrave_warning(doc);
         if warning.is_some() && *error == warning {
@@ -4321,34 +4608,34 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             // Blank or 0 cuts the contour in one pass at full depth (George, 2026-12-07).
             StrategyChoice::Contour => {
                 tip(ui, tr!("ui.cam_op_tip_stepdown_contour"), |ui| {
-                    ui_kit::hint_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown, tr!("ui.cam_op_one_pass"))
+                    shop_row(doc, ui, form, ShopField::Stepdown, tr!("ui.cam_op_stepdown"), tr!("ui.cam_op_one_pass"))
                 });
             }
             StrategyChoice::SteepShallow => {
-                if tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown)) {
+                if tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| shop_row(doc, ui, form, ShopField::Stepdown, tr!("ui.cam_op_stepdown"), "")) {
                     form.wall_cusp_typed = false;
                 }
                 let rho = round_end(doc, &p, form);
                 cusp_row(doc, ui, rho, &mut form.stepdown, &mut form.wall_cusp, &mut form.wall_cusp_typed, Cusp::Walls);
             }
             _ => {
-                tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepdown"), &mut form.stepdown));
+                tip(ui, tr!("ui.cam_op_tip_stepdown"), |ui| shop_row(doc, ui, form, ShopField::Stepdown, tr!("ui.cam_op_stepdown"), ""));
             }
         }
         match form.strategy {
             StrategyChoice::Slot => {}
             StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
-                tip(ui, tr!("ui.cam_op_tip_optimal_load"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_optimal_load"), &mut form.optimal_load));
+                tip(ui, tr!("ui.cam_op_tip_optimal_load"), |ui| shop_row(doc, ui, form, ShopField::Stepover, tr!("ui.cam_op_optimal_load"), ""));
             }
             StrategyChoice::Parallel | StrategyChoice::SteepShallow => {
-                if tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover)) {
+                if tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| shop_row(doc, ui, form, ShopField::Stepover, tr!("ui.cam_op_stepover"), "")) {
                     form.cusp_typed = false;
                 }
                 let rho = round_end(doc, &p, form);
                 cusp_row(doc, ui, rho, &mut form.stepover, &mut form.cusp, &mut form.cusp_typed, Cusp::Floors);
             }
             _ => {
-                tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_stepover"), &mut form.stepover));
+                tip(ui, tr!("ui.cam_op_tip_stepover"), |ui| shop_row(doc, ui, form, ShopField::Stepover, tr!("ui.cam_op_stepover"), ""));
                 if form.strategy == StrategyChoice::Bore && form.internal && form.bore_count.read.is_none_or(|c| c.applies) {
                     bore_passes_row(ui, form);
                 }
@@ -4467,14 +4754,40 @@ pub(crate) fn cusp_row(doc: &Document, ui: &mut egui::Ui, rho: Option<f64>, spac
     }
 }
 
+/// A box the shop's table can fill, with its mark or its way back to the shop's value. Returns
+/// whether Enter was accepted in it.
+fn shop_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, field: ShopField, label: &str, hint: &str) -> bool {
+    let shop = form.shop_value(doc, field);
+    let holds = shop.as_ref().is_some_and(|(_, shown)| form.holds_shop(doc, field, shown));
+    let shop = shop.as_ref().map(|(value, shown)| (value, shown.as_str(), holds));
+    let (accepted, back) = crate::manufacture_shop_feeds::row(doc, ui, label, form.shop_text_mut(field), hint, shop);
+    if back {
+        form.use_shop(doc, field);
+    }
+    accepted
+}
+
 fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
-    let unit = length_input::unit(&app.session.doc).to_string();
-    tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm));
-    tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed));
-    tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed));
+    let doc = &app.session.doc;
+    let unit = length_input::unit(doc).to_string();
+    if form.shop_feeds.reading() {
+        ui_kit::status_line(ui, tr!("ui.cam_shop_feeds_reading"), ui_kit::StatusTone::Dim);
+    }
+    form.follow_speed(doc);
+    tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| shop_row(doc, ui, form, ShopField::Rpm, tr!("ui.cam_op_spindle"), ""));
+    form.follow_speed(doc);
+    tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| {
+        shop_row(doc, ui, form, ShopField::CuttingFeed, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), "")
+    });
+    tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| {
+        shop_row(doc, ui, form, ShopField::PlungeFeed, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), "")
+    });
+    if let Some(why) = form.tap_feed_note(doc) {
+        ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);
+    }
     if form.strategy == StrategyChoice::Adaptive {
         // Always a number: a typed one stays, else it follows the cutting feed (Verify Vera).
-        form.follow_cutting_feed(&app.session.doc);
+        form.follow_cutting_feed(doc);
         let help = match form.free_feed_typed {
             true => tr!("ui.cam_op_tip_free_feed_typed"),
             false => tr!("ui.cam_op_tip_free_feed"),
