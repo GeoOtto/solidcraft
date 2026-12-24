@@ -169,6 +169,14 @@ pub enum FindingKind {
     /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
     /// red (Verify Vera on #283): Post holds it.
     PickLeftOut { pick: String, why: String },
+    /// Part of what was asked for is not cut, and the rest is: where the cut stops and what would
+    /// finish it, `why` written like a [`FindingKind::Note`]'s, its lengths in `lengths` (mm). `at`
+    /// is a place that is left. Red: work not done.
+    LeftUncut {
+        why: String,
+        #[serde(default)]
+        lengths: Vec<f64>,
+    },
     /// A 2D chamfer saved before its Width meant the extra cut past a chamfer already modelled
     /// in the part (George, 2026-12-22): it is cut as it was, `width` (mm) from the sharp edge,
     /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
@@ -349,6 +357,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::LeftUncut { .. }
             | Self::CoreLeft { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::HoleNotOpen { .. }
