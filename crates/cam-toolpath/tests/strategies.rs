@@ -2505,6 +2505,33 @@ fn chamfer_depth_and_offset_follow_the_tool_angle() {
     assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
 }
 
+/// Many notches along an edge, each .02 mm wider than the tool center needs: all are chamfered, and
+/// the one that is .02 narrower is the one named.
+#[test]
+fn a_chamfer_names_the_one_notch_too_narrow_among_many() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let rack = |narrow: Option<usize>| {
+        let mut pts = vec![v(0.0, -10.0), v(90.0, -10.0), v(90.0, 0.0)];
+        for i in (0..20).rev() {
+            let (c, half) = (4.0 * i as f64 + 5.0, if narrow == Some(i) { 0.49 } else { 0.51 });
+            pts.extend([v(c + half, 0.0), v(c + half, -4.0), v(c - half, -4.0), v(c - half, 0.0)]);
+        }
+        pts.push(v(0.0, 0.0));
+        [region(Loop2::polygon(&pts), vec![])]
+    };
+    let made = |narrow| chamfer::chamfer(&K, &rack(narrow), &t, 1.0, 0.5, heights, &feeds(), Stop::NEVER).unwrap().1;
+    assert!(made(None).is_empty(), "{:?}", made(None));
+    for i in [0, 7, 19] {
+        let found = made(Some(i));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(matches!(found[0].kind, FindingKind::TooNarrow { needs } if (needs - 1.0).abs() < 1e-12), "{found:?}");
+        assert!((found[0].at[0] - (4.0 * i as f64 + 5.0)).abs() < 0.5, "{i}: {found:?}");
+    }
+}
+
 #[test]
 fn a_chamfer_runs_round_the_outside_and_inside_every_hole() {
     let mut t = tool();
