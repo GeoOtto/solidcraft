@@ -396,14 +396,20 @@ fn match_faces(st: &ModelState, bodies: &[String], picks: &[Vec<P>]) -> (Vec<Str
     (refs, unmatched)
 }
 
-/// The cylinder wall of each picked hole: coaxial with it, and holding a point on its wall halfway
-/// down the drilled depth (so a counterbore's wider wall above is passed over). With its radius.
-fn match_hole(st: &ModelState, bodies: &[String], h: &PickHole) -> Option<(String, f64)> {
+/// Where down the drilled depth a hole's wall is looked for: halfway first, so a counterbore's
+/// wider wall above is passed over, then nearer the top (a drill that runs on far past the part)
+/// and nearer the bottom (a spot drill under a countersink).
+const WALL_AT: [f64; 7] = [0.5, 0.375, 0.25, 0.125, 0.625, 0.75, 0.875];
+
+/// The cylinder wall of a picked hole: coaxial with it, and holding a point on its wall at one of
+/// [`WALL_AT`]. Away from halfway only a wall as wide as the job's hole or the drill (`across`,
+/// mm) is taken, never whatever wall is there. With its radius.
+fn match_hole(st: &ModelState, bodies: &[String], h: &PickHole, across: f64) -> Option<(String, f64)> {
     let side = square_to(h.axis);
     let other = cross(h.axis, side);
+    let mut walls = Vec::new();
     for name in bodies {
         let Some(b) = st.body(name) else { continue };
-        let names = solidcraft_doc::naming::face_names(b);
         for f in 0..b.body.face_count() {
             let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, f) else { continue };
             let axis = of(axis.vec());
@@ -411,19 +417,76 @@ fn match_hole(st: &ModelState, bodies: &[String], h: &PickHole) -> Option<(Strin
                 continue;
             }
             let off = sub(h.at, of(origin));
-            if len(sub(off, mul(axis, dot(off, axis)))) > MATCH_TOL {
-                continue;
+            if len(sub(off, mul(axis, dot(off, axis)))) <= MATCH_TOL {
+                walls.push((name, b, f, radius));
             }
-            let mid = sub(h.at, mul(h.axis, h.depth / 2.0));
-            let on_wall = [side, mul(side, -1.0), other, mul(other, -1.0)]
-                .into_iter()
-                .any(|u| b.body.faces_within(vec3(add(mid, mul(u, radius))), MATCH_TOL).is_ok_and(|on| on.iter().any(|(g, _)| *g == f)));
-            if on_wall {
-                return names.get(f).map(|n| (format_geometry_ref(name, n), radius));
+        }
+    }
+    let fits = |radius: f64| [h.diameter.unwrap_or(across), across].iter().any(|d| (d - 2.0 * radius).abs() <= DRILL_FIT);
+    for (k, share) in WALL_AT.into_iter().enumerate() {
+        let at = sub(h.at, mul(h.axis, h.depth * share));
+        for (name, b, f, radius) in &walls {
+            let on_wall = || {
+                [side, mul(side, -1.0), other, mul(other, -1.0)]
+                    .into_iter()
+                    .any(|u| b.body.faces_within(vec3(add(at, mul(u, *radius))), MATCH_TOL).is_ok_and(|on| on.iter().any(|(g, _)| g == f)))
+            };
+            if (k == 0 || fits(*radius)) && on_wall() {
+                return solidcraft_doc::naming::face_names(b).get(*f).map(|n| (format_geometry_ref(name, n), *radius));
             }
         }
     }
     None
+}
+
+/// How far past the floor of each hole the original drilled (mm, below 0 when it stopped short),
+/// from `drilled`: each matched hole's name with the job's own hole. The rebuilt operation drills
+/// every hole to its floor and one amount past it, so the holes must agree, or it would drill
+/// some of them to a depth nobody asked for. `Err` says why it stays a locked toolpath.
+fn past_the_floor(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    drilled: &[(String, &PickHole)],
+    gaps: &mut Vec<String>,
+) -> Result<f64, String> {
+    let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+    let (mut least, mut most, mut above) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+    for (name, h) in drilled {
+        let (hole, ..) = manufacture_toolpath::drill_hole(st, &setup.part_bodies, &frame, name, false)?;
+        let start = frame.height(vec3(h.at));
+        let past = (hole.top - hole.depth) - (start - h.depth);
+        (least, most) = (least.min(past), most.max(past));
+        above = above.max(start - hole.top);
+    }
+    if most - least > MATCH_TOL {
+        return Err(format!(
+            "its holes are drilled to different depths past their floors ({} to {}), and Millmold drills them all alike",
+            mm(least),
+            mm(most)
+        ));
+    }
+    if least < -MATCH_TOL {
+        return Err(format!("it stops {} above the floor of its hole, and Millmold drills a hole to its floor", mm(-least)));
+    }
+    if above > MATCH_TOL {
+        gaps.push(format!(
+            "it starts at the top of the hole it is matched to, {} below where the original starts (higher where stock is still standing over it)",
+            mm(above)
+        ));
+    }
+    Ok(most)
+}
+
+/// [`Strategy::Drill`]'s `tip_through` and `break_through` for a drill going `past` (mm) the floor
+/// of its holes: its whole point and what is left over, or that much alone when it is less than the
+/// point (or the tool has none, or taps).
+fn through(cycle: DrillCycle, tool: &Tool, past: f64) -> (bool, f64) {
+    let past = if past <= MATCH_TOL { 0.0 } else { past };
+    match solidcraft_cam_toolpath::drill::extra_depth(cycle, true, 0.0, tool) {
+        Ok(point) if point > MATCH_TOL && past >= point - MATCH_TOL => (true, if past - point <= MATCH_TOL { 0.0 } else { past - point }),
+        _ => (false, past),
+    }
 }
 
 /// What an imported operation is rebuilt as.
@@ -586,9 +649,10 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 DrillCycle::Drill { dwell_s: 0.0 }
             });
             let mut holes = Vec::new();
+            let mut drilled = Vec::new();
             let mut missing = 0;
             for h in &r.holes {
-                match match_hole(st, bodies, h) {
+                match match_hole(st, bodies, h, tool.diameter) {
                     None => missing += 1,
                     Some((name, radius)) => {
                         if let Some(dia) = h.diameter
@@ -601,6 +665,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                         if drilling && tool.kind == ToolKind::Drill && (tool.diameter - 2.0 * radius).abs() > DRILL_FIT {
                             gaps.push(format!("the {} drill does not fit the hole {name}, {} across", mm(tool.diameter), mm(2.0 * radius)));
                         }
+                        drilled.push((name.clone(), h));
                         if !holes.contains(&name) {
                             holes.push(name);
                         }
@@ -625,7 +690,10 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                     None => gaps.push("the tap has no pitch, so its feed can't be checked".into()),
                 }
             }
-            Strategy::Drill { holes, cycle, chamfer: None, tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None }
+            let (tip_through, break_through) = through(cycle, tool, past_the_floor(st, setup, original, &drilled, &mut gaps)?);
+            // A drill has no heights, step-downs or stock to leave: only the cycle can be a default.
+            defaults.retain(|d| *d == "cycle");
+            Strategy::Drill { holes, cycle, chamfer: None, tip_through, break_through, to_stock_bottom: false, feed_height: None }
         }
     };
     finish(original, strategy, gaps, &defaults)
