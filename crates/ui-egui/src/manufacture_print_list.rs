@@ -397,20 +397,31 @@ fn read_units(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, ask: &mu
 }
 
 /// Where the print's dimensions are measured from, when that is not the model's origin, and the
-/// press that moves the part there.
+/// press that moves the part there. With no zero on the print, or the part already there, the
+/// press is gray and its hover says why.
 fn zero(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, len: &dyn Fn(f64) -> String, ask: &mut Option<Ask>) {
     let zero = &print["zero"];
-    if zero["at_origin"] != false {
-        return;
+    let why_not = match zero["at_origin"].as_bool() {
+        Some(false) => None,
+        Some(true) => Some(tr!("ui.print_rows.zero_there")),
+        None => Some(tr!("ui.print_rows.zero_none")),
+    };
+    if why_not.is_none() {
+        let axes = || ["X", "Y", "Z"].iter().zip(zero["zero_mm"].as_array().into_iter().flatten());
+        let at: Vec<String> = axes().filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm)))).collect();
+        let stays: Vec<&str> = axes().filter(|(_, mm)| mm.is_null()).map(|(axis, _)| *axis).collect();
+        let mut text = tr!("ui.print_rows.zero", at = &at.join(", ")).to_string();
+        if !stays.is_empty() {
+            text = format!("{text} {}", tr!("ui.print_rows.zero_stays", axes = &stays.join(", ")));
+        }
+        ui_kit::text(ui, &text, ui_kit::Text::Note("print_rows_zero"));
     }
-    let at: Vec<String> = ["X", "Y", "Z"]
-        .iter()
-        .zip(zero["zero_mm"].as_array().into_iter().flatten())
-        .filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm))))
-        .collect();
-    ui_kit::text(ui, &tr!("ui.print_rows.zero", at = &at.join(", ")), ui_kit::Text::Note("print_rows_zero"));
-    let button = ui_kit::icon_label_action(ui, tr!("ui.print_rows.zero_move"), Some("point"), !busy, false);
-    if tip(button, tr!("ui.print_rows.zero_move_tip")).clicked() {
+    let button = ui_kit::icon_label_action(ui, tr!("ui.print_rows.zero_move"), Some("point"), !busy && why_not.is_none(), false);
+    let button = match why_not {
+        Some(why) => button.on_disabled_hover_text(why),
+        None => tip(button, tr!("ui.print_rows.zero_move_tip")),
+    };
+    if button.clicked() {
         *ask = Some(Ask::ZeroMove { plane });
     }
 }

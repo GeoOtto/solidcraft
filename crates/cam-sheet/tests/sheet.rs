@@ -25,7 +25,16 @@ fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
 }
 
 fn path(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: op.into(),
+        tool: tool.into(),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn passes() -> Passes {
@@ -409,7 +418,7 @@ fn a_setup_sheet_from_a_document() {
         revision: Some("B".into()),
         op_number: None,
         sheet_folder: None,
-        machines: Vec::new(),
+        ..JobContext::default()
     };
     let program =
         Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()), try_mark: None };

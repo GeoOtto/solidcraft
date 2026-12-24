@@ -1213,8 +1213,10 @@ fn the_part_moves_to_the_prints_zero_on_a_press() {
         "callouts": [
             {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]},
             // The holes 10 mm (.394 in) and 25 mm (.984 in) from the left face (rows F1 and F2).
-            {"number": 2, "page": 1, "kind": "dimension", "value": 0.394, "places": 3, "lines": [".394"]},
-            {"number": 3, "page": 1, "kind": "dimension", "value": 0.984, "places": 3, "lines": [".984"]},
+            // They count from the 0 printed in line with them.
+            ordinate(2, ".000", 100.0, 50.0),
+            ordinate(3, ".394", 112.0, 50.0),
+            ordinate(4, ".984", 125.0, 50.0),
         ],
         "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
         "part": {"number": "2-99997", "revision": "A"},
@@ -1825,4 +1827,131 @@ fn chamfers_are_matched_by_leg_and_angle() {
     let r = row(&reply, 1);
     assert_eq!((r["status"].as_str(), r["candidates"][0]["what"].as_str()), (Some("matched"), Some("chamfer")), "{r}");
     assert!((r["candidates"][0]["size"].as_f64().unwrap() - 1.0).abs() < 1e-6, "{r}");
+}
+
+/// A dimension as `print-callouts` reads it, its text around `x`, `y` on page 1 (mm).
+fn ordinate(number: u32, text: &str, x: f64, y: f64) -> Value {
+    json!({"number": number, "page": 1, "kind": "dimension", "value": text.parse::<f64>().unwrap(), "places": 3, "lines": [text],
+        "box_mm": [[x - 2.0, y - 4.0], [x + 2.0, y + 4.0]]})
+}
+
+/// A print of the dimensions `dims`, `(text, x, y)` on the page, put on the model: its plane.
+fn put_ordinates(s: &mut Session, dims: &[(&str, f64, f64)]) -> u64 {
+    let mut callouts = vec![json!({"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block",
+        "lines": ["THREE PLACE DECIMAL: .005"], "defaults": [{"places": 3, "tolerance": 0.005}]})];
+    callouts.extend(dims.iter().zip(2..).map(|((text, x, y), n)| ordinate(n, text, *x, *y)));
+    let put = run(
+        s,
+        "print.to_model",
+        json!({"callouts": callouts, "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+            "part": {"number": "2-99996", "revision": "A"}, "print": {"file": "2-99996_Rev_A.pdf"}, "units": "in"}),
+    );
+    put["plane"].as_u64().unwrap()
+}
+
+/// "It moved random since the print has no zero" (George, 2026-12-23): two dimensions that share a
+/// face are no zero. Only a printed 0 with its row of dimensions gives one, on that row's axis
+/// alone; a row that fits both ends of the part gives none, never a guess. With none the part
+/// can't move.
+#[test]
+fn only_a_printed_zero_with_its_row_moves_the_part() {
+    // A 60 by 40 block 5 mm along X and 7 mm along Y, holes 10, 25 and 50 mm from its left face.
+    let block = || {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [5, 7, 0]}));
+        for x in [15.0, 30.0, 55.0] {
+            run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 20, "base": [x, 27, 0], "axis": [0, 0, 1], "operation": "cut"}));
+        }
+        s
+    };
+    let left_x = |s: &Session| s.world_state().unwrap().bodies[0].body.exact_bounds().unwrap().min.x;
+    let none: [(&str, &[(&str, f64, f64)]); 6] = [
+        ("no 0 on the print", &[(".394", 112.0, 50.0), (".984", 125.0, 50.0)]),
+        ("a 0 not in line with them", &[(".000", 100.0, 90.0), (".394", 112.0, 50.0), (".984", 125.0, 50.0)]),
+        ("one dimension from the 0", &[(".000", 100.0, 50.0), (".394", 112.0, 50.0), (".984", 125.0, 90.0)]),
+        ("values that don't grow away from the 0", &[(".000", 100.0, 50.0), (".984", 112.0, 50.0), (".394", 125.0, 50.0)]),
+        ("counted both ways from one face", &[(".394", 88.0, 50.0), (".000", 100.0, 50.0), (".984", 125.0, 50.0)]),
+        ("a row that fits from either end", &[(".000", 100.0, 50.0), (".394", 112.0, 50.0), ("1.969", 150.0, 50.0)]),
+    ];
+    for (why, dims) in none {
+        let mut s = block();
+        let plane = put_ordinates(&mut s, dims);
+        let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+        assert!(listed["prints"][0]["zero"].is_null(), "{why}: {listed}");
+        let refused = s.execute("print.zero_move", &json!({"plane": plane})).unwrap_err().to_string();
+        assert!(refused.contains("no zero found"), "{why}: {refused}");
+        assert!((left_x(&s) - 5.0).abs() < 1e-9, "{why}");
+    }
+    // A row, a column and a row counted to the left, each from its 0; only that axis moves.
+    let rows: [&[(&str, f64, f64)]; 3] = [
+        &[(".000", 100.0, 50.0), (".394", 112.0, 50.0), (".984", 125.0, 50.0)],
+        &[(".000", 40.0, 100.0), (".394", 40.0, 112.0), (".984", 40.0, 125.0)],
+        &[(".984", 75.0, 50.0), (".394", 88.0, 50.0), (".000", 100.0, 50.0)],
+    ];
+    for dims in rows {
+        let mut s = block();
+        let plane = put_ordinates(&mut s, dims);
+        let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
+        assert!((moved["moved_mm"][0].as_f64().unwrap() + 5.0).abs() < 1e-6, "{moved}");
+        assert!(moved["moved_mm"][1] == 0.0 && moved["moved_mm"][2] == 0.0, "{moved}");
+        assert!(left_x(&s).abs() < 1e-6);
+        run(&mut s, "edit.undo", json!({}));
+        assert!((left_x(&s) - 5.0).abs() < 1e-9, "one undo puts the part back");
+    }
+}
+
+/// The accepted dimensions measure the same after the part goes to the print's zero, also where a
+/// model edge has no name and is found again by its place alone: half a part's width along, another
+/// hole or side stands at the old place (George's .5625 dimension with limits .193/.183). A
+/// dimension that did end up outside its own limits is told, to be drawn as failing.
+#[test]
+fn dimensions_keep_their_ends_when_the_part_moves() {
+    let accepted = || {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 19.05, "width": 15.9, "height": 12.7, "corner": [-9.525, -7.95, 0]}));
+        for (x, y, r) in [(-4.7625, -4.775, 1.5), (4.7625, 4.05, 1.5), (0.0, 0.0, 1.0)] {
+            run(&mut s, "solid.cylinder", json!({"radius": r, "height": 12.7, "base": [x, y, 0], "axis": [0, 0, 1], "operation": "cut"}));
+        }
+        // Along: .188, .375, .563 and the width. Off center only up the page: a 0, .125 and .472.
+        let dims: [(&str, f64, f64); 6] = [
+            (".188", 112.0, 50.0),
+            (".563", 125.0, 50.0),
+            (".750", 140.0, 50.0),
+            (".000", 40.0, 100.0),
+            (".125", 40.0, 112.0),
+            (".472", 40.0, 125.0),
+        ];
+        let plane = put_ordinates(&mut s, &dims);
+        for number in 1..=5 {
+            let a = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number, "pick": 0}]}));
+            assert_eq!(a["accepted"].as_array().map(Vec::len), Some(1), "{a}");
+        }
+        for plane in &mut s.doc_mut().annotations.planes {
+            for link in &mut plane.sketch.links {
+                link.edge_name = None;
+                link.face_name = None;
+                link.curve_edges.clear();
+            }
+        }
+        (s, plane)
+    };
+    let read = |s: &Session| -> (Vec<f64>, usize) {
+        let now: Vec<_> = s.doc.annotations.planes.iter().map(|p| solidcraft_engine::annotation_plane_now(s, p)).collect();
+        let values = now.iter().flat_map(|n| &n.sketch.constraints).filter(|c| c.kind.is_dimension()).filter_map(|c| c.kind.value()).collect();
+        (values, now.iter().map(|n| n.outside.len()).sum())
+    };
+    let same = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+    let (mut s, plane) = accepted();
+    let body = s.world_state().unwrap().bodies[0].name.clone();
+    let (before, outside) = read(&s);
+    assert!(before.len() == 5 && outside == 0, "{before:?} {outside}");
+    // The part moved by hand leaves the nameless ends behind: told, not drawn as fine.
+    run(&mut s, "solid.move", json!({"bodies": [body], "translate": ["9.525 mm", "0 mm", "0 mm"]}));
+    assert!(read(&s).1 > 0, "{:?}", read(&s));
+    // The print's own move, up the page, carries them.
+    let (mut s, _) = accepted();
+    run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert!(same(&read(&s).0, &before) && read(&s).1 == 0, "{:?}", read(&s));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(same(&read(&s).0, &before) && read(&s).1 == 0, "{:?}", read(&s));
 }
