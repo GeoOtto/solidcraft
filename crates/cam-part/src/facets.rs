@@ -35,6 +35,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_kernel::{Body, MeshTolerance, PointClass};
@@ -972,7 +973,7 @@ impl Facets {
             for k in 0..3 {
                 let (p, q, r) = (at(t[k]), at(t[(k + 1) % 3]), at(t[(k + 2) % 3]));
                 let angle = match ((q - p).normalized(), (r - p).normalized()) {
-                    (Some(u), Some(v)) => u.dot(v).clamp(-1.0, 1.0).acos(),
+                    (Some(u), Some(v)) => u.dot(v).clamp(-1.0, 1.0).det_acos(),
                     _ => 0.0,
                 };
                 if let Some(v) = node_normal.get_mut(t[k] as usize) {
@@ -1423,7 +1424,8 @@ impl Facets {
         let (lo, hi) = (p0.min(p1) - w, p0.max(p1) + w);
         // Standing up it is round seen from above: a box in a corner of its own box is missed too.
         let upright = axis.x == 0.0 && axis.y == 0.0;
-        let most = (radius * (1.0 + 1e-9)).powi(2);
+        let reach = radius * (1.0 + 1e-9);
+        let most = reach * reach;
         let round = |a: Vec3, b: Vec3| {
             let (x, y) = ((a.x - base.x).max(base.x - b.x).max(0.0), (a.y - base.y).max(base.y - b.y).max(0.0));
             !upright || x * x + y * y <= most
@@ -1803,7 +1805,8 @@ fn slab_reach(corners: &[[f64; 3]; 3], h0: f64, h1: f64) -> f64 {
         let (dx, dy) = (bx - ax, by - ay);
         let len2 = dx * dx + dy * dy;
         let s = if len2 > 0.0 { (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-        best = best.min((ax + dx * s).hypot(ay + dy * s));
+        let (x, y) = (ax + dx * s, ay + dy * s);
+        best = best.min((x * x + y * y).sqrt());
     }
     // Every edge turning the same way about the axis (none against): the axis is inside. A
     // polygon seen edge-on has no inside, and its edges give the distance.
