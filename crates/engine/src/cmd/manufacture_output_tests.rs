@@ -294,7 +294,8 @@ fn an_op_with_a_letter_posts_as_its_own_piece() {
         let program = gcode.join(folder).join(format!("{name}.nc"));
         assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
         let text = std::fs::read_to_string(&program).unwrap();
-        assert!(text.contains("O05001") && text.contains(name), "{text}");
+        // The control reads capitals only, so the first line is in them.
+        assert!(text.contains("O05001") && text.contains(&name.to_ascii_uppercase()), "{text}");
         assert!(!r["warnings"].to_string().contains("O05001") && !r["alerts"].to_string().contains("same program name"), "{r}");
     }
     // With only OP50.A on the Work Order, a setup that doesn't say so is filed as OP50, and that is said.
