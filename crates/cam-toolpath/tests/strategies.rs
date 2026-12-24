@@ -5497,7 +5497,15 @@ fn a_chamfer_on_a_floor_keeps_out_of_the_wall_at_the_floors_end() {
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
-    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None };
+    let s = Strategy::Chamfer2d {
+        edges: vec![],
+        width: 0.5,
+        tip_offset: 1.0,
+        profile: EdgeProfile::default(),
+        cusp: DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+        leads: None,
+    };
     let (floor, wall) = (rect(0.0, 0.0, 40.0, 40.0), rect(40.0, 0.0, 60.0, 40.0));
     let make = |own_part: Vec<OwnSection>| {
         let geo = Geometry { regions: vec![region(floor.clone(), vec![])], top: Some(-10.0), own_part, ..Default::default() };
@@ -5555,7 +5563,15 @@ fn a_chamfer_runs_along_an_edge_with_another_part_body_close_beside_it() {
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
-    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None };
+    let s = Strategy::Chamfer2d {
+        edges: vec![],
+        width: 0.5,
+        tip_offset: 1.0,
+        profile: EdgeProfile::default(),
+        cusp: DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+        leads: None,
+    };
     let make = |gap: f64| {
         let geo = Geometry {
             regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])],
