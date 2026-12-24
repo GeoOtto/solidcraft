@@ -136,12 +136,12 @@ fn an_empty_toolpath_says_why_in_the_form_and_on_its_row_and_never_looks_made() 
     let mut live = Live::default();
     let mut draft = saved;
     if let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &mut draft.kind {
-        passes.stepdown = 0.0;
+        passes.stepover = 0.0;
     }
     let mut now = 0.0;
     tick_until(&h, &mut live, &(setup, draft.clone()), &mut now, PAUSE_S, |l| l.shown().is_some_and(|(_, current)| current));
     let said = checks(&live, &h).unwrap();
-    assert!(said.line.starts_with("Nothing cut: ") && said.line.contains("stepdown"), "{}", said.line);
+    assert!(said.line.starts_with("Nothing cut: ") && said.line.contains("stepover"), "{}", said.line);
     assert_eq!((said.tone, said.then), (ui_kit::StatusTone::Error, Then::Show));
     // Saved and made: the same on its row, with no time to generate.
     h.app.run("cam.operation.update", json!({"operation": id, "kind": draft.kind})).unwrap();
@@ -281,13 +281,37 @@ fn a_new_operation_saved_keeps_the_toolpath_its_form_made() {
 /// Enter to save it. Nothing is made again.
 #[test]
 fn save_in_a_new_operations_form_keeps_its_toolpath() {
-    use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
+    save_in_a_new_form_keeps_its_toolpath(crate::manufacture_operation_form::StrategyChoice::Face, |_, _| {});
+}
+
+/// The same for a 3D Adaptive in an inch design with the shop's table filling its speeds and
+/// steps: the build PC made every new one twice (2026-12-24).
+#[test]
+fn save_keeps_a_3d_adaptive_the_shops_table_filled() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-live-shop-feeds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = json!({"format": "solidcraft-shop-feeds", "version": 1, "rows": [
+        {"group": "Aluminum", "band": "as supplied", "tool": "end mill", "cut": "adaptive", "size_in": 0.39370079, "sfm": 1010,
+            "chip": 0.0037, "chip_is": "ipt", "woc_x_dia": 0.23, "doc_x_dia": 0.37, "parts": 12},
+    ]});
+    std::fs::write(dir.join("shop-feeds.json"), table.to_string()).unwrap();
+    save_in_a_new_form_keeps_its_toolpath(crate::manufacture_operation_form::StrategyChoice::Adaptive3d, |h, setup| {
+        h.app.run("document.units", json!({"units": "in"})).unwrap();
+        h.app.run("cam.setup.update", json!({"setup": setup, "material_text": "Aluminum 6061-T6"})).unwrap();
+        h.app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn save_in_a_new_form_keeps_its_toolpath(choice: crate::manufacture_operation_form::StrategyChoice, prepare: impl FnOnce(&mut Harness, &str)) {
+    use crate::manufacture_operation_form::OperationForm;
     use crate::manufacture_window::Form;
     let mut h = Harness::new();
     let (setup, _) = faced(&mut h);
+    prepare(&mut h, &setup);
     crate::manufacture_window::open(&mut h.app);
     let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
-    let form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    let form = OperationForm::new(&h.app.session.doc, &program, &setup, choice);
     let w = h.app.manufacture.as_mut().unwrap();
     (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
     let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
