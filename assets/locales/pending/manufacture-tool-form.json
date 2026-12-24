@@ -777,7 +777,7 @@
     "ui.cam_tools_column_number": "刀具",
     "ui.cam_tools_column_stick_out": "伸出",
     "ui.cam_tools_column_uses": "工序",
-    "ui.cam_tools_job_note": "此作业的刀具，与装夹单上的刀具清单相同。可在刀路之前添加，也可边做边添加。",
+    "ui.cam_tools_job_note": "此作业的刀具，与装夹单上的刀具清单相同。可在刀具路径之前添加，也可边做边添加。",
     "ui.cam_tools_open": "刀具…",
     "ui.cam_tools_pick_add": "添加 {count} 把刀具",
     "ui.cam_tools_pick_bad_pocket": "{tool}：刀位号必须是从 1 开始的整数。",
