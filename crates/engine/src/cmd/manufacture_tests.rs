@@ -810,7 +810,7 @@ fn an_operation_moved_to_a_setup_with_another_zero_stays_where_it_was_on_the_par
     let turned = run(&mut s, "cam.setup.create", json!({"wcs": flipped}))["setup"].as_str().unwrap().to_string();
     let op = run(&mut s, "cam.operation.create", json!({"setup": top, "tool": "em10", "kind": face()}))["operation"].as_str().unwrap().to_string();
     let e = s.execute("cam.operation.move", &json!({"operation": op, "setup": turned})).unwrap_err().to_string();
-    assert!(e.contains("make the operation in that setup"), "{e}");
+    assert!(e.contains("make the toolpath in that setup"), "{e}");
     run(&mut s, "cam.operation.move", json!({"operation": op, "setup": bottom}));
     let p = program(&mut s);
     let passes = &p["setups"][1]["operations"][0]["kind"]["passes"];
