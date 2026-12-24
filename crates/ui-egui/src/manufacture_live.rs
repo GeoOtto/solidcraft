@@ -50,6 +50,11 @@ impl Drop for DraftJob {
 }
 
 impl Live {
+    /// Whether the form's toolpath is being made.
+    pub(crate) fn generating(&self) -> bool {
+        self.job.is_some()
+    }
+
     /// The toolpath to draw for the open form's operation, and whether it matches the form now
     /// (drawn faded when not).
     pub(crate) fn shown(&self) -> Option<(&ShownToolpath, bool)> {
