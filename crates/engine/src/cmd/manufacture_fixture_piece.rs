@@ -415,7 +415,8 @@ fn only_place(s: &Session, component: u64) -> Option<&solidcraft_doc::Occurrence
 pub(super) fn or_as_it_was<T>(s: &mut Session, make: impl FnOnce(&mut Session) -> Option<T>) -> Option<T> {
     let (doc, visibility) = (s.doc.clone(), s.visibility.clone());
     let made = make(s);
-    if made.is_none() {
+    // A try that never touched it (the library's drive gone, say) builds nothing again.
+    if made.is_none() && !Arc::ptr_eq(&doc, &s.doc) {
         s.visibility = visibility;
         s.set_doc((*doc).clone());
         s.refresh();

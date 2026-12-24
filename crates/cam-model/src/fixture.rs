@@ -695,6 +695,9 @@ pub enum SetupFinding {
     /// The component of `fixture` stands somewhere else in the design than the setup has it: the
     /// setup's place is the one used.
     PieceElsewhere { fixture: String },
+    /// The fixture library has other numbers for `fixture` now (its seat, jaws or model) than the
+    /// setup took from it: the setup goes on with its own.
+    LibraryDiffers { fixture: String },
     /// `fixture` was changed in the design, and no flat face is left on it at joint point `point`
     /// (from 1; `None`: the face it stands on), which the setup uses.
     PieceFaceGone { fixture: String, point: Option<u32> },
@@ -805,6 +808,7 @@ impl SetupFinding {
             | SetupFinding::JointMisses { .. }
             | SetupFinding::JointLost { .. }
             | SetupFinding::PieceFaceGone { .. }
+            | SetupFinding::LibraryDiffers { .. }
             | SetupFinding::JointOffStation { .. }
             | SetupFinding::JawsAboveStock { .. }
             | SetupFinding::JawsAbovePart { .. }

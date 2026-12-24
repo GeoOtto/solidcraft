@@ -3,7 +3,8 @@
 //!
 //! Every fixture body is taken as its exact bounding box in the operation's frame (the WCS, or
 //! the work plane for 3+2), cut to the band of heights asked for. That is a superset of the
-//! fixture's material and it is exact for jaws, parallels and plates, which are boxes. A body
+//! fixture's material and it is exact for jaws, parallels and plates, which are boxes. A jaw with
+//! steps is one box per step ([`manufacture_fixture_steps`]). A body
 //! that is not square to the frame (a jaw seen from the side in a tilted work plane, a round
 //! or angled fixture) gets a box larger than itself: more is kept out than must be, never less.
 //! The boxes come from exact geometry, never from a mesh. The part check reads soft jaws as they
@@ -30,6 +31,7 @@ use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_files::{Stamps, model_paths};
 use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex, stock_inside};
+use super::manufacture_fixture_steps::{self, Corners};
 use super::manufacture_soft_jaws::{Held, pockets};
 
 /// Why a fixture kept clear of is still named on every toolpath: where it stands is a guess.
@@ -154,10 +156,14 @@ pub fn wcs_to_work_plane(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Option<[[f64;
 /// No change.
 pub const SAME_FRAME: [[f64; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
-pub(crate) fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3]), String> {
+pub(crate) fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<Corners, String> {
+    moved_with_box(body, to_frame).map(|(_, b)| b)
+}
+
+fn moved_with_box(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<(Body, Corners), String> {
     let moved = solidcraft_kernel::transform_matrix(body, *to_frame).map_err(|e| e.to_string())?;
     let b = moved.exact_bounds().map_err(|e| e.to_string())?;
-    Ok(([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
+    Ok((moved, ([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z])))
 }
 
 /// What a warning calls `body` of fixture `fixture` of `setup` (`None`: its parallels): the name the
@@ -167,16 +173,22 @@ fn piece_of(setup: &Setup, fixture: &str, body: Option<&str>) -> String {
     let def = &u.def;
     let name = if def.name.trim().is_empty() { fixture } else { def.name.trim() };
     let Some(body) = body else { return format!("{name} parallels") };
+    jaw_of(u, body).map_or_else(|| name.to_string(), |jaw| format!("{name} {jaw}"))
+}
+
+/// Which jaw of `u` its body `body` is, when it is one.
+fn jaw_of(u: &FixtureUse, body: &str) -> Option<&'static str> {
+    let def = &u.def;
     let is = |bodies: &[String]| bodies.iter().any(|b| b == body);
     let role = def.parts.iter().find(|p| is(&p.bodies)).map(|p| p.role);
     if role == Some(PartRole::FixedJaw) || def.jaw_sets.iter().any(|j| is(&j.fixed_bodies)) {
-        format!("{name} fixed jaw")
+        Some("fixed jaw")
     } else if role == Some(PartRole::MovingJaw) || def.jaw_sets.iter().any(|j| is(&j.moving_bodies)) {
-        format!("{name} moving jaw")
+        Some("moving jaw")
     } else if super::manufacture_soft_jaw_piece::changed(u) && super::manufacture_soft_jaw_piece::is_changed_jaw(body) {
-        format!("{name} soft jaws")
+        Some("soft jaws")
     } else {
-        name.to_string()
+        None
     }
 }
 
@@ -258,15 +270,17 @@ fn keepout_of(
                 if failed.contains(&s.fixture) {
                     continue;
                 }
-                match box_of(&s.solid, wcs_to_frame) {
-                    Ok((min, max)) => {
-                        let jaw = KeepoutBox { fixture: s.fixture.clone(), piece: piece_of(setup, &s.fixture, Some(&s.body)), min, max };
-                        if let Some(p) = pockets.iter().find(|p| p.fixture == s.fixture && p.jaw == s.body)
-                            && let Ok(bodies) = p.bodies.iter().map(|b| solidcraft_kernel::transform_matrix(b, *wcs_to_frame)).collect()
-                        {
-                            out.pockets.push(JawPocket { jaw: jaw.clone(), bodies });
+                match moved_with_box(&s.solid, wcs_to_frame) {
+                    Ok((moved, whole)) => {
+                        let piece = piece_of(setup, &s.fixture, Some(&s.body));
+                        let cut = pockets.iter().find(|p| p.fixture == s.fixture && p.jaw == s.body);
+                        let cut = cut.and_then(|p| p.bodies.iter().map(|b| solidcraft_kernel::transform_matrix(b, *wcs_to_frame)).collect::<Result<Vec<_>, _>>().ok());
+                        let jaw = setup.workholding.iter().any(|u| u.use_id() == s.fixture && jaw_of(u, &s.body).is_some());
+                        for (min, max) in if jaw { manufacture_fixture_steps::boxes(&moved, whole, cancel) } else { vec![whole] } {
+                            let jaw = KeepoutBox { fixture: s.fixture.clone(), piece: piece.clone(), min, max };
+                            out.pockets.extend(cut.clone().map(|bodies| JawPocket { jaw: jaw.clone(), bodies }));
+                            out.boxes.push(jaw);
                         }
-                        out.boxes.push(jaw);
                     }
                     Err(e) => {
                         // A fixture is checked whole or not at all.

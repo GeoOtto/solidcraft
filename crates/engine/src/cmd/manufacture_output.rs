@@ -684,6 +684,7 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
         .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
         .map(|x| super::manufacture_fixture_piece::with_elsewhere(s, super::manufacture_stock_joint::with_misses(s, x)))
         .map(|x| super::manufacture_stock_holding::with_heights(s, x))
+        .map(|x| super::manufacture_fixtures::with_library_changes(s, x))
         .map(|mut x| {
             x.findings.extend(super::manufacture_stock_follow::stock_finding(s, &x));
             x

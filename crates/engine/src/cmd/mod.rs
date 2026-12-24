@@ -332,6 +332,7 @@ pub mod manufacture_fixture_files;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_piece;
 pub mod manufacture_fixture_solids;
+mod manufacture_fixture_steps;
 pub mod manufacture_fixture_view;
 mod manufacture_fixtures;
 pub mod manufacture_generate_order;

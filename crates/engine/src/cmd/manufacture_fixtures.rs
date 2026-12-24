@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureLibrary, SetupFinding, Stock};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureLibrary, FixtureUse, Setup, SetupFinding, Stock};
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -274,6 +274,24 @@ fn config_save(_s: &mut Session, p: &Value) -> Result<Value> {
     fixture::check_fixture(def).map_err(|e| bad(CMD, format!("`config`: {e}")))?;
     write_library(CMD, &r.folder, &read, &library)?;
     Ok(json!({"fixture": r.fixture, "config": config.name, "replaced": replaced}))
+}
+
+/// `setup` with each fixture the library has other numbers for now said in its findings: a vise
+/// corrected there goes on standing in the setup as it was copied (Verify Vera, 2026-12-24). A
+/// library that can't be read, and a fixture it no longer has, say nothing here.
+pub(super) fn with_library_changes(s: &Session, mut setup: Setup) -> Setup {
+    // As the setup keeps them, not as a piece changed in the design reads.
+    let Some(own) = s.doc.manufacture.setup(&setup.id).filter(|x| !x.workholding.is_empty()) else { return setup };
+    let Some(folder) = &s.cam_fixture_folder else { return setup };
+    let Ok(read) = read_library("cam.setup.placement", folder, true) else { return setup };
+    let differs = |u: &&FixtureUse| read.imported.library.fixtures.iter().any(|now| now.id == u.def.id && numbers(now) != numbers(&u.def));
+    setup.findings.extend(own.workholding.iter().filter(differs).map(|u| SetupFinding::LibraryDiffers { fixture: u.use_id().to_string() }));
+    setup
+}
+
+/// What of a fixture says where it stands and what it is made of, without what it is called.
+fn numbers(def: &FixtureDef) -> FixtureDef {
+    FixtureDef { name: String::new(), source: String::new(), proshop: None, configs: Vec::new(), ..def.clone() }
 }
 
 fn frame_json(f: &solidcraft_doc::manufacture::model::Frame) -> Value {

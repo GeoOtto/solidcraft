@@ -16,13 +16,17 @@ const JAW: f64 = 96_000.0;
 /// A session with the part made by `command`, and its setup: 60 x 50 x 30 stock held 10 deep in the
 /// test vise, the part `into` mm into each jaw.
 fn held(dir: &std::path::Path, command: &str, params: serde_json::Value, cut: JawCut) -> (Session, Setup) {
-    let hash = solids_tests::write_vise(dir);
+    held_in(&solids_tests::write_vise(dir), command, params, cut)
+}
+
+/// [`held`] in the vise whose file has this hash.
+fn held_in(hash: &str, command: &str, params: serde_json::Value, cut: JawCut) -> (Session, Setup) {
     let mut s = Session::default();
     s.execute(command, &params).unwrap();
     s.execute("cam.setup.create", &json!({})).unwrap();
     let mut setup = s.doc.manufacture.setups[0].clone();
     let config = FixtureConfig { grip: Some(10.0), cut: Some(cut), ..solids_tests::plain() };
-    let made = solids_tests::setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, solids_tests::vise(&hash), config);
+    let made = solids_tests::setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, solids_tests::vise(hash), config);
     (setup.stock, setup.workholding, setup.wcs) = (made.stock, made.workholding, made.wcs);
     (s, setup)
 }
@@ -139,6 +143,36 @@ fn the_check_sees_the_pocket_and_generate_the_blank() {
     let side = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
     assert!(fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &side, Some(&now), &|| false).pockets.is_empty());
     assert!(fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, Some(&Held::default()), &|| false).pockets.is_empty());
+}
+
+/// A jaw with a step is a box per step, and the pocket is taken out of every one it goes through.
+#[test]
+fn a_stepped_jaws_pocket_goes_through_all_its_boxes() {
+    let dir = solids_tests::folder();
+    // The back half of each jaw's top 6 down.
+    let back = |y: i32| ([-61, y, 84], [122, 11, 10]);
+    let (fixed, moving) = (back(-21), back(60));
+    let hash = solids_tests::write_vise_less(dir.path(), &[("Fixed", fixed.0, fixed.1), ("Moving", moving.0, moving.1)]);
+    let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
+    let (s, setup) = held_in(&hash, "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
+    let cut = fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, Some(&held_now(&s, &setup)), &|| false);
+    assert!(cut.unchecked.is_empty(), "{:?}", cut.unchecked);
+    assert_eq!((cut.boxes.len(), cut.pockets.len()), (5, 4), "{:?}", cut.boxes);
+    let inside = |x: f64, y: f64, low: f64| {
+        let at = solidcraft_cam_toolpath::Vec2::new(x, y);
+        cut.section(low, 100.0, 0.01).iter().any(|(_, r)| solidcraft_math::Region2Geom::contains(r, at))
+    };
+    // Jaw tops at -20, their backs at -26, the pocket's floor at -30.
+    for (what, y, low, metal) in [
+        ("in the pocket, over the step", 2.5, -22.0, false),
+        ("in the pocket, under the step", 2.5, -28.0, false),
+        ("under the pocket", 2.5, -31.0, true),
+        ("the front behind the pocket", -2.0, -22.0, true),
+        ("over the back", -10.0, -22.0, false),
+        ("in the back", -10.0, -27.0, true),
+    ] {
+        assert_eq!(inside(30.0, y, low), metal, "{what}");
+    }
 }
 
 #[test]

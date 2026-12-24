@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FixtureDef, FixtureKind, FixturePart, Frame, ModelRef, PartRole, Seat, Slide};
+use solidcraft_doc::manufacture::model::{FixtureDef, FixtureKind, FixturePart, Frame, ModelRef, PartRole, Seat, SetupFinding, Slide};
 
 use crate::Session;
 
@@ -103,6 +103,43 @@ fn a_named_vise_setup_is_saved_and_replaced_by_name() {
     let configs = listed["fixtures"][0]["configs"].as_array().unwrap();
     assert_eq!(configs.len(), 1);
     assert_eq!(configs[0]["turn"], "r270");
+}
+
+/// A setup keeps the vise as it took it, so a seat corrected in the library later is said; a new
+/// name or a saved vise setup is no other vise.
+#[test]
+fn a_vise_corrected_in_the_library_is_said_until_the_setup_takes_it() {
+    let dir = folder();
+    std::fs::write(dir.path().join("vise.step"), b"vise model").unwrap();
+    let mut s = Session { cam_fixture_folder: Some(path(&dir)), ..Session::default() };
+    let add = |def: &Value| {
+        run(&mut Session::default(), "cam.fixtures.add", json!({"folder": path(&dir), "fixture": def}));
+    };
+    let said = |s: &Session, setup: &str| -> Vec<SetupFinding> {
+        let findings = super::with_library_changes(s, s.doc.manufacture.setup(setup).unwrap().clone()).findings;
+        findings.into_iter().filter(|f| matches!(f, SetupFinding::LibraryDiffers { .. })).collect()
+    };
+    add(&vise_json());
+    let setup = setup_in_vise(&mut s, &hash_of(b"vise model"));
+    assert_eq!(said(&s, &setup), []);
+    let mut def = vise_json();
+    (def["name"], def["source"]) = (json!("Kurt 6 in"), json!("measured"));
+    def["configs"] = json!([{"name": "Turned", "turn": "r90"}]);
+    add(&def);
+    assert_eq!(said(&s, &setup), []);
+    def["seat"]["frame"]["origin"] = json!([0, 25, 50]);
+    add(&def);
+    let found = said(&s, &setup);
+    assert!(found.len() == 1 && found[0].is_red(), "{found:?}");
+    // The library's copy taken, or the folder away: nothing to say.
+    let mut uses = serde_json::to_value(&s.doc.manufacture.setup(&setup).unwrap().workholding).unwrap();
+    let listed = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}));
+    uses[0]["def"] = listed["fixtures"][0].clone();
+    let folder = s.cam_fixture_folder.take();
+    assert_eq!(said(&s, &setup), []);
+    s.cam_fixture_folder = folder;
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": uses}));
+    assert_eq!(said(&s, &setup), []);
 }
 
 /// A 40 x 30 x 20 box part, a 60 x 50 x 30 box of stock from z = -30 to 0 in the setup, held in

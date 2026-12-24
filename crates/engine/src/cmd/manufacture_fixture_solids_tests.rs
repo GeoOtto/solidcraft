@@ -25,6 +25,11 @@ pub(crate) fn folder() -> tempfile::TempDir {
 /// fixed jaw behind y = 0, the moving jaw from y 50 (the drawn opening), jaws 40 high, 120 long.
 /// Returns the file's hash.
 pub(crate) fn write_vise(dir: &std::path::Path) -> String {
+    write_vise_less(dir, &[])
+}
+
+/// [`write_vise`] with a block taken out of the body named: its corner and size.
+pub(crate) fn write_vise_less(dir: &std::path::Path, cuts: &[(&str, [i32; 3], [i32; 3])]) -> String {
     let mut s = Session::default();
     for (name, corner, size) in
         [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]
@@ -34,6 +39,10 @@ pub(crate) fn write_vise(dir: &std::path::Path) -> String {
             "solid.box",
             json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name}),
         );
+    }
+    for (name, corner, size) in cuts {
+        let block = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "cut", "targets": [name]});
+        run(&mut s, "solid.box", block);
     }
     let path = dir.join("vise.step");
     run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));

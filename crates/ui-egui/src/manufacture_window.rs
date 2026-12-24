@@ -3010,7 +3010,7 @@ fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks) -> Option<Then> {
     }
     // A warning too long for its line is read whole in the list.
     let font = egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label);
-    let cut_off = || ui.painter().layout_no_wrap(c.line.clone(), font, egui::Color32::WHITE).size().x > at.width();
+    let cut_off = || ui.painter().layout_no_wrap(c.line.clone(), font, ui.visuals().text_color()).size().x > at.width();
     let then = if c.then == Then::Nothing && c.tone == ui_kit::StatusTone::Warning && cut_off() { Then::Show } else { c.then };
     let button = match then {
         Then::Nothing => None,
