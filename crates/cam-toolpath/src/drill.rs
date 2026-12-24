@@ -130,13 +130,27 @@ pub fn through_findings(holes: &[Hole], extra: f64, stock_bottom: f64) -> Vec<Fi
     found
 }
 
+/// `hole` drilled on to the stock's bottom when it runs through the part
+/// ([`solidcraft_cam_model::Strategy::Drill`]'s `to_stock_bottom`): the part's air under its floor
+/// (`open_depth`) reaches the stock's bottom, or nothing of the part is under it at all
+/// ([`OPEN_ALL`]). A blind hole, one with the part under it further down (another flange), or one
+/// already that deep, is kept as it is.
+pub fn to_stock_bottom(hole: &Hole, stock_bottom: f64) -> Hole {
+    let floor = hole.top - hole.depth;
+    let through = floor - hole.open_depth <= stock_bottom + THROUGH_TOL;
+    if through && floor > stock_bottom { Hole { depth: hole.top - stock_bottom, ..*hole } } else { *hole }
+}
+
+/// The `open_depth` of a hole with nothing of the part under it, mm: deeper than any stock.
+pub const OPEN_ALL: f64 = 1e6;
+
 /// How far a hole's floor may sit from the stock's bottom and still count as through (mm).
 pub const THROUGH_TOL: f64 = 1e-3;
 
 /// Clearance plane above the stock top when the operation names none (mm).
 pub const DEFAULT_CLEARANCE_ABOVE: f64 = 15.0;
 /// Retract (R) plane above each hole's top when the operation names none (mm).
-pub const DEFAULT_RETRACT_ABOVE: f64 = 2.5;
+pub const DEFAULT_RETRACT_ABOVE: f64 = solidcraft_cam_model::DEFAULT_DRILL_FEED_HEIGHT;
 
 /// The moves for `holes` with `cycle`: rapid at the absolute `clearance` Z (above everything the
 /// tool passes over, the stock top included; never below the highest hole's R plane) to each
