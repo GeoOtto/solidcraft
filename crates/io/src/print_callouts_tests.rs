@@ -196,6 +196,16 @@ fn radius_chamfer_and_angle_callouts() {
     assert!(c[3].fraction && c[3].places.is_none());
 }
 
+/// A chamfer with its inch size in brackets and its count after TYP (George, 2026-12-24).
+#[test]
+fn a_typical_chamfer_keeps_its_count() {
+    for text in ["1.0 [.04] x 45\u{00B0} TYP (4)", "4X 1.0 [.04] X 45\u{00B0}"] {
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        assert_eq!((c[0].kind, c[0].value, c[0].degrees, c[0].count), (CalloutKind::Chamfer, Some(1.0), Some(45.0), Some(4)), "{text}");
+    }
+}
+
 #[test]
 fn title_block_tolerances_are_read_as_defaults() {
     let c = read(vec![
