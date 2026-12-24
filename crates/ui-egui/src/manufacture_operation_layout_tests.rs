@@ -84,48 +84,12 @@ fn surface_speed_and_chip_load_follow_the_speed_and_feed_and_set_them_when_typed
 }
 
 #[test]
-fn a_chip_load_is_worked_out_waits_for_its_speed_and_shows_small_ones_in_full() {
-    let (mut app, setup) = job();
-    let mut f = form(&mut app, &setup, StrategyChoice::Face, "em");
-    let doc = &app.session.doc;
-    let size = tool_size(doc, &f).expect("a sized tool");
-    f.spindle_rpm = "5000".into();
-    f.set_feed_text("60".into());
-    link_speeds(doc, &mut f);
-    f.links.chip = ".002*2".into();
-    take_chip(doc, &mut f, size);
-    near(f.feed_text(), 60.0, 0.01);
-    f.links.chip = ".001*2".into();
-    take_chip(doc, &mut f, size);
-    near(f.feed_text(), 30.0, 0.01);
-
-    // Typed before there is a speed: kept, and the feed comes with the speed.
-    f.spindle_rpm.clear();
-    link_speeds(doc, &mut f);
-    f.links.chip = ".003".into();
-    take_chip(doc, &mut f, size);
-    link_speeds(doc, &mut f);
-    assert_eq!(f.links.chip, ".003");
-    f.spindle_rpm = "4000".into();
-    link_speeds(doc, &mut f);
-    assert_eq!(f.links.chip, ".003");
-    near(f.feed_text(), 36.0, 0.01);
-
-    // .00045 a tooth is not .0005.
-    f.set_feed_text("5.4".into());
-    link_speeds(doc, &mut f);
-    near(&f.links.chip, 0.00045, 1e-9);
-}
-
-#[test]
-fn the_closed_folds_line_names_the_cutter_comp() {
+fn the_closed_folds_line_names_a_cutter_comp_other_than_computer() {
     let (mut app, setup) = job();
     let mut f = form(&mut app, &setup, StrategyChoice::Contour, "em");
-    assert!(more_line(&f).starts_with(&format!("{} {}", tr!("ui.cam_op_compensation"), tr!("ui.cam_op_compensation_computer"))));
+    assert!(!more_line(&f).contains(tr!("ui.cam_op_compensation")), "{}", more_line(&f));
     f.compensation = 1;
-    assert!(more_line(&f).contains(tr!("ui.cam_op_compensation_wear")));
-    let face = form(&mut app, &setup, StrategyChoice::Face, "em");
-    assert!(!more_line(&face).contains(tr!("ui.cam_op_compensation")));
+    assert!(more_line(&f).starts_with(&format!("{} {}", tr!("ui.cam_op_compensation"), tr!("ui.cam_op_compensation_wear"))));
 }
 
 #[test]
@@ -139,6 +103,107 @@ fn a_drills_chip_load_is_a_turn_and_sets_the_feed_down_the_hole() {
     f.links.chip = ".004".into();
     take_chip(doc, &mut f, size);
     near(&f.plunge_feed, 12.0, 0.05);
+}
+
+/// The linked boxes take math like every other box (Vera, 2026-12-23).
+#[test]
+fn surface_speed_and_chip_load_take_math() {
+    let (mut app, setup) = job();
+    let mut f = form(&mut app, &setup, StrategyChoice::Face, "em");
+    let doc = &app.session.doc;
+    f.spindle_rpm = "5000".into();
+    f.set_feed_text("60".into());
+    link_speeds(doc, &mut f);
+    let size = tool_size(doc, &f).expect("a sized tool");
+    f.links.surface = "250*2".into();
+    take_surface(doc, &mut f, size);
+    near(&f.spindle_rpm, 3819.7, 1.0);
+    f.links.chip = "1/64".into();
+    take_chip(doc, &mut f, size);
+    near(f.feed_text(), 3819.7 * 3.0 / 64.0, 0.2);
+    link_speeds(doc, &mut f);
+    assert_eq!((f.links.surface.as_str(), f.links.chip.as_str()), ("250*2", "1/64"), "the words typed stay");
+}
+
+/// Words that don't read are said while typed, and give way to the worked-out number when left.
+#[test]
+fn a_linked_box_that_does_not_read_is_said_then_put_back() {
+    let (mut app, setup) = job();
+    let mut f = form(&mut app, &setup, StrategyChoice::Face, "em");
+    let doc = &app.session.doc;
+    f.spindle_rpm = "5000".into();
+    f.set_feed_text("60".into());
+    f.plunge_feed = "20".into();
+    link_speeds(doc, &mut f);
+    assert!(f.command(doc).is_ok(), "{:?}", f.command(doc));
+    f.links.surface = "fast".into();
+    f.links.chip = String::new();
+    settle(&mut f, 0, "Surface (SFM)", true, |t| number(doc, t, ValueKind::Unitless).is_some());
+    settle(&mut f, 1, "Chip load (IPT)", true, |t| number(doc, t, ValueKind::Length).is_some());
+    link_speeds(doc, &mut f);
+    assert_eq!(f.links.surface, "fast");
+    let why = f.command(doc).expect_err("not saved without it");
+    assert!(why.contains("Surface (SFM)") && why.contains("fast"), "{why}");
+    settle(&mut f, 0, "Surface (SFM)", false, |t| number(doc, t, ValueKind::Unitless).is_some());
+    settle(&mut f, 1, "Chip load (IPT)", false, |t| number(doc, t, ValueKind::Length).is_some());
+    link_speeds(doc, &mut f);
+    near(&f.links.surface, 654.5, 1.0);
+    near(&f.links.chip, 0.004, 1e-9);
+    assert!(f.command(doc).is_ok());
+}
+
+/// A chip load typed before there is a speed waits for it.
+#[test]
+fn a_chip_load_typed_first_sets_the_feed_once_there_is_a_speed() {
+    let (mut app, setup) = job();
+    let mut f = form(&mut app, &setup, StrategyChoice::Face, "em");
+    let doc = &app.session.doc;
+    f.spindle_rpm.clear();
+    f.set_feed_text(String::new());
+    link_speeds(doc, &mut f);
+    let size = tool_size(doc, &f).expect("a sized tool");
+    f.links.chip = ".005".into();
+    take_chip(doc, &mut f, size);
+    link_speeds(doc, &mut f);
+    // Typed a figure at a time, one of them not a number.
+    for rpm in ["4", "4*", "4*1", "4*1000"] {
+        f.spindle_rpm = rpm.into();
+        link_speeds(doc, &mut f);
+    }
+    near(f.feed_text(), 60.0, 0.1);
+    assert_eq!(f.links.chip, ".005");
+}
+
+#[test]
+fn a_small_chip_load_shows_one_more_figure() {
+    assert_eq!([0.00015, 0.00096, 0.0012, 0.005].map(shown_chip), ["0.00015", "0.00096", "0.0012", "0.005"]);
+}
+
+/// A drill shows one feed; with nothing in the cutting feed it can't show, it still saves
+/// (Vera, 2026-12-23).
+#[test]
+fn a_new_drill_with_no_preset_saves_and_its_unseen_feed_stays_out_of_a_mill() {
+    let (mut app, setup) = job();
+    let mut f = form(&mut app, &setup, StrategyChoice::Drill, "dr");
+    f.geometry = vec!["Part::anything".into()];
+    f.spindle_rpm = "3000".into();
+    f.plunge_feed = "12".into();
+    f.cutting_feed.clear();
+    let (id, params) = f.command(&app.session.doc).expect("a drill with one feed");
+    assert_eq!(params["cutting_feed"], params["plunge_feed"]);
+    let saved = app.run(id, params).expect("saved")["operation"].as_str().expect("its id").to_string();
+
+    let program = app.run("cam.program", json!({})).expect("the program")["program"].clone();
+    let mut f = OperationForm::edit(&app.session.doc, &program, &saved).expect("its form");
+    let doc = &app.session.doc;
+    f.switch_strategy(doc, doc.manufacture.tool("em"), StrategyChoice::Contour);
+    assert_eq!(f.cutting_feed, "", "the drill's feed was never on the page");
+
+    // One typed on a mill comes back with it.
+    f.cutting_feed = "40".into();
+    f.switch_strategy(doc, None, StrategyChoice::Drill);
+    f.switch_strategy(doc, None, StrategyChoice::Contour);
+    assert_eq!(f.cutting_feed, "40");
 }
 
 #[test]

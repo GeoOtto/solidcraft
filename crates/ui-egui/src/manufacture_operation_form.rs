@@ -718,6 +718,8 @@ pub struct OperationForm {
     /// The speeds, feeds and cuts as the form last filled them itself, in [`ShopField::ALL`]'s
     /// order; `None` for a box it never filled. One still holding that text follows the table.
     pub(crate) shop_filled: [Option<String>; 5],
+    /// Opened as a drill, which has no row for the cutting feed it was saved with.
+    cutting_feed_unseen: bool,
     /// An operation opened as it was saved, its tool and type not changed yet: its numbers stay
     /// as they are, even one the table gave and would give differently now.
     pub(crate) shop_as_saved: bool,
@@ -1078,6 +1080,7 @@ impl OperationForm {
             shop_feeds: Default::default(),
             clear: Default::default(),
             shop_filled: Default::default(),
+            cutting_feed_unseen: false,
             shop_as_saved: false,
             speed_base: None,
             exact: Default::default(),
@@ -1196,6 +1199,7 @@ impl OperationForm {
         match strategy.and_then(|s| StrategyChoice::of(s).map(|c| (c, s))) {
             Some((choice, s)) => {
                 form.strategy = choice;
+                form.cutting_feed_unseen = choice == StrategyChoice::Drill;
                 form.read_strategy(doc, s);
             }
             None => {
@@ -1938,7 +1942,16 @@ impl OperationForm {
                 _ => {}
             }
             (ours[1], ours[2]) = (true, true);
+        } else if self.cutting_feed_unseen && was == StrategyChoice::Drill && choice != StrategyChoice::Drill {
+            // A saved drill's cutting feed was never on the form: the tool's own, or blank for the
+            // shop's table to fill, not one that looks typed (Vera, 2026-12-23).
+            match tool.and_then(|t| t.presets.first()) {
+                Some(p) => self.put_speed(doc, SpeedBox::CuttingFeed, p.cutting_feed),
+                None => self.cutting_feed.clear(),
+            }
+            ours[1] = true;
         }
+        self.cutting_feed_unseen &= choice == StrategyChoice::Drill;
         let mut filled: [Option<String>; 5] = Default::default();
         for ((slot, field), ours) in filled.iter_mut().zip(ShopField::ALL).zip(ours) {
             *slot = ours.then(|| self.shop_text(field).clone());
@@ -2621,6 +2634,20 @@ impl OperationForm {
             .collect()
     }
 
+    /// Why the surface speed or chip load being typed can't be read: the speed and feed would be
+    /// saved without it.
+    fn unread_link(&self) -> Result<(), String> {
+        match self.links.unread.iter().flatten().next() {
+            Some((label, text)) => Err(tr!("ui.cam_op_bad_value", field = *label, reason = text.trim()).to_string()),
+            None => Ok(()),
+        }
+    }
+
+    /// The compensation's name when it isn't Computer: said while the fold it sits in is closed.
+    pub(crate) fn compensation_word(&self) -> Option<&'static str> {
+        (self.compensation > 0).then(|| compensation_names(self.strategy).get(self.compensation).copied()).flatten()
+    }
+
     /// The compensation the form asks for: Computer on a strategy that isn't offered the choice.
     fn compensation(&self) -> Compensation {
         let offered = self.strategy.compensations();
@@ -2656,8 +2683,12 @@ impl OperationForm {
             let rpm = self
                 .read_speed(doc, SpeedBox::Rpm)
                 .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
-            let cutting = feed(SpeedBox::CuttingFeed, tr!("ui.cam_op_cutting_feed").to_string())?;
             let plunge = feed(SpeedBox::PlungeFeed, tr!("ui.cam_op_plunge_feed").to_string())?;
+            // A drill shows one feed, the one down the hole; it stands in for a cutting feed that
+            // nothing filled, or Save would stop on a box nobody can see (Vera, 2026-12-23).
+            let one_feed = self.strategy == StrategyChoice::Drill && self.kept_kind.is_none() && self.cutting_feed.trim().is_empty();
+            let cutting = if one_feed { plunge } else { feed(SpeedBox::CuttingFeed, tr!("ui.cam_op_cutting_feed").to_string())? };
+            self.unread_link()?;
             (rpm, cutting, plunge, COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off))
         };
         let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
@@ -4673,7 +4704,7 @@ pub(crate) fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::
 
 /// The names of the compensations `strategy` offers, in the list's order; Computer alone (or
 /// none) where there is nothing to choose.
-pub(crate) fn compensation_names(strategy: StrategyChoice) -> Vec<&'static str> {
+fn compensation_names(strategy: StrategyChoice) -> Vec<&'static str> {
     let names = [
         tr!("ui.cam_op_compensation_computer"),
         tr!("ui.cam_op_compensation_wear"),
@@ -4825,7 +4856,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         ui.ctx().data_mut(|d| d.insert_persisted(id, true));
         form.more_opened = true;
     }
-    // Its row waits in the fold, whose closed line names the choice.
+    // Its row waits in the fold, whose closed line names a choice other than Computer.
     let compensations = compensation_names(form.strategy);
     if compensations.len() > 1 {
         form.compensation = form.compensation.min(compensations.len() - 1);

@@ -1907,7 +1907,7 @@ fn enter_saves_the_form_with_the_value_being_typed() {
 }
 
 /// Compensation waits in the More fold (George, 2026-12-23) on every operation that has a choice.
-/// Closed, the fold's line names the choice.
+/// Closed, the fold's line names a choice other than Computer.
 #[test]
 fn cutter_comp_waits_in_the_more_fold() {
     let (app, setup) = job();
@@ -1919,7 +1919,7 @@ fn cutter_comp_waits_in_the_more_fold() {
     crate::manufacture_window::open(&mut h.app);
     let p = program(&mut h.app);
     let row = tr!("ui.cam_op_compensation");
-    let names = [tr!("ui.cam_op_compensation_computer"), tr!("ui.cam_op_compensation_wear")];
+    let wear = tr!("ui.cam_op_compensation_wear");
     let put = |h: &mut crate::scenario::Harness, strategy: StrategyChoice, compensation: usize| {
         let mut form = OperationForm::new(&h.app.session.doc, &p, &setup, strategy);
         form.compensation = compensation;
@@ -1931,10 +1931,11 @@ fn cutter_comp_waits_in_the_more_fold() {
     let offered: Vec<_> = StrategyChoice::ALL.iter().copied().filter(|s| s.compensations().len() > 1).collect();
     assert!(offered.contains(&StrategyChoice::Contour) && offered.contains(&StrategyChoice::Pocket) && offered.contains(&StrategyChoice::Chamfer));
     for &strategy in &offered {
-        for (compensation, name) in names.iter().enumerate() {
+        for compensation in [0, 1] {
             let line = put(&mut h, strategy, compensation);
             assert!(h.widget(row).is_none(), "{strategy:?}: the row is in the closed fold");
-            assert!(line.contains(name) && h.widget(&line).is_some(), "{strategy:?}: {name} is said with the fold closed: {line}");
+            assert!(line.is_empty() || h.widget(&line).is_some(), "{strategy:?}: {line}");
+            assert_eq!(line.contains(wear), compensation == 1, "{strategy:?}: Wear is said with the fold closed: {line}");
         }
     }
     h.run(&json!([{"widget": tr!("ui.cam_op_more")}])).unwrap();
