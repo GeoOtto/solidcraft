@@ -3,7 +3,8 @@
 //! leave stock standing along the edge, and a floor narrower than the tool is not cut at all
 //! (George's SurfCAM bar, 2026-12-22: a floor open on two sides was left whole).
 
-use cad_values::{Region2, Vec2};
+use cad_geom::det::DetMath;
+use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::Seg2Geom;
@@ -61,7 +62,9 @@ pub(crate) fn run_off<K: Regions>(
         if side.run_off() {
             let less;
             let part = if side == FloorSides::CutInto && !part.is_empty() {
-                less = boolean(part, one, BoolOp::Cut)?;
+                let left = boolean(part, one, BoolOp::Cut)?;
+                // Not worth the toolpath: a part the kernel can't trim this way stays as read.
+                less = without_strips(kernel, pick, &left).unwrap_or(left);
                 &less
             } else {
                 part
@@ -93,6 +96,65 @@ pub(crate) fn run_off<K: Regions>(
         out = if ran_off && !out.is_empty() { boolean(&out, &area, BoolOp::Union)? } else { out.into_iter().chain(area).collect() };
     }
     Ok((out, ran_off))
+}
+
+/// `part` (what is left of it beside `pick`) less the strips thinner than [`CLEARLY`] along the
+/// pick's own edge. The part is read never smaller than it is, so past a round or slanted open
+/// edge a hair of it can stand beyond the pick, and that is no wall. Only what lies within
+/// `CLEARLY` of the pick goes.
+fn without_strips<K: Regions>(kernel: &K, pick: &Region2, part: &[Region2]) -> Result<Vec<Region2>, ToolpathError> {
+    let boolean = |a: &[Region2], b: &[Region2], op: BoolOp| kernel.region_boolean(a, b, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
+    // Only the band of the part along the pick is looked at, so a big part costs nothing.
+    let band = boolean(part, &offset_regions(kernel, std::slice::from_ref(pick), 4.0 * CLEARLY)?, BoolOp::Intersect)?;
+    if band.is_empty() {
+        return Ok(part.to_vec());
+    }
+    // What a disc `CLEARLY` across fits into stands; it is given back a little past its size, so a
+    // wall keeps its square corners.
+    let walls = offset_regions(kernel, &offset_regions(kernel, &band, -0.5 * CLEARLY)?, 0.75 * CLEARLY)?;
+    let thin = if walls.is_empty() { band } else { boolean(&band, &walls, BoolOp::Cut)? };
+    if thin.is_empty() {
+        return Ok(part.to_vec());
+    }
+    // Side by side with one edge of the pick at a time: past a wall's end that is not over the wall
+    // itself, and the tip of its sharp corner, which the disc doesn't fit into either, is short.
+    let mut part = part.to_vec();
+    for along in pick.outer.segs.iter().filter_map(just_outside) {
+        for strip in boolean(&thin, std::slice::from_ref(&along), BoolOp::Intersect)? {
+            let points = || strip.outer.segs.iter().map(|s| s.start());
+            if points().any(|a| points().any(|b| (a.x - b.x).det_hypot(a.y - b.y) > 4.0 * CLEARLY)) {
+                part = boolean(&part, &[strip], BoolOp::Cut)?;
+            }
+        }
+    }
+    Ok(part)
+}
+
+/// The area up to [`CLEARLY`] outside `side`, a line or an arc of an outline that goes
+/// counter-clockwise, square off its two ends.
+fn just_outside(side: &Seg2) -> Option<Region2> {
+    let segs = match *side {
+        Seg2::Line { a, b } => {
+            let (x, y) = (b.x - a.x, b.y - a.y);
+            let k = CLEARLY / x.det_hypot(y);
+            if !k.is_finite() {
+                return None;
+            }
+            let off = |p: Vec2| Vec2::new(p.x + y * k, p.y - x * k);
+            Loop2::polygon(&[a, off(a), off(b), b]).segs
+        }
+        Seg2::Arc { center, radius, start, sweep } => {
+            // Out is away from the center where the outline bulges, toward it where it is hollow.
+            let far = Seg2::Arc { center, radius: if sweep > 0.0 { radius + CLEARLY } else { radius - CLEARLY }, start, sweep };
+            if radius <= 2.0 * CLEARLY || sweep.abs() >= std::f64::consts::TAU - 1e-6 {
+                return None;
+            }
+            let back = Seg2::Arc { center, radius, start: start + sweep, sweep: -sweep };
+            vec![Seg2::Line { a: side.start(), b: far.start() }, far, Seg2::Line { a: far.end(), b: side.end() }, back]
+        }
+        _ => return None,
+    };
+    Some(Region2 { outer: Loop2 { segs }, holes: Vec::new() })
 }
 
 /// How far the stock `outline` stands past the part's own box, on the side where it stands
