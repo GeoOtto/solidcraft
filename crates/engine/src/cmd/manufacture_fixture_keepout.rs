@@ -29,7 +29,7 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_files::{Stamps, model_paths};
-use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex, stock_inside, StockIn};
+use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex, stock_inside};
 use super::manufacture_soft_jaws::{Held, pockets};
 
 /// Why a fixture kept clear of is still named on every toolpath: where it stands is a guess.
@@ -37,11 +37,7 @@ pub(crate) const PLACE_GUESSED: &str = "nothing on it holds the stock yet, so wh
 
 /// Why a fixture kept clear of is still named: the stock stands in its body `body`, so where one of
 /// them stands is wrong.
-fn stock_in(how: &StockIn) -> String {
-    let body = match how {
-        StockIn::Body(body) => body,
-        StockIn::Unknown(body) => return format!("could not check whether the stock stands inside its {body}"),
-    };
+fn stock_in(body: &str) -> String {
     format!("the stock stands inside its {body}, so where it is drawn is wrong: check its place in the setup and its numbers in the fixture library")
 }
 
@@ -227,11 +223,11 @@ fn keepout_of(
                 _ => None,
             }));
             if let Some(bodies) = stock {
-                let inside = stock_inside(setup, &solids, bodies, stock_box, cancel);
+                let inside = stock_inside(setup, &solids, bodies, cancel);
                 // Where a guess puts it says nothing about the stock.
                 let guessed: Vec<String> = out.doubted.iter().map(|(fixture, _)| fixture.clone()).collect();
                 let sure = inside.iter().filter(|(fixture, _)| !guessed.contains(fixture));
-                out.doubted.extend(sure.map(|(fixture, how)| (fixture.clone(), stock_in(how))));
+                out.doubted.extend(sure.map(|(fixture, body)| (fixture.clone(), stock_in(body))));
             }
             let mut failed: Vec<String> = Vec::new();
             let upright = wcs_to_frame[2][0].abs() < 1e-9 && wcs_to_frame[2][1].abs() < 1e-9 && wcs_to_frame[2][2] > 0.0;
