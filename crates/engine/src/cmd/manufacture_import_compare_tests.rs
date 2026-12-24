@@ -1,6 +1,6 @@
 //! Comparing a rebuilt cut with its original's, on hand-made toolpaths whose difference is known.
 
-use solidcraft_doc::manufacture::model::{Coolant, FindingKind, ImportCompare, ImportedFrom, Move, MoveKind, Stock, Tool, Toolpath};
+use solidcraft_doc::manufacture::model::{Coolant, FindingKind, ImportCompare, ImportInAir, ImportedFrom, Move, MoveKind, Stock, Tool, Toolpath};
 
 use super::*;
 use crate::cmd::manufacture_toolpath::tests::end_mill;
@@ -60,7 +60,7 @@ fn slot(y: f64, z: f64) -> Toolpath {
 
 #[test]
 fn the_same_cut_matches_on_a_grid_finer_than_the_tolerance() {
-    let c = compare(&stock(), &tool(), &tool(), &slot(10.0, 5.0), &slot(10.0, 5.0)).unwrap();
+    let c = compare(&stock(), &tool(), &tool(), &slot(10.0, 5.0), &slot(10.0, 5.0), None).unwrap();
     assert_eq!((c.deeper, c.leaves), (0.0, 0.0));
     assert!(c.cell <= ImportedFrom::COMPARE_TOLERANCE, "{}", c.cell);
     let f = findings(&c);
@@ -69,7 +69,7 @@ fn the_same_cut_matches_on_a_grid_finer_than_the_tolerance() {
 
 #[test]
 fn a_wall_half_a_millimetre_over_reads_as_half_a_millimetre_both_ways_not_the_wall_height() {
-    let c = compare(&stock(), &tool(), &tool(), &slot(10.5, 5.0), &slot(10.0, 5.0)).unwrap();
+    let c = compare(&stock(), &tool(), &tool(), &slot(10.5, 5.0), &slot(10.0, 5.0), None).unwrap();
     // Wider on one side by 0.5, leaving 0.5 more on the other; the slot is 5 deep.
     assert!((c.deeper - 0.5).abs() <= 2.0 * c.cell, "{c:?}");
     assert!((c.leaves - 0.5).abs() <= 2.0 * c.cell, "{c:?}");
@@ -84,11 +84,11 @@ fn a_wall_half_a_millimetre_over_reads_as_half_a_millimetre_both_ways_not_the_wa
 
 #[test]
 fn a_floor_a_millimetre_lower_is_a_millimetre_deeper_and_leaves_nothing_more() {
-    let c = compare(&stock(), &tool(), &tool(), &slot(10.0, 4.0), &slot(10.0, 5.0)).unwrap();
+    let c = compare(&stock(), &tool(), &tool(), &slot(10.0, 4.0), &slot(10.0, 5.0), None).unwrap();
     assert!((c.deeper - 1.0).abs() <= 1e-9 && !c.deeper_at_least, "{c:?}");
     assert_eq!(c.leaves, 0.0);
     // The other way round it leaves a millimetre.
-    let c = compare(&stock(), &tool(), &tool(), &slot(10.0, 5.0), &slot(10.0, 4.0)).unwrap();
+    let c = compare(&stock(), &tool(), &tool(), &slot(10.0, 5.0), &slot(10.0, 4.0), None).unwrap();
     assert!((c.leaves - 1.0).abs() <= 1e-9 && c.deeper == 0.0, "{c:?}");
 }
 
@@ -103,6 +103,9 @@ fn a_grid_coarser_than_the_tolerance_says_so_even_when_it_matches() {
         leaves: 0.0,
         leaves_at: None,
         leaves_at_least: false,
+        in_air: None,
+        air_not_known: None,
+        stock_key: None,
     };
     let f = findings(&c);
     assert!(matches!(f[..], [ref only] if matches!(only.kind, FindingKind::ImportCompareCoarse { cell } if cell == 0.2)), "{f:?}");
@@ -113,11 +116,11 @@ fn a_grid_coarser_than_the_tolerance_says_so_even_when_it_matches() {
 fn each_toolpath_is_cut_with_its_own_tool() {
     // The same centre path: the rebuilt op's 12 mm tool cuts 1 mm wider each side than the
     // original's 10 mm one, and leaves nothing more.
-    let c = compare(&stock(), &tool_of(12.0), &tool(), &slot(10.0, 5.0), &slot(10.0, 5.0)).unwrap();
+    let c = compare(&stock(), &tool_of(12.0), &tool(), &slot(10.0, 5.0), &slot(10.0, 5.0), None).unwrap();
     assert!((c.deeper - 1.0).abs() <= 2.0 * c.cell, "{c:?}");
     assert!(c.deeper_at_least && c.leaves == 0.0, "{c:?}");
     // The other way round it leaves the millimetre.
-    let c = compare(&stock(), &tool(), &tool_of(12.0), &slot(10.0, 5.0), &slot(10.0, 5.0)).unwrap();
+    let c = compare(&stock(), &tool(), &tool_of(12.0), &slot(10.0, 5.0), &slot(10.0, 5.0), None).unwrap();
     assert!((c.leaves - 1.0).abs() <= 2.0 * c.cell && c.deeper == 0.0, "{c:?}");
 }
 
@@ -131,10 +134,109 @@ fn on_a_coarse_grid_a_floor_cut_low_beside_a_hole_reads_its_full_depth() {
     let hole = plunge(100.0, 100.0, 0.0);
     let original = path([hole.clone(), far.clone()].concat());
     let rebuilt = path([hole, plunge(103.0, 100.0, 6.0), far].concat());
-    let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original).unwrap();
+    let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, None).unwrap();
     assert!(c.cell > 0.25, "the grid is coarse: {c:?}");
     assert!((c.deeper - 4.0).abs() <= 1e-9 && !c.deeper_at_least, "{c:?}");
     assert_eq!(c.leaves, 0.0);
     let f = findings(&c);
     assert!(matches!(f[0].kind, FindingKind::ImportCutsDeeper { by, at_least: false, .. } if (by - 4.0).abs() <= 1e-9), "{f:?}");
+}
+
+/// The stock before the operation: the 40 x 20 x 10 blank with everything at X 20 and below
+/// already cut down to Z 2 by an earlier operation.
+fn stepped() -> AirMap {
+    AirMap::sample([-10.0, -10.0], [50.0, 30.0], 0.25, 5.0 + ImportedFrom::COMPARE_TOLERANCE, |x, _| Ok(Some(if x <= 20.0 { 2.0 } else { 10.0 })))
+        .unwrap()
+}
+
+#[test]
+fn a_lead_that_differs_only_above_the_stock_left_before_it_is_a_note_not_red() {
+    // Both plunge the same hole at X 30; the rebuilt one also leads in at X 5, Z 4: above the
+    // step the earlier operation left at Z 2, and over 10 mm from the stock still at Z 10.
+    let original = path(plunge(30.0, 10.0, 5.0).to_vec());
+    let rebuilt = path([plunge(5.0, 10.0, 4.0), plunge(30.0, 10.0, 5.0)].concat());
+    // Against the blank alone it reads as a cut 6 mm deeper.
+    let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, None).unwrap();
+    assert!((c.deeper - 6.0).abs() <= 1e-9, "{c:?}");
+    // With the stock before it, it is air: not counted, and said.
+    let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, Some(&stepped())).unwrap();
+    assert_eq!((c.deeper, c.leaves), (0.0, 0.0), "{c:?}");
+    let air = c.in_air.as_ref().unwrap();
+    assert!((air.most - 6.0).abs() <= 1e-9 && air.lo[0] >= -0.5 && air.hi[0] <= 10.5, "{air:?}");
+    let f = findings(&c);
+    assert!(matches!(f[0].kind, FindingKind::Note { .. }) && !f[0].kind.holds_post(), "{f:?}");
+    assert!(matches!(&f[1].kind, FindingKind::Note { text, .. } if text.starts_with("Leads and links differ in air")), "{f:?}");
+    assert!(f.iter().all(|f| !f.kind.holds_post()));
+}
+
+#[test]
+fn a_lead_half_a_millimetre_into_the_stock_left_before_it_is_red_by_that_much() {
+    let original = path(plunge(30.0, 10.0, 5.0).to_vec());
+    let rebuilt = path([plunge(5.0, 10.0, 1.5), plunge(30.0, 10.0, 5.0)].concat());
+    let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, Some(&stepped())).unwrap();
+    // Read against the stock it reaches, not the whole blank above it.
+    assert!((c.deeper - 0.5).abs() <= 1e-9 && !c.deeper_at_least, "{c:?}");
+    assert!(c.in_air.is_none(), "{c:?}");
+    let f = findings(&c);
+    assert!(matches!(f[0].kind, FindingKind::ImportCutsDeeper { by, .. } if (by - 0.5).abs() <= 1e-9) && f[0].kind.holds_post(), "{f:?}");
+}
+
+#[test]
+fn a_lead_in_air_beside_the_stock_still_counts_within_the_tool_radius_of_it() {
+    // At X 12 the lead's own columns (X 7 to 17) are within a tool radius of the stock at Z 10
+    // past X 20, so they are not air.
+    let original = path(plunge(30.0, 10.0, 5.0).to_vec());
+    let rebuilt = path([plunge(12.0, 10.0, 4.0), plunge(30.0, 10.0, 5.0)].concat());
+    let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, Some(&stepped())).unwrap();
+    assert!(c.deeper > ImportedFrom::COMPARE_TOLERANCE, "{c:?}");
+    assert!(findings(&c).iter().any(|f| matches!(f.kind, FindingKind::ImportCutsDeeper { .. })));
+}
+
+#[test]
+fn differences_in_air_never_make_a_cut_match_by_themselves_and_an_unknown_stock_is_said() {
+    let air = ImportInAir { most: 6.0, at: [5.0, 10.0, 4.0], lo: [0.0, 5.0], hi: [10.0, 15.0] };
+    let c = ImportCompare {
+        key: String::new(),
+        cell: 0.025,
+        deeper: 0.3,
+        deeper_at: Some([30.0, 10.0, 4.7]),
+        deeper_at_least: false,
+        leaves: 0.0,
+        leaves_at: None,
+        leaves_at_least: false,
+        in_air: Some(air),
+        air_not_known: None,
+        stock_key: None,
+    };
+    let f = findings(&c);
+    assert!(matches!(f[0].kind, FindingKind::ImportCutsDeeper { .. }) && f.len() == 2, "{f:?}");
+    let c =
+        ImportCompare { deeper: 0.0, deeper_at: None, in_air: None, air_not_known: Some("the stock before it could not be worked out".into()), ..c };
+    let f = findings(&c);
+    assert!(matches!(&f[1].kind, FindingKind::Note { text, .. } if text.contains("counted too")), "{f:?}");
+}
+
+#[test]
+fn a_map_off_its_area_is_never_air_and_bad_areas_are_refused() {
+    let m = stepped();
+    assert_eq!(m.depth_in_stock(100.0, 100.0, 50.0), Some(f64::INFINITY));
+    assert!(m.depth_in_stock(-5.0, 10.0, 3.0).is_none());
+    assert!(AirMap::sample([0.0, 0.0], [f64::NAN, 1.0], 0.1, 1.0, |_, _| Ok(None)).is_err());
+    assert!(AirMap::sample([0.0, 0.0], [1.0, 1.0], 0.0, 1.0, |_, _| Ok(None)).is_err());
+    assert!(AirMap::sample([0.0, 0.0], [1.0, 1.0], 0.1, 1.0, |_, _| Err("tilted".into())).is_err());
+}
+
+#[test]
+fn a_wall_thinner_than_a_coarsened_map_still_reads_as_stock() {
+    // 600 x 400 mm read every 0.25 mm: far past the nodes a map keeps, so they are about a
+    // millimetre apart. A 0.5 mm wall between two of them is still stock.
+    let wall = |x: f64, _: f64| Ok((100.1..=100.6).contains(&x).then_some(10.0));
+    let m = AirMap::sample([0.0, 0.0], [600.0, 400.0], 0.25, 0.1, wall).unwrap();
+    assert!(m.step > 0.9, "{}", m.step);
+    for x in [99.9, 100.3, 100.5, 100.8] {
+        assert_eq!(m.depth_in_stock(x, 50.0, 5.0), Some(5.0), "at X {x}");
+    }
+    assert!(m.depth_in_stock(110.0, 50.0, 5.0).is_none());
+    // Too many points to read: refused, so the stock is said to be not known.
+    assert!(AirMap::sample([0.0, 0.0], [2000.0, 2000.0], 0.25, 0.1, |_, _| Ok(None)).is_err());
 }
