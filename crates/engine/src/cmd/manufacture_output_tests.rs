@@ -1449,6 +1449,51 @@ fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
     assert!(holding(&stock_of(&s, &su, vec![shallow])).is_empty());
 }
 
+/// George, 2026-12-24: with a machine picked, its spindle ran into the stock and nothing said so. A
+/// tool 40 mm out of its holder cuts beside a box stock 60 mm deep.
+#[test]
+fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checked() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let (mut s, setup, op) = session_with_setup("OP20");
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.push(solidcraft_cam_kinematics::vf_2ss());
+    let mut su = boxed(&mut s, &setup);
+    su.stock = Stock::Box { min: [-5.0, -5.0, -40.0], max: [45.0, 35.0, 20.0], tenon: None };
+    put_setup(&mut s, &su);
+    // 20 mm off the stock's side, down to 25 mm under the spindle's reach.
+    let down = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [70.0, 15.0, 60.0], 0.0), mv(MoveKind::Linear, [70.0, 15.0, -45.0], 300.0)]);
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(holding(&found).is_empty(), "{found:?}");
+    assert!(found.notes.iter().any(|n| n.contains("no machine is picked") && n.contains("spindle")), "{found:?}");
+    // Where the spindle stays over the stock there is nothing to say.
+    let above = stock_of(&s, &su, vec![hand_path(&op)]);
+    assert!(!above.notes.iter().chain(&above.unchecked).any(|n| n.contains("spindle")), "{above:?}");
+    su.machine = Some(s.doc.manufacture.machines[0].id.clone());
+    put_setup(&mut s, &su);
+    // With no holder on the tool how low the spindle comes isn't known: said, not measured.
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(holding(&found).is_empty() && found.unchecked.iter().any(|w| w.contains("no holder") && w.contains("spindle")), "{found:?}");
+    // On a holder 10 mm high it comes 15 mm into the stock.
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    let hits = holding(&found);
+    assert_eq!(hits.len(), 1, "{found:?}");
+    assert_eq!((hits[0].kind.as_str(), hits[0].move_index, hits[0].may_touch), ("spindle_hits_stock", Some(1), false));
+    assert!(hits[0].message.contains("the machine's spindle hits the stock"), "{found:?}");
+    assert!(hits[0].depth.is_some_and(|d| (d - 15.0).abs() < 0.01), "{found:?}");
+    assert!(!found.notes.iter().any(|n| n.contains("is a guess")) && found.unchecked.is_empty(), "{found:?}");
+    // One whose head nobody has measured says its size is a guess.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0] = solidcraft_cam_kinematics::vm_6();
+    su.machine = Some("haas-vm-6".into());
+    put_setup(&mut s, &su);
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(found.notes.iter().any(|n| n.contains("is a guess")) && holding(&found)[0].message.contains("is a guess"), "{found:?}");
+    // A machine whose spindle has no shape: said in red.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models.clear();
+    let found = stock_of(&s, &su, vec![down]);
+    assert!(holding(&found).is_empty() && found.unchecked.iter().any(|w| w.contains("spindle")), "{found:?}");
+}
+
 #[test]
 fn a_stopped_stock_check_holds() {
     let (mut s, setup, op) = session_with_setup("OP20");

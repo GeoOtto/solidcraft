@@ -612,6 +612,150 @@ fn a_shank_wider_than_the_flutes_or_a_holder_in_material_collides() {
     assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_none());
 }
 
+/// George, 2026-12-24: with a machine picked its spindle went right into the stock, and nothing said
+/// so. The spindle here is 80 mm round over a tool 30 long with a 40 mm holder on it: its face is 70
+/// over the tip.
+#[test]
+fn the_machines_spindle_in_the_stock_collides_on_feeds_and_rapids_wherever_it_reaches() {
+    let mut held = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 30.0, 10.0);
+    held.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 20.0, upper_diameter: 20.0 }],
+    });
+    let rings = [SpindleRing { from: 0.0, to: 50.0, radius: 40.0 }, SpindleRing { from: 50.0, to: 100.0, radius: 60.0 }];
+    let shape = SpindleShape { rings: rings.to_vec(), boxes: Vec::new() };
+    let straight = path(vec![]);
+    let spindle = crate::head::Head::over(&held, &shape, &straight, &Toolpath { work_plane: Some(([0.0; 3], [1.0, 0.0, 0.0], Z)), ..path(vec![]) });
+    let spindle = spindle.unwrap();
+    assert!(near(spindle.round.length(), 170.0, 1e-12));
+    let run = |moves: Vec<Move>, spindle: Option<&crate::head::Head>| {
+        let options = SimOptions::default();
+        let r = crate::sim::simulate_asked(&path(moves), &held, &mut block(), &options, crate::sim::Erosion::default(), None, None, spindle);
+        r.unwrap()
+    };
+    let hits = |r: &SimReport| {
+        use {EventKind as K, ToolPart::Spindle};
+        let of = |e: &&SimEvent| matches!(e.kind, K::RapidIntoStock { part: Spindle } | K::StockCollision { part: Spindle });
+        r.events.iter().filter(of).copied().collect::<Vec<_>>()
+    };
+    // Beside the 100 x 40 x 20 block, 30 off its end, where neither tool nor holder reaches it:
+    // the tip at -60 puts the spindle's face at 10, half way down the block, and 40 out it is over it.
+    let beside = || vec![rapid([130.0, 20.0, 60.0]), line([130.0, 20.0, -60.0]), rapid([130.0, 20.0, 60.0]), rapid([130.0, 20.0, -55.0])];
+    let r = run(beside(), Some(&spindle));
+    let found = hits(&r);
+    let feed = found.iter().find(|e| e.move_index == 1).unwrap();
+    assert!(matches!(feed.kind, EventKind::StockCollision { .. }) && near(feed.depth, 10.0, 1e-9) && near(feed.at[2], -60.0, 1e-9), "{feed:?}");
+    let fast = found.iter().find(|e| e.move_index == 3).unwrap();
+    assert!(matches!(fast.kind, EventKind::RapidIntoStock { .. }) && near(fast.depth, 5.0, 1e-9), "{fast:?}");
+    assert_eq!(r.events.len(), found.len(), "nothing else touches: {:?}", r.events);
+    // Not asked for, nothing is said; and the stock is cut the same either way.
+    let without = run(beside(), None);
+    assert!(without.events.is_empty() && near(without.removed_volume, r.removed_volume, 0.0));
+    // Past the block with its ends clear of it: found on the way.
+    let past = vec![rapid([50.0, -200.0, -55.0]), rapid([50.0, 200.0, -55.0])];
+    assert!(hits(&run(past, Some(&spindle))).iter().any(|e| e.move_index == 1 && near(e.depth, 5.0, 1e-9)));
+    // Its face just over the top, and beside the block further off than it is wide: clear.
+    let over = vec![rapid([130.0, 20.0, 60.0]), line([130.0, 20.0, -49.9])];
+    assert!(hits(&run(over, Some(&spindle))).is_empty());
+    let away = vec![rapid([141.0, 20.0, 60.0]), line([141.0, 20.0, -65.0])];
+    assert!(hits(&run(away, Some(&spindle))).is_empty());
+    // A size that is no length is refused, never read as clear.
+    assert!(Cutter::spindle_over(&held, &[SpindleRing { from: 0.0, to: f64::NAN, radius: 40.0 }]).is_err());
+}
+
+/// A machine's head is a box, with more behind the spindle than in front of it (sizes made up): it is
+/// checked as it stands over the part, in a setup turned a quarter round or turned over too, and on
+/// a tilted plane only as the round that fits inside.
+#[test]
+fn a_square_head_is_checked_as_it_stands_over_the_part() {
+    let mut held = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 30.0, 10.0);
+    held.holder =
+        Some(Holder { description: "h".into(), product_id: None, segments: vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }] });
+    // From 10 over the spindle's face: 25 to the front, 30 to the left, 35 to the right, 90 to the back.
+    let head = SpindleBox { from: 10.0, to: 200.0, min: [-30.0, -25.0], max: [35.0, 90.0] };
+    let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 10.0, radius: 12.0 }], boxes: vec![head] };
+    assert_eq!(shape.round()[1], SpindleRing { from: 10.0, to: 200.0, radius: 25.0 });
+    assert!(near(shape.around()[1].radius, (35.0_f64 * 35.0 + 90.0 * 90.0).sqrt(), 1e-9));
+    // The block is 100 x 40 x 20; the head's underside is 50 over the tip.
+    let stock = || SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None };
+    let depth = |su: &Setup, at: [f64; 2], tip: f64, plane: Option<([f64; 3], [f64; 3], [f64; 3])>| {
+        let t = Toolpath { work_plane: plane, ..path(vec![rapid([at[0], at[1], 300.0]), line([at[0], at[1], tip])]) };
+        let first = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock());
+        let mut runs = vec![SetupRun { setup: su, operations: vec![OperationRun { toolpath: &t, tool: &held }] }];
+        if su.id == "op2" {
+            runs.insert(0, SetupRun { setup: &first, operations: Vec::new() });
+        }
+        let options = ProcessOptions { cell: Some(0.5), spindles: [(su.id.clone(), shape.clone())].into(), ..ProcessOptions::default() };
+        let done = process::run(&runs, &[], &options, &|| false).unwrap();
+        let report = done.setups.last().unwrap().operations[0].report.clone().unwrap();
+        let mut depths = report.events.iter().filter(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle })).map(|e| e.depth);
+        let deepest = depths.next();
+        assert!(depths.next().is_none(), "one line for the move");
+        deepest
+    };
+    let su = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock());
+    let met = |d: Option<f64>| d.is_some_and(|d| near(d, 5.0, 1e-9));
+    // The tip at -35 puts its underside at Z 15. In front of the block it hangs over it with its back.
+    assert!(met(depth(&su, [50.0, -88.0], -35.0, None)) && depth(&su, [50.0, -92.0], -35.0, None).is_none());
+    assert!(met(depth(&su, [50.0, 63.0], -35.0, None)) && depth(&su, [50.0, 67.0], -35.0, None).is_none());
+    assert!(met(depth(&su, [-33.0, 20.0], -35.0, None)) && depth(&su, [-37.0, 20.0], -35.0, None).is_none());
+    assert!(met(depth(&su, [128.0, 20.0], -35.0, None)) && depth(&su, [132.0, 20.0], -35.0, None).is_none());
+    // Its corner reaches past the round that fits inside.
+    assert!(met(depth(&su, [-33.0, 63.0], -35.0, None)));
+    assert!(depth(&su, [50.0, -88.0], -29.9, None).is_none(), "its underside just over the top");
+    // The part a quarter round on the table: the machine's X along the block's Y, its back towards -X.
+    let after = |x: [f64; 3], z: [f64; 3]| setup("op2", [0.0; 3], x, z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![] });
+    let turned = after([0.0, 1.0, 0.0], Z);
+    let (over, clear) = (depth(&turned, [20.0, -188.0], -35.0, None), depth(&turned, [20.0, -192.0], -35.0, None));
+    assert!(met(over) && clear.is_none(), "{over:?} {clear:?}");
+    assert!(met(depth(&turned, [68.0, -50.0], -35.0, None)) && depth(&turned, [72.0, -50.0], -35.0, None).is_none());
+    // Turned over: the block's underside is its top now, at Z 0, and it stands from Y -40 to 0.
+    let over_it = after([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+    assert!(met(depth(&over_it, [50.0, -128.0], -55.0, None)) && depth(&over_it, [50.0, -132.0], -55.0, None).is_none());
+    assert!(met(depth(&over_it, [50.0, 23.0], -55.0, None)) && depth(&over_it, [50.0, 27.0], -55.0, None).is_none());
+    // On a tilted plane only the round inside is certain.
+    let tilted = Some(([0.0; 3], [0.0, 1.0, 0.0], Z));
+    assert!(depth(&su, [20.0, -188.0], -35.0, tilted).is_none());
+}
+
+/// What the spindle runs into stays in the stock every later check reads: gone, the first hit would
+/// hide all after it (Verify Vera, 2026-12-24).
+#[test]
+fn a_spindle_hit_changes_no_stock_an_operation_or_a_setup_hands_on() {
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let next = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![] });
+    let cutting = tool(ToolKind::FlatEndMill, 10.0, 0.0, 30.0, 30.0, 10.0);
+    let along = |y: f64| path(vec![rapid([-60.0, y, 60.0]), rapid([-60.0, y, -20.0]), line([160.0, y, -20.0]), rapid([160.0, y, 60.0])]);
+    let (a, b, c) = (along(0.0), along(40.0), along(0.0));
+    let one = |toolpath| OperationRun { toolpath, tool: &cutting };
+    let runs = [SetupRun { setup: &block, operations: vec![one(&a), one(&b)] }, SetupRun { setup: &next, operations: vec![one(&c)] }];
+    let done = |spindle: bool| {
+        let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }], boxes: Vec::new() };
+        let spindles = if spindle { [("op1".to_string(), shape.clone()), ("op2".to_string(), shape)].into() } else { Default::default() };
+        process::run(&runs, &[], &ProcessOptions { cell: Some(0.5), spindles, ..ProcessOptions::default() }, &|| false).unwrap()
+    };
+    let (clear, hit) = (done(false), done(true));
+    for (was, is) in clear.setups.iter().zip(&hit.setups) {
+        assert_eq!(was.start.dexels, is.start.dexels);
+        for (was, is) in was.operations.iter().zip(&is.operations) {
+            assert_eq!(was.after.dexels, is.after.dexels);
+            let of_spindle = |e: &SimEvent| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle });
+            assert!(is.report.as_ref().unwrap().events.iter().any(of_spindle), "every pass over the block is said, not the first alone");
+            assert!(!was.report.as_ref().unwrap().events.iter().any(of_spindle));
+        }
+    }
+    assert_eq!(hit.setups.len(), 2);
+    // Where the spindle's face stays over the top there is nothing to ask of it.
+    let low = |z: f64| {
+        let t = path(vec![rapid([-60.0, 0.0, 60.0]), rapid([-60.0, 0.0, z])]);
+        let low = spindle_comes_below(&hit.setups[0].start, &block.wcs, &t, &cutting, &SimOptions::default()).unwrap();
+        assert!(low.square);
+        low.below
+    };
+    assert!(low(-20.0) && !low(-9.9));
+}
+
 // ---- The part and fixtures ----
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
@@ -2640,6 +2784,63 @@ fn a_playback_ends_with_the_stock_the_process_leaves_and_keeps_the_display_clock
     }
 }
 
+/// George, 2026-12-24: the spindle "straight up collides", and the simulation "doesn't even remove the
+/// stock where it's colliding". A slot along the side of a block, the machine's spindle over it 10 mm
+/// down in the block and 40 mm out.
+#[test]
+fn a_playback_takes_away_what_a_spindle_runs_into_and_tells_which_faces_it_left() {
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    // 25 mm long on a thread of holder 5 high: its spindle's face is at Z 10 with the tip at -20.
+    let bare = tool(ToolKind::FlatEndMill, 10.0, 0.0, 25.0, 25.0, 10.0);
+    let segments = vec![HolderSegment { height: 5.0, lower_diameter: 0.2, upper_diameter: 0.2 }];
+    let cutting = Tool { holder: Some(Holder { description: "h".into(), product_id: None, segments }), ..bare.clone() };
+    let side = path(vec![rapid([-60.0, 0.0, 60.0]), rapid([-60.0, 0.0, -20.0]), line([160.0, 0.0, -20.0]), rapid([160.0, 0.0, 60.0])]);
+    let runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &side, tool: &cutting }] }];
+    let bare_runs = [SetupRun { setup: &block, operations: vec![OperationRun { toolpath: &side, tool: &bare }] }];
+    let play_of = |runs: &[SetupRun<'_>], spindle: bool, keyframe_bytes: usize| {
+        let mut process = ProcessOptions { cell: Some(0.5), ..ProcessOptions::default() };
+        if spindle {
+            let rings = vec![SpindleRing { from: 0.0, to: 100.0, radius: 20.0 }];
+            process.spindles.insert("op1".into(), SpindleShape { rings, boxes: Vec::new() });
+        }
+        Playback::build(runs, &[], &PlaybackOptions { process, keyframe_bytes, ..PlaybackOptions::default() }, &|| false).unwrap().unwrap()
+    };
+    let play = |spindle: bool, keyframe_bytes: usize| play_of(&runs, spindle, keyframe_bytes);
+    let never = || false;
+    let (clear, hit) = (play(false, 1 << 20), play(true, 1 << 20));
+    let end = clear.duration();
+    let clean = clear.played_stock(end, &never).unwrap();
+    assert!(clean.untouched.is_none(), "nothing but the flutes was in the stock");
+    let struck = hit.played_stock(end, &never).unwrap();
+    assert_eq!(struck.untouched.as_ref(), Some(&clean.stock.dexels), "what the flutes alone leave is kept beside it");
+    // The top 10 mm gone 20 mm in from the side; the flutes reach only up to there.
+    let gone = clean.stock.volume() - struck.stock.volume();
+    assert!((gone - 100.0 * 20.0 * 10.0).abs() < 100.0 * 10.0, "{gone}");
+    assert_eq!(play(true, 1).played_stock(end, &never).unwrap().stock.dexels, struck.stock.dexels, "the same whatever copies are kept");
+    // Halfway, asked after the end (a jump back) and from other kept copies, it is the same picture.
+    let half = hit.played_stock(end * 0.5, &never).unwrap();
+    assert!(half.untouched.is_some() && half.stock.volume() > struck.stock.volume());
+    let fresh = play(true, 1).played_stock(end * 0.5, &never).unwrap();
+    assert!(fresh.stock.dexels == half.stock.dexels && fresh.untouched == half.untouched);
+    let again = hit.played_stock(end, &never).unwrap();
+    assert!(again.stock.dexels == struck.stock.dexels && again.untouched == struck.untouched);
+    // With no holder nobody knows how low the spindle comes, so it is not shown to cut.
+    let unknown = play_of(&bare_runs, true, 1 << 20).played_stock(end, &never).unwrap();
+    assert!(unknown.untouched.is_none());
+    // Before the tool comes down there is nothing gone.
+    assert!(hit.played_stock(0.0, &never).unwrap().untouched.is_none());
+    // The faces it left, and no others: the floor at Z 10 and the wall 20 mm in.
+    let picture = struck.stock.dexels.picture(200_000).unwrap();
+    let red = picture.facing(&struck.stock.dexels, struck.untouched.as_ref().unwrap());
+    assert!(red.len() == picture.triangles.len() && red.iter().any(|r| *r), "{red:?}");
+    for (t, red) in picture.triangles.iter().zip(&red) {
+        let p = t.map(|k| picture.positions[k as usize]);
+        let floor = p.iter().all(|p| near(p[2], 10.0, 1e-6));
+        let wall = p.iter().all(|p| near(p[1], 20.0, 0.6) && p[2] >= 10.0 - 1e-6);
+        assert_eq!(*red, floor || wall, "{p:?}");
+    }
+}
+
 #[test]
 fn a_stock_is_meshed_the_same_every_time_and_from_any_kept_copy() {
     // A budget of one byte keeps only the start, so every stock is cut from it; a large one keeps
@@ -3702,6 +3903,29 @@ fn a_holder_s_step_passing_just_over_the_part_is_cleared_without_a_search() {
     assert!(over.cells_searched < 10_000, "{} cells", over.cells_searched);
     // Half a millimetre lower than the wall's top it is found.
     assert!(at(-0.5).events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })));
+}
+
+#[test]
+fn a_holder_s_nose_passing_just_over_an_edge_is_cleared_without_a_search() {
+    // The holder's nose is a 45 degree cone, 12 across at the 30 stick-out and 24 across 6 above it.
+    // The wall's side is 8 from the axis and its top 0.3 under the cone there: taken as wide as the
+    // cone's top all through (12), every pose was searched (George's 3D Adaptive, 8 minutes).
+    let mut mill = tool(ToolKind::FlatEndMill, 12.0, 0.0, 20.0, 30.0, 12.0);
+    let segment = |height: f64, lower: f64, upper: f64| HolderSegment { height, lower_diameter: lower, upper_diameter: upper };
+    mill.holder = Some(Holder { description: "h".into(), product_id: None, segments: vec![segment(6.0, 12.0, 24.0), segment(40.0, 24.0, 24.0)] });
+    let wall = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(300.0, 20.0, 70.0));
+    let part = Posts { solid: Union(vec![Box::new(BoxSolid { min: wall.0, max: wall.1 })]), boxes: vec![wall], says: true };
+    let options = PartCheckOptions { clearance_limit: 0.01, ..PartCheckOptions::default() };
+    let at = |gap: f64| {
+        let z = 70.0 + gap - 32.0;
+        check_part(&path(vec![rapid([10.0, -8.0, 90.0]), line([10.0, -8.0, z]), line([290.0, -8.0, z])]), &mill, Some(&part), None, &options).unwrap()
+    };
+    let over = at(0.3);
+    assert!(over.events.is_empty(), "{:?}", over.events);
+    assert!(over.cells_searched < 60_000, "{} cells", over.cells_searched);
+    // A few hundredths into it, it is still found.
+    let struck = at(-0.05);
+    assert!(struck.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })), "{:?}", struck.events);
 }
 
 #[test]

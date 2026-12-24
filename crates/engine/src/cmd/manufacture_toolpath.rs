@@ -5019,7 +5019,9 @@ pub(crate) fn kept_process(
     cancel: &dyn Fn() -> bool,
 ) -> std::result::Result<Arc<ProcessEnds>, String> {
     let mfg = &s.doc.manufacture;
-    let options = ProcessOptions { model: StockModel::Conservative, ..ProcessOptions::default() };
+    let setups: Vec<usize> = made.iter().map(|(k, _)| *k).collect();
+    let spindles = super::manufacture_stock_check::spindles(mfg, &setups);
+    let options = ProcessOptions { model: StockModel::Conservative, spindles, ..ProcessOptions::default() };
     // What this stock is made from, whole, for keeping it. A part of it that cannot be written
     // out keeps nothing.
     let from = (|| {

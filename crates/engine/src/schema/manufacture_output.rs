@@ -49,7 +49,7 @@ pub struct SimulatedOperation {
 pub struct SimulationIssue {
     /// The operation it happens in.
     pub operation: String,
-    /// `rapid_into_stock`, `holder_hits_stock`, `gouge` (the tool cuts into the part),
+    /// `rapid_into_stock`, `holder_hits_stock`, `spindle_hits_stock`, `gouge` (the tool cuts into the part),
     /// `part_collision` (the shank or holder in the part, or the tool in it on a rapid),
     /// `fixture` (any part of the tool touches a fixture), `travel`, `unreachable` or
     /// `not_generated`. The first three of the part's (`gouge`, `part_collision`, `fixture`) are

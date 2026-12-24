@@ -36,6 +36,9 @@ pub struct ShownStock {
     pub triangles: Arc<[[u32; 3]]>,
     /// The direction each triangle's corners are shaded by, unit vectors.
     pub normals: Arc<[[[f32; 3]; 3]]>,
+    /// The triangles left by something that ran into the stock without cutting it (a holder, the
+    /// machine's spindle, a rapid), drawn red: one for each triangle, or empty when there is none.
+    pub struck: Arc<[bool]>,
     /// The material's own edges as lines, design coordinates: never the steps of the grid.
     pub edges: Arc<[[[f64; 3]; 2]]>,
     /// The simulation's grid, mm: walls are within about this of where they are.
@@ -151,7 +154,8 @@ fn known_up_to(s: &Session, st: &solidcraft_doc::ModelState, si: usize, oi: usiz
 /// Whether `op` takes nothing from the stock whatever its toolpath: a probe, or a Manual NC entry.
 /// One not made yet, or out of date, leaves the stock as right as it was (Verify Vera, 2026-12-23).
 fn cuts_nothing(op: &Operation) -> bool {
-    is_probing(op) || matches!(op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. })
+    is_probing(op)
+        || matches!(op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. })
 }
 
 /// The live operations of `su`, up to and including `upto` when it is given.
@@ -240,7 +244,10 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
             match &op.report {
                 // A probe cuts nothing, so the stock lacks nothing of it.
                 Err(_) if mfg.find_operation(&op.operation).is_some_and(|(a, b)| is_probing(&mfg.setups[a].operations[b])) => {}
-                Err(_) => out.push(format!("'{}' could not be followed to its end, so the in-process stock shows only part of its cut", op_name(&op.operation))),
+                Err(_) => out.push(format!(
+                    "'{}' could not be followed to its end, so the in-process stock shows only part of its cut",
+                    op_name(&op.operation)
+                )),
                 Ok(r) => {
                     if let Some(first) = r.left_out.first() {
                         let n = first.move_index + 1;
@@ -370,9 +377,8 @@ pub(crate) fn gather<'a>(
             if found.is_none() && cancel() {
                 return Err(STOPPED.into());
             }
-            let made = found.filter(|t| {
-                !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotMade { .. }))
-            });
+            let made =
+                found.filter(|t| !t.findings.iter().any(|f| matches!(f.kind, solidcraft_doc::manufacture::model::FindingKind::NotMade { .. })));
             match made {
                 Some(t) => runs.push((t, tool)),
                 // Why it has none is on the operation's own row; here it is said in shop words.
@@ -413,6 +419,7 @@ pub(crate) fn shown(operation: &str, p: StockPicture, cell: f64, notes: Vec<Stri
         positions: p.positions.into(),
         triangles: p.triangles.into(),
         normals: p.normals.into(),
+        struck: Arc::default(),
         edges: p.lines.into(),
         cell,
         notes,

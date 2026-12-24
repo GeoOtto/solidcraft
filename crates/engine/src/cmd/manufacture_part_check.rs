@@ -512,6 +512,14 @@ fn check_inner(
             return Ok(out);
         }
     };
+    // The machine's spindle, checked against the fixtures over each tool; the stock check does it
+    // against the stock, the part in it, and says so where there is none to read.
+    let spindle = su
+        .machine
+        .as_deref()
+        .and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == id))
+        .and_then(|m| super::manufacture_stock_check::spindle_of(m).ok())
+        .map(|(shape, _)| shape);
     for (k, (op_id, t)) in toolpaths.iter().enumerate() {
         started(k);
         if cancel() {
@@ -549,6 +557,7 @@ fn check_inner(
                 toolpath: t.clone(),
                 bodies: shapes.clone(),
                 base: base.clone(),
+                spindle: spindle.clone(),
             })
         });
         if let Some(found) = key.as_ref().and_then(kept_check) {
@@ -717,6 +726,85 @@ fn check_inner(
                 }
             }
         }
+        if let Some(shape) = spindle.as_ref().filter(|_| !cancel()) {
+            let began = web_time::Instant::now();
+            // A move the tool itself hits a fixture on is already said.
+            let mut said: std::collections::BTreeSet<usize> =
+                mine.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).map(|h| h.move_index).collect();
+            if let Ok(r) = &answer {
+                said.extend(r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. })).map(|e| e.move_index));
+            }
+            // What the tool under `rings` runs into, and why some of it wasn't looked at.
+            let look = |rings: &[solidcraft_cam_sim::SpindleRing]| {
+                let over = super::manufacture_stock_check::with_spindle(tool, rings);
+                let mut found: Vec<(usize, f64, bool, [f64; 3])> = Vec::new();
+                let mut failed: Vec<String> = Vec::new();
+                let many = || "too many hits to look at them all".to_string();
+                if !su.workholding.is_empty() {
+                    match super::manufacture_toolpath::library_fixture_hits(s, su, op, &over, t, cancel) {
+                        Ok((hits, more, _)) => {
+                            found.extend(hits.into_iter().map(|h| (h.move_index, h.depth, false, h.at)));
+                            failed.extend(more.then(many));
+                        }
+                        Err(e) => failed.push(e),
+                    }
+                }
+                if held.is_some() {
+                    match check_part_on_cores(t, &over, None, held, &options, cancel) {
+                        Ok(r) => {
+                            let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));
+                            found.extend(hits.map(|e| (e.move_index, e.depth, e.went_in, e.at)));
+                            failed.extend(r.truncated.then(many));
+                        }
+                        Err(e) => failed.push(e.to_string()),
+                    }
+                }
+                found.retain(|(m, ..)| !said.contains(m));
+                (found, failed)
+            };
+            // Clear as wide as the head's corners it is clear however the head is turned; else what
+            // the round inside it meets is a hit, and what only a corner may is not known.
+            let (mut found, mut failed) = look(&shape.around());
+            if super::manufacture_stock_check::no_holder(tool) {
+                // Without one the spindle was taken to start at the tool's stick-out, lower than it
+                // can be: clear there it is clear, and else how low it comes isn't known.
+                if !found.is_empty() {
+                    failed.push("its tool has no holder, so how low the spindle comes is not known".into());
+                    found.clear();
+                }
+            } else if !found.is_empty() && !shape.boxes.is_empty() {
+                let (sure, more) = look(&shape.round());
+                let maybe: std::collections::BTreeSet<usize> = found.iter().map(|f| f.0).filter(|m| sure.iter().all(|s| s.0 != *m)).collect();
+                if let Some(first) = maybe.first() {
+                    let n = maybe.len();
+                    failed.push(format!(
+                        "a corner of its square head may reach one on {n} move{}, from move {}",
+                        if n == 1 { "" } else { "s" },
+                        first + 1
+                    ));
+                }
+                failed.extend(more);
+                found = sure;
+            }
+            for why in failed {
+                mine.partly.push((op_id.clone(), format!("the machine's spindle is not checked against the fixtures: {why}")));
+            }
+            for (move_index, depth, went_in, at) in found {
+                mine.hits.push(PartHit {
+                    operation: op_id.clone(),
+                    move_index,
+                    kind: EventKind::FixtureCollision { part: solidcraft_cam_sim::ToolPart::Spindle },
+                    depth,
+                    went_in,
+                    corners: None,
+                    at: v(frame.point_out(at)),
+                });
+            }
+            solidcraft_cam_surface::stage_times::print(
+                &format!("part check: {}: the machine's spindle against the fixtures", op.name),
+                began.elapsed().as_secs_f64(),
+            );
+        }
         match answer {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
@@ -862,6 +950,8 @@ struct CheckKey {
     toolpath: Arc<Toolpath>,
     bodies: Vec<(String, solidcraft_kernel::Body)>,
     base: PartCheckOptions,
+    /// The machine's spindle.
+    spindle: Option<solidcraft_cam_sim::SpindleShape>,
 }
 
 impl CheckKey {
@@ -873,6 +963,7 @@ impl CheckKey {
             && self.operation == other.operation
             && self.tool == other.tool
             && self.base == other.base
+            && self.spindle == other.spindle
             && self.bodies.len() == other.bodies.len()
             && self.bodies.iter().zip(&other.bodies).all(|((a, was), (b, is))| a == b && is.same_shape(was))
             && (Arc::ptr_eq(&self.toolpath, &other.toolpath) || *self.toolpath == *other.toolpath)

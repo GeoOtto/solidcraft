@@ -11,6 +11,7 @@ use egui::{Color32, Stroke};
 use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock, StockToolpaths, begin_stock_view, stock_toolpaths};
 use solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made;
 use solidcraft_kernel::api::Vec3;
+use solidcraft_theme::Tokens;
 use solidcraft_viewport::vec::Vec3Ops;
 
 use crate::SolveApp;
@@ -272,6 +273,20 @@ fn v(a: [f64; 3]) -> Vec3 {
 /// How solid one stock face is drawn: light enough that a toolpath under it still reads.
 const FACE_ALPHA: u8 = 50;
 
+/// How solid a face is drawn that something ran into the stock left: it is what to look at.
+const STRUCK_ALPHA: u8 = 190;
+
+/// The color of face `i` of `stock`, and how solid it is drawn: `red` where a holder, the machine's
+/// spindle or a rapid went through material (George, 2026-12-24).
+fn face_color(stock: &ShownStock, i: usize, color: Color32, red: Color32) -> [u8; 4] {
+    if stock.struck.get(i).copied().unwrap_or(false) {
+        let [r, g, b, _] = red.to_array();
+        return [r, g, b, STRUCK_ALPHA];
+    }
+    let [r, g, b, _] = color.to_array();
+    [r, g, b, FACE_ALPHA]
+}
+
 /// The see-through faces toward the eye as one mesh: the last one when the view hasn't moved, else projected
 /// again in the kept order, sorted afresh only once the view has turned past [`RESORT_COS`].
 fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, accent: Color32) -> Arc<egui::Mesh> {
@@ -304,18 +319,20 @@ fn faces_mesh(drawn: &mut Drawn, stock: &ShownStock, proj: &Proj, eye: Vec3, acc
         drawn.eye = Some(eye);
     }
     let mut mesh = egui::Mesh::default();
+    let red = Tokens::get().error;
     for &i in &drawn.order {
         let Some(tri) = stock.triangles.get(i as usize) else { continue };
         let [a, b, c] = tri.map(point);
         let (Some(pa), Some(pb), Some(pc)) = (proj.to_screen(a), proj.to_screen(b), proj.to_screen(c)) else { continue };
         let normals = stock.normals.get(i as usize).copied().unwrap_or_default();
         let base = mesh.vertices.len() as u32;
+        let [r, g, b, alpha] = face_color(stock, i as usize, accent, red);
         for (p, n) in [pa, pb, pc].into_iter().zip(normals) {
             // Shaded by how squarely the material's surface there faces the eye.
             let facing = -(f64::from(n[0]) * eye.x + f64::from(n[1]) * eye.y + f64::from(n[2]) * eye.z);
             let shade = 0.55 + 0.45 * facing.clamp(0.0, 1.0) as f32;
             let part = |c: u8| (f32::from(c) * shade) as u8;
-            mesh.colored_vertex(p, Color32::from_rgba_unmultiplied(part(accent.r()), part(accent.g()), part(accent.b()), FACE_ALPHA));
+            mesh.colored_vertex(p, Color32::from_rgba_unmultiplied(part(r), part(g), part(b), alpha));
         }
         mesh.add_triangle(base, base + 1, base + 2);
     }
@@ -389,10 +406,10 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
 /// A stock into a scene: its faces see-through ([`GpuScene::skin`](crate::gpu::GpuScene)) and its
 /// edges `width` pixels wide.
 pub(crate) fn scene_stock(sc: &mut crate::gpu::GpuScene, stock: &ShownStock, colour: Color32, width: f32) {
-    let [r, g, b, _] = colour.to_array();
-    let face = sc.color([r, g, b, FACE_ALPHA]);
     let point = |k: u32| v(stock.positions.get(k as usize).copied().unwrap_or_default());
-    for (tri, normals) in stock.triangles.iter().zip(stock.normals.iter()) {
+    let red = Tokens::get().error;
+    for (i, (tri, normals)) in stock.triangles.iter().zip(stock.normals.iter()).enumerate() {
+        let face = sc.color(face_color(stock, i, colour, red));
         for (p, n) in tri.map(point).into_iter().zip(normals) {
             sc.skin_tri(p.to_f32(), *n, face);
         }

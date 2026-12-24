@@ -170,7 +170,9 @@ impl PlaybackJob {
         }
         // At the machine's own rapid rate the timeline reads what the toolpaths' rows say.
         let rapid_rate = super::manufacture_toolpath::rapid_rate(mfg, &self.setup).unwrap_or(RAPID_RATE);
-        let options = PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate, ..PlaybackOptions::default() };
+        let spindles = super::manufacture_stock_check::spindles(mfg, &[si]);
+        let process = ProcessOptions { cell, spindles, ..ProcessOptions::default() };
+        let options = PlaybackOptions { process, rapid_rate, ..PlaybackOptions::default() };
         let Some(playback) = Playback::plan(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
             return Err(STOPPED.into());
         };
@@ -407,6 +409,8 @@ impl Player {
                 ToolPart::Flutes => &mut out.flutes,
                 ToolPart::Shank => &mut out.shank,
                 ToolPart::Holder => &mut out.holder,
+                // No part of the tool: the machine around it is drawn by itself.
+                ToolPart::Spindle => continue,
             };
             let (h0, h1) = piece.h_range();
             let steps = if matches!(piece, Piece::Sphere { .. }) { BALL_STEPS } else { 1 };
@@ -443,11 +447,15 @@ impl Player {
     pub fn stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let playback = self.playback();
-        let Some(stock) = playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
+        let Some(played) = playback.played_stock(t, &cancel) else { return Err(STOPPED.into()) };
+        let stock = played.stock;
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let picture = drawn(self.tenon, &stock).picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let drawn = drawn(self.tenon, &stock);
+        let picture = drawn.dexels.picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let struck = played.untouched.map(|u| picture.facing(&stock.dexels, &u)).unwrap_or_default();
+        let picture = picture.moved(&drawn.frame);
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        Ok(shown(&operation, picture, playback.cell(), Vec::new()))
+        Ok(ShownStock { struck: struck.into(), ..shown(&operation, picture, playback.cell(), Vec::new()) })
     }
 }
 
