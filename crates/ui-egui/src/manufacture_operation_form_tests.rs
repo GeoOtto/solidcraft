@@ -4029,7 +4029,6 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
     open(&mut app);
     let p = program(&mut app);
     let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
     let mut kinds: Vec<Option<StrategyChoice>> = StrategyChoice::ALL.iter().copied().map(Some).collect();
     kinds.push(None);
     for kind in kinds {
@@ -4039,8 +4038,9 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
         }
         let ctx = egui::Context::default();
-        let frame = |app: &mut SolveApp, generating: bool, extra: bool, events: Vec<egui::Event>| {
+        let frame = |app: &mut SolveApp, generating: bool, extra: bool, width: f32, events: Vec<egui::Event>| {
             app.manufacture.as_mut().unwrap().live.pretend_generating(generating);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 3000.0));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
                 if extra {
                     ui.label("a line that comes and goes");
@@ -4051,20 +4051,22 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
             let focused = ctx.memory(|m| m.focused());
             focused.filter(|id| egui::TextEdit::load_state(&ctx, *id).is_some())
         };
-        frame(&mut app, false, false, vec![]);
-        frame(&mut app, false, false, vec![]);
+        frame(&mut app, false, false, 420.0, vec![]);
+        frame(&mut app, false, false, 420.0, vec![]);
         let mut boxes: Vec<egui::Id> = Vec::new();
         for _ in 0..120 {
             let tab = vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)];
-            frame(&mut app, false, false, tab);
-            let Some(at) = frame(&mut app, false, false, vec![]) else { continue };
+            frame(&mut app, false, false, 420.0, tab);
+            let Some(at) = frame(&mut app, false, false, 420.0, vec![]) else { continue };
             if boxes.contains(&at) {
                 break;
             }
             boxes.push(at);
-            for (generating, extra) in [(true, false), (false, false), (true, true), (false, true), (false, false)] {
-                let now = frame(&mut app, generating, extra, vec![egui::Event::Text("1".into())]);
-                assert_eq!(now, Some(at), "{kind:?}, box {}, generating {generating}, a line above {extra}", boxes.len());
+            // The narrow form has its picture over the boxes, the wide one beside them.
+            let changes = [(true, false, 420.0), (false, false, 420.0), (true, true, 420.0), (false, true, 300.0), (false, false, 420.0)];
+            for (generating, extra, width) in changes {
+                let now = frame(&mut app, generating, extra, width, vec![egui::Event::Text("1".into())]);
+                assert_eq!(now, Some(at), "{kind:?}, box {}, generating {generating}, a line above {extra}, {width} wide", boxes.len());
             }
         }
         assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
