@@ -34,6 +34,7 @@ use solidcraft_kernel_api::regions::Regions;
 
 use solidcraft_math::prelude::*;
 
+use crate::{Loop2, ToolpathError, Vec2};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::probe::Obstacle;
 
@@ -592,6 +593,17 @@ impl<'a> KeepOut<'a> {
     /// # Errors
     /// A section the fixtures refuse ([`ToolpathError::Fixtures`]), or a kernel refusal.
     pub fn at<K: Regions>(&self, kernel: &K, z: f64) -> Result<Vec<(String, Vec<Region2>)>, ToolpathError> {
+        self.at_edges(kernel, z, None)
+    }
+
+    /// [`KeepOut::at`] for a cut along the edges at height `edges` with the tip at `z`: the picked
+    /// part's own metal is what stands over those edges. A chamfer's tip runs under its edge, often
+    /// deeper than another picked edge lies, and what stands over that one is the floor the first
+    /// is on.
+    ///
+    /// # Errors
+    /// As [`KeepOut::at`].
+    pub fn at_edges<K: Regions>(&self, kernel: &K, z: f64, edges: Option<f64>) -> Result<Vec<(String, Vec<Region2>)>, ToolpathError> {
         let mut out: Vec<(String, Vec<Region2>)> = Vec::new();
         for band in &self.column.bands {
             // The band at the tip reads down to the clearance below it too: a fixture top just
@@ -608,7 +620,7 @@ impl<'a> KeepOut<'a> {
             }
         }
         self.parts_at(kernel, z, &mut out)?;
-        self.own_at(kernel, z, &mut out)?;
+        self.own_at(kernel, z, edges, &mut out)?;
         Ok(out)
     }
 
@@ -638,14 +650,23 @@ impl<'a> KeepOut<'a> {
     /// The picked part body's own share of `K(z)`, added to `out`: at each height it was read,
     /// its material grown by the tool's radius at that height over the tip, a touch not counted,
     /// so a bull nose still runs in the fillet it is there to cut.
-    fn own_at<K: Regions>(&self, kernel: &K, z: f64, out: &mut Vec<(String, Vec<Region2>)>) -> Result<(), ToolpathError> {
+    fn own_at<K: Regions>(&self, kernel: &K, z: f64, edges: Option<f64>, out: &mut Vec<(String, Vec<Region2>)>) -> Result<(), ToolpathError> {
         // The material by how far it is grown, so alike radii are grown once.
         let mut by_radius: Vec<(&str, f64, Vec<Vec<Region2>>)> = Vec::new();
         // Stock left on is the wall's own business; a cut past the wall on purpose is let through.
         let past = self.fixtures.past_own_part();
-        // The edges a chamfer's cut is at: the lowest at or over its tip.
+        // The edges a chamfer's cut is at: those at the height it is given (nothing stands
+        // over them where no section is of that height), and with none given the lowest at or over
+        // its tip.
         let own = self.fixtures.own_part();
-        let at = own.iter().filter_map(|s| s.over).filter(|o| *o >= z - PART_TOUCH).fold(f64::INFINITY, f64::min);
+        let levels = own.iter().filter_map(|s| s.over);
+        let at = match edges {
+            Some(e) => levels
+                .filter(|o| (o - e).abs() <= PART_TOUCH)
+                .reduce(|a, b| if (b - e).abs() < (a - e).abs() { b } else { a })
+                .unwrap_or(f64::INFINITY),
+            None => levels.filter(|o| *o >= z - PART_TOUCH).fold(f64::INFINITY, f64::min),
+        };
         for s in own {
             // No higher than a touch over the chamfered edges is the face they bound, not a wall over
             // them: a curved face's box a hair over a flat top has it read there (Verify Vera).

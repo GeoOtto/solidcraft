@@ -17,6 +17,7 @@
 
 use std::path::Path;
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Operation, PartRole, Setup};
@@ -292,7 +293,7 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
         let near = |b: &&KeepoutBox| {
             let (dx, dy) = ((b.min[0] - at.x).max(at.x - b.max[0]).max(0.0), (b.min[1] - at.y).max(at.y - b.max[1]).max(0.0));
             let slack = solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL * 2.0;
-            b.fixture == name && dx.hypot(dy) <= reach + slack && b.min[2] <= high + slack && b.max[2] >= low - slack
+            b.fixture == name && dx.det_hypot(dy) <= reach + slack && b.min[2] <= high + slack && b.max[2] >= low - slack
         };
         // The highest is the one met first on the way down.
         self.boxes.iter().filter(near).max_by(|a, b| a.max[2].total_cmp(&b.max[2])).map(|b| b.piece.clone())
