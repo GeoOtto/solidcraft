@@ -991,6 +991,21 @@ impl<'a> Haas<'a> {
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
         }
+        // Before the tool list, where the operator reads first: a tool on another tool's offsets.
+        // The tools the program runs, and those whose diameter offset a probe corrects (`T`).
+        let corrected = job.setups.iter().flat_map(|s| s.toolpaths).zip(order.iter()).filter(|(_, slot)| slot.is_ok()).flat_map(|(tp, _)| &tp.moves);
+        let corrected = corrected.filter_map(|m| match &m.kind {
+            MoveKind::Probe { update: ProbeUpdate::ToolOffset { tool, .. }, .. } => job.tools.iter().find(|t| t.id == *tool),
+            _ => None,
+        });
+        let mut runs: Vec<&Tool> = order.iter().flatten().flatten().copied().chain(corrected).collect();
+        runs.sort_by_key(|t| t.number);
+        for w in runs.into_iter().filter_map(|t| crate::offset_warning(t, true)) {
+            if !self.warnings.contains(&w) {
+                self.w.long_comment(&format!("WARNING: {}", w.text));
+                self.warnings.push(w);
+            }
+        }
         // Each tool's lowest tip Z over the program, per work offset (the shop's programs list
         // it, so the operator can check the stick-out): `None` once a toolpath of that tool on
         // that offset has no plain work Z. Z in one offset says nothing of Z in another, so a

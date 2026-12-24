@@ -4,6 +4,13 @@ use super::*;
 
 const IN: f64 = 25.4;
 
+/// The views found when the sheet names the scales `stated`.
+fn find_views(page: &PageLines, spans: &[TextSpan], models: &[ModelView], stated: &[f64]) -> Vec<FoundView> {
+    let scales = stated.iter().filter(|s| s.is_finite()).map(|s| text(&format!("SCALE {s}:1"), 366.0, 12.0));
+    let spans: Vec<TextSpan> = spans.iter().cloned().chain(scales).collect();
+    look_for_views(page, &spans, models).views
+}
+
 /// Lines round a box.
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Vec<[[f64; 2]; 2]> {
     let c = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
@@ -224,4 +231,198 @@ fn odd_input_is_no_views_never_a_crash() {
 fn the_scales_a_sheet_names_are_read() {
     let spans = ["SCALE 1:2", "SCALE: 4/1", "3:1", "DATE 12/22", "SCALE", "1:0"].map(|t| text(t, 0.0, 0.0));
     assert_eq!(stated_scales(&spans), [0.5, 4.0, 3.0]);
+}
+
+/// `models` with `extra` lines the print doesn't draw on one side: a casting's soft edges.
+fn with_unseen(models: &[ModelView], side: Side, extra: usize) -> Vec<ModelView> {
+    let mut models = models.to_vec();
+    let m = models.iter_mut().find(|m| m.side == side).expect("the side");
+    let b = m.lines.iter().flatten().fold(EMPTY, |b, p| with_point(b, *p));
+    let up = |k: usize| b[1] + (b[3] - b[1]) * (k as f64 + 0.37) / (extra as f64 + 1.0);
+    m.lines.extend((0..extra).map(|k| [[b[0] + 1.0, up(k)], [b[2] - 1.0, up(k)]]));
+    models
+}
+
+#[test]
+fn a_view_in_line_with_another_is_found_though_the_print_leaves_many_of_its_edges_out() {
+    let drawn = step();
+    let models = [Side::Top, Side::Bottom, Side::Right, Side::Left].iter().fold(drawn.clone(), |m, s| with_unseen(&m, *s, 3));
+    let mut page = sheet();
+    let views = [(Side::Front, [60.0, 100.0]), (Side::Top, [60.0, 150.0]), (Side::Right, [170.0, 100.0])];
+    for (side, origin) in views {
+        draw(&mut page, &drawn, side, 1.0, origin);
+    }
+    let looked = look_for_views(&page, &[], &models);
+    assert_eq!(sides(&looked.views), [Side::Front, Side::Top, Side::Right], "{looked:#?}");
+    for (side, origin) in views {
+        placed(of(&looked.views, side), 1.0, origin);
+    }
+    assert!(of(&looked.views, Side::Right).fit < LEAST_FIT);
+    assert_eq!(looked.left, []);
+}
+
+#[test]
+fn views_that_are_all_weak_bear_each_other_out() {
+    let drawn = step();
+    let models = Side::ALL.iter().fold(drawn.clone(), |m, s| with_unseen(&m, *s, 3));
+    let mut page = sheet();
+    for (side, origin) in [(Side::Front, [60.0, 100.0]), (Side::Top, [60.0, 150.0]), (Side::Right, [170.0, 100.0])] {
+        draw(&mut page, &drawn, side, 1.0, origin);
+    }
+    let looked = look_for_views(&page, &[], &models);
+    assert_eq!(sides(&looked.views), [Side::Front, Side::Top, Side::Right], "{looked:#?}");
+    // One of them alone is not taken for a side, and is said to be left.
+    let mut page = sheet();
+    draw(&mut page, &drawn, Side::Top, 1.0, [60.0, 100.0]);
+    let looked = look_for_views(&page, &[], &models);
+    assert_eq!(looked.views, vec![]);
+    assert!(matches!(looked.left.as_slice(), [Left::Unlike { nearest: Some((Side::Top | Side::Bottom, _)), .. }]), "{:?}", looked.left);
+}
+
+#[test]
+fn a_view_at_its_own_scale_is_found_by_the_scale_written_under_it() {
+    let models = step();
+    let mut page = sheet();
+    draw(&mut page, &models, Side::Front, 1.0, [30.0, 100.0]);
+    draw(&mut page, &models, Side::Top, 1.0, [30.0, 150.0]);
+    draw(&mut page, &models, Side::Right, 2.0, [210.0, 100.0]);
+    let spans = [text("SCALE 1:1", 366.0, 12.0), text("SCALE 2:1", 300.0, 95.0)];
+    let found = look_for_views(&page, &spans, &models).views;
+    assert_eq!(sides(&found), [Side::Front, Side::Top, Side::Right], "{found:#?}");
+    placed(of(&found, Side::Right), 2.0, [210.0, 100.0]);
+}
+
+#[test]
+fn what_stays_on_the_sheet_is_named() {
+    let spans = [
+        "SECTION A-A",
+        "Section  B - B",
+        "DETAIL C",
+        "VIEW D-D",
+        "SECTION PROPERTIES",
+        "VIEW",
+        "E-E",
+        "-A-",
+        "A",
+        "M6-6H",
+        "A-B",
+        "AB CD",
+        "A B",
+        "A-A PLACES TO CHECK",
+        "DETAIL DIMENSIONS PER ASME",
+    ]
+    .map(|t| text(t, 0.0, 0.0));
+    let titles: Vec<String> = view_titles(&spans).into_iter().map(|t| t.text).collect();
+    assert_eq!(titles, ["SECTION A-A", "SECTION B-B", "DETAIL C", "VIEW D-D", "SECTION E-E"]);
+    let models = step();
+    let mut page = sheet();
+    draw(&mut page, &models, Side::Front, 1.0, [30.0, 100.0]);
+    page.lines.extend(rect(200.0, 100.0, 40.0, 70.0));
+    let looked = look_for_views(&page, &[text("SECTION A-A", 210.0, 90.0)], &models);
+    assert_eq!(looked.left, [Left::Named("SECTION A-A".into())]);
+    // A frame full of notes is no drawing; the same frame with a few sizes in it may be one.
+    let frame = [200.0, 100.0, 270.0, 170.0];
+    let mut page = sheet();
+    draw(&mut page, &models, Side::Front, 1.0, [30.0, 100.0]);
+    page.lines.extend(rect(200.0, 100.0, 70.0, 70.0));
+    let notes: Vec<TextSpan> = (0..8).map(|k| text("CERTIFY THE MATERIAL AND HEAT", 205.0, 105.0 + 8.0 * f64::from(k))).collect();
+    assert_eq!(look_for_views(&page, &notes, &models).left, []);
+    let sizes: Vec<TextSpan> = (0..8).map(|k| text("1.250", 205.0, 105.0 + 8.0 * f64::from(k))).collect();
+    let left = look_for_views(&page, &sizes, &models).left;
+    assert!(matches!(left.as_slice(), [Left::Unlike { area, .. }] if *area == frame), "{left:?}");
+}
+
+#[test]
+fn a_short_note_in_a_box_is_no_drawing_left_out() {
+    let models = step();
+    let (x, y, w, h, r) = (200.0, 100.0, 58.0, 26.0, 6.0);
+    let mut page = sheet();
+    draw(&mut page, &models, Side::Front, 1.0, [30.0, 100.0]);
+    // A box with rounded corners.
+    page.lines.extend([[[x + r, y], [x + w - r, y]], [[x + r, y + h], [x + w - r, y + h]]]);
+    page.lines.extend([[[x, y + r], [x, y + h - r]], [[x + w, y + r], [x + w, y + h - r]]]);
+    for (c, from) in [([x + w - r, y + h - r], 0.0), ([x + r, y + h - r], 90.0), ([x + r, y + r], 180.0), ([x + w - r, y + r], 270.0)] {
+        let at = |k: u32| (from + 7.5 * f64::from(k)).to_radians();
+        page.curves.push((0..=12).map(at).map(|a: f64| [c[0] + r * a.det_cos(), c[1] + r * a.det_sin()]).collect());
+    }
+    let note = [text("BREAK SHARP EDGES", 210.0, 111.0)];
+    assert_eq!(look_for_views(&page, &note, &models).left, []);
+    // Without the words, with a size alone, or with something drawn in it, it may be a view.
+    let size = [text("1.250", 210.0, 111.0)];
+    for spans in [&[][..], &size[..]] {
+        assert!(matches!(look_for_views(&page, spans, &models).left.as_slice(), [Left::Unlike { .. }]));
+    }
+    page.lines.push([[x, y + 5.0], [x + w, y + 20.0]]);
+    assert!(matches!(look_for_views(&page, &note, &models).left.as_slice(), [Left::Unlike { .. }]));
+}
+
+#[test]
+fn a_3d_picture_is_told_from_a_view_no_side_fits() {
+    let models = step();
+    let left_of = |lines: Vec<[[f64; 2]; 2]>| {
+        let mut page = sheet();
+        draw(&mut page, &models, Side::Front, 1.0, [30.0, 100.0]);
+        page.lines.extend(lines);
+        look_for_views(&page, &[], &models).left
+    };
+    // The step block seen from a corner, at half size.
+    let seen = |[a, b, c]: [f64; 3]| [260.0 + 0.433 * (a - b), 110.0 + 0.25 * (a + b) + 0.5 * c];
+    let ell = [[0.0, 0.0], [100.0, 0.0], [100.0, 20.0], [60.0, 20.0], [60.0, 40.0], [0.0, 40.0]];
+    let picture = (0..6).flat_map(|k| {
+        let (p, q) = (ell[k], ell[(k + 1) % 6]);
+        let at = |[x, z]: [f64; 2], y: f64| seen([x, y, z]);
+        [[at(p, 0.0), at(q, 0.0)], [at(p, 60.0), at(q, 60.0)], [at(p, 0.0), at(p, 60.0)]]
+    });
+    let left = left_of(picture.collect());
+    assert!(matches!(left.as_slice(), [Left::Picture { .. }]), "{left:?}");
+    // A box turned on the sheet keeps its corners square, and a six-sided bar has level sides.
+    let round = |n: u32, first: f64| {
+        let at = move |k: u32| {
+            let a = (first + 360.0 / f64::from(n) * f64::from(k)).to_radians();
+            [260.0 + 30.0 * a.det_cos(), 150.0 + 30.0 * a.det_sin()]
+        };
+        (0..n).map(|k| [at(k), at(k + 1)]).collect::<Vec<_>>()
+    };
+    for lines in [round(4, 20.0), round(6, 0.0)] {
+        let left = left_of(lines);
+        assert!(matches!(left.as_slice(), [Left::Unlike { .. }]), "{left:?}");
+    }
+}
+
+/// The step block's top view cut along x = 40 by a chain line with arrows and letters, its section
+/// drawn turned beside it: the L-less end, 60 x 40 with a slot only the cut shows.
+#[test]
+fn a_section_is_cut_where_its_line_is_and_found_by_its_title() {
+    use super::sections::{cutting_lines, place_section, share_again};
+    let models = step();
+    let mut page = sheet();
+    draw(&mut page, &models, Side::Front, 1.0, [30.0, 80.0]);
+    let top = [30.0, 130.0];
+    draw(&mut page, &models, Side::Top, 1.0, top);
+    let x = top[0] + 40.0;
+    // A chain line in pieces, past both ends; its arrows to the left; the letters by them.
+    page.lines.extend([[[x, 145.0], [x, 170.0]], [[x, 172.0], [x, 174.0]], [[x, 176.0], [x, 215.0]]]);
+    page.lines.extend([[[x, 145.0], [x - 8.0, 145.0]], [[x, 215.0], [x - 8.0, 215.0]]]);
+    // A center line a little off it that has no arrows.
+    page.lines.push([[x + 5.0, 146.0], [x + 5.0, 214.0]]);
+    let section = view(Side::Right, [rect(20.0, 5.0, 60.0, 40.0), rect(40.0, 5.0, 12.0, 25.0)].concat(), vec![]);
+    let at = [180.0, 120.0];
+    draw(&mut page, std::slice::from_ref(&section), Side::Right, 1.0, at);
+    let spans = [text("B", x - 12.0, 143.5), text("B", x - 12.0, 213.5), text("SECTION B-B", 215.0, 112.0), text("2.362", 228.0, 167.0)];
+    let mut views = look_for_views(&page, &spans, &models).views;
+    let cuts = cutting_lines(&page, &spans, &views);
+    let [cut] = cuts.as_slice() else { panic!("{cuts:#?}") };
+    assert_eq!((cut.title.as_str(), views[cut.view].side, cut.axis, cut.looks), ("SECTION B-B", Side::Top, 1, Some(-1)));
+    assert!((cut.levels[0] - 40.0).abs() < 0.05, "{:?}", cut.levels);
+    // The outside view from there has no slot; the cut one is taken.
+    let plain = view(Side::Right, rect(20.0, 5.0, 60.0, 45.0), vec![]);
+    let (which, found) = place_section(&page, &spans, cut.titled, &[(plain, 0.05), (section, 0.0)], &views).expect("the section");
+    assert_eq!(which, 1);
+    placed(&found, 1.0, at);
+    views.push(found);
+    share_again(&page, &spans, &mut views);
+    let owned: Vec<bool> = views.iter().map(|v| v.owned.spans.contains(&3)).collect();
+    assert_eq!(owned.iter().position(|o| *o), Some(views.len() - 1), "{owned:?}");
+    // No letters, no line.
+    assert_eq!(cutting_lines(&page, &spans[2..], &views), vec![]);
 }
