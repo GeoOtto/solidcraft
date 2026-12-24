@@ -615,7 +615,7 @@ fn a_jaw_nut_that_reaches_into_a_soft_jaw_leaves_the_vise_checked() {
     };
     let deep = with_nut(10);
     assert!(deep.solids.is_empty() && deep.unchecked[0].reason.contains("sits inside fixture body \"Nut\""), "{:?}", deep.unchecked);
-    let checked = with_nut(40);
+    let checked = with_nut(150);
     assert!(checked.unchecked.is_empty(), "{:?}", checked.unchecked);
     assert!(checked.solids.iter().any(|b| b.body == "Nut") && checked.solids.iter().any(|b| b.body == "Soft fixed"));
 }

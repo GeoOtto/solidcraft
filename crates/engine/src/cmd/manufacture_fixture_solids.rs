@@ -471,7 +471,7 @@ pub const JAW_VERSION_OVERLAP: f64 = 0.1;
 /// How much of the smaller of the two a jaw version's plate and a fixture body may have in common
 /// and the plate still be in its place: a jaw nut that reaches into the plate's slot. Both are then
 /// checked, so nothing of the vise is left out.
-pub const JAW_VERSION_NUT: f64 = 0.05;
+pub const JAW_VERSION_NUT: f64 = 0.01;
 
 /// A jaw version from its own file sits where the plates it replaces sit: in the fixture model's
 /// frame, at its model opening, its bodies' box touches the replaced bodies' box (within

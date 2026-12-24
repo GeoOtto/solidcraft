@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
+use solidcraft_doc::FeatureKind;
 use solidcraft_doc::manufacture::model::{
     DesignPiece, FixtureDef, FixturePart, FixtureUse, Frame, ModelRef, PartRole, PieceRead, Setup, SetupFinding,
 };
@@ -350,11 +351,18 @@ pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[Fixtu
 pub(crate) fn take_out(s: &mut Session, gone: &[FixtureUse]) {
     for piece in gone.iter().flat_map(pieces_of) {
         let used = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).flat_map(pieces_of).any(|p| p.component == piece.component);
-        if !used && piece_now(s, piece) == PieceNow::AsInLibrary {
+        if !used && piece_now(s, piece) == PieceNow::AsInLibrary && !worked_on(s, piece.component) {
             // One something else in the design needs stays there.
             drop(s.execute("component.delete", &json!({ "component": piece.component })));
         }
     }
+}
+
+/// Whether component `id` has steps of a person's own after the one that brought it in: one that
+/// does nothing where the component stands now, as a hole does once a move in History comes before
+/// it, is theirs all the same.
+fn worked_on(s: &Session, id: u64) -> bool {
+    s.doc.features.iter().filter(|f| f.component == id).any(|f| !matches!(f.kind, FeatureKind::Import { .. } | FeatureKind::CapturePosition { .. }))
 }
 
 /// One component is one fixture of one setup: a use of `setup_id` naming a component another use
