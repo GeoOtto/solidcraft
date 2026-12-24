@@ -1195,7 +1195,7 @@ fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
     assert!((diameter - 6.0).abs() < 1e-9 && internal && (bottom - 10.0).abs() < 1e-9 && (top - 20.0).abs() < 1e-9);
     // The part: flat faces at Z 0, 10 (the hole's floor), 15 (the pocket's floor) and 20 make three
     // slabs; the top one has the pocket and the hole cut out of it.
-    let p = prisms(&frame, b, ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, b, ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
     // The heights come from the kernel's face planes, so they are near, not exactly, the numbers.
     let want = [(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)];
@@ -1216,7 +1216,7 @@ fn a_slab_a_hair_thick_is_still_read_clear_of_its_flat_faces() {
     run(&mut s, "solid.box", json!({"length": 20, "width": 10, "height": 0.0005, "corner": [20, 15, 10], "operation": "join", "targets": ["Part"]}));
     let st = s.world_state().unwrap();
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
     assert_eq!(heights.len(), 2, "{heights:?}");
     let pad = &p[1];
@@ -1262,7 +1262,7 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     // The cause, as the kernel stands: refused 0.001 up, read 0.02 up.
     assert!(section_clear(&frame, &part, &[0.001]).unwrap_err().contains("does not close"));
     assert!(section_clear(&frame, &part, &[0.02]).is_ok());
-    let p = prisms(&frame, &part, ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, &part, ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     assert_eq!(p.len(), 1, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
     assert!(p[0].bottom.abs() < 1e-9 && (p[0].top - 16.0).abs() < 1e-9);
     // The plate's outline, the R20 corner's middle inside it, the hole out of it.
@@ -1293,7 +1293,7 @@ fn a_part_with_a_tight_tolerance_is_read_where_it_always_was() {
         assert_eq!(CLOSED_IN_ABOVE.max(section_clearance(b)), CLOSED_IN_ABOVE);
     }
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    let p = prisms(&frame, made, ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, made, ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     assert_eq!(p.len(), 1);
     assert!(p[0].bottom.abs() < 1e-9 && (p[0].top - 10.0).abs() < 1e-9);
 }
@@ -1310,7 +1310,7 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     run(&mut s, "solid.sphere", json!({"radius": 6, "center": [30, 20, 14], "operation": "join", "targets": ["Part"]}));
     let st = s.world_state().unwrap();
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let dome = p.iter().find(|o| (o.bottom - 10.0).abs() < 1e-6).expect("a slab from Z10");
     assert!((dome.top - 20.0).abs() < 1e-3, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
     // A point just inside the equator, at X 35.9: inside the slab's regions.
@@ -1497,7 +1497,7 @@ fn a_chamfer_picked_at_two_heights_keeps_each_loop_at_its_own() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let strategy: Strategy =
         serde_json::from_value(json!({"strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5})).unwrap();
-    let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
+    let (g, _, left) = geometry(&st, su, &frame, &strategy, None).unwrap();
     assert!(left.is_empty(), "{left:?}");
     // The hole's rim is cut from inside it, so it is an opening; the pocket's floor is an area.
     assert_eq!((g.regions.len(), g.openings.len()), (1, 1), "{:?} {:?}", g.regions, g.openings);
@@ -1617,7 +1617,7 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         let o = &su.operations[oi];
         let frame = Frame::of_operation(&su.wcs, o).unwrap();
         let OperationKind::ThreeAxis(strategy) = &o.kind else { panic!("a three-axis operation") };
-        let (g, _, findings) = geometry(&st, su, &frame, strategy).unwrap();
+        let (g, _, findings) = geometry(&st, su, &frame, strategy, None).unwrap();
         assert!(findings.is_empty(), "{findings:?}");
         // Cut at the chamfer's top (the plate's top), round the walls' outline: the plate's
         // 60 x 40 outline and, from inside, the Ø6 hole.
