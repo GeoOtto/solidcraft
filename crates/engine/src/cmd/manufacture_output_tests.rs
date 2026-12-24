@@ -1360,7 +1360,10 @@ fn a_rub_in_a_slots_wall_on_a_big_plate_is_red_wherever_the_wall_stands() {
     su.stock = Stock::Box { min: [0.0, 0.0, -10.0], max: [1066.8, 914.4, 0.0], tenon: None };
     put_setup(&mut s, &su);
     let slot = |x: f64, rub: f64| {
-        let at = |kind, x: f64, y: f64, z: f64| mv(kind, [x, y, z], if kind == MoveKind::Rapid { 0.0 } else { 500.0 });
+        let at = |kind: MoveKind, x: f64, y: f64, z: f64| {
+            let feed = if kind == MoveKind::Rapid { 0.0 } else { 500.0 };
+            mv(kind, [x, y, z], feed)
+        };
         path_of(
             &op,
             "em10",
