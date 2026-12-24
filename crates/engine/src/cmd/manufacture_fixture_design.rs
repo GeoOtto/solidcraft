@@ -454,7 +454,7 @@ pub(crate) fn fixtures_in_design(s: &mut Session, p: &Value) -> Result<Value> {
     let stock_box = match (&setup.stock, r.stock_box) {
         (Stock::Body { .. } | Stock::FromSetup { .. }, Some([min, max])) => Some((min, max)),
         (_, Some(_)) => return Err(bad(CMD, "`stock_box` is only for a body stock or an earlier setup's result")),
-        (_, None) => None,
+        (_, None) => super::manufacture_toolpath::fixture_stock_box(s, &setup),
     };
     let (groups, mut unshown) = groups_of(&setup, stock_box).map_err(|e| bad(CMD, e))?;
     let find = |id: &str| super::find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()));

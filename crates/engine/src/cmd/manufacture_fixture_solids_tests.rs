@@ -298,6 +298,28 @@ fn kept_models_are_capped_by_count_and_by_size() {
     assert!(huge.is_empty(), "a model past the cap is not kept");
 }
 
+/// Verify Vera (#776): a stock of several bodies is held by all of them, not only the first.
+#[test]
+fn a_vise_closes_on_the_second_body_of_a_stock() {
+    // A 30 mm wide blank stands on a tab 50 mm wide and 10 mm high: the jaws hold the tab.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 30, "height": 30, "corner": [0, 10, -20], "body_name": "Blank"}));
+    run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 10, "corner": [0, 0, -30], "operation": "new", "body_name": "Tab"}));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Blank"], "stock": {"kind": "body", "body": "Blank", "also": ["Tab"]}}))["setup"].clone();
+    let held = FixtureUse { id: "vise".into(), def: vise(""), config: plain(), at: None, offset: None };
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding = vec![held];
+    let opening = |s: &mut Session| run(s, "cam.setup.placement", json!({"setup": setup}))["fixtures"][0]["opening"].as_f64().unwrap();
+    assert!((opening(&mut s) - 50.0).abs() < 1e-6, "closed on the tab");
+    // The box toolpaths and checks place it by is the same one, down to the tab's bottom.
+    let st = s.doc.manufacture.setups[0].clone();
+    let (min, max) = crate::cmd::manufacture_toolpath::fixture_stock_box(&s, &st).unwrap();
+    assert!((max[1] - min[1] - 50.0).abs() < 1e-6 && (max[2] - min[2] - 40.0).abs() < 1e-6, "{min:?} {max:?}");
+    // The blank alone is narrower.
+    let alone = Stock::Body { body: "Blank".into(), also: Vec::new() };
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].stock = alone;
+    assert!((opening(&mut s) - 30.0).abs() < 1e-6, "closed on the blank");
+}
+
 #[test]
 fn shown_fixtures_are_the_placed_meshes_back_in_design_coordinates() {
     let dir = folder();
