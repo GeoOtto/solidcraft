@@ -664,6 +664,9 @@ pub struct OperationForm {
     pub closed_side: Option<usize>,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
+    /// 3D Adaptive's own rest machining: on in a new one (George, 2026-12-06), and as saved in one
+    /// being edited, which the form has no box for.
+    pub rough_rest: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -686,6 +689,8 @@ pub struct OperationForm {
     pub heavy_bite: usize,
     /// 2D and 3D Adaptive: light cuts run faster than the cutting feed.
     pub speed_up_light_cuts: bool,
+    /// Adaptive: the open passes cut climb and conventional in turn.
+    pub both_ways: bool,
     pub from_outside: bool,
     /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
     /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
@@ -1131,8 +1136,10 @@ impl OperationForm {
             optimal_load: len(1.0),
             heavy_bite: 0,
             speed_up_light_cuts: true,
+            both_ways: false,
             from_outside: false,
             rest: false,
+            rough_rest: true,
             internal: true,
             thread_series: 0,
             thread: String::new(),
@@ -1338,6 +1345,7 @@ impl OperationForm {
         form.tool = o.tool.clone();
 
         form.speed_up_light_cuts = o.speed_up_light_cuts;
+        form.both_ways = o.both_ways;
         form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
@@ -1529,7 +1537,8 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, .. } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, rest } => {
+                self.rough_rest = *rest;
                 self.optimal_load = len(*optimal_load);
                 self.step_up = fine_stepdown.is_some();
                 if let Some(f) = fine_stepdown {
@@ -2368,7 +2377,7 @@ impl OperationForm {
                     tolerance,
                     boundary,
                     surfaces,
-                    rest: true,
+                    rest: self.rough_rest,
                     fine_stepdown,
                     flats: self.flats,
                 }
@@ -2864,7 +2873,7 @@ impl OperationForm {
             None => json!({"id": "draft", "name": "", "preset": null, "suppressed": false}),
         };
         let o = v.as_object_mut()?;
-        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "compensation", "speed_up_light_cuts", "kind", "name"] {
+        for key in ["tool", "spindle_rpm", "cutting_feed", "plunge_feed", "coolant", "compensation", "speed_up_light_cuts", "both_ways", "kind", "name"] {
             if let Some(x) = p.get(key) {
                 o.insert(key.into(), x.clone());
             }
@@ -3029,6 +3038,7 @@ impl OperationForm {
             && let Some(o) = p.as_object_mut()
         {
             o.insert("speed_up_light_cuts".into(), json!(self.speed_up_light_cuts));
+            o.insert("both_ways".into(), json!(self.both_ways));
         }
         // An imported toolpath keeps the compensation it came with.
         if self.kept_kind.is_none()
@@ -6484,6 +6494,7 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
         my_defaults::row(doc, ui, form, Own::LightCuts, |ui, form| {
             tip(ui, tr!("ui.cam_op_tip_light_cuts"), |ui| light_cuts_row(ui, &text, &mut form.speed_up_light_cuts))
         });
+        tip(ui, tr!("ui.cam_op_tip_both_ways"), |ui| light_cuts_row(ui, tr!("ui.cam_op_both_ways"), &mut form.both_ways));
     }
     if let Some(why) = form.tap_feed_note(doc) {
         ui_kit::status_line(ui, &why, ui_kit::StatusTone::Warning);

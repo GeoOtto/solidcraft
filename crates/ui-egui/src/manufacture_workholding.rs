@@ -764,7 +764,7 @@ fn follows_stock(u: &UseFields) -> bool {
 }
 
 /// The boxes left alone show what they follow: the grip the stock's height (`stock_height`, mm;
-/// `None` while it doesn't read, which leaves the grip as it is) and the jaws', the parallels'
+/// `None` while it doesn't read, which leaves the grip as it is, within the jaws) and the jaws', the parallels'
 /// length the jaws' width.
 pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Option<f64>) {
     let len = |mm: f64| length_input::shown(doc, mm);
@@ -779,6 +779,8 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Optio
     }
     let now = match (u.holds(), jaw, stock_height.filter(|h| h.is_finite() && *h > 0.0)) {
         (true, Some(jaw), Some(h)) => len(starting_grip(jaw, h)),
+        // Never deeper than the jaws picked: it was worked out for the ones before.
+        (true, Some(jaw), None) if alone && length_input::eval(doc, &u.grip, Kind::Length).is_ok_and(|g| g > jaw) => full,
         (true, Some(_), None) if !(alone && u.grip == was) => return,
         _ => full,
     };

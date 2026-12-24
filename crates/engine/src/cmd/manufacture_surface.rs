@@ -1288,12 +1288,17 @@ pub(crate) struct StockLeft<'a> {
     square: bool,
     /// The stock's top in this view, once asked.
     top: std::sync::OnceLock<Option<f64>>,
+    /// What it was asked and answered ([`StockLeft::asked`]); `None` past [`MOST_ASKED`].
+    asked: std::sync::Mutex<Option<std::collections::HashMap<Question, Digest>>>,
+    /// The sections [`StockLeft::answers_the_same`] worked out, for the strategy that asks next.
+    sections: std::sync::Mutex<std::collections::HashMap<Question, Result<Vec<Region2>, String>>>,
     /// Where the blank's own faces are in this view: [`StockLeft::with_blank`].
     blank: Blank,
 }
 
 /// The blank's upward faces in a toolpath's view, to tell a face nothing has cut from one a tool
 /// has: a saw-cut or cast face can stand well over its size, a cut one can't.
+#[derive(Debug)]
 enum Blank {
     /// Not told (a body, a saw cut by hand between setups, a bar on its side): any may be raw.
     Unknown,
@@ -1351,6 +1356,55 @@ impl Blank {
     }
 }
 
+/// One question a strategy asks of a [`StockLeft`], its numbers bit for bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Question {
+    /// [`Remaining::top`].
+    Top,
+    /// [`StockLeft::top_near`]: x, y, r.
+    Near([u64; 3]),
+    /// [`Remaining::section`]: low, high, tol.
+    Section([u64; 3]),
+}
+
+/// 128 bits of an answer: a clash would keep a wrong toolpath, so 64 are too few (Verify Vera).
+pub(crate) type Digest = [u64; 2];
+
+/// The [`Digest`] of `x` written out (every number to its last bit).
+pub(crate) fn digest(x: &impl std::fmt::Debug) -> Digest {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let text = format!("{x:?}");
+    [0_u8, 1].map(|salt| {
+        let mut h = DefaultHasher::new();
+        salt.hash(&mut h);
+        text.hash(&mut h);
+        h.finish()
+    })
+}
+
+/// The most questions written down for one operation: past it they are forgotten, and the
+/// toolpath is kept only while the whole stock is the same.
+const MOST_ASKED: usize = 20_000;
+
+/// Everything a toolpath read of the stock before it: each question asked and the answer it got.
+/// A strategy given the same answers to the same questions asks the same next ones and makes the
+/// same moves (they do not depend on the number of cores either), so while a changed stock
+/// answers all of them the same ([`StockLeft::answers_the_same`]) the toolpath stands, wherever
+/// else that stock changed.
+#[derive(Clone, Debug)]
+pub(crate) struct Asked {
+    /// The view's grid, skins and blank, which the strategies read without asking about a place.
+    view: Digest,
+    questions: Vec<(Question, Digest)>,
+}
+
+impl Asked {
+    /// How many questions it holds.
+    pub(crate) fn count(&self) -> usize {
+        self.questions.len()
+    }
+}
+
 impl<'a> StockLeft<'a> {
     /// `stock` (a conservative run's stock before the operation) read in the frame of an
     /// operation of `setup` with `work_plane` (3+2), or the WCS.
@@ -1370,8 +1424,65 @@ impl<'a> StockLeft<'a> {
             skin: conservative_skin(cell, straight_down),
             square,
             top: std::sync::OnceLock::new(),
+            asked: std::sync::Mutex::new(Some(Default::default())),
+            sections: Default::default(),
             blank: Blank::Unknown,
         })
+    }
+
+    /// The grid, the skins and the blank's faces, as one number.
+    fn view_digest(&self) -> Digest {
+        digest(&(self.cell, self.skin.across, self.skin.along, self.square, &self.blank))
+    }
+
+    /// Writes down that `question` was answered `answer`.
+    fn note(&self, question: Question, answer: &impl std::fmt::Debug) {
+        let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(all) = asked.as_mut() {
+            all.entry(question).or_insert_with(|| digest(answer));
+            if all.len() > MOST_ASKED {
+                *asked = None;
+            }
+        }
+    }
+
+    /// Everything asked of it so far, or `None` when that was too much to write down.
+    pub(crate) fn asked(&self) -> Option<Asked> {
+        let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        let questions = asked.as_ref()?.iter().map(|(q, a)| (*q, *a)).collect();
+        Some(Asked { view: self.view_digest(), questions })
+    }
+
+    /// Whether this stock answers every question of `was` as the stock it was asked of did, bit
+    /// for bit. `false` too when `stopped` says to stop. The places are asked before the
+    /// sections, which take longer; a section worked out here is not worked out again for the
+    /// strategy when the answer is no.
+    pub(crate) fn answers_the_same(&self, was: &Asked, stopped: &dyn Fn() -> bool) -> bool {
+        if was.view != self.view_digest() {
+            return false;
+        }
+        let slow = |q: &Question| matches!(q, Question::Section(_));
+        was.questions.iter().filter(|(q, _)| !slow(q)).chain(was.questions.iter().filter(|(q, _)| slow(q))).all(|(q, a)| {
+            !stopped()
+                && *a == match q {
+                    Question::Top => digest(&self.read_top()),
+                    Question::Near([x, y, r]) => digest(&self.read_near(f64::from_bits(*x), f64::from_bits(*y), f64::from_bits(*r))),
+                    Question::Section([low, high, tol]) => {
+                        let section = self.read_section(f64::from_bits(*low), f64::from_bits(*high), f64::from_bits(*tol));
+                        let d = digest(&section);
+                        self.sections.lock().unwrap_or_else(|p| p.into_inner()).insert(*q, section);
+                        d
+                    }
+                }
+        })
+    }
+
+    fn read_near(&self, x: f64, y: f64, r: f64) -> Result<Option<f64>, String> {
+        self.view.top_near(x, y, r).map_err(|e| e.to_string())
+    }
+
+    fn read_top(&self) -> Option<f64> {
+        *self.top.get_or_init(|| self.view.top())
     }
 
     /// With the blank it was cut from, the stock of `root`, read in the frame of an operation of
@@ -1394,7 +1505,46 @@ impl<'a> StockLeft<'a> {
     /// No material within `r` of `(x, y)` is higher than this (the conservative stock grown by a
     /// cell), or `None` when there is none; an error when it can't be read.
     pub(crate) fn top_near(&self, x: f64, y: f64, r: f64) -> Result<Option<f64>, String> {
-        self.view.top_near(x, y, r).map_err(|e| e.to_string())
+        let answer = self.read_near(x, y, r);
+        self.note(Question::Near([x, y, r].map(f64::to_bits)), &answer);
+        answer
+    }
+
+    /// [`Remaining::section`], worked out.
+    fn read_section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
+        // Never refused for size (George, 2026-12-07: a 10 x 8 in plate at 0.004 in was): a
+        // section too big to sample at `tol` is sampled in larger squares. Every square touching
+        // material is still taken whole, so the answer stays a superset of the material, only
+        // up to a square wider; the heights are read exactly as before.
+        let mut sample = tol;
+        let regions = loop {
+            match self.view.section_between(low, high, sample) {
+                Err(solidcraft_cam_sim::SimError::TooMuchWork(_)) if sample < MAX_SAMPLE => sample = (sample * 1.5).min(MAX_SAMPLE),
+                other => break other.map_err(|e| e.to_string())?,
+            }
+        };
+        // The section comes as lines along the cells; fitted with lines and arcs that leave
+        // nothing of it out (a superset stays a superset), so the clearing's region operations
+        // take it.
+        let fit = |lp: &Loop2, outer: bool| -> Loop2 {
+            let mut corners: Vec<[f64; 2]> = lp
+                .segs
+                .iter()
+                .filter_map(|s| match s {
+                    Seg2::Line { a, .. } => Some([a.x, a.y]),
+                    _ => None,
+                })
+                .collect();
+            if corners.len() != lp.segs.len() || corners.len() < 3 {
+                return lp.clone();
+            }
+            // The material on the loop's left: outer loops counter-clockwise, holes clockwise.
+            if (signed_area(&corners) > 0.0) != outer {
+                corners.reverse();
+            }
+            fit_band(&corners, tol, 0.0)
+        };
+        Ok(regions.iter().map(|r| Region2 { outer: fit(&r.outer, true), holes: r.holes.iter().map(|h| fit(h, false)).collect() }).collect())
     }
 }
 
@@ -2093,45 +2243,19 @@ impl Remaining for StockLeft<'_> {
     }
 
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
-        // Never refused for size (George, 2026-12-07: a 10 x 8 in plate at 0.004 in was): a
-        // section too big to sample at `tol` is sampled in larger squares. Every square touching
-        // material is still taken whole, so the answer stays a superset of the material, only
-        // up to a square wider; the heights are read exactly as before.
-        let mut sample = tol;
-        let regions = loop {
-            match self.view.section_between(low, high, sample) {
-                Err(solidcraft_cam_sim::SimError::TooMuchWork(_)) if sample < MAX_SAMPLE => sample = (sample * 1.5).min(MAX_SAMPLE),
-                other => break other.map_err(|e| e.to_string())?,
-            }
-        };
-        // The section comes as lines along the cells; fitted with lines and arcs that leave
-        // nothing of it out (a superset stays a superset), so the clearing's region operations
-        // take it.
-        let fit = |lp: &Loop2, outer: bool| -> Loop2 {
-            let mut corners: Vec<[f64; 2]> = lp
-                .segs
-                .iter()
-                .filter_map(|s| match s {
-                    Seg2::Line { a, .. } => Some([a.x, a.y]),
-                    _ => None,
-                })
-                .collect();
-            if corners.len() != lp.segs.len() || corners.len() < 3 {
-                return lp.clone();
-            }
-            // The material on the loop's left: outer loops counter-clockwise, holes clockwise.
-            if (signed_area(&corners) > 0.0) != outer {
-                corners.reverse();
-            }
-            fit_band(&corners, tol, 0.0)
-        };
-        Ok(regions.iter().map(|r| Region2 { outer: fit(&r.outer, true), holes: r.holes.iter().map(|h| fit(h, false)).collect() }).collect())
+        let question = Question::Section([low, high, tol].map(f64::to_bits));
+        let known = self.sections.lock().unwrap_or_else(|p| p.into_inner()).get(&question).cloned();
+        let answer = known.unwrap_or_else(|| self.read_section(low, high, tol));
+        self.note(question, &answer);
+        answer
     }
 
     /// Asked at every level and the same every time (the stock does not change while it is
     /// read), so it is worked out once.
     fn top(&self) -> Option<f64> {
-        *self.top.get_or_init(|| self.view.top())
+        let top = self.read_top();
+        self.note(Question::Top, &top);
+        top
     }
 }
 

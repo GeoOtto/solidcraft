@@ -298,6 +298,31 @@ fn jaws_past_a_body_stock_are_said_with_the_setups_warnings() {
     assert!(lines.iter().any(|l| l.contains("Vise")), "{lines:?}");
 }
 
+/// Jaws that stand above the stock, and stock off the bed with nothing under it, are said with the
+/// setup's warnings by the vise's name.
+#[test]
+fn jaw_and_stock_heights_are_said_with_the_setups_warnings() {
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    let mut su = setup(&job()).clone();
+    let Stock::Box { min, max, .. } = &su.stock else { panic!("a box") };
+    let tall = max[2] - min[2];
+    let lines = |grip: f64, su: &mut Setup| {
+        let mut config = plain();
+        config.grip = Some(grip);
+        su.workholding =
+            vec![FixtureUse { id: String::new(), def: def.clone(), config, at: None, offset: None, idle: false, group: None, joined: None }];
+        let now = crate::cmd::manufacture_stock_holding::with_heights(&job(), su.clone());
+        crate::cmd::manufacture_output::setup_lines(&now, solidcraft_cam_sheet::DisplayUnits::Inches)
+    };
+    let high = lines(tall + 2.54, &mut su);
+    assert!(high.iter().any(|l| l.contains("Vise") && l.contains("0.1000\" above the top of the stock")), "{high:?}");
+    let low = lines(2.54, &mut su);
+    assert!(!low.iter().any(|l| l.contains("above the top")), "{low:?}");
+    let found = crate::cmd::manufacture_stock_holding::with_heights(&job(), su).findings;
+    assert!(found.iter().any(|f| matches!(f, SetupFinding::StockAboveBed { .. })), "{found:?}");
+}
+
 /// The jaws' top joined to a point it can't reach with the stock still over the vise's bed: the
 /// height stays with the grip. The bed joined to the stock's bottom holds it, and is kept as clicked.
 #[test]

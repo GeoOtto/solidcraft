@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use solidcraft_cam_model::{Setup, Stock, Tool, Toolpath, Wcs};
+use solidcraft_cam_model::{Move, MoveKind, Setup, Stock, Tool, Toolpath, Wcs};
 use solidcraft_math::{Loop2, Region2, Rigid3, Seg2, Vec2, Vec3, Vec3Geom};
 
 use crate::SimError;
@@ -367,6 +367,61 @@ impl ProcessEnds {
     #[must_use]
     pub fn operation(&self, setup: &str, operation: &str) -> Option<&OperationEnd> {
         self.setups.iter().find(|s| s.setup == setup)?.operations.iter().find(|o| o.operation == operation)
+    }
+}
+
+/// Whether `a` and `b` cut the same and are checked the same: a run of one leaves the stock and
+/// gives the report the other's would, so either's may stand for both.
+///
+/// Only what no run reads may differ: feeds, the spindle speed, the coolant and the notes. The
+/// profile posted for the control's own compensation is not cut, but a run lists it as left out
+/// where it doesn't fit the moves. Each field is named, so a new one does not compile until it is
+/// decided here; one a run might read is compared.
+#[must_use]
+pub fn same_cut(a: &Toolpath, b: &Toolpath) -> bool {
+    let Toolpath { operation, tool, spindle_rpm: _, coolant: _, work_plane, moves, findings: _, control_profile } = a;
+    let same_profile = match (control_profile, &b.control_profile) {
+        (Some(a), Some(b)) => same_moves(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    *operation == b.operation && *tool == b.tool && *work_plane == b.work_plane && same_moves(moves, &b.moves) && same_profile
+}
+
+/// [`same_cut`] of two lists of moves: as many, each the same but for its feed (a report points
+/// at a move by its place, so the marks between the moves count too).
+fn same_moves(a: &[Move], b: &[Move]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            let Move { kind, to, axis, feed: _, role } = a;
+            *to == b.to && *axis == b.axis && *role == b.role && same_kind(kind, &b.kind)
+        })
+}
+
+fn same_kind(a: &MoveKind, b: &MoveKind) -> bool {
+    match (a, b) {
+        (
+            MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed: _, sharp_corners, strokes },
+            MoveKind::TextEngrave {
+                content: content_b,
+                height: height_b,
+                angle: angle_b,
+                depth: depth_b,
+                retract: retract_b,
+                plunge_feed: _,
+                sharp_corners: sharp_corners_b,
+                strokes: strokes_b,
+            },
+        ) => {
+            content == content_b
+                && height == height_b
+                && angle == angle_b
+                && depth == depth_b
+                && retract == retract_b
+                && sharp_corners == sharp_corners_b
+                && same_moves(strokes, strokes_b)
+        }
+        // Every other kind whole, whatever a run reads of it.
+        _ => a == b,
     }
 }
 

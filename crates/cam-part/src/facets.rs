@@ -442,6 +442,9 @@ impl FacetSolid {
                     if let Some(d) = d {
                         let (least, most) = (n.least.min(d), n.most.min(d));
                         if at.high >= 0.0 {
+                            // The solve gives the distance to a point on the face, so it may be
+                            // too far but never too near: the low end reads as deep as the truth
+                            // or deeper, never shallower (Verify Vera, 2026-12-23).
                             at.low = at.low.max(least.min(-most) - b.slack);
                         } else {
                             at = Reading { low: least.min(-most) - b.slack, mesh: -n.far.min(d), high: b.slack - least, room: at.room };
@@ -1012,8 +1015,24 @@ impl Facets {
             return None;
         }
         let reach = normal.x.abs() * half.x + normal.y.abs() * half.y + normal.z.abs() * half.z;
-        let low = -(up.abs() + reach);
+        let mut low = -(up.abs() + reach);
+        // With no other face in the box, all of it out from the plane is on the one side of the
+        // surface, the outside: it is only as deep as it goes in past the plane. Else a tool's
+        // corner radius on a floor is searched up its whole curve, each of its cells taken to be as
+        // deep as it stands high.
+        let turned = normal.dot(*self.face_normal.get(t)?);
+        if turned.abs() > 0.9 && self.alone(m, face, mid, half.len()) {
+            low = low.max((up * turned.signum() - reach).min(0.0));
+        }
         low.is_finite().then_some(low)
+    }
+
+    /// Whether no face of `m` but `face` comes within `reach` of `p`, whatever its corners and
+    /// edges allow.
+    fn alone(&self, m: &Member, face: usize, p: Vec3, reach: f64) -> bool {
+        let clear = reach + self.slack + self.loosest();
+        let near = m.bounds.iter().enumerate().filter(|&(i, b)| i != face && box_gap(p, b.lo, b.hi) <= clear);
+        near.into_iter().all(|(_, b)| face_gap(m, b, p, 2.0 * clear) > clear)
     }
 
     /// No more than how far `p` is from the body `m`'s surface.
@@ -1185,12 +1204,20 @@ impl Facets {
         let half = |a: f64| radius * (1.0 - a * a).max(0.0).sqrt();
         let w = Vec3::new(half(axis.x), half(axis.y), half(axis.z));
         let (lo, hi) = (p0.min(p1) - w, p0.max(p1) + w);
+        // Standing up it is round seen from above: a box in a corner of its own box is missed too.
+        let upright = axis.x == 0.0 && axis.y == 0.0;
+        let most = (radius * (1.0 + 1e-9)).powi(2);
+        let round = |a: Vec3, b: Vec3| {
+            let (x, y) = ((a.x - base.x).max(base.x - b.x).max(0.0), (a.y - base.y).max(base.y - b.y).max(0.0));
+            !upright || x * x + y * y <= most
+        };
         let mut stack: Vec<u32> = vec![0];
         while let Some(at) = stack.pop() {
             let Some(node) = self.tree.get(at as usize) else { continue };
             // A cylinder `extra` wider and longer is in a box twice that larger.
             let grow = Vec3::new(node.extra, node.extra, node.extra) * 2.0;
-            if !boxes_meet((lo, hi), (node.lo - grow, node.hi + grow)) {
+            let (low, high) = (node.lo - grow, node.hi + grow);
+            if !boxes_meet((lo, hi), (low, high)) || !round(low, high) {
                 continue;
             }
             if node.count == 0 {
@@ -1649,6 +1676,19 @@ impl Obstacle for FacetSolid {
         // not the true one (on a convex face the chords lie inside the surface, so a point
         // between a chord and the arc reads outside), and the cells are searched instead.
         let mid = base + axis * ((h0 + h1) / 2.0);
+        if self.bodies.iter().all(|b| b.bare.is_empty()) {
+            // Both from one look for the nearest facet, and none for a body whose box it is off
+            // by more than the true surface ever stands off the facets.
+            let mut held = false;
+            for b in self.bodies.iter().filter(|b| box_gap(mid, b.lo, b.hi) <= b.most()) {
+                let n = b.nearest(mid);
+                if !(n.least > b.slack) {
+                    return None;
+                }
+                held |= n.side < 0.0;
+            }
+            return Some(Ok(!held));
+        }
         if self.bodies.iter().zip(&self.exact.members).any(|(b, m)| b.off(m, mid) <= 0.0) {
             return None;
         }

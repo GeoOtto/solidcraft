@@ -12,6 +12,7 @@
 //! reads without hue too) from the slowest feed of the shown toolpaths to the fastest, with the
 //! key in the viewport's analysis legend corner. Rapids stay dashed.
 
+use cad_geom::det::DetMath;
 use egui::{Color32, Pos2, Stroke};
 
 use crate::SolveApp;
@@ -637,7 +638,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
         // How much wider than the typed load, not angles: 136° for 120° says nothing in the shop.
         FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean) } if *limit > 0.0 => {
-            let wider = |a: f64| format!("{:.0}", 100.0 * ((1.0 - a.cos()) / (1.0 - limit.cos()) - 1.0).max(0.0));
+            let wider = |a: f64| format!("{:.0}", 100.0 * ((1.0 - a.det_cos()) / (1.0 - limit.det_cos()) - 1.0).max(0.0));
             tr!("ui.cam.finding.engagement_wider_along", wider = &wider(*mean), length = &write(*length), worst = &wider(*angle)).to_string()
         }
         FindingKind::EngagementOverLimit { angle, limit, length, .. } => {
