@@ -578,6 +578,46 @@ fn contours_round_a_block_with_sharp_corners_name_no_gaps() {
     verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
 }
 
+/// A boundary across a straight wall ends the passes there, not at the wall's last corner before
+/// it. The wall's outline has points at its two ends only: with one end past the boundary the pass
+/// stopped at the other, and a wall with both past it got none, with nothing said.
+#[test]
+fn passes_along_a_straight_wall_reach_a_boundary_across_it() {
+    let r = 5.0;
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -20.0, 0.0), Vec3::new(30.0, 20.0, 20.0)));
+    let part = Part3d::read(&[block.record()], &Frame::IDENTITY).unwrap();
+    let stack = Stack::of(&tool(ToolKind::BullNoseEndMill, 2.0 * r, 1.0), 0.0).unwrap();
+    let s = SteepShallow { top: 20.0, floor: 4.0, stepdown: 4.0, stepover: 4.0, ..settings() };
+    // One end of each long wall inside the boundary, then neither.
+    for (lo, hi, wall) in [(-9.0, 40.0, (-9.0, 30.0)), (-9.0, 13.0, (-9.0, 13.0))] {
+        let region = vec![vec![[lo, -30.0], [hi, -30.0], [hi, 30.0], [lo, 30.0]]];
+        let made = steep_shallow(&part, &stack, &region, &s, Stop::NEVER).unwrap();
+        assert!(made.findings.is_empty(), "{:?}", made.findings);
+        let cuts: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, _)| a[2] < 19.0).collect();
+        assert!(cuts.iter().all(|(a, b)| [a, b].iter().all(|p| p[0] >= lo - 1e-9 && p[0] <= hi + 1e-9)), "past the boundary");
+        let heights: std::collections::BTreeSet<i64> = cuts.iter().map(|(a, _)| (a[2] * 1e6).round() as i64).collect();
+        assert!(heights.len() >= 3, "{heights:?}");
+        for z in heights {
+            for side in [-20.0 - r, 20.0 + r] {
+                let along: Vec<_> = cuts
+                    .iter()
+                    .filter(|(a, b)| (a[2] * 1e6).round() as i64 == z && (a[1] - side).abs() < 0.1 && (b[1] - side).abs() < 0.1)
+                    .map(|(a, b)| (a[0].min(b[0]), a[0].max(b[0])))
+                    .collect();
+                // Within half a cell of the boundary, and nowhere open between.
+                let mut x = wall.0 + END_GAP;
+                while x < wall.1 - END_GAP {
+                    assert!(along.iter().any(|(a, b)| *a <= x && *b >= x), "{lo} to {hi}, height {z}, side {side}: uncut at X {x}: {along:?}");
+                    x += 0.5;
+                }
+            }
+        }
+    }
+}
+
+/// How far (mm) from a boundary a steep pass may end: half a cell of the grid it is planned on.
+const END_GAP: f64 = 0.8;
+
 /// A plate like George's 102936-61200039 (2026-12-08): holes, a through slot, a notch with
 /// rounded corners, side holes; 1/8 in ball, stepdown .05 in, stepover .06 in.
 fn george_plate() -> solidcraft_kernel::Body {
