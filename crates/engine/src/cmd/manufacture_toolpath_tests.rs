@@ -623,6 +623,7 @@ fn from_outside_carried_or_body_stock_is_cleared_round_the_part_and_the_picked_f
             run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
         let kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [floor], "passes": passes(20.0, 5.0), "optimal_load": 1.0, "from_outside": true});
         let op = add_op(&mut s, &setup, kind);
+        findings_of(&mut s, &op);
         let moves = moves_of(&mut s, &op);
         assert_eq!(moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), 5.0, "{stock}");
         // The 10 mm tool's edge never comes over the 60 x 40 part below its top, between moves too.
