@@ -765,6 +765,39 @@ fn a_chamfer_under_comp_has_a_span_at_each_height_and_a_stepped_one_has_none() {
     }
 }
 
+#[test]
+fn a_chamfer_kept_off_the_part_over_its_edge_is_cut_without_comp_and_says_so() {
+    // Verify Vera (2026-12-24): the part stands 20 over the floor's end at X 40, so the pass there
+    // is cut up to it and lifted. Such a pass has no room to keep G41/G42 on.
+    let t = Tool { kind: ToolKind::ChamferMill, tip_angle: Some(PI / 2.0), diameter: 6.35, ..tool() };
+    let chamfer = Strategy::Chamfer2d {
+        edges: vec![],
+        width: 1.0,
+        tip_offset: 0.5,
+        profile: EdgeProfile::Chamfer,
+        cusp: solidcraft_cam_model::DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+        leads: None,
+        open_chain: false,
+    };
+    let own = OwnSection { name: "Part".into(), regions: vec![region(rect(40.0, 0.0, 60.0, 30.0), vec![])], bottom: 0.0, top: 20.0, over: None };
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], own_part: vec![own], top: Some(0.0), ..Default::default() };
+    let lifted = |tp: &Toolpath| tp.findings.iter().filter(|f| f.kind == FindingKind::note(solidcraft_cam_model::comp_notes::LIFTED, &[])).count();
+    let plain = generate(&K, &setup(), &op(chamfer.clone()), &t, &geo).unwrap();
+    assert!(plain.moves.iter().any(|m| m.kind != MoveKind::Rapid && m.to[2] < 0.0), "nothing cut");
+    assert_eq!(lifted(&plain), 0);
+    for comp in [Compensation::Wear, Compensation::InverseWear] {
+        let tp = generate(&K, &setup(), &comp_op(chamfer.clone(), comp), &t, &geo).unwrap();
+        assert_eq!(tp.moves, plain.moves);
+        assert_eq!(lifted(&tp), 1, "{:?}", tp.findings);
+        assert!(solidcraft_cam_model::comp_left_off(&tp.findings));
+    }
+    // The part out of the way: compensated again.
+    let clear = Geometry { own_part: vec![], ..geo };
+    let tp = generate(&K, &setup(), &comp_op(chamfer, Compensation::Wear), &t, &clear).unwrap();
+    assert_eq!((span_leads(&tp.moves).len(), lifted(&tp)), (1, 0), "{:?}", tp.findings);
+}
+
 /// The heights the tool rises to between one compensated span and the next (mm).
 fn lifts_between_spans(moves: &[Move]) -> Vec<f64> {
     let spans = solidcraft_cam_model::compensation_spans(moves).unwrap();
