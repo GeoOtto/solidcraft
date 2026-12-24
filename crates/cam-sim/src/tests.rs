@@ -5324,6 +5324,54 @@ fn a_solid_s_columns_are_read_right_in_a_few_looks() {
     assert!(looks < 15.0, "{looks} looks a column");
 }
 
+/// Facets that do not close leave a column they can't tell the inside of to the signed distance;
+/// a stop is heard before the first row.
+#[test]
+fn a_column_the_facets_do_not_close_over_is_left_to_the_distance() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A box on its own twelve facets, less the last `open`.
+    struct Faceted(BoxSolid, Vec<Vec3>, Vec<[u32; 3]>, usize, AtomicUsize);
+    impl Obstacle for Faceted {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            self.4.fetch_add(1, Ordering::Relaxed);
+            self.0.signed_distance(p)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            (self.0.min, self.0.max)
+        }
+        fn closed_facets(&self) -> Option<Vec<crate::ClosedFacets<'_>>> {
+            Some(vec![crate::ClosedFacets { nodes: &self.1, facets: &self.2[..12 - self.3], proud: vec![1e-6; 12 - self.3] }])
+        }
+    }
+    let faceted = |open: usize| {
+        let nodes = (0..8).map(|k| Vec3::new(f64::from(k & 1) * 30.0, f64::from(k >> 1 & 1) * 20.0, f64::from(k >> 2) * 10.0)).collect();
+        // Sides, floor, then top last: each turned left seen from outside.
+        let facets = vec![
+            [0, 1, 5], [0, 5, 4], [1, 3, 7], [1, 7, 5], [3, 2, 6], [3, 6, 7], [2, 0, 4], [2, 4, 6], [0, 2, 3], [0, 3, 1], [4, 5, 7], [4, 7, 6],
+        ];
+        Faceted(BoxSolid { min: Vec3::ZERO, max: Vec3::new(30.0, 20.0, 10.0) }, nodes, facets, open, AtomicUsize::new(0))
+    };
+    let frame = Rigid3::frame(Vec3::ZERO, Vec3::X, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let read = |s: &Faceted, stop: bool| DexelStock::from_solid(s, &frame, [-1.0, -1.0, -1.0], [31.0, 21.0, 11.0], 1.0, &|| stop).unwrap();
+    for open in 0..=2 {
+        let solid = faceted(open);
+        let s = read(&solid, false).unwrap();
+        let (nx, ny) = s.dims();
+        for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+            let ((x, y), col) = (s.center(i, j), s.column(i, j));
+            if x < 0.0 || x > 30.0 || y < 0.0 || y > 20.0 {
+                assert!(col.is_empty(), "({x}, {y}): {col:?}");
+            } else {
+                assert!(col.len() == 1 && col[0].0.abs() <= 0.02 && (col[0].1 - 10.0).abs() <= 0.02, "{open} open, ({x}, {y}): {col:?}");
+            }
+        }
+        assert_eq!(solid.4.load(Ordering::Relaxed) > 0, open > 0, "{open} open");
+    }
+    let solid = faceted(2);
+    assert!(read(&solid, true).is_none());
+    assert_eq!(solid.4.load(Ordering::Relaxed), 0);
+}
+
 /// The length of `picture`'s lines, and of the ones that stand upright.
 fn drawn_length(picture: &StockPicture) -> (f64, f64) {
     let len = |l: &[[f64; 3]; 2]| (0..3).map(|k| (l[1][k] - l[0][k]) * (l[1][k] - l[0][k])).sum::<f64>().sqrt();

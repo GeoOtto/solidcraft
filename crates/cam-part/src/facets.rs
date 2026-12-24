@@ -1839,6 +1839,22 @@ fn closest_on_triangle(p: Vec3, t: [Vec3; 3]) -> (Vec3, Feature) {
 }
 
 impl Obstacle for FacetSolid {
+    fn closed_facets(&self) -> Option<Vec<solidcraft_cam_sim::ClosedFacets<'_>>> {
+        // A part's own value is its facets' only where it is no gouge, and a bare face has none.
+        if self.gate < f64::MAX || self.bare_faces() > 0 {
+            return None;
+        }
+        Some(
+            self.bodies
+                .iter()
+                .map(|b| {
+                    let proud = (0..b.triangles.len()).map(|t| b.slack + b.most_at(t)).collect();
+                    solidcraft_cam_sim::ClosedFacets { nodes: &b.nodes_at, facets: &b.triangles, proud }
+                })
+                .collect(),
+        )
+    }
+
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
         if !p.is_finite() {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
