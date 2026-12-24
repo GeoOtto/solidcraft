@@ -145,7 +145,7 @@ fn on_a_coarse_grid_a_floor_cut_low_beside_a_hole_reads_its_full_depth() {
 
 /// The stock before the operation: the 40 x 20 x 10 blank with everything at X 20 and below
 /// already cut down to Z 2 by an earlier operation.
-fn stepped() -> AirMap {
+fn stepped() -> AirMap<'static> {
     AirMap::sample([-10.0, -10.0], [50.0, 30.0], 0.25, ImportedFrom::COMPARE_TOLERANCE, |x, _| Ok(Some(if x <= 20.0 { 2.0 } else { 10.0 }))).unwrap()
 }
 
@@ -224,24 +224,27 @@ fn facing(last: f64) -> Toolpath {
 }
 
 /// The blank with nothing before the operation: no stock at all past its sides.
-fn blank(toolpaths: [&Toolpath; 2]) -> AirMap {
+fn blank(toolpaths: [&Toolpath; 2]) -> AirMap<'static> {
     let (lo, hi) = area(&tool(), &tool(), toolpaths[0], toolpaths[1]).unwrap();
     let top = |x: f64, y: f64| Ok(((0.0..=40.0).contains(&x) && (0.0..=20.0).contains(&y)).then_some(10.0));
-    AirMap::sample(lo, hi, 0.25, ImportedFrom::COMPARE_TOLERANCE, top).unwrap()
+    let tol = ImportedFrom::COMPARE_TOLERANCE;
+    let near = move |x: f64, y: f64| Ok((x.clamp(0.0, 40.0) - x).hypot(y.clamp(0.0, 20.0) - y).le(&tol).then_some(10.0));
+    AirMap::sample(lo, hi, 0.25, tol, top).unwrap().asking(near)
 }
 
 /// A rebuilt facing read "1.0 mm deeper" where both cleared the whole top and only ran out past the
 /// stock by different amounts (proshop-project #40).
 #[test]
 fn a_facing_that_runs_further_or_less_far_past_the_stock_still_matches() {
-    let original = facing(18.0);
-    for last in [16.0, 20.0] {
-        let rebuilt = facing(last);
+    // The original reaches Y 23, and then only just past the stock's edge at Y 20: 0.1 mm, less than
+    // the map's nodes can tell from the stock.
+    for (original, last) in [(18.0, 16.0), (18.0, 20.0), (15.1, 17.0), (17.0, 15.1)] {
+        let (original, rebuilt) = (facing(original), facing(last));
         let c = compare(&stock(), &tool(), &tool(), &rebuilt, &original, Some(&blank([&rebuilt, &original]))).unwrap();
         assert_eq!((c.deeper, c.leaves), (0.0, 0.0), "last pass at Y {last}: {c:?}");
         assert!(c.cell <= ImportedFrom::COMPARE_TOLERANCE, "{c:?}");
         // Said all the same: the stock may really be bigger than typed.
-        assert!(c.in_air.as_ref().is_some_and(|a| (a.most - 1.0).abs() <= 1e-9 && a.lo[1] > 20.0), "{c:?}");
+        assert!(c.in_air.as_ref().is_some_and(|a| (a.most - 1.0).abs() <= 1e-9 && a.hi[1] > 21.0), "{c:?}");
         assert!(findings(&c).iter().all(|f| !f.kind.holds_post()));
     }
 }
@@ -300,6 +303,12 @@ fn a_wall_thinner_than_a_coarsened_map_still_reads_as_stock() {
         assert_eq!(m.depth_in_stock(x, 50.0, 5.0), Some(5.0), "at X {x}");
     }
     assert!(m.depth_in_stock(110.0, 50.0, 5.0).is_none());
+    // Asked itself, the stock says where the wall really is, and one that can't answer stays stock.
+    let tol = ImportedFrom::COMPARE_TOLERANCE;
+    let m = m.asking(move |x, _| if x > 101.0 { Err("no answer".into()) } else { Ok((100.1 - tol..=100.6 + tol).contains(&x).then_some(10.0)) });
+    for (x, depth) in [(99.9, None), (100.06, Some(5.0)), (100.3, Some(5.0)), (100.7, None), (101.2, Some(5.0))] {
+        assert_eq!(m.depth_in_stock(x, 50.0, 5.0), depth, "at X {x}");
+    }
     // Too many points to read: refused, so the stock is said to be not known.
     assert!(AirMap::sample([0.0, 0.0], [2000.0, 2000.0], 0.25, 0.1, |_, _| Ok(None)).is_err());
 }

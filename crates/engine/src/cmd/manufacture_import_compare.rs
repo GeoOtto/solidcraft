@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use solidcraft_cam_sim::Obstacle;
-use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, toolpath_frame};
+use solidcraft_cam_sim::process::{InProcessStock, OperationRun, ProcessOptions, SetupRun, StockModel, toolpath_frame};
 use solidcraft_cam_sim::sim::{SimOptions, simulate};
 use solidcraft_cam_sim::stock::{DexelStock, MAX_COLUMNS};
 use solidcraft_doc::ModelState;
@@ -34,6 +34,7 @@ use solidcraft_doc::manufacture::model::{
     Finding, FindingKind, ImportCompare, ImportInAir, ImportedFrom, MoveKind, Operation, OperationKind, Setup, Stock, Tool, Toolpath,
 };
 use solidcraft_doc::manufacture_locked as locked;
+use solidcraft_math::Rigid3;
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -124,15 +125,21 @@ const MAX_AIR_SAMPLES: usize = 16_000_000;
 /// each node holds the highest material within `grow` of it (and of anything its node stands
 /// for), so a column is air when it is above that by the tolerance. Grown on squares, which hold
 /// the circles: too much stock is the safe side (a difference counts).
-pub(super) struct AirMap {
+///
+/// That rounding reaches up to two and a half nodes past the stock's real edge, where a facing that
+/// runs out a little further than its original read as cutting into it (proshop-project #40). So
+/// where the nodes say stock, the stock itself is asked, when it is here to ask
+/// ([`AirMap::asking`]): the nodes only answer what is surely air.
+pub(super) struct AirMap<'a> {
     lo: [f64; 2],
     step: f64,
     nx: usize,
     ny: usize,
     top: Vec<Option<f64>>,
+    near: Option<Box<dyn Fn(f64, f64) -> std::result::Result<Option<f64>, String> + 'a>>,
 }
 
-impl AirMap {
+impl<'a> AirMap<'a> {
     /// Reads `top` (the highest material over a point, `None` for none) at points `step` apart
     /// over `lo..hi`, and keeps it on nodes as far apart (further when that would be past
     /// [`MAX_AIR_NODES`]: each node then keeps the highest of every point in its square, so a
@@ -193,7 +200,15 @@ impl AirMap {
                 grown[j * nx + i] = (j.saturating_sub(k)..=(j + k).min(ny - 1)).fold(None, |m, jj| max_of(m, rows[jj * nx + i]));
             }
         }
-        Ok(Self { lo, step, nx, ny, top: grown })
+        Ok(Self { lo, step, nx, ny, top: grown, near: None })
+    }
+
+    /// This map, asking `near` where its nodes say there is stock: the highest material within the
+    /// tolerance of a point, `None` for none. It must count all the material a column of the stock
+    /// stands for (as [`top_near`](solidcraft_cam_sim::process::StockView::top_near) does), so that
+    /// a thin wall is never read as air.
+    pub(super) fn asking(self, near: impl Fn(f64, f64) -> std::result::Result<Option<f64>, String> + 'a) -> Self {
+        Self { near: Some(Box::new(near)), ..self }
     }
 
     /// How a cut down to `z` at `(x, y)` meets the stock: `None` in air (above the grown stock by
@@ -205,7 +220,14 @@ impl AirMap {
         if !(i >= 0.0 && j >= 0.0 && (i as usize) < self.nx && (j as usize) < self.ny) {
             return Some(f64::INFINITY);
         }
-        let t = self.top[j as usize * self.nx + i as usize]?;
+        let mut t = self.top[j as usize * self.nx + i as usize]?;
+        if z >= t + ImportedFrom::COMPARE_TOLERANCE {
+            return None;
+        }
+        // A stock that can't be read here stays as the nodes have it: too much, never too little.
+        if let Some(Ok(near)) = self.near.as_ref().map(|near| near(x, y)) {
+            t = near?;
+        }
         (z < t + ImportedFrom::COMPARE_TOLERANCE).then_some((t - z).max(0.0))
     }
 }
@@ -408,7 +430,7 @@ pub(super) fn compare(
     original_tool: &Tool,
     rebuilt: &Toolpath,
     original: &Toolpath,
-    air: Option<&AirMap>,
+    air: Option<&AirMap<'_>>,
 ) -> std::result::Result<ImportCompare, String> {
     let (_, _, az_lo, _) = cut_extent(rebuilt).ok_or("the rebuilt toolpath cuts nothing")?;
     let (_, _, bz_lo, bz_hi) = cut_extent(original).ok_or("the original toolpath cuts nothing")?;
@@ -554,8 +576,11 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let chain = chain_toolpaths(s, &st, &setup, &op);
     let mut notes = Vec::new();
-    let air =
-        chain.as_ref().map_err(|e| e.clone()).and_then(|chain| air_map(s, &st, chain, &setup, &tool, &original_tool, &rebuilt, &theirs, &mut notes));
+    let before = chain.as_ref().map_err(|e| e.clone()).and_then(|chain| stock_before(s, &st, chain, &setup, &rebuilt, &mut notes));
+    let air = before.as_ref().map_err(|e| e.clone()).and_then(|b| {
+        let (lo, hi) = area(&tool, &original_tool, &rebuilt, &theirs).ok_or("a toolpath cuts nothing")?;
+        b.air_map(lo, hi)
+    });
     let mut result = compare(&setup.stock, &tool, &original_tool, &rebuilt, &theirs, air.as_ref().ok()).map_err(|e| bad(CMD, e))?;
     match (air, &chain) {
         (Ok(_), Ok(chain)) => result.stock_key = Some(stock_key(&s.doc.manufacture, chain)),
@@ -580,23 +605,34 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
 }
 
-/// Where there is stock before an operation, as an [`AirMap`] over the compare's area in
-/// `rebuilt`'s frame: the Conservative in-process stock that `chain` ([`chain_toolpaths`]) leaves,
-/// grown by the tolerance (what each tool sweeps is in the compare's columns already). `Err` says, in shop words, why it could
-/// not be made.
-#[allow(clippy::too_many_arguments)]
-fn air_map(
+/// The stock before an operation, and the frame its toolpaths are in.
+struct StockBefore {
+    stock: InProcessStock,
+    frame: Rigid3,
+}
+
+impl StockBefore {
+    /// Where there is stock over `lo..hi`, grown by the tolerance (what each tool sweeps is in the
+    /// compare's columns already).
+    fn air_map(&self, lo: [f64; 2], hi: [f64; 2]) -> std::result::Result<AirMap<'_>, String> {
+        let view = self.stock.view(&self.frame);
+        let near = move |x: f64, y: f64| view.top_near(x, y, ImportedFrom::COMPARE_TOLERANCE).map_err(|e| e.to_string());
+        let map =
+            AirMap::sample(lo, hi, self.stock.dexels.cell(), ImportedFrom::COMPARE_TOLERANCE, |x, y| view.top_at(x, y).map_err(|e| e.to_string()))?;
+        Ok(map.asking(near))
+    }
+}
+
+/// The Conservative in-process stock that `chain` ([`chain_toolpaths`]) leaves before an operation,
+/// read in `rebuilt`'s frame. `Err` says, in shop words, why it could not be made.
+fn stock_before(
     s: &Session,
     st: &ModelState,
     chain: &Chain,
     setup: &Setup,
-    tool: &Tool,
-    original_tool: &Tool,
     rebuilt: &Toolpath,
-    original: &Toolpath,
     notes: &mut Vec<String>,
-) -> std::result::Result<AirMap, String> {
-    let (lo, hi) = area(tool, original_tool, rebuilt, original).ok_or("a toolpath cuts nothing")?;
+) -> std::result::Result<StockBefore, String> {
     let m = &s.doc.manufacture;
     // Body stocks are read as the stock check reads them.
     let mut solids = Vec::new();
@@ -625,10 +661,8 @@ fn air_map(
     if done.operations.iter().any(|o| o.report.is_err()) {
         return Err("a toolpath before it could not be simulated".into());
     }
-    let end = done.end();
     let frame = toolpath_frame(&setup.wcs, rebuilt).map_err(|e| e.to_string())?;
-    let view = end.view(&frame);
-    AirMap::sample(lo, hi, end.dexels.cell(), ImportedFrom::COMPARE_TOLERANCE, |x, y| view.top_at(x, y).map_err(|e| e.to_string()))
+    Ok(StockBefore { stock: done.end().clone(), frame })
 }
 
 #[cfg(test)]
