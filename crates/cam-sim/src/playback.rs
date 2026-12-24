@@ -145,7 +145,7 @@ impl Playback {
     /// zero, or more spans than [`MAX_POSES`].
     pub fn build(
         setups: &[SetupRun<'_>],
-        bodies: &[(&str, &dyn Obstacle)],
+        bodies: &[(&str, &(dyn Obstacle + Sync))],
         options: &PlaybackOptions,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<Playback>, SimError> {
@@ -160,7 +160,7 @@ impl Playback {
             return Ok(None);
         }
         let earlier_end = |id: &str| before.after_setup(id);
-        let start = start_stock(played.setup, &earlier_end, bodies, &process)?;
+        let Some(start) = start_stock(played.setup, &earlier_end, bodies, &process, cancel)? else { return Ok(None) };
         let frame = start.frame;
         let mut all: Vec<Span> = Vec::new();
         let mut ends: Vec<f64> = Vec::new();

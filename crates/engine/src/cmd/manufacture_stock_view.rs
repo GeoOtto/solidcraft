@@ -14,14 +14,13 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun};
 use solidcraft_cam_sim::{ClosedMesh, Obstacle, SimError};
 use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, Setup, Stock, Tool, Toolpath};
 use solidcraft_kernel::Body;
 
-use super::manufacture_stock_check::stock_solid;
+use super::manufacture_stock_check::{ReadStock, read_notes, stock_solid};
 use super::manufacture_toolpath::{current_made, current_toolpath_in, is_probing, toolpath_of};
 use crate::Session;
 
@@ -264,7 +263,7 @@ pub(crate) fn run_notes(mfg: &Manufacture, done: &process::ProcessStock) -> Vec<
 /// the bodies their stocks name: what cam-sim needs to cut them in order.
 pub(crate) struct Gathered<'a> {
     made: Vec<(&'a Setup, Vec<(Arc<Toolpath>, &'a Tool)>)>,
-    solids: Vec<(String, PartSolid)>,
+    solids: Vec<ReadStock>,
     /// The operations left out, each named in shop words.
     pub(crate) notes: Vec<String>,
 }
@@ -279,8 +278,8 @@ impl Gathered<'_> {
     }
 
     /// The solids of the stock bodies, by body.
-    pub(crate) fn bodies(&self) -> Vec<(&str, &dyn Obstacle)> {
-        self.solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect()
+    pub(crate) fn bodies(&self) -> Vec<(&str, &(dyn Obstacle + Sync))> {
+        self.solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn Obstacle + Sync))).collect()
     }
 }
 
@@ -349,6 +348,7 @@ pub(crate) fn gather<'a>(
             solids.extend(stock_solid(st, &su.stock)?);
         }
     }
+    notes.extend(read_notes(&solids));
     Ok(Gathered { made, solids, notes })
 }
 

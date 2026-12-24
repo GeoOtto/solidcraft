@@ -1438,9 +1438,13 @@ fn a_body_becomes_stock_and_runs_stop_when_cancelled() {
     let p = process::run(&runs, &[("bar", &bar)], &opts, &|| false).unwrap();
     let v = p.start("op1").unwrap().volume();
     assert!(near(v, PI * 400.0 * 30.0, 0.01 * PI * 400.0 * 30.0), "{v}");
-    // Cancelled after one operation: the first is there, the second is not, and it says so.
+    // Cancelled after one operation: the first is there, the second is not, and it says so. (On a
+    // box: reading a body asks for the stop too, as often as it takes.)
+    let mut boxed = s.clone();
+    boxed.stock = SetupStockKind::Box { min: [-20.0, -20.0, 0.0], max: [20.0, 20.0, 30.0], tenon: None };
+    let runs_boxed = [SetupRun { setup: &boxed, operations: runs[0].operations.clone() }];
     let calls = std::cell::Cell::new(0);
-    let p = process::run(&runs, &[("bar", &bar)], &opts, &|| {
+    let p = process::run(&runs_boxed, &[], &opts, &|| {
         calls.set(calls.get() + 1);
         calls.get() > 2
     })
@@ -3324,7 +3328,7 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
     let mut rng = Lcg(3);
     for (stock, hole) in [(bar, 0.0), (tube, 6.0), (body, 0.0)] {
         let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, stock.clone());
-        let bodies: [(&str, &dyn Obstacle); 1] = [("b", &solid)];
+        let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
         let p = process::run(&[SetupRun { setup: &s, operations: vec![] }], &bodies, &opts, &|| false).unwrap();
         let v = p.start("op1").unwrap().view(&Rigid3::IDENTITY);
         let mut real = 0;
@@ -3347,6 +3351,45 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
             !cv.contains(q)
         });
         assert!(lost, "{stock:?}: the centre copy holds the whole rim");
+    }
+}
+
+#[test]
+fn a_body_stock_reads_the_same_on_any_cores_and_stops_when_asked() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A solid that counts how often it is asked.
+    struct Counted(CylinderSolid, AtomicUsize);
+    impl Obstacle for Counted {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.signed_distance(p)
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            self.0.bounds()
+        }
+    }
+    let solid = Counted(CylinderSolid { center: Vec2::new(0.0, 0.0), radius: 10.0, z_min: 0.0, z_max: 15.0 }, AtomicUsize::new(0));
+    let s = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() });
+    let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
+    let opts = ProcessOptions { cell: Some(0.2), ..ProcessOptions::default() };
+    let ran = |threads: usize, cancel: &dyn Fn() -> bool| {
+        solidcraft_cam_par::with_threads(threads, || process::run(&[SetupRun { setup: &s, operations: vec![] }], &bodies, &opts, cancel).unwrap())
+    };
+    let one = ran(1, &|| false);
+    let all = solid.1.swap(0, Ordering::Relaxed);
+    assert!(one.complete);
+    assert_eq!(one.start("op1"), ran(4, &|| false).start("op1"));
+    // Stopped once the stock has been begun (the first question is before the setup): it ends
+    // there, not at the next operation, and the setup is not reported as one that failed.
+    for threads in [1, 4] {
+        solid.1.store(0, Ordering::Relaxed);
+        let asked = std::cell::Cell::new(0);
+        let stopped = ran(threads, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        });
+        assert!(!stopped.complete && stopped.not_run.is_empty() && stopped.start("op1").is_none(), "{threads}");
+        assert!(solid.1.load(Ordering::Relaxed) < all / 2, "{threads}: {} of {all}", solid.1.load(Ordering::Relaxed));
     }
 }
 
@@ -3469,6 +3512,34 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
     let mut cut_short = run_ends(&runs, &[], &opts, &|| false).unwrap();
     cut_short.setups[0].operations.pop();
     assert!(refused(&cut_short));
+}
+
+/// A boss on a plate shares a face with it, and the walk up a column lands on that face, where
+/// the distance is 0: the column is one run through both, not two a step apart (Verify Vera on
+/// #684). A real gap still splits it.
+#[test]
+fn a_column_through_a_boss_and_the_plate_under_it_is_one_run() {
+    struct Stacked([BoxSolid; 2]);
+    impl Obstacle for Stacked {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            Ok(self.0[0].signed_distance(p)?.min(self.0[1].signed_distance(p)?))
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            (self.0[0].min, self.0[1].max)
+        }
+    }
+    let wide = |z0: f64, z1: f64| BoxSolid { min: Vec3::new(0.0, 0.0, z0), max: Vec3::new(200.0, 200.0, z1) };
+    let frame = Rigid3::frame(Vec3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    for (gap, runs) in [(0.0, 1), (0.5, 2)] {
+        let solid = Stacked([wide(0.0, 24.0), wide(24.0 + gap, 36.0)]);
+        let s = DexelStock::from_solid(&solid, &frame, [80.0, 80.0, -1.0], [90.0, 90.0, 40.0], 1.0, &|| false).unwrap().unwrap();
+        let (nx, ny) = s.dims();
+        for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+            let col = s.column(i, j);
+            assert_eq!(col.len(), runs, "gap {gap}: {col:?}");
+            assert!(col[0].0.abs() < 0.05 && (col[runs - 1].1 - 36.0).abs() < 0.05, "{col:?}");
+        }
+    }
 }
 
 /// The minimum of a convex function on `lo..=hi` by golden-section search.

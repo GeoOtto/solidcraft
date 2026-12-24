@@ -64,23 +64,86 @@ pub(crate) fn margin(cell: f64) -> f64 {
     2.0 * conservative_erosion(cell)
 }
 
+/// A stock's solid as the simulation reads it, on several cores at once.
+pub(super) type StockSolid = Box<dyn Obstacle + Send + Sync>;
+
 /// The shapes of a stock's bodies by name, for telling whether a kept stock still holds.
 pub(super) fn stock_shapes(st: &ModelState, stock: &Stock) -> Vec<(String, solidcraft_kernel::Body)> {
     stock.bodies().into_iter().filter_map(|b| st.body(&b).map(|m| (b.clone(), m.body.clone()))).collect()
 }
 
-/// The exact solid of a body stock, all of its bodies as one, under the name the simulation finds
-/// it by; `None` for any other stock. `Err` names a body that is gone or can't be measured.
-pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<(String, solidcraft_cam_part::PartSolid)>, String> {
+/// How far a body stock's facets may stand off its faces, mm (0.0004 in, far below the stock's
+/// grid), then coarser ones (0.002 and 0.008 in) for a body they don't work out on: the stock is
+/// that much larger, never smaller.
+const STOCK_CHORDS: [f64; 3] = [0.01, 0.05, 0.2];
+
+/// A body stock, ready to simulate.
+pub(super) struct ReadStock {
+    /// The name the simulation finds the solid by.
+    pub(super) name: String,
+    pub(super) solid: StockSolid,
+    /// The most the solid stands outside the body, mm: nothing on the exact faces.
+    pub(super) proud: f64,
+    /// What to say about how it is read: that it is on its exact faces, and why.
+    pub(super) note: Option<String>,
+}
+
+/// The solid of a body stock, all of its bodies as one; `None` for any other stock. Read on its
+/// facets, never smaller than the body; a body that has no closed facets is measured exactly and
+/// the note says so (Verify Vera on #684: never slow without a word). `Err` names a body that is
+/// gone or can't be measured.
+pub(super) fn stock_solid(st: &ModelState, stock: &Stock) -> Result<Option<ReadStock>, String> {
+    read_stock(st, stock, solidcraft_cam_part::EXACT_WITHIN)
+}
+
+/// [`stock_solid`] for a stock that is grown: its distance is exact however far out, where a body
+/// on its exact faces otherwise gives its box's from a few millimetres off.
+pub(super) fn stock_solid_to_grow(st: &ModelState, stock: &Stock) -> Result<Option<ReadStock>, String> {
+    read_stock(st, stock, f64::MAX)
+}
+
+/// The solid of [`stock_solid`], its exact faces measured to `within` mm outside each body's box.
+fn read_stock(st: &ModelState, stock: &Stock, within: f64) -> Result<Option<ReadStock>, String> {
     let Some(name) = stock.solid_name() else { return Ok(None) };
     let bodies = stock.bodies();
     let solids = bodies
         .iter()
         .map(|b| st.body(b).map(|m| m.body.clone()).ok_or_else(|| format!("the stock body {b:?} is not in the design")))
         .collect::<Result<Vec<_>, _>>()?;
-    let solid =
-        solidcraft_cam_part::PartSolid::new(solids).map_err(|e| format!("the stock body {:?} could not be measured: {e}", bodies.join(", ")))?;
-    Ok(Some((name, solid)))
+    let mesh = solids.iter().any(solidcraft_kernel::Body::is_mesh);
+    let mut solid = solidcraft_cam_part::PartSolid::for_stock(solids)
+        .map_err(|e| format!("the stock body {:?} could not be measured: {e}", bodies.join(", ")))?
+        .with_exact_within(within);
+    let mut reason = String::new();
+    for chord in STOCK_CHORDS {
+        match solidcraft_cam_part::FacetSolid::for_stock(solid, chord) {
+            Ok(facets) => return Ok(Some(ReadStock { name, proud: facets.proud(), solid: Box::new(facets), note: None })),
+            // The finest facets' reason: the coarser ones only stand in for them.
+            Err((exact, why)) => {
+                solid = *exact;
+                if reason.is_empty() {
+                    reason = why;
+                }
+            }
+        }
+    }
+    // A mesh body has no exact faces to be read on.
+    if mesh {
+        return Err(format!("the stock body {:?} could not be measured: {reason}", bodies.join(", ")));
+    }
+    let note = format!("the stock {} is read on its exact faces, which is slow: {reason}", bodies.join(", "));
+    Ok(Some(ReadStock { name, solid: Box::new(solid), proud: 0.0, note: Some(note) }))
+}
+
+/// What there is to say about how `stocks` are read, once each.
+pub(super) fn read_notes(stocks: &[ReadStock]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for note in stocks.iter().filter_map(|r| r.note.as_ref()) {
+        if !out.contains(note) {
+            out.push(note.clone());
+        }
+    }
+    out
 }
 
 /// The setups whose cutting `setup` (index `si`) starts from, in the order they run, ending with
@@ -136,7 +199,6 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         Ok(st) => st,
         Err(e) => return StockCheck::unchecked(format!("the stock could not be checked: {e}")),
     };
-    // Body stocks are read as exact solids.
     let mut solids = Vec::new();
     for (id, _) in chain {
         match m.setup(id).map(|x| stock_solid(&st, &x.stock)) {
@@ -145,7 +207,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             _ => {}
         }
     }
-    let bodies: Vec<(&str, &dyn Obstacle)> = solids.iter().map(|(n, p)| (n.as_str(), p as &dyn Obstacle)).collect();
+    let bodies: Vec<(&str, &(dyn Obstacle + Sync))> = solids.iter().map(|r| (r.name.as_str(), &*r.solid as &(dyn Obstacle + Sync))).collect();
     let mut missing_tools = Vec::new();
     let mut ran: Vec<&str> = Vec::new();
     let mut runs = Vec::new();
@@ -170,7 +232,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         Ok(stock) => stock,
         Err(e) => return StockCheck::unchecked(format!("the stock could not be simulated: {e}")),
     };
-    let mut out = StockCheck { unchecked: missing_tools, ..StockCheck::default() };
+    let mut out = StockCheck { unchecked: missing_tools, notes: read_notes(&solids), ..StockCheck::default() };
     if !stock.complete {
         out.unchecked.push("the stock check was stopped before every toolpath was checked".into());
     }
