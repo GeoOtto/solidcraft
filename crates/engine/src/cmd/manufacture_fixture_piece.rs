@@ -15,7 +15,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
-use solidcraft_doc::manufacture::model::{DesignPiece, FixtureDef, FixturePart, FixtureUse, Frame, ModelRef, PartRole, PieceRead, Setup, SetupFinding};
+use solidcraft_doc::manufacture::model::{
+    DesignPiece, FixtureDef, FixturePart, FixtureUse, Frame, ModelRef, PartRole, PieceRead, Setup, SetupFinding,
+};
 use solidcraft_kernel::{Body, ExportBody, ExportProduct, FaceSurface, ImportedBody, StepHeader, StepImport, face_surface};
 
 use super::manufacture_fixture_solids::{frame_matrix, read_model_for_picture, sha256_hex};
@@ -56,7 +58,7 @@ pub(super) fn bodies_of(s: &Session, id: u64) -> std::result::Result<Vec<Body>, 
         return Err("the timeline is rolled back, so it can't be read as it is".into());
     }
     if !s.doc.components.iter().any(|c| c.id == id) {
-        return Err("GONE.into());
+        return Err(GONE.into());
     }
     let st = s.model.state();
     let owners = s.doc.model_body_components(st);
@@ -197,7 +199,8 @@ pub(crate) fn kept(model: &ModelRef) -> Option<std::result::Result<Arc<StepImpor
 /// library's any more, and a face the setup stands something on that is gone.
 pub(crate) fn follow(s: &Session, setup: &mut Setup) {
     setup.findings.retain(|f| !matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceFaceGone { .. }));
-    let stood_on: Vec<(String, u32)> = setup.workholding.iter().filter_map(|u| u.config.on.as_ref()).map(|m| (m.fixture.clone(), m.station)).collect();
+    let stood_on: Vec<(String, u32)> =
+        setup.workholding.iter().filter_map(|u| u.config.on.as_ref()).map(|m| (m.fixture.clone(), m.station)).collect();
     let mut said = Vec::new();
     for u in &mut setup.workholding {
         if let Some(jaws) = u.jaws.as_mut() {

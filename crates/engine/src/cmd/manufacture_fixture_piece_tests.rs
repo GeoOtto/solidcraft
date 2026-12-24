@@ -37,7 +37,18 @@ fn at(x: f64) -> Frame {
 
 fn plate(id: &str, def: &FixtureDef, x: f64) -> FixtureUse {
     let config: FixtureConfig = serde_json::from_value(json!({"name": ""})).unwrap();
-    FixtureUse { id: id.into(), def: def.clone(), config, at: Some(at(x)), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }
+    FixtureUse {
+        id: id.into(),
+        def: def.clone(),
+        config,
+        at: Some(at(x)),
+        offset: None,
+        idle: false,
+        group: None,
+        joined: None,
+        piece: None,
+        jaws: None,
+    }
 }
 
 fn create(s: &mut Session, uses: &[FixtureUse]) -> String {
@@ -144,7 +155,8 @@ fn a_face_something_stands_on_that_was_cut_away_is_said() {
     let (_dir, mut s, mut def) = job();
     def.stations = vec![Frame { origin: [0.0, 0.0, 1.5 * IN], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }];
     let mut on = plate("q", &def, 0.0);
-    (on.at, on.config.on) = (None, Some(Mount { fixture: "p".into(), station: 1, ..serde_json::from_value(json!({"fixture": "p", "station": 1})).unwrap() }));
+    (on.at, on.config.on) =
+        (None, Some(Mount { fixture: "p".into(), station: 1, ..serde_json::from_value(json!({"fixture": "p", "station": 1})).unwrap() }));
     let setup = create(&mut s, &[plate("p", &def, 300.0), on]);
     let id = component(&s, &setup);
     let gone = |s: &Session| {
