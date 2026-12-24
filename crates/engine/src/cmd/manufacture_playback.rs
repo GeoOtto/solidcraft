@@ -17,7 +17,7 @@ use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError,
 use solidcraft_doc::manufacture::model::{Machine, Vec3};
 use solidcraft_math::Rigid3;
 
-use super::manufacture_stock_view::{STOPPED, ShownStock, gather, shown};
+use super::manufacture_stock_view::{STOPPED, ShownStock, Toolpaths, gather, shown};
 use crate::Session;
 
 /// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
@@ -103,7 +103,7 @@ impl PlaybackJob {
         let st = s.world_state().map_err(|e| e.to_string())?;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
-        let gathered = gather(s, &st, si, None, &cancel)?;
+        let gathered = gather(s, &st, si, None, Toolpaths::Made, &cancel)?;
         let (runs, bodies) = (gathered.runs(), gathered.bodies());
         let mut notes = gathered.notes.clone();
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
@@ -240,6 +240,7 @@ fn skipped(all: &[solidcraft_doc::manufacture::model::Operation], played: &[Play
 fn name_in(note: &str, mfg: &solidcraft_doc::manufacture::Manufacture) -> String {
     let Some((id, rest)) = note.split_once(": ") else { return note.to_string() };
     match mfg.find_operation(id).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b)) {
+        Some(op) if super::manufacture_toolpath::is_probing(op) => format!("'{}': the probe's moves are not shown, and they cut nothing", op.name),
         Some(op) => format!("'{}': {rest}", op.name),
         None => note.to_string(),
     }

@@ -43,6 +43,14 @@ impl Box3 {
         (0..3).map(|i| self.max[i] - self.min[i]).fold(0.0, f64::max)
     }
 
+    /// Whether the box is no wider than `w` across (in XY) and at least four times as tall as
+    /// wide: a piece of a near-upright wall, where halving along the axis can't settle a height
+    /// (the tool's side meets it: the height is ill-conditioned, the distance is not).
+    pub fn upright_within(&self, w: f64) -> bool {
+        let xy = (self.max[0] - self.min[0]).max(self.max[1] - self.min[1]);
+        xy <= w && self.max[2] - self.min[2] >= 4.0 * xy
+    }
+
     /// The XY distance from `(x, y)` to the box's XY rectangle (0 inside it).
     pub fn xy_distance(&self, x: f64, y: f64) -> f64 {
         let dx = (self.min[0] - x).max(0.0).max(x - self.max[0]);
@@ -114,14 +122,21 @@ pub fn sweep_reach(target: &Box3, piece: &Piece, a: [f64; 3], b: [f64; 3], resol
             (hi, fhi, ghi) = (m, fm, gm);
         }
     }
-    // Unsettled (an infinite slope at a rim): the largest the value can be is the target's top
-    // over the lowest the profile and the move reach in the bracket.
+    // Unsettled (an infinite slope at a rim, where the piece's side is upright): the largest the
+    // value can be is the target's top over the lowest the profile and the move reach in the
+    // bracket. The profile never falls with the distance, and the distance changes no faster than
+    // the move goes in XY, so within the bracket it is never under the ends' mean less half the
+    // bracket's length: at a rim that is the rim's height, not the tip's.
     let zmin = (a[2] + (b[2] - a[2]) * lo).min(a[2] + (b[2] - a[2]) * hi);
-    Some(target.max[2] - piece.lift - zmin)
+    let at = |t: f64| target.xy_distance(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+    let len = (b[0] - a[0]).det_hypot(b[1] - a[1]);
+    let dmin = (0.5 * (at(lo) + at(hi) - (hi - lo) * len)).clamp(0.0, piece.radius);
+    let h = piece.height(dmin).unwrap_or(piece.lift).max(piece.lift);
+    Some(target.max[2] - h - zmin)
 }
 
 /// The interval of the move's parameter where its XY point is within `r` of the box's XY rectangle.
-fn reach_interval(target: &Box3, r: f64, a: [f64; 3], b: [f64; 3]) -> Option<(f64, f64)> {
+pub(crate) fn reach_interval(target: &Box3, r: f64, a: [f64; 3], b: [f64; 3]) -> Option<(f64, f64)> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;

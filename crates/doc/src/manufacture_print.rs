@@ -1,0 +1,481 @@
+//! The customer prints whose callouts were put on the model (`print.to_model`), saved beside the
+//! machining program as `manufacture.prints`: for each print its key (part, revision, the file's
+//! SHA-256), the annotation plane holding its notes, and per balloon number the note that stands
+//! for an unaccepted row, the annotation an accepted one became, and where its tolerance came from
+//! (cam-plan "Print callouts onto the model"; Vera's rules on #555).
+//!
+//! Notes and annotations are named by id only. An id the design no longer has (deleted by hand,
+//! undone) means "not on the model": readers never fail on it. Nothing in CAM reads these notes.
+use serde::{Deserialize, Serialize};
+use solidcraft_cam_sheet::features::{Feature, PrintUnits};
+
+/// Most prints one design keeps, and most rows one print keeps (bounds hostile input).
+pub const MAX_PRINTS: usize = 64;
+pub const MAX_PRINT_ROWS: usize = 2000;
+/// Longest part, revision, file or SHA-256 text kept.
+pub const MAX_PRINT_TEXT: usize = 200;
+/// Most datums a kept GD&T row names.
+pub const MAX_GDT_DATUMS: usize = 8;
+
+/// One print put on the model.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintRecord {
+    /// The part number the print is of.
+    pub part: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// The print file's name as read (no folder), and its SHA-256 when known: a different
+    /// SHA-256 for the same part and revision is a changed print, with a plane of its own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The annotation plane holding its notes (and, once accepted, its annotations).
+    pub plane: u64,
+    /// Planes made for accepted sizes the print plane does not see (a hole seen from the top).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<PrintView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<PrintRow>,
+    /// The print's own units, which the rows' `listed` numbers are in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<PrintUnits>,
+    /// How those units were told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_from: Option<UnitsFrom>,
+    /// The rows of ordinate dimensions read on the print, each counted from a printed 0. None: the
+    /// print has no zero (or was read before these were kept).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ordinates: Vec<PrintOrdinates>,
+}
+
+/// One row of ordinate dimensions: the balloons on either side of its printed 0, nearest first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintOrdinates {
+    /// Left of the 0 on the page, or below it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<u32>,
+    /// Right of the 0 on the page, or above it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<u32>,
+}
+
+/// Most rows of ordinate dimensions one print keeps.
+pub const MAX_ORDINATES: usize = 64;
+
+/// How a print's units were told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitsFrom {
+    /// A person said.
+    Given,
+    /// Its values carry the other unit in brackets.
+    Bracketed,
+    /// Its notes name the unit.
+    Note,
+    /// It doesn't say, and the model's sizes fit in mm.
+    Model,
+    /// It doesn't say: inches.
+    Default,
+    /// A word a newer build saved: as when nothing was kept.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One balloon of a print, as it stands on the model.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintRow {
+    /// The feature list's balloon number (`F<n>`).
+    pub number: u32,
+    /// The note standing for it while not accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<u64>,
+    /// What it became once accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotation: Option<PrintAnnotation>,
+    /// Where its tolerance comes from, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance_from: Option<ToleranceFrom>,
+    /// A person accepted it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepted: bool,
+    /// What the match found on the model for it, kept so it can be accepted later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<PrintSize>,
+    /// The callout as printed (`2X Ø.394 THRU`), for the list a person goes down.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// A person chose to leave it off the model ("Leave off"): no note, and a rerun leaves it off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left_off: bool,
+    /// Why it is not on the model at all, when it never was (a note on the print, nothing matched).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Read from a scan's picture, not the print's text: never in "Accept all", and accepted only
+    /// with its crop of the print to look at.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scan: bool,
+    /// Where it sits on the print: its page (from 1) and box as page fractions from the top-left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<[f64; 4]>,
+    /// A scan row's crop: the picture on its page it was read off and the pixels to show. The
+    /// picture itself is never kept: it is cut again from the print when shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<PrintCrop>,
+    /// Why a scan row has no crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_crop: Option<String>,
+    /// The op a person picked to check it on the feature list (`print.check_op`). A pick always
+    /// wins over the suggested op; a setup id the design no longer has reads as no pick, with a
+    /// warning naming it, never an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_op: Option<CheckOp>,
+    /// The face a person pointed the row's note at ("Point at face", `print.note_face`): its note
+    /// sits on that face, and a rerun of `print.to_model` keeps it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointed: Option<PrintFace>,
+    /// The row as the feature list wrote it when the print was read (`solidcraft-feature-list`
+    /// v1, numbers in the record's `units`), kept so the list can be written again from the model
+    /// with what a person decided since. Only what was read: acceptance, the op and the model's
+    /// value are filled in when the list is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed: Option<Box<Feature>>,
+    /// The units `listed` is in when they are not the record's: a row accepted or left off before
+    /// the print was read again in the other unit (Verify Vera, 2026-12-23).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_units: Option<PrintUnits>,
+}
+
+/// The op that checks a print row: a setup (a ProShop op) or final inspection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckOp {
+    Setup {
+        id: String,
+    },
+    FinalInspection,
+    /// A pick a newer build saved: read as no pick, with a warning on the feature list (Vera).
+    #[serde(other)]
+    Unknown,
+}
+
+/// A scan row's crop of its page's picture.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrintCrop {
+    /// The picture's number on the page, from 1 (biggest on the sheet first).
+    pub picture: u32,
+    /// Pixels `[x0, y0, x1, y1]` from the picture's top-left.
+    pub rect_px: [f64; 4],
+}
+
+/// An extra annotation plane of a print, facing one view.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrintView {
+    /// `top` or `right` (the print plane itself faces front).
+    pub view: String,
+    pub plane: u64,
+}
+
+/// Most sizes a row keeps for a person to pick from, and most faces or points each keeps.
+pub const MAX_ROW_CANDIDATES: usize = 8;
+pub const MAX_CANDIDATE_PARTS: usize = 16;
+
+/// What a row's callout is, its match on the model and its limits, in model mm (degrees for an
+/// angle). The limits are signed deviations from `nominal`, the print's or the title block's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintSize {
+    /// The feature list's kind (`diameter`, `radius`, `linear`, `angle`, `chamfer`, ...).
+    pub kind: String,
+    /// The match's word: `matched`, `several` or `outside`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominal: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower: Option<f64>,
+    /// How many places it applies to (2 for "2X").
+    #[serde(default = "one")]
+    pub count: u32,
+    /// The sizes of the model it could be, best first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<PrintCandidate>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// A size of the model a row could be: what it measures, its value, the faces it was measured on
+/// (body, index, and the face's name to find a renumbered model out) and where it starts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintCandidate {
+    pub what: String,
+    pub size: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<PrintFace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<[f64; 3]>,
+}
+
+/// A model face by body name and index, with its name when it had one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintFace {
+    pub body: String,
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Where a row's tolerance comes from: printed beside the value, the title block's default for
+/// the value's decimal places as printed, or typed by the person who accepted it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToleranceFrom {
+    Print,
+    TitleBlock,
+    Typed,
+}
+
+/// The annotation an accepted row became: a plane's driven dimension (its constraint id), a
+/// feature control frame or a datum feature (their ids), or its own note reworded as OK'd (a row
+/// that can't be put on as a dimension yet, or a note on the print: never semantic PMI).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PrintAnnotation {
+    Dimension {
+        plane: u64,
+        constraint: String,
+    },
+    Frame {
+        id: u64,
+    },
+    Datum {
+        id: u64,
+    },
+    Note {
+        id: u64,
+    },
+    /// A kind a newer build saved: read as nothing standing on the model, so the row asks to be
+    /// accepted again (Vera: a design from a newer build still opens).
+    #[serde(other)]
+    Unknown,
+}
+
+/// Keeps what a design read from elsewhere may hold within bounds: past [`MAX_PRINTS`] prints or
+/// [`MAX_PRINT_ROWS`] rows a print are dropped, over-long text is cut, and a SHA-256 that is not
+/// 64 hex digits is cleared. Returns what was changed, in words.
+pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
+    let mut changed = Vec::new();
+    if prints.len() > MAX_PRINTS {
+        changed.push(format!("{} prints past the first {MAX_PRINTS} dropped", prints.len() - MAX_PRINTS));
+        prints.truncate(MAX_PRINTS);
+    }
+    for p in prints.iter_mut() {
+        for text in [&mut p.part, &mut p.file] {
+            cut(text, &mut changed);
+        }
+        if let Some(rev) = p.revision.as_mut() {
+            cut(rev, &mut changed);
+        }
+        if p.sha256.as_deref().is_some_and(|h| !is_sha256(h)) {
+            p.sha256 = None;
+            changed.push(format!("print {}: its SHA-256 was not one, cleared", p.part));
+        }
+        if p.rows.len() > MAX_PRINT_ROWS {
+            changed.push(format!("print {}: rows past the first {MAX_PRINT_ROWS} dropped", p.part));
+            p.rows.truncate(MAX_PRINT_ROWS);
+        }
+        p.views.truncate(4);
+        p.ordinates.truncate(MAX_ORDINATES);
+        for line in &mut p.ordinates {
+            line.before.truncate(MAX_PRINT_ROWS);
+            line.after.truncate(MAX_PRINT_ROWS);
+        }
+        for row in &mut p.rows {
+            cut(&mut row.text, &mut changed);
+            if let Some(why) = row.why.as_mut() {
+                cut(why, &mut changed);
+            }
+            if let Some(why) = row.no_crop.as_mut() {
+                cut(why, &mut changed);
+            }
+            if let Some(CheckOp::Setup { id }) = row.check_op.as_mut() {
+                cut(id, &mut changed);
+            }
+            if row.listed.as_ref().is_some_and(|f| f.number != row.number) {
+                row.listed = None;
+                changed.push(format!("print {}: F{}'s print reading was for another balloon, cleared", p.part, row.number));
+            }
+            if let Some(f) = row.listed.as_deref_mut() {
+                for text in [&mut f.nominal_text, &mut f.drawing_spec] {
+                    cut(text, &mut changed);
+                }
+                for text in [f.tolerance_text.as_mut(), f.thread.as_mut(), f.picture.as_mut()].into_iter().flatten() {
+                    cut(text, &mut changed);
+                }
+                if let Some(g) = f.gdt.as_mut() {
+                    cut(&mut g.characteristic, &mut changed);
+                    g.datums.truncate(MAX_GDT_DATUMS);
+                    g.datums.iter_mut().for_each(|d| cut(d, &mut changed));
+                    if let Some(m) = g.modifier.as_mut() {
+                        cut(m, &mut changed);
+                    }
+                }
+                if let Some(z) = f.print.as_mut().and_then(|pl| pl.zone.as_mut()) {
+                    cut(z, &mut changed);
+                }
+                if let Some(op) = f.operation.as_mut() {
+                    cut(&mut op.setup_id, &mut changed);
+                }
+            }
+            if row.area.is_some_and(|a| a.iter().any(|v| !(0.0..=1.0).contains(v))) {
+                row.area = None;
+                changed.push(format!("print {}: F{}'s place on the print was not on a page, cleared", p.part, row.number));
+            }
+            if row.crop.is_some_and(|c| c.rect_px.iter().any(|v| !v.is_finite())) {
+                row.crop = None;
+                changed.push(format!("print {}: F{}'s crop was not a box, cleared", p.part, row.number));
+            }
+            if let Some(f) = row.pointed.as_mut() {
+                cut(&mut f.body, &mut changed);
+                if let Some(n) = f.name.as_mut() {
+                    cut(n, &mut changed);
+                }
+            }
+            if let Some(PrintAnnotation::Dimension { constraint, .. }) = row.annotation.as_mut() {
+                cut(constraint, &mut changed);
+            }
+            if let Some(size) = row.size.as_mut() {
+                cut(&mut size.kind, &mut changed);
+                cut(&mut size.status, &mut changed);
+                if size.candidates.len() > MAX_ROW_CANDIDATES {
+                    size.candidates.truncate(MAX_ROW_CANDIDATES);
+                    changed.push(format!("print {}: a row's sizes past the first {MAX_ROW_CANDIDATES} dropped", p.part));
+                }
+                for c in &mut size.candidates {
+                    cut(&mut c.what, &mut changed);
+                    c.faces.truncate(MAX_CANDIDATE_PARTS);
+                    c.at.truncate(MAX_CANDIDATE_PARTS);
+                    for f in &mut c.faces {
+                        cut(&mut f.body, &mut changed);
+                        if let Some(n) = f.name.as_mut() {
+                            cut(n, &mut changed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Whether `h` is 64 hex digits.
+pub fn is_sha256(h: &str) -> bool {
+    h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn cut(text: &mut String, changed: &mut Vec<String>) {
+    if text.chars().count() > MAX_PRINT_TEXT {
+        *text = text.chars().take(MAX_PRINT_TEXT).collect();
+        changed.push("a print's text was cut to its longest".to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rows_check_op_reads_back_and_an_older_row_has_none() {
+        let mut row = PrintRow { number: 4, check_op: Some(CheckOp::Setup { id: "s2".into() }), ..PrintRow::default() };
+        let text = serde_json::to_string(&row).expect("written");
+        assert!(text.contains(r#""check_op":{"kind":"setup","id":"s2"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
+        row.check_op = Some(CheckOp::FinalInspection);
+        let text = serde_json::to_string(&row).expect("written");
+        assert!(text.contains(r#""check_op":{"kind":"final_inspection"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
+        let older: PrintRow = serde_json::from_str(r#"{"number":4}"#).expect("read");
+        assert_eq!(older.check_op, None);
+        let newer: PrintRow = serde_json::from_str(r#"{"number":4,"check_op":{"kind":"cmm"}}"#).expect("read");
+        assert_eq!(newer.check_op, Some(CheckOp::Unknown));
+        assert!(!serde_json::to_string(&older).expect("written").contains("check_op"));
+    }
+
+    #[test]
+    fn a_prints_ordinates_read_back_and_an_older_print_has_none() {
+        let ordinates = vec![PrintOrdinates { before: vec![4], after: vec![1, 2] }];
+        let mut prints = vec![PrintRecord { part: "P".into(), plane: 1, ordinates: ordinates.clone(), ..PrintRecord::default() }];
+        let text = serde_json::to_string(&prints[0]).expect("written");
+        assert_eq!(serde_json::from_str::<PrintRecord>(&text).expect("read"), prints[0]);
+        let older: PrintRecord = serde_json::from_str(r#"{"part":"P","plane":1}"#).expect("read");
+        assert!(older.ordinates.is_empty());
+        assert!(!serde_json::to_string(&older).expect("written").contains("ordinates"));
+        assert!(tidy_prints(&mut prints).is_empty());
+        assert_eq!(prints[0].ordinates, ordinates);
+        prints[0].ordinates = vec![PrintOrdinates { before: Vec::new(), after: vec![1; MAX_PRINT_ROWS + 1] }; MAX_ORDINATES + 1];
+        tidy_prints(&mut prints);
+        assert_eq!((prints[0].ordinates.len(), prints[0].ordinates[0].after.len()), (MAX_ORDINATES, MAX_PRINT_ROWS));
+    }
+
+    #[test]
+    fn a_note_annotation_reads_back_and_a_newer_kind_still_opens() {
+        let row = PrintRow { number: 3, accepted: true, annotation: Some(PrintAnnotation::Note { id: 9 }), ..PrintRow::default() };
+        let text = serde_json::to_string(&row).expect("written");
+        assert!(text.contains(r#""annotation":{"kind":"note","id":9}"#), "{text}");
+        assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
+        let newer: PrintRow = serde_json::from_str(r#"{"number":3,"accepted":true,"annotation":{"kind":"glued","id":9}}"#).expect("read");
+        assert_eq!(newer.annotation, Some(PrintAnnotation::Unknown));
+    }
+
+    #[test]
+    fn a_rows_print_reading_reads_back_and_is_kept_to_its_balloon() {
+        let listed: Feature = serde_json::from_value(serde_json::json!({
+            "number": 3, "kind": "diameter", "count": 2, "nominal_text": "2X Ø.394", "nominal": 0.394, "places": 3,
+            "drawing_spec": "2X Ø.394 THRU", "status": "confirmed", "source": "text"
+        }))
+        .expect("a feature");
+        let row = PrintRow { number: 3, listed: Some(Box::new(listed.clone())), ..PrintRow::default() };
+        let (units, units_from) = (Some(PrintUnits::Inches), Some(UnitsFrom::Default));
+        let record = PrintRecord { part: "P".into(), plane: 1, rows: vec![row], units, units_from, ..PrintRecord::default() };
+        let text = serde_json::to_string(&record).expect("written");
+        assert!(text.contains(r#""units":"in","units_from":"default""#), "{text}");
+        let newer: PrintRecord = serde_json::from_str(&text.replace("\"default\"", "\"guessed\"")).expect("a newer build's word opens");
+        assert_eq!(newer.units_from, Some(UnitsFrom::Unknown));
+        let back: PrintRecord = serde_json::from_str(&text).expect("read");
+        assert_eq!(back, record);
+        let older: PrintRecord = serde_json::from_str(r#"{"part":"P","plane":1,"rows":[{"number":3}]}"#).expect("read");
+        assert_eq!((older.units, older.rows[0].listed.is_none()), (None, true));
+        // A reading for another balloon is not this row's.
+        let mut wrong = vec![back];
+        wrong[0].rows[0].number = 4;
+        assert!(!tidy_prints(&mut wrong).is_empty());
+        assert!(wrong[0].rows[0].listed.is_none());
+        // Long text in it is cut, too many datums dropped.
+        let mut long = listed;
+        long.drawing_spec = "x".repeat(MAX_PRINT_TEXT + 1);
+        long.gdt = Some(serde_json::from_value(serde_json::json!({"characteristic": "position", "datums": vec!["A"; 20]})).expect("gdt"));
+        let mut prints = vec![PrintRecord {
+            part: "P".into(),
+            plane: 1,
+            rows: vec![PrintRow { number: 3, listed: Some(Box::new(long)), ..PrintRow::default() }],
+            ..PrintRecord::default()
+        }];
+        tidy_prints(&mut prints);
+        let kept = prints[0].rows[0].listed.as_deref().expect("kept");
+        assert_eq!(kept.drawing_spec.chars().count(), MAX_PRINT_TEXT);
+        assert_eq!(kept.gdt.as_ref().map(|g| g.datums.len()), Some(MAX_GDT_DATUMS));
+    }
+
+    #[test]
+    fn a_long_check_op_setup_id_is_cut() {
+        let row = PrintRow { number: 1, check_op: Some(CheckOp::Setup { id: "x".repeat(MAX_PRINT_TEXT + 50) }), ..PrintRow::default() };
+        let mut prints = vec![PrintRecord { part: "P".into(), plane: 1, rows: vec![row], ..PrintRecord::default() }];
+        assert!(!tidy_prints(&mut prints).is_empty());
+        let Some(CheckOp::Setup { id }) = &prints[0].rows[0].check_op else { panic!("kept") };
+        assert_eq!(id.chars().count(), MAX_PRINT_TEXT);
+    }
+}

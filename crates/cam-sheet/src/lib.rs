@@ -676,6 +676,15 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
         }
+        FindingKind::CoreLeft { diameter, loose } => {
+            let other = match units {
+                DisplayUnits::Inches => DisplayUnits::Millimetres,
+                DisplayUnits::Millimetres => DisplayUnits::Inches,
+            };
+            let (across, also) = (length(*diameter, units, true), length(*diameter, other, true));
+            let then = if *loose { ": it can come loose" } else { "" };
+            ("core_left", format!("A core {across} ({also}) across is left standing in the middle of the bore {place}{then}"))
+        }
         FindingKind::HolderLimited { lift } => {
             ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
         }
@@ -717,13 +726,42 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::LeftUncut { why, lengths } => {
+            ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
+        FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
+            "chamfer_width_unconfirmed",
+            format!(
+                "Check Width: saved before it meant the extra past a modeled chamfer, so cut {} from the sharp edge over the model's {} chamfer",
+                length(*width, units, true),
+                length(*modelled, units, true)
+            ),
+        ),
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
+        }
+        FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
+        FindingKind::PartBlocked { body, length: run } => {
+            ("part_blocked", format!("Not cut: part body {body} is in the way {place} ({} left out)", length(*run, units, true)))
         }
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }
+        FindingKind::UnroughedStock { length: run } => (
+            "unroughed_stock",
+            format!(
+                "Finishing cuts stock no roughing has taken {place}: {} of plunges or moves between passes go through it at the plunge feed. Check that the roughing runs before it",
+                length(*run, units, true)
+            ),
+        ),
+        FindingKind::HoleNotOpen { stands } => (
+            "hole_not_open",
+            format!(
+                "Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first",
+                length(*stands, units, true)
+            ),
+        ),
         FindingKind::HeightUnresolved { height, why } => {
             ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
         }
@@ -930,7 +968,7 @@ fn strategy_words(op: &Operation) -> String {
 }
 
 /// A Manual NC entry in shop words: "Stop: FLIP PART", "Optional stop", "Dwell 2 s",
-/// "Comment: ...", "Typed NC lines (3)".
+/// "Comment: ...", "Typed NC lines (3)", "Tool break check".
 fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
     use solidcraft_cam_model::ManualAction as A;
     match a {
@@ -940,6 +978,7 @@ fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
         A::OptionalStop => "Optional stop".to_string(),
         A::Dwell { seconds } => format!("Dwell {} s", trim_number(*seconds)),
         A::PassThrough { lines } => format!("Typed NC lines ({})", lines.len()),
+        A::BreakCheck { .. } => "Tool break check".to_string(),
     }
 }
 

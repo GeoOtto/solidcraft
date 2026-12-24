@@ -22,7 +22,7 @@ use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
 
-use model::{FindingKind, Setup, Toolpath};
+use model::{FindingKind, Operation, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
@@ -201,12 +201,30 @@ struct PartIssues {
     unchecked: Vec<String>,
 }
 
+/// The one line that says what a setup's probe operations were and were not checked against:
+/// Generate looks at the part and the fixture bodies (`cam_toolpath::probe`) and names each
+/// library fixture in red. None when the setup has no probe operation.
+fn probe_note(probes: &[&Operation]) -> Option<String> {
+    let names: Vec<&str> = probes.iter().map(|o| o.name.as_str()).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Probing ({}): checked against the part and modelled fixtures when generated, not against the stock left or a library fixture. Watch them the first time through",
+            names.join(", ")
+        )
+    })
+}
+
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
 /// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
 fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool) -> PartIssues {
-    let mut warnings = Vec::new();
+    // A probe cuts nothing: its operations are left out of the check and said in one plain line.
+    let probing = |op: &str| setup.operations.iter().find(|o| o.id == op && super::manufacture_toolpath::is_probing(o));
+    let probes: Vec<&Operation> = toolpaths.iter().filter_map(|(op, _)| probing(op)).collect();
+    let mut warnings: Vec<String> = probe_note(&probes).into_iter().collect();
+    let toolpaths: Vec<(String, Arc<Toolpath>)> = toolpaths.iter().filter(|(op, _)| probing(op).is_none()).cloned().collect();
+    let toolpaths = toolpaths.as_slice();
     if toolpaths.is_empty() {
-        return PartIssues::default();
+        return PartIssues { notes: warnings, ..PartIssues::default() };
     }
     // Each operation's check said as it starts (the check of one operation can be long).
     let started = |k: usize| {
@@ -220,7 +238,8 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let check = match super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started, every) {
         Ok(c) => c,
         Err(e) => {
-            return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], ..PartIssues::default() };
+            let unchecked = vec![format!("the part and fixtures could not be checked: {e}")];
+            return PartIssues { unchecked, notes: warnings, ..PartIssues::default() };
         }
     };
     let wcs = super::manufacture_toolpath::Frame::of_wcs(&setup.wcs).ok();
@@ -393,7 +412,7 @@ pub(crate) fn iso_utc(seconds: u64) -> String {
 }
 
 /// Now, for the sheet's `created`; `None` when the clock is before 1970.
-fn utc_now() -> Option<String> {
+pub(crate) fn utc_now() -> Option<String> {
     let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).ok()?;
     Some(iso_utc(since.as_secs()))
 }
@@ -477,6 +496,14 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
     out.rapid_time = sh.rapid_time;
     out.cycle_time = sh.cycle_time;
     out.warnings = sheet.warnings.clone();
+    // A Manual NC entry moves nothing the simulation can follow: one plain note each (plan
+    // "Manual NC finish").
+    for tp in toolpaths {
+        if let Some(note) = manual_note(tp) {
+            let name = out.operations.iter().find(|o| o.operation == tp.operation).map_or(tp.operation.as_str(), |o| o.name.as_str());
+            out.warnings.push(format!("{name}: {note}"));
+        }
+    }
     for o in out.operations.iter().filter(|o| !o.generated) {
         out.issues.push(SimulationIssue {
             operation: o.operation.clone(),
@@ -500,6 +527,22 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
         out.warnings.push("no machine is set for this setup, so rapid and cycle times are unknown".into());
     }
     out
+}
+
+/// What Simulate says of a Manual NC entry's toolpath, which it passes over; `None` for any other
+/// toolpath and for a comment, which changes nothing.
+fn manual_note(tp: &Toolpath) -> Option<&'static str> {
+    use solidcraft_doc::manufacture::model::{ManualAction, MoveKind};
+    tp.moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Manual { action } => match action {
+            ManualAction::Comment { .. } => None,
+            ManualAction::Stop { .. } | ManualAction::OptionalStop => Some("not simulated, the machine stops here"),
+            ManualAction::Dwell { .. } => Some("not simulated, the machine waits here (the wait is in the cycle time)"),
+            ManualAction::PassThrough { .. } => Some("typed lines are not simulated, they run on the machine only"),
+            ManualAction::BreakCheck { .. } => Some("the tool break check is not simulated, the tool goes to the tool setter to be measured"),
+        },
+        _ => None,
+    })
 }
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
@@ -530,6 +573,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 }
                 // The setup's, not the operation's: said once whichever toolpaths carry it.
                 kind @ FindingKind::ZeroPicksMoved { .. } => zero_line(kind, units).unwrap_or_default(),
+                FindingKind::ChamferWidthUnconfirmed { .. } => {
+                    format!("{op}: saved before Width meant the extra past a modeled chamfer, so it is cut as before: open it, check Width and save")
+                }
                 FindingKind::LockedNotChecked => {
                     format!("{op} is an imported toolpath not yet checked against the part, fixtures and stock as they are now")
                 }
@@ -564,11 +610,28 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::ImportCompareCoarse { cell } => {
                     format!("{op} was compared with its original imported toolpath only on a {} grid", length_in(*cell, units))
                 }
+                FindingKind::LeftUncut { why, lengths } => format!("{op}: {}", model::note_text(why, lengths, |mm| length_in(mm, units))),
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
                 }
+                FindingKind::UnroughedStock { length } => {
+                    format!(
+                        "{op} cuts stock no roughing has taken: {} of its moves between passes go through it. Check that the roughing runs before it",
+                        length_in(*length, units)
+                    )
+                }
+                FindingKind::HoleNotOpen { stands } => {
+                    format!(
+                        "{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first",
+                        length_in(*stands, units)
+                    )
+                }
                 FindingKind::AngleProbeNotFirst { before } => {
                     format!("{op} measures the part's angle, but {before} runs before it, on the part before its angle is corrected")
+                }
+                FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
+                FindingKind::PartBlocked { body, length } => {
+                    format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))
                 }
                 _ => format!("{op} has a finding this version does not know, so it is not checked"),
             };

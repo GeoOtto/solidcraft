@@ -374,6 +374,14 @@ fn millimetres(v: f64) -> String {
     format!("{v:.2}")
 }
 
+/// A length as `write` gives it (the design's units), the other of inches and mm after it.
+fn both_units(mm: f64, write: &dyn Fn(f64) -> String) -> String {
+    use solidcraft_engine::doc::display_units::format_length;
+    let shown = write(mm);
+    let other = if shown.ends_with("mm") { format_length(mm, "in", 4) } else { format_length(mm, "mm", 3) };
+    format!("{shown} ({other})")
+}
+
 /// One finding in words, lengths in a note in mm.
 #[cfg_attr(not(test), expect(dead_code, reason = "only the tests call it until the findings list (#137) does; remove this then"))]
 pub(crate) fn finding_text(kind: &FindingKind) -> String {
@@ -400,6 +408,8 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::NoEntry { helix_diameter } => tr!("ui.cam.finding.no_entry", diameter = &millimetres(*helix_diameter)).to_string(),
         FindingKind::Unreached => tr!("ui.cam.finding.unreached").to_string(),
         FindingKind::TooNarrow { needs } => tr!("ui.cam.finding.too_narrow", needs = &millimetres(*needs)).to_string(),
+        FindingKind::CoreLeft { diameter, loose: true } => tr!("ui.cam.finding.core_loose", diameter = &both_units(*diameter, length)).to_string(),
+        FindingKind::CoreLeft { diameter, loose: false } => tr!("ui.cam.finding.core_left", diameter = &both_units(*diameter, length)).to_string(),
         FindingKind::EditSkipped { edit, why } => tr!("ui.cam.finding.edit_skipped", edit = edit, why = &skip_reason_text(*why)).to_string(),
         FindingKind::HolderLimited { lift } => tr!("ui.cam.finding.holder_limited", lift = &millimetres(*lift)).to_string(),
         FindingKind::EditLeftUncut { edit, length } => tr!("ui.cam.finding.edit_left_uncut", edit = edit, length = &millimetres(*length)).to_string(),
@@ -409,12 +419,21 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         // The strategy's own sentence (cam-model `FindingKind::Note`).
         FindingKind::Note { text, lengths } => solidcraft_engine::doc::manufacture::model::note_text(text, lengths, length),
         // The strategy's own sentence for an operation that cut nothing.
-        FindingKind::NotMade { why, lengths } => solidcraft_engine::doc::manufacture::model::note_text(why, lengths, length),
+        FindingKind::NotMade { why, lengths } | FindingKind::LeftUncut { why, lengths } => {
+            solidcraft_engine::doc::manufacture::model::note_text(why, lengths, length)
+        }
         FindingKind::PickLeftOut { why, .. } => tr!("ui.cam.finding.pick_left_out", why = why).to_string(),
+        FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
+            tr!("ui.cam.finding.chamfer_width_unconfirmed", width = &length(*width), modelled = &length(*modelled)).to_string()
+        }
         FindingKind::FixtureBlocked { fixture, length } => {
             tr!("ui.cam.finding.fixture_blocked", fixture = fixture, length = &millimetres(*length)).to_string()
         }
+        FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
+        FindingKind::PartBlocked { body, length: by } => tr!("ui.cam.finding.part_blocked", body = body, length = &length(*by)).to_string(),
         FindingKind::FixtureUnchecked { fixture, reason } => tr!("ui.cam.finding.fixture_unchecked", fixture = fixture, reason = reason).to_string(),
+        FindingKind::UnroughedStock { length } => tr!("ui.cam.finding.unroughed_stock", length = &millimetres(*length)).to_string(),
+        FindingKind::HoleNotOpen { stands } => tr!("ui.cam.finding.hole_not_open", stands = &millimetres(*stands)).to_string(),
         FindingKind::HeightUnresolved { height, why } => tr!("ui.cam.finding.height_unresolved", height = height, why = why).to_string(),
         // One sentence quoting the text as cut, shared with the setup sheet (cam-model).
         FindingKind::EngraveCharsLeftOut { cut, left_out } => solidcraft_engine::doc::manufacture::model::engrave_left_out_text(cut, left_out),

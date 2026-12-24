@@ -129,11 +129,22 @@ pub(crate) fn manufacture_after_surface(tabs: &mut Vec<&'static str>) {
     }
 }
 
+/// Whether Measure's Dual units box starts ticked (George, 2026-12-23: "can we have the dual units
+/// check box on by default in inspect?"). Unticking it is kept on that PC
+/// (`Prefs::measure_dual_units`). Off in a plain build, so upstream's Measure tests run unchanged.
+pub(crate) const MEASURE_DUAL_UNITS: bool = SHOP_BUILD;
+
 /// The units every opened or imported design is shown in. George (2026-12-06): "I'd like all files
 /// to automatically open in inches"; the shop works in inches only. The geometry never changes:
 /// `document.units` keeps every length, writing old bare numbers out in their own unit. The design
-/// is not marked changed by it, and it is saved in inches the next time it is saved.
+/// is not marked changed by it, and it is saved in inches the next time it is saved. New designs
+/// start in them too until Preferences says otherwise (`default_units`), which is also the unit the
+/// Manufacture panels read and show. Preferences saved before this get them once
+/// (`prefs::migrate`); another unit chosen from then on stays.
 pub(crate) const OPEN_IN_UNITS: Option<&str> = if SHOP_BUILD { Some("in") } else { None };
+
+/// The unit masses are shown in on a new install; the shop weighs in pounds.
+pub(crate) const MASS_UNIT: Option<&str> = if SHOP_BUILD { Some("lb") } else { None };
 
 /// Show a design just opened in `units`, as if it had been saved so: nothing to undo, and still
 /// saved when it was. A design that can't take them is left as it is.
@@ -266,7 +277,8 @@ mod tests {
         assert_eq!(super::hides("ui.workspace.render"), super::SHOP_BUILD);
         let ws = crate::context_menu::act("ui.workspace.render", "Render", "ws_render");
         assert_eq!(ws.id, "ui.workspace.render");
-        assert!(crate::design_view_ui::plus_menu(false).iter().any(|item| item.id == "plus.render"));
+        let in_menu = crate::design_view_ui::plus_menu(false).iter().any(|item| item.id == "plus.render");
+        assert_eq!(in_menu, super::RENDER_WORKSPACE);
     }
 
     #[test]
