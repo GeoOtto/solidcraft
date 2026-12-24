@@ -252,6 +252,8 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let replaced = before - s.doc.notes.len();
     let mut notes = Vec::new();
     let counted: Vec<PrintRow> = old_rows.iter().filter(|r| r.count_said.is_some() || !r.places.is_empty()).cloned().collect();
+    let by_hand: Vec<PrintRow> =
+        old_rows.iter().filter(|r| !(r.accepted || r.left_off) && r.size.as_ref().is_some_and(|z| z.by_hand)).cloned().collect();
     let mut rows: Vec<PrintRow> = old_rows.into_iter().filter(|r| r.accepted || r.left_off).collect();
     rows.extend(off_rows);
     for ((number, anchor, text, from, size, printed), id) in wanted.into_iter().zip(note_ids) {
@@ -335,7 +337,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         None => prints.push(record),
     }
     // A size a person measured is measured again on the same faces, against the limits just read.
-    for old in old_rows.iter().filter(|r| !(r.accepted || r.left_off) && r.size.as_ref().is_some_and(|z| z.by_hand)) {
+    for old in &by_hand {
         if let Err(why) = super::print_measure::again(s, index, old) {
             warnings.push(format!("F{}: the size measured on it by hand was dropped, {why}: measure it again", old.number));
         }
