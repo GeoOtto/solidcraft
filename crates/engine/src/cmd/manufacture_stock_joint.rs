@@ -19,6 +19,9 @@ use super::manufacture_probe_picks::{nearest, stock_from_click};
 use super::manufacture_zero::{ZeroContext, design_rules, round_edge_center, rule, spot};
 use crate::Session;
 
+/// Why a vise can't be joined to what an earlier setup left of the stock.
+const NO_FACES_LEFT: &str = "a vise can't be joined to the stock an earlier setup left: click a corner, a face or a hole of the part";
+
 /// What a click joins a vise to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JointTarget {
@@ -291,6 +294,10 @@ pub fn joint_target(s: &Session, setup: &Setup, click: &Click) -> Result<Option<
                     (of(&body, geometry), *at)
                 }
                 (None, None) => {
+                    // Only its box is known, and what is drawn stands inside that.
+                    if matches!(setup.stock, Stock::FromSetup { .. }) {
+                        return Err(NO_FACES_LEFT.into());
+                    }
                     let Some(hit) = stock_from_click(&st, &setup.stock, &setup.wcs, click.origin, click.direction)? else { return Ok(None) };
                     let geometry = match hit.geometry {
                         ZeroGeometry::Face { name } => ZeroGeometry::OnFace { name, at: hit.at },

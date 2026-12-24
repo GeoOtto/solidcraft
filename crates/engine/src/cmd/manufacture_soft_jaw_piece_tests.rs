@@ -296,7 +296,7 @@ fn hole_after(moves: &[(&str, bool)]) -> (f64, f64) {
     let occurrence = s.doc.occurrences.iter().find(|o| o.component == piece.component).unwrap().id;
     for (id, capture) in moves {
         let params = if *id == "occurrence.move" {
-            json!({"occurrence": occurrence, "space": "world", "translate": [50, 0, 0], "capture": capture})
+            json!({"occurrence": occurrence, "space": "world", "translate": [50, 0, 0], "capture": capture, "move_grounded": true})
         } else {
             json!({})
         };

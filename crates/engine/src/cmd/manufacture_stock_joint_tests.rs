@@ -75,6 +75,13 @@ fn a_click_takes_the_corner_the_hole_or_the_spot_it_is_on() {
     assert!(matches!(&t.to, ZeroPick::Stock { geometry: ZeroGeometry::Point { name } } if name == "+x-y+z") && same(t.at, [60.0, 0.0, 0.0]), "{t:?}");
     // Beside both.
     assert!(down(200.0, 0.0).is_none());
+    // What an earlier setup left: the part in it takes the vise, the stock past it says why not.
+    let mut later = job();
+    let first = setup(&later).id.clone();
+    Arc::make_mut(&mut later.doc_mut().manufacture).setups[0].stock = serde_json::from_value(json!({"kind": "from_setup", "setup": first})).unwrap();
+    let down = |x: f64, y: f64| click(&later, [x, y, 100.0], [x, y, 0.0]);
+    assert!(matches!(down(20.0, 15.0).unwrap().unwrap().to, ZeroPick::Part { .. }));
+    assert_eq!(down(5.0, 40.0).unwrap_err(), NO_FACES_LEFT);
 }
 
 #[test]
