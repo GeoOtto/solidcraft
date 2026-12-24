@@ -2636,7 +2636,12 @@ fn a_chamfers_places_are_counted() {
         assert_eq!(at.iter().filter(near).count(), 1, "{at:?}");
     }
     let r = row(&reply, 2);
-    assert!(r["notes"].to_string().contains("the print calls out 3, the model has 4 chamfers"), "{r}");
+    assert!(r["notes"].to_string().contains("the print calls out 3, the model has 4 chamfers of 1.000 mm"), "{r}");
+    // Said in the design's own units.
+    run(&mut s, "document.units", json!({"units": "in"}));
+    let inch = run(&mut s, "print.match", json!({"units": "mm", "callouts": callouts}));
+    assert!(row(&inch, 2)["notes"].to_string().contains("4 chamfers of 0.0394 in"), "{inch}");
+    run(&mut s, "document.units", json!({"units": "mm"}));
 }
 
 /// A callout over several places keeps one number and gives each place its own: 24.1 to 24.4

@@ -141,7 +141,8 @@ fn accept_one(s: &mut Session, record: &mut PrintRecord, ask: &AcceptRow, alone:
     // Whatever is picked, a size outside the print's limits is accepted only alone.
     let outside = size.status == "outside" || !within(&cand, &size);
     if outside && !(alone && ask.outside_ok) {
-        return Err(format!("the model is {} outside the print's limits: accept it by itself to keep it", mm(cand.size)));
+        let model = if cand.what == "angle" { format!("{:.3}°", cand.size) } else { super::print_match::length_said(cand.size, &s.doc.units) };
+        return Err(format!("the model is {model}, outside the print's limits: accept it by itself to keep it"));
     }
 
     // The tolerance: typed, else the print's or the title block's.
@@ -354,10 +355,6 @@ pub(super) fn word(from: ToleranceFrom) -> &'static str {
         ToleranceFrom::TitleBlock => "title_block",
         ToleranceFrom::Typed => "typed",
     }
-}
-
-fn mm(v: f64) -> String {
-    format!("{v:.3} mm")
 }
 
 /// Whether a picked size is inside the row's limits.
