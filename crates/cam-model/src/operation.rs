@@ -250,6 +250,12 @@ pub enum Strategy {
         /// `width` either way.
         #[serde(default)]
         past_model: bool,
+        /// Chamfer only the picked edges, as open chains, each from its air side, instead of the
+        /// whole loop each lies on (as `Contour2d.open_chain`). Picks that close a loop are cut
+        /// all the way round. False (older files and the default): one picked edge means its
+        /// whole loop. Left out of the file when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open_chain: bool,
     },
     Drill {
         holes: Vec<String>,
