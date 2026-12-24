@@ -49,6 +49,14 @@ fn save(s: &mut Session, setup: &str, u: &FixtureUse) {
     run(s, "cam.setup.update", json!({"setup": setup, "workholding": [u]}));
 }
 
+/// Saves the setup as it is: refused, and nothing in the design changes.
+fn save_as_is(s: &mut Session, setup: &str) {
+    let (features, u) = (s.doc.features.len(), the_use(s, setup));
+    let said = s.execute("cam.setup.update", &json!({"setup": setup, "workholding": [u]})).unwrap_err().to_string();
+    assert!(said.contains("nothing to change"), "{said}");
+    assert_eq!((s.doc.features.len(), the_use(s, setup)), (features, u));
+}
+
 fn names(s: &Session, component: u64) -> Vec<String> {
     let st = s.model.state();
     let owners = s.doc.model_body_components(&st);
@@ -130,9 +138,7 @@ fn a_saved_setup_cuts_them_again_in_the_same_component() {
     let mut u = the_use(&s, &setup);
     // Saved as it is: nothing of them changes.
     let features = s.doc.features.len();
-    save(&mut s, &setup, &u);
-    assert_eq!(jaws(&s, &setup), piece);
-    u = the_use(&s, &setup);
+    save_as_is(&mut s, &setup);
     u.config.cut.as_mut().unwrap().into = 7.0;
     save(&mut s, &setup, &u);
     let now = jaws(&s, &setup);
@@ -165,15 +171,13 @@ fn changed_jaws_are_checked_as_they_are_and_never_cut_again() {
     assert!((before - jaw_metal(&solids) - hole).abs() < 1e-3);
     assert!(says(&said, &SoftJawNote::ChangedInDesign), "{said:?}");
     // Saved again, they stay as they are.
-    let u = the_use(&s, &setup);
-    save(&mut s, &setup, &u);
+    save_as_is(&mut s, &setup);
     assert_eq!(jaws(&s, &setup), piece);
     assert!((before - jaw_metal(&checked(&s, &setup).0) - hole).abs() < 1e-3);
     // The part changed since: said, and a save doesn't take that back, for they are not cut to it.
     run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 4, "corner": [28, 23, -4], "operation": "cut", "targets": ["Part"]}));
     assert!(says(&checked(&s, &setup).1, &SoftJawNote::PartChanged));
-    let u = the_use(&s, &setup);
-    save(&mut s, &setup, &u);
+    save_as_is(&mut s, &setup);
     assert!(says(&checked(&s, &setup).1, &SoftJawNote::PartChanged));
     // Let go of, new ones are cut, and the changed ones stay in the design.
     let mut u = the_use(&s, &setup);

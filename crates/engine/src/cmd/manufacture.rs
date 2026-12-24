@@ -871,7 +871,14 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
     setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. } | model::SetupFinding::StockCaughtUp { .. }));
     if setup == s.doc.manufacture.setups[i] {
-        return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+        // A plate or soft jaws an earlier save couldn't make are made now.
+        super::manufacture_fixture_piece::settle(CMD, s, &setup.id, &[])?;
+        if setup == s.doc.manufacture.setups[i] {
+            return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+        }
+        let saved =
+            SetupUpdated { setup: setup.id, offset_changed: said, followed: Vec::new(), feeds_filled: Default::default(), feeds_kept: Default::default() };
+        return serde_json::to_value(saved).map_err(|e| bad(CMD, e.to_string()));
     }
     if let Some(m) = &setup.machine {
         super::manufacture_machines::ensure(CMD, s, m)?;
