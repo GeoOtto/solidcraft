@@ -786,13 +786,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
         }
         FindingKind::CoreLeft { diameter, loose } => {
-            let other = match units {
-                DisplayUnits::Inches => DisplayUnits::Millimetres,
-                DisplayUnits::Millimetres => DisplayUnits::Inches,
-            };
-            let (across, also) = (length(*diameter, units, true), length(*diameter, other, true));
+            // Both units, whatever the sheet shows: read beside the 3D view, which says both.
+            let across = length(*diameter, SheetUnits { dual: true, ..units }, true);
             let then = if *loose { ": it can come loose" } else { "" };
-            ("core_left", format!("A core {across} ({also}) across is left standing in the middle of the bore {place}{then}"))
+            ("core_left", format!("A core {across} across is left standing in the middle of the bore {place}{then}"))
         }
         FindingKind::HolderLimited { lift } => {
             ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
