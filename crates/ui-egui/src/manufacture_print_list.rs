@@ -188,13 +188,9 @@ pub(crate) fn tag_colour(row: &Value) -> egui::Color32 {
     // Red is for a size that was looked for and isn't there. A note, a frame or a row that has to
     // be read again was never looked for: it only waits.
     let never = matches!(row["looked"].as_str(), Some("not_looked_for" | "read_again"));
-    state_colour(row["state"].as_str(), row["status"].as_str().or(never.then_some("note")))
-}
-
-/// The colour of a row's state, and of what the match said while it waits.
-pub(crate) fn state_colour(state: Option<&str>, status: Option<&str>) -> egui::Color32 {
+    let status = row["status"].as_str().or(never.then_some("note"));
     let t = solidcraft_theme::Tokens::get();
-    match state {
+    match row["state"].as_str() {
         Some("accepted") => t.agent_ok,
         Some("left_off") => t.text_dim,
         Some("waiting") if status.is_some_and(|s| s != "unmatched") => t.warning,
