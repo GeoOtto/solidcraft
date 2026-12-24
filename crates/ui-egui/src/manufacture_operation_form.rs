@@ -28,8 +28,8 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent,
-    HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole,
-    ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock,
+    Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -454,6 +454,8 @@ pub struct OperationForm {
     pub geometry: Vec<String>,
     pub top: String,
     pub bottom: String,
+    /// The picks' own bottoms, as last measured.
+    pub(crate) bottoms: Option<PickedBottoms>,
     pub stepdown: String,
     pub stepover: String,
     pub radial_stock: String,
@@ -650,6 +652,14 @@ pub struct Filled {
     pub engrave_top: Option<String>,
 }
 
+/// The bottoms of a form's picks.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PickedBottoms {
+    /// What the Bottom box shows for them: the depth, or that each hole goes to its own.
+    shown: String,
+    deepest: String,
+}
+
 /// Put `value` in `field` when the person has not typed over what the form put there last.
 fn refill(field: &mut String, last: &mut Option<String>, value: String) {
     if last.as_deref() == Some(field.as_str()) {
@@ -805,6 +815,7 @@ impl OperationForm {
             geometry: Vec::new(),
             top: len(top),
             bottom: len(bottom),
+            bottoms: None,
             stepdown: len(1.0),
             stepover: len(1.0),
             radial_stock: len(0.0),
@@ -1275,6 +1286,8 @@ impl OperationForm {
         self.axial_stock = len(p.axial_stock_to_leave);
         self.clearance = len(p.clearance_height);
         self.retract = len(p.retract_height);
+        // A bottom nobody typed is still each bored hole's own.
+        self.filled.bottom = p.height_refs.as_deref().is_some_and(|r| r.bottom.follows).then(|| self.bottom.clone());
         self.ramp = p.ramp_angle.is_some();
         if let Some(a) = p.ramp_angle {
             self.ramp_angle = format!("{} deg", trim_number(a.to_degrees()));
@@ -1348,6 +1361,17 @@ impl OperationForm {
         self.auto_name = name;
     }
 
+    /// Cleared and left, a bore's Bottom box goes back to the holes' own bottoms.
+    pub(crate) fn own_bottoms_back(&mut self) {
+        if self.strategy == StrategyChoice::Bore
+            && self.bottom.trim().is_empty()
+            && let Some(b) = &self.bottoms
+        {
+            self.bottom.clone_from(&b.shown);
+            self.filled.bottom = Some(b.shown.clone());
+        }
+    }
+
     /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
     /// above zero (a box that doesn't read counts as none).
     fn leaves_stock(&self, doc: &Document) -> bool {
@@ -1363,6 +1387,11 @@ impl OperationForm {
             return;
         }
         let was = self.strategy;
+        // The words a bore's Bottom box may hold are for holes: the height they stand for goes on.
+        if self.bottom_text() != self.bottom {
+            self.bottom = self.bottom_text().to_string();
+            self.filled.bottom = Some(self.bottom.clone());
+        }
         self.strategy = choice;
         self.note = None;
         // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
@@ -1439,7 +1468,12 @@ impl OperationForm {
             refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
         }
         if let Some(b) = bottom {
-            refill(&mut self.bottom, &mut self.filled.bottom, len(b));
+            // Bored holes whose bottoms differ each stop at their own until one is typed.
+            let differ = self.strategy == StrategyChoice::Bore
+                && items.iter().filter_map(|i| i.get("z_min").and_then(Value::as_f64)).any(|z| len(z) != len(b));
+            let shown = if differ { tr!("ui.cam_op_hint_each_hole").to_string() } else { len(b) };
+            refill(&mut self.bottom, &mut self.filled.bottom, shown.clone());
+            self.bottoms = Some(PickedBottoms { shown, deepest: len(b) });
         }
     }
 
@@ -1449,6 +1483,15 @@ impl OperationForm {
             && let Ok(cutting) = eval_feed(doc, &self.cutting_feed)
         {
             self.free_feed = mm_per_min(doc, worked_out_free_feed(cutting));
+        }
+    }
+
+    /// What the Bottom box stands for as a height: its text, or the deepest pick's own bottom while
+    /// it says that each hole goes to its own.
+    pub(crate) fn bottom_text(&self) -> &str {
+        match &self.bottoms {
+            Some(b) if self.bottom.trim() == tr!("ui.cam_op_hint_each_hole") => &b.deepest,
+            _ => &self.bottom,
         }
     }
 
@@ -1503,7 +1546,7 @@ impl OperationForm {
             };
             let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
             let top = len(&self.top, tr!("ui.cam_op_top").to_string())?;
-            let bottom = len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?;
+            let bottom = len(self.bottom_text(), tr!("ui.cam_op_bottom").to_string())?;
             // A contour's blank or 0 stepdown is one pass at full depth (George, 2026-12-07).
             let stepdown = match self.strategy {
                 StrategyChoice::Contour if self.stepdown.trim().is_empty() => (top - bottom).max(0.0),
@@ -1515,15 +1558,20 @@ impl OperationForm {
                 StrategyChoice::Bore => base.stepdown,
                 _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
             };
+            let clearance_height = len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?;
+            let retract_height = len(&self.retract, tr!("ui.cam_op_retract").to_string())?;
+            // A bore's holes each go to their own bottom, not all to the deepest, until one is typed.
+            let own_bottoms = self.strategy == StrategyChoice::Bore && self.filled.bottom.as_ref() == Some(&self.bottom);
             Ok(Passes {
+                height_refs: height_refs(&base, [top, bottom, clearance_height, retract_height], own_bottoms),
                 top,
                 bottom,
                 stepdown,
                 stepover: len(&self.stepover, tr!("ui.cam_op_stepover").to_string())?,
                 radial_stock_to_leave: len(&self.radial_stock, tr!("ui.cam_op_radial_stock").to_string())?,
                 axial_stock_to_leave: len(&self.axial_stock, tr!("ui.cam_op_axial_stock").to_string())?,
-                clearance_height: len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?,
-                retract_height: len(&self.retract, tr!("ui.cam_op_retract").to_string())?,
+                clearance_height,
+                retract_height,
                 ramp_angle,
                 lead_radius: len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?,
                 ..base
@@ -2071,6 +2119,23 @@ fn keep_saved(saved: &Value, now: &mut Value) {
         }
         _ => {}
     }
+}
+
+/// The height references saved with `[top, bottom, clearance, retract]`: whether each bored hole
+/// goes to its own bottom, and what `base` was saved with where its number wasn't changed on the
+/// form. `None` when there is neither: plain heights.
+fn height_refs(base: &Passes, now: [f64; 4], own_bottoms: bool) -> Option<Box<HeightRefs>> {
+    let was = [base.top, base.bottom, base.clearance_height, base.retract_height];
+    let refs = base.height_refs.as_deref();
+    let saved = refs.map_or([None; 4], |r| [Some(&r.top), Some(&r.bottom), Some(&r.clearance), Some(&r.retract)]);
+    let one = |i: usize| match saved[i] {
+        _ if i == 1 && own_bottoms => HeightRef { from: HeightFrom::Absolute, offset: now[i], follows: true },
+        Some(r) if (now[i] - was[i]).abs() < 1e-3 => HeightRef { follows: r.follows && i != 1, ..r.clone() },
+        _ => HeightRef { from: HeightFrom::Absolute, offset: now[i], follows: false },
+    };
+    let made = HeightRefs { top: one(0), bottom: one(1), clearance: one(2), retract: one(3) };
+    let plain = [&made.top, &made.bottom, &made.clearance, &made.retract].iter().all(|r| r.from == HeightFrom::Absolute && !r.follows);
+    (!plain).then(|| Box::new(made))
 }
 
 /// Passes with nothing set, under the form's values for a new operation. Every field is named, so
@@ -3893,7 +3958,12 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Top) {
             press = p;
         }
-        tip(ui, tr!("ui.cam_op_tip_bottom"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
+        let help = if form.strategy == StrategyChoice::Bore { tr!("ui.cam_op_tip_bore_bottom") } else { tr!("ui.cam_op_tip_bottom") };
+        tip(ui, help, |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
+        // Not while it may be the box being typed in.
+        if ui.memory(|m| m.focused().is_none()) {
+            form.own_bottoms_back();
+        }
         if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Bottom) {
             press = p;
         }
