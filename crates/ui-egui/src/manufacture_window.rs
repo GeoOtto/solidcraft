@@ -1451,6 +1451,9 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
             if job.stopping() {
                 // For the moment it takes the worker to hear it, or the window to let it go.
                 ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
+            } else if job.held() {
+                // Not "0%": it says what it waits for.
+                ui_kit::text(ui, tr!("ui.cam.generate_held"), ui_kit::Text::Note("cam_generating"));
             } else if !now.working.is_empty() {
                 let line = crate::manufacture_generate::progress_text(&now, name);
                 let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
@@ -1843,6 +1846,7 @@ fn program_view(
     if matches!(&w.pick, Some(Pick::Operation(o)) if !order.contains(&o.as_str())) {
         w.pick = (!w.also.is_empty()).then(|| Pick::Operation(w.also.remove(0)));
     }
+    let made = crate::manufacture_toolpath_view::Made::of(app);
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
@@ -1852,7 +1856,7 @@ fn program_view(
         let mut eye = was;
         let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, Some(&mut eye));
         // Hovering a row says how long its toolpaths took to generate (a setup: all of its).
-        let row = match crate::manufacture_toolpath_view::generated_in(app, &ops) {
+        let row = match made.generated_in(&ops) {
             Some(took) => row.on_hover_text(took),
             None => row,
         };
@@ -1924,10 +1928,10 @@ fn program_view(
             }
             let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
             // No mark on one that cuts nothing: a green check would read as done.
-            if !suppressed && !crate::manufacture_toolpath_view::cuts_nothing(app, &oid) {
+            if !suppressed && !made.cuts_nothing(&oid) {
                 check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
             }
-            let row = match crate::manufacture_toolpath_view::generated_in(app, &[oid.as_str()]) {
+            let row = match made.generated_in(&[oid.as_str()]) {
                 Some(took) if state.is_none() => row.on_hover_text(took),
                 _ => row,
             };

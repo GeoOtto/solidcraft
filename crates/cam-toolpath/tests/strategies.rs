@@ -163,6 +163,21 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
     thin.diameter = 0.0;
     assert!(not_made(generate(&K, &setup(), &face, &thin, &geo)).starts_with("Nothing cut: check the tool diameter"));
     // Nothing picked, through generate: thread milling with no holes, further down.
+    // Picked, and none of it could be read.
+    let hole = |holes| {
+        op(Strategy::Drill {
+            holes,
+            cycle: DrillCycle::Drill { dwell_s: 0.0 },
+            chamfer: None,
+            tip_through: false,
+            break_through: 0.0,
+            to_stock_bottom: false,
+            feed_height: None,
+        })
+    };
+    let said = |o: &Operation| not_made(generate(&K, &setup(), o, &tool(), &Geometry::default()));
+    assert_eq!(said(&hole(vec![])), "Nothing cut: nothing is picked");
+    assert_eq!(said(&hole(vec!["body1:f:h1".into()])), "Nothing cut: none of the picks could be read. Pick them again");
     // Too narrow for the tool: the red finding first, its own kind kept at its place after it.
     let t = empty(&face, &tool(), &geo, &ToolpathError::TooNarrow { x: 3.0, y: 4.0, needs: 2.5 });
     assert!(t.moves.is_empty());
@@ -7045,11 +7060,89 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     assert_eq!((cycles(&tp), notes(&tp)), (0, 1));
 }
 
+/// Bored and thread-milled holes go the way drilled ones do (George, 2026-12-24): a jaw .050 past
+/// the wall and a parallel the hole ends on say nothing, a parallel a bore feeds into is red with
+/// how far, and only a clamp over the hole leaves it out, or a parallel a thread mill would rapid
+/// into down the drilled hole (Vera). A boss with the jaw as near still is left out.
 #[test]
-fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
+fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    const IN: f64 = 25.4;
+    // A 1.0 hole, 1.0 deep, at x 2.0; the jaw stands from .050 past its wall to .5 under the top.
+    let at = v(2.0 * IN, IN);
+    let jaw = ("jaw", [2.55 * IN, 0.0, -3.0 * IN], [4.0 * IN, 2.0 * IN, -0.5 * IN]);
+    let parallel = |top: f64| ("parallel", [1.0 * IN, 0.9 * IN, -3.0 * IN], [3.0 * IN, 1.1 * IN, top * IN]);
+    let clamp = ("clamp", [1.9 * IN, 0.9 * IN, 0.0], [2.1 * IN, 3.0 * IN, 0.75 * IN]);
+    let mut p = passes(0.0, -IN, IN, 0.1 * IN);
+    p.ramp_angle = None;
+    let bore = |internal: bool| Strategy::Bore {
+        holes: vec![],
+        internal,
+        passes: p.clone(),
+        pitch: Some(0.1 * IN),
+        radial_passes: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: CutDirection::Climb,
+    };
+    let bores = Geometry {
+        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None }],
+        ..Default::default()
+    };
+    let thread = Strategy::ThreadMill {
+        holes: vec![],
+        internal: true,
+        pitch: IN / 12.0,
+        thread: None,
+        hand: Default::default(),
+        starts: 1,
+        major_diameter: None,
+        thread_depth: None,
+        top: None,
+        bottom: None,
+        teeth_per_step: None,
+        radial_passes: 1,
+        spring_pass: false,
+        direction: Default::default(),
+        feed_at: Default::default(),
+    };
+    let threads = Geometry { threads: vec![ThreadHole { at, top: 0.0, depth: IN, diameter: 0.9 * IN }], ..Default::default() };
+    let mut mill = tool();
+    mill.kind = ToolKind::ThreadMill;
+    mill.thread_teeth = Some(1);
+    mill.profile_angle = Some(60f64.to_radians());
+    mill.flute_length = 1.5 * IN;
+    mill.body_length = 2.0 * IN;
+    for (what, s, tool, geo) in [("bore", bore(true), tool(), &bores), ("thread", thread, mill, &threads)] {
+        let run = |boxes: Vec<_>| {
+            let tp = generate_with(&K, &setup(), &op(s.clone()), &tool, geo, None, Some(&Boxes(boxes, vec![])), Stop::NEVER).unwrap();
+            let bad: Vec<FindingKind> = tp.findings.iter().map(|f| f.kind.clone()).filter(|k| k.holds_post()).collect();
+            (tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count(), bad)
+        };
+        let (open, none) = run(vec![]);
+        assert!(open > 0 && none.is_empty(), "{what}: {open} arcs, {none:?}");
+        let (cut, found) = run(vec![jaw, parallel(-1.0)]);
+        assert_eq!((cut, found.len()), (open, 0), "{what}: {found:?}");
+        let (cut, found) = run(vec![jaw, parallel(-0.9)]);
+        assert_eq!(cut, open, "{what}");
+        assert!(
+            matches!(found.as_slice(), [FindingKind::DrillsIntoFixture { fixture, depth }] if fixture == "parallel" && (depth / IN - 0.1).abs() < 0.004),
+            "{what}: {found:?}"
+        );
+        let (cut, found) = run(vec![clamp]);
+        assert_eq!(cut, 0, "{what}");
+        assert!(matches!(found.as_slice(), [FindingKind::NotMade { why, .. }] if why == "Nothing cut: clamp is in the way"), "{what}: {found:?}");
+    }
+    let boss = generate_with(&K, &setup(), &op(bore(false)), &tool(), &bores, None, Some(&Boxes(vec![jaw], vec![])), Stop::NEVER).unwrap();
+    assert!(boss.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "jaw")), "{:?}", boss.findings);
+}
+
+#[test]
+fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
     // Two 20 mm holes, 10 deep, with the 10 mm mill: one at (30, 20) in the open, one at
-    // (80, 20) beside a clamp (x 86..100, top -2). The second hole's tool centres reach x = 85,
-    // within the tool's radius plus the clearance of the clamp: it is skipped whole and named.
+    // (80, 20) with a clamp (x 86..100, top -2) reaching 4 mm in past its wall: both are cut, and
+    // the second says it goes 8 mm down into the clamp.
     use solidcraft_cam_model::CutDirection;
     use solidcraft_cam_toolpath::bore::BoreHole;
     let hole = |x: f64| BoreHole {
@@ -7076,16 +7169,21 @@ fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
         direction: CutDirection::Climb,
     };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
-    let low: Vec<&Move> = tp.moves.iter().filter(|m| m.to[2] < -2.0).collect();
-    assert!(!low.is_empty());
-    assert!(low.iter().all(|m| m.to[0] < 50.0), "nothing cut at the second hole");
-    let named: Vec<_> = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "clamp")).collect();
+    for x in [30.0, 80.0] {
+        assert!(tp.moves.iter().any(|m| m.to[2] < -9.9 && (m.to[0] - x).abs() < 10.0), "the hole at {x} is cut");
+    }
+    let named: Vec<_> = tp.findings.iter().filter(|f| f.kind.holds_post()).collect();
     assert_eq!(named.len(), 1, "{:?}", tp.findings);
+    assert!(
+        matches!(&named[0].kind, FindingKind::DrillsIntoFixture { fixture, depth } if fixture == "clamp" && (depth - 8.0).abs() < 0.1),
+        "{:?}",
+        named[0]
+    );
     assert!((named[0].at[0] - 80.0).abs() < 1e-9);
-    // Every move is clear of the clamp: over it only above its top plus the clearance.
-    let keep = tool().diameter / 2.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
-    for m in &tp.moves {
-        assert!(outside_box(m.to, clamp.1, clamp.2) >= keep - 0.01 || m.to[2] >= clamp.2[2] + keep, "{:?}", m.to);
+    // Between the holes it still goes over the clamp.
+    let keep = tool().diameter / 2.0;
+    for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid && (m.to[0] - 80.0).abs() > 10.0) {
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= keep || m.to[2] >= clamp.2[2], "{:?}", m.to);
     }
 }
 

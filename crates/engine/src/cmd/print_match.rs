@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use solidcraft_kernel::{FaceSurface, affine};
 
 use super::CommandSpec;
+use super::print_progress::{self, PRINT_STOPPED, PrintStep};
 use crate::params::bad;
 use crate::schema::print_match::{Candidate, FaceRef, MAX_CANDIDATES, MatchRow, MeasuredCounts, PrintMatch, PrintMatchParams};
 use crate::schema::{TypedContract, output_schema_for};
@@ -133,6 +134,7 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     // The holes, as inspect.holes reads them.
     let mut sizes: Vec<Size> = Vec::new();
     let mut left_out = Vec::new();
+    print_progress::step(PrintStep::Measuring { done: 0, total: 0 });
     let st = s.world_state()?;
     let wanted = |name: &str| params.bodies.as_ref().is_none_or(|b| b.iter().any(|n| n == name));
     if let Some(names) = &params.bodies {
@@ -146,10 +148,12 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     for b in st.bodies.iter().filter(|b| wanted(&b.name) && b.body.is_mesh()) {
         left_out.push(format!("{}: a mesh body has no exact sizes", b.name));
     }
+    let faces_total: usize = st.bodies.iter().filter(|b| body_names.contains(&b.name)).map(|b| b.body.face_count()).filter(|n| *n <= MAX_FACES).sum();
     drop(st);
     let mut hole_count = 0;
     let mut hole_points: Vec<HolePoint> = Vec::new();
     for name in &body_names {
+        go_on()?;
         let found = super::holes::holes(s, &json!({"body": name}))?;
         let holes = found["holes"].as_array().cloned().unwrap_or_default();
         for h in &holes {
@@ -201,6 +205,7 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let mut rims: Vec<([f64; 3], [f64; 3])> = Vec::new();
     let mut rounds = 0;
     let mut angles = 0;
+    let mut faces_done = 0;
     for b in st.bodies.iter().filter(|b| body_names.contains(&b.name)) {
         // Round edges: their centre and axis, for lengths to where no flat face is.
         let edges = b.body.edge_count();
@@ -221,6 +226,9 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         }
         for index in 0..count {
+            go_on()?;
+            faces_done += 1;
+            print_progress::step(PrintStep::Measuring { done: faces_done, total: faces_total });
             let face = FaceRef { body: b.name.clone(), index, name: names.get(index).cloned() };
             match solidcraft_kernel::face_surface(&b.body, index) {
                 Some(FaceSurface::Plane { normal, point }) => {
@@ -248,22 +256,30 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     drop(st);
+    go_on()?;
+    print_progress::step(PrintStep::Matching { done: 0, total: params.callouts.len() });
     let (distances, directions) = plane_sizes(&planes, &mut sizes);
     let distances = distances + rim_sizes(&directions, &rims, &mut sizes);
     angles += plane_angles(&planes, &mut sizes);
     let positions = position_sizes(&directions, &hole_points, &axes, &mut sizes);
 
     let defaults: Vec<&crate::schema::print_match::DefaultIn> = params.callouts.iter().flat_map(|c| &c.defaults).collect();
-    let read_in = |units: &str| -> Vec<MatchRow> {
+    let read_in = |units: &str| -> Result<Vec<MatchRow>> {
         let scale = if units == "in" { MM_PER_INCH } else { 1.0 };
-        params.callouts.iter().map(|c| match_one(c, &sizes, scale, units, &defaults)).collect()
+        let mut rows = Vec::with_capacity(params.callouts.len());
+        for (n, c) in params.callouts.iter().enumerate() {
+            go_on()?;
+            print_progress::step(PrintStep::Matching { done: n + 1, total: params.callouts.len() });
+            rows.push(match_one(c, &sizes, scale, units, &defaults));
+        }
+        Ok(rows)
     };
-    let mut rows = read_in(units);
+    let mut rows = read_in(units)?;
     let (mut units, mut units_from) = (units, units_from);
     // A print that doesn't say its unit: the model says it, when its sizes fit in mm and not in
     // inches (a metric finger whose every callout was "not found", George, 2026-12-23).
     if units_from == "default" {
-        let metric = read_in("mm");
+        let metric = read_in("mm")?;
         let (inch_fits, metric_fits) = (fitting(&rows), fitting(&metric));
         if metric_fits >= FITS_TO_TELL && metric_fits > 2 * inch_fits {
             (rows, units, units_from) = (metric, "mm", "model");
@@ -277,6 +293,11 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
         left_out,
     };
     serde_json::to_value(reply).map_err(|e| crate::EngineError::Other(e.to_string()))
+}
+
+/// Goes on unless a person pressed Stop.
+fn go_on() -> Result<()> {
+    if print_progress::stopped() { Err(bad("print.match", PRINT_STOPPED)) } else { Ok(()) }
 }
 
 /// Add a size of a round face, or the face to a size of its kind already there.

@@ -146,8 +146,9 @@ fn an_empty_toolpath_says_why_in_the_form_and_on_its_row_and_never_looks_made() 
     // Saved and made: the same on its row, with no time to generate.
     h.app.run("cam.operation.update", json!({"operation": id, "kind": draft.kind})).unwrap();
     h.app.run("cam.operation.generate", json!({"operation": id})).unwrap();
-    assert!(crate::manufacture_toolpath_view::cuts_nothing(&h.app, &id));
-    assert_eq!(crate::manufacture_toolpath_view::generated_in(&h.app, &[id.as_str()]), None);
+    let made = crate::manufacture_toolpath_view::Made::of(&h.app);
+    assert!(made.cuts_nothing(&id));
+    assert_eq!(made.generated_in(&[id.as_str()]), None);
 }
 
 #[test]

@@ -2115,7 +2115,7 @@ fn coarse_motion_scale(app: &SolveApp) -> bool {
 /// How many times the viewport's pixels to draw this frame each way (#1288; 1: off): the
 /// preference, and with adaptive supersampling only once the view has held still for a moment,
 /// so orbiting and zooming stay as quick as without it.
-fn supersampling(app: &mut SolveApp, ctx: &egui::Context, view_proj: [[f32; 4]; 4], size_px: [f32; 2]) -> f32 {
+pub(crate) fn supersampling(app: &mut SolveApp, ctx: &egui::Context, view_proj: [[f32; 4]; 4], size_px: [f32; 2]) -> f32 {
     let factor = app.preferences.supersampling;
     if coarse_motion_scale(app) && !view_settled(app, ctx, view_proj, size_px) {
         return 0.75;
@@ -2188,11 +2188,13 @@ fn draws_instanced_edges(app: &SolveApp) -> bool {
     matches!(app.ui.visual_style, 0 | 3)
 }
 
-/// Whether the view (its view-projection and pixels) has held still for [`SS_SETTLE`]. Until it
-/// has, a repaint is asked for when it will have, so the full-quality frame follows by itself.
+/// Whether the view (its view-projection and pixels, and an open playback's tool) has held still
+/// for [`SS_SETTLE`]. Until it has, a repaint is asked for when it will have, so the full-quality frame follows by itself.
 fn view_settled(app: &mut SolveApp, ctx: &egui::Context, view_proj: [[f32; 4]; 4], size_px: [f32; 2]) -> bool {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     view_proj.iter().flatten().chain(&size_px).for_each(|x| x.to_bits().hash(&mut h));
+    // A playback's moving tool, played or dragged along, draws the view again as a moving camera does.
+    crate::manufacture_playback_view::at(ctx).map(f64::to_bits).hash(&mut h);
     let view = h.finish();
     let now = ctx.input(|i| i.time);
     if view != app.viewport.ss_view.0 {
@@ -2202,8 +2204,7 @@ fn view_settled(app: &mut SolveApp, ctx: &egui::Context, view_proj: [[f32; 4]; 4
     if still < SS_SETTLE {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(SS_SETTLE - still + 0.01));
     }
-    // A playback's moving tool draws the view again at every frame, as a moving camera does.
-    still >= SS_SETTLE && !crate::manufacture_playback_view::moving(ctx)
+    still >= SS_SETTLE
 }
 
 /// How long the view holds still before adaptive supersampling and ambient occlusion draw it at

@@ -623,11 +623,16 @@ fn from_outside_each_picked_floor_is_judged_by_its_own_height() {
         let op = add_op(&mut s, &setup, kind);
         let found = findings_of(&mut s, &op);
         assert!(!found.iter().any(|(k, _)| ["pick_left_out", "left_uncut", "not_made"].contains(&k.as_str())), "{found:?}");
-        let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
-        let within = |x: (f64, f64), y: (f64, f64)| {
-            cuts.iter().filter(|m| m.to[2] < 20.0 && m.to[0] > x.0 && m.to[0] < x.1 && m.to[1] > y.0 && m.to[1] < y.1).count()
-        };
-        assert!(within((53.0, 60.0), (5.0, 35.0)) > 0, "the step is cut");
+        // Along each straight cut, every tenth of it.
+        let moves = moves_of(&mut s, &op);
+        let points: Vec<[f64; 3]> = moves
+            .windows(2)
+            .filter(|w| w[1].kind == MoveKind::Linear)
+            .flat_map(|w| (0..=10).map(|k| [0, 1, 2].map(|a| w[0].to[a] + 0.1 * f64::from(k) * (w[1].to[a] - w[0].to[a]))))
+            .collect();
+        let within =
+            |x: (f64, f64), y: (f64, f64)| points.iter().filter(|p| p[2] < 20.0 && p[0] > x.0 && p[0] < x.1 && p[1] > y.0 && p[1] < y.1).count();
+        assert!(within((53.0, 60.0), (5.0, 35.0)) > 0, "the step is cleared");
         assert_eq!(within((1.0, 49.0), (1.0, 39.0)), 0, "nothing over the part");
     }
 }
@@ -780,7 +785,7 @@ fn a_tool_that_does_not_fit_the_picks_is_told_before_generate_and_by_it() {
         let op = add_op_with(&mut s, &setup, tool, kind);
         assert_eq!(picks_fit(&s, &setup, Some(&op), tool, &unsaved), Some(said), "{tool}: the same once it is saved");
         let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-        let refused = g["generated"][0]["findings"].to_string().contains("does not fit anywhere in the picked area");
+        let refused = g["generated"][0]["findings"].to_string().contains("fits nowhere in the picked area");
         assert_eq!(refused, !fits, "{tool}: {g}");
     }
 }
@@ -4091,7 +4096,10 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow(
     assert!(
         matches!(
             &findings[..],
-            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. }]
+            [
+                Finding { kind: FindingKind::NotMade { why: said, .. }, .. },
+                Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. },
+            ] if said.starts_with("Nothing probed: the wall is too short")
         ),
         "{findings:?}"
     );

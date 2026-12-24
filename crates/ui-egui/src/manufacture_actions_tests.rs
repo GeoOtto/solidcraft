@@ -133,7 +133,7 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
     let o = posted("s", &json!({"held": true, "part_hits": [gouge(2.54, [25.4, -12.7, 0.0], [0.0, 0.0, 0.0])]}));
     let line = hit_line(&o.hits[0], "in");
     assert!(line.contains("Pocket 1, move 12"), "{line}");
-    assert!(line.contains("0.1000 in"), "{line}");
+    assert!(line.contains("at least 0.1000 in deep"), "to the nearest face, which may not be the one it came in by: {line}");
     assert!(line.contains("X1.0000 in") && line.contains("Y-0.5000 in"), "{line}");
     let mm = hit_line(&o.hits[0], "mm");
     assert!(mm.contains("2.5400 mm"), "{mm}");

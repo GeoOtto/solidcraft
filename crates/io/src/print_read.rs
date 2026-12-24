@@ -113,12 +113,18 @@ pub struct TextSpan {
 /// A customer's print is hostile input: the PDF library runs on its own thread with a large
 /// stack, and a panic in it becomes an error, never a crash.
 pub fn read_print_text(bytes: &[u8]) -> Result<PrintText> {
+    read_print_text_with(bytes, &|_, _| true)
+}
+
+/// [`read_print_text`], calling `page` with each page's place and how many there are before it is
+/// read; `false` from it gives up.
+pub fn read_print_text_with(bytes: &[u8], page: &(dyn Fn(usize, usize) -> bool + Sync)) -> Result<PrintText> {
     let unreadable = || IoError::Invalid("this PDF could not be read".to_owned());
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
             .name("print-read".to_owned())
             .stack_size(READ_STACK_BYTES)
-            .spawn_scoped(scope, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_unguarded(bytes))));
+            .spawn_scoped(scope, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_unguarded(bytes, page))));
         match worker {
             Ok(handle) => match handle.join() {
                 Ok(Ok(read)) => read,
@@ -129,7 +135,7 @@ pub fn read_print_text(bytes: &[u8]) -> Result<PrintText> {
     })
 }
 
-fn read_unguarded(bytes: &[u8]) -> Result<PrintText> {
+fn read_unguarded(bytes: &[u8], page: &(dyn Fn(usize, usize) -> bool + Sync)) -> Result<PrintText> {
     let options = LoadOptions::with_max_decompressed_size(MAX_STREAM_BYTES);
     let doc = Document::load_mem_with_options(bytes, options).map_err(|e| IoError::Invalid(format!("this PDF could not be read: {e}")))?;
     let page_ids = doc.get_pages();
@@ -147,6 +153,9 @@ fn read_unguarded(bytes: &[u8]) -> Result<PrintText> {
             skipped.push(format!("pages {} were not read: the print's drawing passed {} MB", left.join(", "), MAX_DOCUMENT_BYTES >> 20));
             not_read += left.len();
             break;
+        }
+        if !page(k + 1, wanted.len()) {
+            return Err(IoError::Invalid("stopped".to_owned()));
         }
         pages.push(read_page(&doc, number, id, &mut inflated));
     }
