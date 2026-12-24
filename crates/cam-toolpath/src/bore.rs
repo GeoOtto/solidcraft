@@ -3,12 +3,17 @@
 //! (2026-12-06).md`.
 //!
 //! **Rings.** Inside, ring `k` puts the tool's edge at radius `rho_k` from the hole's centre,
-//! from the drilled hole (or, from solid, a first ring at half the tool's radius, which also
-//! cuts the centre) out to the wall less the radial stock. Rings are equally spaced, at most
+//! from the hole already there (or, from solid, a first ring as wide as still cuts the centre:
+//! often the only one, [`first_edge`]) out to the wall less the radial stock. Rings are equally spaced, at most
 //! `passes.stepover` apart and always less than the tool's diameter (minus [`OVERLAP`]), so each
 //! ring's disc sweeps reach back over the ring before it and no band is left between them.
 //! Outside, the rings run from the stock's outline in to the boss. The last ring is cut in
 //! `finishing_passes` equal radial steps; a spring pass repeats the final radius.
+//!
+//! **A number of passes** ([`BoreSpec::radial_passes`]) cuts only that many rings, counted in from
+//! the wall, for a hole that is already open or whose middle may drop out. What they leave in the
+//! middle is named ([`FindingKind::CoreLeft`]), and the tool then stays off the centre: in beside
+//! the wall, and back up the cut it has just made at feed.
 //!
 //! **One ring.** In on a quarter-turn lead arc at the top, down a helix at `pitch` a turn (the
 //! turns made whole, so the pitch never grows), once round flat at the bottom, out on a lead
@@ -21,7 +26,7 @@
 
 use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
-use solidcraft_cam_model::{Finding, FindingKind, Move, Passes, Tool, ToolKind};
+use solidcraft_cam_model::{Finding, FindingKind, ManualAction, Move, MoveKind, Passes, Tool, ToolKind};
 use std::f64::consts::PI;
 
 use crate::build::Path;
@@ -51,8 +56,71 @@ pub struct BoreHole {
     /// bore's bottom). A hole that stops short of the bottom is not used: the bore starts from
     /// solid, since below it the centre is still metal.
     pub start_bottom: Option<f64>,
+    /// Inside: how high the hole that is there now goes (absolute Z; `None`: at least to the
+    /// bore's top), for one drilled from the other side. Short of the top it is not used either.
+    pub start_top: Option<f64>,
+    /// Inside: whether metal stays under the bore (the hole's floor, or what a bore that stops
+    /// short of the hole's foot leaves, unless something before it cut that away: [`reaches`]), so
+    /// a core left standing stays put.
+    pub floor: bool,
     /// Whether the picked face is a whole cylinder. A half hole or a slot end is not bored.
     pub full: bool,
+}
+
+/// Whether a cutter of radius `cutter` following `moves` gets as low as `at[2]` within `radius` of
+/// `at` across the tool axis. For telling whether an earlier operation cut away what holds a core:
+/// it may say yes to a near miss (an arc counts as its whole circle, a sloped move as all at its
+/// low end), never no to a cut, and it says yes to what can't be told (typed lines of code, a tool
+/// axis other than the toolpath's own).
+#[must_use]
+pub fn reaches(moves: &[Move], cutter: f64, at: [f64; 3], radius: f64) -> bool {
+    use solidcraft_math::prelude::*;
+    let c = Vec2::new(at[0], at[1]);
+    let near = cutter + radius;
+    let xy = |p: [f64; 3]| Vec2::new(p[0], p[1]);
+    let mut from: Option<[f64; 3]> = None;
+    for m in moves {
+        match &m.kind {
+            MoveKind::Manual { action: ManualAction::PassThrough { .. } } => return true,
+            // Nothing cut.
+            MoveKind::Section { .. } | MoveKind::Manual { .. } | MoveKind::ProbeMove | MoveKind::Probe { .. } => continue,
+            _ => {}
+        }
+        if m.axis != [0.0, 0.0, 1.0] {
+            return true;
+        }
+        let start = from.unwrap_or(m.to);
+        let low = start[2].min(m.to[2]);
+        let (low, off) = match &m.kind {
+            MoveKind::Cycle { depth, .. } => (m.to[2] - depth, xy(m.to).dist(c)),
+            // The letters run on from the first one: how far isn't read.
+            MoveKind::TextEngrave { depth, .. } => (m.to[2] - depth, 0.0),
+            MoveKind::Arc { center, normal, .. } => {
+                let across = xy(start).dist(xy(*center));
+                if normal[0] == 0.0 && normal[1] == 0.0 {
+                    // Round the tool axis, a helix too: its own circle.
+                    (low, (xy(*center).dist(c) - across).abs())
+                } else {
+                    // Any other way round: the ball it is in.
+                    let r = across.det_hypot(start[2] - center[2]);
+                    (center[2] - r, xy(*center).dist(c) - r)
+                }
+            }
+            _ => {
+                let (a, b) = (xy(start), xy(m.to));
+                let along = b - a;
+                let l2 = along.dot(along);
+                let t = if l2 > 0.0 { ((c - a).dot(along) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                (low, (a + along * t).dist(c))
+            }
+        };
+        // Written so that a number that isn't one says yes.
+        if !(low > at[2] || off >= near) {
+            return true;
+        }
+        from = Some(m.to);
+    }
+    false
 }
 
 /// What the operation asks, read from `Strategy::Bore`.
@@ -61,6 +129,9 @@ pub struct BoreSpec {
     pub internal: bool,
     /// Depth a turn (mm); `None`: [`DEFAULT_PITCH_SHARE`] of the tool's diameter.
     pub pitch: Option<f64>,
+    /// Inside a round hole: only this many rings, counted in from the wall at the stepover;
+    /// `None`: as many as clear everything from the hole already there.
+    pub radial_passes: Option<u32>,
     pub finishing_passes: u32,
     pub spring_pass: bool,
     pub climb: bool,
@@ -99,12 +170,109 @@ pub fn ring_edges(start: f64, end: f64, step: f64, finishing: u32) -> Option<Vec
     Some(out)
 }
 
+/// The edge radius of the first ring cut from solid by a tool of radius `r` with corner radius
+/// `corner`: as wide as still cuts the centre, 5% of the tool's flat short of it, and never under
+/// half the tool's radius out (all a ball has).
+pub fn first_edge(r: f64, corner: f64) -> f64 {
+    let flat = if corner.is_finite() { (r - corner.max(0.0)).max(0.0) } else { 0.0 };
+    r + (0.95 * flat).max(0.5 * r)
+}
+
+/// The edge radius of the first ring cut from solid on the way to `end`, rings `step` apart: the
+/// widest that still cuts the centre ([`first_edge`]) when that is the wall and no finishing
+/// passes are asked for, so one ring clears the hole. Otherwise no wider than leaves the same
+/// number of rings after it, for the shorter way round, and never under half the tool's radius
+/// out (SurfCAM row 236: a .4331 hole's first helix would be .089 in out where .047 does).
+fn first_ring(end: f64, step: f64, r: f64, corner: f64, finishing: u32) -> f64 {
+    let widest = first_edge(r, corner);
+    if widest >= end {
+        return if finishing > 1 { 1.5 * r } else { widest };
+    }
+    let after = ((end - widest) / step).ceil().max(1.0);
+    (end - after * step + 1e-9).clamp(1.5 * r, widest)
+}
+
+/// The edge radii of `count` rings counted in from `end` at `step`, in cutting order (inside
+/// out), the last span split into `finishing` equal steps. Rings that would cut nothing (within
+/// the radius `open` already there) or have no orbit for a tool of radius `r` are left off; the
+/// wall's own ring always stays. None when that is more than [`MAX_RINGS`] rings.
+pub fn counted_edges(open: Option<f64>, end: f64, step: f64, count: u32, finishing: u32, r: f64) -> Option<Vec<f64>> {
+    let least = open.map_or(r + MIN_ORBIT, |o| o.max(r + MIN_ORBIT));
+    let inside = ((end - least) / step).max(0.0).ceil().min(f64::from(count.saturating_sub(1)));
+    if !(inside + f64::from(finishing) <= MAX_RINGS as f64) {
+        return None;
+    }
+    let mut out: Vec<f64> = (1..=inside as usize).rev().map(|k| end - step * k as f64).filter(|e| *e > least + 1e-9).collect();
+    let last_from = out.last().copied().unwrap_or_else(|| (end - step).max(least)).min(end);
+    let n = finishing.max(1);
+    out.extend((1..n).map(|k| last_from + (end - last_from) * f64::from(k) / f64::from(n)).filter(|e| *e > least + 1e-9));
+    out.push(end);
+    Some(out)
+}
+
 fn positive(name: &'static str, v: f64) -> Result<f64, ToolpathError> {
     if v.is_finite() && v > 0.0 { Ok(v) } else { Err(ToolpathError::Parameter { name, value: v }) }
 }
 
 fn finite(name: &'static str, v: f64) -> Result<f64, ToolpathError> {
     if v.is_finite() { Ok(v) } else { Err(ToolpathError::Parameter { name, value: v }) }
+}
+
+/// The radius of the hole already there, when it goes from `top` to `bottom`.
+fn open_through(hole: &BoreHole, top: f64, bottom: f64) -> Option<f64> {
+    hole.start_diameter.map(|s| s / 2.0).filter(|s| {
+        hole.start_bottom.is_none_or(|z| z.is_finite() && z <= bottom + 1e-9)
+            && hole.start_top.is_none_or(|z| z.is_finite() && z >= top - 1e-9)
+            && s.is_finite()
+    })
+}
+
+/// The edge radii of the rings inside a hole out to `end`, in cutting order, from the hole
+/// already there (`pilot`, wide enough to orbit in) or from solid. `None`: too narrow for `tool`.
+fn inside_edges(end: f64, pilot: Option<f64>, spec: &BoreSpec, tool: &Tool, step: f64) -> Result<Option<Vec<f64>>, ToolpathError> {
+    let r = tool.diameter / 2.0;
+    if end - r < MIN_ORBIT {
+        return Ok(None);
+    }
+    let edges = match pilot {
+        _ if let Some(count) = spec.radial_passes => {
+            counted_edges(pilot, end, step, count, spec.finishing_passes, r).ok_or(ToolpathError::TooManyPasses)?
+        }
+        // Open wide enough to orbit in: rings from the hole that is there.
+        Some(open) if open < end => ring_edges(open, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?,
+        Some(_) => vec![end],
+        // From solid (or a pilot too small to orbit in, which the first ring swallows):
+        // the first ring is as wide as still cuts the centre. Where that is the wall it is
+        // the only one, unless finishing passes are asked for.
+        None => {
+            let first = first_ring(end, step, r, tool.corner_radius, spec.finishing_passes);
+            if first >= end {
+                vec![end]
+            } else {
+                [vec![first], ring_edges(first, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?].concat()
+            }
+        }
+    };
+    Ok(Some(edges))
+}
+
+/// The stepover rings are cut at (mm): the one asked for, or half the tool, never so wide that a
+/// band is left between two.
+fn ring_step(passes: &Passes, d: f64) -> f64 {
+    let step = if passes.stepover.is_finite() && passes.stepover > 0.0 { passes.stepover } else { d / 2.0 };
+    step.min(d - OVERLAP).max(OVERLAP)
+}
+
+/// How many passes [`bore`] takes in the round hole `hole`, finishing passes counted and the
+/// spring pass not; `None` when it can't bore it. For a form to say what "All" makes.
+pub fn passes_in(hole: &BoreHole, spec: &BoreSpec, passes: &Passes, tool: &Tool) -> Option<usize> {
+    let d = positive("tool diameter", tool.diameter).ok()?;
+    let end = positive("hole diameter", hole.diameter).ok()? / 2.0 - finite("radial stock to leave", passes.radial_stock_to_leave).ok()?;
+    if !spec.internal || !hole.full || spec.finishing_passes == 0 || spec.radial_passes == Some(0) {
+        return None;
+    }
+    let pilot = open_through(hole, passes.top, passes.bottom + passes.axial_stock_to_leave).filter(|s| *s >= d / 2.0 + MIN_ORBIT);
+    inside_edges(end, pilot, spec, tool, ring_step(passes, d)).ok()?.map(|e| e.len())
 }
 
 /// The moves for boring `holes`, and a finding for each hole skipped or assumed.
@@ -131,6 +299,9 @@ pub fn bore(
     if spec.finishing_passes == 0 {
         return Err(ToolpathError::Parameter { name: "finishing passes", value: 0.0 });
     }
+    if spec.radial_passes == Some(0) {
+        return Err(ToolpathError::Parameter { name: "number of passes", value: 0.0 });
+    }
     let top = finite("top", passes.top)?;
     let bottom = finite("bottom", passes.bottom)? + finite("axial stock to leave", passes.axial_stock_to_leave)?;
     if bottom >= top {
@@ -140,8 +311,7 @@ pub fn bore(
     let retract = finite("retract height", passes.retract_height)?.max(top);
     let clearance = finite("clearance height", passes.clearance_height)?.max(retract);
     let lead_r = finite("lead radius", passes.lead_radius)?.max(0.0);
-    let step = if passes.stepover.is_finite() && passes.stepover > 0.0 { passes.stepover } else { r };
-    let step = step.min(d - OVERLAP).max(OVERLAP);
+    let step = ring_step(passes, d);
     let ae_limit = match spec.ae_limit {
         Some(a) => positive("radial width limit", a)?,
         None => step,
@@ -168,32 +338,18 @@ pub fn bore(
             findings.push(Finding { at: [hole.at.x, hole.at.y, top - tool.body_length], kind: FindingKind::Unreached });
             continue;
         }
-        // Inside, the hole that is there now, used only when it reaches the bottom (above it the
-        // centre is still metal) and is wide enough that every ring's edge stays at least
+        // Inside, the hole that is there now, used only when it goes from the top to the bottom
+        // (past its end the centre is still metal).
+        let there = open_through(hole, top, bottom);
+        // The rings start from it when it is wide enough that every ring's edge stays at least
         // `r + MIN_ORBIT` out: a ring inside that would have no orbit and cut past the wall.
-        let pilot = hole
-            .start_diameter
-            .map(|s| s / 2.0)
-            .filter(|s| hole.start_bottom.is_none_or(|z| z.is_finite() && z <= bottom + 1e-9) && s.is_finite() && *s >= r + MIN_ORBIT);
+        let pilot = there.filter(|s| *s >= r + MIN_ORBIT);
         let edges = if spec.internal {
-            let end = wall - stock;
-            if end - r < MIN_ORBIT {
-                findings.push(Finding { at: at3, kind: FindingKind::TooNarrow { needs: 2.0 * (r + stock + MIN_ORBIT) } });
-                continue;
-            }
-            match pilot {
-                // Open wide enough to orbit in: rings from the hole that is there.
-                Some(open) if open < end => ring_edges(open, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?,
-                Some(_) => vec![end],
-                // From solid (or a pilot too small to orbit in, which the first ring swallows):
-                // the first ring at half the tool's radius also cuts the centre.
+            match inside_edges(wall - stock, pilot, spec, tool, step)? {
+                Some(edges) => edges,
                 None => {
-                    let first = 1.5 * r;
-                    if first >= end {
-                        vec![end]
-                    } else {
-                        [vec![first], ring_edges(first, end, step, spec.finishing_passes).ok_or(ToolpathError::TooManyPasses)?].concat()
-                    }
+                    findings.push(Finding { at: at3, kind: FindingKind::TooNarrow { needs: 2.0 * (r + stock + MIN_ORBIT) } });
+                    continue;
                 }
             }
         } else {
@@ -208,6 +364,18 @@ pub fn bore(
         };
         if edges.len() > MAX_RINGS {
             return Err(ToolpathError::TooManyPasses);
+        }
+        // Rings counted in from the wall may stop short of the middle: metal the first one leaves
+        // inside it that is not open already stands as a core.
+        let core = edges.first().map(|e| e - 2.0 * r).filter(|c| spec.internal && *c > there.unwrap_or(0.0).max(0.0) + 1e-9);
+        if let Some(c) = core {
+            findings.push(Finding { at: at3, kind: FindingKind::CoreLeft { diameter: 2.0 * c, loose: !hole.floor } });
+        }
+        if !spec.internal && spec.radial_passes.is_some() {
+            findings.push(Finding {
+                at: at3,
+                kind: FindingKind::note("The number of passes is for holes: the stock round the boss is cleared whole", &[]),
+            });
         }
         // What is open before the first ring: the drilled hole (inside; one already as wide as
         // the ring leaves it nothing to cut, Verify Vera on #468), the stock's outline (outside),
@@ -249,13 +417,22 @@ pub fn bore(
                 kind: FindingKind::note("The way down beside the boss is not checked against stock: it assumes the stock there is already cut", &[]),
             });
         }
+        let way = match core {
+            _ if !spec.internal => Way::Outside { clear: outer + r },
+            Some(_) => Way::BesideCore { lead: CORE_LEAD.min(CORE_LEAD_SHARE * d) },
+            None => Way::Centre,
+        };
         path.section("bore", false);
         for edge in &edges {
             stop.check()?;
             let rc = if spec.internal { edge - r } else { edge + r };
-            ring(&mut path, hole.at, spec.internal, rc, outer + r, lead_r, ccw, (top, bottom), turns, feeds.cutting, (retract, clearance));
+            ring(&mut path, hole.at, way, rc, lead_r, ccw, (top, bottom), turns, feeds.cutting, (retract, clearance));
         }
         if let Some(q) = path.pos() {
+            // Beside a core the way back up may still shave it: at feed, not a rapid.
+            if core.is_some() {
+                path.line([q[0], q[1], top], feeds.cutting);
+            }
             path.rapid([q[0], q[1], retract.max(q[2])]);
         }
     }
@@ -278,16 +455,31 @@ pub fn ring_engagement(internal: bool, rc: f64, r: f64, open: Option<f64>) -> f6
     c.clamp(-1.0, 1.0).det_acos()
 }
 
+/// How far the lead arcs step off the wall beside a core left standing (mm; .010 in), and so the
+/// most they cut into it (Verify Vera, 2026-12-23).
+pub const CORE_LEAD: f64 = 0.254;
+/// The same for a small tool: at most this share of its diameter.
+pub const CORE_LEAD_SHARE: f64 = 0.05;
+
+/// How a ring is gone into and left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// Inside, by the open centre.
+    Centre,
+    /// Inside, round a core left standing: by the cut itself, the lead arcs at most `lead` (mm).
+    BesideCore { lead: f64 },
+    /// Outside, from at least `clear` from the centre (mm).
+    Outside { clear: f64 },
+}
+
 /// One ring at orbit radius `rc` round `c`: lead arc in at `top`, `turns` helical turns down to
-/// `bottom`, a flat circle there, lead arc out, and away. `outside_clear` is how far from the
-/// centre the outside entry must be.
+/// `bottom`, a flat circle there, lead arc out, and away.
 #[allow(clippy::too_many_arguments)]
 fn ring(
     path: &mut Path,
     c: Vec2,
-    internal: bool,
+    way: Way,
     rc: f64,
-    outside_clear: f64,
     lead_r: f64,
     ccw: bool,
     (top, bottom): (f64, f64),
@@ -296,13 +488,16 @@ fn ring(
     (retract, clearance): (f64, f64),
 ) {
     let s = if ccw { 1.0 } else { -1.0 };
-    let plunge = path.plunge_feed();
     // The lead arc: a quarter turn of radius rho tangent to the orbit at its +X point.
-    let rho = if internal {
-        if lead_r > 0.0 { lead_r.min(rc / 2.0) } else { rc / 2.0 }
-    } else {
-        lead_r.max(outside_clear + LEAD_CLEARANCE - rc).max(LEAD_CLEARANCE)
+    let rho = match way {
+        Way::Centre | Way::BesideCore { .. } => {
+            let most = if let Way::BesideCore { lead } = way { lead.min(rc / 2.0) } else { rc / 2.0 };
+            if lead_r > 0.0 { lead_r.min(most) } else { most }
+        }
+        Way::Outside { clear } => lead_r.max(clear + LEAD_CLEARANCE - rc).max(LEAD_CLEARANCE),
     };
+    let internal = !matches!(way, Way::Outside { .. });
+    let by_centre = way == Way::Centre;
     let arc_c = if internal { rc - rho } else { rc + rho };
     let lead_centre = Vec2::new(c.x + arc_c, c.y);
     let p_in = Vec2::new(c.x + arc_c, c.y - s * rho);
@@ -311,13 +506,18 @@ fn ring(
     let lead_sweep = if lead_ccw { PI / 2.0 } else { -PI / 2.0 };
     match path.pos() {
         // Inside, between rings: back up the cleared centre to the top.
-        Some(q) if internal && q[2] < retract - 1e-9 => path.line([c.x, c.y, top], plunge),
-        _ if internal => path.retract_and_enter(c, top, retract, clearance),
-        // Outside: down beside the boss, at the plunge feed.
+        Some(q) if by_centre && q[2] < retract - 1e-9 => path.rapid([c.x, c.y, top]),
+        // Round a core: back up the cut just made, at feed, and across to the next ring's start.
+        Some(q) if internal && q[2] < retract - 1e-9 => {
+            path.line([q[0], q[1], top], feed);
+            path.line([p_in.x, p_in.y, top], feed);
+        }
+        _ if by_centre => path.retract_and_enter(c, top, retract, clearance),
+        // Down to the top beside the wall, or beside the boss, at the plunge feed.
         _ => path.retract_and_enter(p_in, top, retract, clearance),
     }
     path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |path| {
-        if internal {
+        if by_centre {
             path.line([p_in.x, p_in.y, top], feed);
         }
         path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: -s * PI / 2.0, sweep: lead_sweep }, top, top, feed);
@@ -338,9 +538,9 @@ fn ring(
     let a_out = if internal { 0.0 } else { PI };
     path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |path| {
         path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: a_out, sweep: lead_sweep }, bottom, bottom, feed);
-        if internal {
+        if by_centre {
             path.line([c.x, c.y, bottom], feed);
-        } else {
+        } else if !internal {
             path.line([p_out.x, p_out.y, bottom], feed);
         }
     });

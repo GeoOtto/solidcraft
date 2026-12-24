@@ -18,7 +18,7 @@ use crate::{Region2, ToolpathError};
 
 /// The material left before an operation, in the operation's frame (the setup's WCS, or the work
 /// plane for 3+2).
-pub trait Remaining {
+pub trait Remaining: Sync {
     /// The material in the band of heights `low..=high`, seen along the frame's Z: regions in
     /// the frame's XY plane holding every point of the true material at any height in the band,
     /// widened by `tol` (a superset; it may hold air too). Outside it, the whole band is air.
@@ -29,6 +29,15 @@ pub trait Remaining {
     fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String>;
     /// A height at or above the highest point of the material, if any is left.
     fn top(&self) -> Option<f64>;
+    /// How far above a floor an earlier tool cut flat a section may still show material where
+    /// none is left (mm, not negative): the reader's own excess over the true material on a cut
+    /// floor. Rest roughing at a level reads its band from this far above the level, so a floor
+    /// the operation before cut at the same height is not cleared again in the air; what it may
+    /// leave is a layer no thicker than this, for the finishing that follows. 0, the default,
+    /// reads the band from the level itself.
+    fn floor_skin(&self) -> f64 {
+        0.0
+    }
 }
 
 /// No material left: every section is empty.
