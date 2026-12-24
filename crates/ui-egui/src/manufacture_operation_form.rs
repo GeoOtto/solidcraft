@@ -3742,7 +3742,7 @@ pub(crate) fn read_clear(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut
 /// The clearance and retract boxes: the hover says what each stands over, and a height below it
 /// says so under the box.
 fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
-    use crate::manufacture_clear_heights::{below, hover, unread};
+    use crate::manufacture_clear_heights::{below, hover, unsure};
     use solidcraft_engine::schema::manufacture_toolpath::{StandsHighest, StockRead};
     let clear = form.clear.answer().cloned();
     let over = |retract: bool| clear.as_ref().and_then(|c| if retract { c.retract.as_ref() } else { c.clearance.as_ref() });
@@ -3770,7 +3770,7 @@ fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
         })
     });
     warn(ui, form, &form.retract, true);
-    if let Some((line, why)) = clear.as_ref().and_then(unread) {
+    for (line, why) in clear.as_ref().map(unsure).unwrap_or_default() {
         ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning).on_hover_text(why);
     }
 }

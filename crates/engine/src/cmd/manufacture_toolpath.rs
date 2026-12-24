@@ -5988,16 +5988,18 @@ fn fixtures_of(
     op: &Operation,
     stop: Stop<'_>,
 ) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
-    use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
+    use super::manufacture_fixture_keepout::{fixture_keepout_doubting, wcs_to_operation};
     if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
         return None;
     }
     let to_frame = wcs_to_operation(op)?;
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
-    let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
+    let read = |names: &[String]| -> Vec<(String, Body)> { names.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect() };
+    let design = read(&setup.fixture_bodies);
+    let stock = read(&setup.stock.bodies());
     let stock_box = fixture_stock_box(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| stopped(stop));
+    let keepout = fixture_keepout_doubting(setup, &design, &stock, (folder, stock_box), &to_frame, &|| stopped(stop));
     let (keepout, notes) = keepout.for_operation(setup, op);
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
 }
