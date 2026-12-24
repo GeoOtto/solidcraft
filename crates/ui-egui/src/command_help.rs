@@ -27,6 +27,7 @@ pub const DOCUMENTED: &[&str] = &[
     "assembly.drag_scope",
     "cam.inspect.accessibility",
     "cam.inspect.min_radius",
+    "cam.job.open",
     "cam.job.work_order",
     "cam.operation.chamfer",
     "cam.operation.contour",

@@ -5,6 +5,7 @@
 
 use crate::filing::{is_fixture_program, parse_program_name};
 use crate::job::JobContext;
+use crate::naming::{lettered_op, part_with_letter};
 
 /// A part folder found under the jobs folder: `customer` is the folder it sits in
 /// (`K:\Current Projects\<customer>\<part>`).
@@ -91,64 +92,96 @@ pub struct SetupNames {
     pub left_alone: Vec<(String, String)>,
 }
 
+/// The name a setup starts with for op `op` of `part`: `<part>_OP<op>-1A`, the letter of an op like
+/// OP50.a on the part ([`part_with_letter`]). `None` when the part already ends in a piece's letter.
+pub fn setup_name(part: &str, op: u32, letter: Option<&str>) -> Option<String> {
+    let part = letter.map_or_else(|| Some(part.to_string()), |l| part_with_letter(part, l))?;
+    Some(format!("{part}_OP{op}-1A"))
+}
+
 /// Names the setups (in setup order) from the job's ops: the ops the Work Order plans a machine
-/// for, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order. A setup already set
-/// for an OP number or named from one of the job's ops, and a fixture setup, keeps its name (plan
-/// #201: "never touching a setup that already has an op"); every other setup takes the next op no
-/// setup has claimed, as `<part>_OP<op>-1A`. An op with a letter (OP50.a) can't name a setup, so
-/// once one comes next, that setup and those after it are left to the person: offered OP60, the
-/// setup for OP50.a would be posted as OP60's. Nothing is proposed without a part number.
+/// for, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order, OP50.a after OP50. A
+/// setup already set for an OP number or named from one of the job's ops, and a fixture setup, keeps
+/// its name (plan #201: "never touching a setup that already has an op"); every other setup takes
+/// the next op no setup has claimed ([`setup_name`]). When that op has a letter and the part number
+/// already ends in one, no name can be made, so that setup and those after it are left to the
+/// person: offered OP60, the setup for OP50.a would be posted as OP60's. Nothing is proposed
+/// without a part number.
 pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames {
     let mut out = SetupNames::default();
     let Some(part) = job.part_number.as_deref() else {
         out.left_alone = setups.iter().map(|s| (s.name.clone(), "no part number: open the part from ProShop".to_string())).collect();
         return out;
     };
-    let ops = setup_ops(job);
-    let own_op = |name: &str| -> Option<u32> { parse_program_name(name).name.and_then(|n| n.op.parse::<u32>().ok()).filter(|op| ops.contains(op)) };
-    let claimed: Vec<u32> = setups.iter().filter(|s| !is_fixture_program(&s.name)).filter_map(|s| s.op_number.or_else(|| own_op(&s.name))).collect();
-    let mut free = ops.iter().copied().filter(|op| !claimed.contains(op)).peekable();
-    let named: Vec<String> = setups
-        .iter()
-        .filter(|s| !is_fixture_program(&s.name))
-        .filter_map(|s| parse_program_name(&s.name).name.map(|n| n.op.to_ascii_lowercase()))
-        .collect();
-    // The first op with a letter that no setup is named for yet.
-    let lettered = job
-        .ops
-        .iter()
-        .filter(|o| o.names_a_setup() && !named.contains(&o.number().to_ascii_lowercase()))
-        .map(|o| (o.op, o.number()))
-        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase())));
-    for s in setups {
+    let ops = job_ops(job);
+    let shown = |op: &Op| match &op.1 {
+        Some(l) => format!("OP{}.{l}", op.0),
+        None => format!("OP{}", op.0),
+    };
+    let owned: Vec<Option<Op>> = setups.iter().map(|s| if is_fixture_program(&s.name) { None } else { own_op(job, &ops, s) }).collect();
+    let mut free = ops.iter().filter(|op| !owned.iter().flatten().any(|o| o == *op)).peekable();
+    for (s, own) in setups.iter().zip(&owned) {
         let name = &s.name;
+        let mut leave = |why: String| out.left_alone.push((name.clone(), why));
         if is_fixture_program(name) {
-            out.left_alone.push((name.clone(), "a fixture program".to_string()));
-        } else if let Some(op) = s.op_number {
-            out.left_alone.push((name.clone(), format!("already set for OP{op}")));
-        } else if let Some(op) = own_op(name) {
-            out.left_alone.push((name.clone(), format!("already named for OP{op}")));
-        } else if let Some(op) = parse_program_name(name).name.map(|n| n.op).filter(|op| job.ops.iter().any(|o| o.is_lettered_op(op))) {
-            out.left_alone.push((name.clone(), format!("already named for OP{op}")));
-        } else if let Some((_, op)) = lettered.as_ref().filter(|(n, _)| free.peek().is_none_or(|next| n < next)) {
-            out.left_alone.push((name.clone(), format!("OP{op} comes next, and an op with a letter can't name a setup yet: name this one by hand")));
-        } else if let Some(op) = free.next() {
-            out.renames.push(Rename { setup_id: s.id.clone(), from: name.clone(), to: format!("{part}_OP{op}-1A"), op });
+            leave("a fixture program".to_string());
+        } else if let Some(op) = own {
+            let how = if s.op_number.is_some() { "set" } else { "named" };
+            leave(format!("already {how} for {}", shown(op)));
+        } else if let Some(&next) = free.peek() {
+            match setup_name(part, next.0, next.1.as_deref()) {
+                Some(to) => {
+                    free.next();
+                    out.renames.push(Rename { setup_id: s.id.clone(), from: name.clone(), to, op: next.0 });
+                }
+                None => leave(format!("{} comes next, and {part} already ends in a letter: name this one by hand", shown(next))),
+            }
         } else {
-            out.left_alone.push((name.clone(), "no op left for it on the Work Order".to_string()));
+            leave("no op left for it on the Work Order".to_string());
         }
     }
     out
 }
 
-/// The whole-number ops of the job that a setup is made or named for, in op order: the ones it
-/// plans a machine for, and a dovetail op on any resource.
-fn setup_ops(job: &JobContext) -> Vec<u32> {
-    let mut ops: Vec<u32> = job.machines.iter().filter_map(|m| m.op).collect();
-    ops.extend(job.op_names.iter().filter(|o| is_dovetail(&o.name)).map(|o| o.op));
-    ops.sort_unstable();
+/// An op as its number and the letter as the shop writes it.
+type Op = (u32, Option<String>);
+
+/// The ops of the job that a setup is made or named for, in op order, OP50.a after OP50: the ones
+/// it plans a machine for, and a dovetail op on any resource.
+fn job_ops(job: &JobContext) -> Vec<Op> {
+    let mut ops: Vec<Op> = job.machines.iter().filter_map(|m| m.op).map(|op| (op, None)).collect();
+    ops.extend(job.op_names.iter().filter(|o| is_dovetail(&o.name)).map(|o| (o.op, None)));
+    ops.extend(job.ops.iter().filter(|o| o.is_lettered_setup_op()).map(|o| (o.op, o.letter.clone())));
+    ops.sort_by_key(|(op, l)| (*op, l.as_deref().map(str::to_ascii_lowercase)));
     ops.dedup();
     ops
+}
+
+/// Which of the job's `ops` a setup is for already, from its set OP number and its name.
+fn own_op(job: &JobContext, ops: &[Op], s: &SetupNow) -> Option<Op> {
+    if let Some(o) = lettered_op(job, &s.name, s.op_number) {
+        return Some((o.op, o.letter.clone()));
+    }
+    let named = || parse_program_name(&s.name).name.and_then(|n| n.op.parse::<u32>().ok()).filter(|n| ops.iter().any(|(op, _)| op == n));
+    let op = s.op_number.or_else(named)?;
+    // Set for OP50 on a Work Order with only OP50.a: it is that one's.
+    let plain = (op, None);
+    if ops.contains(&plain) { Some(plain) } else { ops.iter().find(|(n, _)| *n == op).cloned().or(Some(plain)) }
+}
+
+/// The piece of the job a setup cuts: the letter of its op in lower case (`a` for OP50.a, and for
+/// `P.a_OP60-1A` too when the job has no OP60.a). `None` for the part itself.
+pub fn setup_piece(job: &JobContext, s: &SetupNow) -> Option<String> {
+    if let Some((_, Some(letter))) = own_op(job, &job_ops(job), s) {
+        return Some(letter.to_ascii_lowercase());
+    }
+    let name = parse_program_name(&s.name).name?;
+    let on_op = name.op.rsplit_once('.').map(|(_, letter)| letter);
+    let on_part = || {
+        let (_, letter) = name.part.rsplit_once('.').filter(|(_, l)| l.bytes().all(|c| c.is_ascii_alphabetic()))?;
+        part_with_letter(job.part_number.as_deref()?, letter).filter(|p| p.eq_ignore_ascii_case(&name.part)).map(|_| letter)
+    };
+    on_op.or_else(on_part).map(str::to_ascii_lowercase)
 }
 
 /// An op of the job that has no setup yet, for Make Setups.
@@ -157,80 +190,63 @@ pub struct PlannedSetup {
     /// The op as the shop writes it: `50`, or `50.a`.
     pub number: String,
     pub op: u32,
+    /// The op's letter in lower case: it cuts a separate piece ([`setup_piece`]), so no setup of
+    /// another piece comes before it.
+    pub piece: Option<String>,
     pub description: Option<String>,
     /// The machine or group of machines the Work Order plans, as written.
     pub resource: Option<String>,
-    /// The name its setup gets, `<part>_OP<op>-1A`; none for an op with a letter.
+    /// The name its setup gets ([`setup_name`]).
     pub name: Option<String>,
     /// Why no setup can be made for it here.
     pub hold: Option<PlannedHold>,
-    /// An op with a letter that comes first and has no setup yet. The setup can be made, but its
-    /// stock would not have that op's cuts.
-    pub after: Option<String>,
 }
 
 /// Why an op's setup has to be made by hand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlannedHold {
-    /// An op with a letter can't name a setup yet.
+    /// An op with a letter, on a part number that ends in one already: no name can be made.
     Lettered,
-    /// It comes before this setup, whose stock would not start from the new one.
+    /// It comes before this setup of its piece, whose stock would not start from the new one.
     Before(String),
     /// This setup has no op number, and by Name Setups' order it is this op's.
     Unnamed(String),
 }
 
 /// The job's ops that have no setup yet, in op order, by the rules Name Setups has: the ops a
-/// machine is planned for or that are a dovetail op, named `<part>_OP<op>-1A`. Fixture setups are
+/// machine is planned for or that are a dovetail op, named by [`setup_name`]. Fixture setups are
 /// passed over. Empty without a part number.
 pub fn planned_setups(job: &JobContext, setups: &[SetupNow]) -> Vec<PlannedSetup> {
     let Some(part) = job.part_number.as_deref() else { return Vec::new() };
-    let setups: Vec<&SetupNow> = setups.iter().filter(|s| !is_fixture_program(&s.name)).collect();
-    // The op a setup's name gives, as written: `50`, or `50.a`.
-    let written = |s: &SetupNow| parse_program_name(&s.name).name.map(|n| n.op);
-    let op_of = |s: &SetupNow| s.op_number.or_else(|| crate::op_number_in(&s.name));
-    let last = setups.iter().filter_map(|s| op_of(s).map(|op| (op, &s.name))).max_by_key(|(op, _)| *op);
-    let unnamed = propose_setup_names(job, &setups.iter().map(|s| (*s).clone()).collect::<Vec<_>>()).renames;
-    let place = |op: u32| {
-        if let Some((_, name)) = last.filter(|(at, _)| op < *at) {
-            return Some(PlannedHold::Before(name.clone()));
-        }
-        unnamed.iter().find(|r| r.op == op).map(|r| PlannedHold::Unnamed(r.from.clone()))
-    };
-    let mut out: Vec<PlannedSetup> = setup_ops(job)
-        .into_iter()
-        .filter(|op| !setups.iter().any(|s| op_of(s) == Some(*op) && written(s).is_none_or(|w| w.parse::<u32>().is_ok())))
-        .map(|op| PlannedSetup {
-            number: op.to_string(),
-            op,
-            description: job.op_names.iter().find(|o| o.op == op).map(|o| o.name.clone()),
-            resource: job.planned_machine(Some(op)).map(str::to_string),
-            name: Some(format!("{part}_OP{op}-1A")),
-            hold: place(op),
-            after: None,
+    let setups: Vec<SetupNow> = setups.iter().filter(|s| !is_fixture_program(&s.name)).cloned().collect();
+    let ops = job_ops(job);
+    // Each setup's piece and op number, one the job doesn't have too.
+    let there: Vec<(Option<String>, Option<u32>, &str)> =
+        setups.iter().map(|s| (setup_piece(job, s), s.op_number.or_else(|| crate::op_number_in(&s.name)), s.name.as_str())).collect();
+    let unnamed = propose_setup_names(job, &setups).renames;
+    ops.iter()
+        .map(|(op, letter)| (*op, letter.as_deref(), letter.as_deref().map(str::to_ascii_lowercase)))
+        .filter(|(op, _, piece)| !there.iter().any(|(p, at, _)| p == piece && *at == Some(*op)))
+        .map(|(op, letter, piece)| {
+            let name = setup_name(part, op, letter);
+            let last = there.iter().filter(|(p, ..)| *p == piece).filter_map(|(_, at, name)| Some(((*at)?, *name))).max_by_key(|(at, _)| *at);
+            let hold = match (&name, last) {
+                (None, _) => Some(PlannedHold::Lettered),
+                (_, Some((at, setup))) if op < at => Some(PlannedHold::Before(setup.to_string())),
+                (Some(name), _) => unnamed.iter().find(|r| r.to == *name).map(|r| PlannedHold::Unnamed(r.from.clone())),
+            };
+            let lettered = letter.and_then(|l| job.ops.iter().find(|o| o.op == op && o.letter.as_deref() == Some(l)));
+            let (number, description, resource) = match lettered {
+                Some(o) => (o.number(), o.description.clone(), o.resource.clone()),
+                None => (
+                    op.to_string(),
+                    job.op_names.iter().find(|o| o.op == op).map(|o| o.name.clone()),
+                    job.planned_machine(Some(op)).map(str::to_string),
+                ),
+            };
+            PlannedSetup { number, op, piece, description, resource, name, hold }
         })
-        .collect();
-    out.extend(job.ops.iter().filter(|o| o.names_a_setup() && !setups.iter().any(|s| written(s).is_some_and(|w| o.is_lettered_op(&w)))).map(|o| {
-        PlannedSetup {
-            number: o.number(),
-            op: o.op,
-            description: o.description.clone(),
-            resource: o.resource.clone(),
-            name: None,
-            hold: Some(PlannedHold::Lettered),
-            after: None,
-        }
-    }));
-    out.sort_by(|a, b| a.op.cmp(&b.op).then_with(|| a.number.to_ascii_lowercase().cmp(&b.number.to_ascii_lowercase())));
-    let mut letter: Option<String> = None;
-    for row in &mut out {
-        if row.hold == Some(PlannedHold::Lettered) {
-            letter = Some(row.number.clone());
-        } else if row.hold.is_none() {
-            row.after.clone_from(&letter);
-        }
-    }
-    out
+        .collect()
 }
 
 /// "DT" as a word, or "dovetail", in an op's description.

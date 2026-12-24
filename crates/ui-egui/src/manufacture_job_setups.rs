@@ -3,10 +3,14 @@
 //! stock each would start with; OK makes the checked ones in one step (George, 2026-12-24).
 //!
 //! Each starts as New Setup starts it ([`manufacture_window::job_setup_starts`]), so the two never
-//! drift apart: the design's first setup takes ProShop's stock size when there is one sure size,
-//! and every later one what the setup before it leaves. A machine is filled in only when it is
+//! drift apart: the part's first setup takes ProShop's stock size when there is one sure size,
+//! and every later one what the setup before it leaves. An op with a letter (OP50.a) cuts a
+//! separate piece, so it follows only that piece's setups, and starts unchecked: this design may
+//! not hold that piece. A machine is filled in only when it is
 //! exactly the planned one, and can be changed in the list. When the job or the design changes
 //! while the list is open it is read again, and OK never makes what the list didn't show.
+
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_output::JobContext;
@@ -27,16 +31,39 @@ pub(crate) struct MakeSetups {
     /// The machines to pick from, `(id, name)`.
     machines: Vec<(String, String)>,
     /// What the part's first setup starts with; none when it has setups already.
-    first: Option<SetupForm>,
+    first: Option<Start>,
+    /// The same for the first setup of a separate piece; none when no op here needs it.
+    piece: Option<Start>,
     /// What a later setup starts with.
     next: SetupForm,
     /// The job and the design it was read from.
     job: JobContext,
     revision: u64,
-    /// The first setup's stock in words, and what it was worked out from: it reads the part's size.
-    first_stock: (Value, (String, String)),
     /// It changed while it was open.
     pub(crate) changed: bool,
+}
+
+/// What a first setup starts with, and its stock in words.
+#[derive(Clone, Debug)]
+struct Start {
+    form: SetupForm,
+    /// The words and their hover, kept with what they were worked out from: that reads the part's
+    /// size.
+    words: (Value, (String, String)),
+}
+
+impl Start {
+    fn new(form: SetupForm) -> Self {
+        Self { form, words: Default::default() }
+    }
+
+    /// Works the words out again when the design, the form's `params` or ProShop's answer changed.
+    fn refresh(&mut self, app: &SolveApp, params: &Value) {
+        let from = json!([app.session.doc_revision(), self.form.stock.proshop.key(), params]);
+        if self.words.0 != from {
+            self.words = (from, manufacture_window::start_stock_words(app, &self.form, params));
+        }
+    }
 }
 
 /// What the person set in one row.
@@ -63,34 +90,30 @@ fn read(app: &mut SolveApp) -> Result<MakeSetups, String> {
     manufacture_window::in_shop_unit(app, |app| {
         let resources = manufacture_window::shop_defaults(app).map(|d| d.machine_resources).unwrap_or_default();
         let shown = app.run(PREVIEW, json!({ "machine_resources": resources }))?;
-        let (first, next) = manufacture_window::job_setup_starts(app, &part_setups(&shown));
-        let rows = shown["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|r| Row {
-                // One that would miss an earlier op's cuts waits for the person to check it.
-                make: r["hold"].is_null() && r["after"].is_null(),
-                machine: r["machine"].as_str().unwrap_or_default().to_string(),
-            })
+        let listed = || shown["rows"].as_array().into_iter().flatten();
+        let part: Vec<&str> = shown["setups"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let (first, next) = manufacture_window::job_setup_starts(app, &part);
+        let piece = if listed().any(|r| r["hold"].is_null() && starts_piece(r)) { manufacture_window::job_setup_starts(app, &[]).0 } else { None };
+        let rows = listed()
+            .map(|r| Row { make: r["hold"].is_null() && !starts_piece(r), machine: r["machine"].as_str().unwrap_or_default().to_string() })
             .collect();
         Ok(MakeSetups {
-            shown,
             rows,
             machines: next.machines.clone(),
-            first,
+            first: first.map(Start::new),
+            piece: piece.map(Start::new),
+            shown,
             next,
             job: app.session.cam_job.clone(),
             revision: app.session.doc_revision(),
-            first_stock: Default::default(),
             changed: false,
         })
     })
 }
 
-/// The ids of the setups the part has already, in a preview.
-fn part_setups(shown: &Value) -> Vec<&str> {
-    shown["setups"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+/// Whether a row's op is of a separate piece that has no setup yet.
+fn starts_piece(r: &Value) -> bool {
+    !r["piece"].is_null() && r["before"].is_null()
 }
 
 impl MakeSetups {
@@ -107,8 +130,10 @@ impl MakeSetups {
     /// The command's parameters, or why the setups can't be started.
     fn params(&self, app: &SolveApp) -> Result<Value, String> {
         let mut p = json!({ "setups": self.picks(), "next": manufacture_window::setup_params(&app.session.doc, &self.next)? });
-        if let Some(first) = &self.first {
-            p["first"] = manufacture_window::setup_params(&app.session.doc, first)?;
+        for (key, start) in [("first", &self.first), ("piece_first", &self.piece)] {
+            if let Some(start) = start {
+                p[key] = manufacture_window::setup_params(&app.session.doc, &start.form)?;
+            }
         }
         Ok(p)
     }
@@ -160,11 +185,12 @@ pub(crate) fn make(app: &mut SolveApp, mut list: MakeSetups) {
 /// Why a row can't be checked, or what to know before it is.
 fn row_note(r: &Value) -> Option<String> {
     let setup = r["hold_setup"].as_str().unwrap_or_default();
+    let op = r["number"].as_str().unwrap_or_default();
     match r["hold"].as_str() {
-        Some("lettered") => Some(tr!("manufacture.job.setup_lettered").to_string()),
+        Some("lettered") => Some(tr!("manufacture.job.setup_lettered", op = op).to_string()),
         Some("before") => Some(tr!("manufacture.job.setup_before", setup = setup).to_string()),
         Some(_) => Some(tr!("manufacture.job.setup_unnamed", setup = setup).to_string()),
-        None => r["after"].as_str().map(|op| tr!("manufacture.job.setup_after", op = op).to_string()),
+        None => starts_piece(r).then(|| tr!("manufacture.job.setup_piece", op = op).to_string()),
     }
 }
 
@@ -182,33 +208,39 @@ fn machine_note(r: &Value) -> String {
 }
 
 /// The stock each checked row starts with, and its hover; blank for a row that isn't checked.
-/// `first` is what the design's first setup is sent with; its words are kept until that changes.
-fn stocks(app: &SolveApp, list: &mut MakeSetups, first: Option<&Value>) -> Vec<(String, String)> {
-    if let (Some(form), Some(params)) = (&list.first, first) {
-        let from = json!([app.session.doc_revision(), form.stock.proshop.key(), params]);
-        if list.first_stock.0 != from {
-            list.first_stock = (from, manufacture_window::start_stock_words(app, form, params));
+/// `params` is what the command is sent.
+fn stocks(app: &SolveApp, list: &mut MakeSetups, params: &Value) -> Vec<(String, String)> {
+    for (key, start) in [("first", &mut list.first), ("piece_first", &mut list.piece)] {
+        if let Some(start) = start {
+            start.refresh(app, &params[key]);
         }
     }
     let list = &*list;
-    let mut before: Option<String> = list.first.is_none().then(|| {
-        let last = part_setups(&list.shown).last().and_then(|id| app.session.doc.manufacture.setups.iter().find(|s| s.id == **id));
-        last.map(|s| s.op_number.map_or_else(|| s.name.clone(), |n| tr!("ui.cam.setup_op", n = &n.to_string()).to_string())).unwrap_or_default()
-    });
+    // The last checked op of each piece so far.
+    let mut before: BTreeMap<&str, String> = BTreeMap::new();
     list.listed()
         .map(|(r, row)| {
             if !row.make || !r["hold"].is_null() {
                 return Default::default();
             }
-            let this = tr!("ui.cam.setup_op", n = r["number"].as_str().unwrap_or_default()).to_string();
-            let words = match &before {
-                Some(op) => (tr!("manufacture.job.stock_left_by", op = op).to_string(), String::new()),
-                None => list.first_stock.1.clone(),
+            let piece = r["piece"].as_str().unwrap_or_default();
+            let there = || app.session.doc.manufacture.setups.iter().find(|s| r["before"] == *s.id).map(|s| setup_words(s.op_number, piece, &s.name));
+            let first = if piece.is_empty() { &list.first } else { &list.piece };
+            let words = match before.get(piece).cloned().or_else(there) {
+                Some(op) => (tr!("manufacture.job.stock_left_by", op = &op).to_string(), String::new()),
+                None => first.as_ref().map(|start| start.words.1.clone()).unwrap_or_default(),
             };
-            before = Some(this);
+            before.insert(piece, tr!("ui.cam.setup_op", n = r["number"].as_str().unwrap_or_default()).to_string());
             words
         })
         .collect()
+}
+
+/// A setup there already, as its op (`OP 50`, `OP 50.a`), or its name when it has no op number.
+fn setup_words(op: Option<u32>, piece: &str, name: &str) -> String {
+    let Some(op) = op else { return name.to_string() };
+    let number = if piece.is_empty() { op.to_string() } else { format!("{op}.{piece}") };
+    tr!("ui.cam.setup_op", n = &number).to_string()
 }
 
 /// Draws the list, while it is open.
@@ -217,11 +249,14 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let ready = manufacture_window::in_shop_unit(app, |app| {
         let other = read_again(app, &mut list)?;
         if let Some(first) = &mut list.first {
-            manufacture_window::settle_start(app, ctx, first);
+            manufacture_window::settle_start(app, ctx, &mut first.form);
+        }
+        if let Some(piece) = &mut list.piece {
+            manufacture_window::settle_piece_start(app, ctx, &mut piece.form);
         }
         manufacture_window::settle_start(app, ctx, &mut list.next);
         let params = list.params(app)?;
-        Ok::<_, String>((other, stocks(app, &mut list, params.get("first"))))
+        Ok::<_, String>((other, stocks(app, &mut list, &params)))
     });
     // Nothing left to make: the job or the setups changed so that every op has its setup.
     let (other, stocks, error) = match ready {

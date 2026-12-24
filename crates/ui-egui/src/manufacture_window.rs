@@ -655,8 +655,7 @@ pub(crate) fn open_setup_form(app: &SolveApp) -> Option<SetupForm> {
 /// What an open setup form fills in by itself while it is drawn: the shop's material the part's
 /// text names, and for the design's first setup ProShop's stock, when it has one sure size.
 pub(crate) fn settle_start(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
-    crate::manufacture_material::refresh(app, Some(ctx), &mut f.material);
-    f.material.follow_text();
+    settle_piece_start(app, ctx, f);
     if !f.place.earlier.is_empty() {
         return;
     }
@@ -665,6 +664,13 @@ pub(crate) fn settle_start(app: &SolveApp, ctx: &egui::Context, f: &mut SetupFor
         f.stock.kind = crate::manufacture_stock::index_of(t);
     }
     follow_stock_sizes(app, f);
+}
+
+/// The same for the first setup of a separate piece of the job (OP50.a): ProShop's stock size is
+/// the part's own, so its stock is the size around it.
+pub(crate) fn settle_piece_start(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
+    crate::manufacture_material::refresh(app, Some(ctx), &mut f.material);
+    f.material.follow_text();
 }
 
 /// The stock a new setup's form starts with (`params`, its [`setup_params`]), in a few words, and
@@ -925,6 +931,8 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if w.live_on
         && w.generating.is_none()
+        // The open form's own toolpath first: the two made at once are both slower.
+        && !w.live.generating()
         && fixture_files_ready(&app.session)
         && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time))
     {

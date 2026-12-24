@@ -17,6 +17,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
 
 use super::manufacture::{body_box_in_wcs, from_wcs, stock_box, to_wcs};
+use super::manufacture_true_shape as true_shape;
 use crate::Session;
 
 /// What a setup's picks are resolved against: the setup as it stands (or as the form would make
@@ -117,7 +118,7 @@ fn wcs_vector(w: &Wcs, v: [f64; 3]) -> [f64; 3] {
 
 fn plane_of(b: &ModelBody, name: &str) -> Result<([f64; 3], [f64; 3]), String> {
     let i = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name).ok_or_else(|| format!("no face {name:?} on body {:?}", b.name))?;
-    match solidcraft_kernel::face_surface(&b.body, i) {
+    match true_shape::direction_surface(&b.body, i)? {
         Some(FaceSurface::Plane { normal, point }) => Ok((arr(point), arr(normal.vec()))),
         _ => Err("pick a flat face: a curved face does not pin zero".into()),
     }
@@ -140,7 +141,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
         ZeroGeometry::Edge { name } => {
             let i = edge(name).ok_or_else(|| format!("no edge {name:?} on body {:?}", b.name))?;
             // The edge's own exact curve, never points sampled along it.
-            let exact = b.body.edge_exact(i).ok_or_else(|| "the edge could not be read".to_string())?;
+            let exact = true_shape::direction_edge(&b.body, i)?;
             if !matches!(exact.curve, Curve::Line { .. }) {
                 return Err("pick a straight edge, or pick a round edge as an axis or its centre".into());
             }
@@ -151,7 +152,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
         }
         ZeroGeometry::Axis { name } => {
             if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
-                return match solidcraft_kernel::face_surface(&b.body, i) {
+                return match true_shape::face_surface(&b.body, i) {
                     Some(FaceSurface::Cylinder { origin, axis, .. }) => Ok(ZeroRule::Line { point: arr(origin), direction: arr(axis.vec()) }),
                     Some(FaceSurface::Cone { apex, axis, .. }) => Ok(ZeroRule::Line { point: arr(apex), direction: arr(axis.vec()) }),
                     _ => Err("that face has no axis: pick the wall of a bore, boss or dowel".into()),
@@ -159,7 +160,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             }
             let i = edge(name).ok_or_else(|| format!("no face or edge {name:?} on body {:?}", b.name))?;
             let circle =
-                solidcraft_kernel::edge_circle(&b.body, i).ok_or_else(|| "that edge is not round: an axis is taken from a round edge".to_string())?;
+                true_shape::edge_circle(&b.body, i).ok_or_else(|| "that edge is not round: an axis is taken from a round edge".to_string())?;
             Ok(ZeroRule::Line { point: arr(circle.center), direction: arr(circle.axis.vec()) })
         }
         ZeroGeometry::Point { name } => {
@@ -190,7 +191,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
 /// The center of the round edge named `name` on `b`; `None` when that name is no round edge's.
 pub(super) fn round_edge_center(b: &ModelBody, name: &str) -> Option<[f64; 3]> {
     let i = solidcraft_doc::naming::edge_names(b).iter().position(|n| n == name)?;
-    solidcraft_kernel::edge_circle(&b.body, i).map(|c| arr(c.center))
+    true_shape::edge_circle(&b.body, i).map(|c| arr(c.center))
 }
 
 /// A spot clicked on face `face` of `b`, while it still lies on that face: measured to the
@@ -679,7 +680,7 @@ pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Re
     let geometry = match clicked {
         Clicked::Face { index, .. } => {
             let name = solidcraft_doc::naming::face_names(b).get(index).cloned().ok_or("that face has no name to keep the pick by")?;
-            match solidcraft_kernel::face_surface(&b.body, index) {
+            match true_shape::direction_surface(&b.body, index)? {
                 Some(FaceSurface::Plane { .. }) => ZeroGeometry::Face { name },
                 Some(FaceSurface::Cylinder { .. } | FaceSurface::Cone { .. }) => ZeroGeometry::Axis { name },
                 _ => return Err("pick a flat face, or the wall of a bore or boss for its axis".into()),
@@ -687,9 +688,9 @@ pub fn clicked(st: &ModelState, clicked: super::manufacture_pick::Clicked) -> Re
         }
         Clicked::Edge { index, .. } => {
             let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the pick by")?;
-            if b.body.edge_exact(index).is_some_and(|e| matches!(e.curve, Curve::Line { .. })) {
+            if matches!(true_shape::direction_edge(&b.body, index)?.curve, Curve::Line { .. }) {
                 ZeroGeometry::Edge { name }
-            } else if solidcraft_kernel::edge_circle(&b.body, index).is_some() {
+            } else if true_shape::edge_circle(&b.body, index).is_some() {
                 ZeroGeometry::Point { name }
             } else {
                 return Err("pick a straight edge, or a round edge for its center".into());
@@ -727,10 +728,10 @@ pub fn spot(st: &ModelState, clicked: super::manufacture_pick::Clicked, at: [f64
         }
         Clicked::Edge { index, near, .. } => {
             let name = solidcraft_doc::naming::edge_names(b).get(index).cloned().ok_or("that edge has no name to keep the spot by")?;
-            if solidcraft_kernel::edge_circle(&b.body, index).is_some() {
+            if true_shape::edge_circle(&b.body, index).is_some() {
                 ZeroGeometry::Point { name }
             } else {
-                let exact = b.body.edge_exact(index).ok_or("the edge could not be read")?;
+                let exact = true_shape::edge_exact(&b.body, index).ok_or("the edge could not be read")?;
                 let c = solidcraft_kernel::record_curve(exact.parameters()).map_err(|_| "the edge could not be read".to_string())?;
                 let [t0, t1] = exact.interval;
                 let (Some(p), Some(q)) = (c.point(t0), c.point(t1)) else { return Err("the edge could not be read".into()) };
@@ -885,7 +886,7 @@ pub fn read(s: &Session, params: &serde_json::Value, picks: &[ZeroPick]) -> Resu
     })
 }
 
-/// The finding that holds Post for a setup whose zero picks no longer give its stored zero
+/// The finding Post says in red for a setup whose zero picks no longer give its stored zero
 /// ([`check_setup`]), placed at the origin of the toolpath it joins; `None` while the
 /// picks hold or the setup has none. Generate adds it to every toolpath of the setup it hands
 /// out, and Post must ask again itself before it writes a program: a kept toolpath says nothing

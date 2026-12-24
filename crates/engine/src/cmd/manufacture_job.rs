@@ -255,7 +255,8 @@ fn names_possible(s: &Session) -> std::result::Result<(), String> {
     if s.cam_job.part_number.is_none() {
         return Err("Open this part from ProShop to name its setups from the Work Order's ops.".to_string());
     }
-    if s.cam_job.machines.iter().all(|m| m.op.is_none()) && s.cam_job.op_names.is_empty() {
+    let job = &s.cam_job;
+    if job.machines.iter().all(|m| m.op.is_none()) && job.op_names.is_empty() && !job.ops.iter().any(|o| o.is_lettered_setup_op()) {
         return Err("The Work Order sent no ops to name the setups from.".to_string());
     }
     if s.doc.manufacture.setups.is_empty() {
@@ -302,10 +303,11 @@ fn planned(s: &Session) -> Vec<job_open::PlannedSetup> {
     job_open::planned_setups(&s.cam_job, &setups_now(&s.doc.manufacture))
 }
 
-/// The ids of the setups that cut the part, in the design's order. A setup that cuts soft jaws or
-/// another fixture leaves no stock for the part's next op.
-fn part_setups(s: &Session) -> impl Iterator<Item = &str> {
-    s.doc.manufacture.setups.iter().filter(|x| !is_fixture_program(&x.name)).map(|x| x.id.as_str())
+/// The ids of the setups that cut the part itself (`None`) or one separate piece of the job, in
+/// the design's order. A setup that cuts soft jaws or another fixture leaves no stock for either.
+fn piece_setups(s: &Session, piece: Option<&str>) -> Vec<String> {
+    let cuts = |x: &SetupNow| !is_fixture_program(&x.name) && job_open::setup_piece(&s.cam_job, x).as_deref() == piece;
+    setups_now(&s.doc.manufacture).into_iter().filter(cuts).map(|x| x.id).collect()
 }
 
 fn from_job_possible(s: &Session) -> std::result::Result<(), String> {
@@ -337,8 +339,10 @@ fn from_job_preview(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(PlannedHold::Unnamed(setup)) => (Some("unnamed"), Some(setup)),
             };
             JobSetupRow {
+                before: piece_setups(s, row.piece.as_deref()).pop(),
                 number: row.number,
                 op: row.op,
+                piece: row.piece,
                 description: row.description,
                 resource: row.resource,
                 name: row.name,
@@ -346,11 +350,10 @@ fn from_job_preview(s: &mut Session, p: &Value) -> Result<Value> {
                 same_machines,
                 hold: hold.map(str::to_string),
                 hold_setup,
-                after: row.after,
             }
         })
         .collect();
-    let setups = part_setups(s).map(str::to_string).collect();
+    let setups = piece_setups(s, None);
     serde_json::to_value(JobSetupsPreview { rows, setups }).map_err(|e| bad(CMD, e.to_string()))
 }
 
@@ -361,26 +364,30 @@ fn from_job(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "nothing to make: give the setups cam.setups.from_job.preview showed"));
     }
     let now = planned(s);
+    let is = |row: &job_open::PlannedSetup, pick: &JobSetupPick| row.op == pick.op && row.hold.is_none() && row.name.as_ref() == Some(&pick.name);
     for (i, pick) in r.setups.iter().enumerate() {
-        let shown = now.iter().any(|row| row.op == pick.op && row.hold.is_none() && row.name.as_ref() == Some(&pick.name));
-        if !shown || r.setups.iter().take(i).any(|x| x.op == pick.op) {
+        if !now.iter().any(|row| is(row, pick)) || r.setups.iter().take(i).any(|x| x.name == pick.name) {
             return Err(bad(CMD, "the setups or the job changed since the list was shown: look at it again"));
         }
     }
-    let mut picks = r.setups;
-    picks.sort_by_key(|x| x.op);
-    let mut made = Vec::with_capacity(picks.len());
-    for pick in picks {
-        let before = part_setups(s).last().map(str::to_string);
-        let start = if before.is_none() { &r.first } else { &r.next };
+    let mut made = Vec::with_capacity(r.setups.len());
+    // In the list's order, OP50.a after OP50.
+    for row in &now {
+        let Some(pick) = r.setups.iter().find(|pick| is(row, pick)) else { continue };
+        let before = piece_setups(s, row.piece.as_deref()).pop();
+        let start = match (&before, &row.piece) {
+            (Some(_), _) => &r.next,
+            (None, None) => &r.first,
+            (None, Some(_)) => &r.piece_first,
+        };
         let mut params = match start {
             None => serde_json::Map::new(),
             Some(Value::Object(m)) => m.clone(),
-            Some(_) => return Err(bad(CMD, "`first` and `next` are objects, as cam.setup.create takes them")),
+            Some(_) => return Err(bad(CMD, "`first`, `piece_first` and `next` are objects, as cam.setup.create takes them")),
         };
-        params.insert("name".into(), pick.name.into());
+        params.insert("name".into(), pick.name.as_str().into());
         params.insert("op_number".into(), pick.op.into());
-        params.insert("machine".into(), pick.machine.into());
+        params.insert("machine".into(), pick.machine.as_str().into());
         if let Some(before) = before {
             params.remove("stock_around");
             params.remove("stock_fixed");

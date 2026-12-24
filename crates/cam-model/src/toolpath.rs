@@ -176,6 +176,10 @@ pub enum FindingKind {
         #[serde(default)]
         lengths: Vec<f64>,
     },
+    /// The step-down typed (or saved) cuts `cut` (mm) deep at a time, and the tool has only
+    /// `flutes` (mm) of flute: the shank meets the material above them. It is cut as typed. `at`
+    /// is where the operation starts cutting (George, 2026-12-23).
+    DeeperThanFlutes { cut: f64, flutes: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -351,6 +355,7 @@ impl FindingKind {
             | Self::UnroughedStock { .. }
             | Self::DrillsIntoFixture { .. }
             | Self::HoleNotOpen { .. }
+            | Self::DeeperThanFlutes { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
             | Self::Other => true,
@@ -414,7 +419,8 @@ pub mod comp_notes {
     pub const TIGHT_CORNER: &str = "This loop can't be offset by the tool radius for Control comp (a corner tighter than the tool): it is cut without comp (no G41/G42), as Computer";
     pub const OPEN_CHAIN: &str =
         "Cutter comp isn't built for edges cut from end to end (Open chain) yet: they are cut without comp (no G41/G42), as Computer";
-    pub(super) const ALL: [&str; 7] = [NO_ROOM, ON_EDGE, LIFTED, NOT_BUILT, CHAMFER_CONTROL, TIGHT_CORNER, OPEN_CHAIN];
+    pub const CONE: &str = "Cutter comp at the control can't size a cone: this one is cut without comp (no G41/G42), as Computer";
+    pub(super) const ALL: [&str; 8] = [NO_ROOM, ON_EDGE, LIFTED, NOT_BUILT, CHAMFER_CONTROL, TIGHT_CORNER, OPEN_CHAIN, CONE];
 }
 
 /// Whether the strategy says it left cutter compensation off somewhere in this toolpath

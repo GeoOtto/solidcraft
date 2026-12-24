@@ -124,23 +124,26 @@ pub struct JobSetupRow {
     /// The op as the shop writes it: `50`, or `50.a`.
     pub number: String,
     pub op: u32,
+    /// The op's letter in lower case, when it has one: it cuts a separate piece of the job.
+    pub piece: Option<String>,
     pub description: Option<String>,
     /// The machine or group of machines the Work Order plans, as written.
     pub resource: Option<String>,
-    /// The name its setup gets, `<part>_OP<op>-1A`; none for an op with a letter.
+    /// The name its setup gets, `<part>_OP<op>-1A`, an op's letter on the part. None for an op
+    /// with a letter on a part number that already ends in one.
     pub name: Option<String>,
     /// The machine that is exactly the planned one; none when no machine is, or several are.
     pub machine: Option<String>,
     /// The names of the machines that are all the planned one, when several are.
     pub same_machines: Vec<String>,
-    /// Why no setup can be made for it here: `lettered` (an op with a letter can't name a setup
-    /// yet), `before` (it comes before the setup `hold_setup`) or `unnamed` (the setup
+    /// Why no setup can be made for it here: `lettered` (no name can be made, as `name` says),
+    /// `before` (it comes before the setup `hold_setup` of its piece) or `unnamed` (the setup
     /// `hold_setup` has no op number, and by the job's order it is this op's).
     pub hold: Option<String>,
     pub hold_setup: Option<String>,
-    /// An op with a letter that comes first and has no setup yet: the setup can be made, but its
-    /// stock would not have that op's cuts.
-    pub after: Option<String>,
+    /// The setup there now, by id, that leaves its stock: the last one of its piece, fixture
+    /// setups (soft jaws) left out. None: this would be its piece's first.
+    pub before: Option<String>,
 }
 
 /// The result of `cam.setups.from_job.preview`.
@@ -148,8 +151,8 @@ pub struct JobSetupRow {
 pub struct JobSetupsPreview {
     /// The ops with no setup yet, in op order.
     pub rows: Vec<JobSetupRow>,
-    /// The part's setups there now, by id, fixture setups (soft jaws) left out. The first setup
-    /// made starts from the last of them.
+    /// The setups there now of the part itself, by id: no fixture setups (soft jaws), and none of
+    /// a separate piece.
     pub setups: Vec<String>,
 }
 
@@ -171,13 +174,17 @@ pub struct JobSetupPick {
 pub struct JobSetupsParams {
     /// The setups to make. They are made in op order.
     pub setups: Vec<JobSetupPick>,
-    /// What the design's first setup starts with, as `cam.setup.create` takes it; its name, op
-    /// number and machine come from `setups`. Not used when the design has setups already.
+    /// What the part's first setup starts with, as `cam.setup.create` takes it; its name, op
+    /// number and machine come from `setups`. Not used when the part has setups already.
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub first: Option<Value>,
+    /// The same for the first setup of a separate piece (an op with a letter).
+    #[serde(default)]
+    #[schemars(with = "Option<Value>")]
+    pub piece_first: Option<Value>,
     /// What every later setup starts with, the same way. Its stock is always what the setup
-    /// before it leaves.
+    /// before it leaves, of the same piece.
     #[serde(default)]
     #[schemars(with = "Option<Value>")]
     pub next: Option<Value>,

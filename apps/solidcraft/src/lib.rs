@@ -71,6 +71,9 @@ mod x11_pointers;
 use solidcraft_engine::{Session, io};
 use solidcraft_ui_egui::{OpenFilter, Services, SolveApp};
 
+/// The option that opens an exported job's folder.
+const CAM_EXPORT: &str = "--cam-job";
+
 /// The command line without the job options and their values, for a launch whose job options
 /// were refused: the rest (the file to open) is still read as before.
 fn without_job_args(args: Vec<String>) -> Vec<String> {
@@ -2064,6 +2067,9 @@ pub fn run() -> eframe::Result {
     // `--read-only`: the files named open read-only (Save asks for a new file), here or in the
     // window they are handed to.
     let mut read_only = false;
+    // `--cam-job FOLDER`: a job exported from another CAM program, opened as a new design in a
+    // window of its own (`cam.job.open`); the job open in a running window is never touched.
+    let mut cam_export: Option<String> = None;
     // An option that shapes the window this launch opens (`--theme-file`, `--view`, ...): such a
     // launch is not a bare launcher click, so it never asks a running window to come forward.
     let mut per_run = false;
@@ -2112,6 +2118,13 @@ pub fn run() -> eframe::Result {
             "--control" => control_port = args.next().and_then(|p| p.parse().ok()),
             "--sample" => sample = true,
             "--new-instance" => new_instance = true,
+            s if s == CAM_EXPORT || s.starts_with("--cam-job=") => {
+                let folder = s.strip_prefix("--cam-job=").map(str::to_string).or_else(|| args.next());
+                // With no folder named the app opens as usual; the folder's own faults are said on the card.
+                cam_export = folder.filter(|f| !f.trim().is_empty()).map(|f| single_instance::absolute(&f));
+                new_instance = true;
+                per_run = true;
+            }
             "--read-only" => {
                 read_only = true;
                 per_run = true;
@@ -2152,7 +2165,7 @@ pub fn run() -> eframe::Result {
             }
             "--help" | "-h" => {
                 println!(
-                    "usage: solidcraft [--control PORT] [--sample] [--theme-file THEME.json] [--crash-log] [--safe-mode] [--new-instance] [--read-only] [--work-order WO] [--part PART] [--rev REV] [--op N] [--sheet-folder FOLDER] [--max-file-size SIZE] [--view model|sketch|sheet|render|animation] [--open-url solidcraft://workshop/...] [design.sc | part.step]"
+                    "usage: solidcraft [--control PORT] [--sample] [--theme-file THEME.json] [--crash-log] [--safe-mode] [--new-instance] [--read-only] [--work-order WO] [--part PART] [--rev REV] [--op N] [--sheet-folder FOLDER] [--cam-job EXPORT-FOLDER] [--max-file-size SIZE] [--view model|sketch|sheet|render|animation] [--open-url solidcraft://workshop/...] [design.sc | part.step]"
                 );
                 return Ok(());
             }
@@ -2167,6 +2180,7 @@ pub fn run() -> eframe::Result {
     let launch_read_only: Vec<String> = if read_only { launch_files.iter().map(|f| single_instance::absolute(f)).collect() } else { Vec::new() };
     if restart.is_some() {
         links.clear();
+        cam_export = None;
     }
     // Files given while SolidCraft already runs open in that window, and this launch ends (#18055).
     // A launch with neither a file nor a link, which is what a taskbar or dock icon runs, asks the
@@ -2741,7 +2755,7 @@ pub fn run() -> eframe::Result {
         let files = if let (Some(_), Some(dir)) = (&restore, recovery_dir.as_deref()) {
             solidcraft_engine::recovery::begin_reopen(dir, &restore_files);
             restore_files
-        } else if files.is_empty() && !sample && control_port.is_none() {
+        } else if files.is_empty() && cam_export.is_none() && !sample && control_port.is_none() {
             let (reopen, skipped) = solidcraft_ui_egui::documents::reopen_plan(&app, recovery_dir.as_deref());
             if !skipped.is_empty() {
                 let names: Vec<String> = skipped
@@ -2771,7 +2785,8 @@ pub fn run() -> eframe::Result {
         // behind the starting page (#1210).
         // The 3D view's shader compile starts with the first step and runs beside the app: the
         // start page does not wait for it (#1210).
-        let opening = sample || !files.is_empty();
+        let cam_export = cam_export.clone();
+        let opening = sample || !files.is_empty() || cam_export.is_some();
         // Driven over the control channel, the app still waits for it before it takes commands:
         // clients take pictures of the view as soon as they are connected.
         let mut setup = solidcraft_ui_egui::starting::Starting::default();
@@ -2814,9 +2829,12 @@ pub fn run() -> eframe::Result {
                 if files.is_empty() && !sample {
                     solidcraft_ui_egui::prefs::apply_new_design(app);
                 }
+                if let Some(folder) = &cam_export {
+                    app.open_cam_export(folder);
+                }
                 // No design given: the start page (not when driven over the control channel, whose
                 // clients expect the design view; `ui.home` shows it there).
-                if app.preferences.home_on_launch(!files.is_empty(), sample, control_port.is_some()) {
+                if app.preferences.home_on_launch(!files.is_empty() || cam_export.is_some(), sample, control_port.is_some()) {
                     let rev = app.session.revision;
                     app.home.show(rev);
                 }

@@ -231,3 +231,29 @@ fn a_fixtures_setup_is_never_the_one_before() {
     run(&mut s, "cam.setups.from_job", json!({"setups": [pick(60)], "next": block}));
     assert_eq!(stock(&s, 2)["setup"], ids[0].as_str());
 }
+
+#[test]
+fn an_op_with_a_letter_is_made_as_its_own_piece() {
+    use solidcraft_cam_sheet::job_file::{from_json, merge_into};
+    let cut = |op: &str| format!(r#"{{"op": "{op}", "machining": true}}"#);
+    let ops = ["50", "50.a", "60", "60.a"].map(cut).join(",");
+    let file = format!(r#"{{"format": "solidcraft-job", "version": 1, "part": {{"number": "P-1"}}, "ops": [{ops}]}}"#);
+    let (mut s, _) = with_setups(&[]);
+    merge_into(&mut s.cam_job, from_json(&file).unwrap(), None).unwrap();
+    let rows = run(&mut s, "cam.setups.from_job.preview", json!({}))["rows"].clone();
+    let picks: Vec<Value> = rows.as_array().unwrap().iter().map(|r| json!({"op": r["op"], "name": r["name"]})).collect();
+    let block = |z: f64| json!({"stock_fixed": {"shape": "box", "size": [50.0, 40.0, z], "top": 0.0}});
+    // Two setups of one op number, and each piece's second starts from its own first.
+    run(&mut s, "cam.setups.from_job", json!({"setups": picks[..3], "first": block(25.0), "piece_first": block(12.0), "next": {}}));
+    let stock = |s: &Session, i: usize| serde_json::to_value(&s.doc.manufacture.setups[i].stock).unwrap();
+    let id = |s: &Session, i: usize| s.doc.manufacture.setups[i].id.clone();
+    let named: Vec<_> = s.doc.manufacture.setups.iter().map(|x| (x.name.as_str(), x.op_number)).collect();
+    assert_eq!(named, [("P-1_OP50-1A", Some(50)), ("P-1.a_OP50-1A", Some(50)), ("P-1_OP60-1A", Some(60))]);
+    assert_eq!((stock(&s, 0)["kind"].as_str(), stock(&s, 1)["kind"].as_str()), (Some("box"), Some("box")));
+    assert_ne!(stock(&s, 0), stock(&s, 1));
+    assert_eq!(stock(&s, 2)["setup"], id(&s, 0).as_str(), "OP60 starts from OP50, not from piece a");
+    let shown = run(&mut s, "cam.setups.from_job.preview", json!({}));
+    assert_eq!((shown["rows"].as_array().unwrap().len(), &shown["rows"][0]["before"]), (1, &json!(id(&s, 1))));
+    run(&mut s, "cam.setups.from_job", json!({"setups": picks[3..], "next": {}}));
+    assert_eq!(stock(&s, 3)["setup"], id(&s, 1).as_str());
+}

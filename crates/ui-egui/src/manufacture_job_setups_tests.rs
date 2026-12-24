@@ -11,6 +11,16 @@ fn job(args: &[&str]) -> JobContext {
 
 const TWO_OPS: &[&str] = &["--part", "P-1", "--machine", "OP50=C-05_Mill", "--machine", "OP60=C-Small"];
 
+/// A job file's ops, as ProShop writes them.
+fn job_ops(ops: &[&str]) -> JobContext {
+    use solidcraft_cam_sheet::job_file::{from_json, merge_into};
+    let ops: Vec<_> = ops.iter().map(|op| json!({ "op": op, "machining": true })).collect();
+    let file = json!({ "format": "solidcraft-job", "version": 1, "part": { "number": "P-1" }, "ops": ops }).to_string();
+    let mut job = JobContext::default();
+    merge_into(&mut job, from_json(&file).unwrap(), None).unwrap();
+    job
+}
+
 /// An inch design with one 4 x 3 x 1 block, opened for a job.
 fn app(args: &[&str]) -> SolveApp {
     let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
@@ -30,7 +40,7 @@ fn opened(app: &mut SolveApp) -> MakeSetups {
 fn stock_column(app: &mut SolveApp, list: &mut MakeSetups) -> Vec<(String, String)> {
     manufacture_window::in_shop_unit(app, |app| {
         let params = list.params(app).unwrap();
-        stocks(app, list, params.get("first"))
+        stocks(app, list, &params)
     })
 }
 
@@ -141,7 +151,7 @@ fn the_first_setup_takes_proshops_one_sure_size() {
     {
         let mut app = app(TWO_OPS);
         let mut list = opened(&mut app);
-        let first = list.first.as_mut().unwrap();
+        let first = &mut list.first.as_mut().unwrap().form;
         first.stock.proshop = crate::manufacture_part_stock::PartStockFields::as_read(stock(rows));
         let words = manufacture_window::in_shop_unit(&mut app, |app| {
             manufacture_window::settle_start(app, &egui::Context::default(), first);
@@ -182,11 +192,11 @@ fn the_stock_says_it_is_being_read_until_the_drive_answers() {
     use crate::manufacture_part_stock::PartStockFields;
     let mut app = app(TWO_OPS);
     let mut list = opened(&mut app);
-    list.first.as_mut().unwrap().stock.proshop = PartStockFields::still_reading();
+    list.first.as_mut().unwrap().form.stock.proshop = PartStockFields::still_reading();
     let shown = stock_column(&mut app, &mut list);
     assert!(shown[0].0.contains("Reading") && !shown[0].0.contains("around"), "{shown:?}");
     assert_eq!(list.picks().len(), 2, "OK can still be pressed");
-    list.first.as_mut().unwrap().stock.proshop = PartStockFields::as_read(Ok(None));
+    list.first.as_mut().unwrap().form.stock.proshop = PartStockFields::as_read(Ok(None));
     assert!(stock_column(&mut app, &mut list)[0].0.contains("4 x 3 x 1 in, around"));
 }
 
@@ -196,9 +206,33 @@ fn the_first_stock_is_worked_out_again_only_when_something_changed() {
     let mut list = opened(&mut app);
     let shown = stock_column(&mut app, &mut list);
     // A mark in the kept answer stays as long as it is not worked out again.
-    list.first_stock.1.0.push('*');
+    list.first.as_mut().unwrap().words.1.0.push('*');
     assert_eq!(stock_column(&mut app, &mut list)[0].0, format!("{}*", shown[0].0));
-    list.first.as_mut().unwrap().stock.top = "1 in".into();
+    list.first.as_mut().unwrap().form.stock.top = "1 in".into();
     let grown = stock_column(&mut app, &mut list);
     assert!(!grown[0].0.contains('*') && grown[0].0 != shown[0].0, "{grown:?}");
+}
+
+#[test]
+fn an_op_with_a_letter_waits_unchecked_and_follows_only_its_own_piece() {
+    use crate::manufacture_part_stock::PartStockFields;
+    let mut app = app(&[]);
+    app.session.cam_job = job_ops(&["50", "50.a", "60", "60.a"]);
+    let mut list = opened(&mut app);
+    assert_eq!(list.rows.iter().map(|r| r.make).collect::<Vec<_>>(), [true, false, true, false]);
+    assert!(row_note(&list.shown["rows"][1]).unwrap().contains("50.a"));
+    assert!(stock_column(&mut app, &mut list)[2].0.contains("OP 50"));
+    list.rows.iter_mut().for_each(|r| r.make = true);
+    // The part's size is still being read; the piece doesn't wait for it.
+    list.first.as_mut().unwrap().form.stock.proshop = PartStockFields::still_reading();
+    let shown = stock_column(&mut app, &mut list);
+    assert!(shown[0].0.contains("Reading") && shown[1].0.contains("4 x 3 x 1 in, around"), "{shown:?}");
+    assert!(!shown[2].0.contains("50.a") && shown[3].0.contains("OP 50.a"), "{shown:?}");
+    list.rows[3].make = false;
+    make(&mut app, list);
+    assert_eq!(names(&app), ["P-1_OP50-1A", "P-1.a_OP50-1A", "P-1_OP60-1A"]);
+    // The piece has a setup now, so its next op is checked and starts from that one.
+    let mut list = opened(&mut app);
+    assert!(list.rows[0].make && list.piece.is_none());
+    assert!(stock_column(&mut app, &mut list)[0].0.contains("OP 50.a"));
 }

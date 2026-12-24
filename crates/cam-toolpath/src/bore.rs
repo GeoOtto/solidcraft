@@ -26,11 +26,12 @@
 
 use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
-use solidcraft_cam_model::{Finding, FindingKind, ManualAction, Move, MoveKind, Passes, Tool, ToolKind};
+use solidcraft_cam_model::{CompSide, Finding, FindingKind, ManualAction, Move, MoveKind, MoveRole, Passes, Tool, ToolKind, comp_notes};
 use std::f64::consts::PI;
 
 use crate::bore_cone::{Cone, Setting, bore_cone};
 use crate::build::Path;
+use crate::comp::{ARC_MARGIN, Comp, LEAD_MIN};
 use crate::{Feeds, Stop, ToolpathError};
 
 /// How much less than the tool's diameter rings may be apart (mm): consecutive rings overlap.
@@ -291,6 +292,21 @@ pub fn passes_in(hole: &BoreHole, spec: &BoreSpec, passes: &Passes, tool: &Tool)
     inside_edges(end, pilot, spec, tool, ring_step(passes, d)).ok()?.map(|e| e.len())
 }
 
+/// Compensation at the control for [`bore`]'s holes.
+#[derive(Clone, Copy, Debug)]
+pub struct BoreComp<'a> {
+    pub comp: &'a Comp,
+    /// The holes cut without it, a fixture being where their leads would go: each is named.
+    pub without: &'a [BoreHole],
+}
+
+impl<'a> BoreComp<'a> {
+    /// On every hole with room for it.
+    pub fn all(comp: &'a Comp) -> Self {
+        Self { comp, without: &[] }
+    }
+}
+
 /// The moves for boring `holes`, and a finding for each hole skipped or assumed.
 pub fn bore(
     holes: &[BoreHole],
@@ -298,6 +314,7 @@ pub fn bore(
     passes: &Passes,
     tool: &Tool,
     feeds: &Feeds,
+    comp: Option<BoreComp<'_>>,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     if holes.is_empty() {
@@ -351,7 +368,12 @@ pub fn bore(
                 findings.push(Finding { at: at3, kind: FindingKind::note("A cone is bored inside a hole only: it is left uncut", &[]) });
                 continue;
             }
+            let before = path.moves.len();
             bore_cone(&mut path, hole, cone, spec, passes, tool, Setting { step, ae_limit, retract, clearance }, &mut findings, stop)?;
+            // Short lines the control can't offset.
+            if comp.is_some() && path.moves.len() > before {
+                findings.push(Finding { at: at3, kind: FindingKind::note(comp_notes::CONE, &[]) });
+            }
             continue;
         }
         let bottom = finite("hole bottom", hole.down_to(passes))?;
@@ -453,10 +475,28 @@ pub fn bore(
             Some(_) => Way::BesideCore { lead: CORE_LEAD.min(CORE_LEAD_SHARE * d) },
             None => Way::Centre,
         };
+        // Compensation is for the ring that sizes the wall (and its spring pass): the rings before
+        // it only clear, so a wear change never moves them.
+        let comped = comp.zip(edges.last().copied()).and_then(|(BoreComp { comp, without }, last)| {
+            let rc = if spec.internal { last - r } else { last + r };
+            let leads = comp_leads(way, rc, comp).filter(|_| !without.contains(hole));
+            if leads.is_none() {
+                findings.push(Finding { at: at3, kind: FindingKind::note(comp_notes::NO_ROOM, &[]) });
+            }
+            if leads.is_some_and(|l| l.arc.is_none()) {
+                findings.push(Finding { at: at3, kind: FindingKind::note(SQUARE_LEAD, &[]) });
+            }
+            leads.map(|l| (last, l))
+        });
+        let side = if spec.climb { CompSide::Left } else { CompSide::Right };
         path.section("bore", false);
         for edge in &edges {
             stop.check()?;
             let rc = if spec.internal { edge - r } else { edge + r };
+            if let Some((_, leads)) = comped.filter(|(last, _)| last == edge) {
+                comped_ring(&mut path, hole.at, spec.internal, rc, leads, side, ccw, (top, bottom), turns, feeds.cutting, (retract, clearance));
+                continue;
+            }
             ring(&mut path, hole.at, way, rc, lead_r, ccw, (top, bottom), turns, feeds.cutting, (retract, clearance));
         }
         if let Some(q) = path.pos() {
@@ -547,27 +587,15 @@ fn ring(
         // Down to the top beside the wall, or beside the boss, at the plunge feed.
         _ => path.retract_and_enter(p_in, top, retract, clearance),
     }
-    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |path| {
+    path.tagged(MoveRole::LeadIn, |path| {
         if by_centre {
             path.line([p_in.x, p_in.y, top], feed);
         }
         path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: -s * PI / 2.0, sweep: lead_sweep }, top, top, feed);
     });
-    // Down in half turns, then once round flat.
-    let halves = 2 * turns;
-    let drop = (top - bottom) / halves as f64;
-    for i in 0..halves {
-        let start = if i % 2 == 0 { 0.0 } else { PI };
-        let z0 = top - drop * i as f64;
-        let z1 = if i + 1 == halves { bottom } else { z0 - drop };
-        // The helix down cuts the bore (not a ramp onto it).
-        path.tagged(solidcraft_cam_model::MoveRole::Cut, |path| path.seg(&Seg2::Arc { center: c, radius: rc, start, sweep: s * PI }, z0, z1, feed));
-    }
-    for start in [0.0, PI] {
-        path.seg(&Seg2::Arc { center: c, radius: rc, start, sweep: s * PI }, bottom, bottom, feed);
-    }
+    wall_turns(path, c, rc, s, (top, bottom), turns, feed);
     let a_out = if internal { 0.0 } else { PI };
-    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |path| {
+    path.tagged(MoveRole::LeadOut, |path| {
         path.seg(&Seg2::Arc { center: lead_centre, radius: rho, start: a_out, sweep: lead_sweep }, bottom, bottom, feed);
         if by_centre {
             path.line([c.x, c.y, bottom], feed);
@@ -577,6 +605,115 @@ fn ring(
     });
     if !internal {
         path.rapid([p_out.x, p_out.y, retract]);
+    }
+}
+
+/// Round `c` at `rc` from its +X point, `s` 1 counter-clockwise or -1: down in half turns, then
+/// once round flat.
+fn wall_turns(path: &mut Path, c: Vec2, rc: f64, s: f64, (top, bottom): (f64, f64), turns: usize, feed: f64) {
+    let halves = 2 * turns;
+    let drop = (top - bottom) / halves as f64;
+    for i in 0..halves {
+        let start = if i % 2 == 0 { 0.0 } else { PI };
+        let z0 = top - drop * i as f64;
+        let z1 = if i + 1 == halves { bottom } else { z0 - drop };
+        // The helix down cuts the bore (not a ramp onto it).
+        path.tagged(MoveRole::Cut, |path| path.seg(&Seg2::Arc { center: c, radius: rc, start, sweep: s * PI }, z0, z1, feed));
+    }
+    for start in [0.0, PI] {
+        path.seg(&Seg2::Arc { center: c, radius: rc, start, sweep: s * PI }, bottom, bottom, feed);
+    }
+}
+
+/// The note where a compensated ring's arc doesn't fit.
+pub const SQUARE_LEAD: &str = "No room for a cutter comp arc in this hole: the tool goes straight to the wall, which can leave a mark there";
+
+/// How a compensated ring is gone into and left: a straight of `straight`, then a quarter-turn arc
+/// of radius `arc` onto the wall, or the straight square to it; the same off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CompLeads {
+    straight: f64,
+    arc: Option<f64>,
+}
+
+/// The compensation leads of the ring at orbit radius `rc`, or `None` where there is no room: a
+/// hole too small for the shortest straight, or a core left standing in the middle. An arc is
+/// bigger than the tool by [`ARC_MARGIN`], as on every compensated wall: a smaller one asked for is
+/// made that big, and half the ring's radius is only what it is held to where the tool allows it.
+fn comp_leads(way: Way, rc: f64, comp: &Comp) -> Option<CompLeads> {
+    let least = comp.tool_radius + ARC_MARGIN;
+    match way {
+        Way::BesideCore { .. } => None,
+        Way::Centre => {
+            let arc = if comp.radius > 0.0 { comp.radius.min(rc / 2.0) } else { rc / 2.0 }.max(least);
+            // The straight starts inside the orbit, in what the ring before (or this one) opens.
+            let inside = |rho: f64| (rc - rho - comp.straight).det_hypot(rho) <= rc;
+            if inside(arc) {
+                return Some(CompLeads { straight: comp.straight, arc: Some(arc) });
+            }
+            // Square to the wall, from the centre: the longest straight there is.
+            (rc >= LEAD_MIN).then_some(CompLeads { straight: rc, arc: None })
+        }
+        Way::Outside { clear } => Some(CompLeads { straight: comp.straight, arc: Some(comp.radius.max(clear + LEAD_CLEARANCE - rc).max(least)) }),
+    }
+}
+
+/// One ring compensated at the control ([`ring`] otherwise): compensation on along the straight at
+/// `top`, the arc on, the helix and the flat circle, the arc off, and compensation off along the
+/// straight at `bottom`.
+#[allow(clippy::too_many_arguments)]
+fn comped_ring(
+    path: &mut Path,
+    c: Vec2,
+    internal: bool,
+    rc: f64,
+    leads: CompLeads,
+    side: CompSide,
+    ccw: bool,
+    (top, bottom): (f64, f64),
+    turns: usize,
+    feed: f64,
+    (retract, clearance): (f64, f64),
+) {
+    let s = if ccw { 1.0 } else { -1.0 };
+    // From the wall towards where the tool is free: the centre inside, away from the boss outside.
+    let free = if internal { -1.0 } else { 1.0 };
+    let rho = leads.arc.unwrap_or(0.0);
+    let arc_x = c.x + rc + free * rho;
+    let far_x = arc_x + free * leads.straight;
+    let start = Vec2::new(far_x, c.y - s * rho);
+    let end = Vec2::new(far_x, c.y + s * rho);
+    let arc =
+        |from: f64| Seg2::Arc { center: Vec2::new(arc_x, c.y), radius: rho, start: from, sweep: if ccw == internal { PI / 2.0 } else { -PI / 2.0 } };
+    match path.pos() {
+        // Inside, between rings: back up the cleared centre to the top.
+        Some(q) if internal && q[2] < retract - 1e-9 => path.rapid([c.x, c.y, top]),
+        _ if internal => path.retract_and_enter(c, top, retract, clearance),
+        _ => path.retract_and_enter(start, top, retract, clearance),
+    }
+    path.tagged(MoveRole::LeadIn, |path| {
+        if internal && (far_x, rho) != (c.x, 0.0) {
+            path.line([start.x, start.y, top], feed);
+        }
+        path.compensation(Some(side));
+        path.line([arc_x, start.y, top], feed);
+        if leads.arc.is_some() {
+            path.seg(&arc(-s * PI / 2.0), top, top, feed);
+        }
+    });
+    wall_turns(path, c, rc, s, (top, bottom), turns, feed);
+    path.tagged(MoveRole::LeadOut, |path| {
+        if leads.arc.is_some() {
+            path.seg(&arc(if internal { 0.0 } else { PI }), bottom, bottom, feed);
+        }
+        path.compensation(None);
+        path.line([end.x, end.y, bottom], feed);
+        if internal && (far_x, rho) != (c.x, 0.0) {
+            path.line([c.x, c.y, bottom], feed);
+        }
+    });
+    if !internal {
+        path.rapid([end.x, end.y, retract]);
     }
 }
 
