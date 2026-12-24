@@ -230,7 +230,11 @@ pub fn generate_with<K: Regions>(
     fixtures: Option<&dyn fixtures::Fixtures>,
     stop: Stop,
 ) -> Result<Toolpath, ToolpathError> {
-    match made(kernel, setup, op, tool, geometry, remaining, fixtures, stop) {
+    let made = made(kernel, setup, op, tool, geometry, remaining, fixtures, stop);
+    // A boolean cut short by the kernel's own stop answers an error or less than all of it:
+    // neither is a toolpath.
+    stop.check()?;
+    match made {
         Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled),
         Err(e) => Ok(not_made(op, tool, geometry, &e)),
         Ok(t) => Ok(t),

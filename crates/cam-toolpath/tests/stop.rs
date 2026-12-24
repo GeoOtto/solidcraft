@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, HeavyBite, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, ToolKind, Wcs,
+    WorkOffset,
 };
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::fixtures::Fixtures;
-use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Stop, ThreadHole, Vec2, generate_with};
+use solidcraft_cam_toolpath::{Geometry, Hole, Loop2, Region2, Seg2, Stop, ThreadHole, ToolpathError, Vec2, generate_with};
 use solidcraft_kernel::backend::Solidcore;
 use solidcraft_math::prelude::*;
 
@@ -180,8 +181,8 @@ impl Fixtures for Clamps {
 }
 
 /// Sets the stop at several moments, the kernel's own right after it as the engine does (one
-/// boolean over a whole plate runs for seconds and hears only that); the longest a strategy went on after one, and how long it
-/// worked when it was done before the last.
+/// boolean over a whole plate runs for seconds and hears only that); the longest a strategy went
+/// on after one, and how long it worked when it was done before the last.
 fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry, clamped: bool) {
     let (setup, op) = (setup(), operation(strategy));
     let mut worst = (Duration::ZERO, 0.0);
@@ -202,8 +203,7 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
             (made, ended.saturating_duration_since(set.join().unwrap()), ended - begun)
         });
         match made {
-            // What a stopped boolean answers is the caller's to drop: the stop is what it asks.
-            Err(_) if flag.load(Ordering::Relaxed) => {}
+            Err(ToolpathError::Cancelled) => {}
             Ok(t) => {
                 println!(
                     "{name}{}: done in {whole:.2?}, {} moves, before the stop at {after} s; {:?}",
@@ -211,6 +211,8 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
                     t.moves.len(),
                     t.findings.first()
                 );
+                let blocked = clamped && t.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }));
+                assert!(blocked || !t.moves.is_empty(), "{name}: nothing to stop");
                 break;
             }
             Err(e) => panic!("{name}: {e}"),
