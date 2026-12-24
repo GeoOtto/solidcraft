@@ -780,7 +780,7 @@ fn a_tool_that_does_not_fit_the_picks_is_told_before_generate_and_by_it() {
         let op = add_op_with(&mut s, &setup, tool, kind);
         assert_eq!(picks_fit(&s, &setup, Some(&op), tool, &unsaved), Some(said), "{tool}: the same once it is saved");
         let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
-        let refused = g["generated"][0]["findings"].to_string().contains("does not fit anywhere in the picked area");
+        let refused = g["generated"][0]["findings"].to_string().contains("fits nowhere in the picked area");
         assert_eq!(refused, !fits, "{tool}: {g}");
     }
 }
@@ -4091,7 +4091,10 @@ fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow(
     assert!(
         matches!(
             &findings[..],
-            [Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. }]
+            [
+                Finding { kind: FindingKind::NotMade { why: said, .. }, .. },
+                Finding { kind: FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. }, .. },
+            ] if said.starts_with("Nothing probed: the wall is too short")
         ),
         "{findings:?}"
     );
