@@ -401,18 +401,15 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             // As the model is now for one accepted, as it was matched for one waiting.
             let now = dim.annotation.as_ref().and_then(|a| crate::model_annotations::wrong_now(app, a));
             let wrong = now.unwrap_or_else(|| dim.status.as_deref() == Some("outside"));
-            let picked = Some(dim.key) == lit || Some(dim.key) == open;
-            if picked || wrong {
-                let colour = if picked { t.accent } else { t.error };
-                let fill = if picked { colour.gamma_multiply(0.18) } else { Color32::TRANSPARENT };
-                painter.add(egui::Shape::convex_polygon(q.to_vec(), fill, Stroke::new(if picked { 2.0 } else { 1.2 }, colour)));
+            // The one open in the list stands out; one only pointed at gets a thin line in its own color.
+            let picked = Some(dim.key) == open;
+            let own = manufacture_print_rows::state_colour(Some(dim.state), dim.status.as_deref());
+            if picked {
+                painter.add(egui::Shape::convex_polygon(q.to_vec(), t.accent.gamma_multiply(0.18), Stroke::new(2.0, t.accent)));
+            } else if wrong || Some(dim.key) == lit {
+                painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(1.2, if wrong { t.error } else { own })));
             }
-            tag(
-                painter,
-                dim.key.1,
-                *at,
-                if picked { t.accent } else { manufacture_print_rows::state_colour(Some(dim.state), dim.status.as_deref()) },
-            );
+            tag(painter, dim.key.1, *at, if picked { t.accent } else { own });
             crate::scenario::publish_target(&format!("print_dim:{}", dim.key.1), Rect::from_points(q));
         }
         DRAWN.with(|d| {
