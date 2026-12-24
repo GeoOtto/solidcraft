@@ -5680,8 +5680,12 @@ fn strategy_toolpath(
                         unfed = Some(Arc::new((made.0.clone(), made.1.clone(), asked)));
                     }
                     let t = std::time::Instant::now();
-                    feed_finishing(setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut made.0);
+                    feed_finishing(setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut made.0, stop);
                     solidcraft_cam_surface::stage_times::print("3D toolpath: feed plunges over the stock left", t.elapsed().as_secs_f64());
+                    // Stopped, its stock was only partly looked at: never kept as finished.
+                    if stopped(stop) {
+                        return Err(STOPPED.into());
+                    }
                 }
                 made
             }
@@ -6051,6 +6055,7 @@ fn feed_finishing(
     left: Option<&super::manufacture_surface::StockLeft<'_>>,
     unread: Option<String>,
     toolpath: &mut Toolpath,
+    stop: Stop<'_>,
 ) {
     use super::manufacture_surface::{FINISH_FROM, PLUNGE_FROM, StockTops, feed_into_stock};
     use solidcraft_doc::manufacture::model::ToolKind;
@@ -6083,6 +6088,26 @@ fn feed_finishing(
     let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, clearance, feeds.cutting, feeds.plunge);
     if let Some(text) = note {
         toolpath.findings.push(Finding { at: first, kind: FindingKind::note(text, &[]) });
+    }
+    // Said at the top, and in place of the note below, which says less.
+    if let Some(left) = readable {
+        let t = std::time::Instant::now();
+        let flag = stop.flag();
+        let deep = left.unroughed(&toolpath.moves, radius, || flag.is_some_and(|f| f.load(Ordering::Relaxed)));
+        solidcraft_cam_surface::stage_times::print("3D toolpath: stock no roughing took looked for", t.elapsed().as_secs_f64());
+        match deep {
+            Ok(Some(u)) => {
+                toolpath.findings.insert(0, Finding { at: u.at, kind: FindingKind::StockNotRoughed { depth: u.depth, length: u.length } });
+                return;
+            }
+            Ok(None) => {}
+            // A stopped toolpath is thrown away.
+            Err(_) if stopped(stop) => return,
+            Err(why) => toolpath.findings.push(Finding {
+                at: first,
+                kind: FindingKind::note(format!("Not checked for stock no roughing took: the stock left could not be read all the way ({why})"), &[]),
+            }),
+        }
     }
     // Verify Vera (2026-12-10): a link planned through stock means the finishing tool cuts stock
     // no roughing took (roughing missing, or after it in the program). Said at the top.
