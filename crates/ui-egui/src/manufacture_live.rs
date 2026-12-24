@@ -91,6 +91,7 @@ impl Live {
     pub(crate) fn checks(&self, doc: &Document) -> Option<Checks> {
         if let Some(job) = &self.job {
             let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(job.work.now().fraction)).to_string();
+            let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
             return Some(Checks { line, busy: true, ..Checks::default() });
         }
         if let Some((seen, why)) = &self.failed

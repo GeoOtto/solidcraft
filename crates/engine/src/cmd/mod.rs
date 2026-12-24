@@ -335,6 +335,7 @@ mod manufacture_job_import;
 mod manufacture_machine_check;
 mod manufacture_machines;
 mod manufacture_materials;
+pub mod manufacture_memory;
 pub mod manufacture_output;
 pub mod manufacture_part_check;
 pub mod manufacture_pick;
