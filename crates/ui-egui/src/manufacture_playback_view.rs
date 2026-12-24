@@ -862,9 +862,9 @@ fn shown(app: &SolveApp, ctx: &egui::Context) -> Option<scene::Shown> {
     Some(scene::Shown { tool, machine, stock })
 }
 
-/// Whether the tool is moving: the view is then drawn as while the camera moves.
-pub(crate) fn moving(ctx: &egui::Context) -> bool {
-    state(ctx).lock().is_ok_and(|st| st.on && st.playing && st.player.is_some())
+/// Where an open playback is (s): while it changes, the view is drawn as while the camera moves.
+pub(crate) fn at(ctx: &egui::Context) -> Option<f64> {
+    state(ctx).lock().ok().filter(|st| st.on).map(|st| st.at)
 }
 
 /// The layer that draws an open playback on the graphics card, beside the model.
