@@ -18,6 +18,11 @@ use crate::SolveApp;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) const PROGRESS_REPAINT: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// How long a stopped worker is waited for before the window lets it go. Most answer within this
+/// and say what they finished; one in a long step (a big solve in the kernel) ends by itself later,
+/// and its toolpaths, made or not, are looked up as ever.
+const LET_GO: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// A generate being made on a worker thread. Dropped (the window closed), it stops the worker.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Generating {
@@ -26,6 +31,12 @@ pub(crate) struct Generating {
     operations: Vec<String>,
     /// Stop was pressed (or the window closed): every operation stops.
     stop: Arc<AtomicBool>,
+    /// When it was first asked to stop.
+    stopped_at: std::cell::Cell<Option<web_time::Instant>>,
+    /// A person pressed Stop, rather than an edit or another Generate.
+    pressed: std::cell::Cell<bool>,
+    /// That press not taken up by the window yet.
+    just_pressed: std::cell::Cell<bool>,
     /// One stop for each operation (index as in `operations`): set for one deleted or changed
     /// while it is being made, so the work on it stops at once and the others go on.
     each: Arc<Vec<AtomicBool>>,
@@ -136,7 +147,7 @@ pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_too
             worker_ctx.request_repaint();
         })
         .ok()?;
-    Some(Generating { params, operations, stop, each, started_as, looked_at: Some(app.session.doc_revision()), at, began, asked: web_time::Instant::now(), done: rx })
+    Some(Generating { params, operations, stop, stopped_at: Default::default(), pressed: Default::default(), just_pressed: Default::default(), each, started_as, looked_at: Some(app.session.doc_revision()), at, began, asked: web_time::Instant::now(), done: rx })
 }
 
 /// The workers making toolpaths now, each by its operations' stops.
@@ -181,11 +192,13 @@ impl Drop for Turn {
 
 /// Takes up a finished generate: what it was asked with, the command's answer, and the
 /// operations a Stop left unmade. `None` while it is still being made. A worker lost without an
-/// answer says so, rather than passing for a Stop.
+/// answer says so, rather than passing for a Stop. One that hasn't heard a Stop within
+/// [`LET_GO`] is let go (George, 2026-12-24: "Stop still doesn't work").
 pub(crate) fn tick(job: &mut Option<Generating>) -> Option<(Value, Result<Value, String>, Vec<String>)> {
     let g = job.as_ref()?;
     let done = match g.done.try_recv() {
         Ok(done) => (done.answer.map_err(|e| e.to_string()), done.stopped),
+        Err(mpsc::TryRecvError::Empty) if g.stopped_at.get().is_some_and(|t| t.elapsed() >= LET_GO) => (Ok(Value::Null), g.unmade()),
         Err(mpsc::TryRecvError::Empty) => return None,
         Err(mpsc::TryRecvError::Disconnected) => (Err(tr!("ui.cam.generate_lost").to_string()), Vec::new()),
     };
@@ -222,6 +235,9 @@ impl Generating {
             params: Value::Null,
             operations: operations.iter().map(|o| o.to_string()).collect(),
             stop: Arc::default(),
+            stopped_at: Default::default(),
+            pressed: Default::default(),
+            just_pressed: Default::default(),
             each: Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect()),
             started_as: vec![None; operations.len()],
             looked_at: None,
@@ -233,8 +249,35 @@ impl Generating {
         (tx, g)
     }
 
+    /// The operations not made yet, by what the worker last said.
+    fn unmade(&self) -> Vec<String> {
+        let at = self.at.lock().map(|a| a.clone()).unwrap_or_default();
+        let made = |i: usize| at.get(i).copied().flatten().is_some_and(|f| f >= 1.0);
+        self.operations.iter().enumerate().filter(|&(i, _)| !made(i)).map(|(_, o)| o.clone()).collect()
+    }
+
+    /// Stop pressed by a person: nothing is made again until something changes.
+    pub(crate) fn press_stop(&self) {
+        self.pressed.set(true);
+        self.just_pressed.set(true);
+        self.stop();
+    }
+
+    /// A person's Stop, once: what waited behind this is then not started either.
+    pub(crate) fn take_press(&self) -> bool {
+        self.just_pressed.take()
+    }
+
+    /// Whether a person pressed Stop.
+    pub(crate) fn pressed(&self) -> bool {
+        self.pressed.get()
+    }
+
     /// Asks the worker to stop; it does between pieces of work, keeping what it finished.
     pub(crate) fn stop(&self) {
+        if self.stopped_at.get().is_none() {
+            self.stopped_at.set(Some(web_time::Instant::now()));
+        }
         self.stop.store(true, Ordering::Relaxed);
         for f in self.each.iter() {
             f.store(true, Ordering::Relaxed);
@@ -688,6 +731,27 @@ mod tests {
         // The worker may have finished before Stop: either it is made or it is listed as stopped.
         let made = answer.unwrap()["generated"].as_array().map_or(0, Vec::len);
         assert_eq!(made + stopped.len(), 1);
+    }
+
+    #[test]
+    fn a_worker_that_does_not_hear_a_stop_is_let_go_within_a_second() {
+        // One toolpath made, one at 40% in a step that never looks up.
+        let (tx, g) = Generating::pretend(&["a", "b"], 0.4);
+        g.at.lock().unwrap()[0] = Some(1.0);
+        let mut job = Some(g);
+        assert!(tick(&mut job).is_none(), "not asked to stop: waited for");
+        job.as_ref().unwrap().press_stop();
+        let began = web_time::Instant::now();
+        let (_, answer, stopped) = loop {
+            if let Some(done) = tick(&mut job) {
+                break done;
+            }
+            assert!(began.elapsed().as_secs_f64() < 0.9, "still held");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(job.is_none() && answer.is_ok());
+        assert_eq!(stopped, ["b"], "the one finished before it is not listed");
+        drop(tx);
     }
 
     #[test]

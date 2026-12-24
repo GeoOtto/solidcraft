@@ -1459,6 +1459,17 @@ fn a_stop_writes_nothing_and_each_step_is_said() {
     let op_name = s.doc.manufacture.setup(&setup).unwrap().operations[0].name.clone();
     assert!(steps.contains(&OutputStep::Part { done: 0, of: 1, operation: op_name }), "{steps:?}");
     assert!(steps.contains(&OutputStep::Stock), "{steps:?}");
+    // The window lets a stopped post go when it hasn't heard it is writing: so a stop asked for by
+    // the time that is said still writes nothing, and one that writes has said so.
+    let writing = std::cell::Cell::new(0u32);
+    let said = |step: OutputStep| writing.set(writing.get() + u32::from(step == OutputStep::Writing));
+    let r = post_with(&mut s, &json!({"setup": setup}), &Watch { cancel: &|| writing.get() > 0, progress: &said }).unwrap();
+    assert_eq!((writing.get(), &r["held"]), (1, &json!(true)), "{r}");
+    assert!(!gcode.join("OP20").exists(), "nothing written");
+    writing.set(0);
+    let r = post_with(&mut s, &json!({"setup": setup}), &Watch { cancel: &|| false, progress: &said }).unwrap();
+    assert_eq!((writing.get(), &r["held"]), (1, &json!(false)), "{r}");
+    assert!(gcode.join("OP20").exists(), "written");
     let _ = std::fs::remove_dir_all(&gcode);
 }
 

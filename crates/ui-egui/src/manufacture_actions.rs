@@ -168,6 +168,8 @@ pub(crate) struct Running {
     done: mpsc::Receiver<Result<Value, String>>,
     /// What it is doing now, as the worker last said.
     step: Arc<Mutex<Option<OutputStep>>>,
+    /// A post has begun writing its files ([`OutputStep::Writing`]).
+    writing: Arc<AtomicBool>,
 }
 
 impl Drop for Running {
@@ -179,7 +181,13 @@ impl Drop for Running {
 impl Running {
     /// Asks it to stop; the checks it has not finished then hold a post.
     pub(crate) fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a post had begun writing its files. Asked after [`Running::stop`]: `false` and it
+    /// never will, as the worker says it is writing before it looks for a stop the last time.
+    fn writing(&self) -> bool {
+        self.writing.load(Ordering::SeqCst)
     }
 
     /// Whether Stop was pressed.
@@ -202,20 +210,28 @@ pub(crate) fn step_words(step: &OutputStep) -> String {
             tr!("manufacture.output.step_part", operation = operation, number = &done.saturating_add(1).min(*of).to_string(), count = &of.to_string())
                 .to_string()
         }
+        OutputStep::Writing => String::new(),
     }
 }
 
-/// Stop pressed on `r`. A simulation is let go at once: its worker ends by itself and writes
-/// nothing, and the window says it stopped. A post is waited for, since only its answer says
-/// whether anything was written; until then the line says which check it waits on.
+/// Stop pressed on what runs. It is let go at once: its worker ends by itself and writes nothing,
+/// and the window says it stopped, however long the worker takes to hear it (George, 2026-12-24:
+/// "Stop still doesn't work"). Only a post already writing its files is waited for, since then
+/// its answer alone says what was written.
 pub(crate) fn stop_pressed(state: &mut State) {
     let Some(r) = state.running.as_ref() else { return };
     r.stop();
-    if r.command == "cam.post" {
+    let post = r.command == "cam.post";
+    if post && r.writing() {
         return;
     }
     if let Some(r) = state.running.take() {
-        state.last = Some(Outcome { tone: Tone::Warning, ..failed(&r.setup, tr!("manufacture.output.stopped").to_string()) });
+        state.last = Some(if post {
+            // As the worker's own answer to a stop says it: nothing was written.
+            posted(&r.setup, &json!({ "held": true }))
+        } else {
+            Outcome { tone: Tone::Warning, ..failed(&r.setup, tr!("manufacture.output.stopped").to_string()) }
+        });
     }
 }
 
@@ -511,9 +527,14 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
         let worker_stop = stop.clone();
         let step = Arc::new(Mutex::new(None));
         let worker_step = step.clone();
+        let writing = Arc::new(AtomicBool::new(false));
+        let worker_writing = writing.clone();
         let name = if command == "cam.post" { "post program" } else { "simulate setup" };
         let worker = std::thread::Builder::new().name(name.into()).spawn(move || {
             let said = |s: OutputStep| {
+                if s == OutputStep::Writing {
+                    worker_writing.store(true, Ordering::SeqCst);
+                }
                 if let Ok(mut now) = worker_step.lock() {
                     *now = Some(s);
                 }
@@ -522,7 +543,7 @@ fn spawn(app: &SolveApp, setup: &str, command: &str, params: &Value, quiet: bool
             let _ = tx.send(answer.map_err(|e| e.to_string()));
         });
         if worker.is_ok() {
-            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step }));
+            return Ok(Some(Running { setup: setup.into(), command: command.into(), stop, done: rx, step, writing }));
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -990,8 +1011,8 @@ pub(crate) fn running_words(r: &Running, setup: &str) -> String {
     }
     let doing = if r.command == "cam.post" { tr!("manufacture.output.posting") } else { tr!("manufacture.output.simulating") };
     match step {
+        Some(OutputStep::Writing) | None => doing.to_string(),
         Some(s) => format!("{doing} {}", step_words(&s)),
-        None => doing.to_string(),
     }
 }
 

@@ -893,18 +893,32 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     // An operation deleted or changed while it is being made stops at once.
     if let Some(job) = w.generating.as_mut() {
         job.stop_changed(app);
+        // Stop is for the Generate waiting behind this one too, not just the one in hand.
+        if job.take_press() {
+            w.queued_generate = None;
+        }
+        if job.stopping() {
+            // Looked at again soon, so one that doesn't hear the Stop is let go on time.
+            ctx.request_repaint_after(crate::manufacture_generate::PROGRESS_REPAINT);
+        }
     }
+    let pressed = w.generating.as_ref().is_some_and(|job| job.pressed());
     if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
         crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+        // Stopped by a person, it stays stopped until something changes: live updates would start
+        // it again a moment later (an edit just before a Generate, or a fixture's file looked at).
+        if pressed {
+            w.live_saved = crate::manufacture_live::Saved::made_for(app.session.doc_revision(), ctx.input(|i| i.time));
+        }
         // A live update stopped by a newer edit is started again; nothing to report.
         if std::mem::take(&mut w.live_generating) {
-            w.stopped = 0;
+            w.stopped = if pressed { stopped.len() } else { 0 };
             // The toolpath a saved form was making: its own now, before a Generate waiting for it
             // is run. Whatever else the save made out of date is looked for next, unless this was
             // stopped: then nothing starts again until the next change.
             if let Some(op) = w.adopt.take() {
                 solidcraft_engine::cmd::manufacture_toolpath::adopt_draft(&app.session, &op);
-                if stopped.is_empty() {
+                if stopped.is_empty() && !pressed {
                     w.live_saved = crate::manufacture_live::Saved::default();
                 }
             }
@@ -1402,10 +1416,10 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
             let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
             crate::scenario::publish_target("cam:generate-stop", stop.rect);
             if stop.clicked() {
-                job.stop();
+                job.press_stop();
             }
             if job.stopping() {
-                // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
+                // For the moment it takes the worker to hear it, or the window to let it go.
                 ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
             } else if !now.working.is_empty() {
                 let line = crate::manufacture_generate::progress_text(&now, name);
