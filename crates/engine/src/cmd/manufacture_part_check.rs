@@ -512,6 +512,14 @@ fn check_inner(
             return Ok(out);
         }
     };
+    // The machine's spindle, checked against the fixtures over each tool; the stock check does it
+    // against the stock, the part in it, and says so where there is none to read.
+    let spindle = su
+        .machine
+        .as_deref()
+        .and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == id))
+        .and_then(|m| super::manufacture_stock_check::spindle_of(m).ok())
+        .map(|(rings, _)| rings);
     for (k, (op_id, t)) in toolpaths.iter().enumerate() {
         started(k);
         if cancel() {
@@ -549,6 +557,7 @@ fn check_inner(
                 toolpath: t.clone(),
                 bodies: shapes.clone(),
                 base: base.clone(),
+                spindle: spindle.clone(),
             })
         });
         if let Some(found) = key.as_ref().and_then(kept_check) {
@@ -717,6 +726,66 @@ fn check_inner(
                 }
             }
         }
+        if let Some(rings) = spindle.as_deref().filter(|_| !cancel()) {
+            let began = web_time::Instant::now();
+            let over = super::manufacture_stock_check::with_spindle(tool, rings);
+            // A move the tool itself hits a fixture on is already said.
+            let mut said: std::collections::BTreeSet<usize> =
+                mine.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).map(|h| h.move_index).collect();
+            if let Ok(r) = &answer {
+                said.extend(r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. })).map(|e| e.move_index));
+            }
+            let mut found: Vec<(usize, f64, bool, [f64; 3])> = Vec::new();
+            let mut fail =
+                |why: String| mine.partly.push((op_id.clone(), format!("the machine's spindle is not checked against the fixtures: {why}")));
+            if !su.workholding.is_empty() {
+                match super::manufacture_toolpath::library_fixture_hits(s, su, op, &over, t, cancel) {
+                    Ok((hits, more, _)) => {
+                        found.extend(hits.into_iter().map(|h| (h.move_index, h.depth, false, h.at)));
+                        if more {
+                            fail("too many hits to look at them all".into());
+                        }
+                    }
+                    Err(e) => fail(e),
+                }
+            }
+            if held.is_some() {
+                match check_part_on_cores(t, &over, None, held, &options, cancel) {
+                    Ok(r) => {
+                        let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));
+                        found.extend(hits.map(|e| (e.move_index, e.depth, e.went_in, e.at)));
+                        if r.truncated {
+                            fail("too many hits to look at them all".into());
+                        }
+                    }
+                    Err(e) => fail(e.to_string()),
+                }
+            }
+            // With no holder the spindle was taken to start at the tool's stick-out, lower than it
+            // can be: clear there it is clear, and else how low it comes isn't known.
+            found.retain(|(m, ..)| !said.contains(m));
+            if super::manufacture_stock_check::no_holder(tool) && !found.is_empty() {
+                fail("its tool has no holder, so how low the spindle comes is not known".into());
+                found.clear();
+            }
+            for (move_index, depth, went_in, at) in found {
+                if !said.contains(&move_index) {
+                    mine.hits.push(PartHit {
+                        operation: op_id.clone(),
+                        move_index,
+                        kind: EventKind::FixtureCollision { part: solidcraft_cam_sim::ToolPart::Spindle },
+                        depth,
+                        went_in,
+                        corners: None,
+                        at: v(frame.point_out(at)),
+                    });
+                }
+            }
+            solidcraft_cam_surface::stage_times::print(
+                &format!("part check: {}: the machine's spindle against the fixtures", op.name),
+                began.elapsed().as_secs_f64(),
+            );
+        }
         match answer {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
@@ -862,6 +931,8 @@ struct CheckKey {
     toolpath: Arc<Toolpath>,
     bodies: Vec<(String, solidcraft_kernel::Body)>,
     base: PartCheckOptions,
+    /// The machine's spindle.
+    spindle: Option<Vec<solidcraft_cam_sim::SpindleRing>>,
 }
 
 impl CheckKey {
@@ -873,6 +944,7 @@ impl CheckKey {
             && self.operation == other.operation
             && self.tool == other.tool
             && self.base == other.base
+            && self.spindle == other.spindle
             && self.bodies.len() == other.bodies.len()
             && self.bodies.iter().zip(&other.bodies).all(|((a, was), (b, is))| a == b && is.same_shape(was))
             && (Arc::ptr_eq(&self.toolpath, &other.toolpath) || *self.toolpath == *other.toolpath)

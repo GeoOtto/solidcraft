@@ -21,7 +21,7 @@ use std::sync::Arc;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{BodyRole, BodyShape, Machine, Primitive, Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{BodyRole, BodyShape, Holder, HolderSegment, Machine, Primitive, Setup, Stock, Tool, Toolpath};
 use solidcraft_geom::Vec2Geom;
 use solidcraft_math::Vec2;
 
@@ -120,6 +120,22 @@ pub(crate) fn spindle_of(machine: &Machine) -> Result<(Vec<SpindleRing>, bool), 
         }
     }
     if rings.is_empty() { Err(format!("the {} has no spindle shape", machine.name)) } else { Ok((rings, guess)) }
+}
+
+/// `tool` with the machine's spindle over it as one holder: what the fixtures are checked against.
+/// Where nothing of the spindle stands at a height, a thread of holder does.
+pub(crate) fn with_spindle(tool: &Tool, rings: &[SpindleRing]) -> Tool {
+    const THREAD: f64 = 0.01;
+    let mut at: Vec<f64> = rings.iter().flat_map(|r| [r.from, r.to]).chain([0.0]).collect();
+    at.sort_by(f64::total_cmp);
+    at.dedup();
+    let mut held = tool.clone();
+    let holder = held.holder.get_or_insert_with(|| Holder { description: String::new(), product_id: None, segments: Vec::new() });
+    for (&from, &to) in at.iter().zip(at.iter().skip(1)) {
+        let radius = rings.iter().filter(|r| r.from <= from && r.to >= to).map(|r| r.radius).fold(THREAD, f64::max);
+        holder.segments.push(HolderSegment { height: to - from, lower_diameter: 2.0 * radius, upper_diameter: 2.0 * radius });
+    }
+    held
 }
 
 /// The spindles the stock is checked against, by setup: one for each setup whose machine has a
@@ -506,10 +522,16 @@ pub(crate) fn no_holder(tool: &Tool) -> bool {
 /// nothing where it stays over the stock (`low` names the toolpaths in which it does not). Whether
 /// that size is a guess.
 fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], out: &mut StockCheck) -> bool {
+    let machine = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id));
+    let fixtures = !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty();
+    // A fixture may stand higher than the stock: a machine picked whose spindle can't be checked
+    // against it is said all the same.
+    if let Some(Err(why)) = machine.filter(|_| fixtures).map(spindle_of) {
+        out.unchecked.push(format!("{why}, so it is not checked against the fixtures"));
+    }
     if low.is_empty() {
         return false;
     }
-    let machine = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id));
     let Some(machine) = machine else {
         out.notes.push(format!(
             "no machine is picked, so the machine's spindle is not checked, and it comes lower than the top of the stock in {}",
@@ -523,9 +545,6 @@ fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], out: &mut StockC
             false
         }
         Ok((_, guess)) => {
-            if !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty() {
-                out.unchecked.push(format!("the {}'s spindle is checked against the stock only, not against the fixtures", machine.name));
-            }
             if guess {
                 out.notes.push(format!(
                     "the size of the {}'s spindle and head is a guess, not measured, and taken as round, as wide as its corners",

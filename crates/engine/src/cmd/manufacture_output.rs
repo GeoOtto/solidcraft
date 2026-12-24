@@ -340,6 +340,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let kind_of = |k: &cam_sim::EventKind| match k {
         cam_sim::EventKind::Gouge => 0u8,
         cam_sim::EventKind::PartCollision { .. } => 1,
+        cam_sim::EventKind::FixtureCollision { part: cam_sim::ToolPart::Spindle } => 3,
         _ => 2,
     };
     let mut said = std::collections::BTreeSet::new();
