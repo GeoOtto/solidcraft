@@ -974,7 +974,7 @@ fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {
 }
 
 /// Sizes as the shop writes them: `4.5" x 2.25" x 1"`.
-fn size(mm: &[f64], units: DisplayUnits) -> String {
+fn size(mm: &[f64], units: SheetUnits) -> String {
     mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
 }
 
