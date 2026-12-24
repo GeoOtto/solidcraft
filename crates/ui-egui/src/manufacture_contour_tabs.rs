@@ -26,10 +26,10 @@ pub struct TabRows {
     started: Option<[String; 3]>,
 }
 
-/// The count, width and height boxes for `tabs`, the height up to the next .01 in.
+/// The count, width and height boxes for `tabs`, the height up to the next .005 in.
 fn starting_texts(doc: &Document, tabs: &Tabs) -> [String; 3] {
     let TabPlacement::Even { count } = tabs.placement else { return Default::default() };
-    let height = (tabs.height / INCH * 100.0 - 1e-6).ceil() / 100.0 * INCH;
+    let height = (tabs.height / INCH * 200.0 - 1e-6).ceil() / 200.0 * INCH;
     [count.to_string(), length_input::shown(doc, tabs.width), length_input::shown(doc, height)]
 }
 
