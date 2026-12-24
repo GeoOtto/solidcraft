@@ -1908,3 +1908,43 @@ fn a_setup_whose_stock_is_off_has_a_mark_that_opens_the_list() {
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(drawn(&mut h).0, None);
 }
+
+/// New Setup stays inside its panel on a small screen, with a setup already there and whatever
+/// stock and kind of fixture piece is picked (Bill's hands-on, 2026-12-24, at 1366x768: "Clamp or
+/// other" and the Name box ran off the right edge). 234 points is what the panel gets there.
+#[test]
+fn a_new_setup_form_stays_inside_a_narrow_panel() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_fixture_library = solidcraft_engine::io::vfs::temp_dir().to_string_lossy().into_owned();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.run("cam.setup.create", json!({"name": "OP50 first side in the big vise"})).unwrap();
+    let prog = program(&mut h.app);
+    let mut wide = Vec::new();
+    for panel in [234.0_f32, 280.0, 380.0] {
+        for (stock, (what, _)) in crate::manufacture_stock::STOCK_TYPES.iter().enumerate() {
+            for kind in 0..=5 {
+                let mut f = new_setup_form(&h.app, &prog, 1);
+                f.stock.kind = stock;
+                f.workholding.build.kind = kind;
+                let ctx = egui::Context::default();
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(panel, 4000.0));
+                let mut right = 0.0;
+                for _ in 0..3 {
+                    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        side_room(ui, |ui| {
+                            setup_form(&mut h.app, ui, &mut f, &mut None, &mut None);
+                        });
+                        right = ui.min_rect().right();
+                    });
+                    out.textures_delta.clear();
+                }
+                if right > panel + 0.5 {
+                    wide.push(format!("panel {panel}, {what:?}, piece {kind}: {right}"));
+                }
+            }
+        }
+    }
+    assert!(wide.is_empty(), "{}", wide.join("\n"));
+}
