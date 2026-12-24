@@ -100,7 +100,7 @@ pub fn setup_name(part: &str, op: u32, letter: Option<&str>) -> Option<String> {
 }
 
 /// Names the setups (in setup order) from the job's ops: the ops the Work Order plans a machine
-/// for, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order, OP50.a after OP50. A
+/// for or marks as machining, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order, OP50.a after OP50. A
 /// setup already set for an OP number or named from one of the job's ops, and a fixture setup, keeps
 /// its name (plan #201: "never touching a setup that already has an op"); every other setup takes
 /// the next op no setup has claimed ([`setup_name`]). When that op has a letter and the part number
@@ -147,14 +147,21 @@ pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames 
 type Op = (u32, Option<String>);
 
 /// The ops of the job that a setup is made or named for, in op order, OP50.a after OP50: the ones
-/// it plans a machine for, and a dovetail op on any resource.
+/// it plans a machine for or marks as machining, and a dovetail op on any resource.
 fn job_ops(job: &JobContext) -> Vec<Op> {
     let mut ops: Vec<Op> = job.machines.iter().filter_map(|m| m.op).map(|op| (op, None)).collect();
     ops.extend(job.op_names.iter().filter(|o| is_dovetail(&o.name)).map(|o| (o.op, None)));
+    // A plain op with no machine planned yet is in neither of those.
+    ops.extend(job.ops.iter().filter(|o| o.letter.is_none() && o.machining == Some(true)).map(|o| (o.op, None)));
     ops.extend(job.ops.iter().filter(|o| o.is_lettered_setup_op()).map(|o| (o.op, o.letter.clone())));
     ops.sort_by_key(|(op, l)| (*op, l.as_deref().map(str::to_ascii_lowercase)));
     ops.dedup();
     ops
+}
+
+/// Whether the job has any op a setup is made or named for.
+pub fn has_setup_ops(job: &JobContext) -> bool {
+    !job_ops(job).is_empty()
 }
 
 /// Which of the job's `ops` a setup is for already, from its set OP number and its name.
@@ -214,7 +221,7 @@ pub enum PlannedHold {
 }
 
 /// The job's ops that have no setup yet, in op order, by the rules Name Setups has: the ops a
-/// machine is planned for or that are a dovetail op, named by [`setup_name`]. Fixture setups are
+/// machine is planned for, that are marked as machining or that are a dovetail op, named by [`setup_name`]. Fixture setups are
 /// passed over. Empty without a part number.
 pub fn planned_setups(job: &JobContext, setups: &[SetupNow]) -> Vec<PlannedSetup> {
     let Some(part) = job.part_number.as_deref() else { return Vec::new() };

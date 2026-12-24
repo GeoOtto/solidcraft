@@ -268,3 +268,11 @@ fn an_op_with_a_letter_is_planned_as_its_own_piece() {
     let rows = planned_setups(&job_with("P-1.a", &[&cut("50"), &cut("50.b"), &cut("60")]), &[]);
     assert_eq!(rows.iter().map(|r| r.hold.clone()).collect::<Vec<_>>(), [None, Some(PlannedHold::Lettered), None]);
 }
+
+#[test]
+fn a_machining_op_with_no_machine_planned_yet_still_gets_a_setup() {
+    let j = job_file(r#"{"op": 50, "description": "Side 1", "machining": true}, {"op": 60, "machining": false}, {"op": 70}"#);
+    let rows = planned_setups(&j, &[]);
+    assert_eq!(rows.iter().map(|r| (r.op, r.resource.as_deref(), r.description.as_deref())).collect::<Vec<_>>(), [(50, None, Some("Side 1"))]);
+    assert_eq!(names(&j, &setups(&["Setup1", "Setup2"])), ["P_OP50-1A"]);
+}
