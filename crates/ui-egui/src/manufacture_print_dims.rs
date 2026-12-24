@@ -99,12 +99,28 @@ struct Dim {
 }
 
 /// One place of a callout with several: its sub-number, its label (24.3), where it is and the way
-/// it faces.
+/// it faces, and its other end when it goes through.
 struct Numbered {
     sub: u32,
     label: String,
     at: Vec3,
     out: Vec3,
+    far: Option<Vec3>,
+}
+
+/// What `print.laid_rows` says of a callout: its view and corners, its places on the faces it is
+/// for, and the other ends of its numbered ones.
+struct Laid {
+    canvas: u64,
+    corners: [[f64; 3]; 4],
+    places: Vec<Place>,
+    far_ends: Vec<FarEnd>,
+}
+
+#[derive(serde::Deserialize)]
+struct FarEnd {
+    sub: u32,
+    at: [f64; 3],
 }
 
 /// A callout on the face it is for, from one side (`print.laid_rows`' `on_faces`).
@@ -332,9 +348,9 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
             }
             .filter(|id| app.session.doc.notes.iter().any(|n| n.id == *id));
             let annotation = kept.annotation.clone().filter(|a| stands(app, a));
-            let mut on_faces = Vec::new();
-            let on_view = views.remove(&number).map(|(canvas, corners, places)| {
-                on_faces = places;
+            let (mut on_faces, mut far_ends) = (Vec::new(), Vec::new());
+            let on_view = views.remove(&number).map(|Laid { canvas, corners, places, far_ends: ends }| {
+                (on_faces, far_ends) = (places, ends);
                 let (upright, lines) = set_of(&kept.text, corners);
                 let on_section = print.laid.iter().any(|l| l.canvas == canvas && solidcraft_engine::cmd::print_view_is_section(l));
                 OnView { canvas, corners, upright, lines, on_section }
@@ -373,7 +389,7 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                 status: status.map(str::to_owned),
                 on_view,
                 on_faces,
-                numbered: numbered(kept),
+                numbered: numbered(kept, &far_ends),
                 note,
                 annotation,
             });
@@ -390,26 +406,27 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
     known
 }
 
-/// Where each callout lies on the views that show: its canvas and corners, and its places on the
-/// faces it is for.
-fn on_views(app: &mut SolveApp, plane: u64) -> HashMap<u64, (u64, [[f64; 3]; 4], Vec<Place>)> {
+/// Where each callout lies on the views that show.
+fn on_views(app: &mut SolveApp, plane: u64) -> HashMap<u64, Laid> {
     let Ok(v) = app.run("print.laid_rows", json!({"plane": plane})) else { return HashMap::new() };
     let rows = v["rows"].as_array().into_iter().flatten().filter(|r| r["shown"] == true);
     rows.filter_map(|r| {
         let corners = serde_json::from_value(r["corners"].clone()).ok()?;
         let places = serde_json::from_value(r["on_faces"].clone()).unwrap_or_default();
-        Some((r["number"].as_u64()?, (r["canvas"].as_u64()?, corners, places)))
+        let far_ends = serde_json::from_value(r["far_ends"].clone()).unwrap_or_default();
+        Some((r["number"].as_u64()?, Laid { canvas: r["canvas"].as_u64()?, corners, places, far_ends }))
     })
     .collect()
 }
 
 /// The places of a callout to tag, labelled as the list labels them.
-fn numbered(row: &PrintRow) -> Vec<Numbered> {
+fn numbered(row: &PrintRow, far_ends: &[FarEnd]) -> Vec<Numbered> {
     if row.left_off {
         return Vec::new();
     }
+    let far = |sub: u32| far_ends.iter().find(|f| f.sub == sub).map(|f| Vec3::from(f.at));
     let places = row.places.iter().filter(|p| p.sub > 0);
-    places.map(|p| Numbered { sub: p.sub, label: row.place_label(p.sub), at: Vec3::from(p.at), out: Vec3::from(p.out) }).collect()
+    places.map(|p| Numbered { sub: p.sub, label: row.place_label(p.sub), at: Vec3::from(p.at), out: Vec3::from(p.out), far: far(p.sub) }).collect()
 }
 
 /// Whether the design still has a dimension, frame or datum (a note is looked at by itself).
@@ -491,7 +508,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         beside_points(app, painter, proj, k, ink, &mut drawn);
         let tags = tag_places(&drawn.iter().map(|(_, q)| *q).collect::<Vec<_>>());
         let open = manufacture_print_rows::row_open(app);
-        let subs = place_tags(proj, k, axis, &mut sight, open, &tags);
+        let subs = place_tags(proj, k, axis, &mut sight, open, &drawn, &tags);
         // The pointer, and what the list has lit or open.
         let ctx = painter.ctx();
         let pointer = ctx.pointer_hover_pos().filter(|p| tile.contains(*p) && ctx.layer_id_at(*p).is_none_or(|l| l == painter.layer_id()));
@@ -702,8 +719,9 @@ struct Sight {
     bodies: Vec<InTheWay>,
     /// Whether a callout's place shows what it measures.
     answers: HashMap<(Key, usize), bool>,
-    /// Whether a callout's numbered place shows, by its sub-number.
-    places: HashMap<(Key, u32), bool>,
+    /// Whether an end of a callout's numbered place shows, by its sub-number and whether it is the
+    /// far one.
+    places: HashMap<(Key, u32, bool), bool>,
     /// The point each thing was last seen by, asked first while the view turns.
     last: HashMap<(Key, usize, usize), usize>,
 }
@@ -744,12 +762,13 @@ impl Sight {
         });
     }
 
-    /// Whether a numbered place faces us, not cut away, with nothing of the model in front of it.
-    fn shows_place(&mut self, proj: &Proj, key: Key, n: &Numbered) -> bool {
+    /// Whether an end of a numbered place, facing `way`, faces us, not cut away, with nothing of the
+    /// model in front of it.
+    fn shows_place(&mut self, proj: &Proj, end: (Key, u32, bool), at: Vec3, way: Vec3) -> bool {
         let Self { cuts, bodies, places, .. } = self;
-        *places.entry((key, n.sub)).or_insert_with(|| {
-            let faces_us = proj.to_screen(n.at).is_some_and(|q| proj.ray(q).1.dot(n.out) < -1e-3);
-            faces_us && cuts.iter().all(|s| s.keeps(n.at, 1e-6)) && crate::view_pick::in_sight(bodies, proj, n.at, cuts)
+        *places.entry(end).or_insert_with(|| {
+            let faces_us = proj.to_screen(at).is_some_and(|q| proj.ray(q).1.dot(way) < -1e-3);
+            faces_us && cuts.iter().all(|s| s.keeps(at, 1e-6)) && crate::view_pick::in_sight(bodies, proj, at, cuts)
         })
     }
 
@@ -883,26 +902,44 @@ struct SubTag<'a> {
     rect: Rect,
 }
 
-/// The tags of the callouts' numbered places that can be seen, each up and right of its place. One
-/// with no room is left out: zoomed in it is there, and the callout itself still shows. The open
-/// callout's come first, so they are the ones that stay.
-fn place_tags<'a>(proj: &Proj, k: &'a Known, axis: Option<Vec3>, sight: &mut Sight, open: Option<Key>, tags: &[(Pos2, f32)]) -> Vec<SubTag<'a>> {
+/// The tags of the callouts' numbered places that can be seen, each beside its place, off the
+/// callouts' words where there is room for it. One with no room among the tags is left out: zoomed
+/// in it is there, and the callout itself still shows. The open callout's come first, so they are
+/// the ones that stay.
+fn place_tags<'a>(
+    proj: &Proj,
+    k: &'a Known,
+    axis: Option<Vec3>,
+    sight: &mut Sight,
+    open: Option<Key>,
+    drawn: &[(usize, [Pos2; 4])],
+    tags: &[(Pos2, f32)],
+) -> Vec<SubTag<'a>> {
+    let words: Vec<Rect> = drawn.iter().map(|(_, q)| Rect::from_points(q)).collect();
     let mut taken: Vec<Rect> = tags.iter().map(|(at, r)| Rect::from_center_size(*at, vec2(*r, *r) * 2.0)).collect();
     let mut out: Vec<SubTag> = Vec::new();
     let (first, rest): (Vec<_>, Vec<_>) = k.dims.iter().enumerate().partition(|(_, d)| Some(d.key) == open);
     for (dim, d) in first.into_iter().chain(rest) {
         for n in &d.numbered {
-            if axis.is_some_and(|a| !down_the_tool(n.out, a)) {
-                continue;
+            for (far, at, way) in [(false, Some(n.at), n.out), (true, n.far, -n.out)] {
+                let Some(at) = at.filter(|_| axis.is_none_or(|a| down_the_tool(way, a))) else { continue };
+                let Some(point) = proj.to_screen(at) else { continue };
+                let size = vec2(TAG_RADIUS * 0.72 * n.label.chars().count() as f32 + 5.0, TAG_RADIUS * 1.6);
+                let off = vec2(PLACE_OFF + size.x * 0.5 - TAG_GAP, PLACE_OFF);
+                // Up and right of it, else the first of the other corners that is clear.
+                let corners = [vec2(1.0, -1.0), vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0)];
+                let free: Vec<Rect> = corners
+                    .map(|c| Rect::from_center_size(point + off * c, size))
+                    .into_iter()
+                    .filter(|r| proj.rect.intersects(*r) && !taken.iter().any(|t| t.intersects(*r)))
+                    .collect();
+                let clear = free.iter().find(|r| !words.iter().any(|w| w.intersects(**r)));
+                let Some(rect) = clear.or(free.first()).copied() else { continue };
+                if sight.shows_place(proj, (d.key, n.sub, far), at, way) {
+                    taken.push(rect);
+                    out.push(SubTag { dim, sub: n.sub, label: &n.label, point, rect });
+                }
             }
-            let Some(point) = proj.to_screen(n.at) else { continue };
-            let size = vec2(TAG_RADIUS * 0.72 * n.label.chars().count() as f32 + 5.0, TAG_RADIUS * 1.6);
-            let rect = Rect::from_center_size(point + vec2(PLACE_OFF + size.x * 0.5 - TAG_GAP, -PLACE_OFF), size);
-            if !proj.rect.intersects(rect) || taken.iter().any(|t| t.intersects(rect)) || !sight.shows_place(proj, d.key, n) {
-                continue;
-            }
-            taken.push(rect);
-            out.push(SubTag { dim, sub: n.sub, label: &n.label, point, rect });
         }
     }
     out
@@ -910,7 +947,8 @@ fn place_tags<'a>(proj: &Proj, k: &'a Known, axis: Option<Vec3>, sight: &mut Sig
 
 /// A place's tag: its number in a small box, a short line back to the place.
 fn place_tag(painter: &egui::Painter, s: &SubTag, colour: Color32, strong: bool) {
-    print_look::line(painter, vec![s.rect.left_bottom(), s.point], if strong { 1.6 } else { 1.0 }, colour, 1.0);
+    let near = pos2(s.point.x.clamp(s.rect.left(), s.rect.right()), s.point.y.clamp(s.rect.top(), s.rect.bottom()));
+    print_look::line(painter, vec![near, s.point], if strong { 1.6 } else { 1.0 }, colour, 1.0);
     let ring = Stroke::new(if strong { 2.0 } else { 1.1 }, colour);
     painter.rect(s.rect, s.rect.height() * 0.5, Tokens::get().panel, ring, egui::StrokeKind::Middle);
     painter.text(s.rect.center(), egui::Align2::CENTER_CENTER, s.label, FontId::proportional(TAG_RADIUS * 1.15), colour);

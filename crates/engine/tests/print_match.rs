@@ -1184,6 +1184,27 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     let (a, b) = (tips[0][0][0], tips[1][0][0]);
     assert!((a.min(b) - 40.0).abs() < 1e-6 && (a.max(b) - 60.0).abs() < 1e-6, "{tips:?}");
 
+    // A hole called out in two places has its other ends too, for whoever turns the part over.
+    let two = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(".394")).unwrap().number;
+    let far = |s: &mut Session| {
+        let rows = run(s, "print.laid_rows", json!({"plane": plane}));
+        rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == two).unwrap()["far_ends"].clone()
+    };
+    assert_eq!(far(&mut s), Value::Null, "one place has no sub-numbers");
+    {
+        let places = |x: f64, sub: u32, top: f64| {
+            let st = s.world_state().unwrap();
+            let b = &st.bodies[0];
+            let wall = |k: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *k), Some(solidcraft_kernel::FaceSurface::Cylinder { origin, axis, .. }) if { let n: solidcraft_kernel::api::record::Vec3 = axis.into(); n.z.abs() > 0.999 && (origin.x - x).abs() < 1e-6 });
+            let faces: Vec<Value> = (0..b.body.face_count()).filter(wall).map(|k| json!({"body": b.name, "index": k})).collect();
+            serde_json::from_value(json!({"sub": sub, "at": [x, 20.0, top], "out": [0.0, 0.0, 1.0], "faces": faces})).unwrap()
+        };
+        let places = vec![places(15.0, 1, 20.0), places(45.0, 2, 12.0)];
+        let doc = std::sync::Arc::make_mut(&mut s.doc);
+        doc.manufacture.prints[0].rows.iter_mut().find(|r| r.number == two).unwrap().places = places;
+    }
+    assert_eq!(far(&mut s), json!([{"sub": 1, "at": [15.0, 20.0, 0.0]}, {"sub": 2, "at": [45.0, 20.0, 0.0]}]));
+
     let laid = s.doc.manufacture.prints[0].laid.iter().find(|v| v.side == "top").unwrap();
     let texts = laid.texts.as_ref().unwrap();
     assert!(texts.iter().any(|t| t.number.is_some()) && texts.iter().all(|t| !t.strips.is_empty()), "{texts:?}");

@@ -256,7 +256,10 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         revision: 0,
         canvases_hidden: false,
         dual: false,
-        dims: vec![dim((1, 24), numbered(&row)), dim((1, 25), numbered(&row))],
+        dims: vec![
+            dim((1, 24), numbered(&row, &[FarEnd { sub: 2, at: [35.0, 35.0, 0.0] }])),
+            dim((1, 25), numbered(&row, &[FarEnd { sub: 2, at: [35.0, 35.0, 0.0] }])),
+        ],
         notes: HashSet::new(),
         dimensions: HashSet::new(),
         annotations: HashSet::new(),
@@ -266,7 +269,7 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
         (app.cam.target, app.cam.pitch, app.cam.yaw) = (Vec3::new(20.0, 20.0, 10.0), pitch, 0.3);
         let proj = Proj { cam: app.cam, vp: app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
         let mut sight = Sight::of(app, &proj, tile, &[]);
-        let found = place_tags(&proj, &known, axis, &mut sight, open, &[]);
+        let found = place_tags(&proj, &known, axis, &mut sight, open, &[], &[]);
         found.into_iter().map(|t| (t.dim, t.label.to_owned())).collect()
     };
     let named = |dim: usize, labels: &[&str]| labels.iter().map(|l| (dim, (*l).to_owned())).collect::<Vec<_>>();
@@ -274,7 +277,13 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
     // the open one's going first.
     assert_eq!(tags(&mut h.app, 1.2, None, None), named(0, &["24.1", "24.2"]));
     assert_eq!(tags(&mut h.app, 1.2, None, Some((1, 25))), named(1, &["24.1", "24.2"]));
-    assert_eq!(tags(&mut h.app, -1.2, None, None), named(0, &["24.3"]));
+    assert_eq!(tags(&mut h.app, -1.2, None, None), named(0, &["24.2", "24.3"]), "the one through is tagged from behind too");
+    // Off a callout's words when there is room beside them.
+    let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+    let mut sight = Sight::of(&h.app, &proj, tile, &[]);
+    let first = place_tags(&proj, &known, None, &mut sight, None, &[], &[])[0].rect;
+    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, corners_of(first))], &[])[0].rect;
+    assert!(!moved.intersects(first), "{first:?} {moved:?}");
     // Along the tool: only what the tool looks at.
     assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::new(1.0, 0.0, 0.0)), None), named(0, &[]));
     assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::from(up)), None).len(), 2);

@@ -28,12 +28,12 @@ use std::sync::{Arc, Weak};
 
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{PrintCandidate, PrintRow};
+use solidcraft_doc::manufacture_print::{PrintCandidate, PrintPlace, PrintRow};
 use solidcraft_geom::prelude::*;
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_match::MAX_FACES;
-use crate::schema::print_features::PrintFacePlace;
+use crate::schema::print_features::{PrintFacePlace, PrintFarEnd};
 
 /// How near a measured place or size must be to count as the same, mm.
 const SAME_MM: f64 = 1e-3;
@@ -180,6 +180,22 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet)
             _ => None,
         })
         .collect()
+}
+
+/// The other end of each numbered hole of a row, by the hole's own rims. A blind one's is its
+/// bottom, which nobody sees from behind.
+pub(super) fn far_ends(rims: &Rims, row: &PrintRow) -> Vec<PrintFarEnd> {
+    let what = row.size.as_ref().and_then(|z| z.candidates.first()).map(|c| c.what.as_str());
+    if !matches!(what, Some("hole" | "diameter")) {
+        return Vec::new();
+    }
+    let end = |place: &PrintPlace| {
+        let (at, back) = (Vec3::from(place.at), -Vec3::from(place.out));
+        let own = |r: &&Rim| place.faces.iter().any(|f| f.index == r.face && f.body == r.body) && on_line(r.center, at, r.axis);
+        let far = outermost(rims.0.iter().filter(own), back)?;
+        ((far.center - at).dot(back) > SAME_MM).then(|| PrintFarEnd { sub: place.sub, at: far.center.into() })
+    };
+    row.places.iter().filter(|p| p.sub > 0).filter_map(end).collect()
 }
 
 /// The radius of a round size; none for any other.

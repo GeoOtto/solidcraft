@@ -248,7 +248,8 @@ fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
             Some((st, rims)) if v.texts.is_some() && !is_section(v) => on_faces(s, st, rims, v.canvas, row, corners),
             _ => Vec::new(),
         };
-        Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces })
+        let far_ends = rims.as_ref().map(|(_, rims)| super::print_faces::far_ends(rims, row)).unwrap_or_default();
+        Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces, far_ends })
     };
     record.rows.iter().filter_map(place).collect()
 }
