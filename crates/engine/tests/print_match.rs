@@ -1122,7 +1122,12 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     let print = folder.path().join("2-99996_Rev_A.pdf");
     let (x, y, front) = (300.0 + 40.0 * PT, 450.0, 250.0);
     let (end, step) = (300.0 + 60.0 * PT, front + 12.0 * PT);
-    let lines = format!("1 w {x} {y} m {x} {0} l S {x} {1} m {x} {step} l {end} {step} l S ", y + 40.0 * PT, front + 20.0 * PT);
+    let mut lines = format!("1 w {x} {y} m {x} {0} l S {x} {1} m {x} {step} l {end} {step} l S ", y + 40.0 * PT, front + 20.0 * PT);
+    // The hole's leader, and the lines of the .787.
+    let (hole, across, out) = (300.0 + 45.0 * PT, y + 20.0 * PT, end + 30.0);
+    lines += &format!("0.5 w {0} {1} m 480 548 l 488 548 l S ", hole + 3.6 * PT, across + 3.6 * PT);
+    lines +=
+        &format!("{0} {y} m {out} {y} l S {1} {across} m {out} {across} l S {2} {y} m {2} {across} l S ", end + 4.0, hole + 6.0 * PT, end + 24.0);
     // The hole's .787 up from the front edge; the step is .787 long too.
     let up = (end as f32 + 24.0, y as f32 + 8.0 * PT as f32, ".787");
     let words = [(490.0, 545.0, "\u{d8}.394 THRU"), (320.0, 585.0, "BREAK EDGES"), up];
