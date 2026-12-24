@@ -139,7 +139,7 @@ fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_
         let (si, oi) = mfg.find_operation(&op).unwrap();
         let o = &mfg.setups[si].operations[oi];
         let frame = Frame::of_operation(&mfg.setups[si].wcs, o).unwrap();
-        let (_, _, left) = geometry(&st, &mfg.setups[si], &frame, strategy_of(o).unwrap()).unwrap();
+        let (_, _, left) = geometry(&st, &mfg.setups[si], &frame, strategy_of(o).unwrap(), mfg.tool(&o.tool)).unwrap();
         left.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("closed in by the part's walls"))).count()
     };
     assert_eq!(notes(&mut s, &floor, true), 1);
@@ -965,7 +965,7 @@ fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
     let setup = &mfg.setups[si];
     let o = &setup.operations[oi];
     let frame = Frame::of_operation(&setup.wcs, o).unwrap();
-    let (mut g, _, left) = geometry(&st, setup, &frame, strategy_of(o).unwrap())?;
+    let (mut g, _, left) = geometry(&st, setup, &frame, strategy_of(o).unwrap(), mfg.tool(&o.tool))?;
     // A pick left out (go-through) is read here as the reason it was left out.
     let whys: Vec<String> =
         left.iter().filter_map(|f| if let FindingKind::PickLeftOut { why, .. } = &f.kind { Some(why.clone()) } else { None }).collect();
@@ -1181,7 +1181,7 @@ fn bore_and_trace_leave_out_a_pick_they_cannot_read_and_cut_the_rest() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let read = |strategy: Value| {
         let strategy: Strategy = serde_json::from_value(strategy).unwrap();
-        geometry(&st, su, &frame, &strategy).unwrap()
+        geometry(&st, su, &frame, &strategy, Some(&serde_json::from_value::<Tool>(end_mill("T1")).unwrap())).unwrap()
     };
     let picks_left = |left: &[Finding]| -> Vec<String> {
         left.iter().filter_map(|f| if let FindingKind::PickLeftOut { pick, .. } = &f.kind { Some(pick.clone()) } else { None }).collect()
@@ -1291,7 +1291,7 @@ fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
     assert!((diameter - 6.0).abs() < 1e-9 && internal && (bottom - 10.0).abs() < 1e-9 && (top - 20.0).abs() < 1e-9);
     // The part: flat faces at Z 0, 10 (the hole's floor), 15 (the pocket's floor) and 20 make three
     // slabs; the top one has the pocket and the hole cut out of it.
-    let p = prisms(&frame, b, ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, b, ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
     // The heights come from the kernel's face planes, so they are near, not exactly, the numbers.
     let want = [(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)];
@@ -1312,7 +1312,7 @@ fn a_slab_a_hair_thick_is_still_read_clear_of_its_flat_faces() {
     run(&mut s, "solid.box", json!({"length": 20, "width": 10, "height": 0.0005, "corner": [20, 15, 10], "operation": "join", "targets": ["Part"]}));
     let st = s.world_state().unwrap();
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
     assert_eq!(heights.len(), 2, "{heights:?}");
     let pad = &p[1];
@@ -1358,7 +1358,7 @@ fn a_part_from_a_step_with_a_loose_tolerance_is_read_clear_of_its_faces() {
     // The cause, as the kernel stands: refused 0.001 up, read 0.02 up.
     assert!(section_clear(&frame, &part, &[0.001]).unwrap_err().contains("does not close"));
     assert!(section_clear(&frame, &part, &[0.02]).is_ok());
-    let p = prisms(&frame, &part, ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, &part, ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     assert_eq!(p.len(), 1, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
     assert!(p[0].bottom.abs() < 1e-9 && (p[0].top - 16.0).abs() < 1e-9);
     // The plate's outline, the R20 corner's middle inside it, the hole out of it.
@@ -1389,7 +1389,7 @@ fn a_part_with_a_tight_tolerance_is_read_where_it_always_was() {
         assert_eq!(CLOSED_IN_ABOVE.max(section_clearance(b)), CLOSED_IN_ABOVE);
     }
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    let p = prisms(&frame, made, ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, made, ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     assert_eq!(p.len(), 1);
     assert!(p[0].bottom.abs() < 1e-9 && (p[0].top - 10.0).abs() < 1e-9);
 }
@@ -1406,7 +1406,7 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     run(&mut s, "solid.sphere", json!({"radius": 6, "center": [30, 20, 14], "operation": "join", "targets": ["Part"]}));
     let st = s.world_state().unwrap();
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let dome = p.iter().find(|o| (o.bottom - 10.0).abs() < 1e-6).expect("a slab from Z10");
     assert!((dome.top - 20.0).abs() < 1e-3, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
     // A point just inside the equator, at X 35.9: inside the slab's regions.
@@ -1593,17 +1593,15 @@ fn a_chamfer_picked_at_two_heights_keeps_each_loop_at_its_own() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let strategy: Strategy =
         serde_json::from_value(json!({"strategy": "chamfer2d", "edges": [rim, floor], "width": 0.5, "tip_offset": 0.5})).unwrap();
-    let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
+    let (g, _, left) = geometry(&st, su, &frame, &strategy, None).unwrap();
     // One edge of the floor's four is picked: the whole outline is cut, and said once.
     let said = |f: &Finding| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Only some edges of an outline are picked"));
     assert!(left.len() == 1 && said(&left[0]), "{left:?}");
     // The floor's outline, and the hole's rim, which is cut from inside it.
     assert_eq!((g.regions.len(), g.openings.len()), (1, 1), "{g:?}");
     assert_eq!((g.region_tops.len(), g.opening_tops.len()), (1, 1), "{g:?}");
-    let mut tops: Vec<f64> = g.region_tops.iter().chain(&g.opening_tops).map(|z| (z * 1e9).round() / 1e9).collect();
-    tops.sort_by(f64::total_cmp);
     // The two picks 5 apart, as on the part (the heights are in the setup's frame).
-    assert!((tops[1] - tops[0] - 5.0).abs() < 1e-9, "{tops:?}");
+    assert!((g.opening_tops[0] - g.region_tops[0] - 5.0).abs() < 1e-9, "{:?} {:?}", g.opening_tops, g.region_tops);
 }
 
 #[test]
@@ -1717,7 +1715,7 @@ fn a_chamfer_picked_by_the_bottom_edge_of_a_modelled_chamfer_follows_the_sharp_e
         let o = &su.operations[oi];
         let frame = Frame::of_operation(&su.wcs, o).unwrap();
         let OperationKind::ThreeAxis(strategy) = &o.kind else { panic!("a three-axis operation") };
-        let (g, _, findings) = geometry(&st, su, &frame, strategy).unwrap();
+        let (g, _, findings) = geometry(&st, su, &frame, strategy, None).unwrap();
         // One wall's edge of four, cut all round: said, and nothing else is.
         assert!(
             matches!(&findings[..], [Finding { kind: FindingKind::Note { text, .. }, .. }] if text.contains("the whole outline is cut")),
@@ -1798,7 +1796,7 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         cycle: DrillCycle::Drill { dwell_s: 0.0 },
         chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
     };
-    let (g, used, left) = geometry(&st, su, &frame, &strategy)?;
+    let (g, used, left) = geometry(&st, su, &frame, &strategy, Some(&serde_json::from_value::<Tool>(end_mill("T1")).unwrap()))?;
     assert!(used.iter().all(|b| b == "Part"));
     // A pick left out is told by its finding's words.
     let whys: Vec<String> =
@@ -1823,7 +1821,7 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         let su = &s.doc.manufacture.setups[0];
         let frame = Frame::of_wcs(&su.wcs).unwrap();
         let strategy: Strategy = serde_json::from_value(json!({"strategy": "thread_mill", "holes": [pick], "internal": true, "pitch": 1.0})).unwrap();
-        let (g, used, left) = geometry(&st, su, &frame, &strategy).unwrap();
+        let (g, used, left) = geometry(&st, su, &frame, &strategy, Some(&serde_json::from_value::<Tool>(end_mill("T1")).unwrap())).unwrap();
         assert!(g.holes.is_empty() && used == ["Part"] && left.is_empty(), "{left:?}");
         let [t] = g.threads.as_slice() else { panic!("{:?}", g.threads) };
         assert!(

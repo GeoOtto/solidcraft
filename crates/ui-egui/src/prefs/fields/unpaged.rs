@@ -101,6 +101,11 @@ macro_rules! unpaged_preferences {
             /// discards them.
             #[serde(deserialize_with = "places_that_read")]
             library_places: Vec<solidcraft_engine::io::library::PlaceRow> = Vec::new();
+            /// Measure opens with its Dual units box ticked: sizes in inches and millimetres. A mode of
+            /// Measure, set by the box itself and kept for the next time, across restarts too; no
+            /// Preferences page shows or resets it. On by default in the shop's build (George,
+            /// 2026-12-23), off otherwise.
+            measure_dual_units: bool = crate::fork_options::MEASURE_DUAL_UNITS;
             /// My Library: the folder new libraries are saved to, listed right after the built-in library.
             /// Empty where there is no data folder (the browser): then there is no My Library.
             my_library_folder: String = solidcraft_engine::recovery::data_dir().map(|d| d.join("libraries").to_string_lossy().into_owned()).unwrap_or_default();
