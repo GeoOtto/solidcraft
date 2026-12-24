@@ -121,13 +121,12 @@ impl Sheet {
 pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet) -> Vec<PrintFacePlace> {
     let Some(size) = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside")) else { return Vec::new() };
     let Some(cand) = size.candidates.first() else { return Vec::new() };
-    let round = match cand.what.as_str() {
-        "hole" | "diameter" | "counterbore" | "countersink" => Some(cand.size / 2.0),
-        "radius" => Some(cand.size),
-        _ => None,
-    };
+    let round = radius_of(cand);
+    // Every round of that size: the callout's is told by where it stands.
+    let alike: Vec<&PrintCandidate> =
+        size.candidates.iter().filter(|c| round.zip(radius_of(c)).is_some_and(|(a, b)| (a - b).abs() <= SAME_MM)).collect();
     let sheet = match round {
-        Some(radius) => match round_sheet(st, rims, cand, radius, sheet) {
+        Some(radius) => match round_sheet(rims, &alike, radius, sheet) {
             Some(sheet) => sheet,
             None => return Vec::new(),
         },
@@ -138,7 +137,7 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet)
         .into_iter()
         .filter(|(_, wanted)| *wanted)
         .filter_map(|(sheet, _)| match (round, cand.what.as_str()) {
-            (Some(radius), _) => round_place(rims, cand, radius, sheet),
+            (Some(radius), _) => round_place(rims, &alike, radius, sheet),
             (_, "bolt_circle") => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
                 // The same size elsewhere on the part is told apart by where the callout stands.
@@ -152,6 +151,15 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet)
             _ => None,
         })
         .collect()
+}
+
+/// The radius of a round size; none for any other.
+fn radius_of(cand: &PrintCandidate) -> Option<f64> {
+    match cand.what.as_str() {
+        "hole" | "diameter" | "counterbore" | "countersink" => Some(cand.size / 2.0),
+        "radius" => Some(cand.size),
+        _ => None,
+    }
 }
 
 /// Whether the callout is for the side its view shows, and for the far one: `FARSIDE` or
@@ -173,16 +181,18 @@ fn on_line(p: Vec3, at: Vec3, axis: Vec3) -> bool {
 }
 
 /// Whether a rim is one of a round size: on a face it was measured on, or round a place of it.
-fn is_of(rim: &Rim, cand: &PrintCandidate, radius: f64) -> bool {
-    (rim.radius - radius).abs() <= SAME_MM
-        && (cand.faces.iter().any(|f| f.index == rim.face && f.body == rim.body)
-            || cand.at.iter().any(|at| on_line(rim.center, Vec3::from(*at), rim.axis)))
+fn is_of(rim: &Rim, alike: &[&PrintCandidate], radius: f64) -> bool {
+    let of = |cand: &PrintCandidate| {
+        cand.faces.iter().any(|f| f.index == rim.face && f.body == rim.body)
+            || cand.at.iter().any(|at| on_line(rim.center, Vec3::from(*at), rim.axis))
+    };
+    (rim.radius - radius).abs() <= SAME_MM && alike.iter().any(|c| of(c))
 }
 
 /// The sheet a round's size is put on: its own when that sees the round end on, else one facing the
 /// round with the callout just outside it.
-fn round_sheet(_st: &ModelState, rims: &Rims, cand: &PrintCandidate, radius: f64, sheet: Sheet) -> Option<Sheet> {
-    let mut own = rims.0.iter().filter(|r| is_of(r, cand, radius));
+fn round_sheet(rims: &Rims, alike: &[&PrintCandidate], radius: f64, sheet: Sheet) -> Option<Sheet> {
+    let mut own = rims.0.iter().filter(|r| is_of(r, alike, radius));
     let first = own.next()?;
     if std::iter::once(first).chain(own).any(|r| parallel(r.axis, sheet.toward())) {
         return Some(sheet);
@@ -252,13 +262,13 @@ fn leader(place: &mut PrintFacePlace, sheet: &Sheet, center: Vec3, radius: f64) 
     }
 }
 
-fn round_place(rims: &Rims, cand: &PrintCandidate, radius: f64, sheet: Sheet) -> Option<PrintFacePlace> {
+fn round_place(rims: &Rims, alike: &[&PrintCandidate], radius: f64, sheet: Sheet) -> Option<PrintFacePlace> {
     let n = sheet.toward();
     let near = |r: &&Rim| {
         let across = sheet.middle - r.center;
         (across - n * across.dot(n)).len()
     };
-    let own = || rims.0.iter().filter(|r| parallel(r.axis, n) && is_of(r, cand, radius));
+    let own = || rims.0.iter().filter(|r| parallel(r.axis, n) && is_of(r, alike, radius));
     // The one the callout stands nearest to on the print, and its end toward us.
     let nearest = own().min_by(|a, b| near(a).total_cmp(&near(b)))?;
     let rim = outermost(own().filter(|r| on_line(r.center, nearest.center, n)), n)?;

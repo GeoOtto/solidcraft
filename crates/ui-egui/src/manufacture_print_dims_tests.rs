@@ -173,3 +173,24 @@ fn a_callout_goes_with_its_picture_where_a_section_cuts_it_away() {
     assert!(seen.contains(&true) && seen.contains(&false), "{seen:?}");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+fn place(right: [f64; 3], up: [f64; 3], arrows: Vec<[[f64; 3]; 2]>) -> Place {
+    Place { right, up, middle: [0.0; 3], wide: 1.0, high: 1.0, lines: Vec::new(), arrows, seen: Vec::new() }
+}
+
+#[test]
+fn along_the_tool_keeps_what_is_read_down_it_and_depths_along_it() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let (x, y, up, down) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+    let across = vec![[[0.0; 3], x], [[5.0, 0.0, 0.0], x]];
+    let deep = vec![[[0.0; 3], up], [[0.0, 0.0, 5.0], up]];
+    // Read from above, whatever it measures; from below, the tool isn't there.
+    assert!(place(x, y, across.clone()).in_line(z));
+    assert!(!place([-1.0, 0.0, 0.0], y, across.clone()).in_line(z));
+    // From the side: a depth, not a width, nor a leader that happens to point down.
+    assert!(place(x, up, deep.clone()).in_line(z));
+    assert!(!place(x, up, across).in_line(z));
+    assert!(!place(x, up, vec![[[0.0; 3], down]]).in_line(z));
+    // The same part tipped on its side turns it round.
+    assert!(!place(x, y, deep).in_line(Vec3::new(1.0, 0.0, 0.0)));
+}
