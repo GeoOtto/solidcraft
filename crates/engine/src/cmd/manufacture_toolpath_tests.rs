@@ -5139,6 +5139,66 @@ fn a_typed_bottom_past_a_slots_pockets_or_bosses_floor_is_said_too() {
     assert_eq!(says(&mut s, json!([boss]), false, [26.0, 20.0]), [0.0; 0]);
 }
 
+/// Two slots of different depths are on one outline of the part: the shallower is said whichever
+/// is picked first, and each slot past its own floor has its own line (Verify Vera, 2026-12-24).
+#[test]
+fn a_typed_bottom_past_one_of_two_slots_is_said_whichever_is_picked_first() {
+    let (mut s, setup) = plate();
+    for (x, y, floor) in [(44, -1, 14), (32, 28, 17)] {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": 14, "width": 13, "height": 21 - floor, "corner": [x, y, floor], "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    let side = |x: f64| face_named(&s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - x).abs() < 1e-9));
+    let (deep, shallow) = (side(44.0), side(32.0));
+    let mut says = |holes: [&String; 2], bottom: f64| {
+        let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "internal": true, "passes": passes(20.0, bottom)});
+        let op = add_op_with(&mut s, &setup, "T1", kind);
+        let mut deep = goes_deeper(&s, &op);
+        deep.sort_by(f64::total_cmp);
+        deep
+    };
+    for holes in [[&deep, &shallow], [&shallow, &deep]] {
+        assert_eq!(says(holes, 14.0), [3.0], "{holes:?}");
+        assert_eq!(says(holes, 13.0), [1.0, 4.0], "{holes:?}");
+        assert_eq!(says(holes, 17.0), [0.0; 0], "{holes:?}");
+    }
+}
+
+/// What the line of a typed bottom costs the open form on a plate of 200 blind holes, and with a
+/// hollow under them, where nothing is met: the longest to read.
+#[test]
+#[ignore = "timing"]
+fn time_a_typed_bottom_on_200_holes() {
+    for hollow in [false, true] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 420, "width": 220, "height": 40, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+        if hollow {
+            run(
+                &mut s,
+                "solid.box",
+                json!({"length": 400, "width": 200, "height": 20, "corner": [10, 10, 5], "operation": "cut", "targets": ["Part"]}),
+            );
+        }
+        let at: Vec<Value> = (0..200).map(|k| json!([20 + 20 * (k % 20), 20 + 20 * (k / 20), 25])).collect();
+        for p in at {
+            run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": p, "axis": [0, 0, 1], "operation": "cut", "targets": ["Part"]}));
+        }
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let frame = Frame::of_wcs(&s.doc.manufacture.setups[0].wcs).unwrap();
+        let tool: Tool = serde_json::from_value(end_mill("T1")).unwrap();
+        let walls: Vec<usize> =
+            (0..b.body.face_count()).filter(|f| matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Cylinder { .. }))).collect();
+        let t = std::time::Instant::now();
+        let said = walls.iter().filter(|f| bored_into_the_part(&frame, b, **f, 6.0, &tool).is_some()).count();
+        println!("hollow {hollow}: {} walls, {said} said, {:.1} ms", walls.len(), t.elapsed().as_secs_f64() * 1e3);
+    }
+}
+
 /// An open slot 5 deep picked with a hole 10 deep: the slot keeps its floor.
 #[test]
 fn a_slot_bored_with_a_deeper_hole_keeps_its_floor() {
