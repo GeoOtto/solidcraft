@@ -4,6 +4,7 @@
 //! read it. Nothing here is geometry: bodies, faces and edges are named, and the strategy crates
 //! resolve them.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
@@ -39,6 +40,26 @@ pub struct Manufacture {
     pub machines: Vec<Machine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setups: Vec<Setup>,
+    /// Customer prints whose callouts were put on the model (`print.to_model`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prints: Vec<crate::manufacture_print::PrintRecord>,
+    /// The short part name typed for a control that can't take the shop's whole program name (the
+    /// Mazak: `11D6` in `11D6_OP50-1B`). `None`: the end of the part number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_part: Option<String>,
+}
+
+/// The longest short part name, in characters: the Mazak's 16 less the shortest ending.
+pub const MAX_SHORT_PART: usize = 8;
+
+/// Checks a short part name: letters, digits, `+ - _ .`, not starting with a period or a zero,
+/// which is what the Mazak's control takes (operating manual CD55SG0011E, 3-4).
+pub fn check_short_part(name: &str) -> Result<(), Refusal> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "+-_.".contains(c);
+    if name.is_empty() || name.len() > MAX_SHORT_PART || !name.chars().all(allowed) || name.starts_with(['0', '.']) {
+        return Err(format!("a short part name is 1 to {MAX_SHORT_PART} letters, digits or + - _ . and does not start with 0 or a period"));
+    }
+    Ok(())
 }
 
 fn model_version() -> u32 {
@@ -47,7 +68,7 @@ fn model_version() -> u32 {
 
 impl Manufacture {
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty()
+        self.tools.is_empty() && self.machines.is_empty() && self.setups.is_empty() && self.prints.is_empty() && self.short_part.is_none()
     }
 
     pub fn setup(&self, id: &str) -> Option<&Setup> {
@@ -180,6 +201,7 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             dropped.push(format!("machine {:?}: tool library name cleared", machine.name));
         }
     }
+    dropped.extend(crate::manufacture_print::tidy_prints(&mut m.prints));
     dropped
 }
 
@@ -1079,7 +1101,9 @@ fn pass_ref(name: &str, p: &solidcraft_cam_model::PassRef) -> Result<(), Refusal
 fn seg_start(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
     match *s {
         solidcraft_cam_model::BoundarySeg::Line { a, .. } => a,
-        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => [center[0] + radius * start.cos(), center[1] + radius * start.sin()],
+        solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, .. } => {
+            [center[0] + radius * start.det_cos(), center[1] + radius * start.det_sin()]
+        }
     }
 }
 
@@ -1087,7 +1111,7 @@ fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
     match *s {
         solidcraft_cam_model::BoundarySeg::Line { b, .. } => b,
         solidcraft_cam_model::BoundarySeg::Arc { center, radius, start, sweep } => {
-            [center[0] + radius * (start + sweep).cos(), center[1] + radius * (start + sweep).sin()]
+            [center[0] + radius * (start + sweep).det_cos(), center[1] + radius * (start + sweep).det_sin()]
         }
     }
 }
@@ -1422,6 +1446,7 @@ mod tests {
                 from_stock: false,
                 update: Default::default(),
                 angle: Default::default(),
+                print: Default::default(),
             })
         };
         assert!(check_strategy(&probe(10.16, 1016.0, 5.08, "part::top")).is_ok());
@@ -1445,6 +1470,7 @@ mod tests {
                 from_stock: false,
                 update: solidcraft_cam_model::ProbeUpdate::ToolOffset { tool: tool.into(), null_band },
                 angle: Default::default(),
+                print: Default::default(),
             })
         };
         assert!(check_strategy(&updating(ProbeKind::Bore, "t6", 0.0)).is_ok());

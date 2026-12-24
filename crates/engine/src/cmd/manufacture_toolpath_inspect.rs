@@ -26,6 +26,7 @@ use crate::{Result, Session};
 const INSPECT: TypedContract<InspectParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.toolpath.inspect", "Inspect Toolpath Move", crate::checked!("cam.toolpath.inspect", inspect))
+    .icon("measure")
     .contract(&INSPECT)
     .output(output_schema_for::<InspectResult>)
     .noundo()
@@ -91,6 +92,11 @@ impl Obstacle for Stoppable<'_> {
     fn signed_distance(&self, p: Vec3) -> std::result::Result<f64, ObstacleError> {
         self.go()?;
         self.inner.signed_distance(p)
+    }
+
+    fn signed_distance_over(&self, p: Vec3, want: f64) -> std::result::Result<f64, ObstacleError> {
+        self.go()?;
+        self.inner.signed_distance_over(p, want)
     }
 
     fn signed_distances(&self, points: &[Vec3]) -> std::result::Result<Vec<f64>, ObstacleError> {

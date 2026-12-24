@@ -1,6 +1,7 @@
 //! Running a toolpath: stock removal with stock collisions ([`simulate`]), and the tool against the
 //! part and the fixtures ([`check_part`]).
 
+use cad_geom::det::DetMath;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -239,7 +240,9 @@ pub(crate) fn simulate_eroded(
     let reach_y: Vec<(f64, f64)> = spans
         .iter()
         .map(|s| {
-            let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
+            // Straight down, or straight up from below in a setup turned over.
+            let upright = (s.axis_from - Vec3::Z).len2() < 1e-18 || (s.axis_from + Vec3::Z).len2() < 1e-18;
+            let r = if s.fixed_axis() && upright { wide } else { reach + wide };
             (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
         })
         .collect();
@@ -341,7 +344,7 @@ const RETRACT_TURN: f64 = 1e-9;
 fn retract_column(spans: &[Span], k: usize, cutter: &Cutter) -> Option<Cutter> {
     let span = spans.get(k)?;
     let before = spans.get(k.checked_sub(1)?)?;
-    let across = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.y - b.y);
+    let across = |a: Vec3, b: Vec3| (a.x - b.x).det_hypot(a.y - b.y);
     let straight_up = span.rapid
         && !before.rapid
         && before.move_index + 1 == span.move_index
@@ -413,6 +416,17 @@ pub struct PartCheckOptions {
     /// Where the tool is before the first move; `None` takes the first move's end.
     pub start: Option<[f64; 3]>,
     pub max_events: usize,
+    /// Whether the flutes are checked against the part on feed moves. Off for a toolpath its
+    /// strategy made against the part itself (3D finishing and roughing drop the tool on the
+    /// part, so its flutes cannot go in deeper than the strategy's own tolerance): checking it
+    /// again was most of Simulate's time (George, 2026-12-10: "We don't have to gouge check if we
+    /// never gouge"). The shank, the holder, rapids and the fixtures are checked all the same.
+    #[serde(default = "checked")]
+    pub flutes_on_feeds: bool,
+}
+
+fn checked() -> bool {
+    true
 }
 
 impl Default for PartCheckOptions {
@@ -427,6 +441,7 @@ impl Default for PartCheckOptions {
             clearance_limit: 5.0,
             start: None,
             max_events: 1000,
+            flutes_on_feeds: true,
         }
     }
 }
@@ -522,7 +537,7 @@ fn surfaces(cutter: &Cutter, part: ToolPart) -> Vec<Surface> {
             // is straight (a sphere zone there is tangent to the flat, as on a bull nose).
             let side_normal = match *p {
                 Piece::Frustum { h0: a, h1: b, r0, r1 } if down && b > a => {
-                    let len = (b - a).hypot(r1 - r0);
+                    let len = (b - a).det_hypot(r1 - r0);
                     Some((-(r1 - r0) / len, (b - a) / len))
                 }
                 _ => None,
@@ -556,7 +571,7 @@ impl Frame {
         Frame { tip, axis, e1, e2: axis.cross(e1) }
     }
     fn at(&self, h: f64, rho: f64, theta: f64) -> Vec3 {
-        self.tip + self.axis * h + (self.e1 * theta.cos() + self.e2 * theta.sin()) * rho
+        self.tip + self.axis * h + (self.e1 * theta.det_cos() + self.e2 * theta.det_sin()) * rho
     }
 }
 
@@ -566,14 +581,14 @@ fn surface_point(surface: &Surface, s: f64, theta: f64, radial: f64, axial: f64,
     match *surface {
         Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => {
             let (dh, dr) = (h1 - h0, r1 - r0);
-            let len = dh.hypot(dr).max(1e-300);
+            let len = dh.det_hypot(dr).max(1e-300);
             let (nh, nr) = (-dr / len, dh / len);
             frame.at(h0 + dh * s + nh * axial, r0 + dr * s + nr * radial, theta)
         }
         Surface::Side(Piece::Sphere { hc, radius, h0, h1 }) => {
-            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).asin());
+            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).det_asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).det_asin());
             let phi = p0 + (p1 - p0) * s;
-            frame.at(hc + radius * phi.sin() + phi.sin() * axial, radius * phi.cos() + phi.cos() * radial, theta)
+            frame.at(hc + radius * phi.det_sin() + phi.det_sin() * axial, radius * phi.det_cos() + phi.det_cos() * radial, theta)
         }
         Surface::Ring { h, r_in, r_out, down, corner } => {
             let r_out = Surface::ring_out(r_in, r_out, corner, radial);
@@ -590,9 +605,9 @@ fn surface_point(surface: &Surface, s: f64, theta: f64, radial: f64, axial: f64,
 fn surface_rates(surface: &Surface, radial: f64, axial: f64) -> (f64, f64) {
     let grow = radial.abs() + axial.abs();
     match *surface {
-        Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => ((h1 - h0).hypot(r1 - r0), r0.max(r1) + grow),
+        Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => ((h1 - h0).det_hypot(r1 - r0), r0.max(r1) + grow),
         Surface::Side(Piece::Sphere { hc, radius, h0, h1 }) => {
-            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).asin());
+            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).det_asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).det_asin());
             ((radius + grow) * (p1 - p0).abs(), radius + grow)
         }
         Surface::Ring { r_in, r_out, corner, .. } => {
@@ -618,20 +633,20 @@ fn probes(surface: &Surface, centre: Vec3, frame: &Frame, ls: f64, lt: f64, slac
     match *surface {
         Surface::Ring { down, .. } => {
             // √(h² + reach²) − h ≤ slack from h = (reach² − slack²) / 2·slack on; twice that.
-            let reach = ls.hypot(lt) / 2.0;
+            let reach = ls.det_hypot(lt) / 2.0;
             let h = ((reach * reach - slack * slack) / slack).max(slack);
-            [(h <= PROBE_MAX).then(|| (centre + frame.axis * if down { h } else { -h }, h.hypot(reach))), None]
+            [(h <= PROBE_MAX).then(|| (centre + frame.axis * if down { h } else { -h }, h.det_hypot(reach))), None]
         }
         Surface::Side(Piece::Frustum { r0, r1, .. }) if r0 == r1 => {
             // Every point of the cell is as far from the axis as its centre, and within half the
             // cell's length of the centre's height.
             let on_axis = frame.tip + frame.axis * (centre - frame.tip).dot(frame.axis);
             let rho = (centre - on_axis).len();
-            let far = rho.hypot(ls / 2.0);
+            let far = rho.det_hypot(ls / 2.0);
             let level = (rho > 0.0 && far - rho <= slack).then_some((on_axis, far));
             // From `h` up the side past the cell's centre, its foot is h + ls/2 away along the
             // side and at most lt/2 round it.
-            let far = (PROBE_MAX + ls / 2.0).hypot(lt / 2.0);
+            let far = (PROBE_MAX + ls / 2.0).det_hypot(lt / 2.0);
             let up = (far - (PROBE_MAX + ls / 2.0) <= slack).then(|| (centre + frame.axis * PROBE_MAX, far));
             [level, up]
         }
@@ -797,7 +812,7 @@ fn least_distance(
         // No point of the cell is further from its centre than this.
         // (The parameters are orthogonal, so the straight line in (s, θ) from the centre to a
         // corner is no longer on the surface than this.)
-        let reach = ls.hypot(lt) / 2.0;
+        let reach = ls.det_hypot(lt) / 2.0;
         let low = known.max(d - reach);
         // Once the tool touches (within the resolution), a cell that cannot go deeper than
         // `touch` changes nothing that is reported.
@@ -849,7 +864,7 @@ fn least_distance(
 
 /// The range of `cos` over `[a, b]`.
 fn cos_range(a: f64, b: f64) -> (f64, f64) {
-    let (ca, cb) = (a.cos(), b.cos());
+    let (ca, cb) = (a.det_cos(), b.det_cos());
     let (mut lo, mut hi) = (ca.min(cb), ca.max(cb));
     // A multiple of 2π inside gives the top, an odd multiple of π the bottom.
     if (b - a) >= std::f64::consts::TAU || (a / std::f64::consts::TAU).ceil() * std::f64::consts::TAU <= b {
@@ -875,16 +890,16 @@ fn cell_box(surface: &Surface, s: (f64, f64), t: (f64, f64), radial: f64, axial:
     let (h, rho) = match *surface {
         Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => {
             let (dh, dr) = (h1 - h0, r1 - r0);
-            let len = dh.hypot(dr).max(1e-300);
+            let len = dh.det_hypot(dr).max(1e-300);
             let (nh, nr) = (-dr / len, dh / len);
             (span(h0 + dh * s.0 + nh * axial, h0 + dh * s.1 + nh * axial), span(r0 + dr * s.0 + nr * radial, r0 + dr * s.1 + nr * radial))
         }
         Surface::Side(Piece::Sphere { hc, radius, h0, h1 }) => {
-            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).asin());
+            let (p0, p1) = (((h0 - hc) / radius).clamp(-1.0, 1.0).det_asin(), ((h1 - hc) / radius).clamp(-1.0, 1.0).det_asin());
             let (a, b) = span(p0 + (p1 - p0) * s.0, p0 + (p1 - p0) * s.1);
             // φ stays within ±π/2, where sin rises and cos peaks at 0.
-            let sin = (a.sin(), b.sin());
-            let cos = (a.cos().min(b.cos()), if a <= 0.0 && b >= 0.0 { 1.0 } else { a.cos().max(b.cos()) });
+            let sin = (a.det_sin(), b.det_sin());
+            let cos = (a.det_cos().min(b.det_cos()), if a <= 0.0 && b >= 0.0 { 1.0 } else { a.det_cos().max(b.det_cos()) });
             let hh = mul_range(sin, (radius + axial, radius + axial));
             let rr = mul_range(cos, (radius + radial, radius + radial));
             ((hc + hh.0, hc + hh.1), rr)
@@ -903,8 +918,8 @@ fn cell_box(surface: &Surface, s: (f64, f64), t: (f64, f64), radial: f64, axial:
     let coord = |i: usize| -> (f64, f64) {
         let pick = |v: Vec3| [v.x, v.y, v.z].get(i).copied().unwrap_or(0.0);
         let (a, e1, e2, o) = (pick(frame.axis), pick(frame.e1), pick(frame.e2), pick(frame.tip));
-        let amp = e1.hypot(e2);
-        let phase = e2.atan2(e1);
+        let amp = e1.det_hypot(e2);
+        let phase = e2.det_atan2(e1);
         let c = cos_range(t.0 - phase, t.1 - phase);
         let round = mul_range(rho, (amp * c.0, amp * c.1));
         let up = mul_range(h, (a, a));
@@ -1041,6 +1056,7 @@ struct PartPlan {
     radial: f64,
     axial: f64,
     cap: usize,
+    flutes_on_feeds: bool,
     /// Each span with how many steps it is checked in (its poses are one more).
     spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
@@ -1073,7 +1089,19 @@ impl PartPlan {
         let reach = cutter.length();
         let spans = sampled(spans, step, reach, &mut left_out);
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
-        Ok(PartPlan { cutter, by_part, tol, resolution, limit, radial, axial, cap: options.max_events, spans, left_out })
+        Ok(PartPlan {
+            cutter,
+            by_part,
+            tol,
+            resolution,
+            limit,
+            radial,
+            axial,
+            cap: options.max_events,
+            flutes_on_feeds: options.flutes_on_feeds,
+            spans,
+            left_out,
+        })
     }
 
     /// Whether the flutes at `frame`, grown by `radial` and `axial`, are shown to go no deeper
@@ -1113,7 +1141,7 @@ impl PartPlan {
             let inward = WHOLE_POSE_SHRINKS[0].1 * self.tol;
             let rim = hc + radial;
             *cells += 1;
-            let clear = rim > inward && matches!(obstacle.signed_distance(frame.tip + frame.axis * hc), Ok(d) if d > rim - inward);
+            let clear = rim > inward && matches!(obstacle.signed_distance_over(frame.tip + frame.axis * hc, rim - inward), Ok(d) if d > rim - inward);
             if clear && hc < top {
                 let above = reach(inward);
                 match self.cylinders_miss(obstacle, frame, hc, top, &above, cells) {
@@ -1181,6 +1209,8 @@ impl PartPlan {
             asked += 1;
             // Each point asked counted as a cell searched.
             *cells += 1;
+            // Asked plainly: up a wall each point would be in a facet part's thin band, and an
+            // exact distance for each of a hundred points a pose costs more than the search.
             let Ok(d) = obstacle.signed_distance(frame.tip + frame.axis * m) else { return false };
             if !(d.is_finite() && d > 0.0) {
                 return false;
@@ -1256,9 +1286,15 @@ impl PartPlan {
                 let frame = Frame::new(pose.tip, pose.axis);
                 for (part_kind, surf) in &self.by_part {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
-                    if let Some(obstacle) = part {
-                        let grow = !span.rapid && *part_kind == ToolPart::Flutes;
+                    let grow = !span.rapid && *part_kind == ToolPart::Flutes;
+                    if let Some(obstacle) = part.filter(|_| self.flutes_on_feeds || !grow) {
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
+                        // Only the flutes' clearance is measured; for the shank and holder all
+                        // that is reported is whether they meet the part, so their search stops
+                        // at the tolerance instead of the clearance limit (102936's Steep and
+                        // Shallow: the shank along deep walls, searched to the limit at every
+                        // pose, took most of the check).
+                        let limit = if *part_kind == ToolPart::Flutes { limit } else { limit.min(tol) };
                         // The whole tool's box (grown by the stock to leave) held at least
                         // `limit` off the solid: the search could only answer `limit`.
                         let g = Vec3::new(grown, grown, grown);

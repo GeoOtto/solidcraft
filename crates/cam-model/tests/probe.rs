@@ -3,6 +3,7 @@
 //! `cam_model::probe` (manual: Renishaw H-2000-6222; Q p. 3-2, R p. 3-3, cycles pp. 7-2 to 7-10).
 //! Every test uses a 6 mm stylus (r = 3), the shop's Q = 10.16 (0.4 in) and R = 5.08 (0.2 in).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbeUpdate, Strategy};
 
@@ -166,11 +167,27 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
             from_stock: false,
             update: ProbeUpdate::WorkOffset,
             angle: Default::default(),
+            print: Default::default(),
         }
     );
     assert_eq!((DEFAULT_OVERTRAVEL, DEFAULT_PROBE_FEED, DEFAULT_PROBE_CLEARANCE), (0.4 * 25.4, 40.0 * 25.4, 0.2 * 25.4));
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
+}
+
+/// Printing is left out of the file when off (older files read and write unchanged), and W2's
+/// choice reads back.
+#[test]
+fn a_probe_that_prints_writes_print_only_when_on() {
+    let json = r#"{"strategy":"probe","probe":"bore","target":["part::bore"]}"#;
+    let mut s: Strategy = serde_json::from_str(json).unwrap();
+    assert!(!serde_json::to_string(&s).unwrap().contains("print"));
+    if let Strategy::Probe(p) = &mut s {
+        p.print = solidcraft_cam_model::ProbePrint::NextComponent;
+    }
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(text.contains(r#""print":"next_component""#), "{text}");
+    assert_eq!(serde_json::from_str::<Strategy>(&text).unwrap(), s);
 }
 
 #[test]
@@ -340,7 +357,7 @@ fn an_angle_cycle_touches_the_face_twice_and_returns() {
     // A face along X turned 30 degrees counterclockwise, probed in Y from above: its place moves
     // tan 30 per mm in X, and the ball's centre touches r / cos 30 above the face line.
     let m = angle(ProbeAxis::Y, 0.0, 30.0).expanded([0.0, 30.0, -5.0], R, Q, RC, F).unwrap();
-    let (t, reach) = (20.0 * 30.0_f64.to_radians().tan(), R / 30.0_f64.to_radians().cos());
+    let (t, reach) = (20.0 * 30.0_f64.to_radians().det_tan(), R / 30.0_f64.to_radians().det_cos());
     assert!((m[1].to[1] - (-t + reach - Q)).abs() < 1e-9 && (m[4].to[1] - (t + reach - Q)).abs() < 1e-9, "{m:?}");
     // Refused: on Z, too close together, a face 45 degrees off square, a bad tolerance, and a
     // start that straddles a turned face.
@@ -367,7 +384,7 @@ fn an_angle_cycle_touches_the_face_twice_and_returns() {
     // At 30 degrees a start 3.2 mm off the face line (more than r, less than r / cos 30 = 3.46)
     // is refused; square to the axis, the same 3.2 mm is clear.
     let near = ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 7.0, nominal_deg: 30.0, angle: set };
-    assert!(near.expanded([0.0, 3.2 + 3.5 * 30.0_f64.to_radians().tan(), -5.0], R, Q, RC, F).is_err());
+    assert!(near.expanded([0.0, 3.2 + 3.5 * 30.0_f64.to_radians().det_tan(), -5.0], R, Q, RC, F).is_err());
     let square = ProbeCycle::Angle { axis: ProbeAxis::Y, target: 0.0, spacing: 7.0, nominal_deg: 0.0, angle: set };
     assert!(square.expanded([0.0, 3.2, -5.0], R, Q, RC, F).is_ok());
     // Round trip with the units in the names, and a probe saved before the angle settings existed
@@ -392,4 +409,79 @@ fn an_angle_cycle_touches_the_face_twice_and_returns() {
     let old: Probe = serde_json::from_str(r#"{"probe":"angle_x","target":["part::east"]}"#).unwrap();
     assert_eq!(old.angle, AngleSettings::default());
     assert!(!serde_json::to_string(&old).unwrap().contains("angle\":{"));
+}
+
+#[test]
+fn an_angle_probe_must_be_the_first_operation_its_setup_runs() {
+    use solidcraft_cam_model::{Operation, Setup, Stock, Wcs, WorkOffset, angle_probe_not_first};
+    let op = |id: &str, probe: &str| -> Operation {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": format!("Probe {id}"), "tool": "probe", "spindle_rpm": 0.0, "cutting_feed": 1016.0,
+            "plunge_feed": 1016.0, "coolant": "off", "suppressed": false,
+            "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": ["Part::F1"]}
+        }))
+        .unwrap()
+    };
+    let mut s = Setup {
+        id: "s1".into(),
+        name: "OP10".into(),
+        op_number: Some(10),
+        machine: None,
+        wcs: Wcs { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0], offset: WorkOffset::G54 },
+        stock: Stock::Box { min: [-50.0, -25.0, -20.0], max: [50.0, 25.0, 0.0], tenon: None },
+        fixture_bodies: vec![],
+        zero_from: None,
+        made_by: None,
+        offset_place: None,
+        workholding: vec![],
+        fixture_avoid: None,
+        findings: vec![],
+        stock_rule: None,
+        part_bodies: vec!["Part".into()],
+        operations: vec![op("z", "surface_z"), op("a", "angle_x"), op("w", "web_x")],
+        material: None,
+        material_text: None,
+    };
+    // Second: the Z probe ran on the part unturned before it.
+    assert_eq!(angle_probe_not_first(&s, "a").as_deref(), Some("Probe z"));
+    // Other kinds of probe, and an operation not in the setup, are never named.
+    assert_eq!(angle_probe_not_first(&s, "w"), None);
+    assert_eq!(angle_probe_not_first(&s, "z"), None);
+    assert_eq!(angle_probe_not_first(&s, "gone"), None);
+    // A suppressed operation doesn't run: with the Z probe suppressed the angle probe is first.
+    s.operations[0].suppressed = true;
+    assert_eq!(angle_probe_not_first(&s, "a"), None);
+    // First of the setup: nothing to say. Angle Y counts the same.
+    s.operations = vec![op("b", "angle_y"), op("z", "surface_z")];
+    assert_eq!(angle_probe_not_first(&s, "b"), None);
+    s.operations.swap(0, 1);
+    assert_eq!(angle_probe_not_first(&s, "b").as_deref(), Some("Probe z"));
+    // A suppressed angle probe runs nothing, so nothing is said about it.
+    s.operations[1].suppressed = true;
+    assert_eq!(angle_probe_not_first(&s, "b"), None);
+    // A Manual NC note, stop, optional stop or dwell before it measures and cuts nothing: the
+    // angle probe still runs first (Verify Vera on #494). Typed lines can move the machine: they count.
+    let manual = |id: &str, action: serde_json::Value| -> Operation {
+        let mut kind = serde_json::json!({"kind": "three_axis", "strategy": "manual_nc"});
+        for (k, v) in action.as_object().unwrap() {
+            kind[k] = v.clone();
+        }
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": format!("Manual {id}"), "tool": "", "spindle_rpm": 0.0, "cutting_feed": 0.0,
+            "plunge_feed": 0.0, "coolant": "off", "suppressed": false, "kind": kind
+        }))
+        .unwrap()
+    };
+    let quiet = [
+        serde_json::json!({"action": "comment", "text": "LOAD PART"}),
+        serde_json::json!({"action": "stop", "text": "LOAD PART"}),
+        serde_json::json!({"action": "optional_stop"}),
+        serde_json::json!({"action": "dwell", "seconds": 2.0}),
+    ];
+    for (i, a) in quiet.into_iter().enumerate() {
+        s.operations = vec![manual(&format!("m{i}"), a), op("b", "angle_y"), op("z", "surface_z")];
+        assert_eq!(angle_probe_not_first(&s, "b"), None, "{:?}", s.operations[0].kind);
+    }
+    s.operations = vec![manual("t", serde_json::json!({"action": "pass_through", "lines": ["G00 G91 G28 Z0."]})), op("b", "angle_y")];
+    assert_eq!(angle_probe_not_first(&s, "b").as_deref(), Some("Manual t"));
 }

@@ -13,6 +13,7 @@
 //! travel are still answered: the travel check is [`super::check_path`]'s, and the drawing
 //! shows where the machine would have to be.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{AxisKind, Machine, Vec3};
 
 use solidcraft_math::Rigid3;
@@ -63,9 +64,16 @@ pub fn pose_for_tip(machine: &Machine, offset: Vec3, length: f64, tip: Vec3, axi
             *j = *v;
         }
     }
-    // T(x) = R·x + s; machine y to WCS p: p = Rᵀ·(y − s) − O.
-    let s = ax.table([0.0; 3], &angles);
-    let cols: Vec<Vec3> = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].iter().map(|e| sub(ax.table(*e, &angles), s)).collect();
+    // A linear table axis (a vertical's X and Y since #429) moves the table, and the part on it,
+    // by −j·d (MachineChain); the head stays. Take that shift back out so the table stays with
+    // the part. (No rotary table carries one: the replay refuses that machine.)
+    let heads = machine.head_axes.len();
+    let table_shift =
+        ax.linear.iter().filter(|(i, ..)| *i >= heads).fold([0.0; 3], |t, (i, _, d)| sub(t, scale(*d, joints.get(*i).copied().unwrap_or(0.0))));
+    // T(x) = R·x + s, then the table's shift; machine y to WCS p: p = Rᵀ·(y − shift − s) − O.
+    let s0 = ax.table([0.0; 3], &angles);
+    let cols: Vec<Vec3> = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].iter().map(|e| sub(ax.table(*e, &angles), s0)).collect();
+    let s = add(s0, table_shift);
     let mut rt = [[0.0; 3]; 3];
     for (r, c) in rt.iter_mut().zip(&cols) {
         *r = *c;
@@ -229,7 +237,7 @@ fn angle_between(from: Vec3, to: Vec3, k: Vec3, free: f64) -> f64 {
     if dot(f, f) < 1e-18 || dot(t, t) < 1e-18 {
         return free;
     }
-    dot(k, cross(f, t)).atan2(dot(f, t))
+    dot(k, cross(f, t)).det_atan2(dot(f, t))
 }
 
 /// `t` plus the whole turns that bring it nearest `prev`.
@@ -304,6 +312,7 @@ mod tests {
             home_centre: None,
             proshop_resources: Vec::new(),
             tool_library: None,
+            table: None,
         }
     }
 
@@ -349,7 +358,7 @@ mod tests {
             unknown: Vec::new(),
         };
         let opts = ReplayOptions { offsets: vec![(G54, O)], tool_lengths: vec![(1, L)], ..ReplayOptions::default() };
-        let r = replay(&NcReadBack { motions: vec![mv], findings: Vec::new() }, m, &opts, &|| false).unwrap();
+        let r = replay(&NcReadBack { motions: vec![mv], findings: Vec::new(), resolution: 0.0 }, m, &opts, &|| false).unwrap();
         r.samples.last().unwrap().joints.clone()
     }
 
@@ -376,8 +385,8 @@ mod tests {
         for i in 0..48 {
             let polar = (i as f64 / 47.0) * 110f64.to_radians();
             let az = i as f64 * 0.77;
-            let a = [polar.sin() * az.cos(), polar.sin() * az.sin(), polar.cos()];
-            let tip = [30.0 * az.sin(), -20.0 + i as f64, 12.0 - 0.5 * i as f64];
+            let a = [polar.det_sin() * az.det_cos(), polar.det_sin() * az.det_sin(), polar.det_cos()];
+            let tip = [30.0 * az.det_sin(), -20.0 + i as f64, 12.0 - 0.5 * i as f64];
             let p = pose_for_tip(&m, O, L, tip, a, previous.as_deref()).unwrap();
             let (b, c) = (p.joints[3], p.joints[4]);
             let want = replayed(&m, tip, b, c);
@@ -399,7 +408,7 @@ mod tests {
         let m = umc();
         // Tilted 60 degrees toward −X: B +60 with the table as it is, or B −60 (past −35) with C
         // half a turn round. The one inside travel wins.
-        let a = [-(60f64.to_radians().sin()), 0.0, 60f64.to_radians().cos()];
+        let a = [-(60f64.to_radians().det_sin()), 0.0, 60f64.to_radians().det_cos()];
         let p = pose_for_tip(&m, O, L, [0.0; 3], a, None).unwrap();
         assert!(p.joints[3] > 0.0 && p.joints[3] < 120f64.to_radians(), "{:?}", p.joints);
         // With C already wound two turns on, the same pose stays two turns on.
@@ -471,6 +480,45 @@ mod tests {
             let gauge = point(&at.bodies[1], [0.0, 0.0, 0.0]);
             let want = [td.x + L * ad.x, td.y + L * ad.y, td.z + L * ad.z];
             assert!(near(gauge, want, 1e-7), "{a:?}: {gauge:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn on_a_vertical_whose_table_carries_x_and_y_the_table_stays_with_the_part_and_the_nose_follows_the_tool() {
+        // Since #429 a Haas vertical's X and Y move the table and only Z moves the head (Vera,
+        // #474): drawn around the part, the table must stay put and the spindle nose must move.
+        use solidcraft_cam_model::{BodyMount, BodyRole, BodyShape, MachineBody, Primitive};
+        use solidcraft_math::Vec3 as V;
+        let mut m = vertical();
+        let lin = |l, d, t: f64| axis(l, AxisKind::Linear, d, [0.0; 3], Some(-t), Some(0.0));
+        m.head_axes = vec![lin('Z', [0.0, 0.0, 1.0], 508.0)];
+        m.table_axes = vec![lin('Y', [0.0, 1.0, 0.0], 406.0), lin('X', [1.0, 0.0, 0.0], 762.0)];
+        let body = |id: &str, on: BodyMount, p: Primitive| MachineBody {
+            id: id.into(),
+            name: id.into(),
+            source: String::new(),
+            role: BodyRole::Table,
+            on,
+            shape: BodyShape::Primitives { shapes: vec![p] },
+            envelope: Vec::new(),
+        };
+        m.models = vec![
+            body("table", BodyMount::Axis { address: 'X' }, Primitive::Box { min: [-500.0, -300.0, -560.0], max: [-200.0, -100.0, -540.0] }),
+            body("nose", BodyMount::Axis { address: 'Z' }, Primitive::Box { min: [-1.0, -1.0, 0.0], max: [1.0, 1.0, 2.0] }),
+        ];
+        let wcs = Rigid3 { x: V::new(0.0, 1.0, 0.0), y: V::new(-1.0, 0.0, 0.0), z: V::new(0.0, 0.0, 1.0), shift: V::new(5.0, -7.0, 3.0) };
+        let up = wcs.vector(V::new(0.0, 0.0, 1.0));
+        let corner = [-350.0, -200.0, -550.0];
+        let first = machine_at(&m, &wcs, O, L, wcs.point(V::new(0.0, 0.0, 0.0)), up, None).unwrap();
+        let table0 = apply(&first.bodies[0].pose, corner);
+        for tip in [V::new(40.0, -25.0, 3.0), V::new(-60.0, 80.0, -10.0)] {
+            let td = wcs.point(tip);
+            let at = machine_at(&m, &wcs, O, L, td, up, None).unwrap();
+            // The joints are the machine coordinates of the tool over the table, as the replay's.
+            assert!(near([at.joints[2], at.joints[1], at.joints[0]], [O[0] + tip.x, O[1] + tip.y, O[2] + tip.z + L], 1e-9), "{:?}", at.joints);
+            assert!(near(apply(&at.bodies[0].pose, corner), table0, 1e-9), "the table moved off the part at {tip:?}");
+            let gauge = apply(&at.bodies[1].pose, [0.0; 3]);
+            assert!(near(gauge, [td.x, td.y, td.z + L], 1e-9), "{gauge:?} vs {td:?}");
         }
     }
 

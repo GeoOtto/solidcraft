@@ -4,13 +4,20 @@
 //! where zero is. Plan: `cam-plan/Plan - Zero from picks on part, stock and fixture
 //! (2026-12-07).md`, with Verify Vera's rulings.
 
-use solidcraft_kernel::api::eval::CurveEval as _;
+use cad_geom::det::DetMath;
 use solidcraft_doc::manufacture::model::zero::{self, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
 use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_math::Vec3;
+
+/// Said for a kind of geometry a newer version wrote.
+const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
+
+/// Said for a spot clicked on a face until the engine reads it (plan of 2026-12-21).
+const ON_FACE_NOT_YET: &str = "a spot clicked on a face can not be read in this version yet: pick a corner, a round edge or the face";
 
 use super::manufacture::{from_wcs, stock_box};
 use crate::Session;
@@ -63,7 +70,7 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             let (pa, na) = plane_of(b, a)?;
             let (pb, nb) = plane_of(b, other)?;
             let c = cross(na, nb);
-            if dot(c, c).sqrt() > zero::ZERO_SAME_DIRECTION.sin() {
+            if dot(c, c).sqrt() > zero::ZERO_SAME_DIRECTION.det_sin() {
                 return Err("the two faces are not parallel: the middle is taken between two parallel faces".into());
             }
             Ok(ZeroRule::Plane { point: std::array::from_fn(|i| (pa[i] + pb[i]) / 2.0), normal: na })
@@ -104,6 +111,8 @@ fn on_body(b: &ModelBody, geometry: &ZeroGeometry) -> Result<ZeroRule, String> {
             }
             Err(format!("no corner or round edge {name:?} on body {:?}", b.name))
         }
+        ZeroGeometry::OnFace { .. } => Err(ON_FACE_NOT_YET.into()),
+        ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
     }
 }
 
@@ -173,6 +182,8 @@ fn on_box(w: &Wcs, min: [f64; 3], max: [f64; 3], geometry: &ZeroGeometry) -> Res
         }
         ZeroGeometry::Point { name } => sides(name, 3).map(|s| ZeroRule::Point(at(s))),
         ZeroGeometry::Axis { .. } => Err("a box stock has no axis: pick its faces, edges or corners".into()),
+        ZeroGeometry::OnFace { .. } => Err(ON_FACE_NOT_YET.into()),
+        ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
     }
 }
 
@@ -201,6 +212,8 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
                 ZeroGeometry::Axis { .. } => Ok(ZeroRule::Line { point: end(false), direction: z }),
                 ZeroGeometry::Point { name } => face(name).map(ZeroRule::Point),
                 ZeroGeometry::Edge { .. } => Err("a round stock has no straight edge: pick its axis or a flat end".into()),
+                ZeroGeometry::OnFace { .. } => Err(ON_FACE_NOT_YET.into()),
+                ZeroGeometry::Unknown => Err(NEWER_GEOMETRY.into()),
             }
         }
     }
@@ -262,6 +275,11 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
                 Err(format!("fixture {fixture:?} is no longer in this setup"))
             }
         }
+        // The engine reads these with the per-axis engine change (plan "Zero set axis by axis");
+        // until then they do not resolve, so the zero counts as not checked.
+        ZeroPick::Axes { .. } | ZeroPick::Side { .. } | ZeroPick::Setup { .. } => {
+            Err("a pick for some axes or of another setup can not be read in this version yet".into())
+        }
         ZeroPick::Unknown => Err("this pick was made by a newer version and can not be read here".into()),
     }
 }
@@ -270,7 +288,7 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
 /// along none of them.
 fn axis_letter(w: &Wcs, d: [f64; 3]) -> Option<&'static str> {
     let y = cross(w.z_axis, w.x_axis);
-    [(w.x_axis, "X"), (y, "Y"), (w.z_axis, "Z")].into_iter().find(|(a, _)| dot(*a, d).abs() > zero::ZERO_SAME_DIRECTION.cos()).map(|(_, l)| l)
+    [(w.x_axis, "X"), (y, "Y"), (w.z_axis, "Z")].into_iter().find(|(a, _)| dot(*a, d).abs() > zero::ZERO_SAME_DIRECTION.det_cos()).map(|(_, l)| l)
 }
 
 /// Where `picks` put zero, in design coordinates, or why they do not, in words a machinist reads

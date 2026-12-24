@@ -15,6 +15,7 @@
 //! surely (its middle within a hair of the distance from another side) or the kept pieces do not
 //! close into loops that nest as regions: never a doubtful region.
 
+use cad_geom::det::DetMath;
 use cad_values::{Loop2, Region2, Seg2, Vec2};
 use solidcraft_math::prelude::*;
 
@@ -55,18 +56,41 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
             return None;
         }
     }
+    // A piece neither surely on the boundary nor surely inside the growth: no answer.
+    let kept = boundary_pieces(&loops, d, |around| around == 0)?.into_iter().map(|(c, sure)| sure.then_some(c)).collect::<Option<Vec<Seg2>>>()?;
+    let grown = regions_of(join(kept)?)?;
+    // Whatever went wrong above, a growth that does not hold the regions it grew is never given:
+    // the middle of every side must be inside it (a loop lost or nested wrongly leaves one out).
+    let held: Vec<(&Loop2, _)> = grown.iter().flat_map(|r| r.loops()).map(|l| (l, bounds_of(l))).collect();
+    let holds = |p: Vec2| {
+        let around: i64 = held
+            .iter()
+            .filter(|(_, b)| b.is_some_and(|(lo, hi): (Vec2, Vec2)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y))
+            .map(|(l, _)| crate::grow::winding(l, p))
+            .sum();
+        around != 0
+    };
+    sides.iter().all(|s| holds(s.mid())).then_some(grown)
+}
+
+/// The pieces the boundary at `d` from `loops` (lines and arcs, material to the left) is made of,
+/// on the side away from it: `away` tells by how often the loops wind round a point whether it is
+/// off the material. Each with whether it is surely one, or a hair (under [`SURELY_INSIDE`]) too
+/// near. `None` for a side of no length or a free-form one.
+fn boundary_pieces(loops: &[&Loop2], d: f64, away: impl Fn(i64) -> bool) -> Option<Vec<(Seg2, bool)>> {
+    let sides: Vec<&Seg2> = loops.iter().flat_map(|l| &l.segs).collect();
     // A round corner's chord stands inside the exact growth by d (1 - cos(sweep / 2)).
     let on = 2e-7 * d + 1e-9;
     let mut curves: Vec<Seg2> = Vec::with_capacity(2 * sides.len());
     let mut tangent: Vec<[usize; 2]> = Vec::with_capacity(2 * sides.len());
-    for lp in &loops {
+    for lp in loops {
         curves_of(lp, d, &mut curves, &mut tangent)?;
     }
     tangent.resize(curves.len(), [usize::MAX; 2]);
     let boxes: Vec<_> = curves.iter().map(|c| c.bounds()).collect();
     let side_boxes: Vec<_> = sides.iter().map(|s| s.bounds()).collect();
 
-    let mut kept: Vec<Seg2> = Vec::new();
+    let mut kept: Vec<(Seg2, bool)> = Vec::new();
     for (k, c) in curves.iter().enumerate() {
         let len = c.length();
         if !(len.is_finite() && len > SHORT) {
@@ -110,30 +134,67 @@ pub(crate) fn grow_any(regions: &[Region2], d: f64) -> Option<Vec<Region2>> {
             if near < d - SURELY_INSIDE {
                 continue;
             }
-            if near < d - on {
-                // Neither surely on the boundary nor surely inside the growth.
-                return None;
-            }
             // The full distance from every side: on the boundary unless it is inside a region.
             let around: i64 = loops.iter().map(|l| crate::grow::winding(l, m)).sum();
-            if around == 0 {
-                kept.push(piece);
+            if away(around) {
+                kept.push((piece, near >= d - on));
             }
         }
     }
-    let grown = regions_of(join(kept)?)?;
-    // Whatever went wrong above, a growth that does not hold the regions it grew is never given:
-    // the middle of every side must be inside it (a loop lost or nested wrongly leaves one out).
-    let held: Vec<(&Loop2, _)> = grown.iter().flat_map(|r| r.loops()).map(|l| (l, bounds_of(l))).collect();
-    let holds = |p: Vec2| {
-        let around: i64 = held
-            .iter()
-            .filter(|(_, b)| b.is_some_and(|(lo, hi): (Vec2, Vec2)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y))
-            .map(|(l, _)| crate::grow::winding(l, p))
-            .sum();
-        around != 0
+    Some(kept)
+}
+
+/// How far (mm) an offset's side may stand from the distance asked before the offset is wrong,
+/// and how wide a piece it may leave out.
+const OFF: f64 = 0.01;
+
+/// Whether `offset` is `regions` (lines and arcs) offset by `distance`, whatever made it: every
+/// side of it stands the distance from theirs, and every piece of the boundary the offset should
+/// have ([`boundary_pieces`]) has it on the one side and not on the other, so no piece of it is
+/// lost and no hole filled in. The kernel's booleans have answered an offset with bands left out,
+/// or with the outline unmoved, and no error (10 of 161 outlines of one 3D Adaptive, 2026-12-23):
+/// that would run the tool its radius into a wall.
+pub(crate) fn is_offset(offset: &[Region2], regions: &[Region2], distance: f64) -> bool {
+    let d = distance.abs();
+    let grown = distance > 0.0;
+    // The regions' own loops, the material on the left whichever way they are drawn; shrunk, what
+    // lies outside them grows.
+    let turned = wound(regions, grown);
+    let loops: Vec<&Loop2> = turned.iter().collect();
+    let sides: Vec<(&Seg2, _)> = loops.iter().flat_map(|l| &l.segs).map(|s| (s, s.bounds())).collect();
+    let reach = d + 4.0 * OFF;
+    let far = |p: Vec2| {
+        let near = sides.iter().filter(|(_, b)| p.x >= b.min.x - reach && p.x <= b.max.x + reach && p.y >= b.min.y - reach && p.y <= b.max.y + reach);
+        near.map(|(s, _)| s.distance_to(p)).fold(f64::INFINITY, f64::min)
     };
-    sides.iter().all(|s| holds(s.mid())).then_some(grown)
+    if !offset.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).all(|s| (far(s.mid()) - d).abs() <= OFF) {
+        return false;
+    }
+    let offset = wound(offset, true);
+    let held: Vec<(&Loop2, _)> = offset.iter().map(|l| (l, bounds_of(l))).collect();
+    let holds = |p: Vec2| {
+        let round = held.iter().filter(|(_, b)| b.is_some_and(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y));
+        round.map(|(l, _)| crate::grow::winding(l, p)).sum::<i64>() > 0
+    };
+    if sides.len() > MAX_SIDES {
+        return true;
+    }
+    // A hole that runs out over the outline takes nothing away out there.
+    let pieces = boundary_pieces(&loops, d, |around| if grown { around <= 0 } else { around < 0 }).unwrap_or_default();
+    pieces.iter().all(|(c, _)| {
+        let Some(along) = c.derivative(0.5).normalized() else { return true };
+        // Nearer the sides than the distance on the left, further on the right. A gap or a neck
+        // narrower than that is not looked at.
+        let aside = along.perp() * (2.0 * OFF);
+        let (nearer, further) = (c.mid() + aside, c.mid() - aside);
+        (far(nearer) >= d - OFF || holds(nearer) == grown) && (far(further) <= d + OFF || holds(further) != grown)
+    })
+}
+
+/// The loops of `regions`, the region's inside on the left of each (`left`) or on its right.
+fn wound(regions: &[Region2], left: bool) -> Vec<Loop2> {
+    let turn = |l: &Loop2, ccw: bool| if (l.signed_area() > 0.0) == ccw { l.clone() } else { l.reversed() };
+    regions.iter().flat_map(|r| std::iter::once(turn(&r.outer, left)).chain(r.holes.iter().map(move |h| turn(h, !left)))).collect()
 }
 
 /// The box round a loop's sides.
@@ -146,7 +207,7 @@ fn bounds_of(lp: &Loop2) -> Option<(Vec2, Vec2)> {
 }
 
 /// The curves the grown boundary of `lp` is made of: each side moved `d` to its right, and a
-/// round corner at each joint that turns left. `None` for a joint that doubles back.
+/// round corner at each joint that turns left or doubles back.
 fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 2]>) -> Option<()> {
     let n = lp.segs.len();
     // Where each side's moved curve and each joint's round corner are in `out`, if made.
@@ -175,9 +236,16 @@ fn curves_of(lp: &Loop2, d: f64, out: &mut Vec<Seg2>, tangent: &mut Vec<[usize; 
         }
         let next = &lp.segs[(i + 1) % n];
         let (t0, t1) = (s.end_tangent(), next.start_tangent());
-        let turn = t0.cross(t1).atan2(t0.dot(t1));
-        if !turn.is_finite() || turn.abs() > std::f64::consts::PI - 1e-6 {
+        let mut turn = t0.cross(t1).det_atan2(t0.dot(t1));
+        if !turn.is_finite() {
             return None;
+        }
+        // The side after runs back along this one: the point of a sickle, where an arc touches
+        // the line it ends on. Which way it turned is lost in the rounding, and needn't be known:
+        // the half circle about the point is the round end of a point of material, and round a
+        // slot's end it lies inside the region or nearer the sides, where none of it is kept.
+        if turn < -(std::f64::consts::PI - 1e-6) {
+            turn += std::f64::consts::TAU;
         }
         if turn <= 1e-12 {
             continue;

@@ -17,6 +17,7 @@
 //! certificates agree. Solving joints for a tool pose is the post's and `cam-kinematics`' work,
 //! not this: [`MachineChain::joints`] refuses.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{AxisKind, BodyMount, BodyRole, BodyShape, Machine, Primitive, Vec3};
 
 use crate::kinematics::{KinematicsError, MachineKinematics, RigidPose};
@@ -108,7 +109,7 @@ fn compose(a: &RigidPose, b: &RigidPose) -> RigidPose {
 
 /// The right-handed turn by `angle` about unit `k` (Rodrigues), row-major.
 fn rotation(k: Vec3, angle: f64) -> [[f64; 3]; 3] {
-    let (s, c) = angle.sin_cos();
+    let (s, c) = angle.det_sin_cos();
     let t = 1.0 - c;
     let [x, y, z] = k;
     [
@@ -214,6 +215,7 @@ mod tests {
             home_centre: None,
             proshop_resources: Vec::new(),
             tool_library: None,
+            table: None,
         }
     }
 

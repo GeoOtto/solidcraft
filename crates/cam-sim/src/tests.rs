@@ -1,6 +1,7 @@
 //! Simulation tests. Every expected value is derived by hand from the geometry in the test (the
 //! derivation is in the comment beside it); none comes from another CAM product.
 
+use cad_geom::det::DetMath;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
@@ -99,7 +100,7 @@ fn tip_shapes_reach_down_to_their_profiles() {
     assert!(near(iv(&chamfer, [0.0; 3], Z, 2.0, 0.0, ToolPart::Flutes)[0].0, 2.0, 1e-12));
     // 118° drill (the default): 2 / tan 59°.
     let drill = Cutter::from_tool(&tool(ToolKind::Drill, 10.0, 0.0, 40.0, 50.0, 10.0)).unwrap();
-    assert!(near(iv(&drill, [0.0; 3], Z, 2.0, 0.0, ToolPart::Flutes)[0].0, 2.0 / 59f64.to_radians().tan(), 1e-12));
+    assert!(near(iv(&drill, [0.0; 3], Z, 2.0, 0.0, ToolPart::Flutes)[0].0, 2.0 / 59f64.to_radians().det_tan(), 1e-12));
     // Bull nose 10 × r2: corner centre 3 from the axis, 2 up; at 4 from the axis the torus is
     // 2 − √(4 − 1) up, kept within the corner sag.
     let bull = Cutter::from_tool(&tool(ToolKind::BullNoseEndMill, 10.0, 2.0, 20.0, 30.0, 10.0)).unwrap();
@@ -389,6 +390,51 @@ fn a_horizontal_tool_cuts_its_cylinder_out_of_the_side() {
 }
 
 #[test]
+fn a_leaning_tool_cuts_and_meets_every_column_it_stands_in() {
+    // Cuts and overlaps look only at the band under the leaning tool: the answer is still each
+    // column's own line through the tool, whichever way it leans.
+    let flutes = |k: ToolPart| k == ToolPart::Flutes;
+    for t in [flat(10.0), tool(ToolKind::BallEndMill, 6.0, 3.0, 20.0, 30.0, 6.0)] {
+        let c = Cutter::from_tool(&t).unwrap();
+        for k in 0..48 {
+            let turn = f64::from(k) * std::f64::consts::TAU / 24.0;
+            let lean: f64 = if k % 2 == 0 { 0.9553 } else { 0.3 };
+            let axis = Vec3::new(lean.det_sin() * turn.det_cos(), lean.det_sin() * turn.det_sin(), lean.det_cos());
+            let tip = Vec3::new(50.0 + 0.37 * f64::from(k), 20.0 - 0.21 * f64::from(k), 14.0);
+            let mut s = block();
+            // Uneven material: an earlier upright cut.
+            s.cut_pose(&c, Vec3::new(55.0, 18.0, 16.0), Vec3::Z);
+            let (nx, ny) = s.dims();
+            let before = s.clone();
+            let deepest = s.overlap(&c, tip, axis, flutes);
+            let removed = s.cut_pose(&c, tip, axis);
+            let (mut most, mut taken) = (0.0f64, 0.0);
+            for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                let (x, y) = before.center(i, j);
+                let mut cut = Vec::new();
+                c.line_intervals(tip, axis, Vec3::new(x, y, 0.0), Vec3::Z, flutes, &mut cut);
+                let held: f64 = before.column(i, j).iter().map(|(a, b)| b - a).sum();
+                let left: f64 = s.column(i, j).iter().map(|(a, b)| b - a).sum();
+                // Halfway up each piece left, no cut may reach.
+                for &(a, b) in s.column(i, j) {
+                    let mid = (a + b) / 2.0;
+                    assert!(!cut.iter().any(|&(p, q)| p < mid && mid < q), "{k}: column {i}, {j} keeps {a}..{b} inside {cut:?}");
+                }
+                for &(p, q) in &cut {
+                    for &(a, b) in before.column(i, j) {
+                        most = most.max(q.min(b) - p.max(a));
+                    }
+                }
+                taken += held - left;
+            }
+            assert!(near(deepest.unwrap_or(0.0), most, 1e-9), "{k}: {deepest:?} for {most}");
+            // Each column stands for a 0.5 × 0.5 mm square.
+            assert!(taken > 1.0 && near(removed, taken * 0.25, 1e-6 * taken), "{k}: {taken} {removed}");
+        }
+    }
+}
+
+#[test]
 fn a_drill_cycle_removes_a_hole_with_a_cone_bottom() {
     let mut s = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 40.0, 20.0], 0.1).unwrap();
     // A 118° drill of radius 5 to 10 deep: a cylinder down to where the cone starts,
@@ -399,7 +445,7 @@ fn a_drill_cycle_removes_a_hole_with_a_cone_bottom() {
         mv(MoveKind::Cycle { cycle: DrillCycle::Peck { peck: 3.0 }, depth: 10.0, retract: 22.0 }, [20.0, 20.0, 20.0], 200.0),
     ]);
     let r = simulate(&p, &drill, &mut s, &SimOptions::default()).unwrap();
-    let h = 5.0 / 59f64.to_radians().tan();
+    let h = 5.0 / 59f64.to_radians().det_tan();
     let exact = PI * 25.0 * (10.0 - h) + PI * 25.0 * h / 3.0;
     assert!((r.removed_volume - exact).abs() / exact < 0.01, "{} vs {exact}", r.removed_volume);
     assert!(r.events.is_empty(), "{:?}", r.events);
@@ -428,7 +474,7 @@ fn a_tube_is_material_between_its_radii() {
     let mid = (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).min_by(|a, b| {
         let d = |(i, j): (usize, usize)| {
             let (x, y) = t.center(i, j);
-            (x - 5.0).hypot(y + 3.0)
+            (x - 5.0).det_hypot(y + 3.0)
         };
         d(*a).total_cmp(&d(*b))
     });
@@ -766,6 +812,7 @@ fn three_axis_machine() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        table: None,
     }
 }
 
@@ -816,7 +863,7 @@ fn cycle_time_adds_feeds_rapids_arcs_and_cycles() {
         None,
     )
     .unwrap();
-    assert!(near(t.feed_length, ((20.0 * PI).powi(2) + 4.0).sqrt(), 1e-9));
+    assert!(near(t.feed_length, ((20.0 * PI).det_powi(2) + 4.0).sqrt(), 1e-9));
     // G83 to 10 deep in pecks of 3 from R 2: 12 at feed 100 (7.2 s); out and back after pecks 1-3,
     // 2·(2+3) + 2·(2+6) + 2·(2+9) = 48, and 12 out at the end: 60 at 6000 = 0.6 s; 1 s dwell for
     // none.
@@ -1295,7 +1342,7 @@ fn a_section_holds_all_the_models_material_and_little_else() {
     simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
     let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
     // In the design, and in a frame turned 30° about Z and flipped.
-    let (c, sn) = ((PI / 6.0).cos(), (PI / 6.0).sin());
+    let (c, sn) = ((PI / 6.0).det_cos(), (PI / 6.0).det_sin());
     let turned = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
     for frame in [Rigid3::IDENTITY, turned] {
         let v = stock.view(&frame);
@@ -1339,7 +1386,7 @@ fn a_band_section_holds_the_material_at_every_height_in_it() {
     let mut s = block();
     simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
     let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
-    let (c, sn) = ((PI / 6.0).cos(), (PI / 6.0).sin());
+    let (c, sn) = ((PI / 6.0).det_cos(), (PI / 6.0).det_sin());
     let turned = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
     for frame in [Rigid3::IDENTITY, turned] {
         let v = stock.view(&frame);
@@ -1438,6 +1485,24 @@ fn the_height_at_a_point_is_over_the_material_and_close_to_it() {
     assert!(stock.view(&tilted).top_at(0.0, 0.0).is_err());
 }
 
+/// Over a tool's disc, not its bounding square (Verify Vera, 2026-12-10): beside the block's
+/// corner, on its diagonal, the material 5 away is read by a disc of 5 / 0.99 and not by one of
+/// 5 / 1.2 (whose square would reach it, 1.41 × its radius away).
+#[test]
+fn the_height_near_a_point_reads_the_tools_disc_not_its_square() {
+    let stock = InProcessStock { dexels: block(), frame: Rigid3::IDENTITY };
+    let v = stock.view(&Rigid3::IDENTITY);
+    // The corner column's grown square reaches the block's corner (0, 0) exactly.
+    let s = 5.0 / std::f64::consts::SQRT_2;
+    assert_eq!(v.top_near(-s, -s, 5.0 / 1.2).unwrap(), None, "a column at 1.2 r on the diagonal is read");
+    let t = v.top_near(-s, -s, 5.0 / 0.99).unwrap().unwrap();
+    assert!((20.0..=20.0 + 1e-9).contains(&t), "{t}");
+    // Along an edge the disc and the square agree: 5 straight out is read by 5, not by 4.9.
+    assert!(v.top_near(50.0, -5.0, 5.0).unwrap().is_some());
+    assert_eq!(v.top_near(50.0, -5.0, 4.9).unwrap(), None);
+    assert!(v.top_near(0.0, 0.0, -1.0).is_err() && v.top_near(0.0, 0.0, f64::NAN).is_err());
+}
+
 #[test]
 fn eroded_flutes_are_the_tools_exact_inward_offset() {
     let d = 1.0;
@@ -1477,7 +1542,7 @@ fn eroded_flutes_are_the_tools_exact_inward_offset() {
         let rho = e.flute_radius_at(h);
         for m in 0..=16 {
             let a = PI * m as f64 / 16.0;
-            let (ph, pr) = (h + d * a.cos(), rho + d * a.sin());
+            let (ph, pr) = (h + d * a.det_cos(), rho + d * a.det_sin());
             assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
         }
     }
@@ -1602,7 +1667,7 @@ fn every_point_a_shrink_deep_inside_the_tool_is_in_the_shrunk_tool() {
                 // the meridian plane (mirrored across the axis), is inside the tool.
                 let inside = (0..48).all(|m| {
                     let a = 2.0 * PI * m as f64 / 48.0;
-                    let (ph, pr) = (h + 1.01 * d * a.cos(), (rho + 1.01 * d * a.sin()).abs());
+                    let (ph, pr) = (h + 1.01 * d * a.det_cos(), (rho + 1.01 * d * a.det_sin()).abs());
                     (0.0..=top).contains(&ph) && pr <= radius_of(&full, ph)
                 });
                 if inside {
@@ -1758,10 +1823,10 @@ fn a_simulation_is_the_same_on_one_core_and_on_many() {
         let y = 2.5 * k as f64;
         let xs: Vec<f64> = (0..=20).map(|i| if k % 2 == 0 { 3.0 * i as f64 } else { 60.0 - 3.0 * i as f64 }).collect();
         moves.push(rapid([xs[0], y, 40.0]));
-        moves.extend(xs.iter().map(|&x| line([x, y, 20.0 + 3.0 * (0.2 * x).sin() * (0.3 * y).cos()])));
+        moves.extend(xs.iter().map(|&x| line([x, y, 20.0 + 3.0 * (0.2 * x).det_sin() * (0.3 * y).det_cos()])));
         moves.push(rapid([xs[20], y, 40.0]));
     }
-    let lean = [0.0, 20f64.to_radians().sin(), 20f64.to_radians().cos()];
+    let lean = [0.0, 20f64.to_radians().det_sin(), 20f64.to_radians().det_cos()];
     moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Rapid, to: [5.0, 10.0, 40.0], axis: lean, feed: 0.0 });
     moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [5.0, 10.0, 22.0], axis: lean, feed: 500.0 });
     moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to: [55.0, 14.0, 22.0], axis: lean, feed: 500.0 });
@@ -2265,7 +2330,7 @@ fn a_playback_gives_a_tilt_in_place_its_time_and_cuts_it_at_the_end() {
     // at the end must still be the process's, cut by the lean as well.
     let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     let tool = flat(10.0);
-    let lean = [0.0, 20f64.to_radians().sin(), 20f64.to_radians().cos()];
+    let lean = [0.0, 20f64.to_radians().det_sin(), 20f64.to_radians().det_cos()];
     let mut t = path(vec![
         rapid([50.0, 20.0, 30.0]),
         line([50.0, 20.0, 15.0]),
@@ -2286,7 +2351,7 @@ fn a_playback_gives_a_tilt_in_place_its_time_and_cuts_it_at_the_end() {
     assert!(end.volume() < plunged.volume() - 1.0, "{} after {}", end.volume(), plunged.volume());
     // Half way through the lean the tool leans 10° and the stock is between the two.
     let at = p.pose_at(1.1).unwrap();
-    assert!(near(at.pose.axis.z, 10f64.to_radians().cos(), 1e-9) && near(at.pose.tip.z, 15.0, 1e-9), "{at:?}");
+    assert!(near(at.pose.axis.z, 10f64.to_radians().det_cos(), 1e-9) && near(at.pose.tip.z, 15.0, 1e-9), "{at:?}");
     let mid = p.stock_at(1.1, &none).unwrap().volume();
     assert!(mid <= plunged.volume() + 1e-9 && mid >= end.volume() - 1e-9, "{mid}");
     // Times past the end are the end, tilt and all.
@@ -2350,7 +2415,7 @@ fn a_playback_shows_a_tilted_operations_tool_on_the_surface_it_has_just_cut() {
     // (50, 20 + 3·sin 30°, 20 − 3·cos 30°) = (50, 21.5, 17.40), the tool leaning with the plane.
     let plate = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
     let tool = flat(10.0);
-    let (s30, c30) = (0.5, 30f64.to_radians().cos());
+    let (s30, c30) = (0.5, 30f64.to_radians().det_cos());
     let mut t = path(vec![rapid([-10.0, 0.0, 10.0]), rapid([-10.0, 0.0, -3.0]), line([110.0, 0.0, -3.0]), rapid([110.0, 0.0, 10.0])]);
     t.operation = "tilted".into();
     t.work_plane = Some(([0.0, 20.0, 20.0], [1.0, 0.0, 0.0], [0.0, -s30, c30]));
@@ -2516,7 +2581,9 @@ fn a_part_check_that_needs_no_clearance_finds_the_same_events_for_far_less_work(
         assert!(!full.events.is_empty(), "the passes inside the block gouge ({leave})");
         assert_eq!(quick.events, full.events, "stock to leave {leave}");
         eprintln!("{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
-        assert!(quick.cells_searched * 2 < full.cells_searched, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
+        // (The shank and holder are searched only to the tolerance either way, so the saving is
+        // the flutes' alone.)
+        assert!(quick.cells_searched * 3 < full.cells_searched * 2, "{} vs {} cells ({leave})", quick.cells_searched, full.cells_searched);
     }
 }
 
@@ -2531,7 +2598,7 @@ fn a_part_check_in_pieces_on_many_cores_is_the_check_one_core_gives() {
         moves.push(rapid([-5.0, y, 40.0]));
         moves.extend((0..=12).map(|i| {
             let x = -5.0 + 5.0 * i as f64;
-            line([x, y, 20.5 + 1.5 * (0.4 * x + k as f64).sin()])
+            line([x, y, 20.5 + 1.5 * (0.4 * x + k as f64).det_sin()])
         }));
         moves.push(rapid([55.0, y, 40.0]));
     }
@@ -2603,7 +2670,7 @@ fn a_dovetail_mills_tip_corner_is_tangent_to_its_flat_and_its_side() {
     let c = Cutter::from_tool(&t).unwrap();
     let rc = 9.0 - 2f64.sqrt();
     assert!(near(c.flute_radius_at(0.0), rc, 1e-12), "{}", c.flute_radius_at(0.0));
-    let top = 1.0 + (PI / 4.0).sin();
+    let top = 1.0 + (PI / 4.0).det_sin();
     for h in [top, 3.0, 5.0] {
         assert!(near(c.flute_radius_at(h), 10.0 - h, 1e-9), "{h}: {}", c.flute_radius_at(h));
     }
@@ -2668,6 +2735,31 @@ fn flank_pass() -> Toolpath {
 }
 
 #[test]
+fn flutes_left_out_on_feeds_still_check_the_shank_the_rapids_and_the_fixtures() {
+    // A toolpath made against the part (George, 2026-12-10: "We don't have to gouge check if we
+    // never gouge"): its flutes on feed moves are not asked again, everything else is.
+    let trusted = PartCheckOptions { flutes_on_feeds: false, ..PartCheckOptions::default() };
+    let r = check_part(&wall_pass(-4.0), &flat(10.0), Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // The same pass with every edge checked gouges 1 deep.
+    let r = check_part(&wall_pass(-4.0), &flat(10.0), Some(&part_block()), None, &PartCheckOptions::default()).unwrap();
+    assert!(r.first_gouge().is_some(), "{:?}", r.events);
+    // A rapid through the part still collides.
+    let p = path(vec![rapid([-10.0, 15.0, 10.0]), rapid([60.0, 15.0, 10.0])]);
+    let r = check_part(&p, &flat(10.0), Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Flutes }), "{:?}", r.events);
+    // A shank wider than the flutes, down past their length beside the wall, still collides.
+    let fat = tool(ToolKind::FlatEndMill, 10.0, 0.0, 5.0, 30.0, 20.0);
+    let low = path(vec![rapid([-10.0, -5.0, 30.0]), rapid([-10.0, -5.0, 10.0]), line([60.0, -5.0, 10.0]), rapid([60.0, -5.0, 30.0])]);
+    let r = check_part(&low, &fat, Some(&part_block()), None, &trusted).unwrap();
+    assert!(r.events.iter().any(|e| e.kind == EventKind::PartCollision { part: ToolPart::Shank }), "{:?}", r.events);
+    // And the fixtures: flutes in a jaw on a feed move.
+    let jaw = BoxSolid { min: Vec3::new(0.0, -40.0, 0.0), max: Vec3::new(50.0, -8.0, 40.0) };
+    let r = check_part(&wall_pass(-5.0), &flat(10.0), None, Some(&jaw), &trusted).unwrap();
+    assert!(r.events.iter().any(|e| e.kind == EventKind::FixtureCollision { part: ToolPart::Flutes }), "{:?}", r.events);
+}
+
+#[test]
 fn a_dovetail_on_its_flank_is_clear_and_its_neck_is_checked() {
     let opts = PartCheckOptions::default();
     // A tenon as tall as the cone: the cone lies on the flank (a cylinder 20 across would be
@@ -2709,7 +2801,7 @@ fn an_eroded_dovetail_is_its_exact_inward_offset() {
             let rho = e.flute_radius_at(h);
             for m in 0..=16 {
                 let a = PI * m as f64 / 16.0;
-                let (ph, pr) = (h + d * a.cos(), rho + d * a.sin());
+                let (ph, pr) = (h + d * a.det_cos(), rho + d * a.det_sin());
                 if ph <= full.flute_length() {
                     assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
                 }
@@ -2829,7 +2921,8 @@ fn a_pose_along_a_wall_at_the_stock_to_leave_is_cleared_whole_and_one_into_it_st
     let full = check_part(&along(53.5), &mill, Some(&part), None, &measured).unwrap();
     assert!(full.events.is_empty(), "{:?}", full.events);
     eprintln!("along the wall: {} cells gouges only, {} measuring clearance", touching.cells_searched, full.cells_searched);
-    assert!(touching.cells_searched * 4 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
+    // (The shank is searched only to the tolerance either way: the saving is the flutes'.)
+    assert!(touching.cells_searched * 2 < full.cells_searched, "{} vs {}", touching.cells_searched, full.cells_searched);
     let into = check_part(&along(53.48), &mill, Some(&part), None, &gouges_only).unwrap();
     let into_full = check_part(&along(53.48), &mill, Some(&part), None, &measured).unwrap();
     assert!(!into.events.is_empty(), "0.02 into the stock to leave gouges");
@@ -2843,7 +2936,7 @@ fn a_tilted_tool_along_a_wall_and_a_v_bit_in_a_corner_are_cleared_or_gouge_as_th
     // wall (its widest, 6 mm, just clear of the wall), then 0.1 into the floor (past the
     // tolerance and the resolution, so the full search finds it too). Gouges only must find
     // what the full search finds.
-    let (s, c) = 20f64.to_radians().sin_cos();
+    let (s, c) = 20f64.to_radians().det_sin_cos();
     let tilted = |x: f64| {
         let m = |kind, to: [f64; 3], feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, s, c], feed };
         path(vec![
@@ -2889,7 +2982,7 @@ fn depth_in(p: Vec3, tip: Vec3, u: Vec3, (r, c, l): (f64, f64, f64)) -> f64 {
     let h = q.dot(u);
     let rho = (q - u * h).len();
     let (dx, dy) = (rho - (r - c), (c - h).max(h - l));
-    let sd = (dx.max(0.0).hypot(dy.max(0.0))) + dx.max(dy).min(0.0);
+    let sd = (dx.max(0.0).det_hypot(dy.max(0.0))) + dx.max(dy).min(0.0);
     -(sd - c).max(h - l)
 }
 
@@ -3028,7 +3121,7 @@ fn the_conservative_stock_holds_every_real_point_of_random_tilted_passes() {
     // pose. Read straight down and in the tilted plane's own view (which keeps a cell and a half
     // across and a cell along).
     let cell = 0.5;
-    let (s, c) = (30f64.to_radians().sin(), 30f64.to_radians().cos());
+    let (s, c) = (30f64.to_radians().det_sin(), 30f64.to_radians().det_cos());
     let u = Vec3::new(0.0, s, c);
     let mut rng = Lcg(11);
     let mut missed = 0;
@@ -3089,7 +3182,7 @@ fn a_flat_end_mill_leaves_its_floors_exact_in_the_conservative_stock() {
             let top = s.column(i, j).last().map_or(0.0, |iv| iv.1);
             let dy = (y - 15.0).abs();
             if dy < 5.0 - d - 0.3 && (10.0..=30.0).contains(&x) && (y - 24.0).abs() > 5.0 + cell {
-                let w = ((5.0 - d).powi(2) - dy * dy).sqrt();
+                let w = ((5.0 - d).det_powi(2) - dy * dy).sqrt();
                 assert!(near(top, ramp(x + w), 1e-9), "ramp column ({x}, {y}): top {top}, floor {}", ramp(x + w));
                 // And never below the real floor (w for the whole tool).
                 let real = ramp(x + (25.0 - dy * dy).sqrt());
@@ -3111,7 +3204,7 @@ fn a_flat_end_mill_leaves_its_floors_exact_in_the_conservative_stock() {
     assert!(near(x, 20.25, 1e-9) && near(y, 24.25, 1e-9), "({x}, {y})");
     let top = cons.dexels.column(i, j).last().map_or(0.0, |iv| iv.1);
     let real = 16.0 + 5.0 - (25.0f64 - 0.25 * 0.25).sqrt();
-    let shrunk = 16.0 + 5.0 - ((5.0f64 - d).powi(2) - 0.25 * 0.25).sqrt();
+    let shrunk = 16.0 + 5.0 - ((5.0f64 - d).det_powi(2) - 0.25 * 0.25).sqrt();
     assert!(near(top, shrunk, 1e-9) && top > real + 0.3, "{top} {shrunk} {real}");
 }
 
@@ -3134,7 +3227,7 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
         let mut real = 0;
         for _ in 0..40_000 {
             let q = Vec3::new(rng.range(-10.0, 10.0), rng.range(-10.0, 10.0), rng.range(0.01, 14.99));
-            let r = q.x.hypot(q.y);
+            let r = q.x.det_hypot(q.y);
             if r < 10.0 - 1e-9 && r > hole + 1e-9 {
                 real += 1;
                 assert!(v.contains(q), "{stock:?}: real material at {q:?} is missing");
@@ -3147,7 +3240,7 @@ fn a_round_or_body_start_stock_holds_every_real_point_of_its_cells() {
         let cv = c.start("op1").unwrap().view(&Rigid3::IDENTITY);
         let lost = (0..20_000).any(|k| {
             let a = 2.0 * PI * k as f64 / 20_000.0;
-            let q = Vec3::new(9.99 * a.cos(), 9.99 * a.sin(), 7.0);
+            let q = Vec3::new(9.99 * a.det_cos(), 9.99 * a.det_sin(), 7.0);
             !cv.contains(q)
         });
         assert!(lost, "{stock:?}: the centre copy holds the whole rim");
@@ -3273,4 +3366,172 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
     let mut cut_short = run_ends(&runs, &[], &opts, &|| false).unwrap();
     cut_short.setups[0].operations.pop();
     assert!(refused(&cut_short));
+}
+
+/// The minimum of a convex function on `lo..=hi` by golden-section search.
+fn golden_min_reference(f: impl Fn(f64) -> f64, lo: f64, hi: f64) -> f64 {
+    const G: f64 = 0.618_033_988_749_894_8;
+    let (mut a, mut b) = (lo, hi);
+    let mut c = b - G * (b - a);
+    let mut d = a + G * (b - a);
+    let (mut fc, mut fd) = (f(c), f(d));
+    for _ in 0..60 {
+        if (b - a).abs() < 1e-12 {
+            break;
+        }
+        if fc < fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - G * (b - a);
+            fc = f(c);
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + G * (b - a);
+            fd = f(d);
+        }
+    }
+    (a + b) / 2.0
+}
+
+/// The bottom of a vertical tool's sweep along a sloped line (cut_vertical) is the lowest of a
+/// few candidate points, never above the golden-section search it replaced or any of 4,000
+/// samples along the line, for every tool shape that widens (Sam's 3D speed measure
+/// 2026-12-21). Every candidate is a real height of the sweep, so it is never below either.
+#[test]
+fn a_vertical_sweeps_bottom_is_the_lowest_candidate_point() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 25.0, 40.0, 12.7),
+        tool(ToolKind::ChamferMill, 6.35, 0.0, 3.2, 20.0, 6.35),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let mut rng = Lcg(7);
+    let mut candidates = Vec::new();
+    for t in &tools {
+        let Ok(c) = Cutter::from_tool(t) else { continue };
+        if !c.flutes_widen() {
+            continue;
+        }
+        let radius = c.max_radius(|k| k == ToolPart::Flutes);
+        let flute = c.flute_length();
+        let profile = c.bottom_profile();
+        // The profile answers the cutter's own bottom, to the last bit, at every distance.
+        for k in 0..=20_000 {
+            let d = radius * 1.01 * k as f64 / 20_000.0;
+            assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+        }
+        for st in &profile {
+            for d in [st.from, st.to, st.to + 1e-13, st.to - 1e-13] {
+                assert_eq!(crate::cutter::bottom_in(&profile, d), c.flute_bottom(d), "{:?} at {d}", t.kind);
+            }
+        }
+        for _ in 0..400 {
+            // A line `p` from the axis, the column's reach ±√(R² - p²) along it, a slope.
+            let p = rng.range(0.0, radius * 0.999);
+            let reach = (radius * radius - p * p).sqrt();
+            let (u0, u1) = (rng.range(-reach, reach), rng.range(-reach, reach));
+            let (u0, u1) = (u0.min(u1), u0.max(u1));
+            let s = [0.0, rng.range(-0.2, 0.2), rng.range(-3.0, 3.0), rng.range(-40.0, 40.0)][(rng.next() * 4.0) as usize % 4];
+            let f = |u: f64| s * u + c.flute_bottom(p.det_hypot(u).min(radius)).unwrap_or(flute);
+            candidates.clear();
+            crate::cutter::sweep_low_candidates(&profile, p, s, &mut candidates);
+            // A few points, however many pieces the corner is made of.
+            assert!(candidates.len() <= 3, "{:?}: {} candidates", t.kind, candidates.len());
+            let mut low = f(u0).min(f(u1));
+            for &u in &candidates {
+                if u > u0 && u < u1 {
+                    low = low.min(f(u));
+                }
+            }
+            let golden = f(golden_min_reference(f, u0, u1));
+            let sampled = (0..=4000).map(|k| f(u0 + (u1 - u0) * k as f64 / 4000.0)).fold(f64::INFINITY, f64::min);
+            assert!(
+                low <= golden + 1e-9 && low <= sampled + 1e-9,
+                "{:?}: p {p} s {s} u {u0}..{u1}: {low} vs golden {golden}, sampled {sampled}",
+                t.kind
+            );
+        }
+    }
+}
+
+/// A setup turned over cuts the stock with the tool pointing up from below: the same sweep as
+/// straight down, upside down, to the last bit, and what a tool stepped finely along the same
+/// lines takes (SurfCAM row 215, 2026-12-23: the stock of a flipped bar took 113 s stepped).
+#[test]
+fn a_cut_from_below_is_the_cut_from_above_upside_down() {
+    let tools = [
+        tool(ToolKind::BallEndMill, 6.35, 3.175, 19.0, 30.0, 6.35),
+        tool(ToolKind::BullNoseEndMill, 12.7, 0.762, 25.0, 40.0, 12.7),
+        tool(ToolKind::FlatEndMill, 12.7, 0.0, 6.0, 40.0, 12.7),
+        tool(ToolKind::Drill, 4.5, 0.0, 30.0, 40.0, 4.5),
+    ];
+    let up = Vec3::Z;
+    let down = Vec3::new(0.0, 0.0, -1.0);
+    let turned = |v: Vec3| Vec3::new(v.x, v.y, -v.z);
+    let line = |from: Vec3, to: Vec3, axis: Vec3| crate::motion::Span {
+        move_index: 0,
+        from,
+        to,
+        axis_from: axis,
+        axis_to: axis,
+        rapid: false,
+        feed: 1000.0,
+    };
+    let mut rng = Lcg(11);
+    for t in &tools {
+        let c = Cutter::from_tool(t).unwrap();
+        assert!(c.flutes_widen(), "{:?}", t.kind);
+        let block = DexelStock::boxed([0.0, 0.0, -20.0], [40.0, 30.0, 0.0], 0.5).unwrap();
+        let mut above = block.clone();
+        let mut below = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+        let mut at = Vec3::new(5.0, 5.0, -3.0);
+        for k in 0..60 {
+            let to = Vec3::new(rng.range(-5.0, 45.0), rng.range(-5.0, 35.0), rng.range(-14.0, 2.0));
+            // Level, sloped, straight down and standing still.
+            let to = match k % 4 {
+                0 => Vec3::new(to.x, to.y, at.z),
+                1 => Vec3::new(at.x, at.y, to.z),
+                2 if k % 8 == 2 => at,
+                _ => to,
+            };
+            let part = |_: ToolPart| true;
+            assert_eq!(above.overlap(&c, to, up, part), below.overlap(&c, turned(to), down, part), "{:?} pose {k}", t.kind);
+            let (span, flipped) = (line(at, to, up), line(turned(at), turned(to), down));
+            let (took, took_below) = (above.cut_span(&c, &span), below.cut_span(&c, &flipped));
+            assert!(near(took, took_below, 1e-6), "{:?} cut {k}: {took} vs {took_below}", t.kind);
+            // Stepped finely from below, one cut on its own: never more than the sweep takes,
+            // and all of it but the slivers between the steps.
+            if k % 10 < 4 {
+                let fresh = DexelStock::boxed([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], 0.5).unwrap();
+                let (mut swept, mut stepped) = (fresh.clone(), fresh);
+                swept.cut_span(&c, &flipped);
+                let n = 1500;
+                for i in 0..=n {
+                    stepped.cut_pose(&c, flipped.at(i as f64 / n as f64).tip, down);
+                }
+                let (nx, ny) = swept.dims();
+                for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+                    let long = |s: &DexelStock| s.column(i, j).iter().map(|(a, b)| b - a).sum::<f64>();
+                    let more = long(&stepped) - long(&swept);
+                    assert!((-1e-6..0.6).contains(&more), "{:?} cut {k} column {i},{j}: {more} mm", t.kind);
+                }
+                // On a slope a step stands up to one step's drop off the lowest place, anywhere
+                // over the block's 40 x 30 mm.
+                let drop = (span.to.z - span.from.z).abs() / n as f64 * 40.0 * 30.0;
+                let more = stepped.volume() - swept.volume();
+                assert!(more < 0.5 + drop, "{:?} cut {k}: {more} cubic mm against {drop}", t.kind);
+            }
+            at = to;
+        }
+        assert!(above.volume() < block.volume() * 0.95, "{:?} cut next to nothing", t.kind);
+        let (nx, ny) = above.dims();
+        for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+            let over: Vec<(f64, f64)> = below.column(i, j).iter().rev().map(|&(a, b)| (-b, -a)).collect();
+            assert_eq!(above.column(i, j), &over[..], "{:?} column {i},{j}", t.kind);
+        }
+    }
 }

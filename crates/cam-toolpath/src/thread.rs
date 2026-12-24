@@ -39,10 +39,12 @@
 //!
 //! **Feeds.** The path is the tool centre's; the cutting feed is the feed at the cutting edge, so
 //! the posted feed is scaled by `(D - d) / D` inside and `(D + d) / D` outside (`D` the major
-//! diameter, `d` the tool's).
+//! diameter, `d` the tool's). With [`ThreadFeed::ToolCenter`] the cutting feed is posted as given.
+//! Either way a note on the operation names the feed at the other place, once for each size.
 
+use cad_geom::det::DetMath;
 use cad_values::{Seg2, Vec2};
-use solidcraft_cam_model::{Finding, FindingKind, Move, ThreadDirection, ThreadHand, Tool, ToolKind};
+use solidcraft_cam_model::{Finding, FindingKind, Move, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind};
 use std::f64::consts::{PI, TAU};
 
 /// How far a thread mill's profile angle may be from 60° when the depth is the 60° default.
@@ -79,6 +81,7 @@ pub struct ThreadSpec {
     pub radial_passes: u32,
     pub spring_pass: bool,
     pub direction: ThreadDirection,
+    pub feed_at: ThreadFeed,
 }
 
 /// The default thread depth for a 60° profile: internal 5/8 H, external 17/24 H, H = 0.866 p.
@@ -165,6 +168,35 @@ pub fn step_slots(slots: usize, m: usize) -> Vec<usize> {
     out
 }
 
+/// How fast the tool's centre moves for each unit its cutting edge does, cutting a thread of
+/// `major` diameter at full depth with a tool of `tool` diameter.
+pub fn centre_per_edge(internal: bool, major: f64, tool: f64) -> f64 {
+    if internal { (major - tool) / major } else { (major + tool) / major }
+}
+
+/// The feed the program carries, the tool centre's, for a cutting feed `cutting` measured at
+/// `feed_at` (see [`centre_per_edge`]). For the form too, so it shows what will be posted.
+pub fn centre_feed(cutting: f64, feed_at: ThreadFeed, internal: bool, major: f64, tool: f64) -> f64 {
+    match feed_at {
+        ThreadFeed::CuttingEdge => cutting * centre_per_edge(internal, major, tool),
+        ThreadFeed::ToolCenter => cutting,
+    }
+}
+
+/// The note naming the feed the person did not type: the centre's when the feed is at the cutting
+/// edge, the edge's when it is at the centre.
+fn feed_note(cutting: f64, centre: f64, feed_at: ThreadFeed, per_edge: f64) -> FindingKind {
+    match feed_at {
+        ThreadFeed::CuttingEdge => {
+            FindingKind::note("The tool's center feeds at {} a minute, so its cutting edge feeds at {} a minute", &[centre, cutting])
+        }
+        ThreadFeed::ToolCenter => FindingKind::note(
+            "The tool's cutting edge feeds at {} a minute: the {} a minute asked for is at its center",
+            &[centre / per_edge, cutting],
+        ),
+    }
+}
+
 /// The tooth-tip radius of radial pass `k` of `passes` (1-based), from `start` to `end`, with
 /// equal chip area per pass (a V profile's area grows with the square of its depth).
 pub fn pass_radius(start: f64, end: f64, k: u32, passes: u32) -> f64 {
@@ -226,6 +258,15 @@ pub fn thread_mill(
     let (ccw, up) = orbit(spec.internal, spec.hand, spec.direction);
     let mut path = Path::new(*feeds);
     let mut findings = Vec::new();
+    let mut said_feeds = Vec::new();
+    // A mill whose record gives no teeth is cut as if it had one, which is safe but slow: said, so
+    // a count lost on the way in is seen (comparison part 5, 2026-12-22).
+    if tool.thread_teeth.is_none()
+        && let Some(h) = holes.first()
+    {
+        let text = "The tool does not say how many teeth it has, so it cuts one thread a turn. If it has more, set its teeth to cut in fewer turns";
+        findings.push(Finding { at: [h.at.x, h.at.y, spec.top.unwrap_or(h.top)], kind: FindingKind::note(text, &[]) });
+    }
     for hole in holes {
         stop.check()?;
         let hole_r = positive("hole diameter", hole.diameter)? / 2.0;
@@ -284,8 +325,13 @@ pub fn thread_mill(
             findings.push(Finding { at: centre_at, kind: FindingKind::TooNarrow { needs } });
             continue;
         }
-        let edge = if spec.internal { (major_r - tool_r) / major_r } else { (major_r + tool_r) / major_r };
-        let feed = feeds.cutting * edge;
+        let per_edge = centre_per_edge(spec.internal, 2.0 * major_r, 2.0 * tool_r);
+        let feed = centre_feed(feeds.cutting, spec.feed_at, spec.internal, 2.0 * major_r, 2.0 * tool_r);
+        // Once for each size of thread: holes of one size share it.
+        if !said_feeds.iter().any(|f: &f64| (f - per_edge).abs() <= 1e-9) {
+            said_feeds.push(per_edge);
+            findings.push(Finding { at: centre_at, kind: feed_note(feeds.cutting, feed, spec.feed_at, per_edge) });
+        }
         let mut radii: Vec<f64> = (1..=spec.radial_passes).map(|k| pass_radius(r_start, r_end, k, spec.radial_passes)).collect();
         if spec.spring_pass {
             radii.push(r_end);
@@ -415,13 +461,13 @@ fn helix(
     let s = if sweep >= 0.0 { 1.0 } else { -1.0 };
     let a1 = a0 + sweep;
     // A point given in the frame where the orbit's start (or end) is on +X.
-    let at = |a: f64, x: f64, y: f64| Vec2::new(c.x + x * a.cos() - y * a.sin(), c.y + x * a.sin() + y * a.cos());
+    let at = |a: f64, x: f64, y: f64| Vec2::new(c.x + x * a.det_cos() - y * a.det_sin(), c.y + x * a.det_sin() + y * a.det_cos());
     let rise = z_to - z_from;
     // The lead arc: a quarter turn of radius rho tangent to the orbit where it starts (ends).
     let rho = if internal { r / 2.0 } else { (hole.diameter / 2.0 + LEAD_CLEARANCE + tool_r - r).max(r / 2.0).max(LEAD_CLEARANCE) };
     let arc_c = if internal { r - rho } else { r + rho };
     // How far the tool centre turns about the hole along a lead arc: its share of the rise.
-    let turn = (rho / arc_c).atan();
+    let turn = (rho / arc_c).det_atan();
     let z_lead = rise.signum() * lead * turn / TAU;
     // Entry point (behind the start along the motion) and exit point (ahead of the end).
     let p_in = at(a0, arc_c, -s * rho);

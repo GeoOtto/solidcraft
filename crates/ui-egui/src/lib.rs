@@ -186,6 +186,7 @@ mod insert_design_options;
 pub mod insert_handles;
 pub mod install;
 pub mod issue_report;
+pub(crate) mod job_save;
 pub mod joint_drag;
 pub(crate) mod joint_handles;
 pub(crate) mod joint_references;
@@ -217,11 +218,17 @@ mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
+mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
+mod manufacture_live;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_playback_view;
+mod manufacture_post_as;
+pub mod manufacture_print_rows;
+#[cfg(not(target_arch = "wasm32"))]
+mod manufacture_print_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
@@ -3138,6 +3145,9 @@ impl SolveApp {
                     // `file.new` starts from millimetres. Units of new designs still apply (#1205).
                     prefs::apply_new_design(self);
                 }
+                if matches!(id, "doc.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
+                    fork_options::opened(&mut self.session);
+                }
                 if matches!(id, "file.new" | "doc.open" | "doc.recover" | "file.revert_saved") {
                     // Commands can replace the document inside this tab without switching
                     // tabs. Its feature ids must not inherit views from the old design.
@@ -4115,6 +4125,10 @@ impl SolveApp {
             manufacture_inspect::start(self, id);
             return;
         }
+        if manufacture_print_rows::handles(id) {
+            manufacture_print_rows::start(self, id);
+            return;
+        }
         if matches!(id, "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import")
             || manufacture_window::operation_type(id).is_some()
         {
@@ -5026,6 +5040,7 @@ impl SolveApp {
             v.extend(d.highlighted(&self.session));
         }
         v.extend(manufacture_inspect::highlighted(self));
+        v.extend(manufacture_print_rows::highlighted(self));
         v.extend(agent_chat::hovered_chip(self).iter().cloned());
         v.extend(agent_chat::model_changes_targets(self));
         v.extend(sketch_text::highlighted(self));
@@ -6677,6 +6692,7 @@ impl SolveApp {
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
+        manufacture_print_rows::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
@@ -7455,6 +7471,9 @@ const STARTED_WITH_VALUES: &[&str] = &[
     "browser.opacity",
     "browser.show_hidden_at",
     "browser.visibility",
+    "cam.operation.create",
+    "cam.setup.from_template",
+    "cam.tools.import",
     "component.move_features",
     "component.relink",
     "drawing.sketch.create",

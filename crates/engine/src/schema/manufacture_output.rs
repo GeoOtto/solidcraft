@@ -12,6 +12,11 @@ use serde_json::Value;
 pub struct SimulateParams {
     /// The setup's id.
     pub setup: String,
+    /// Check the cutting edges of every operation against the part, also those whose strategy
+    /// made the toolpath against the part itself (3D roughing and finishing), which are otherwise
+    /// left out as they cannot cut into it (George, 2026-12-10). Slow on a big 3D finish.
+    #[serde(default)]
+    pub check_every_operation: bool,
 }
 
 /// One operation's share of a simulation.
@@ -89,26 +94,64 @@ pub struct SimulateResult {
     pub alerts: Vec<String>,
 }
 
+/// What a post is for (the shop's program-name standard, rev F; George, 2026-12-23).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PostAsParam {
+    /// The program at its revision now (`OP50-1A`), over the one there, which goes to the archive.
+    #[default]
+    Program,
+    /// A rough try, `OP50-1AR1`, then `R2` ...; the try of the same kind before it goes to the archive.
+    TryRough,
+    /// A semi-finish try, `OP50-1AS1`.
+    TrySemiFinish,
+    /// A finish try, `OP50-1AF1`.
+    TryFinish,
+    /// A drill try, `OP50-1AD1`.
+    TryDrill,
+    /// A try of anything else, `OP50-1AT1`.
+    TryOther,
+    /// The tries are done: `OP50-1A`, and every try goes to the archive. Said in red when the
+    /// program is not the same as the last try.
+    Proven,
+    /// The next revision, `OP50-1B`; the earlier one goes to the archive.
+    NextRevision,
+}
+
 /// Post one setup: write its program and, beside it, its setup sheet.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct PostParams {
     /// The setup's id.
     pub setup: String,
-    /// The program file to write. Without it: `<sheet folder>/OP<n>/<OP<n> part WO>.nc`, from the
-    /// job's sheet folder (`cam.job`) and the setup's op number.
+    /// The program file to write. Without it: `<sheet folder>/OP<n>/<part>_OP<n>-1A.nc` (the shop's
+    /// program name, proshop-project #14: the part is the K: part folder's name, stage and revision
+    /// from the setup's name), from the job's sheet folder (`cam.job`) and the setup's op number.
+    /// The setup sheet and its pictures go in a `Setup sheet` folder beside the program.
     #[serde(default)]
     pub path: Option<String>,
     /// The id of a machine in the program's machine list to post for, instead of the setup's own.
     #[serde(default)]
     pub machine: Option<String>,
-    /// The control's program number (Haas `O` number, 1 to 99999). Without it: the setup's op number.
+    /// The control's program number (Haas `O` number, 1 to 99999). Without it: op x 100 + stage
+    /// (`OP50-1` is 5001), the shop's rule; ops 90 to 99 are 8000 + op x 10 + stage (`OP98-1` is
+    /// 8981). Never in the 9000s, and never one another setup of the job posts under.
     #[serde(default)]
     pub program_number: Option<u32>,
+    /// What the post is for, which picks the program's ending and what happens to the earlier ones
+    /// in the op's folder. Only for a post into the job's sheet folder (not with `path`).
+    #[serde(default)]
+    pub post_as: PostAsParam,
+    /// The try's number, for a `try_...` post. Without it: one more than the highest used.
+    #[serde(default)]
+    pub try_number: Option<u32>,
     /// Ignored: a post is always written now, whatever the checks find (George, 2026-12-08); what
     /// they find is in `alerts`. Kept so older callers are still read.
     #[serde(default)]
     pub anyway: bool,
+    /// As `cam.simulate`'s `check_every_operation`.
+    #[serde(default)]
+    pub check_every_operation: bool,
 }
 
 /// The result of `cam.post`.
@@ -122,7 +165,7 @@ pub struct PostResult {
     /// Every program file written, `program` first: a tool loaded by hand gets a program of its
     /// own, named with its program number.
     pub programs: Vec<String>,
-    /// The setup sheet file written beside it (`crates/cam-sheet/SCHEMA.md`).
+    /// The setup sheet file written in the `Setup sheet` folder beside it (`crates/cam-sheet/SCHEMA.md`).
     pub sheet: String,
     /// Lines in the program.
     pub lines: usize,
@@ -164,6 +207,22 @@ pub struct JobSetParams {
     /// inside it.
     #[serde(default)]
     pub sheet_folder: Option<String>,
+}
+
+/// Set the short part name for a control that can't take the shop's whole program name.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ShortPartParams {
+    /// 1 to 8 letters, digits or `+ - _ .`, such as `11D6`. Left out or empty: cleared, and the end
+    /// of the part number is used.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// The result of `cam.short_part.set`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ShortPart {
+    pub name: Option<String>,
 }
 
 /// Read the job (takes nothing).

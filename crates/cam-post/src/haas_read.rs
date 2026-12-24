@@ -36,11 +36,17 @@
 //! 0.0001 in and `G04 P500` as milliseconds), `M04` and `M19` (not read), and a motion before any
 //! `G20`/`G21` (read as inch, said once, since the control's Setting 9 may not be).
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::manual::{Word, words};
 use solidcraft_cam_model::{Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, WorkOffset};
 
 use crate::format::comment_text;
 use crate::haas::MM_PER_INCH;
+
+/// The control's length step (Haas: 4 places in inch, 3 in mm), in mm: a posted arc's ends sit on
+/// its circle only to within this rounding (`NcReadBack::resolution`).
+const INCH_STEP_MM: f64 = 0.00254;
+const MM_STEP_MM: f64 = 0.001;
 
 /// Haas Setting 22, Can Cycle Delta Z, at its default (inches): how far `G73` backs off after a
 /// peck, and how far above the last peck's depth `G83` comes back down at rapid
@@ -212,7 +218,8 @@ impl Reader {
     fn new(machine: &Machine, operations: &[&str]) -> Self {
         let top = if machine.max_feed.is_finite() && machine.max_feed > 0.0 { machine.max_feed } else { machine.rapid_feed };
         Self {
-            out: NcReadBack::default(),
+            // Read as inch until G21 says otherwise (see `inch`).
+            out: NcReadBack { resolution: INCH_STEP_MM, ..NcReadBack::default() },
             line: 0,
             sections: operations.iter().map(|o| comment_text(o)).collect(),
             section: None,
@@ -391,10 +398,20 @@ impl Reader {
         }
     }
 
+    /// Names `what` when it runs outside the XY plane: the post always writes `G17` before it, and
+    /// it is read as if it had.
+    fn needs_g17(&mut self, what: &str) {
+        if self.plane != 17 {
+            let what = format!("{what} with G{} in force: it needs G17, and is read as if it had it", self.plane);
+            self.out.findings.push(NcFinding::NotFollowed { line: self.line, what });
+        }
+    }
+
     /// One block: its modal codes, then its motion. An error leaves the modal state as the codes
     /// before the error set it.
     fn block(&mut self, b: &Block) -> Result<(), String> {
         if b.g.contains(&65) {
+            self.needs_g17("a macro call");
             return self.macro_call(b);
         }
         let mut machine = false;
@@ -417,6 +434,7 @@ impl Reader {
                 21 => {
                     self.inch = false;
                     self.units_stated = true;
+                    self.out.resolution = self.out.resolution.min(MM_STEP_MM);
                 }
                 28 => home = true,
                 // G69 ends a G68 turn (see `turn`). After one the reader couldn't follow, X and
@@ -487,6 +505,9 @@ impl Reader {
             }
         }
         // Stops and the spindle stop come after the block's motion; checked below.
+        if engrave || matches!(motion, Some(Motion::Cycle(_))) {
+            self.needs_g17(if engrave { "G47" } else { "a canned cycle" });
+        }
         if engrave {
             self.engrave(b)?;
         } else if dwell {
@@ -875,7 +896,7 @@ impl Reader {
 /// seen from +Z): X Y about the centre (both unknown when either is), and an arc's centre and
 /// axis, an engraving's start, with them.
 fn turned((c, a): ([f64; 2], f64), kind: NcMotionKind, mut target: NcAxes) -> (NcMotionKind, NcAxes) {
-    let (s, k) = a.sin_cos();
+    let (s, k) = a.det_sin_cos();
     let point = |p: [f64; 2]| [c[0] + k * (p[0] - c[0]) - s * (p[1] - c[1]), c[1] + s * (p[0] - c[0]) + k * (p[1] - c[1])];
     let (x, y) = match (target.x, target.y) {
         (Some(x), Some(y)) => {

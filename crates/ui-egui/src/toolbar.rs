@@ -122,6 +122,21 @@ const OPEN_WINDOWS: &[OpenWindow] = &[
             let _ = app.run("view.shots_strip", json!({"visible": false}));
         },
     },
+    OpenWindow {
+        commands: &[crate::manufacture_inspect::MIN_RADIUS],
+        open: crate::manufacture_inspect::open,
+        close: crate::manufacture_inspect::close,
+    },
+    OpenWindow {
+        commands: &[crate::manufacture_inspect::ACCESSIBILITY],
+        open: crate::manufacture_inspect::accessibility_on,
+        close: crate::manufacture_inspect::accessibility_off,
+    },
+    OpenWindow {
+        commands: &[crate::manufacture_print_rows::PRINT_ROWS],
+        open: crate::manufacture_print_rows::open,
+        close: crate::manufacture_print_rows::close,
+    },
 ];
 
 /// The window of [`OPEN_WINDOWS`] that command `id` opened and that is open now.
@@ -139,7 +154,7 @@ pub(crate) fn state_overlay(app: &SolveApp) -> StateOverlay {
 /// Query the engine with the same live facts supplied to the ribbon.
 #[cfg(test)]
 pub(crate) fn shows_pressed(app: &SolveApp, id: &str) -> bool {
-    command_state(&app.session, &state_overlay(app), id).pressed || crate::manufacture_inspect::pressed(app, id)
+    command_state(&app.session, &state_overlay(app), id).pressed
 }
 
 /// An application-bar chip for something on offer (Update) at the right of `span` (the bar's free
@@ -1096,7 +1111,9 @@ pub fn save(app: &mut SolveApp) {
         return;
     }
     if app.session.path.is_none() {
-        save_as(app);
+        if !crate::job_save::save_into_part_folder(app) {
+            save_as(app);
+        }
     } else if app.session.read_only {
         app.set_status(tr!("document.read_only_save"), false);
         save_copy(app);
@@ -1182,7 +1199,7 @@ pub(crate) fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
         app.tree.capture_prompt = Some(crate::browser::save_as_question(name, extension));
         return;
     }
-    let name = format!("{name}.{extension}");
+    let name = crate::job_save::save_as_offer(app, &format!("{name}.{extension}"));
     app.pick_save(&name, &solidcraft_engine::io::formats::DESIGN_SAVE_EXTS, |app, path| {
         // A save under way answers a closing tab when it ends.
         if let Some(path) = path

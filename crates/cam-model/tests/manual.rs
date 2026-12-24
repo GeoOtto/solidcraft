@@ -193,3 +193,47 @@ fn a_manual_finding_reads_back_and_an_old_reader_keeps_it() {
     assert_eq!(json, serde_json::json!({"kind": "manual_pass_through", "lines": 3, "moves": true}));
     assert_eq!(serde_json::from_value::<FindingKind>(json).unwrap(), f);
 }
+
+/// Plan "Manual NC finish": a tool break check saves tagged, its tool may be left out, and its
+/// tolerance must be above 0 and at most `BREAK_TOLERANCE_MAX` mm.
+#[test]
+fn a_tool_break_check_saves_and_checks_its_tolerance() {
+    use solidcraft_cam_model::BREAK_TOLERANCE_MAX;
+    let s = Strategy::ManualNc(ManualNc { action: ManualAction::BreakCheck { tool: None, tolerance: 0.254 } });
+    let json = serde_json::to_value(&s).unwrap();
+    assert_eq!(json, serde_json::json!({"strategy": "manual_nc", "action": "break_check", "tool": null, "tolerance": 0.254}));
+    let bare: Strategy = serde_json::from_str(r#"{"strategy":"manual_nc","action":"break_check","tolerance":0.1}"#).unwrap();
+    assert_eq!(bare, Strategy::ManualNc(ManualNc { action: ManualAction::BreakCheck { tool: None, tolerance: 0.1 } }));
+    let check =
+        |tool: Option<&str>, tolerance: f64| ManualNc { action: ManualAction::BreakCheck { tool: tool.map(str::to_string), tolerance } }.check();
+    assert!(check(None, 0.254).is_ok());
+    assert!(check(Some("em"), BREAK_TOLERANCE_MAX).is_ok());
+    for bad in [0.0, -0.1, f64::NAN, f64::INFINITY, BREAK_TOLERANCE_MAX + 0.001] {
+        assert!(check(None, bad).is_err(), "{bad}");
+    }
+    assert!(check(Some(" "), 0.254).is_err());
+}
+
+/// Plan "Manual NC finish": a break check with no tool takes the tool before it; with none
+/// before it the toolpath says why, red, and an entry that names its tool keeps it.
+#[test]
+fn a_tool_break_check_takes_the_tool_before_it() {
+    let check = |tool: Option<&str>| op(ManualAction::BreakCheck { tool: tool.map(str::to_string), tolerance: 0.254 });
+    let tool_of = |tp: &solidcraft_cam_model::Toolpath| match &tp.moves[0].kind {
+        MoveKind::Manual { action: ManualAction::BreakCheck { tool, .. } } => tool.clone(),
+        k => panic!("{k:?}"),
+    };
+    let mut tp = ManualNc::toolpath(&check(None)).unwrap();
+    assert_eq!(tool_of(&tp), None);
+    ManualNc::with_tool_before(&mut tp, Some("drill"));
+    assert_eq!(tool_of(&tp).as_deref(), Some("drill"));
+    assert!(tp.findings.is_empty());
+
+    let mut first = ManualNc::toolpath(&check(None)).unwrap();
+    ManualNc::with_tool_before(&mut first, None);
+    assert!(matches!(&first.findings[..], [f] if matches!(f.kind, FindingKind::NotMade { .. }) && f.kind.holds_post()), "{:?}", first.findings);
+
+    let mut named = ManualNc::toolpath(&check(Some("em"))).unwrap();
+    ManualNc::with_tool_before(&mut named, Some("drill"));
+    assert_eq!(tool_of(&named).as_deref(), Some("em"));
+}

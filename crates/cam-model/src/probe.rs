@@ -9,10 +9,12 @@
 //! simulation, the program reader) checks [`ProbeCycle::expanded`], the moves the stylus really
 //! makes, never only the nominal touch.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
 use crate::toolpath::{Move, MoveKind};
+use crate::{OperationKind, Setup, Strategy};
 
 /// The shop's overtravel on every probing operation (0.4 in, Fusion usage survey section 4), mm.
 pub const DEFAULT_OVERTRAVEL: f64 = 10.16;
@@ -208,6 +210,33 @@ pub struct Probe {
     /// older files read and write unchanged.
     #[serde(default, skip_serializing_if = "AngleSettings::is_default")]
     pub angle: AngleSettings,
+    /// Print the result after each measuring cycle (the manual's W, p. 3-3, "Print data"). The
+    /// shop's bore checks that correct a tool end `T4. V0. W2.` (Bill's read-only search of the
+    /// shop's programs, 2026-12-20). Left out of the file when off, so older files read and
+    /// write unchanged.
+    #[serde(default, skip_serializing_if = "ProbePrint::is_off")]
+    pub print: ProbePrint,
+}
+
+/// Whether a probing operation prints its results, and how it numbers them (the manual's W,
+/// H-2000-6222 p. 3-3 and each cycle's page, e.g. p. 7-15).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbePrint {
+    /// No W: nothing printed.
+    #[default]
+    Off,
+    /// `W1.`: print, the feature number goes up by 1 ("Feature no. +1").
+    NextFeature,
+    /// `W2.`: print, the component number goes up by 1 and the feature number starts at 1
+    /// ("Component no. +1 feature no. 1").
+    NextComponent,
+}
+
+impl ProbePrint {
+    pub(crate) fn is_off(&self) -> bool {
+        *self == ProbePrint::Off
+    }
 }
 
 fn default_overtravel() -> f64 {
@@ -288,7 +317,7 @@ pub enum ProbeLeftOut {
     WallTooShort,
     /// The expanded cycle meets something other than its target (a vise jaw, the part's far side).
     Collision,
-    /// The feature is too narrow for the stylus and twice the overtravel.
+    /// The feature is too narrow for the stylus.
     TooNarrow,
     /// A cycle no post emits yet. No toolpath makes it now (the angle cycles are planned, and the
     /// post leaves them out until P9843 is cited); kept so findings saved earlier still read.
@@ -454,9 +483,9 @@ impl ProbeCycle {
                 let j = 1 - i;
                 let t = turn.to_radians();
                 // How far the face's expected place moves on `axis` per mm along the other axis.
-                let slope = if i == 0 { -t.tan() } else { t.tan() };
+                let slope = if i == 0 { -t.det_tan() } else { t.det_tan() };
                 // The ball's centre touches this far from the face line, along `axis`.
-                let reach = r / t.cos();
+                let reach = r / t.det_cos();
                 let mut sides = Vec::with_capacity(2);
                 for side in [-1.0, 1.0] {
                     let along = side * spacing / 2.0;
@@ -530,4 +559,35 @@ fn internal(out: &mut Vec<Move>, start: Vec3, axes: &[usize], width: f64, r: f64
         }
     }
     Ok(())
+}
+
+/// When operation `op_id` of `setup` is an angle probe ([`ProbeKind::AngleX`] or
+/// [`ProbeKind::AngleY`]) and is not the first operation the setup runs, the name of the operation
+/// that runs before it; `None` otherwise. Suppressed operations don't run and don't count, nor
+/// does a Manual NC comment, stop, optional stop or dwell (typed lines do).
+///
+/// The angle is measured, and the part's turn corrected, before any other probe sets the zero
+/// and before anything cuts (Verify Vera on #330, plan "Angle probing"): whatever runs before it
+/// measures or cuts the part as it sits, unturned. Generate shows it as
+/// [`crate::FindingKind::AngleProbeNotFirst`].
+#[must_use]
+pub fn angle_probe_not_first(setup: &Setup, op_id: &str) -> Option<String> {
+    // A note, a stop or a dwell typed as a Manual NC entry ("(LOAD PART)", M00) measures and
+    // cuts nothing: it doesn't count as running first (Verify Vera on #494). Typed lines do.
+    let quiet = |o: &&crate::Operation| match &o.kind {
+        OperationKind::ThreeAxis(Strategy::ManualNc(m)) | OperationKind::Positional { strategy: Strategy::ManualNc(m), .. } => {
+            !matches!(m.action, crate::manual::ManualAction::PassThrough { .. })
+        }
+        _ => false,
+    };
+    let mut running = setup.operations.iter().filter(|o| !o.suppressed && !quiet(o));
+    let first = running.next()?;
+    let op = setup.operations.iter().find(|o| o.id == op_id && !o.suppressed)?;
+    let angle = match &op.kind {
+        OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. } => {
+            matches!(p.probe, ProbeKind::AngleX | ProbeKind::AngleY)
+        }
+        _ => false,
+    };
+    (angle && first.id != op.id).then(|| first.name.clone())
 }

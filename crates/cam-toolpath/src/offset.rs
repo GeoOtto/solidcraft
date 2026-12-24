@@ -17,6 +17,7 @@ use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
+use crate::dilate::is_offset;
 use crate::geom2::{TOL, check_regions};
 use crate::{Stop, ToolpathError};
 
@@ -44,7 +45,14 @@ pub fn offset_regions_until<K: Regions>(kernel: &K, regions: &[Region2], distanc
         return Ok(regions.to_vec());
     }
     let op = if distance > 0.0 { BoolOp::Union } else { BoolOp::Cut };
-    kernel.region_boolean(regions, &band, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+    let answered = kernel.region_boolean(regions, &band, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)?;
+    // The booleans have been wrong without a word: what they answer is an offset, or is refused.
+    if is_offset(&answered, regions, distance) {
+        return Ok(answered);
+    }
+    stop.check()?;
+    let grown = if distance > 0.0 { crate::dilate::grow_any(regions, distance) } else { None };
+    grown.filter(|g| is_offset(g, regions, distance)).ok_or_else(|| ToolpathError::kernel("an outline could not be offset"))
 }
 
 /// The union of the radius-`r` bands round every boundary segment of `regions`.
@@ -133,4 +141,122 @@ pub fn segment_band(seg: &Seg2, r: f64) -> Result<Vec<Region2>, ToolpathError> {
 
 fn circle(center: Vec2, radius: f64) -> Seg2 {
     Seg2::Arc { center, radius, start: 0.0, sweep: std::f64::consts::TAU }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solidcraft_kernel::backend::Solidcore;
+
+    /// Whether `offset` is `regions` offset by `d`, by points over the whole of both: each is in
+    /// the offset or not by how far it stands from the outline.
+    fn right_at_every_point(offset: &[Region2], regions: &[Region2], d: f64) {
+        let holds = |g: &[Region2], p: Vec2| g.iter().flat_map(|r| r.loops()).map(|l| crate::grow::winding(l, p)).sum::<i64>() != 0;
+        for i in 0..175 {
+            for j in 0..50 {
+                let p = Vec2::new(-60.0 + 4.0 * (f64::from(i) + 0.37), -60.0 + 4.0 * (f64::from(j) + 0.41));
+                let far = regions.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min);
+                if (far - d.abs()).abs() < 1e-3 {
+                    continue;
+                }
+                let inside = holds(regions, p);
+                let want = if d > 0.0 { inside || far < d } else { inside && far > -d };
+                assert_eq!(holds(offset, p), want, "{p:?}, {far} from the outline");
+            }
+        }
+    }
+
+    /// An outline of a 3D Adaptive's fine steps round a 24 x 8 in made-up part, a 2 in tool. Its
+    /// arcs touch the lines they end on, so it runs straight back at four points; the booleans
+    /// grew it with most of it left out and no error (2026-12-23).
+    #[test]
+    fn an_offset_the_booleans_get_wrong_is_never_given() {
+        let v = Vec2::new;
+        let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+        let arc = |x: f64, y: f64, radius: f64, start: f64, sweep: f64| Seg2::Arc { center: v(x, y), radius, start, sweep };
+        let outer = Loop2 {
+            segs: vec![
+                arc(76.04881139722237, 38.22885513082949, 76.77970457007034, -2.7896045932551883, 0.7060507984098315),
+                line(v(38.3820739807186, -28.67659999999998), v(571.2290479669987, -28.676599999999937)),
+                arc(533.3896940224487, 38.459067266550846, 77.06500195462236, -1.0575525255077316, 0.9913631135025873),
+                arc(559.5971829896359, 36.72187133313555, 50.8, -0.06618941200514389, 0.06618941200514389),
+                line(v(610.3971829896359, 36.72187133313555), v(610.3971829896359, 37.476536731402675)),
+                arc(559.5971829896359, 37.476536731402675, 50.8, 0.0, 1.5707963267948832),
+                line(v(559.5971829896366, 88.27653673140267), v(559.5971829896359, 37.476536731402675)),
+                arc(533.5382202891666, 39.27799606919436, 26.121156038165115, -0.06902031557639178, -0.602301024529981),
+                arc(533.6172344777223, 38.50847359087891, 25.58661368867541, -0.6496916274451051, -0.841044786909562),
+                line(v(535.6635089303078, 13.003815959022571), v(74.0239038760529, 13.003815959026259)),
+                arc(76.34542419728928, 39.21381216856218, 26.31260834478028, -1.6591396326165897, -1.4163805095234827),
+                line(v(50.090229816724445, 37.476536731402675), v(50.09022981672442, 88.27653673140267)),
+                arc(50.090229816724445, 37.476536731402675, 50.8, 1.5707963267948972, 1.0654358165107203),
+                arc(-0.7097701832755519, 37.476536731403606, 25.4, 1.3181160716528002, -1.3181160716528002),
+                line(v(24.690229816724447, 37.476536731403606), v(24.690229816724433, 36.721871333136015)),
+                arc(-0.7097701832755661, 36.72187133313649, 25.4, -1.8742662714931778e-14, -1.3852330002665354),
+            ],
+        };
+        let hole = Loop2 {
+            segs: vec![
+                arc(533.6172344777223, 38.50847359087891, 50.986613688675405, -0.9605908263912403, 0.30549768067927574),
+                arc(533.5382202891666, 39.27799606919436, 51.52115603816512, -0.6660031810370777, 0.5969828654606858),
+                arc(559.5971829896359, 37.476536731402675, 25.4, -0.06902031557639154, 0.06902031557637814),
+                line(v(584.9971829896359, 37.476536731402334), v(584.9971829896359, 36.72187133313555)),
+                arc(559.5971829896359, 36.72187133313555, 25.4, 0.0, -0.06618941200514387),
+                arc(533.3896940224487, 38.459067266550846, 51.66500195462236, -0.0661894120051439, -0.8742431357077513),
+                line(v(563.843043670507, -3.276599999999952), v(562.8343938270339, -3.276599999999881)),
+            ],
+        };
+        let r = [Region2 { outer, holes: vec![hole] }];
+        right_at_every_point(&offset_regions(&Solidcore, &r, 25.4).expect("offset"), &r, 25.4);
+        let grown = crate::dilate::grow_any(&r, 25.4).expect("grown without booleans");
+        right_at_every_point(&grown, &r, 25.4);
+        assert!(is_offset(&grown, &r, 25.4));
+        assert!(!is_offset(&r, &r, 25.4), "nothing moved");
+        assert!(!is_offset(&[], &r, 25.4), "nothing left");
+    }
+
+    #[test]
+    fn an_offset_with_a_piece_lost_is_seen() {
+        // Two 2 in squares joined by a .25 in neck: shrunk by .2 in
+        // the neck closes and there are two pieces.
+        let (i, k) = (25.4, Solidcore);
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| Region2 {
+            outer: Loop2::polygon(&[Vec2::new(x0 * i, y0 * i), Vec2::new(x1 * i, y0 * i), Vec2::new(x1 * i, y1 * i), Vec2::new(x0 * i, y1 * i)]),
+            holes: Vec::new(),
+        };
+        let bell = union_all(&k, vec![rect(0.0, 0.0, 2.0, 2.0), rect(1.5, 0.875, 4.5, 1.125), rect(4.0, 0.0, 6.0, 2.0)], Stop::NEVER).expect("union");
+        let two = offset_regions(&k, &bell, -0.2 * i).expect("shrunk");
+        assert_eq!(two.len(), 2);
+        assert!(is_offset(&two, &bell, -0.2 * i));
+        for one in &two {
+            assert!(!is_offset(std::slice::from_ref(one), &bell, -0.2 * i), "the other piece is lost");
+        }
+        assert!(!is_offset(&[], &bell, -0.2 * i), "both are lost");
+        // Shrunk away to nothing, nothing is right.
+        assert!(is_offset(&[], &bell, -1.1 * i));
+        // Grown, two squares apart are two pieces; one lost is seen, and so is a hole filled in.
+        let apart = [rect(0.0, 0.0, 2.0, 2.0), rect(4.0, 0.0, 6.0, 2.0)];
+        let grown = offset_regions(&k, &apart, 0.2 * i).expect("grown");
+        assert_eq!(grown.len(), 2);
+        assert!(!is_offset(&grown[..1], &apart, 0.2 * i));
+        let mut framed = rect(0.0, 0.0, 6.0, 4.0);
+        framed.holes.push(rect(2.0, 1.0, 4.0, 3.0).outer.reversed());
+        let framed = [framed];
+        let round = offset_regions(&k, &framed, -0.2 * i).expect("shrunk");
+        assert!(is_offset(&round, &framed, -0.2 * i));
+        let filled = [Region2 { outer: round[0].outer.clone(), holes: Vec::new() }];
+        assert!(!is_offset(&filled, &framed, -0.2 * i), "the hole is filled in");
+        // A hole drawn the other way round is a hole all the same.
+        let [mut turned] = framed.clone();
+        turned.holes = turned.holes.iter().map(|h| h.reversed()).collect();
+        assert!(is_offset(&round, &[turned], -0.2 * i));
+        // A hole that runs out over the edge is a notch in it.
+        let plate = rect(0.0, 0.0, 6.0, 4.0);
+        let disk = Loop2 { segs: vec![circle(Vec2::new(6.0 * i, 2.0 * i), 0.5 * i)] };
+        let notched = k
+            .region_boolean(std::slice::from_ref(&plate), &[Region2 { outer: disk.clone(), holes: Vec::new() }], BoolOp::Cut, BOOLEAN_TOLERANCE)
+            .expect("cut");
+        let over = [Region2 { outer: plate.outer, holes: vec![disk.reversed()] }];
+        let right = offset_regions(&k, &notched, -0.2 * i).expect("shrunk");
+        assert!(is_offset(&right, &notched, -0.2 * i) && is_offset(&right, &over, -0.2 * i));
+    }
 }

@@ -17,6 +17,7 @@
 //! Lengths are mm and angles radians, as everywhere in this crate. Every frame is right-handed with
 //! unit, perpendicular axes and `y = z × x`, as [`crate::Wcs`].
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
@@ -315,7 +316,7 @@ impl Tenon {
     /// over the tenon's `height` (`width + 2·height·tan(angle)`), mm. Decided 2026-12-09 (Verify
     /// Vera, plan "Dovetail pre-op OP 40").
     pub fn far_width(&self) -> f64 {
-        self.width + 2.0 * self.height * self.angle.tan()
+        self.width + 2.0 * self.height * self.angle.det_tan()
     }
 }
 
@@ -360,6 +361,11 @@ pub enum SetupFinding {
     /// says what was not carried over. A warning only: each operation regenerates, and saving one
     /// again takes it off ([`crate::Setup::operation_checked`]).
     OperationsNotFollowed { operations: Vec<String>, why: String },
+    /// This setup's zero was taken from another setup's (`ZeroPick::Setup`) and followed it when
+    /// that zero was moved, by `by` mm (George, 2026-12-21: "i would like it to follow"). `from` is
+    /// how a machinist names that setup ("OP 50"). A note, not a warning; saving this setup again
+    /// takes it off.
+    ZeroFollowed { from: String, by: f64 },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,

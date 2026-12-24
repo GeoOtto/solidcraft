@@ -38,6 +38,14 @@ macro_rules! unpaged_preferences {
             /// The local appearance library the Appearance panel loads whenever it opens (#20361); empty:
             /// none, the panel opens with no library, as it always has. Set by the panel's own checkbox.
             appearance_library: String = String::new();
+            /// Simulate and Post check the cutting edges of every operation against the part, also
+            /// those whose 3D strategy made the toolpath against the part itself (they cannot cut
+            /// into it, so they are left out by default: George, 2026-12-10). Slow on a big 3D finish.
+            cam_check_every_operation: bool = false, PAGE_MANUFACTURE => check_id_help("prefs.manufacture.check_every_operation", "prefs.manufacture.check_every_operation_help");
+            /// The folder that holds one folder per customer, each with its parts' folders (the shop's
+            /// projects share); empty: none chosen, and Read print looks only beside the job's
+            /// programs and the design. Read print looks there for the part's approved print.
+            cam_customers_folder: String = String::new();
             /// The CAM fixture library folder (`library.json` and the fixtures' model files; a local
             /// folder or a share such as K:); empty: none chosen. The setup form's Fixture section
             /// reads it, and its Choose button sets it.
@@ -150,6 +158,12 @@ macro_rules! unpaged_preferences {
             send_formats: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
             /// Send to Slicer: the last slicer used (an installed slicer's id or a program path).
             send_slicer: String = String::new();
+            /// Read with the shop's build starting in inches and pounds. Missing (false) only in
+            /// preferences saved before that, which carry `mm` and `kg` whether they were chosen or not:
+            /// [`migrate`] switches them once in the shop's build and sets this, so another unit chosen
+            /// from then on stays.
+            #[serde(default)]
+            shop_units_migrated: bool = true;
             /// A shape's shortcut (C, R, ...) starts the tool the menu lists it next to (#22247). A mode of
             /// the shape tools, set in the Sketch Palette's Feature Options while one runs and kept; no
             /// Preferences page shows or resets it. Off (the default): the key starts the family's tool

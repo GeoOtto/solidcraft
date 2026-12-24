@@ -38,6 +38,12 @@ const NO_HOLES: &str = "--no-hole-sizes";
 const CALLOUT_CAP_MM: f64 = 3.0;
 /// From a view's boundary to its callouts' text, and from one callout's line to the next, in mm on paper.
 const CALLOUT_GAP_MM: f64 = 10.0;
+/// How far a view's ordinate sizes stand off its part, on paper, in mm: across below it, up on its
+/// right (the overall sizes take its top and left).
+const ORDINATE_OFFSET_MM: f64 = 8.0;
+/// The paper the ordinate sizes take beside a view, offset and turned numbers, which its hole
+/// callouts start past.
+const ORDINATE_BAND_MM: f64 = 20.0;
 const CALLOUT_LINE_MM: f64 = 6.0;
 /// How nearly a hole's axis lies along a view's line of sight for the view to show it as a circle.
 const ALONG: f64 = 1.0 - 1e-9;
@@ -262,7 +268,9 @@ fn print(s: &mut Session, args: &[String], model: &str, out: &str, units: Units,
         let added = exec("drawing.dimension.add", json!({"view": view["id"], "decimals": 3, "kind": kind})).and_then(|added| {
             let read = exec("drawing.dimension.inspect", json!({"dimension": added["dimension"]}))?;
             let mm = read["value"].as_f64().ok_or("it gave no size")?;
-            let text = units.dual(mm);
+            // A round part's size across is its diameter (0.67 reads it off the cylinder): keep its sign.
+            let sign = if read["text"].as_str().is_some_and(|t| t.starts_with('\u{d8}')) { "\u{d8}" } else { "" };
+            let text = format!("{sign}{}", units.dual(mm));
             exec("drawing.dimension.edit", json!({"dimension": added["dimension"], "set": {"override_text": text}}))?;
             Ok(text)
         });
@@ -408,7 +416,8 @@ fn callout_text(hole: &Value, count: usize, units: Units) -> Option<String> {
 /// lettered A, B and on: `{callouts: [{view, tag, text, count} | {.., no_leader}], not_shown}` (`no_leader`: why no rim
 /// took a leader, the callout then standing beside the view on its own), and
 /// a row for each hole called out, tagged A1, A2 and on from the top left, measured from the lower-left
-/// corner of the parts' box as its view sees it (`corners`), which gets an `X0 Y0` mark. The holes
+/// corner of the parts' box as its view sees it (`corners`); each such view gets the holes' centre
+/// marks and ordinate sizes from that corner (`views`, see [`hole_ordinates`]). The holes
 /// are read from the bodies' exact faces (`inspect.holes`), whatever made them, and grouped as it groups
 /// them; a hole no view looks along is counted in `not_shown` and gets none.
 fn hole_callouts(
@@ -443,6 +452,7 @@ fn hole_callouts(
     let mut rows = Vec::new();
     let mut placed = vec![0.0_f64; seen.len()];
     let mut marked = vec![false; seen.len()];
+    let mut on_view: Vec<Vec<&Value>> = vec![Vec::new(); seen.len()];
     let mut shown = 0;
     for group in found["groups"].as_array().into_iter().flatten() {
         let members: Vec<&Value> =
@@ -465,8 +475,8 @@ fn hole_callouts(
             shown += here.len();
             let lines = text.lines().count() as f64;
             let paper = match view.beside {
-                Beside::Right => [view.half[0] + CALLOUT_GAP_MM, view.half[1] - placed[at]],
-                Beside::Below => [-view.half[0], -view.half[1] - CALLOUT_GAP_MM - placed[at]],
+                Beside::Right => [view.half[0] + ORDINATE_BAND_MM + CALLOUT_GAP_MM, view.half[1] - placed[at]],
+                Beside::Below => [-view.half[0], -view.half[1] - ORDINATE_BAND_MM - CALLOUT_GAP_MM - placed[at]],
             };
             placed[at] += CALLOUT_LINE_MM * lines;
             let mut entry = json!({"view": view.view["label"], "tag": tag, "text": text, "count": here.len()});
@@ -508,8 +518,26 @@ fn hole_callouts(
                 )?;
                 rows.push(Row { tag: name, x, y });
             }
-            if !marked[at] {
-                marked[at] = true;
+            marked[at] = true;
+            on_view[at].extend(here.iter().copied());
+        }
+    }
+    // Each view with holes: the holes' centre marks, and ordinate sizes from the parts' corner to
+    // each hole across and up, the corner reading 0; where the corner is no corner of the part
+    // (a rounded or cut-off one), a cross marks it instead, named `X0 Y0`.
+    let mut ordinates = Vec::new();
+    for (at, view) in seen.iter().enumerate() {
+        if !marked[at] {
+            continue;
+        }
+        let mut entry = json!({"view": view.view["label"]});
+        if let Err(why) = exec("drawing.auto_center_mark.set", json!({"view": view.view["id"], "enabled": true})) {
+            entry["centre_marks_left_out"] = json!(why);
+        }
+        match hole_ordinates(exec, view, corners, &on_view[at], units) {
+            Ok(made) => entry["ordinates"] = json!(made),
+            Err(why) => {
+                entry["ordinates_left_out"] = json!(why);
                 // A cross on the corner, and its name just below and left of it, beside the part.
                 let corner = [(view.datum[0] - view.middle[0]) * view.scale, (view.datum[1] - view.middle[1]) * view.scale];
                 let cross = json!({"anchor": {"view": view.view["id"]}, "at": corner, "align": "centre", "content": "+", "cap_mm": TABLE_CAP_MM});
@@ -519,8 +547,84 @@ fn hole_callouts(
                 exec("drawing.note.add", mark)?;
             }
         }
+        ordinates.push(entry);
     }
-    Ok((json!({"callouts": callouts, "not_shown": holes.len().saturating_sub(shown)}), rows))
+    Ok((json!({"callouts": callouts, "not_shown": holes.len().saturating_sub(shown), "views": ordinates}), rows))
+}
+
+/// The most holes one set of ordinate sizes takes (the drawing's own limit).
+const MOST_ORDINATES: usize = 64;
+/// Two holes closer than this along a direction, in model mm, share one ordinate size.
+const SAME_PLACE_MM: f64 = 1e-4;
+
+/// Ordinate sizes on `view` from the parts' box corner its hole table measures from (`datum`),
+/// which must be a corner of the part, to the centre of each hole: one set across, one up, in the
+/// print's leading unit, holes in line sharing one. `[{direction, count}]`, or why there are none.
+fn hole_ordinates(
+    exec: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
+    view: &Seen<'_>,
+    corners: [[f64; 3]; 2],
+    holes: &[&Value],
+    units: Units,
+) -> Result<Vec<Value>, String> {
+    if holes.len() > MOST_ORDINATES {
+        return Err(format!("{} holes, more than one set of ordinates takes ({MOST_ORDINATES}): the hole table has them", holes.len()));
+    }
+    let id = &view.view["id"];
+    // The box's corners at the datum: the near one and the far one along the line of sight.
+    let at_datum: Vec<[f64; 3]> = (0..8)
+        .map(|k: usize| std::array::from_fn(|i| corners[usize::from(k & (1 << i) != 0)][i]))
+        .filter(|c: &[f64; 3]| (dot(*c, view.x) - view.datum[0]).abs() < 1e-6 && (dot(*c, view.y) - view.datum[1]).abs() < 1e-6)
+        .collect();
+    let decimals = if units == Units::Inch { 3 } else { 2 };
+    // Whether the drawing would take this set, adding nothing.
+    let fits = |exec: &mut dyn FnMut(&str, Value) -> Result<Value, String>, origin: [f64; 3], target: Value| {
+        exec(
+            "drawing.dimension.add",
+            json!({"view": id, "decimals": decimals, "dry_run": true,
+                "kind": {"ordinate": {"origin": origin, "targets": [target], "direction": "horizontal"}}}),
+        )
+        .is_ok()
+    };
+    // The corner: the first point at the datum that is a corner of the part.
+    let first_rim = holes.first().map(|hole| rims(hole, view)).unwrap_or_default();
+    let origin = at_datum
+        .iter()
+        .copied()
+        .find(|origin| first_rim.iter().any(|p| fits(exec, *origin, json!({"centre": p}))))
+        .ok_or("the parts' corner the hole table measures from is no corner of the part")?;
+    // Each hole's centre, picked by the first of its rim points that is an edge, and where it sits
+    // across and up the view.
+    let mut picks: Vec<(Value, [f64; 2])> = Vec::new();
+    for hole in holes {
+        let pick = rims(hole, view)
+            .into_iter()
+            .map(|p| json!({"centre": p}))
+            .find(|t| fits(exec, origin, t.clone()))
+            .ok_or("a hole gave no rim to measure its centre from")?;
+        let centre = vector(&hole["center"]).ok_or("a hole gave no centre")?;
+        picks.push((pick, [dot(centre, view.x), dot(centre, view.y)]));
+    }
+    let mut made = Vec::new();
+    for (axis, direction, offset) in [(0, "horizontal", -ORDINATE_OFFSET_MM), (1, "vertical", -ORDINATE_OFFSET_MM)] {
+        // Holes in line give one size: the first of each place along this direction.
+        let mut seen_at: Vec<f64> = Vec::new();
+        let mut targets = Vec::new();
+        for (pick, at) in &picks {
+            if seen_at.iter().all(|s| (s - at[axis]).abs() > SAME_PLACE_MM) {
+                seen_at.push(at[axis]);
+                targets.push(pick.clone());
+            }
+        }
+        exec(
+            "drawing.dimension.add",
+            json!({"view": id, "decimals": decimals, "offset_mm": offset,
+                "kind": {"ordinate": {"origin": origin, "targets": targets, "direction": direction}}}),
+        )
+        .and_then(|added| if added["status"] == "ok" { Ok(added) } else { Err(format!("it read {}", added["status"])) })?;
+        made.push(json!({"direction": direction, "count": targets.len()}));
+    }
+    Ok(made)
 }
 
 /// The paper the default title block takes, `[min x, min y, max x, max y]` in mm: on the border, in
@@ -591,7 +695,7 @@ fn hole_table(
             }
             x += TABLE_BLOCK_GAP_MM - TABLE_COLUMN_GAP_MM;
         }
-        let heading = "HOLE LOCATIONS: X AND Y FROM THE + X0 Y0 MARK ON EACH VIEW";
+        let heading = "HOLE LOCATIONS: X AND Y FROM EACH VIEW'S LOWER-LEFT CORNER (ITS 0 ORDINATES OR + X0 Y0 MARK)";
         let text = add(exec, [0.0, bounds[3] + 2.0 * TABLE_CAP_MM], heading.to_owned())?;
         bounds = grow(bounds, text);
         let size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
@@ -653,8 +757,10 @@ fn rims(hole: &Value, view: &Seen<'_>) -> Vec<[f64; 3]> {
     let near = if dot(axis, view.sight) > 0.0 { 0.0 } else { depth };
     let ends = [near, depth - near];
     let mut points = Vec::new();
-    for angle in [50.0_f64, 130.0, 230.0, 310.0] {
-        let (cos, sin) = (angle.to_radians().cos(), angle.to_radians().sin());
+    // 50, 130, 230 and 310 degrees round: the cosine and sine of 50 degrees, signed for each.
+    const COS_50: f64 = 0.642_787_609_686_539_3;
+    const SIN_50: f64 = 0.766_044_443_118_978;
+    for (cos, sin) in [(COS_50, SIN_50), (-COS_50, SIN_50), (-COS_50, -SIN_50), (COS_50, -SIN_50)] {
         for (end, along) in ends.iter().enumerate() {
             let sizes = if end == 0 && near == 0.0 { [mouth, Some(diameter)] } else { [Some(diameter), None] };
             for size in sizes.into_iter().flatten() {

@@ -9,6 +9,7 @@
 //! [`ZeroRule`] (a plane, a line or a point in design coordinates), and [`solve`] says where zero
 //! is, which way it can still slide, or which two picks disagree.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
@@ -16,6 +17,10 @@ use crate::Vec3;
 /// The most picks one zero may hold: bounds hostile input; three planes are the most a real one
 /// needs, and a few more may agree with them.
 pub const MAX_ZERO_PICKS: usize = 8;
+
+/// The most rules [`solve`] takes: a pick that sets only some axes gives one plane per axis, so
+/// [`MAX_ZERO_PICKS`] picks can give up to three times as many rules.
+pub const MAX_ZERO_RULES: usize = 3 * MAX_ZERO_PICKS;
 /// Two picks pin the same direction when their directions are within this angle (0.5°, the seat
 /// and chamfer picks' angle): they must then agree in position, or they clash.
 pub const ZERO_SAME_DIRECTION: f64 = 0.5 * std::f64::consts::PI / 180.0;
@@ -52,6 +57,23 @@ pub enum ZeroPick {
     /// A named datum of a library fixture (`FixtureDef.datums`), by the fixture's
     /// `FixtureUse::use_id` and the datum's id.
     Datum { fixture: String, datum: String },
+    /// Another pick that sets only these setup axes (George, 2026-12-21: "click somewhere for x
+    /// and y to be and then set z to bottom of stock"). A corner or centre sets each listed axis
+    /// to its own coordinate; a flat face must be square to the one axis it sets; a straight
+    /// edge or an axis must be square to every axis it sets. Read with [`on_axes`]. The inner
+    /// pick is never itself an `Axes` pick.
+    Axes { axes: Vec<SetupAxis>, pick: Box<ZeroPick> },
+    /// One setup axis from a side of an exact box, in the setup's axes: the stock's (refused on
+    /// stock carried from an earlier setup, like every stock pick) or the part bodies'.
+    Side { of: BoxOf, axis: SetupAxis, side: BoxSide },
+    /// The zero point of an earlier setup in the program, by its id (George, 2026-12-21: "being
+    /// able to select same origin as previous setup"): read as a spot in design coordinates, one
+    /// plane per axis of this setup it sets. It reads that setup's stored `Wcs.origin`, never its
+    /// picks. When a command moves that zero, this setup follows in the same step (George: "i
+    /// would like it to follow") and carries a `SetupFinding::ZeroFollowed` note; a zero that
+    /// moves any other way is reported, never followed. A setup that is gone, this one, or one
+    /// that is not earlier leaves it unresolved.
+    Setup { setup: String },
     /// A kind of pick a newer version wrote. It can not be resolved here, so the zero counts as
     /// not checked.
     #[serde(other)]
@@ -73,6 +95,107 @@ pub enum ZeroGeometry {
     Axis { name: String },
     /// A corner, or the centre of a round edge: zero is that point.
     Point { name: String },
+    /// A spot clicked on a flat or curved face where no corner or centre was near: zero is
+    /// `at` (design coordinates), which must still lie on the face when the picks are solved
+    /// again, or the pick no longer resolves.
+    OnFace { name: String, at: Vec3 },
+    /// A kind of geometry a newer version wrote. It can not be resolved here, so the zero counts
+    /// as not checked (Verify Vera on #633: a newer geometry inside a known pick still reads).
+    #[serde(other)]
+    Unknown,
+}
+
+/// One of the setup's own axes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupAxis {
+    X,
+    Y,
+    Z,
+}
+
+/// Whose exact box a [`ZeroPick::Side`] is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxOf {
+    Stock,
+    Part,
+}
+
+/// Which side of a box along one setup axis: low (left, front, bottom), the middle, or high
+/// (right, back, top).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxSide {
+    Min,
+    Mid,
+    Max,
+}
+
+impl ZeroPick {
+    /// Whether this pick is well formed as a pick list entry: an [`ZeroPick::Axes`] lists one to
+    /// three different axes and does not hold another `Axes` pick.
+    ///
+    /// # Errors
+    /// What is wrong, in words.
+    pub fn check(&self) -> Result<(), String> {
+        if let Self::Setup { setup } = self {
+            return if setup.is_empty() || setup.len() > 200 { Err("a pick of another setup's zero names that setup".into()) } else { Ok(()) };
+        }
+        let Self::Axes { axes, pick } = self else { return Ok(()) };
+        if axes.is_empty() || axes.len() > 3 {
+            return Err("a pick for some axes names one to three of X, Y and Z".into());
+        }
+        let mut seen = axes.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        if seen.len() != axes.len() {
+            return Err("a pick names the same axis twice".into());
+        }
+        if matches!(**pick, Self::Axes { .. }) {
+            return Err("a pick for some axes holds another such pick".into());
+        }
+        if matches!(**pick, Self::Side { .. }) {
+            return Err("a side of a box already names its own axis: it is not held in a pick for some axes".into());
+        }
+        Ok(())
+    }
+}
+
+/// The rules a pick pins when it sets only the setup axes `axes` (unit directions, design
+/// coordinates): one plane per axis, square to it.
+///
+/// A point sets each axis to its own coordinate. A plane must be square to its one axis (within
+/// [`ZERO_SAME_DIRECTION`]) and sets it. A line must be square to every axis it sets.
+///
+/// # Errors
+/// A plane given more than one axis, or turned from it; a line along an axis it sets; no axes,
+/// or an axis or rule of no length or not finite: in words.
+pub fn on_axes(rule: ZeroRule, axes: &[Vec3]) -> Result<Vec<ZeroRule>, String> {
+    if axes.is_empty() || axes.len() > 3 {
+        return Err("a pick for some axes names one to three of them".into());
+    }
+    let axes = axes.iter().map(|a| unit(*a).ok_or_else(|| "a setup axis has no length".to_string())).collect::<Result<Vec<_>, _>>()?;
+    let plane = |point: Vec3, normal: Vec3| ZeroRule::Plane { point, normal };
+    match rule {
+        ZeroRule::Point(q) if finite(q) => Ok(axes.iter().map(|a| plane(q, *a)).collect()),
+        ZeroRule::Plane { point, normal } if finite(point) => {
+            let n = unit(normal).ok_or_else(|| "the face has no direction".to_string())?;
+            let [a] = axes.as_slice() else { return Err("a flat face sets one axis, the one it is square to".into()) };
+            if norm(cross(n, *a)) > ZERO_SAME_DIRECTION.det_sin() {
+                return Err("the face is not square to that axis: pick a face square to it".into());
+            }
+            Ok(vec![plane(point, *a)])
+        }
+        ZeroRule::Line { point, direction } if finite(point) => {
+            let d = unit(direction).ok_or_else(|| "the edge has no direction".to_string())?;
+            if axes.iter().any(|a| dot(d, *a).abs() > ZERO_SAME_DIRECTION.det_sin()) {
+                return Err("the edge runs along an axis it would set: pick one square to it".into());
+            }
+            Ok(axes.iter().map(|a| plane(point, *a)).collect())
+        }
+        _ => Err("the pick has no usable geometry".into()),
+    }
 }
 
 /// What a fixture datum is, read from its frame.
@@ -219,12 +342,12 @@ impl Pinned {
     fn take(&mut self, a: Vec3, q: Vec3, pick: usize) -> Step {
         let r = self.outside(a);
         let sine = norm(r);
-        if sine <= ZERO_SAME_DIRECTION.sin() {
+        if sine <= ZERO_SAME_DIRECTION.det_sin() {
             // The same direction as what is pinned: it must agree where the pick is.
             let by = dot(a, sub(self.nearest(q), q)).abs();
             return if by <= ZERO_AGREE_TOL { Step::Agrees } else { Step::Stop(ZeroSolve::Clash { first: self.leans_on(a), second: pick, by }) };
         }
-        if sine < ZERO_SQUARE_ENOUGH.sin() {
+        if sine < ZERO_SQUARE_ENOUGH.det_sin() {
             return Step::Stop(ZeroSolve::NearlyParallel { first: self.leans_on(a), second: pick });
         }
         let Some(dir) = unit(r) else { return Step::Agrees };
@@ -275,10 +398,10 @@ fn off(rule: &ZeroRule, p: Vec3) -> f64 {
 /// refused as nearly parallel.
 ///
 /// # Errors
-/// More than [`MAX_ZERO_PICKS`] rules, a value that is not finite, or a normal or direction of
+/// More than [`MAX_ZERO_RULES`] rules, a value that is not finite, or a normal or direction of
 /// no length: in words, naming the pick by its place in the list from 1.
 pub fn solve(rules: &[ZeroRule]) -> Result<ZeroSolve, String> {
-    if rules.len() > MAX_ZERO_PICKS {
+    if rules.len() > MAX_ZERO_RULES {
         return Err(format!("a zero takes at most {MAX_ZERO_PICKS} picks"));
     }
     let mut pinned = Pinned { pins: Vec::with_capacity(3) };

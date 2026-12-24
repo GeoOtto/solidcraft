@@ -8,7 +8,7 @@
     "ui.cam.stock_fixed_box": "Box, fixed size",
     "ui.cam.stock_fixed_cylinder": "Cylinder, fixed size",
     "ui.cam.stock_fixed_dovetail": "Dovetail blank, fixed size",
-    "ui.cam.stock_fixed_note": "Centred on the part, with its top above the part's top by:",
+    "ui.cam.stock_fixed_note": "Centered on the part, with its top above the part's top by:",
     "ui.cam.stock_fixed_top": "Above the part",
     "ui.cam.stock_fixed_tube": "Tube, fixed size",
     "ui.cam.stock_from_setup": "What an earlier setup left",

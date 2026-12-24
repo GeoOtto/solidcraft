@@ -2,6 +2,7 @@
 //! reads back to the moves it was posted from, and every expanded cycle follows Haas's cycle
 //! pages, worked out by hand.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_model::{DrillCycle, Move, MoveKind, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, Toolpath, WorkOffset};
 
 use super::{IN, UP, arc, cycle, line, p, path, post_probe, probe_at, probe_path, rapid, run, run_winding, spiral, umc, vf2};
@@ -208,6 +209,40 @@ fn canned_cycles_expand_hole_by_hole_as_haas_runs_them() {
     // G89: down, dwell, up at feed.
     levels(&hole(&r, "BORE", 2.0, 0.0), &[(false, 0.1), (false, 0.1), (false, 0.1), (true, -0.3), (true, 0.1)]);
     assert!(r.motions.iter().any(|m| m.kind == NcMotionKind::Dwell { seconds: 0.5 } && m.section.as_deref() == Some("BORE")));
+}
+
+/// A tap feeds one pitch a turn at the S the control reads, not at the speed before rounding: at
+/// 244.46 rpm the program says S244, so 18 threads an inch feed 244 / 18 = 13.5556 in/min.
+#[test]
+fn a_taps_feed_comes_from_the_speed_posted_not_the_speed_worked_out() {
+    let mut tools = super::tools();
+    let posted = |tools: &[solidcraft_cam_model::Tool], rpm: f64, ipm: f64| {
+        let tap = path("Tap", "tap", rpm, vec![cycle(p(0.0, 0.0, 0.0), DrillCycle::Tap { rigid: true }, 0.4, 0.2, ipm)]);
+        let text = super::run_setup(&vf2(), &super::setup(54), tools, &[tap], super::PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+        let r = read_back(&text, &vf2(), &["Tap"]);
+        assert!(r.findings.is_empty(), "{:?}", r.findings);
+        let cut: Vec<(f64, f64)> = r.motions.iter().filter(|m| m.kind == NcMotionKind::Linear).map(|m| (m.spindle, m.feed / IN)).collect();
+        assert!(!cut.is_empty(), "{text}");
+        (text, cut)
+    };
+    for (tpi, rpm, s, f) in [
+        (18.0, 244.46, "S244", "F13.5556"),
+        (18.0, 244.5, "S245", "F13.6111"),
+        (20.0, 611.2, "S611", "F30.55"),
+        (13.0, 305.58, "S306", "F23.5385"),
+        (32.0, 1119.9, "S1120", "F35."),
+    ] {
+        tools[2].thread_pitch = Some(IN / tpi);
+        let (text, cut) = posted(&tools, rpm, 1.0);
+        let words: Vec<&str> = text.split_whitespace().collect();
+        assert!(words.contains(&s) && words.contains(&f), "{tpi} TPI at {rpm} rpm: {text}");
+        // Read back: the feed is the speed read over the threads an inch, to the F word's 4 places.
+        assert!(cut.iter().all(|(speed, feed)| (feed - speed / tpi).abs() <= 0.5e-4 + 1.0e-9), "{cut:?}");
+    }
+    // A tap with no pitch of its own keeps the move's feed a turn: 13.5811 in/min at 244.46 rpm.
+    tools[2].thread_pitch = None;
+    let (text, _) = posted(&tools, 244.46, 244.46 / 18.0);
+    assert!(text.split_whitespace().any(|w| w == "F13.5556"), "{text}");
 }
 
 #[test]
@@ -581,7 +616,7 @@ fn only_an_if_that_raises_an_alarm_is_read_as_passing() {
 
 /// `tp` turned about Z through the work offset's origin by `deg` (counter-clockwise from +Z).
 fn turned_about_z(tp: &Toolpath, deg: f64) -> Toolpath {
-    let (s, c) = deg.to_radians().sin_cos();
+    let (s, c) = deg.to_radians().det_sin_cos();
     let q = |v: [f64; 3]| [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
     let mut t = tp.clone();
     for m in &mut t.moves {
@@ -658,4 +693,15 @@ fn only_a_g68_by_a_checked_variable_is_a_probed_turn() {
     // turn after `#520=1.` (its check dropped) are not probed turns.
     assert_eq!(crate::haas::probed_turns(text), vec![(520, 0.75)]);
     assert!(crate::haas::probed_turns("G68 X0. Y0. R#520").is_empty());
+}
+
+/// The program's length step is the control's for its units: 0.0001 in for the post's inch
+/// program, 0.001 mm once G21 is read, whatever places the words happen to have.
+#[test]
+fn the_length_step_follows_the_programs_units() {
+    let tp = path("Face", "em", 5000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 30.0)]);
+    let posted = read(&vf2(), &run(&vf2(), std::slice::from_ref(&tp)), std::slice::from_ref(&tp));
+    assert!((posted.resolution - 0.00254).abs() < 1e-12, "{}", posted.resolution);
+    let metric = read(&vf2(), "G21\nG00 G90 G54 X1.5 Y2.125\nG01 Z-1. F100.", &[]);
+    assert!((metric.resolution - 0.001).abs() < 1e-12, "{}", metric.resolution);
 }
