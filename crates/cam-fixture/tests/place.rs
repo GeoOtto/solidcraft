@@ -117,6 +117,7 @@ fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
         on: None,
         parallels: None,
         cut: None,
+        reversed: None,
     }
 }
 

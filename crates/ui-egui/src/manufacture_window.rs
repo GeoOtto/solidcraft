@@ -2708,7 +2708,8 @@ pub(crate) fn tenths(doc: &solidcraft_engine::doc::Document, mm: f64) -> String 
 fn setup_checks(doc: &solidcraft_engine::doc::Document, f: &SetupForm) -> (Checks, Vec<crate::manufacture_warnings::Line>) {
     let mut items = crate::manufacture_workholding::missing(&f.workholding);
     if let Some((_, Some(drawn))) = f.preview.as_ref().filter(|(was, _)| !was.is_null()) {
-        items.extend(crate::manufacture_workholding::open_too_far(doc, &f.workholding, &drawn.open_too_far));
+        items.extend(crate::manufacture_workholding::open_too_far(doc, &f.workholding, &drawn.open_too_far, &drawn.wide_reversed));
+        items.extend(crate::manufacture_workholding::reversed_wrong(doc, &f.workholding, &drawn.reversed));
         items.extend(crate::manufacture_workholding::jaws_above(doc, &f.workholding, &drawn.jaws_above));
         items.extend(crate::manufacture_stock_joint::said(doc, &f.workholding, &drawn.joined));
     }
@@ -2827,6 +2828,9 @@ pub(crate) fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<c
     // Why no fixture is drawn, for the Fixture section to say: drawn without the picks, they are.
     f.workholding.build.not_drawn = why.filter(|_| made.is_none());
     f.workholding.build.off_picture = made.as_ref().and_then(|p| p.off_picture.first().cloned());
+    if let Some(made) = made.as_ref().and_then(|p| p.made.as_ref()) {
+        crate::manufacture_workholding::take_turns(&mut f.workholding, &made.0.workholding);
+    }
     f.preview = Some((params, made));
 }
 

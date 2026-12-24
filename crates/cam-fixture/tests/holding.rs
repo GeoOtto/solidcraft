@@ -55,6 +55,7 @@ fn config(grip: f64) -> FixtureConfig {
         on: None,
         parallels: None,
         cut: None,
+        reversed: None,
     }
 }
 

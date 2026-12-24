@@ -387,6 +387,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         on: None,
         parallels: None,
         cut: None,
+        reversed: None,
     };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None });
