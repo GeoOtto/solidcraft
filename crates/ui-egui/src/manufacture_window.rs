@@ -765,7 +765,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let program = program(app);
     // The open operation form's toolpath, made while it is open.
     let draft = match (&w.form, w.live_on) {
-        (Some(Form::Operation(f)), true) => Some(f.draft(&app.session.doc, &program)),
+        (Some(Form::Operation(f)), true) => {
+            w.live.wait = f.wait_for_heights();
+            Some(f.draft(&app.session.doc, &program))
+        }
         _ => None,
     };
     match draft {
@@ -774,6 +777,10 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.is_some());
         }
         None => w.live.clear(),
+    }
+    let in_use = w.live.generating() || w.live.shown().is_some_and(|(_, current)| current);
+    if let Some(Form::Operation(f)) = &mut w.form {
+        f.clear.in_use = in_use;
     }
     // A pick the program no longer has (undone, deleted) is dropped.
     let known =

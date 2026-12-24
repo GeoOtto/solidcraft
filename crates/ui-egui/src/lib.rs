@@ -216,6 +216,7 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
+mod manufacture_clear_heights;
 mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;

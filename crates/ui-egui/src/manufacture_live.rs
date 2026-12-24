@@ -37,6 +37,8 @@ pub(crate) struct Live {
     /// then: looked for again only when one of those changes, since each look reads the vises'
     /// model files.
     looked: Option<(String, u64)>,
+    /// How much longer the form waits for its heights: nothing is made before.
+    pub(crate) wait: Option<std::time::Duration>,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -54,6 +56,11 @@ impl Drop for DraftJob {
 }
 
 impl Live {
+    /// Whether the form's toolpath is being made.
+    pub(crate) fn generating(&self) -> bool {
+        self.job.is_some()
+    }
+
     /// The toolpath to draw for the open form's operation, and whether it matches the form now
     /// (drawn faded when not).
     pub(crate) fn shown(&self) -> Option<(&ShownToolpath, bool)> {
@@ -195,6 +202,11 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
             live.failed = None;
             return;
         }
+    }
+    // Its heights are on their way: made now, it would be made again when they are in.
+    if let Some(left) = live.wait {
+        ctx.request_repaint_after(left);
+        return;
     }
     // A Generate in hand goes first.
     if generating {
