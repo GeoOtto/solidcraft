@@ -19,6 +19,8 @@ pub const MAX_SHOWN_TRIANGLES: usize = 1_500_000;
 #[derive(Clone, Debug, Default)]
 pub struct ShownFixtures {
     pub meshes: Vec<(String, solidcraft_geom::Mesh)>,
+    /// The colors each of `meshes` has in its model, in the same order.
+    pub looks: Vec<Look>,
     /// Which of `meshes` are soft jaws cut to the part, by their place in it.
     pub cut_jaws: Vec<usize>,
     /// The parallels' boxes in the WCS, by their low and high corners: placed with `to_design`.
@@ -34,6 +36,31 @@ pub struct ShownFixtures {
     /// [`MAX_SHOWN_TRIANGLES`] triangles, a body would not mesh, or the work was cancelled. The
     /// view says so, so a part drawing never reads as all.
     pub cut_short: bool,
+}
+
+/// A fixture body's colors as its model file has them, sRGB: George wants the vises to look as they
+/// do in the shop's models (2026-12-24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// The whole body's; `None` where the file gives none.
+    pub body: Option<[u8; 3]>,
+    /// Faces with a color of their own, by the mesh's face numbers, in order.
+    pub faces: Vec<(u32, [u8; 3])>,
+}
+
+impl Look {
+    fn of(body: &solidcraft_kernel::Body) -> Self {
+        let rgb = |c: [f32; 3]| c.map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let mut faces: Vec<(u32, [u8; 3])> =
+            body.paint().into_iter().flat_map(|p| &p.faces).filter_map(|f| Some((u32::try_from(f.face).ok()?, rgb(f.color)))).collect();
+        faces.sort_by_key(|(f, _)| *f);
+        Self { body: body.color().map(rgb), faces }
+    }
+
+    /// The color of the mesh's face `face`; `None` where the file gives none.
+    pub fn at(&self, face: u32) -> Option<[u8; 3]> {
+        self.faces.binary_search_by_key(&face, |(f, _)| *f).ok().and_then(|k| self.faces.get(k)).map(|(_, c)| *c).or(self.body)
+    }
 }
 
 /// The matrix (by columns) taking WCS coordinates back into the design's.
@@ -70,6 +97,7 @@ pub fn shown_with_part(
     let to_design = wcs_to_design(&setup.wcs);
     let mut out = ShownFixtures {
         meshes: Vec::new(),
+        looks: Vec::new(),
         cut_jaws: Vec::new(),
         boxes: Vec::new(),
         to_design,
@@ -100,6 +128,7 @@ pub fn shown_with_part(
             out.cut_jaws.push(out.meshes.len());
         }
         out.meshes.push((s.fixture.clone(), mesh));
+        out.looks.push(Look::of(&s.solid));
     }
     out.boxes = solids.parallels.iter().map(|p| (p.fixture.clone(), p.min, p.max)).collect();
     Ok(out)

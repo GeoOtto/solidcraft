@@ -408,7 +408,8 @@ pub(crate) fn scene_key(app: &SolveApp) -> (bool, usize, u8, NotDrawn) {
     (false, current(app).map_or(0, |a| Arc::as_ptr(&a) as usize), opacity(app), not_drawn(app))
 }
 
-/// The shown setup's fixtures into the model scene: their triangles shaded in a muted grey, their
+/// The shown setup's fixtures into the model scene: their triangles shaded in the colors
+/// their model files give them (a muted grey where a file gives none), their
 /// own edges, and the parallels as boxes; all depth-tested, so the part hides what is behind it.
 pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     // A library fixture being edited is shown alone.
@@ -430,15 +431,23 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
     let edge = sc.color([tk.body_edge.r(), tk.body_edge.g(), tk.body_edge.b(), edge_alpha]);
     let shaded = app.ui.visual_style != 2;
     // Opaque, or see-through like glass (far sides first): fixtures are closed solids.
-    let face = |sc: &mut GpuScene, p: [f32; 3], n: [f32; 3]| if solid { sc.tri(p, n, fill) } else { sc.glass_tri(p, n, fill) };
+    let face = |sc: &mut GpuScene, p: [f32; 3], n: [f32; 3], fill| if solid { sc.tri(p, n, fill) } else { sc.glass_tri(p, n, fill) };
     let jaw_in_design = |k: usize, fixture: &String| not.jaws.contains(fixture) && shown.cut_jaws.contains(&k);
-    for (_, (_, m)) in shown.meshes.iter().enumerate().filter(|(k, (fixture, _))| drawn(fixture) && !jaw_in_design(*k, fixture)) {
+    for (at, (_, m)) in shown.meshes.iter().enumerate().filter(|(k, (fixture, _))| drawn(fixture) && !jaw_in_design(*k, fixture)) {
         if shaded {
-            for t in m.triangle_indices() {
+            let look = shown.looks.get(at);
+            // Triangles come face by face: a color is looked up once for each run.
+            let mut last = (None, fill);
+            for (k, t) in m.triangle_indices().iter().enumerate() {
+                let on = m.tri_face.get(k).copied();
+                if last.0 != Some(on) {
+                    let own = look.and_then(|l| on.map_or(l.body, |f| l.at(f)));
+                    last = (Some(on), own.map_or(fill, |[r, g, b]| sc.color([r, g, b, face_alpha])));
+                }
                 for k in t {
                     let i = *k as usize;
                     if let (Some(p), Some(n)) = (m.positions.get(i), m.normals.get(i)) {
-                        face(sc, p.to_f32(), n.to_f32());
+                        face(sc, p.to_f32(), n.to_f32(), last.1);
                     }
                 }
             }
@@ -469,7 +478,7 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut GpuScene) {
             ] {
                 let n = turn(n);
                 for k in [q[0], q[1], q[2], q[0], q[2], q[3]] {
-                    face(sc, place(corner(k)), n);
+                    face(sc, place(corner(k)), n, fill);
                 }
             }
         }
