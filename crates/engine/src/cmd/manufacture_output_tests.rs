@@ -1485,6 +1485,57 @@ fn the_stock_follows_the_setup_it_comes_from() {
 }
 
 #[test]
+fn a_rub_in_a_wall_the_setup_before_cut_is_red_only_when_all_that_setup_did_is_known() {
+    // Verify Vera (2026-12-24): stock from the setup before had no closer look, so a .030 in rub
+    // along a wall it had cut stayed in the note.
+    let (mut s, first, op) = session_with_setup("OP20");
+    let mut su = boxed(&mut s, &first);
+    // 42 x 36 in: cells of about 2 mm.
+    su.stock = Stock::Box { min: [0.0, 0.0, -10.0], max: [1066.8, 914.4, 0.0], tenon: None };
+    put_setup(&mut s, &su);
+    let second = run(&mut s, "cam.setup.create", json!({"name": "OP30"}))["setup"].as_str().unwrap().to_string();
+    let mut next = s.doc.manufacture.setup(&second).unwrap().clone();
+    next.stock = Stock::FromSetup { setup: first.clone(), cuts: Vec::new() };
+    next.wcs = su.wcs.clone();
+    put_setup(&mut s, &next);
+    let slot = |x: f64| {
+        let cut = |y: f64, z: f64| mv(MoveKind::Linear, [x, y, z], 500.0);
+        path_of(
+            &op,
+            "em10",
+            vec![mv(MoveKind::Rapid, [x, 400.0, 5.0], 0.0), cut(400.0, -8.0), cut(480.0, -8.0), mv(MoveKind::Rapid, [x, 480.0, 5.0], 0.0)],
+        )
+    };
+    let along =
+        |x: f64| path_of(&op, "em10", [(470.0, 5.0), (470.0, -8.0), (410.0, -8.0)].map(|(y, z)| mv(MoveKind::Rapid, [x, y, z], 0.0)).to_vec());
+    let check = |s: &Session, x: f64, rub: f64| {
+        let one = |t: Toolpath| vec![(t.operation.clone(), Arc::new(t))];
+        let chain = [(first.clone(), one(slot(x))), (second.clone(), one(along(x + rub)))];
+        crate::cmd::manufacture_stock_check::stock_check(s, &chain, &|| false, DisplayUnits::Millimetres.into())
+    };
+    let red = |found: &crate::cmd::manufacture_stock_check::StockCheck| holding(found).iter().any(|i| i.kind == "rapid_into_stock" && !i.may_touch);
+    let places = || (0..6).map(|k| 500.0 + 0.35 * f64::from(k));
+    for x in places() {
+        assert!(red(&check(&s, x, 0.762)), "slot at {x}");
+        // Back along the wall it cut: in the note on walls already cut, no line of its own.
+        let along = check(&s, x, 0.0);
+        assert!(along.issues.is_empty() && along.unchecked.is_empty(), "slot at {x}, no rub: {along:?}");
+        assert!(along.notes.iter().any(|n| n.contains("wall or floor already cut")), "slot at {x}, no rub: {along:?}");
+    }
+    // Another toolpath of the first setup that was not simulated: what it cut is not known.
+    let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let ops = &mut m.setups.iter_mut().find(|x| x.id == first).unwrap().operations;
+    let mut more = ops[0].clone();
+    more.id = "more".into();
+    ops.push(more);
+    let sure = places().filter(|&x| red(&check(&s, x, 0.762))).count();
+    assert!(sure < 6, "the check's own cells find some of them, never all");
+    // Nor is a wall it did cut told from uncut stock then.
+    let along = check(&s, 500.0, 0.0);
+    assert!(along.issues.iter().any(|i| i.may_touch), "{along:?}");
+}
+
+#[test]
 fn a_saw_cut_between_setups_takes_away_the_stock_a_rapid_would_have_hit() {
     use solidcraft_doc::manufacture::model::SawCut;
     let (mut s, first, op) = session_with_setup("OP20");
@@ -1726,6 +1777,7 @@ fn an_issue_at_a_move_carries_the_move_for_the_playback() {
         at: [1.0, 2.0, 3.0],
         within_erosion: false,
         in_cut_skin: false,
+        in_earlier_cut_skin: false,
     };
     let issue = issue_of("op1", "Face", &e, DisplayUnits::Millimetres);
     assert_eq!((issue.move_index, issue.kind.as_str()), (Some(6), "gouge"));
@@ -1834,7 +1886,8 @@ fn time_a_post_with_and_without_pictures() {
 #[test]
 fn simulate_problems_read_in_the_designs_units_and_a_rotary_in_degrees() {
     use cam_sim::{EventKind, SimEvent, ToolPart};
-    let ev = |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false };
+    let ev =
+        |kind, depth| SimEvent { move_index: 4, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false };
     let gouge = issue_of("op", "EM .25 Contour", &ev(EventKind::Gouge, 0.254), DisplayUnits::Inches);
     assert_eq!(gouge.message, "EM .25 Contour, move 5: the tool cuts into the part, 0.0100 in deep");
     let both = solidcraft_cam_sheet::SheetUnits { first: DisplayUnits::Inches, dual: true };
@@ -1862,6 +1915,7 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
             at: [0.0; 3],
             within_erosion: false,
             in_cut_skin: false,
+            in_earlier_cut_skin: false,
         };
         SimulationIssue { may_touch, ..issue_of(op, op, &e, DisplayUnits::Inches) }
     };
@@ -1877,7 +1931,15 @@ fn the_red_lines_name_each_operations_worst_hit_and_a_may_touch_comes_last() {
     let unknown = SimulationIssue { depth: None, ..hit("Tap", 9, 1.0, false) };
     assert_eq!(super::worst_first([stock.clone(), vec![unknown]].concat())[0].operation, "Tap");
 
-    let gouge = SimEvent { move_index: 0, kind: EventKind::Gouge, depth: 0.01, at: [0.0; 3], within_erosion: false, in_cut_skin: false };
+    let gouge = SimEvent {
+        move_index: 0,
+        kind: EventKind::Gouge,
+        depth: 0.01,
+        at: [0.0; 3],
+        within_erosion: false,
+        in_cut_skin: false,
+        in_earlier_cut_skin: false,
+    };
     let part = vec![issue_of("Drill", "Drill", &gouge, DisplayUnits::Inches)];
     let lines = super::alerts_of(&part, &stock, &["not checked".into()], &["left out".into()], &["travel".into()]);
     assert_eq!(
@@ -1901,7 +1963,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
     use crate::schema::manufacture_output::SimulationIssue;
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let hit = |op: &str, move_index, kind, depth| {
-        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false };
+        let e = SimEvent { move_index, kind, depth, at: [0.0; 3], within_erosion: false, in_cut_skin: false, in_earlier_cut_skin: false };
         issue_of(op, op, &e, DisplayUnits::Inches)
     };
     let rub = |op: &str, m| hit(op, m, EventKind::StockCollision { part: ToolPart::Shank }, 5.64642);
@@ -1937,6 +1999,7 @@ fn a_rapid_is_said_first_and_never_behind_a_deeper_rub_a_gouge_or_a_fixture() {
         at: [0.0; 3],
         within_erosion: false,
         in_cut_skin: false,
+        in_earlier_cut_skin: false,
     };
     let on = super::issue_on("op", "Slot", &e, true, DisplayUnits::Inches);
     assert_eq!((on.message.as_str(), on.rapid), ("RAPID into a fixture: Slot, move 2, the holder, 0.1000 in deep", true));
@@ -1952,6 +2015,7 @@ fn rapids_that_may_touch_fold_into_a_line_that_says_rapid() {
         at: [0.0; 3],
         within_erosion: false,
         in_cut_skin: false,
+        in_earlier_cut_skin: false,
     };
     let lines = (3..6).map(|m| (issue_of("op", "Slot", &e(m), DisplayUnits::Inches), false)).collect();
     let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, 0.21, DisplayUnits::Inches).unwrap();
@@ -1972,6 +2036,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
                 at: [0.0; 3],
                 within_erosion: true,
                 in_cut_skin: false,
+                in_earlier_cut_skin: false,
             };
             (issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches), true)
         })
@@ -1996,6 +2061,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
         at: [0.0; 3],
         within_erosion: true,
         in_cut_skin: false,
+        in_earlier_cut_skin: false,
     };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
     let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
@@ -2013,6 +2079,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
                 at: [0.0; 3],
                 within_erosion: false,
                 in_cut_skin: false,
+                in_earlier_cut_skin: false,
             };
             (issue_of("op", "F", &e, DisplayUnits::Millimetres), false)
         })

@@ -312,11 +312,13 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     let own_not_run = stock.not_run.iter().any(|n| n.setup == setup.id);
     let done = stock.setups.iter().find(|x| x.setup == setup.id);
     let doubtful = done.map(doubtful_moves).unwrap_or_default();
+    // The setups its stock comes from, when all that cuts in them was simulated: else what they
+    // left is not known, a wall one of them cut is said as uncut stock is, and only the lines "may
+    // touch" are sure.
+    let earlier = earlier_runs(chain, &runs, &stock);
     let sure = match (runs.last(), done) {
         (Some(run), Some(d)) if !doubtful.is_empty() => {
-            // The setups its stock comes from, when all that cuts in them was simulated: else what
-            // they left is not known, and only the lines "may touch" are sure.
-            let mut before = cam_sim::Earlier::new(earlier_runs(chain, &runs, &stock).unwrap_or_default());
+            let mut before = cam_sim::Earlier::new(earlier.unwrap_or_default());
             let proud = solids.iter().map(|r| r.proud).fold(0.0, f64::max);
             let cell = d.end.dexels.cell();
             // A body stock's columns end within a hundredth of a cell of its solid.
@@ -385,7 +387,7 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 continue;
             }
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
-            if holds(&issue.kind) && e.within_erosion && e.in_cut_skin {
+            if holds(&issue.kind) && e.within_erosion && (e.in_cut_skin || (earlier.is_some() && e.in_earlier_cut_skin)) {
                 thin.push(e.move_index);
             } else if holds(&issue.kind) && e.within_erosion {
                 // The depth is how much of the kept skin the tool runs through (up a wall it cut,
