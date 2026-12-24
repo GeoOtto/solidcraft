@@ -2988,7 +2988,7 @@ fn geometry(
             let foot = |b: &ModelBody, face: usize| -> Option<f64> {
                 own.then(|| {
                     let wall = super::manufacture_plane::whole_round_faces(b, &[face]);
-                    span(wall.into_iter().flat_map(|f| face_edge_points(&b.body, f)).map(|p| frame.height(p))).map(|(lo, _)| lo)
+                    span(wall.into_iter().flat_map(|f| face_edge_points(b, f)).map(|p| frame.height(p))).map(|(lo, _)| lo)
                 })
                 .flatten()
             };
