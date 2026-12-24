@@ -382,7 +382,7 @@ fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs(
         "solid.cylinder",
         json!({"radius": 5, "height": 20, "base": [75, 25, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
     );
-    let mut mill = end_mill("T2");
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
     mill["number"] = json!(2);
     mill["kind"] = json!("chamfer_mill");
     mill["diameter"] = json!(6.35);
@@ -439,7 +439,7 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
     let (mut s, setup) = plate();
     run(&mut s, "solid.chamfer", json!({"edges": [[30, 0, 20], [60, 20, 20], [30, 40, 20], [0, 20, 20]], "distance": 1, "body": "Part"}));
     run(&mut s, "solid.chamfer", json!({"edges": [[48, 20, 20]], "distance": 0.5, "body": "Part"}));
-    let mut mill = end_mill("T2");
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
     mill["number"] = json!(2);
     mill["kind"] = json!("chamfer_mill");
     mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
@@ -510,4 +510,42 @@ fn a_chamfer_cut_past_a_modelled_one_is_no_gouge_and_says_so_but_deeper_is() {
     }
     let check = check_with(&s, &setup, &[(old.clone(), Arc::new(lower))], &never, &fine).unwrap();
     assert!(old_gouges(&check) > 0, "{check:?}");
+}
+
+/// One long edge of a slot closed at one end, chamfered .005 in with the tip .05 in below: the
+/// tool stops short of the end wall, whose own edge it nicked .0018 in (Fusion comparison part 9's
+/// small hits at the ends of the picked edges, 2026-12-24).
+#[test]
+fn a_chamfer_ending_at_an_inside_corner_leaves_the_next_edge_sharp() {
+    const INCH: f64 = 25.4;
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 41, "width": 10, "height": 6, "corner": [-1, 15, 15], "operation": "cut", "targets": ["Part"]}));
+    let mut mill = crate::cmd::manufacture_toolpath::tests::end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["diameter"] = json!(0.25 * INCH);
+    mill["shaft_diameter"] = json!(0.25 * INCH);
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    let edge = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let edges = b.body.edge_faces_and_points();
+        let on = |p: &solidcraft_kernel_api::Vec3| (p.y - 15.0).abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6;
+        let i = edges.iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the slot's edge");
+        crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &solidcraft_doc::naming::edge_names(b)[i])
+    };
+    let kind =
+        json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [edge], "width": 0.005 * INCH, "tip_offset": 0.05 * INCH, "open_chain": true});
+    let feeds = json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0, "kind": kind});
+    let op = run(&mut s, "cam.operation.create", feeds)["operation"].as_str().unwrap().to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("toolpath");
+    let far = t.moves.iter().map(|m| m.to[0]).fold(f64::NEG_INFINITY, f64::max);
+    assert!((far - (40.0 - 0.055 * INCH)).abs() < 1e-3, "{far}");
+    let check = check_with(&s, &setup, &[(op.clone(), t.clone())], &never, &PartCheckOptions::default()).unwrap();
+    assert!(check.hits.is_empty(), "{:?}", check.hits);
 }
