@@ -5104,7 +5104,7 @@ pub(crate) fn sketch_dims(
     drawn: &mut Vec<crate::dim_view::ModelDim>,
 ) {
     use cad_values::Vec2;
-    use solidcraft_engine::sketch::{DimFrame, chain_centres, default_text, dim_layout_reaching, dim_reach};
+    use solidcraft_engine::sketch::{DimFrame, chain_centres, default_text, default_text_offset, dim_layout_reaching, dim_reach};
     let rect = painter.clip_rect();
     let tk = Tokens::get();
     let to = |p: Vec2| proj.to_screen(plane.to_world(p));
@@ -5158,7 +5158,7 @@ pub(crate) fn sketch_dims(
         let dual = if annotation { crate::dim_view::model_dual(&c.kind, units, app.preferences.dimension_dual_units) } else { String::new() };
         let galley = painter.layout_no_wrap(
             crate::dim_view::count_prefix(c.count, asme)
-                + crate::dim_view::canvas_label(label, units, app.ui.dimension_hide_design_unit).as_str()
+                + crate::dim_view::canvas_label(label, units, annotation || app.ui.dimension_hide_design_unit).as_str()
                 + tolerance.as_str()
                 + dual.as_str(),
             crate::dim_view::model_value_font(app),
@@ -5167,21 +5167,21 @@ pub(crate) fn sketch_dims(
         let size = crate::dim_view::model_value_size(&galley);
         let half = Vec2::new(f64::from(size.x) * 0.5 * px, f64::from(size.y) * 0.5 * px);
         let reach = dim_reach(sk, &c.kind);
-        let mut lay = dim_layout_reaching(&frame, c.text.or_else(|| default_text(&frame, middle, px, half)), px, half, reach);
+        let place = c.text.or_else(|| default_text(&frame, middle, px, half));
+        let mut lay = dim_layout_reaching(&frame, place, px, half, reach);
         if annotation {
             // One that would draw over another's value steps out past it, in whole lines of text.
             let clear = |at: Vec2| taken.iter().all(|(t, h)| (t.x - at.x).abs() >= h.x + half.x || (t.y - at.y).abs() >= h.y + half.y);
+            let from = place.unwrap_or_else(|| default_text_offset(&frame, px, half));
             let up = if lay.text.y < middle.y { -2.2 } else { 2.2 };
             for step in 1..=12 {
                 if clear(lay.text) {
                     break;
                 }
-                let moved = lay.text + Vec2::new(0.0, half.y * up);
-                lay = dim_layout_reaching(&frame, Some(moved), px, half, reach);
-                // A frame that puts its text back where it was can't be moved this way.
-                if (lay.text - moved).length() > half.y * f64::from(step) {
-                    break;
-                }
+                let by = Vec2::new(0.0, half.y * up * f64::from(step));
+                // A linear one's place is along and across its line, the others' in the plane.
+                let by = if let DimFrame::Linear { dir, .. } = frame { Vec2::new(by.dot(dir), by.dot(dir.perp())) } else { by };
+                lay = dim_layout_reaching(&frame, Some(from + by), px, half, reach);
             }
             taken.push((lay.text, half));
         }
@@ -5208,6 +5208,7 @@ pub(crate) fn sketch_dims(
                 painter.add(egui::Shape::closed_line(corners.to_vec(), Stroke::new(1.0, col)));
             }
             crate::print_look::text(painter, &galley, tc, right, down, col, fade);
+            crate::manufacture_print_dims::value_drawn(rect, id, &c.id, corners);
             Rect::from_points(&corners)
         } else {
             let r = Rect::from_center_size(tc, size);

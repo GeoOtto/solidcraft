@@ -94,7 +94,20 @@ struct Known {
 /// A callout as drawn last: the view tile, whose it is and its corners on screen.
 type Drawn = (Rect, Key, [Pos2; 4]);
 
+/// A dimension of an annotation plane as drawn this frame: the view tile, the plane, the dimension
+/// and its value's corners, bottom left, bottom right, top right, top left.
+type DrawnValue = (Rect, u64, String, [Pos2; 4]);
+
+/// Told by the drawing of the model's dimensions: where one's value is.
+pub(crate) fn value_drawn(tile: Rect, plane: u64, id: &str, corners: [Pos2; 4]) {
+    if KNOWN.with(|k| k.borrow().is_some()) {
+        let [tl, tr, br, bl] = corners;
+        VALUES.with(|v| v.borrow_mut().push((tile, plane, id.to_owned(), [bl, br, tr, tl])));
+    }
+}
+
 thread_local! {
+    static VALUES: RefCell<Vec<DrawnValue>> = const { RefCell::new(Vec::new()) };
     static KNOWN: RefCell<Option<Known>> = const { RefCell::new(None) };
     static DRAWN: RefCell<Vec<Drawn>> = const { RefCell::new(Vec::new()) };
     /// The callout under the pointer over the part.
@@ -273,6 +286,7 @@ fn set_of(text: &str, corners: [[f64; 3]; 4]) -> (bool, f32) {
 pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let tile = painter.clip_rect();
     DRAWN.with(|d| d.borrow_mut().retain(|(other, ..)| !other.intersects(tile)));
+    let values: Vec<DrawnValue> = VALUES.with(|v| v.borrow_mut().extract_if(.., |(t, ..)| *t == tile).collect());
     if crate::sketch_view::active_sketch(app).is_some() {
         return;
     }
@@ -283,7 +297,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             let own = match (&dim.on_view, &dim.annotation) {
                 (Some(v), _) => on_view(app, painter, proj, dim, v, ink),
                 (None, Some(PrintAnnotation::Dimension { plane, constraint })) => {
-                    crate::dim_view::plane_dimension_box(*plane, constraint).map(square)
+                    values.iter().find(|(_, p, id, _)| p == plane && id == constraint).map(|(.., q)| *q)
                 }
                 (None, Some(PrintAnnotation::Frame { id } | PrintAnnotation::Datum { id })) => {
                     crate::model_annotations::drawn_rect_in(tile, *id).map(square)
@@ -293,12 +307,13 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             drawn.extend(own.map(|q| (i, q)));
         }
         beside_points(app, painter, proj, k, ink, &mut drawn);
+        let tags = tag_places(&drawn.iter().map(|(_, q)| *q).collect::<Vec<_>>());
         // The pointer, and what the list has lit or open.
         let ctx = painter.ctx();
         let pointer = ctx.pointer_hover_pos().filter(|p| tile.contains(*p) && ctx.layer_id_at(*p).is_none_or(|l| l == painter.layer_id()));
         let key_of = |i: usize| k.dims.get(i).map(|d| d.key);
         if let Some(p) = pointer {
-            let under = drawn.iter().rev().find(|(_, q)| holds(q, p)).and_then(|(i, _)| key_of(*i));
+            let under = drawn.iter().zip(&tags).rev().find(|((_, q), t)| holds(q, p) || holds(&tag_box(t), p)).and_then(|((i, _), _)| key_of(*i));
             if under != hovered() {
                 ctx.request_repaint();
             }
@@ -309,8 +324,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         let lit = hovered().or_else(|| manufacture_print_rows::row_under_pointer(app));
         let open = manufacture_print_rows::row_open(app);
         let t = Tokens::get();
-        let mut tags: Vec<Pos2> = Vec::new();
-        for (i, q) in &drawn {
+        for ((i, q), at) in drawn.iter().zip(&tags) {
             let Some(dim) = k.dims.get(*i) else { continue };
             let picked = Some(dim.key) == lit || Some(dim.key) == open;
             if picked || dim.outside {
@@ -318,10 +332,16 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
                 let fill = if picked { colour.gamma_multiply(0.18) } else { Color32::TRANSPARENT };
                 painter.add(egui::Shape::convex_polygon(q.to_vec(), fill, Stroke::new(if picked { 2.0 } else { 1.2 }, colour)));
             }
-            tag(painter, dim, q, if picked { t.accent } else { dim.tag }, &mut tags);
+            tag(painter, dim.key.1, *at, if picked { t.accent } else { dim.tag });
             crate::scenario::publish_target(&format!("print_dim:{}", dim.key.1), Rect::from_points(q));
         }
-        DRAWN.with(|d| d.borrow_mut().extend(drawn.iter().filter_map(|(i, q)| Some((tile, key_of(*i)?, *q)))));
+        DRAWN.with(|d| {
+            let mut d = d.borrow_mut();
+            for ((i, q), at) in drawn.iter().zip(&tags) {
+                let Some(key) = key_of(*i) else { continue };
+                d.extend([(tile, key, *q), (tile, key, tag_box(at))]);
+            }
+        });
     });
 }
 
@@ -424,20 +444,33 @@ fn beside_points(app: &SolveApp, painter: &egui::Painter, proj: &Proj, k: &Known
     }
 }
 
-/// The tag before a callout, its number in its ring; past another already there it steps up.
-fn tag(painter: &egui::Painter, dim: &Dim, q: &[Pos2; 4], colour: Color32, tags: &mut Vec<Pos2>) {
-    let t = Tokens::get();
-    let (start, along) = (q[3] + (q[0] - q[3]) * 0.5, q[2] - q[3]);
-    let high = (q[0] - q[3]).length();
-    let radius = TAG_RADIUS.min(high * 0.6 + 3.0);
-    let mut at = start - along.normalized() * (radius + TAG_GAP * 0.5);
-    for _ in 0..=tags.len() {
-        let Some(other) = tags.iter().find(|o| (**o - at).length() < radius * 2.0) else { break };
-        at.y = other.y - radius * 2.0 - 1.0;
+/// Where each callout's tag goes, and its radius: before the callout, stepped up past another tag
+/// already there.
+fn tag_places(callouts: &[[Pos2; 4]]) -> Vec<(Pos2, f32)> {
+    let mut places: Vec<(Pos2, f32)> = Vec::new();
+    for q in callouts {
+        let (start, along) = (q[3] + (q[0] - q[3]) * 0.5, q[2] - q[3]);
+        let radius = TAG_RADIUS.min((q[0] - q[3]).length() * 0.6 + 3.0);
+        let mut at = start - along.normalized() * (radius + TAG_GAP * 0.5);
+        for _ in 0..=places.len() {
+            let Some((other, r)) = places.iter().find(|(o, r)| (*o - at).length() < radius + r) else { break };
+            at.y = other.y - radius - r - 1.0;
+        }
+        places.push((at, radius));
     }
-    tags.push(at);
-    painter.circle(at, radius, t.panel, Stroke::new(1.3, colour));
-    let number = dim.key.1.to_string();
+    places
+}
+
+/// The box round a tag, for the pointer.
+fn tag_box((at, radius): &(Pos2, f32)) -> [Pos2; 4] {
+    let r = Rect::from_center_size(*at, vec2(*radius, *radius) * 2.0);
+    [r.left_bottom(), r.right_bottom(), r.right_top(), r.left_top()]
+}
+
+/// A tag: the callout's number in its ring.
+fn tag(painter: &egui::Painter, number: u64, (at, radius): (Pos2, f32), colour: Color32) {
+    painter.circle(at, radius, Tokens::get().panel, Stroke::new(1.3, colour));
+    let number = number.to_string();
     let size = radius * if number.len() > 2 { 0.95 } else { 1.2 };
     painter.text(at, egui::Align2::CENTER_CENTER, number, FontId::proportional(size), colour);
 }
