@@ -112,7 +112,7 @@ impl Look {
 
     /// The page's size on screen with the whole of it showing in `view`.
     fn fitted(view: egui::Vec2, page: egui::Vec2) -> egui::Vec2 {
-        page * (view.x / page.x.max(1.0)).min(view.y / page.y.max(1.0))
+        page * (view / page.max(egui::Vec2::splat(1.0))).min_elem()
     }
 
     /// Where the page lies on screen.
@@ -292,14 +292,15 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
     } else {
         // Until it is dragged, as wide as it first shows and as tall as the page then is.
         let first = VIEW_WIDTH - AROUND.x;
-        view.dragged.or(kept_size).unwrap_or(egui::vec2(first, first * shape.y / shape.x.max(1.0)))
+        view.dragged.or(kept_size).unwrap_or(shape * (first / shape.x.max(1.0)))
     };
     let page_size = page_size.min(most).max(LEAST_PAGE);
+    let wide = (page_size + AROUND).x;
     // Each size keeps the place it was moved to.
     let (closed, action) = ui_kit::Window::new(egui::Id::unique(("sc_print_view", large)), "measure", title)
-        .placed(egui::Align2::LEFT_TOP, egui::pos2((room.right() - 16.0 - page_size.x - AROUND.x).max(room.left()), room.top() + 16.0))
+        .placed(egui::Align2::LEFT_TOP, egui::pos2((room.right() - 16.0 - wide).max(room.left()), room.top() + 16.0))
         .actions("", tr!("ui.close"), None)
-        .cards((page_size.x + AROUND.x) / Tokens::get().form_card_width)
+        .cards(wide / Tokens::get().form_card_width)
         .show(ctx, true, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let (label, tip) = if large {
@@ -577,7 +578,7 @@ fn page_with_tags(
         let (mut centre, callout) = tag_place(image, area);
         // Step down past a tag already on the spot, as the tagged copy does.
         for _ in 0..8 {
-            if !placed.iter().any(|(_, c, ..)| (c.x - centre.x).abs() < 2.0 * TAG_RADIUS && (c.y - centre.y).abs() < 2.0 * TAG_RADIUS) {
+            if !placed.iter().any(|(_, c, ..)| (*c - centre).abs().max_elem() < 2.0 * TAG_RADIUS) {
                 break;
             }
             centre.y += 2.0 * TAG_RADIUS + 1.0;
@@ -585,7 +586,8 @@ fn page_with_tags(
         placed.push((number, centre, callout, tag_colour(row)));
     }
     for (number, centre, callout, colour) in &placed {
-        let on = pointer.is_some_and(|p| p.distance(*centre) <= TAG_RADIUS || callout.contains(p));
+        let on =
+            pointer.is_some_and(|p| egui::Rect::from_center_size(*centre, egui::Vec2::splat(2.0 * TAG_RADIUS)).contains(p) || callout.contains(p));
         if on {
             linked.hovered = Some((plane, *number));
             if response.clicked() {

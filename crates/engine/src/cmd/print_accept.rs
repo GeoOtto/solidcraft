@@ -822,11 +822,11 @@ fn side_edge(st: &solidcraft_doc::ModelState, face: &PrintFace, view: View) -> O
             continue;
         }
         let [t0, t1] = curve.interval();
-        let (Some(p), Some(q)) = (curve.point(t0), curve.point(t1)) else { continue };
+        let (Some(p), Some(q), Some(middle)) = (curve.point(t0), curve.point(t1), curve.point(0.5 * (t0 + t1))) else { continue };
         let d = sub(arr(q), arr(p));
         let len_sq = dot(d, d);
         if len_sq > 1e-12 && dot(d, view.normal()) * dot(d, view.normal()) <= 1e-18 * len_sq.max(1.0) {
-            return Some([0.5 * (p.x + q.x), 0.5 * (p.y + q.y), 0.5 * (p.z + q.z)]);
+            return Some(arr(middle));
         }
     }
     round
