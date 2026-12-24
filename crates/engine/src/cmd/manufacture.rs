@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use model::{Compensation, Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffset};
+use model::{Compensation, Coolant, Operation, OperationKind, ProbeUpdate, Setup, Stock, Tool, Wcs, WorkOffset};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
@@ -1047,7 +1047,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Contour3d { .. } => "Contour",
         S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
-        S::Probe(_) => "Probe",
+        S::Probe(p) if p.update == ProbeUpdate::WorkOffset => "Probe",
+        S::Probe(_) => "Probe Geometry",
         S::Scribe { .. } => "Scribe",
         S::DovetailFlanks { .. } => "Dovetail Flanks",
         S::Locked(_) => "Imported",
