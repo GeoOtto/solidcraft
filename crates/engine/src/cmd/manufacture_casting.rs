@@ -244,7 +244,7 @@ fn part_name(s: &Session, body: &str) -> String {
     let in_model = st.body(body);
     let owner = in_model.map_or(0, |b| s.doc.model_body_component(b));
     let component = s.doc.components.iter().find(|c| owner != 0 && c.id == owner).map(|c| c.name.trim().to_string());
-    let stem = |path: &str| super::file_import::file_stem_name(std::path::Path::new(path));
+    let stem = |path: &str| super::file::import::file_stem_name(std::path::Path::new(path));
     let imported = || match &s.doc.feature(in_model?.feature)?.kind {
         FeatureKind::Import { file, .. } => stem(file),
         _ => None,
