@@ -312,6 +312,11 @@ pub fn not_built(at: [f64; 3]) -> Finding {
     Finding { at, kind: FindingKind::note(comp_notes::NOT_BUILT, &[]) }
 }
 
+/// The note for passes cut round a fixture, which have no place for the leads: cut as Computer.
+pub fn round_fixtures(at: [f64; 3]) -> Finding {
+    Finding { at, kind: FindingKind::note(comp_notes::LIFTED, &[]) }
+}
+
 /// The part's edge the control offsets under Control compensation: `moves` with every point
 /// inside each compensation span moved `radius` back across to the part's side (cam-plan "Plan -
 /// Cutter compensation", Post; checked the same way by the Haas post): along a line, the line

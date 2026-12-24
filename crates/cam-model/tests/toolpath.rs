@@ -203,6 +203,8 @@ fn only_kinds_that_leave_something_unchecked_or_undone_hold_the_post() {
         FindingKind::AngleProbeNotFirst { before: "Probe Z".into() },
         // A core cut round in solid can come loose (Verify Vera, 2026-12-23).
         FindingKind::CoreLeft { diameter: 1.4757, loose: true },
+        // Another part body stood in the way: red (Iggy, 2026-12-22).
+        FindingKind::PartBlocked { body: "corner".into(), length: 12.0 },
         FindingKind::Other,
     ];
     for k in &holds {

@@ -7327,6 +7327,7 @@ version = "0.67.1"
 dependencies = [
  "cad-geom",
  "cad-values",
+ "log",
  "solidcraft-cam-model",
  "solidcraft-cam-surface",
  "solidcraft-kernel",
