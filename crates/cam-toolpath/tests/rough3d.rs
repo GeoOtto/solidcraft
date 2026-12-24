@@ -2150,21 +2150,29 @@ fn a_heavy_side_load_clears_every_level_like_a_light_one() {
 /// A 3/8 cutter facing the top off a block over a boss with a hole of diameter `hole` (in) through it, the levels
 /// beside the boss cut first; and the length cut at the level that takes the top off.
 fn faced_over_a_hole(hole: f64) -> (solidcraft_cam_toolpath::rough3d::Roughed, f64) {
+    faced_with_a_corner(hole, 0.0)
+}
+
+/// [`faced_over_a_hole`] by a cutter with a corner radius of `corner` (in).
+fn faced_with_a_corner(hole: f64, corner: f64) -> (solidcraft_cam_toolpath::rough3d::Roughed, f64) {
     let i = 25.4;
     faced_over(
         &ok(solidcraft_kernel::cylinder(Vec3::new(0.844 * i, 0.5625 * i, -2.0 * i), Vec3::new(0.0, 0.0, 1.0), 0.5 * hole * i, 3.0 * i)),
+        corner,
         0.1,
     )
 }
 
 /// [`faced_over_a_hole`], the opening `cutout` in place of the hole, to `tolerance` (mm).
-fn faced_over(cutout: &solidcraft_kernel::Body, tolerance: f64) -> (solidcraft_cam_toolpath::rough3d::Roughed, f64) {
+fn faced_over(cutout: &solidcraft_kernel::Body, corner: f64, tolerance: f64) -> (solidcraft_cam_toolpath::rough3d::Roughed, f64) {
     let i = 25.4;
     let b = |a: [f64; 3], c: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0] * i, a[1] * i, a[2] * i), Vec3::new(c[0] * i, c[1] * i, c[2] * i)));
     let drilled = |body| ok(solidcraft_kernel::boolean(&body, cutout, solidcraft_kernel::BoolOp::Cut)).expect("a body");
     let (plate, boss) = (drilled(b([0.0, 0.0, -1.5], [1.688, 1.125, -0.6])), drilled(b([0.055, 0.0, -0.7], [1.633, 1.125, -0.125])));
     let facets = facets_of(&[&plate, &boss], 0.01);
-    let tool = Tool { flute_length: i, ..flat_tool(0.375 * i) };
+    let flat = flat_tool(0.375 * i);
+    let kind = if corner > 0.0 { ToolKind::BullNoseEndMill } else { flat.kind.clone() };
+    let tool = Tool { flute_length: i, kind, corner_radius: corner * i, ..flat };
     let stack = Stack::of(&tool, 0.0).unwrap();
     let square = |g: f64| {
         let c = [[-0.05 - g, -0.1875 - g], [1.738 + g, -0.1875 - g], [1.738 + g, 1.3125 + g], [-0.05 - g, 1.3125 + g]].map(|q| Vec2::new(q[0] * i, q[1] * i));
@@ -2232,6 +2240,49 @@ fn a_block_over_an_open_hole_is_faced_from_one_side() {
     assert!(open > 1.578 * 1.125 / 0.035 - 0.6 * 0.6 / 0.035 && open < 1.1 * none, "{open} in over an open hole, {none} over none");
 }
 
+/// The rounds closing in on the middle of a face stop once the cutter, reaching its radius ahead of
+/// its center, has cut it all: the last ones went round over cut floor (nearly half the inches of
+/// George's part 9 touched no metal, 2026-12-24). Over an open hole they stop at the hole. The floor
+/// is cut all the same, by a bull nose too, whose rounds go on as its corner cuts no flat.
+#[test]
+fn the_rounds_closing_in_on_a_middle_stop_when_nothing_is_left() {
+    let i = 25.4;
+    let reach = |corner: f64| if corner > 0.0 { (0.1875 - corner) * i + (2.0 * corner * i * 0.0254 - 0.0254f64.powi(2)).sqrt() } else { 0.1875 * i };
+    for (hole, corner, most) in [(0.0001, 0.0, 77.0), (0.6, 0.0, 75.0), (0.6, 0.12, 90.0)] {
+        let (got, cut) = faced_with_a_corner(hole, corner);
+        // 84.2 in before, both ways; the block's own area over the width of cut is 76.6.
+        assert!(cut < most, "{cut} in over a hole of {hole}");
+        let near: Vec<f64> = got.moves.iter().map(|m| m.to[2]).filter(|z| (z + 0.12 * i).abs() < 0.5).collect();
+        let z = near.iter().copied().max_by_key(|z| near.iter().filter(|q| *q == z).count()).unwrap();
+        // Every place of the top is within the cutter's radius of a move there, or over the hole.
+        let ways: Vec<Seg2> = got
+            .moves
+            .windows(2)
+            .filter(|w| w[1].kind != MoveKind::Rapid && w[0].to[2] <= z + 1e-9 && w[1].to[2] <= z + 1e-9)
+            .flat_map(|w| {
+                let (a, b) = (Vec2::new(w[0].to[0], w[0].to[1]), Vec2::new(w[1].to[0], w[1].to[1]));
+                match w[1].kind {
+                    MoveKind::Arc { center, ccw, .. } => {
+                        let c = Vec2::new(center[0], center[1]);
+                        let start = (a.y - c.y).atan2(a.x - c.x);
+                        let turn = ((b.y - c.y).atan2(b.x - c.x) - start).rem_euclid(std::f64::consts::TAU);
+                        let sweep = if ccw { turn } else { turn - std::f64::consts::TAU };
+                        vec![Seg2::Arc { center: c, radius: a.dist(c), start, sweep }]
+                    }
+                    _ => vec![Seg2::Line { a, b }],
+                }
+            })
+            .collect();
+        for x in 0..=84 {
+            for y in 0..=56 {
+                let p = Vec2::new(0.02 * x as f64 * i, 0.02 * y as f64 * i);
+                let open = p.dist(Vec2::new(0.844 * i, 0.5625 * i)) < 0.5 * hole * i + 0.2;
+                assert!(open || ways.iter().any(|s| s.distance_to(p) <= reach(corner) + 0.02), "{p:?} is left at {z} by a corner of {corner}");
+            }
+        }
+    }
+}
+
 /// An opening a hair wider than the tool, too narrow to get into: the level over the ledge has only a
 /// sliver of it left to cut and leaves it, and told the level above it was cut. That one came
 /// straight down .100 over it into solid block (George's part 9 on the Preview, 2026-12-24).
@@ -2245,9 +2296,9 @@ fn an_opening_a_hair_wider_than_the_tool_is_not_a_way_down_for_the_levels_above(
         ))
     };
     // No opening the tool could see: what every one of them comes out as.
-    let (_, whole) = faced_over(&slot(0.1, 0.1), 0.1016);
+    let (_, whole) = faced_over(&slot(0.1, 0.1), 0.0, 0.1016);
     for (w, l) in [(0.41, 0.7), (0.41, 0.9), (0.42, 0.42), (0.43, 0.9)] {
-        let (got, cut) = faced_over(&slot(w, l), 0.1016);
+        let (got, cut) = faced_over(&slot(w, l), 0.0, 0.1016);
         assert!(!got.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. })), "{w} x {l}: {:?}", got.findings);
         assert!((cut - whole).abs() < 0.01 * whole, "{w} x {l}: {cut} in, {whole} with none");
     }

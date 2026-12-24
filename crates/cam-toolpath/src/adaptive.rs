@@ -129,6 +129,9 @@ pub struct Piece {
     /// region, a part of this piece), which the first front grows from in place of the helix's
     /// disk. `centre` is then where it comes down and `helix` is 0. `None`: entered by the helix.
     pub seed: Option<Vec<Region2>>,
+    /// The other air in this piece, which its fronts did not grow from ([`from_one_side`]): the
+    /// tool cuts nothing with its center there.
+    pub open: Vec<Region2>,
     /// Cut in blended passes ([`FrontStyle::Blend`]): the passes end where the floor beside them
     /// is cut already, so the links back to the next pass's start run through that cut floor
     /// with a longer reach than a lift's ([`STAY_DOWN_DIAMETERS`]).
@@ -681,6 +684,7 @@ fn banded<K: Regions>(
         closed_by: 0,
         ridge: None,
         seed: zp.seed,
+        open: Vec::new(),
         blended: true,
         not_blended: None,
     }))
@@ -892,7 +896,9 @@ fn from_one_side<K: Regions>(kernel: &K, planned: Piece, r: f64, ae: f64, radii:
     let sound = |p: &Piece| p.unreached.is_none() && p.fronts.iter().all(|f| f.post.is_none());
     let one =
         match piece_plan_whole(kernel, planned.region.clone(), r, ae, radii, FrontStyle::Sharp, stop, &|_| {}, Some(std::slice::from_ref(widest))) {
-            Ok(p) if p.seed.is_some() && (sound(&p) || !sound(&planned)) => p,
+            Ok(p) if p.seed.is_some() && (sound(&p) || !sound(&planned)) => {
+                Piece { open: seed.iter().filter(|s| !std::ptr::eq(*s, widest)).cloned().collect(), ..p }
+            }
             Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(planned),
             Err(e) => return Err(e),
         };
@@ -1413,6 +1419,7 @@ fn with_channels<K: Regions>(
         closed_by: p.closed_by,
         ridge: None,
         seed: p.seed,
+        open: Vec::new(),
         blended: false,
         not_blended: p.not_blended,
     }))
@@ -1927,6 +1934,7 @@ fn piece_plan_rounding<K: Regions>(
             closed_by: 0,
             ridge: None,
             seed,
+            open: Vec::new(),
             blended: true,
             not_blended: None,
         });
@@ -2307,6 +2315,7 @@ fn piece_plan_rounding<K: Regions>(
                 closed_by,
                 ridge: None,
                 seed,
+                open: Vec::new(),
                 blended: false,
                 not_blended,
             });
@@ -4457,7 +4466,7 @@ fn cut_plan_spread<K: Regions>(
     stop: Stop,
     spread: Option<Spread<'_>>,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    let worked = worked_out(kernel, plan, material, cutter.radius, ae, stop, spread)?;
+    let worked = worked_out(kernel, plan, material, cutter, ae, stop, spread)?;
     cut_worked(kernel, &worked, cutter, passes, levels, ae, feeds, stop)
 }
 
@@ -4483,13 +4492,26 @@ fn worked_out<K: Regions>(
     kernel: &K,
     plan: Plan,
     material: &[Region2],
-    r: f64,
+    cutter: Cutter,
     ae: f64,
     stop: Stop,
     spread: Option<Spread<'_>>,
 ) -> Result<Worked, ToolpathError> {
+    let r = cutter.radius;
     let t = slow_start();
     let pieces = &plan.pieces;
+    // No stock stands in the air the fronts did not grow from either.
+    let open: Vec<Region2> = pieces.iter().flat_map(|p| p.open.iter().cloned()).collect();
+    let less = if open.is_empty() {
+        None
+    } else {
+        match grow(kernel, &open, r, stop).and_then(|g| cut(kernel, material, &g)) {
+            Ok(less) => Some(less),
+            Err(ToolpathError::Kernel(_)) => None,
+            Err(e) => return Err(e),
+        }
+    };
+    let material = less.as_deref().unwrap_or(material);
     // One piece: its fronts are measured at once instead (several pieces already fill the threads).
     let fronts_at_once = if pieces.len() == 1 { spread } else { None };
     let mut measured = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
@@ -4500,7 +4522,7 @@ fn worked_out<K: Regions>(
     .collect::<Result<Vec<_>, _>>()?;
     slow_end(t, "clearing: measuring the load");
     let t = slow_start();
-    let orders = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
+    let mut orders = spread_jobs(pieces.len(), spread, &|i| match pieces.get(i) {
         Some(p) => pass_order(kernel, p, r, stop),
         None => Err(ToolpathError::NoGeometry),
     })
@@ -4513,10 +4535,93 @@ fn worked_out<K: Regions>(
     }
     slow_end(t, "clearing: measuring the load where stock stands");
     let t = slow_start();
+    for ((piece, samples), (steps, _)) in pieces.iter().zip(&measured).zip(&mut orders) {
+        leave_out_idle(kernel, piece, samples, steps, cutter, stop)?;
+    }
+    slow_end(t, "clearing: passes that cut nothing");
+    let t = slow_start();
     let found = grouped(findings_of(kernel, material, &plan, &measured, r, ae, 0.0, stop)?);
     slow_end(t, "clearing: notes on the load");
     Ok(Worked { plan, material: material.to_vec(), measured, orders, found })
 }
+
+/// Takes the passes that cut nothing out of `steps`. The fronts go on until the tool's center has
+/// been everywhere, but the tool reaches its radius ahead of it: where they close in on a middle, or
+/// on a hole cut before, the last radius of them ran round over floor already cut (nearly half the
+/// inches of George's part 9 touched no metal, 2026-12-24). `samples` ([`measure`]) say which may;
+/// each is left out only where nothing of the piece's own floor that the fronts before it leave,
+/// less the air it is entered by, is within the tool's reach: never on the stock's word, which only
+/// sets feeds ([`clear_level`]). A bull nose or a ball cuts the floor flat only within [`floor_reach`]
+/// of its center, so its rounds go on as much farther. One the kernel can't tell of is cut.
+fn leave_out_idle<K: Regions>(
+    kernel: &K,
+    piece: &Piece,
+    samples: &[Sample],
+    steps: &mut Vec<Step>,
+    cutter: Cutter,
+    stop: Stop,
+) -> Result<(), ToolpathError> {
+    let (r, reach) = (cutter.radius, floor_reach(cutter.radius, cutter.corner));
+    if piece.blended {
+        return Ok(());
+    }
+    // The most of the tool in the stock along each pass.
+    let mut most: std::collections::HashMap<(usize, usize), f64> = std::collections::HashMap::new();
+    for s in samples {
+        let m = most.entry((s.front, s.chain)).or_insert(0.0);
+        *m = m.max(s.angle);
+    }
+    // What of the stock stands before a front, by the front: its passes come one after another.
+    let mut standing: Option<(usize, Option<Vec<Region2>>)> = None;
+    let mut kept = Vec::with_capacity(steps.len());
+    for step in steps.iter() {
+        stop.check()?;
+        let light = !step.stands && most.get(&(step.k, step.c)).is_some_and(|m| *m <= IDLE_ANGLE);
+        let chain = piece.fronts.get(step.k).and_then(|f| f.chains.get(step.c));
+        let (true, Some(chain)) = (light, chain) else {
+            kept.push(*step);
+            continue;
+        };
+        if standing.as_ref().is_none_or(|(k, _)| *k != step.k) {
+            let before = match step.k.checked_sub(1).and_then(|k| piece.fronts.get(k)) {
+                Some(f) => f.region.clone(),
+                None => piece.first_swept(),
+            };
+            let near = (|| {
+                let mut left = cut(kernel, &grow(kernel, std::slice::from_ref(&piece.region), reach, stop)?, &grow(kernel, &before, reach, stop)?)?;
+                if !piece.open.is_empty() && !left.is_empty() {
+                    left = cut(kernel, &left, &grow(kernel, &piece.open, r, stop)?)?;
+                }
+                let left: Vec<Region2> = left.into_iter().filter(|g| area_of(g) > POST_LEAST).collect();
+                if left.is_empty() { Ok(left) } else { grow(kernel, &left, r, stop) }
+            })();
+            let near = match near {
+                Ok(near) => Some(near),
+                Err(ToolpathError::Kernel(_)) => None,
+                Err(e) => return Err(e),
+            };
+            standing = Some((step.k, near));
+        }
+        let idle = match standing.as_ref().and_then(|(_, near)| near.as_ref()) {
+            None => false,
+            Some(near) if near.is_empty() => true,
+            Some(near) => match crate::clip::runs(kernel, &chain.segs, chain.closed, &[(String::new(), near.clone())], stop) {
+                Ok(runs) => runs.iter().all(|run| run.dropped.is_none()),
+                Err(ToolpathError::Kernel(_)) => false,
+                Err(e) => return Err(e),
+            },
+        };
+        if !idle {
+            kept.push(*step);
+        }
+    }
+    *steps = kept;
+    Ok(())
+}
+
+/// The most of the tool (radians) a pass may have in the stock where it is sampled and still be one
+/// [`leave_out_idle`] looks at.
+const IDLE_ANGLE: f64 = 0.05;
 
 /// The moves of a worked-out plan at `levels`, from the top down, and its findings at the lowest.
 #[allow(clippy::too_many_arguments)]
@@ -5213,7 +5318,7 @@ pub fn clear_level_kept<K: Regions>(
             }
         };
         progress(PLAN_SHARE);
-        worked_out(kernel, plan, material.unwrap_or(&floor), r, ae, stop, spread)
+        worked_out(kernel, plan, material.unwrap_or(&floor), cutter, ae, stop, spread)
     };
     let worked = match area {
         Area::ToolCentre(t) => kept.passes.get(
