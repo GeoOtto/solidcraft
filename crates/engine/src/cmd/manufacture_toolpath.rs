@@ -1576,13 +1576,16 @@ fn section_clearance(b: &ModelBody) -> f64 {
 ///
 /// Past 1e-4, never over the body's own tolerance. Never over half the way to a flat face either:
 /// the kernel takes a flat face that near the plane for the section, so a floor would be read as
-/// part standing over it.
+/// part standing over it. And none within the body's tolerance of a flat face: there the section is
+/// refused for that face's edges, not for loose ones, and joined up it takes the face in too, a
+/// floor or a counterbore read as solid (Fusion comparison part 9, 2026-12-24).
 fn section_joins(frame: &Frame, b: &ModelBody, z: f64) -> impl Iterator<Item = f64> {
     let flat = (0..b.body.face_count()).filter_map(|f| match solidcraft_kernel::face_surface(&b.body, f) {
         Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-6 => Some((frame.height(point) - z).abs()),
         _ => None,
     });
-    let most = (flat.fold(f64::INFINITY, f64::min) / 2.0).min(b.body.tolerance().max(1e-4));
+    let near = flat.fold(f64::INFINITY, f64::min);
+    let most = if near <= b.body.tolerance() { 0.0 } else { (near / 2.0).min(b.body.tolerance().max(1e-4)) };
     [1e-4, 1e-3, 1e-2].into_iter().filter(move |join| *join <= most)
 }
 
@@ -3669,7 +3672,10 @@ fn strategy_toolpath(
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
                 bore_starts(s, st, setup, oi, frame, &mut geometry);
             }
-            let (others, not_kept) = other_parts(st, setup, frame, strategy, &used);
+            let (others, mut not_kept) = other_parts(st, setup, frame, strategy, &used);
+            // One red line a body: the picks' own reading may have named it already.
+            let body = |f: &Finding| if let FindingKind::PartNotKept { body, .. } = &f.kind { Some(body.clone()) } else { None };
+            not_kept.retain(|f| !left.iter().any(|p| body(p).is_some() && body(p) == body(f)));
             used.extend(others.iter().map(|o| o.name.clone()));
             geometry.other_parts = others;
             // A named thread gives the sizes the operation leaves blank.
