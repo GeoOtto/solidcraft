@@ -391,6 +391,25 @@ pub(crate) fn snap(ei: usize, nodes: &mut Nodes, add: &[(f64, Vec3)]) -> Result<
     Ok(())
 }
 
+/// Leaves the inner nodes `drop` (by index) out of an edge's `nodes`: its end nodes are its
+/// vertices, and stay.
+pub(crate) fn drop_nodes(nodes: &mut Nodes, drop: &std::collections::BTreeSet<usize>) {
+    let last = nodes.points.len().min(nodes.params.len()).saturating_sub(1);
+    let kept = |k: usize| k == 0 || k >= last || !drop.contains(&k);
+    let gone: Vec<f64> = nodes.params.iter().enumerate().filter(|(k, _)| !kept(*k)).map(|(_, t)| *t).collect();
+    let mut k = 0;
+    nodes.points.retain(|_| {
+        k += 1;
+        kept(k - 1)
+    });
+    let mut k = 0;
+    nodes.params.retain(|_| {
+        k += 1;
+        kept(k - 1)
+    });
+    nodes.snapped.retain(|t| !gone.contains(t));
+}
+
 /// Angle (radians) between two directions; zero when either is empty.
 pub(crate) fn turn(a: Vec3, b: Vec3) -> f64 {
     let (la, lb) = (a.len(), b.len());

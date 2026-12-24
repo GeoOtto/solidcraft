@@ -138,7 +138,7 @@ fn a_mazak_name_fits_its_sixteen_characters() {
     assert_eq!(short("00STD-4800-0004_OP110-1AR12"), "P004_OP110-1AR12");
     assert_eq!(control_name(&own("102936-1007-0010_OP50-1AR1"), MAZAK, Some(2)), "P010_OP50-1AR1.2");
     assert_eq!(short("A/B C_OP50-1A"), "A-B-C_OP50-1A");
-    for part in ["102936-1007-0010", "0.0.0.0.0.0.0.0", "7501-201.a", "----------------", "é é é é é é é é é"] {
+    for part in ["102936-1007-0010", "0.0.0.0.0.0.0.0", "1234-501.a", "----------------", "é é é é é é é é é"] {
         for ending in ["OP50-1A", "OP50-1AR1", "OP110-12BR12"] {
             let n = short(&format!("{part}_{ending}"));
             assert!(n.len() <= MAZAK_NAME_LEN && !n.starts_with(['0', '.']), "{n}");

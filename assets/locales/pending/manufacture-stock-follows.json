@@ -1,0 +1,66 @@
+{
+  "en": {
+    "ui.cam.setup_not_followed": "{count} toolpath(s) kept their old numbers. Check each one and save it again.",
+    "ui.cam.setup_part_past_stock": "The part sticks out of the stock by {by}.",
+    "ui.cam.setup_stock_behind": "The stock is {has}, the part now wants {wants}.",
+    "ui.cam.setup_stock_behind_why": "The stock is {has}, the part now wants {wants}: {why}",
+    "ui.cam.setup_stock_caught_up": "Stock sized again to the part: {from} to {to}",
+    "ui.cam.setup_zero_off": "Zero is {by} off what it was picked from. Edit the setup and click \"{button}\"."
+  },
+  "de": {
+    "ui.cam.setup_not_followed": "{count} Werkzeugweg(e) haben ihre alten Zahlen behalten. Prüfen Sie jeden und speichern Sie ihn neu.",
+    "ui.cam.setup_part_past_stock": "Das Teil ragt um {by} aus dem Rohteil heraus.",
+    "ui.cam.setup_stock_behind": "Das Rohteil ist {has}, das Teil braucht jetzt {wants}.",
+    "ui.cam.setup_stock_behind_why": "Das Rohteil ist {has}, das Teil braucht jetzt {wants}: {why}",
+    "ui.cam.setup_stock_caught_up": "Rohteil wieder an das Teil angepasst: {from} auf {to}",
+    "ui.cam.setup_zero_off": "Der Nullpunkt liegt {by} neben dem, wovon er gewählt wurde. Bearbeiten Sie die Aufspannung und klicken Sie auf „{button}“."
+  },
+  "ja": {
+    "ui.cam.setup_not_followed": "{count} 個のツールパスは以前の数値のままです。それぞれ確認して保存し直してください。",
+    "ui.cam.setup_part_past_stock": "部品が素材から {by} はみ出しています。",
+    "ui.cam.setup_stock_behind": "素材は {has} ですが、部品には {wants} が必要です。",
+    "ui.cam.setup_stock_behind_why": "素材は {has} ですが、部品には {wants} が必要です: {why}",
+    "ui.cam.setup_stock_caught_up": "素材を部品に合わせて変更しました: {from} から {to}",
+    "ui.cam.setup_zero_off": "原点が選択した位置から {by} ずれています。段取りを編集して「{button}」をクリックしてください。"
+  },
+  "zh": {
+    "ui.cam.setup_not_followed": "{count} 条刀路保留了旧数值。请逐条检查并重新保存。",
+    "ui.cam.setup_part_past_stock": "零件超出毛坯 {by}。",
+    "ui.cam.setup_stock_behind": "毛坯为 {has}，零件现在需要 {wants}。",
+    "ui.cam.setup_stock_behind_why": "毛坯为 {has}，零件现在需要 {wants}：{why}",
+    "ui.cam.setup_stock_caught_up": "毛坯已按零件重新定尺寸：{from} 改为 {to}",
+    "ui.cam.setup_zero_off": "零点偏离其拾取位置 {by}。请编辑装夹并点击“{button}”。"
+  },
+  "ko": {
+    "ui.cam.setup_not_followed": "툴패스 {count}개가 이전 값을 그대로 유지했습니다. 하나씩 확인하고 다시 저장하세요.",
+    "ui.cam.setup_part_past_stock": "부품이 소재 밖으로 {by} 나와 있습니다.",
+    "ui.cam.setup_stock_behind": "소재는 {has}이지만 부품에는 이제 {wants}이(가) 필요합니다.",
+    "ui.cam.setup_stock_behind_why": "소재는 {has}이지만 부품에는 이제 {wants}이(가) 필요합니다: {why}",
+    "ui.cam.setup_stock_caught_up": "소재 크기를 부품에 다시 맞췄습니다: {from}에서 {to}(으)로",
+    "ui.cam.setup_zero_off": "원점이 선택한 위치에서 {by} 벗어났습니다. 셋업을 편집하고 \"{button}\"을(를) 클릭하세요."
+  },
+  "vi": {
+    "ui.cam.setup_not_followed": "{count} đường chạy dao vẫn giữ số cũ. Hãy kiểm tra từng đường và lưu lại.",
+    "ui.cam.setup_part_past_stock": "Chi tiết nhô ra khỏi phôi {by}.",
+    "ui.cam.setup_stock_behind": "Phôi là {has}, chi tiết hiện cần {wants}.",
+    "ui.cam.setup_stock_behind_why": "Phôi là {has}, chi tiết hiện cần {wants}: {why}",
+    "ui.cam.setup_stock_caught_up": "Đã chỉnh lại phôi theo chi tiết: từ {from} thành {to}",
+    "ui.cam.setup_zero_off": "Điểm không lệch {by} so với chỗ đã chọn. Hãy sửa lần gá và bấm \"{button}\"."
+  },
+  "ar": {
+    "ui.cam.setup_not_followed": "احتفظ {count} من مسارات الأداة بأرقامها القديمة. افحص كل مسار واحفظه من جديد.",
+    "ui.cam.setup_part_past_stock": "تبرز القطعة خارج الخام بمقدار {by}.",
+    "ui.cam.setup_stock_behind": "مقاس الخام {has}، والقطعة تحتاج الآن إلى {wants}.",
+    "ui.cam.setup_stock_behind_why": "مقاس الخام {has}، والقطعة تحتاج الآن إلى {wants}: {why}",
+    "ui.cam.setup_stock_caught_up": "أُعيد ضبط مقاس الخام على القطعة: من {from} إلى {to}",
+    "ui.cam.setup_zero_off": "يبعد الصفر {by} عن الموضع الذي اختير منه. عدّل التثبيت وانقر على \"{button}\"."
+  },
+  "he": {
+    "ui.cam.setup_not_followed": "{count} מסלולי כלי שמרו על המספרים הישנים. בדקו כל אחד ושמרו אותו שוב.",
+    "ui.cam.setup_part_past_stock": "החלק בולט מחומר הגלם ב-{by}.",
+    "ui.cam.setup_stock_behind": "חומר הגלם הוא {has}, והחלק צריך כעת {wants}.",
+    "ui.cam.setup_stock_behind_why": "חומר הגלם הוא {has}, והחלק צריך כעת {wants}: {why}",
+    "ui.cam.setup_stock_caught_up": "חומר הגלם הותאם שוב לחלק: מ-{from} ל-{to}",
+    "ui.cam.setup_zero_off": "נקודת האפס סוטה ב-{by} ממה שממנו נבחרה. ערכו את ההתקנה ולחצו על \"{button}\"."
+  }
+}

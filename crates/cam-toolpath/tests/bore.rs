@@ -5,7 +5,7 @@
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Coolant, FindingKind, Move, MoveKind, Passes, Tool, ToolKind};
 use solidcraft_cam_toolpath::bore::{
-    BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, first_edge, orbit_ccw, passes_in, ring_edges, ring_engagement,
+    BoreComp, BoreHole, BoreSpec, LEAD_CLEARANCE, OVERLAP, bore, default_pitch, first_edge, orbit_ccw, passes_in, ring_edges, ring_engagement,
 };
 use solidcraft_cam_toolpath::bore_cone::{Cone, DEFAULT_CUSP, SPIRAL_TOLERANCE, cusp_pitch, swept_radius};
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
@@ -120,7 +120,7 @@ fn rings(moves: &[Move]) -> Vec<(f64, f64, f64, bool, usize)> {
 }
 
 fn run(holes: &[BoreHole], s: &BoreSpec, p: &Passes, tool: &Tool) -> (Vec<Move>, Vec<solidcraft_cam_model::Finding>) {
-    bore(holes, s, p, tool, &FEEDS, Stop::NEVER).expect("toolpath")
+    bore(holes, s, p, tool, &FEEDS, None, Stop::NEVER).expect("toolpath")
 }
 
 #[test]
@@ -242,14 +242,14 @@ fn what_is_skipped_and_what_is_refused() {
     // A drill, no depth, a zero pitch, no finishing pass: refused.
     let mut drill = mill(10.0);
     drill.kind = ToolKind::Drill;
-    assert!(bore(&[hole(20.0, None)], &spec(true), &passes(), &drill, &FEEDS, Stop::NEVER).is_err());
+    assert!(bore(&[hole(20.0, None)], &spec(true), &passes(), &drill, &FEEDS, None, Stop::NEVER).is_err());
     let mut flat = passes();
     flat.bottom = 0.0;
-    assert!(matches!(bore(&[hole(20.0, None)], &spec(true), &flat, &mill(10.0), &FEEDS, Stop::NEVER), Err(ToolpathError::Parameter { .. })));
+    assert!(matches!(bore(&[hole(20.0, None)], &spec(true), &flat, &mill(10.0), &FEEDS, None, Stop::NEVER), Err(ToolpathError::Parameter { .. })));
     for s in [BoreSpec { pitch: Some(0.0), ..spec(true) }, BoreSpec { finishing_passes: 0, ..spec(true) }] {
-        assert!(bore(&[hole(20.0, None)], &s, &passes(), &mill(10.0), &FEEDS, Stop::NEVER).is_err());
+        assert!(bore(&[hole(20.0, None)], &s, &passes(), &mill(10.0), &FEEDS, None, Stop::NEVER).is_err());
     }
-    assert!(matches!(bore(&[], &spec(true), &passes(), &mill(10.0), &FEEDS, Stop::NEVER), Err(ToolpathError::NoGeometry)));
+    assert!(matches!(bore(&[], &spec(true), &passes(), &mill(10.0), &FEEDS, None, Stop::NEVER), Err(ToolpathError::NoGeometry)));
 }
 
 #[test]
@@ -257,9 +257,9 @@ fn hostile_values_never_panic() {
     for x in [f64::NAN, f64::INFINITY, -1.0, 0.0, 1e300, 1e-300] {
         let mut p = passes();
         (p.top, p.stepover, p.lead_radius, p.radial_stock_to_leave) = (x, x, x, x);
-        let _ = bore(&[hole(x, Some(x))], &BoreSpec { pitch: Some(x), ..spec(true) }, &p, &mill(x), &FEEDS, Stop::NEVER);
-        let _ = bore(&[hole(20.0, Some(x))], &spec(false), &passes(), &mill(10.0), &FEEDS, Stop::NEVER);
-        let _ = bore(&[hole(20.0, None)], &BoreSpec { pitch: Some(1e-9), ..spec(true) }, &passes(), &mill(10.0), &FEEDS, Stop::NEVER);
+        let _ = bore(&[hole(x, Some(x))], &BoreSpec { pitch: Some(x), ..spec(true) }, &p, &mill(x), &FEEDS, None, Stop::NEVER);
+        let _ = bore(&[hole(20.0, Some(x))], &spec(false), &passes(), &mill(10.0), &FEEDS, None, Stop::NEVER);
+        let _ = bore(&[hole(20.0, None)], &BoreSpec { pitch: Some(1e-9), ..spec(true) }, &passes(), &mill(10.0), &FEEDS, None, Stop::NEVER);
     }
 }
 
@@ -287,7 +287,7 @@ fn a_ring_wider_than_the_tool_takes_is_cut_and_named() {
     // Outside, round a boss from an outline of 12 to an edge of 9, orbit 14: metal within 12 while 196 + 25 - 140 cos(phi) < 144, cos(phi) > 0.55.
     assert!((ring_engagement(false, 14.0, 5.0, Some(12.0)) - 0.55f64.det_acos()).abs() < 1e-12);
     for bad in [0.0, -1.0, f64::NAN] {
-        let got = bore(&[hole(30.0, None)], &BoreSpec { ae_limit: Some(bad), ..spec(true) }, &passes(), &mill(10.0), &FEEDS, Stop::NEVER);
+        let got = bore(&[hole(30.0, None)], &BoreSpec { ae_limit: Some(bad), ..spec(true) }, &passes(), &mill(10.0), &FEEDS, None, Stop::NEVER);
         assert!(matches!(got, Err(ToolpathError::Parameter { .. })), "{bad}");
     }
 }
@@ -495,15 +495,15 @@ fn a_number_of_passes_counts_in_from_the_wall_and_names_the_core_it_leaves() {
     let radii: Vec<f64> = rings(&moves).iter().map(|r| r.0).collect();
     assert!(radii.len() == 2 && (radii[0] - 9.5).abs() < 1e-9 && (radii[1] - 10.0).abs() < 1e-9, "{radii:?}");
     // None at all is refused; a boss is cleared whole and says so; hostile counts end.
-    assert!(bore(&[hole(30.0, None)], &count(0), &passes(), &mill(10.0), &FEEDS, Stop::NEVER).is_err());
+    assert!(bore(&[hole(30.0, None)], &count(0), &passes(), &mill(10.0), &FEEDS, None, Stop::NEVER).is_err());
     let boss = BoreSpec { internal: false, ..count(1) };
     let (moves, findings) = run(&[hole(20.0, Some(30.0))], &boss, &passes(), &mill(10.0));
     assert_eq!((rings(&moves).len(), findings.len()), (2, 2), "{findings:?}");
     for x in [f64::NAN, f64::INFINITY, -1.0, 0.0, 1e300, 1e-300] {
         let mut p = passes();
         p.stepover = x;
-        let _ = bore(&[hole(30.0, Some(x))], &count(u32::MAX), &p, &mill(10.0), &FEEDS, Stop::NEVER);
-        let _ = bore(&[hole(x, None)], &count(u32::MAX), &passes(), &mill(10.0), &FEEDS, Stop::NEVER);
+        let _ = bore(&[hole(30.0, Some(x))], &count(u32::MAX), &p, &mill(10.0), &FEEDS, None, Stop::NEVER);
+        let _ = bore(&[hole(x, None)], &count(u32::MAX), &passes(), &mill(10.0), &FEEDS, None, Stop::NEVER);
         let _ = first_edge(x, x);
     }
 }
@@ -838,6 +838,137 @@ fn an_earlier_toolpath_reaches_a_bore_s_bottom_only_near_its_centre_and_as_deep(
     assert!(!reaches(&[], 5.0, at(0.0), 1.0));
 }
 
+/// Wear comp with lead arcs of the hole's own size, for a tool of diameter `d`.
+fn wear(d: f64, lead_radius: f64) -> solidcraft_cam_toolpath::comp::Comp {
+    let p = Passes { lead_radius, ..passes() };
+    solidcraft_cam_toolpath::comp::Comp::of(solidcraft_cam_model::Compensation::Wear, &p, d / 2.0).unwrap()
+}
+
+/// Every compensated stretch: its side, where the straight on starts and ends, the same off, and
+/// the moves between.
+type Span = (solidcraft_cam_model::CompSide, [[f64; 3]; 2], [[f64; 3]; 2], Vec<Move>);
+fn spans(moves: &[Move]) -> Vec<Span> {
+    let before = |i: usize| moves[..i].iter().rev().find(|m| !m.kind.is_marker()).unwrap().to;
+    solidcraft_cam_model::compensation_spans(moves)
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let within = moves[s.lead_in + 1..s.lead_out].iter().filter(|m| !m.kind.is_marker()).cloned().collect();
+            (s.side, [before(s.lead_in), moves[s.lead_in].to], [before(s.lead_out), moves[s.lead_out].to], within)
+        })
+        .collect()
+}
+
+fn flat_len([a, b]: [[f64; 3]; 2]) -> f64 {
+    assert!((a[2] - b[2]).abs() < 1e-12, "a sloped lead: {a:?} {b:?}");
+    ((a[0] - b[0]).det_powi(2) + (a[1] - b[1]).det_powi(2)).sqrt()
+}
+
+#[test]
+fn only_the_wall_ring_is_compensated_on_level_leads_and_an_arc_bigger_than_the_tool() {
+    use solidcraft_cam_model::CompSide;
+    // A 40 mm hole, a 10 mm mill, from solid, a spring pass: the wall ring's centre runs at 15.
+    // The arc is half that, 7.5, over the 5.1 a 5 mm radius tool needs.
+    for (climb, side) in [(true, CompSide::Left), (false, CompSide::Right)] {
+        let s = BoreSpec { climb, spring_pass: true, ..spec(true) };
+        let (moves, findings) =
+            bore(&[hole(40.0, None)], &s, &passes(), &mill(10.0), &FEEDS, Some(BoreComp::all(&wear(10.0, 0.0))), Stop::NEVER).unwrap();
+        assert!(!findings.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{findings:?}");
+        let found = spans(&moves);
+        assert_eq!(found.len(), 2, "the wall ring and its spring pass, each on its own leads");
+        for (at, on, off, within) in found {
+            assert_eq!(at, side);
+            assert!((flat_len(on) - 2.54).abs() < 1e-9 && (flat_len(off) - 2.54).abs() < 1e-9);
+            assert!((on[1][2] - 0.0).abs() < 1e-12 && (off[0][2] + 15.0).abs() < 1e-12);
+            // The straight starts inside what the ring opens, never past the tool's own orbit.
+            assert!(dist(on[0]) <= 15.0 && dist(off[1]) <= 15.0);
+            // The arc on, 30 half turns down, two flat, the arc off: whole turns only.
+            assert_eq!(within.len(), 34);
+            let mut from = on[1];
+            for (i, m) in within.iter().enumerate() {
+                let MoveKind::Arc { center, ccw, .. } = m.kind else { panic!("{m:?}") };
+                assert_eq!(ccw, climb);
+                let r = ((from[0] - center[0]).det_powi(2) + (from[1] - center[1]).det_powi(2)).sqrt();
+                let lead = i == 0 || i == 33;
+                assert!((r - if lead { 7.5 } else { 15.0 }).abs() < 1e-9, "{i}: {r}");
+                assert!(!lead || (m.to[2] - from[2]).abs() < 1e-12, "a level lead arc");
+                from = m.to;
+            }
+        }
+        // Without its markers it is the bore Computer cuts: the same rings, to the same depth.
+        let (plain, _) = run(&[hole(40.0, None)], &s, &passes(), &mill(10.0));
+        let wall = |m: &[Move]| rings(m).into_iter().filter(|r| (r.0 - 15.0).abs() < 1e-9).map(|r| (r.2, r.3, r.4)).collect::<Vec<_>>();
+        assert_eq!(wall(&moves), wall(&plain));
+    }
+}
+
+#[test]
+fn a_small_hole_is_entered_square_and_one_barely_bigger_than_the_tool_is_named() {
+    use solidcraft_cam_model::comp_notes;
+    let note = |f: &[solidcraft_cam_model::Finding]| {
+        f.iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, .. } => Some((text.clone(), f.at)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let cut = |d: f64, lead: f64| {
+        bore(&[hole(d, None)], &spec(true), &passes(), &mill(10.0), &FEEDS, Some(BoreComp::all(&wear(10.0, lead))), Stop::NEVER).unwrap()
+    };
+    // 16 mm: the centre runs at 3, inside the smallest arc for this tool, 5.1. Straight from it, 3.
+    let (moves, findings) = cut(16.0, 0.0);
+    let found = spans(&moves);
+    assert_eq!(found.len(), 1);
+    assert!((flat_len(found[0].1) - 3.0).abs() < 1e-9 && (flat_len(found[0].2) - 3.0).abs() < 1e-9);
+    assert!(dist(found[0].1[0]) < 1e-9 && dist(found[0].2[1]) < 1e-9, "from the centre and back to it");
+    assert_eq!(note(&findings), vec![(solidcraft_cam_toolpath::bore::SQUARE_LEAD.to_string(), [AT.x, AT.y, 0.0])]);
+    // 15 mm: the centre runs at 2.5, under the shortest straight (2.54): cut as Computer, named.
+    let (moves, findings) = cut(15.0, 0.0);
+    assert!(!moves.iter().any(|m| m.kind.is_marker() && matches!(m.kind, MoveKind::Compensation { .. })));
+    assert_eq!(note(&findings), vec![(comp_notes::NO_ROOM.to_string(), [AT.x, AT.y, 0.0])]);
+    assert_eq!(rings(&moves), rings(&run(&[hole(15.0, None)], &spec(true), &passes(), &mill(10.0)).0));
+    // The smallest arc for this tool, 5.1, and the 2.54 straight start inside the ring from a centre
+    // radius of (7.64^2 + 5.1^2) / (2 x 7.64) = 5.522: a 21.1 mm hole has the arc, a 21 mm one not.
+    // A lead radius asked for under the tool's is made that big: never one the control can't offset.
+    let lead_arc = |moves: &[Move]| {
+        let (_, on, _, within) = &spans(moves)[0];
+        let MoveKind::Arc { center, .. } = within[0].kind else { panic!("{:?}", within[0]) };
+        (flat_len(*on), ((on[1][0] - center[0]).det_powi(2) + (on[1][1] - center[1]).det_powi(2)).sqrt(), dist(on[0]))
+    };
+    for (d, lead) in [(21.1, 0.0), (21.1, 1.0), (30.0, 0.0), (40.0, 3.0)] {
+        let (moves, findings) = cut(d, lead);
+        let (straight, arc, start) = lead_arc(&moves);
+        assert!((straight - 2.54).abs() < 1e-9 && (arc - 5.1).abs() < 1e-9 && start <= d / 2.0 - 5.0, "{d}: {straight} {arc} {start}");
+        assert!(note(&findings).is_empty(), "{findings:?}");
+    }
+    let (moves, findings) = cut(21.0, 0.0);
+    assert!((flat_len(spans(&moves)[0].1) - 5.5).abs() < 1e-9 && note(&findings).len() == 1);
+    // Beside a core left standing there is no way to the middle.
+    let s = BoreSpec { radial_passes: Some(1), ..spec(true) };
+    let (moves, findings) =
+        bore(&[hole(60.0, None)], &s, &passes(), &mill(10.0), &FEEDS, Some(BoreComp::all(&wear(10.0, 0.0))), Stop::NEVER).unwrap();
+    assert!(spans(&moves).is_empty() && note(&findings).iter().any(|(t, _)| t == comp_notes::NO_ROOM), "{findings:?}");
+}
+
+#[test]
+fn a_compensated_boss_is_entered_from_outside_its_stock() {
+    // A 20 mm boss in 26 mm stock, a 10 mm mill: the wall ring's centre at 15, the leads clear of
+    // 13 + 5 = 18 by the clearance, on an arc over the tool's radius.
+    let (moves, findings) =
+        bore(&[hole(20.0, Some(26.0))], &spec(false), &passes(), &mill(10.0), &FEEDS, Some(BoreComp::all(&wear(10.0, 0.0))), Stop::NEVER).unwrap();
+    assert!(!findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == solidcraft_cam_model::comp_notes::NO_ROOM)));
+    let found = spans(&moves);
+    assert_eq!(found.len(), 1);
+    let (side, on, off, within) = &found[0];
+    assert_eq!(*side, solidcraft_cam_model::CompSide::Left);
+    assert!((flat_len(*on) - 2.54).abs() < 1e-9 && (flat_len(*off) - 2.54).abs() < 1e-9);
+    assert!(dist(on[0]) >= 18.0 + LEAD_CLEARANCE - 1e-9 && dist(off[1]) >= 18.0 + LEAD_CLEARANCE - 1e-9);
+    // Climb round a boss is clockwise, and no move goes inside the ring.
+    assert!(within.iter().skip(1).take(within.len() - 2).all(|m| matches!(m.kind, MoveKind::Arc { ccw: false, .. })));
+    assert!(within.iter().all(|m| dist(m.to) >= 15.0 - 1e-9));
+}
+
 /// A cone 10 mm across at height 0, its wall leaning `lean` degrees from upright, `depth` deep.
 fn cone(lean: f64, depth: f64) -> Cone {
     Cone { top_diameter: 10.0, bottom_diameter: 10.0 - 2.0 * depth * lean.to_radians().det_tan(), top: 0.0, bottom: -depth, reach: None }
@@ -952,6 +1083,34 @@ fn a_cone_is_cut_to_its_wall_and_never_past_it() {
     }
 }
 
+/// A cone beside a round hole in one compensated operation: the hole's wall ring is compensated,
+/// the cone is cut to the same moves as Computer's and named at its place, so the post and a probe
+/// that corrects the tool know.
+#[test]
+fn a_cone_is_never_compensated_beside_a_hole_that_is() {
+    use solidcraft_cam_model::{comp_left_off, comp_notes};
+    let c = cone_hole(cone(45.0, 2.0), Some(6.0));
+    let round = BoreHole { at: Vec2::new(AT.x + 60.0, AT.y), ..hole(20.0, None) };
+    let comp = wear(4.0, 0.0);
+    let cut = |holes: &[BoreHole], comp| bore(holes, &spec(true), &passes(), &ball(4.0), &FEEDS, comp, Stop::NEVER).unwrap();
+    let named = |found: &[solidcraft_cam_model::Finding]| -> Vec<[f64; 3]> {
+        found.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == comp_notes::CONE)).map(|f| f.at).collect()
+    };
+    let (_, found) = cut(&[c, round], None);
+    assert!(named(&found).is_empty() && !comp_left_off(&found), "{found:?}");
+    let (both, found) = cut(&[c, round], Some(BoreComp::all(&comp)));
+    assert_eq!(named(&found), [[AT.x, AT.y, passes().top]]);
+    assert!(comp_left_off(&found));
+    let on = spans(&both);
+    assert_eq!(on.len(), 1);
+    assert!((on[0].1[1][0] - round.at.x).abs() < 10.0, "{:?}", on[0].1);
+    let (alone, found) = cut(&[c], Some(BoreComp::all(&comp)));
+    assert_eq!((&alone, named(&found).len()), (&cut(&[c], None).0, 1));
+    // A cone the tool can't go down isn't cut, so nothing says how it was.
+    let (moves, found) = bore(&[c], &spec(true), &passes(), &ball(15.0), &FEEDS, Some(BoreComp::all(&wear(15.0, 0.0))), Stop::NEVER).unwrap();
+    assert!(moves.is_empty() && named(&found).is_empty() && !comp_left_off(&found), "{found:?}");
+}
+
 /// The default pitch on a 1/4 ball and a 45 degree wall: 2 sqrt(.001 (.25 - .001)) = .03156 in
 /// down the slope, .0223 in down Z.
 #[test]
@@ -1042,7 +1201,7 @@ fn a_cones_stock_is_left_square_and_hostile_cones_never_panic() {
             Cone { reach: Some((v, v)), ..c },
         ] {
             for s in [spec(true), BoreSpec { pitch: None, finishing_passes: 3, ..spec(true) }] {
-                let _ = bore(&[BoreHole { diameter: 10.0, ..cone_hole(bad, Some(v)) }], &s, &passes(), &ball(4.0), &FEEDS, Stop::NEVER);
+                let _ = bore(&[BoreHole { diameter: 10.0, ..cone_hole(bad, Some(v)) }], &s, &passes(), &ball(4.0), &FEEDS, None, Stop::NEVER);
             }
         }
     }

@@ -19,6 +19,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_kernel_api::{Region2, Seg2, Vec2, Vec3};
 
 use super::manufacture_toolpath::{self, format_geometry_ref};
+use super::manufacture_true_shape as true_shape;
 
 /// How far exported geometry may be from the design's and still be the same, mm (0.0005 in).
 pub(super) const MATCH_TOL: f64 = 0.0127;
@@ -314,12 +315,13 @@ fn side_from_moves(
     offset: f64,
 ) -> Result<Side, &'static str> {
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
-    let regions: Vec<_> = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges)
-        .map_err(|_| "its picked edges don't close into level loops")?
-        .loops
-        .into_iter()
-        .map(|(r, _, _)| r)
-        .collect();
+    let found =
+        manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges, true).map_err(|_| "its picked edges don't close into level loops")?;
+    // An edge whose loop doesn't close is a finding to a contour; here every loop must close.
+    if !found.findings.is_empty() {
+        return Err("its picked edges don't close into level loops");
+    }
+    let regions: Vec<_> = found.loops.into_iter().map(|(r, _, _)| r).collect();
     let mut loops = Vec::new();
     for region in regions {
         let length = region.outer.segs.iter().map(seg_length).sum::<Option<f64>>().ok_or("its loops hold curves this check can't measure yet")?;
@@ -403,7 +405,7 @@ fn match_hole(st: &ModelState, bodies: &[String], h: &PickHole) -> Option<(Strin
         let Some(b) = st.body(name) else { continue };
         let names = solidcraft_doc::naming::face_names(b);
         for f in 0..b.body.face_count() {
-            let Some(FaceSurface::Cylinder { origin, axis, radius }) = solidcraft_kernel::face_surface(&b.body, f) else { continue };
+            let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, f) else { continue };
             let axis = of(axis.vec());
             if dot(axis, h.axis).abs() < 1.0 - 1e-9 {
                 continue;
@@ -548,7 +550,17 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 }
             };
             defaults.push("leads");
-            Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: None }
+            Strategy::Contour2d {
+                edges,
+                passes,
+                side,
+                stepovers: 1,
+                finish_passes: 0,
+                finish_stepover: 0.0,
+                tabs: None,
+                entry: None,
+                open_chain: false,
+            }
         }
         RebuildKind::Pocket2d => {
             if r.faces.is_empty() {
@@ -613,7 +625,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                     None => gaps.push("the tap has no pitch, so its feed can't be checked".into()),
                 }
             }
-            Strategy::Drill { holes, cycle, chamfer: None, tip_through: false, break_through: 0.0 }
+            Strategy::Drill { holes, cycle, chamfer: None, tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None }
         }
     };
     finish(original, strategy, gaps, &defaults)
@@ -629,7 +641,7 @@ fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defau
         OperationKind::Positional { origin, x_axis, z_axis, .. } => {
             OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy }
         }
-        OperationKind::MultiAxis(_) => return Err("a multi-axis operation is not rebuilt yet".into()),
+        OperationKind::MultiAxis(_) => return Err("a multi-axis toolpath is not rebuilt yet".into()),
     };
     Ok(Rebuilt { kind, gaps })
 }
@@ -669,6 +681,8 @@ fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r:
         profile: EdgeProfile::Chamfer,
         cusp: DEFAULT_CHAMFER_CUSP,
         past_model: true,
+        // Edges that don't close are cut alone, never the whole loop they are on.
+        open_chain: open_ends(&r.edges) > 0,
     };
     finish(original, strategy, gaps, &defaults)
 }

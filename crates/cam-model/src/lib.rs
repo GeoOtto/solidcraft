@@ -42,17 +42,17 @@ pub use machine::{
 pub use manual::{BREAK_TOLERANCE_MAX, DWELL_MAX, DWELL_MIN, MANUAL_LINE_MAX, MANUAL_LINES_MAX, MANUAL_TEXT_MAX, ManualAction, ManualNc};
 pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack};
 pub use operation::{
-    Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, FeedsSource, HeavyBite,
-    HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel,
-    LockedToolpath, MAX_EDGE_BAND, MAX_TABS, MOST_FREE_FEED, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy,
-    SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width,
-    worked_out_free_feed,
+    Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile, Engrave, EngraveContent,
+    FeedField, FeedFrom, FeedsSource, FilledFeed, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare,
+    ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_EDGE_BAND, MAX_TABS, MOST_FREE_FEED, MultiAxisStrategy,
+    Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed,
+    ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width, worked_out_free_feed,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
 pub use probe::{
-    AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, Probe, ProbeAxis, ProbeCycle, ProbeKind, ProbeLeftOut, ProbePrint, ProbeUpdate,
-    angle_probe_not_first,
+    AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, DEFAULT_CORRECTION_LIMIT, DEFAULT_SIZE_TOLERANCE, Probe, ProbeAxis, ProbeCycle, ProbeKind,
+    ProbeLeftOut, ProbePrint, ProbeUpdate, angle_probe_not_first,
 };
 pub use setup::{OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};

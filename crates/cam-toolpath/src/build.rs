@@ -82,6 +82,12 @@ impl Path {
         }
     }
 
+    /// Forgets every move after the first `mark`.
+    pub fn back_to(&mut self, mark: usize) {
+        self.moves.truncate(mark);
+        self.pos = self.moves.last().map(|m| m.to);
+    }
+
     pub fn line(&mut self, to: Vec3, feed: f64) {
         let role = self.role;
         self.line_as(to, feed, role);

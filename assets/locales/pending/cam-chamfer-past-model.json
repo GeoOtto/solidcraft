@@ -1,8 +1,29 @@
 {
+  "ar": {
+    "ui.cam_op_chamfer_past_model": "شطفة مختارة من النموذج (عرضها {width}): يُقطع «العرض» زيادةً عليها، و0 يقطعها كما في النموذج."
+  },
+  "de": {
+    "ui.cam_op_chamfer_past_model": "Fase aus dem Modell gewählt ({width} breit): Breite wird zusätzlich dazu geschnitten, 0 schneidet sie wie im Modell."
+  },
   "en": {
     "ui.cam_op_chamfer_past_model": "Chamfer picked from the model ({width} wide): Width is cut past it, 0 cuts it as modeled."
   },
   "en-GB": {
     "ui.cam_op_chamfer_past_model": "Chamfer picked from the model ({width} wide): Width is cut past it, 0 cuts it as modelled."
+  },
+  "he": {
+    "ui.cam_op_chamfer_past_model": "פאזה שנבחרה מהמודל (ברוחב {width}): הרוחב נחתך מעבר לה, ו-0 חותך אותה כמו במודל."
+  },
+  "ja": {
+    "ui.cam_op_chamfer_past_model": "モデルの面取りを選択しました (幅 {width})。幅はそこからの追加量です。0 ならモデルどおりに切削します。"
+  },
+  "ko": {
+    "ui.cam_op_chamfer_past_model": "모델의 모따기를 선택했습니다(폭 {width}). 폭은 그보다 더 깎는 양이며, 0이면 모델대로 깎습니다."
+  },
+  "vi": {
+    "ui.cam_op_chamfer_past_model": "Vát mép chọn từ mô hình (rộng {width}): Bề rộng là phần cắt thêm ngoài nó, 0 thì cắt đúng như mô hình."
+  },
+  "zh": {
+    "ui.cam_op_chamfer_past_model": "倒角选自模型（宽 {width}）：“宽度”是在其基础上多切的量，0 表示按模型切削。"
   }
 }

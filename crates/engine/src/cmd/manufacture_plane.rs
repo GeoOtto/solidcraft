@@ -17,6 +17,7 @@ use solidcraft_kernel_api::Vec3;
 
 use super::CommandSpec;
 use super::manufacture_toolpath::{Frame, RefKind, locate};
+use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture_plane::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -129,10 +130,23 @@ pub enum FaceLevel {
 pub fn face_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> FaceLevel {
     let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return FaceLevel::Other };
     let Some(f) = frame_of(su, plane) else { return FaceLevel::Other };
-    match solidcraft_kernel::face_surface(&b.body, face) {
+    match true_shape::face_surface(&b.body, face) {
         Some(FaceSurface::Plane { normal, .. }) if dot(arr(normal.vec()), f.z) > 1.0 - LEVEL => FaceLevel::Facing,
         Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), f.z).abs() > 1.0 - LEVEL => FaceLevel::Along,
         _ => FaceLevel::Other,
+    }
+}
+
+/// How far (radians, 0 to pi) the outward normal of flat face `face` of `body` is from `plane`'s
+/// tool axis (in `setup`; `None` = its WCS): 0 for a floor the tool looks straight down on, pi
+/// for a face underneath. `None` when the face is not flat or can't be read. For telling a person
+/// why a click was not taken.
+pub fn face_tilt(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<f64> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    match true_shape::face_surface(&b.body, face)? {
+        FaceSurface::Plane { normal, .. } => Some(dot(arr(normal.vec()), f.z).clamp(-1.0, 1.0).det_acos()),
+        _ => None,
     }
 }
 
@@ -159,7 +173,7 @@ pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
     let mut out = faces.to_vec();
     let mut pieces = None;
     for f in faces {
-        if matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Plane { .. })) {
+        if matches!(true_shape::face_surface(&b.body, *f), Some(FaceSurface::Plane { .. })) {
             continue;
         }
         let all = pieces.get_or_insert_with(|| b.face_pieces());
@@ -177,7 +191,7 @@ pub fn whole_round_faces(b: &ModelBody, faces: &[usize]) -> Vec<usize> {
 /// but is flat (an imported part's flat side kept as a spline: Bill, 2026-12-16, a closed slot's
 /// straight wall on 2-10865 picked nothing) by the kernel's own flatness test and normal.
 pub fn flat_wall(body: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> bool {
-    match solidcraft_kernel::face_surface(body, face) {
+    match true_shape::face_surface(body, face) {
         Some(FaceSurface::Plane { normal, .. }) => dot(arr(normal.vec()), z).abs() < WALL_LEAN,
         Some(_) => false,
         None => match body.face_plane_normal(face) {
@@ -192,7 +206,7 @@ pub fn flat_wall(body: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> bo
 pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> bool {
     let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return false };
     let Some(f) = frame_of(su, plane) else { return false };
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let Some((_, pts)) = all.get(edge) else { return false };
     let heights: Vec<f64> = pts.iter().map(|p| f.point_in(arr(*p))[2]).collect();
     match heights.first() {
@@ -206,7 +220,7 @@ pub fn edge_is_level(st: &ModelState, s: &Session, setup: &str, plane: Option<&P
 /// to the plane; else the edge alone. Alt-click asks for the edge alone and skips this.
 pub fn edge_loop(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Vec<usize> {
     let Some(b) = st.body(body) else { return vec![edge] };
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let Some((faces, _)) = all.get(edge) else { return vec![edge] };
     let mut faces: Vec<usize> = faces.iter().map(|f| *f as usize).collect();
     faces.sort_by_key(|f| face_level(st, s, setup, plane, body, *f) != FaceLevel::Facing);
@@ -219,6 +233,438 @@ pub fn edge_loop(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane
         }
     }
     vec![edge]
+}
+
+/// How far (radians) one edge's direction may turn into the next's at the point they share and
+/// still be one smooth chain: half a degree. A modelled round or a tangent line runs on within
+/// the kernel's tolerance; a corner turns much further.
+pub const CHAIN_TANGENT: f64 = 0.5 * std::f64::consts::PI / 180.0;
+
+/// Edge ends this close (mm) are one vertex.
+const JOIN_MM: f64 = 1e-5;
+
+/// The most edges one click's chain takes (Verify Vera on the selection plan): a hostile model
+/// can't walk for ever. A chain that reaches it ends there, marked [`Chain::capped`].
+pub const CHAIN_CAP: usize = 4096;
+
+/// One edge's two ends for walking a chain: where each end is, and the direction the edge leaves
+/// that end in (along the edge, away from the end; not of unit length).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChainEnds {
+    /// The start's and the end's points.
+    pub at: [[f64; 3]; 2],
+    /// The direction leaving the start, and leaving the end (back along the edge).
+    pub out: [[f64; 3]; 2],
+    /// Which side of the edge, walked start to end, the metal under its wall lies: `1` left, `-1` right (seen
+    /// down the tool axis); `None` when not asked (a trace) or it can't be read. A level chain
+    /// keeps the clicked edge's side, so the tool stays on one side all along it.
+    pub side: Option<i8>,
+}
+
+/// One click's chain of edges ([`walk_chain`], [`edge_chain`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Chain {
+    /// The edges in order along the chain.
+    pub edges: Vec<usize>,
+    /// For each edge, whether the chain runs along it from its end to its start.
+    pub reversed: Vec<bool>,
+    /// Whether the chain comes back round to where it began (a loop: whole-loop meaning).
+    pub closed: bool,
+    /// Whether the walk stopped at [`CHAIN_CAP`] edges.
+    pub capped: bool,
+}
+
+impl Chain {
+    /// A chain of edge `e` alone, run start to end.
+    #[must_use]
+    pub fn one(e: usize) -> Chain {
+        Chain { edges: vec![e], reversed: vec![false], closed: false, capped: false }
+    }
+}
+
+/// Edge `e`'s [`ChainEnds`], from its exact curve's derivative at its ends; from its first and
+/// last two points when the kernel holds no tangent (a traced intersection curve). `side` is
+/// left `None`.
+fn chain_ends(q: &solidcraft_kernel::query::Query<'_>, pts: Option<&Vec<Vec3>>, e: usize) -> Option<ChainEnds> {
+    let exact = q.edge_interval(e).and_then(|[t0, t1]| Some((q.edge_at(e, t0)?, q.edge_at(e, t1)?)));
+    if let Some(((p0, d0), (p1, d1))) = exact
+        && unit(arr(d0), TINY).is_some()
+        && unit(arr(d1), TINY).is_some()
+    {
+        return Some(ChainEnds { at: [arr(p0), arr(p1)], out: [arr(d0), scale(arr(d1), -1.0)], side: None });
+    }
+    let pts = pts?;
+    let (a, b) = (arr(*pts.first()?), arr(*pts.get(1)?));
+    let (z, y) = (arr(*pts.last()?), arr(*pts.get(pts.len().checked_sub(2)?)?));
+    Some(ChainEnds { at: [a, z], out: [sub(b, a), sub(y, z)], side: None })
+}
+
+/// Which side of edge `e`, walked start to end, its wall stands, seen down `f`'s tool axis
+/// ([`ChainEnds::side`]): the wall is the face beside it whose normal (out of the metal, at the
+/// edge's middle) leans furthest off the axis; the metal lies opposite that normal. `None`
+/// when the middle, its direction or a face's normal can't be read, or the wall is flat.
+fn wall_side(q: &solidcraft_kernel::query::Query<'_>, e: usize, f: &Frame) -> Option<i8> {
+    let [t0, t1] = q.edge_interval(e)?;
+    let (p, d) = q.edge_at(e, 0.5 * (t0 + t1))?;
+    let mut faces = q.edge_faces(e);
+    faces.dedup();
+    let wall = faces
+        .into_iter()
+        .filter_map(|fc| {
+            let n = q.face_normal(fc, q.face_uv(fc, p, 1e-3)?)?;
+            Some(f.dir_in(arr(n)))
+        })
+        .max_by(|a, b| (1.0 - a[2].abs()).total_cmp(&(1.0 - b[2].abs())))?;
+    let along = f.dir_in(arr(d));
+    // Left of travel, down the axis: z x along.
+    let left = [-along[1], along[0], 0.0];
+    let s = -dot([wall[0], wall[1], 0.0], left);
+    (s.abs() > TINY).then_some(if s > 0.0 { 1 } else { -1 })
+}
+
+/// Whether two directions run on from each other within [`CHAIN_TANGENT`].
+fn smooth(arrive: [f64; 3], leave: [f64; 3]) -> bool {
+    match (unit(arrive, TINY), unit(leave, TINY)) {
+        (Some(a), Some(l)) => dot(a, l) >= CHAIN_TANGENT.det_cos(),
+        _ => false,
+    }
+}
+
+/// The chain of edges one click on `start` stands for, in order along it: walking both ways
+/// from `start`, the next edge is taken when exactly one other edge leaves the shared end
+/// smoothly ([`smooth`]; counted before `ok` is asked, so a second smooth way is a fork even
+/// when `ok` would refuse it), `ok` takes it, and its wall stands on the clicked edge's side
+/// when the clicked edge's side is known ([`ChainEnds::side`]). It stops at a sharp corner, a
+/// fork, a free end, an edge `ok` refuses, a wall changing sides, an edge already taken, on
+/// coming back round to `start` (closed) or at [`CHAIN_CAP`] edges. `edges[i]` is edge `i`'s
+/// ends, `None` for one that can't be read or is never to be taken (a seam). Clicking either
+/// end of a chain gives the same edges.
+pub fn walk_chain(edges: &[Option<ChainEnds>], start: usize, ok: impl Fn(usize) -> bool) -> Chain {
+    let near = |a: [f64; 3], b: [f64; 3]| dot(sub(a, b), sub(a, b)) <= JOIN_MM * JOIN_MM;
+    let Some(Some(first)) = edges.get(start) else { return Chain::one(start) };
+    let mut seen = vec![false; edges.len()];
+    seen[start] = true;
+    let mut count = 1;
+    let (mut closed, mut capped) = (near(first.at[0], first.at[1]), false);
+    // Each half: (edge, whether the chain runs along it end to start).
+    let mut ways: [Vec<(usize, bool)>; 2] = [Vec::new(), Vec::new()];
+    for (way, end) in [(0, 1usize), (1, 0usize)] {
+        if closed || capped {
+            break;
+        }
+        let (mut cur, mut point, mut arrive) = (start, first.at[end], scale(first.out[end], -1.0));
+        loop {
+            let mut next = None;
+            let mut smooth_ways = 0;
+            for (c, ends) in edges.iter().enumerate() {
+                let Some(ends) = ends else { continue };
+                if c == cur || near(ends.at[0], ends.at[1]) {
+                    continue;
+                }
+                for s in 0..2 {
+                    if near(ends.at[s], point) && smooth(arrive, ends.out[s]) {
+                        smooth_ways += 1;
+                        next = Some((c, s));
+                    }
+                }
+            }
+            let Some((c, s)) = next.filter(|_| smooth_ways == 1) else { break };
+            if c == start {
+                closed = true;
+                break;
+            }
+            if seen[c] || !ok(c) {
+                break;
+            }
+            let Some(ends) = edges[c] else { break };
+            // Walked from end `s`: along the chain that is end to start ahead of the click, and
+            // start to end behind it (the behind half is read backwards).
+            let reversed = if way == 0 { s == 1 } else { s == 0 };
+            match first.side {
+                Some(want) => {
+                    let sense = if reversed { -1 } else { 1 };
+                    if ends.side.map(|v| v * sense) != Some(want) {
+                        break;
+                    }
+                }
+                // The clicked edge's side can't be read: stop at the first edge whose side can,
+                // since which side it should be on is unknown (Verify Vera on #566).
+                None if ends.side.is_some() => break,
+                None => {}
+            }
+            if count >= CHAIN_CAP {
+                capped = true;
+                break;
+            }
+            seen[c] = true;
+            count += 1;
+            ways[way].push((c, reversed));
+            cur = c;
+            point = ends.at[1 - s];
+            arrive = scale(ends.out[1 - s], -1.0);
+        }
+    }
+    let [ahead, behind] = ways;
+    let all: Vec<(usize, bool)> = behind.into_iter().rev().chain(std::iter::once((start, false))).chain(ahead).collect();
+    Chain { edges: all.iter().map(|(e, _)| *e).collect(), reversed: all.iter().map(|(_, r)| *r).collect(), closed, capped }
+}
+
+/// The edges one click on edge `edge` of `body` stands for, in `plane`'s frame (in `setup`;
+/// `None` = its WCS) (George, 2026-12-20: an open slot, a boss into a wall or a trace along a
+/// round takes one click): the whole level loop round a face beside it when there is one
+/// ([`edge_loop`], today's; closed), else the smooth chain through it ([`walk_chain`]). With
+/// `level` (contour, slot, chamfer) every edge of the chain lies within [`LEVEL_MM`] of the
+/// clicked edge's height and keeps its wall on the clicked edge's side; without (trace) it may
+/// climb. Seam edges (one face on both sides) are never taken. [`Chain::one`] when nothing
+/// joins it.
+pub fn edge_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize, level: bool) -> Chain {
+    let lp = edge_loop(st, s, setup, plane, body, edge);
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Chain::one(edge) };
+    let all = b.edge_points();
+    let q = solidcraft_kernel::query::Query::of(&b.body);
+    if lp.len() > 1 {
+        let ends: Vec<Option<ChainEnds>> = lp.iter().map(|e| chain_ends(&q, all.get(*e).map(|(_, p)| p), *e)).collect();
+        return Chain { reversed: loop_senses(&ends), edges: lp, closed: true, capped: false };
+    }
+    let Some(f) = frame_of(su, plane) else { return Chain::one(edge) };
+    let seam = |e: usize| {
+        let mut fs = q.edge_faces(e);
+        let n = fs.len();
+        fs.sort_unstable();
+        fs.dedup();
+        n > fs.len()
+    };
+    let ends: Vec<Option<ChainEnds>> = (0..all.len())
+        .map(|e| {
+            if e != edge && seam(e) {
+                return None;
+            }
+            let mut c = chain_ends(&q, all.get(e).map(|(_, p)| p), e)?;
+            if level {
+                c.side = wall_side(&q, e, &f);
+            }
+            Some(c)
+        })
+        .collect();
+    let range = |e: usize| edge_height_range(&b.body, e, &f).or_else(|| sampled_heights(&all, e, &f));
+    let Some([lo0, hi0]) = range(edge) else { return Chain::one(edge) };
+    if level && hi0 - lo0 > LEVEL_MM {
+        return Chain::one(edge);
+    }
+    let z0 = lo0;
+    walk_chain(&ends, edge, |e| !level || range(e).is_some_and(|r| level_with(r, z0)))
+}
+
+/// Whether an edge whose height runs over `range` lies level with a chain started at height
+/// `z0`: within [`LEVEL_MM`] of it end to end, so a run of nearly level edges can't drift
+/// down a gentle slope one edge at a time (Verify Vera on #566).
+#[must_use]
+pub fn level_with(range: [f64; 2], z0: f64) -> bool {
+    range.iter().all(|z| (z - z0).abs() <= LEVEL_MM)
+}
+
+/// For a loop of edges in order (`ends[i]` = the i-th edge's ends), whether the loop runs along
+/// each from its end to its start: an edge runs backwards when its start is not where the edge
+/// before it ended (the first is judged by where the second begins). `false` where an edge
+/// can't be read.
+fn loop_senses(ends: &[Option<ChainEnds>]) -> Vec<bool> {
+    let near = |a: [f64; 3], b: [f64; 3]| dot(sub(a, b), sub(a, b)) <= JOIN_MM * JOIN_MM;
+    let n = ends.len();
+    let mut out = vec![false; n];
+    for i in 0..n {
+        let Some(e) = ends[i] else { continue };
+        let prev = ends[(i + n - 1) % n];
+        let next = ends[(i + 1) % n];
+        out[i] = match (prev, next) {
+            (Some(p), _) if i > 0 => {
+                let ended = if out[i - 1] { p.at[0] } else { p.at[1] };
+                !near(e.at[0], ended)
+            }
+            (_, Some(nx)) => near(e.at[0], nx.at[0]) || near(e.at[0], nx.at[1]),
+            _ => false,
+        };
+    }
+    out
+}
+
+/// Edge `edge` of `body`'s lowest and highest height along `plane`'s tool axis (in `setup`;
+/// `None` = its WCS), mm, read from its exact curve ([`edge_height_range`]), from its sampled
+/// points when that can't be read. For the pick list's words ("Loop 1: 4 edges at Z ...").
+pub fn edge_height(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Option<[f64; 2]> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    edge_height_range(&b.body, edge, &f).or_else(|| sampled_heights(&b.edge_points(), edge, &f))
+}
+
+/// The height along `plane`'s tool axis (in `setup`; `None` = its WCS), mm, of flat face `face`
+/// of `body` square to it (a floor, or a face looking away); `None` for any other face.
+pub fn face_height(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, face: usize) -> Option<f64> {
+    let (su, b) = (s.doc.manufacture.setup(setup)?, st.body(body)?);
+    let f = frame_of(su, plane)?;
+    match true_shape::face_surface(&b.body, face)? {
+        FaceSurface::Plane { normal, point } if dot(arr(normal.vec()), f.z).abs() > 1.0 - LEVEL => Some(f.point_in(arr(point))[2]),
+        _ => None,
+    }
+}
+
+/// Steps along a curve that is neither a line nor a circle when finding its height range.
+const HEIGHT_STEPS: usize = 256;
+
+/// Edge `edge`'s lowest and highest height along `f`'s tool axis (mm), read from its exact curve:
+/// a line at its ends, a circle at its ends and wherever it turns over inside its arc; any other
+/// curve at [`HEIGHT_STEPS`] even steps along it (a sample). `None` when the curve can't be read.
+fn edge_height_range(b: &solidcraft_kernel::Body, edge: usize, f: &Frame) -> Option<[f64; 2]> {
+    use solidcraft_kernel::api::eval::CurveEval as _;
+    use solidcraft_kernel::api::record::brep::Curve;
+    let e = true_shape::edge_exact(b, edge)?;
+    let c = solidcraft_kernel::record_curve(e.parameters()).ok()?;
+    let [t0, t1] = e.interval;
+    if !(t0.is_finite() && t1.is_finite() && t1 >= t0) {
+        return None;
+    }
+    let mut ts = vec![t0, t1];
+    match (&e.curve, &e.form) {
+        (Curve::Line { .. }, None) => {}
+        (Curve::Circle { frame, .. }, None) => {
+            // Height along the arc: r (a cos t + b sin t), turning over where t = atan2(b, a) + k pi.
+            let (a, b) = (f.dir_in(frame.x_axis)[2], f.dir_in(frame.y_axis)[2]);
+            let turn = b.det_atan2(a);
+            let pi = std::f64::consts::PI;
+            let k0 = ((t0 - turn) / pi).floor();
+            for k in 0..=4 {
+                let t = turn + (k0 + f64::from(k)) * pi;
+                if t > t0 && t < t1 {
+                    ts.push(t);
+                }
+            }
+        }
+        _ => ts.extend((1..HEIGHT_STEPS).map(|k| t0 + (t1 - t0) * k as f64 / HEIGHT_STEPS as f64)),
+    }
+    let mut range: Option<[f64; 2]> = None;
+    for t in ts {
+        let z = f.point_in(arr(c.point(t)?))[2];
+        range = Some(range.map_or([z, z], |[lo, hi]| [lo.min(z), hi.max(z)]));
+    }
+    range
+}
+
+/// Edge `edge`'s height range along `f`'s tool axis from its sampled points: for an edge whose
+/// exact curve can't be read.
+fn sampled_heights(all: &[(Vec<u32>, Vec<Vec3>)], edge: usize, f: &Frame) -> Option<[f64; 2]> {
+    all.get(edge)?.1.iter().map(|p| f.point_in(arr(*p))[2]).fold(None, |r, z| Some(r.map_or([z, z], |[lo, hi]: [f64; 2]| [lo.min(z), hi.max(z)])))
+}
+
+/// How far a wall clicked for its loop may lean off the tool axis: 30 degrees, so it stands at
+/// least 60 degrees from flat (Verify Vera on the picking plan). A face leaning further is a slope.
+pub const WALL_DRAFT_MAX: f64 = std::f64::consts::FRAC_PI_6;
+
+/// How far (radians) a wall's normal may lean either way off square to the tool axis and still
+/// count as straight up and down, so either of its level edges is safe to follow.
+const WALL_SQUARE: f64 = 1e-6;
+
+/// Why a face clicked where an operation cuts along walls stands for no loop of edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAWall {
+    /// A floor the tool looks straight down on.
+    Floor,
+    /// A face looking away from the tool.
+    Underside,
+    /// Leaning more than [`WALL_DRAFT_MAX`] off the tool axis, or both ways at once.
+    Slope,
+    /// The edge to follow (lowest for a contour, highest for a chamfer) is not level.
+    EdgeNotLevel,
+    /// Level edges at that height lead round more than one loop: which one is meant is the
+    /// person's to say by clicking an edge.
+    TwoLoops,
+}
+
+/// The range `[lo, hi]` of angles (radians) between face `face`'s outward normal and `z`: proved
+/// over the whole face when the kernel can, else from its exact surface (a plane, or a cylinder
+/// along `z`), else from the kernel's flatness test.
+fn normal_range(b: &solidcraft_kernel::Body, face: usize, z: [f64; 3]) -> Option<[f64; 2]> {
+    if let Ok(Some(r)) = b.face_normal_angle_interval(face, Vec3::new(z[0], z[1], z[2])) {
+        return Some(r);
+    }
+    let at = |n: [f64; 3]| {
+        let a = dot(n, z).clamp(-1.0, 1.0).det_acos();
+        Some([a, a])
+    };
+    match true_shape::face_surface(b, face) {
+        Some(FaceSurface::Plane { normal, .. }) => at(arr(normal.vec())),
+        Some(FaceSurface::Cylinder { axis, .. }) if dot(arr(axis.vec()), z).abs() > 1.0 - LEVEL => {
+            Some([std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2])
+        }
+        Some(_) => None,
+        None => match b.face_plane_normal(face) {
+            Ok(Some(n)) => at(n.value),
+            _ => None,
+        },
+    }
+}
+
+/// The loop of edges one click on wall `face` of `body` stands for (George, 2026-12-19: one wall
+/// gives the whole loop), in `plane`'s frame (in `setup`; `None` = its WCS). A wall is a face
+/// whose normal is sideways to the tool axis, leaning at most [`WALL_DRAFT_MAX`]. The edge taken
+/// never lets the tool gouge the wall (Verify Vera): a chamfer (`chamfer`) and an overhanging
+/// wall take the highest level edge, a straight or drafted-open wall the lowest; then that edge's
+/// whole level loop as [`edge_loop`] goes round it. Why not, otherwise.
+pub fn wall_click(
+    st: &ModelState,
+    s: &Session,
+    setup: &str,
+    plane: Option<&Plane>,
+    body: &str,
+    face: usize,
+    chamfer: bool,
+) -> std::result::Result<Vec<usize>, NotAWall> {
+    use std::f64::consts::FRAC_PI_2;
+    let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Err(NotAWall::Slope) };
+    let Some(f) = frame_of(su, plane) else { return Err(NotAWall::Slope) };
+    let [lo, hi] = normal_range(&b.body, face, f.z).ok_or(NotAWall::Slope)?;
+    if hi < FRAC_PI_2 - WALL_DRAFT_MAX {
+        return Err(if hi < WALL_SQUARE { NotAWall::Floor } else { NotAWall::Slope });
+    }
+    if lo > FRAC_PI_2 + WALL_DRAFT_MAX {
+        return Err(NotAWall::Underside);
+    }
+    let open = hi <= FRAC_PI_2 + WALL_SQUARE;
+    let overhang = lo >= FRAC_PI_2 - WALL_SQUARE;
+    if lo < FRAC_PI_2 - WALL_DRAFT_MAX || hi > FRAC_PI_2 + WALL_DRAFT_MAX || !(open || overhang) {
+        return Err(NotAWall::Slope);
+    }
+    let top = chamfer || !open;
+    let all = b.edge_points();
+    let edges: Vec<usize> = b.body.topology().face_edge_loops(face).unwrap_or_default().iter().flatten().map(|(e, _)| *e as usize).collect();
+    // Each edge's height range read exactly (Verify Vera on #551): an edge of the wall reaching
+    // past the level edges (a dip in a curved bottom edge) leaves no level edge at the extreme,
+    // while a side edge only touching it at its end leaves them there.
+    let ranges: Vec<(usize, [f64; 2])> =
+        edges.iter().filter_map(|e| edge_height_range(&b.body, *e, &f).or_else(|| sampled_heights(&all, *e, &f)).map(|r| (*e, r))).collect();
+    let ends = ranges.iter().map(|(_, [lo, hi])| if top { *hi } else { *lo });
+    let Some(extreme) = (if top { ends.reduce(f64::max) } else { ends.reduce(f64::min) }) else { return Err(NotAWall::EdgeNotLevel) };
+    let at_extreme: Vec<usize> =
+        ranges.iter().filter(|(_, [lo, hi])| hi - lo <= LEVEL_MM && (lo - extreme).abs() < LEVEL_MM).map(|(e, _)| *e).collect();
+    let mut loops: Vec<Vec<usize>> = Vec::new();
+    for e in at_extreme {
+        let mut lp = edge_loop(st, s, setup, plane, body, e);
+        let key = {
+            let mut k = lp.clone();
+            k.sort_unstable();
+            k
+        };
+        if !loops.iter().any(|l| {
+            let mut k = l.clone();
+            k.sort_unstable();
+            k == key
+        }) {
+            loops.push(std::mem::take(&mut lp));
+        }
+    }
+    match loops.len() {
+        0 => Err(NotAWall::EdgeNotLevel),
+        1 => Ok(loops.remove(0)),
+        _ => Err(NotAWall::TwoLoops),
+    }
 }
 
 /// A chamfer already modelled on the part, as a 2D chamfer would cut it: `width` across the top,
@@ -241,7 +687,7 @@ pub fn chamfer_face(st: &ModelState, s: &Session, setup: &str, plane: Option<&Pl
 
 /// [`chamfer_face`] in frame `f`, with the height of its lower (wall) side.
 fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(ChamferFace, f64)> {
-    let angle = match solidcraft_kernel::face_surface(&b.body, face)? {
+    let angle = match true_shape::face_surface(&b.body, face)? {
         FaceSurface::Plane { normal, .. } => {
             let c = dot(arr(normal.vec()), f.z);
             if !(c > LEVEL && c < 1.0 - LEVEL) {
@@ -260,7 +706,7 @@ fn chamfer_at(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> Option<(
     if !(angle.is_finite() && angle > LEVEL && angle < std::f64::consts::FRAC_PI_2 - LEVEL) {
         return None;
     }
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let heights: Vec<f64> = b
         .body
         .topology()
@@ -289,7 +735,7 @@ fn faces_tool(b: &solidcraft_doc::ModelBody, f: &Frame, face: usize) -> bool {
     if let Ok(Some([_, hi])) = b.body.face_normal_angle_interval(face, z) {
         return hi < std::f64::consts::FRAC_PI_2 - LEVEL;
     }
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let Some(p) = b
         .body
         .topology()
@@ -318,7 +764,7 @@ pub fn chamfer_edges(st: &ModelState, s: &Session, setup: &str, plane: Option<&P
             (c.angle - first.angle).abs() <= SAME_ANGLE && (l - low).abs() <= LEVEL_MM && (c.height - first.height).abs() <= LEVEL_MM
         })
     };
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let topology = b.body.topology();
     let (mut seen, mut queue, mut edges) = (vec![face], vec![face], Vec::new());
     while let Some(at) = queue.pop() {
@@ -360,7 +806,7 @@ pub fn hole_countersink(
 ) -> Option<ChamferFace> {
     let f = frame_of(s.doc.manufacture.setup(setup)?, plane)?;
     let b = st.body(body)?;
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let mut beside: Vec<usize> = Vec::new();
     if let Some((faces, _)) = edge.and_then(|e| all.get(e)) {
         beside.extend(faces.iter().map(|g| *g as usize));
@@ -373,7 +819,7 @@ pub fn hole_countersink(
         }
     }
     beside.into_iter().find_map(|g| {
-        let cone = matches!(solidcraft_kernel::face_surface(&b.body, g), Some(FaceSurface::Cone { .. }));
+        let cone = matches!(true_shape::face_surface(&b.body, g), Some(FaceSurface::Cone { .. }));
         if cone { chamfer_at(b, &f, g).map(|(c, _)| c) } else { None }
     })
 }
@@ -389,7 +835,7 @@ pub fn chamfer_of_edge(
     edge: usize,
 ) -> Option<(Vec<usize>, ChamferFace)> {
     let b = st.body(body)?;
-    let all = b.body.edge_faces_and_points();
+    let all = b.edge_points();
     let (faces, _) = all.get(edge)?;
     faces.iter().find_map(|f| chamfer_edges(st, s, setup, plane, body, *f as usize).filter(|(edges, _)| edges.contains(&edge)))
 }
@@ -400,7 +846,7 @@ pub fn chamfer_of_edge(
 fn plane_of_face(st: &ModelState, setup: &Setup, face: &str, x_edge: Option<&str>, flip: bool) -> std::result::Result<Plane, String> {
     let wcs = Frame::of_wcs(&setup.wcs)?;
     let (b, index) = locate(st, &setup.part_bodies, face, RefKind::Face)?;
-    let Some(FaceSurface::Plane { normal, point }) = solidcraft_kernel::face_surface(&b.body, index) else {
+    let Some(FaceSurface::Plane { normal, point }) = true_shape::direction_surface(&b.body, index).map_err(|e| format!("`{face}`: {e}"))? else {
         return Err(format!("`{face}` is not a flat face: the tool axis is taken square to a flat face"));
     };
     let n = arr(normal.vec());
@@ -410,7 +856,7 @@ fn plane_of_face(st: &ModelState, setup: &Setup, face: &str, x_edge: Option<&str
     let x = match x_edge {
         Some(edge) => {
             let (eb, ei) = locate(st, &setup.part_bodies, edge, RefKind::Edge)?;
-            let all = eb.body.edge_faces_and_points();
+            let all = eb.edge_points();
             let pts: Vec<[f64; 3]> = all.get(ei).map(|(_, p)| p.iter().map(|q| wcs.point_in(arr(*q))).collect()).unwrap_or_default();
             let (Some(a), Some(e)) = (pts.first().copied(), pts.last().copied()) else {
                 return Err(format!("`{edge}`: the edge could not be read"));
