@@ -399,6 +399,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         live_generating: false,
         also: Vec::new(),
         drag: None,
+        adopt: None,
         folded: Vec::new(),
         queued_generate: None,
     };
