@@ -33,6 +33,8 @@ const MOST_ZOOM: f32 = 16.0;
 /// callout then takes.
 const SHOW_ZOOM: f32 = 8.0;
 const SHOW_SHARE: f32 = 0.22;
+/// How tall it shows that callout, points.
+const SHOW_TEXT: f32 = 20.0;
 /// The least the page's part of the window drags down to, points.
 const LEAST_PAGE: egui::Vec2 = egui::vec2(320.0, 200.0);
 /// The corner grip's side and how far from the edge a drag still takes it, points.
@@ -140,8 +142,10 @@ impl Look {
     /// Moved to the callout in `area`, and in far enough to read it; never out.
     fn showing(self, area: [f32; 4], view: egui::Vec2, page: egui::Vec2) -> Look {
         let fitted = Self::fitted(view, page);
-        let long = ((area[2] - area[0]) * fitted.x).max((area[3] - area[1]) * fitted.y).max(1.0);
-        let zoom = (SHOW_SHARE * view.x / long).clamp(1.0, SHOW_ZOOM).max(self.zoom);
+        let (wide, tall) = ((area[2] - area[0]) * fitted.x, (area[3] - area[1]) * fitted.y);
+        // As large as reads easily, with what it is a size of still in sight around it.
+        let read = SHOW_TEXT / wide.min(tall).max(1.0);
+        let zoom = read.min(SHOW_SHARE * view.x / wide.max(tall).max(1.0)).clamp(1.0, SHOW_ZOOM).max(self.zoom);
         Look { zoom, middle: egui::vec2(0.5 * (area[0] + area[2]), 0.5 * (area[1] + area[3])) }.held(view, page)
     }
 }
