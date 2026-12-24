@@ -165,7 +165,7 @@ pub(crate) fn bore_cone(
     // Stock to leave, along the wall's normal.
     let stock = passes.radial_stock_to_leave * touch.cos + passes.axial_stock_to_leave * touch.sin;
     // The wall's heights asked for, then those the tool reaches.
-    let (ask_low, ask_high) = (cone.bottom.max(passes.bottom), cone.top.min(passes.top));
+    let (ask_low, ask_high) = (cone.bottom.max(hole.bottom.unwrap_or(passes.bottom)), cone.top.min(passes.top));
     if ask_high <= ask_low {
         leave_out(FindingKind::note("The heights leave none of this cone to cut", &[]));
         return Ok(());

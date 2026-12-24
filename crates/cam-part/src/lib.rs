@@ -33,11 +33,12 @@
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::bound::{Need, SurfaceBound, box_gap};
-pub use crate::facets::FacetSolid;
+pub use crate::facets::{FacetSolid, Took};
 
 mod bound;
 mod facets;
@@ -110,16 +111,18 @@ impl std::fmt::Debug for PartSolid {
 /// one face) or a point edge of one face (a cone's apex, a sphere's pole), and every face it
 /// bounds is on a plane, cylinder, cone or sphere: the most any point of its walked line is from
 /// those surfaces ([`SurfaceBound::off_along`]). Any other edge (open, more than two faces, a
-/// face on a torus or a spline) keeps the most the body states (its own tolerance, the edge's,
-/// any vertex's). A file's stated figure is one for all its edges (a STEP's uncertainty, 0.01 mm
-/// in George's 102936), far above what clean geometry is off by. Measured once, here, the same on
-/// any number of cores. `None` when the kernel cannot walk the edges or name their faces.
+/// face on a torus or a spline) keeps the most the body states of it (its own tolerance, the
+/// edge's, its own corners' beside them: [`stated_apart`]). A file's stated figure is one for all
+/// its edges (a STEP's uncertainty, 0.01 mm in George's 102936), far above what clean geometry is
+/// off by. Measured once, here, the same on any number of cores. `None` when the kernel cannot
+/// walk the edges or name their faces.
 ///
 /// Tells each face on a cylinder or cone how far along its axis it goes ([`FaceBound::along`]).
 fn seams_of(body: &Body, bounds: &mut [FaceBound], tolerance: f64) -> Option<whole::Seams> {
     let (lines, off) = edges_off(body, bounds, tolerance)?;
     let spans = spans_along(&body.edge_faces_and_points(), &lines, &off, bounds);
-    let seams = whole::Seams::new(lines, &off.iter().map(|o| o.0).collect::<Vec<_>>())?;
+    let (lines, off) = stated_apart(body, lines, &off, tolerance);
+    let seams = whole::Seams::new(lines, &off)?;
     for (b, along) in bounds.iter_mut().zip(spans) {
         b.along = along;
     }
@@ -155,6 +158,58 @@ fn spans_along(on: &[(Vec<u32>, Vec<Vec3>)], lines: &[Vec<Vec3>], off: &[(f64, b
     spans.into_iter().map(|s| s.filter(|(lo, hi)| lo <= hi && lo.is_finite() && hi.is_finite())).collect()
 }
 
+/// How many pieces a straight edge with a loose corner is cut into, each as far off its faces as
+/// its looser end.
+const TAPER: usize = 16;
+
+/// The lines of [`edges_off`] with how far each stands off its faces, the corners' own tolerances
+/// told: an edge whose stand-off was not measured may be off by its corner's as well, but only
+/// there. One loose corner of an imported part (.87 mm on a die block, SurfCAM row 39) said of
+/// every edge on a spline face kept every tool that near any of them from being cleared at once.
+///
+/// A straight edge runs between its corners' points, so it stands off by its share of each, all the
+/// way along, and its faces may stand off it by its own on top. Any other is its own curve, joined
+/// to its corners within their tolerance: a line of no length stands for each.
+fn stated_apart(body: &Body, lines: Vec<Vec<Vec3>>, off: &[(f64, bool)], tolerance: f64) -> (Vec<Vec<Vec3>>, Vec<f64>) {
+    let record = body.record();
+    let corner = |v: u32| record.vertices.get(v as usize).map(|x| (Vec3::new(x.point[0], x.point[1], x.point[2]), x.tolerance));
+    let mut out = (Vec::with_capacity(lines.len()), Vec::with_capacity(lines.len()));
+    let mut add = |points: Vec<Vec3>, off: f64| {
+        out.0.push(points);
+        out.1.push(off);
+    };
+    for (e, (points, &(off, measured))) in lines.into_iter().zip(off).enumerate() {
+        let edge = record.edges.get(e);
+        let ends = edge.map(|x| x.vertices.map(corner)).unwrap_or_default();
+        let loose = ends.iter().flatten().any(|c| c.1 > off.max(tolerance));
+        if measured || !loose {
+            add(points, off);
+            continue;
+        }
+        let straight = edge.is_some_and(|x| matches!(x.curve, solidcraft_kernel::api::record::brep::Curve::Line { .. }));
+        if straight && let (Some((a, ta)), Some((b, tb))) = (ends[0], ends[1]) {
+            let at = |k: usize| k as f64 / TAPER as f64;
+            for k in 0..TAPER {
+                let (s, t) = (at(k), at(k + 1));
+                let far = |s: f64| ta + (tb - ta) * s;
+                add(vec![a + (b - a) * s, a + (b - a) * t], off + far(s).max(far(t)));
+            }
+            continue;
+        }
+        for (p, t) in ends.into_iter().flatten().filter(|c| c.1 > off) {
+            add(vec![p], off + t);
+        }
+        add(points, off);
+    }
+    out
+}
+
+/// Whether the kernel work on this thread was asked to stop ([`solidcraft_kernel::Stop::within`]):
+/// a part's own reading of the bodies stops with it.
+pub(crate) fn stopped() -> bool {
+    solidcraft_kernel::stop_token().is_some_and(|t| t.is_cancelled())
+}
+
 /// The walked edges of [`seams_of`], each with how far it stands off its faces and whether that
 /// was measured (`false`: the stated tolerance).
 fn edges_off(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<(Vec<Vec<Vec3>>, Vec<(f64, bool)>)> {
@@ -164,13 +219,12 @@ fn edges_off(body: &Body, bounds: &[FaceBound], tolerance: f64) -> Option<(Vec<V
         return None;
     }
     let record = body.record();
-    let vertices = (0..body.vertex_count()).filter_map(|v| body.vertex_tolerance(v)).fold(tolerance, f64::max);
     let off = lines
         .iter()
         .zip(&faces)
         .enumerate()
         .map(|(e, (points, (on, _)))| {
-            let stated = (body.edge_tolerance(e).map_or(vertices, |t| t.max(vertices)), false);
+            let stated = (body.edge_tolerance(e).map_or(tolerance, |t| t.max(tolerance)), false);
             let Some(first) = points.first() else { return stated };
             let point = points.iter().all(|p| (*p - *first).len() <= 1e-12);
             let surfaces: Vec<&SurfaceBound> = match on.as_slice() {
@@ -249,6 +303,9 @@ impl PartSolid {
         let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut hi = -lo;
         for body in bodies {
+            if stopped() {
+                return Err(ObstacleError::Failed("stopped".into()));
+            }
             let b = body.exact_bounds().map_err(|e| failed("the body's box", e))?;
             let (blo, bhi) = (Vec3::new(b.min.x, b.min.y, b.min.z), Vec3::new(b.max.x, b.max.y, b.max.z));
             if !(blo.is_finite() && bhi.is_finite()) {
@@ -320,29 +377,56 @@ impl PartSolid {
     }
 
     /// What the faces of body `member` (in the order given to [`PartSolid::new`]) say of the
-    /// cylinder, from their own surfaces, boxes and edges ([`whole`]): `None` is "not known";
+    /// cylinder, from their own surfaces, boxes and edges ([`whole`]): an error is "not known";
     /// else it holds no point of any face so long as none of the points given (one on each
-    /// surface it crosses) is on the body.
-    pub(crate) fn member_misses_cylinder(&self, member: usize, c: &whole::Cylinder) -> Option<Vec<Vec3>> {
-        let m = self.members.get(member)?;
-        let seams = m.seams.as_ref()?;
+    /// surface it crosses, with that face) is on the body.
+    pub(crate) fn member_misses_cylinder(&self, member: usize, c: &whole::Cylinder) -> Result<Vec<(usize, Vec3)>, Unsaid> {
+        let m = self.members.get(member).ok_or(Unsaid::NoEdges)?;
+        let seams = m.seams.as_ref().ok_or(Unsaid::NoEdges)?;
         // Clear of the body's box by more than any edge of it may be off.
         let by = seams.most();
         if c.box_clear_of(m.lo - Vec3::new(by, by, by), m.hi + Vec3::new(by, by, by)) {
-            return Some(Vec::new());
+            return Ok(Vec::new());
         }
-        if !seams.clear_of(c) {
-            return None;
+        if let Some(edge) = seams.beside(c) {
+            return Err(Unsaid::Edge(edge));
         }
         let mut ask = Vec::new();
-        for f in &m.bounds {
+        for (i, f) in m.bounds.iter().enumerate() {
             match f.surface.crossing(c, f.lo, f.hi, f.along) {
                 whole::Crossing::Misses => {}
-                whole::Crossing::Maybe(p) => ask.push(p),
-                whole::Crossing::Unknown => return None,
+                whole::Crossing::Maybe(p) => ask.push((i, p)),
+                whole::Crossing::Unknown => return Err(Unsaid::Face(i)),
             }
         }
-        Some(ask)
+        Ok(ask)
+    }
+
+    /// What kept body `member` from saying it is clear of a whole tool, in words for the log: sizes
+    /// only, never where on the part.
+    pub(crate) fn unsaid_words(&self, member: usize, why: Unsaid) -> String {
+        let edge = |e: usize| self.members.get(member)?.seams.as_ref()?.words(e);
+        match why {
+            Unsaid::NoEdges => "its edges could not be read".into(),
+            Unsaid::Edge(e) => format!("beside {}", edge(e).unwrap_or_else(|| "an edge".into())),
+            Unsaid::Face(f) => format!("{} says nothing of it", self.face_words(member, f)),
+            Unsaid::Side(f) => format!("the facets do not say whether it is in {}", self.face_words(member, f)),
+        }
+    }
+
+    /// The kind and the size of face `face` of body `member`, for the log.
+    pub(crate) fn face_words(&self, member: usize, face: usize) -> String {
+        let Some(f) = self.members.get(member).and_then(|m| m.bounds.get(face)) else { return "a face".into() };
+        let kind = match &f.surface {
+            SurfaceBound::Plane { .. } => "a plane",
+            SurfaceBound::Revolved { profile: bound::Profile::Line { slope, .. }, .. } if *slope == 0.0 => "a cylinder",
+            SurfaceBound::Revolved { profile: bound::Profile::Line { .. }, .. } => "a cone",
+            SurfaceBound::Revolved { .. } => "a ball or a torus",
+            SurfaceBound::Patches(_) => "a spline face",
+            SurfaceBound::BoxOnly => "a face of another kind",
+        };
+        let size = f.hi - f.lo;
+        format!("{kind} {:.3} x {:.3} x {:.3} mm", size.x, size.y, size.z)
     }
 
     /// How far `p` is from the faces `faces` of body `member`, as the kernel solves it; `None`
@@ -402,6 +486,7 @@ impl PartSolid {
     /// One body's signed distance at `p`: exact sign, a lower bound outside, a solve's depth
     /// (never shallower) inside.
     fn exact(&self, m: &Member, body: &Body, p: Vec3) -> Result<f64, ObstacleError> {
+        SIDES.fetch_add(1, Ordering::Relaxed);
         let class = body.classify_point(p).map_err(|e| failed("point classification", e))?;
         self.located(m, body, p, class)
     }
@@ -411,15 +496,16 @@ impl PartSolid {
     /// its sets of copies (`copies_for`) are out, a further call shares the members' own bodies and waits for
     /// the kernel (each copy holds the whole part, so their number is kept to a few).
     fn lease(&self) -> Result<Lease<'_>, ObstacleError> {
+        let began = web_time::Instant::now();
         if self.primary_busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-            return Ok(Lease { part: self, spare: None, owns_primary: true });
+            return Ok(Lease { part: self, spare: None, owns_primary: true, began });
         }
         let kept = self.spares.lock().map_err(|_| ObstacleError::Failed("the part's spare bodies were lost".into()))?.pop();
         if let Some(spare) = kept {
-            return Ok(Lease { part: self, spare: Some(spare), owns_primary: false });
+            return Ok(Lease { part: self, spare: Some(spare), owns_primary: false, began });
         }
         if self.copies.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < self.copies_kept).then_some(n + 1)).is_err() {
-            return Ok(Lease { part: self, spare: None, owns_primary: false });
+            return Ok(Lease { part: self, spare: None, owns_primary: false, began });
         }
         let spare = self
             .members
@@ -427,7 +513,7 @@ impl PartSolid {
             .map(|m| Body::from_record((*m.body.shared_record()).clone()))
             .collect::<Result<Vec<Body>, _>>()
             .map_err(|e| failed("a copy of the body", e))?;
-        Ok(Lease { part: self, spare: Some(spare), owns_primary: false })
+        Ok(Lease { part: self, spare: Some(spare), owns_primary: false, began })
     }
 
     /// [`Obstacle::signed_distances`] on this thread, with one lease of the bodies.
@@ -454,6 +540,7 @@ impl PartSolid {
                 continue;
             }
             let at: Vec<Vec3> = exact.iter().filter_map(|&i| points.get(i).copied()).collect();
+            SIDES.fetch_add(at.len() as u64, Ordering::Relaxed);
             let classes = body.classify_points(&at).map_err(|e| failed("point classification", e))?;
             if classes.len() != at.len() {
                 return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), at.len())));
@@ -644,6 +731,67 @@ struct Lease<'a> {
     spare: Option<Vec<Body>>,
     /// Whether this lease holds the members' own bodies for itself (and frees them at its end).
     owns_primary: bool,
+    began: web_time::Instant,
+}
+
+/// How many calls have measured with an exact part, and the time in them, ns ([`exact_asked`]).
+static ASKED: (AtomicU64, AtomicU64) = (AtomicU64::new(0), AtomicU64::new(0));
+
+/// How many times the exact bodies of any part have been asked since the app started, and the
+/// seconds spent there, every core's added up: for a log line, as a slow check is nearly always
+/// one that the facets leave to the exact part.
+#[must_use]
+pub fn exact_asked() -> (u64, f64) {
+    (ASKED.0.load(Ordering::Relaxed), ASKED.1.load(Ordering::Relaxed) as f64 * 1e-9)
+}
+
+/// How many points the exact part has told the side of ([`sides_told`]).
+static SIDES: AtomicU64 = AtomicU64::new(0);
+
+/// How many points the exact bodies of any part have told in or out since the app started: for the
+/// same log line, as on a faulty body a single one of them can be told wrong.
+#[must_use]
+pub fn sides_told() -> u64 {
+    SIDES.load(Ordering::Relaxed)
+}
+
+/// Why the faces' own surfaces do not say that a body is clear of a whole tool
+/// ([`PartSolid::member_misses_cylinder`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Unsaid {
+    /// Its edges could not be walked.
+    NoEdges,
+    /// The tool is beside this edge (of the walked ones).
+    Edge(usize),
+    /// This face's surface says nothing of it.
+    Face(usize),
+    /// The tool crosses this face's surface, and the facets do not say that the face is not there.
+    Side(usize),
+}
+
+/// The tools no part cleared whole since [`take_not_cleared`]: how many, and why the first
+/// [`REASONS_KEPT`] of them.
+static NOT_CLEARED: (AtomicU64, Mutex<BTreeMap<String, u64>>) = (AtomicU64::new(0), Mutex::new(BTreeMap::new()));
+
+/// How many are asked why: words for each of millions would slow the check they are about.
+const REASONS_KEPT: u64 = 200;
+
+/// Keeps `why` a tool was not cleared whole, for the log.
+pub(crate) fn not_cleared(why: impl FnOnce() -> String) {
+    if NOT_CLEARED.0.fetch_add(1, Ordering::Relaxed) < REASONS_KEPT
+        && let Ok(mut kept) = NOT_CLEARED.1.lock()
+    {
+        *kept.entry(why()).or_default() += 1;
+    }
+}
+
+/// How many tools were not cleared whole since the last call, and why the first of them were not,
+/// the most common first: a tool that is not has its surface searched, which is where a slow check
+/// spends its time. Counted for every part checked at the time, for a log line.
+pub fn take_not_cleared() -> (u64, Vec<(String, u64)>) {
+    let mut why: Vec<_> = NOT_CLEARED.1.lock().map(|mut kept| std::mem::take(&mut *kept)).unwrap_or_default().into_iter().collect();
+    why.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    (NOT_CLEARED.0.swap(0, Ordering::Relaxed), why)
 }
 
 /// How many sets of copies of the bodies a part makes at most: with its own bodies, that many
@@ -678,6 +826,8 @@ impl Lease<'_> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
+        ASKED.0.fetch_add(1, Ordering::Relaxed);
+        ASKED.1.fetch_add(u64::try_from(self.began.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
         if let Some(s) = self.spare.take() {
             if let Ok(mut kept) = self.part.spares.lock() {
                 kept.push(s);

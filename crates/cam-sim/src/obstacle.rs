@@ -80,6 +80,13 @@ pub trait Obstacle {
     /// A box (min, max) containing the solid.
     fn bounds(&self) -> (Vec3, Vec3);
 
+    /// The solid as closed facets grown outward, one entry a body, where that is just what
+    /// [`Obstacle::signed_distance`] measures: a stock's columns are read straight off them. The
+    /// default has none.
+    fn closed_facets(&self) -> Option<Vec<crate::ClosedFacets<'_>>> {
+        None
+    }
+
     /// The least signed distance over the flat disc at `center` with unit `normal` and `radius`,
     /// exactly, or `None` when this solid cannot say exactly (the check then searches the disc
     /// point by point). A flat of the tool lying on a flat of the part (a face mill on a face, an

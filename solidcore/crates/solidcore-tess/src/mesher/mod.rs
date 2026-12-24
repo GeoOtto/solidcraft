@@ -438,6 +438,7 @@ fn plan_with_stations(
                 plan_one(fi, purpose, &boundaries)
             },
         );
+        crate::par::unless_stopped()?;
         // The new nodes of each edge (curve parameters), in edge order.
         let mut split: std::collections::BTreeMap<usize, Vec<f64>> =
             std::collections::BTreeMap::new();
@@ -760,6 +761,8 @@ fn plan_with_stations(
             }
         }
     }
+    // Faces stopped part way are no plan ([`crate::stopping`]).
+    crate::par::unless_stopped()?;
     let planned: Vec<Result<(FacePlan, PlanStats)>> = slots
         .into_iter()
         .enumerate()

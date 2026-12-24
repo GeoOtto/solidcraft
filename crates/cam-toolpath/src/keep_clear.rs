@@ -22,9 +22,9 @@ use cad_values::{Region2, Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, MoveRole, Tool, Vec3};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 
-use crate::ToolpathError;
 use crate::fixtures::{Fixtures, KeepOut};
 use crate::geom2::seg_meets_seg;
+use crate::{Stop, ToolpathError};
 use solidcraft_math::prelude::*;
 
 /// How far apart the heights the keep-out is read at are (mm).
@@ -184,6 +184,7 @@ pub fn raise_low_hops<K: Regions>(
     tool: &Tool,
     moves: Vec<Move>,
     link_z: f64,
+    stop: Stop,
 ) -> Result<Vec<Move>, ToolpathError> {
     let ignored = fixtures.ignored();
     let unread = !fixtures.unchecked().is_empty() || ignored.is_some_and(|f| !f.unchecked().is_empty());
@@ -197,6 +198,7 @@ pub fn raise_low_hops<K: Regions>(
     let mut out: Vec<Move> = Vec::with_capacity(moves.len());
     let mut at: Option<Vec3> = None;
     for m in moves {
+        stop.check()?;
         if m.kind.is_marker() {
             out.push(m);
             continue;
@@ -243,7 +245,7 @@ struct Piece {
 /// took, with the length of cutting it took.
 ///
 /// # Errors
-/// A section the fixtures refuse, or a kernel refusal.
+/// A section the fixtures refuse, a kernel refusal, or [`ToolpathError::Cancelled`].
 #[allow(clippy::too_many_arguments)]
 pub fn keep_moves_clear<K: Regions>(
     kernel: &K,
@@ -253,6 +255,7 @@ pub fn keep_moves_clear<K: Regions>(
     link_z: f64,
     plunge_from: f64,
     plunge_feed: f64,
+    stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let Some(top) = fixtures.top().filter(|t| t.is_finite()) else {
         return Ok((moves, Vec::new()));
@@ -267,6 +270,8 @@ pub fn keep_moves_clear<K: Regions>(
     let mut pieces: Vec<Option<Piece>> = Vec::new(); // None marks a dropped stretch
     let mut prev: Option<Vec3> = None;
     for m in moves {
+        // A finish at a small cusp has millions of moves (George's Stop, 2026-12-24).
+        stop.check()?;
         let Some(from) = prev else {
             prev = Some(m.to);
             pieces.push(Some(Piece { from: m.to, mv: m }));

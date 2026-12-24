@@ -5104,7 +5104,7 @@ pub(crate) fn sketch_dims(
     drawn: &mut Vec<crate::dim_view::ModelDim>,
 ) {
     use cad_values::Vec2;
-    use solidcraft_engine::sketch::{DimFrame, chain_centres, default_text, dim_layout_reaching, dim_reach};
+    use solidcraft_engine::sketch::{DimFrame, chain_centres, default_text, default_text_offset, dim_layout_reaching, dim_reach};
     let rect = painter.clip_rect();
     let tk = Tokens::get();
     let to = |p: Vec2| proj.to_screen(plane.to_world(p));
@@ -5121,7 +5121,13 @@ pub(crate) fn sketch_dims(
     }
     let doc = &app.session.doc;
     let asme = doc.annotations.standard_in_use(doc.sketch_component(id), units) == solidcraft_engine::geom::gdt::Standard::AsmeY14_5_2018;
+    // An annotation's dimensions, clear of each other on their plane: where the values stand.
+    let mut taken: Vec<(Vec2, Vec2)> = Vec::new();
     for c in sk.constraints.iter().filter(|c| !hidden.contains(c.id.as_str())) {
+        // A view of the print laid over the part already draws it.
+        if annotation && crate::manufacture_print_dims::hides_dimension(app, id, &c.id) {
+            continue;
+        }
         let Some(frame) = crate::dim_view::shown_frame(app.preferences.ellipse_axes, sk, &c.kind, c.text) else { continue };
         let anchor = match frame {
             DimFrame::Linear { p0, p1, .. } => (p0 + p1) * 0.5,
@@ -5136,6 +5142,9 @@ pub(crate) fn sketch_dims(
         let basic = c.role == solidcraft_engine::sketch::DimensionRole::Exact;
         let col = if failing.contains(&c.id) {
             crate::viewport::Conflict::glyph_colour(app, &tk)
+        } else if annotation {
+            // The part's own dimensions look as a print's do.
+            crate::print_look::ink(&app.preferences)
         } else {
             crate::prefs::dimension_colour(&app.preferences, reference)
         }
@@ -5149,7 +5158,7 @@ pub(crate) fn sketch_dims(
         let dual = if annotation { crate::dim_view::model_dual(&c.kind, units, app.preferences.dimension_dual_units) } else { String::new() };
         let galley = painter.layout_no_wrap(
             crate::dim_view::count_prefix(c.count, asme)
-                + crate::dim_view::canvas_label(label, units, app.ui.dimension_hide_design_unit).as_str()
+                + crate::dim_view::canvas_label(label, units, annotation || app.ui.dimension_hide_design_unit).as_str()
                 + tolerance.as_str()
                 + dual.as_str(),
             crate::dim_view::model_value_font(app),
@@ -5157,9 +5166,32 @@ pub(crate) fn sketch_dims(
         );
         let size = crate::dim_view::model_value_size(&galley);
         let half = Vec2::new(f64::from(size.x) * 0.5 * px, f64::from(size.y) * 0.5 * px);
-        let lay = dim_layout_reaching(&frame, c.text.or_else(|| default_text(&frame, middle, px, half)), px, half, dim_reach(sk, &c.kind));
+        let reach = dim_reach(sk, &c.kind);
+        let place = c.text.or_else(|| default_text(&frame, middle, px, half));
+        let mut lay = dim_layout_reaching(&frame, place, px, half, reach);
+        if annotation {
+            // One that would draw over another's value steps out past it, in whole lines of text.
+            let clear = |at: Vec2| taken.iter().all(|(t, h)| (t.x - at.x).abs() >= h.x + half.x || (t.y - at.y).abs() >= h.y + half.y);
+            let from = place.unwrap_or_else(|| default_text_offset(&frame, px, half));
+            let up = if lay.text.y < middle.y { -2.2 } else { 2.2 };
+            for step in 1..=12 {
+                if clear(lay.text) {
+                    break;
+                }
+                let by = Vec2::new(0.0, half.y * up * f64::from(step));
+                // A linear one's place is along and across its line, the others' in the plane.
+                let by = if let DimFrame::Linear { dir, .. } = frame { Vec2::new(by.dot(dir), by.dot(dir.perp())) } else { by };
+                lay = dim_layout_reaching(&frame, Some(from + by), px, half, reach);
+            }
+            taken.push((lay.text, half));
+        }
         for line in &lay.lines {
-            painter.add(egui::Shape::line(line.iter().filter_map(|q| to(*q)).collect(), Stroke::new(crate::dim_view::MODEL_LINE_PX, col)));
+            let points: Vec<Pos2> = line.iter().filter_map(|q| to(*q)).collect();
+            if annotation {
+                crate::print_look::line(painter, points, crate::dim_view::MODEL_LINE_PX, col, fade);
+            } else {
+                painter.add(egui::Shape::line(points, Stroke::new(crate::dim_view::MODEL_LINE_PX, col)));
+            }
         }
         for (tip, dir) in &lay.arrows {
             if let (Some(t), Some(back)) = (to(*tip), to(*tip - *dir * px)) {
@@ -5167,25 +5199,23 @@ pub(crate) fn sketch_dims(
             }
         }
         let Some(tc) = to(lay.text) else { continue };
-        let back = tk.viewport_top.gamma_multiply(crate::dim_view::MODEL_VALUE_BACK * fade);
-        let angle = if annotation { along_plane(to, lay.text, px) } else { 0.0 };
-        let r = if angle == 0.0 {
+        let r = if annotation {
+            // Flat on its plane, as the print's own text lies, never mirrored or upside down.
+            let step = |by: Vec2| to(lay.text + by * (px * 20.0)).map_or(vec2(0.0, 0.0), |p| (p - tc) / 20.0);
+            let (right, down) = crate::print_look::readable(step(Vec2::new(1.0, 0.0)), step(Vec2::new(0.0, -1.0)));
+            let corners = crate::print_look::corners(tc, size, right, down);
+            if basic {
+                painter.add(egui::Shape::closed_line(corners.to_vec(), Stroke::new(1.0, col)));
+            }
+            crate::print_look::text(painter, &galley, tc, right, down, col, fade);
+            crate::manufacture_print_dims::value_drawn(rect, id, &c.id, corners);
+            Rect::from_points(&corners)
+        } else {
             let r = Rect::from_center_size(tc, size);
             crate::dim_view::paint_model_value(painter, r, galley, col, fade);
             if basic {
                 painter.rect_stroke(r, 0, Stroke::new(1.0, col), egui::StrokeKind::Inside);
             }
-            r
-        } else {
-            let turn = egui::emath::Rot2::from_angle(angle);
-            let h = size * 0.5;
-            let corners: Vec<Pos2> =
-                [vec2(-h.x, -h.y), vec2(h.x, -h.y), vec2(h.x, h.y), vec2(-h.x, h.y)].into_iter().map(|v| tc + turn * v).collect();
-            let r = Rect::from_points(&corners);
-            painter.add(egui::Shape::convex_polygon(corners, back, if basic { Stroke::new(1.0, col) } else { Stroke::NONE }));
-            let mut text = egui::epaint::TextShape::new(tc + turn * vec2(3.0 - h.x, 1.0 - h.y), galley, col);
-            text.angle = angle;
-            painter.add(text);
             r
         };
         if rect.contains(tc) {
@@ -5193,25 +5223,6 @@ pub(crate) fn sketch_dims(
             let on_plane = annotation.then(|| Box::new((*plane, lay.text)));
             drawn.push(crate::dim_view::ModelDim { sketch: id, id: c.id.clone(), param: c.param.clone(), driven, text: r, on_plane });
         }
-    }
-}
-
-/// The turn on screen that lays text along a plane's x direction at `at` (a point of the plane, `px`
-/// millimetres a pixel there), turned half round when that would read upside down. None (0) when
-/// the plane's x runs into the screen.
-fn along_plane(to: impl Fn(cad_values::Vec2) -> Option<Pos2>, at: cad_values::Vec2, px: f64) -> f32 {
-    let (Some(a), Some(b)) = (to(at), to(at + cad_values::Vec2::new(px * 20.0, 0.0))) else { return 0.0 };
-    let run = b - a;
-    if run.length() < 4.0 {
-        return 0.0;
-    }
-    let angle = run.angle();
-    if angle > std::f32::consts::FRAC_PI_2 {
-        angle - std::f32::consts::PI
-    } else if angle < -std::f32::consts::FRAC_PI_2 {
-        angle + std::f32::consts::PI
-    } else {
-        angle
     }
 }
 

@@ -4,8 +4,12 @@
 //!
 //! - **Scale.** The scales the sheet names, 1:1, and the ratios most of the long lines and circles
 //!   agree on are tried; the whole sheet is taken at the one whose views explain the most line work.
-//!   A view at a scale of its own (a detail) and a view that is not an outside view of the part (a
-//!   section, a 3D picture) is not found and stays on the sheet.
+//!   A view at a scale of its own is found when that scale is written by it. A view that is not an
+//!   outside view of the part (a section, a detail, a 3D picture) stays on the sheet, and
+//!   [`Looked::left`] says so.
+//! - **In line.** A drawing lines its views up, so once one view is found, the four places beside,
+//!   above and below it can each hold only one side of the part, at the same scale: a view is taken
+//!   there on a lower share of its lines, as long as its outline is drawn ([`beside`]).
 //! - **Which side.** Several sides of a plain part look alike. Of the sides that fit a place equally
 //!   well, the set that fits together as a third-angle (else a first-angle) drawing is taken.
 //! - **What belongs to a view.** The lines and text joined to its outline or near it (its dimensions
@@ -16,6 +20,9 @@
 
 use crate::print_lines::PageLines;
 use crate::print_read::{TextSpan, sheet_length};
+
+#[path = "print_sections.rs"]
+pub mod sections;
 
 /// A side of the part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,6 +110,24 @@ pub struct FoundView {
     pub owned: Owned,
 }
 
+/// What a page's search for views came to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Looked {
+    pub views: Vec<FoundView>,
+    /// What stays on the sheet, and why.
+    pub left: Vec<Left>,
+}
+
+/// Something drawn on the sheet that is not laid on the part.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Left {
+    /// A view the sheet names (`SECTION A-A`, `DETAIL B`, `VIEW C-C`): its title.
+    Named(String),
+    /// A drawing no side of the part fits well enough: its box on the sheet, and the side that
+    /// comes nearest with its fit.
+    Unlike { area: [f64; 4], nearest: Option<(Side, f64)> },
+}
+
 /// Indices into the page's lines and curves, and the text spans given with it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Owned {
@@ -123,6 +148,23 @@ const MAX_TESTS: usize = 6_000;
 const LEAST_FIT: f64 = 0.7;
 /// The same at a scale only guessed from the lengths, where a plain box fits much that is not it.
 const LEAST_GUESSED_FIT: f64 = 0.85;
+/// The least of its lines a view drawn in line with another must have, and the least of its outline:
+/// the place and the scale are known, and prints leave out edges the model has.
+const LEAST_IN_LINE_FIT: f64 = 0.4;
+const LEAST_IN_LINE_EDGE: f64 = 0.6;
+/// The least fit of a first view that others in line bear out.
+const LEAST_BORNE_OUT_FIT: f64 = 0.5;
+/// Places tried for a view in line with another.
+const IN_LINE_PLACES: usize = 6;
+/// How far from a view its own scale may be written, millimetres.
+const SCALE_REACH_MM: f64 = 45.0;
+/// A drawing left on the sheet is named from this size up, millimetres each way.
+const LEAST_LEFT_MM: f64 = 20.0;
+/// A group of lines this near the sheet's edge is its border or title block.
+const EDGE_MM: f64 = 22.0;
+/// The lines of words a frame of notes has at least, and the share of it they fill.
+const LEAST_NOTE_LINES: usize = 4;
+const LEAST_WRITTEN: f64 = 0.15;
 /// The least a view may measure on the sheet, millimetres of outline drawn.
 const LEAST_DRAWN_MM: f64 = 20.0;
 /// Fits this close are one fit: the sides look alike there.
@@ -149,16 +191,20 @@ const BORDER_SHARE: f64 = 0.8;
 /// Largest sheet mapped, millimetres a side (an E-size roll print is 1.2 m by 3 m).
 const MAX_SHEET_MM: f64 = 4_000.0;
 
-/// The views of the part on `page`. `stated` are the scales the sheet names ([`stated_scales`]).
+/// The views of the part on `page`, and what stays on the sheet. The scales the sheet names are
+/// read from `spans` ([`stated_scales`]).
 #[must_use]
-pub fn find_views(page: &PageLines, spans: &[TextSpan], models: &[ModelView], stated: &[f64]) -> Vec<FoundView> {
+pub fn look_for_views(page: &PageLines, spans: &[TextSpan], models: &[ModelView]) -> Looked {
     let sides = [page.width_mm, page.height_mm];
     if !sides.iter().all(|v| (1.0..=MAX_SHEET_MM).contains(v)) {
-        return Vec::new();
+        return Looked::default();
     }
+    let stated = stated_scales(spans);
     let map = LineMap::of(page);
     let long = Long::of(&page.lines, &page.circles, LEAST_LINE_MM, MAX_PAGE_LINES, MAX_PAGE_CIRCLES);
     let turned: Vec<Turned> = models.iter().flat_map(|m| (0..4).map(move |quarter| Turned::of(m, quarter))).collect();
+    let sections: Vec<[f64; 2]> = view_titles(spans).into_iter().filter(|t| t.text.starts_with("SECTION")).map(|t| t.at).collect();
+    let sheet = SheetLines { long: &long, map: &map, views: &turned, sections: &sections };
     let mut scales: Vec<(f64, f64)> = Vec::new();
     let named = stated.iter().copied().chain([1.0]).map(|s| (s, LEAST_FIT));
     for (s, least) in named.chain(voted_scales(&long, &turned).into_iter().map(|s| (s, LEAST_GUESSED_FIT))) {
@@ -167,16 +213,22 @@ pub fn find_views(page: &PageLines, spans: &[TextSpan], models: &[ModelView], st
         }
     }
     let mut best: Option<(f64, Vec<Slot>)> = None;
-    for (scale, least) in scales {
-        let slots = slots_at(scale, least, &turned, &long, &map);
+    for (scale, least) in &scales {
+        let slots = slots_at(*scale, *least, &sheet);
         let explained: f64 = slots.iter().filter_map(|s| s.fits.first()).map(|p| p.fit * p.drawn_mm).sum();
         if explained > 0.0 && best.as_ref().is_none_or(|(b, _)| explained > b * 1.02) {
             best = Some((explained, slots));
         }
     }
-    let Some((_, slots)) = best else { return Vec::new() };
-    let chosen = settle(&slots);
-    let mut found: Vec<FoundView> = chosen
+    let (slots, mut chosen) = match best {
+        Some((_, slots)) => {
+            let chosen = in_line(&settle(&slots), &sheet);
+            (slots, chosen)
+        }
+        None => (Vec::new(), borne_out(&scales, &sheet)),
+    };
+    at_own_scale(&mut chosen, spans, &sheet);
+    let mut views: Vec<FoundView> = chosen
         .iter()
         .filter_map(|p| {
             let t = turned.get(p.view)?;
@@ -193,8 +245,205 @@ pub fn find_views(page: &PageLines, spans: &[TextSpan], models: &[ModelView], st
             })
         })
         .collect();
-    share_out(page, spans, &mut found);
-    found
+    let groups = share_out(page, spans, &mut views);
+    let left = left_on_sheet(&groups, spans, &views, &scales, &sheet);
+    Looked { views, left }
+}
+
+/// The page's lines as the search reads them, and the model's sides it looks for.
+struct SheetLines<'a> {
+    long: &'a Long,
+    map: &'a LineMap,
+    views: &'a [Turned],
+    /// Where the titles of its sections stand: what is drawn over one is no outside view, though a
+    /// section's outline can be the outline of one.
+    sections: &'a [[f64; 2]],
+}
+
+impl SheetLines<'_> {
+    fn is_section(&self, b: [f64; 4]) -> bool {
+        self.sections.iter().any(|t| t[0] >= b[0] && t[0] <= b[2] && (0.0..=SCALE_REACH_MM).contains(&(b[1] - t[1])))
+    }
+}
+
+/// The model directions a drawing shows beside a view showing `[r, u]`: along the row (`axis` 0) or
+/// the column (1), on the right or above (`after`) or on the other side.
+fn neighbour([r, u]: [i8; 2], axis: usize, after: bool, third_angle: bool) -> [i8; 2] {
+    let n = toward_reader([r, u]);
+    let toward = if after == third_angle { 1 } else { -1 };
+    if axis == 0 { [-n * toward, u] } else { [r, -n * toward] }
+}
+
+/// `chosen` with every view drawn in line with one of them, taking the way of laying a drawing out
+/// (third-angle or first) that explains more.
+fn in_line(chosen: &[Laid], sheet: &SheetLines) -> Vec<Laid> {
+    let grown = |third_angle: bool| {
+        // From the best view and those in line with another; a weaker one off on its own may be a
+        // chance fit over the lines of a view still to be found, so it is only added where none is.
+        let best = chosen.iter().map(|l| l.fit).fold(0.0, f64::max);
+        let seed = |l: &Laid| l.fit >= best || chosen.iter().any(|o| follows(l, o, third_angle) || follows(o, l, third_angle));
+        let (mut all, others): (Vec<Laid>, Vec<Laid>) = chosen.iter().cloned().partition(seed);
+        let mut others = others.into_iter();
+        let mut from = 0;
+        loop {
+            let Some(anchor) = all.get(from).cloned() else {
+                let free = |l: &Laid| all.iter().all(|t| t.side != l.side && overlap_share(t.outline, l.outline) < 0.02);
+                let Some(next) = others.by_ref().find(free) else { break };
+                all.push(next);
+                continue;
+            };
+            for (axis, after) in [(0, true), (0, false), (1, true), (1, false)] {
+                all.extend(beside(&anchor, axis, after, third_angle, &all, sheet));
+            }
+            from += 1;
+        }
+        // The layout the views found on their own already keep counts as much as a view.
+        let kept = chosen.iter().flat_map(|a| chosen.iter().map(move |b| (a, b))).filter(|(a, b)| follows(a, b, third_angle)).count();
+        let worth = all.iter().map(|l| l.fit).sum::<f64>() + kept as f64;
+        (worth, all)
+    };
+    let (third, first) = (grown(true), grown(false));
+    if first.0 > third.0 + 0.05 { first.1 } else { third.1 }
+}
+
+/// The view a drawing puts beside `anchor` that way, when it is drawn there.
+fn beside(anchor: &Laid, axis: usize, after: bool, third_angle: bool, taken: &[Laid], sheet: &SheetLines) -> Option<Laid> {
+    let wanted = neighbour(anchor.axes, axis, after, third_angle);
+    let (index, view) = sheet.views.iter().enumerate().find(|(_, v)| v.axes == wanted)?;
+    if taken.iter().any(|t| t.side == view.side) {
+        return None;
+    }
+    let clear = |l: &Laid| {
+        let beyond = if after { l.outline[axis] > anchor.outline[axis + 2] } else { l.outline[axis + 2] < anchor.outline[axis] };
+        beyond && !sheet.is_section(l.outline) && taken.iter().all(|t| overlap_share(t.outline, l.outline) < 0.02)
+    };
+    places_in_line(view, anchor.scale, sheet.long, axis, anchor.origin[1 - axis])
+        .into_iter()
+        .filter_map(|origin| lay(index, view, anchor.scale, origin, sheet.map, LEAST_IN_LINE_FIT))
+        .filter(|l| l.edge_fit >= LEAST_IN_LINE_EDGE && clear(l))
+        .max_by(|a, b| (a.fit + a.edge_fit).total_cmp(&(b.fit + b.edge_fit)))
+}
+
+/// The views of a sheet none of which fits well enough alone: a first one that others in line with
+/// it bear out.
+fn borne_out(scales: &[(f64, f64)], sheet: &SheetLines) -> Vec<Laid> {
+    let mut best: Option<(f64, Vec<Laid>)> = None;
+    for (scale, _) in scales.iter().filter(|(_, least)| *least < LEAST_GUESSED_FIT) {
+        let slots = slots_at(*scale, LEAST_BORNE_OUT_FIT, sheet);
+        for first in slots.iter().flat_map(|s| &s.fits).filter(|l| l.edge_fit >= LEAST_IN_LINE_EDGE).take(24) {
+            let all = in_line(std::slice::from_ref(first), sheet);
+            let worth: f64 = all.iter().map(|l| l.fit).sum();
+            if all.len() > 1 && best.as_ref().is_none_or(|(b, _)| worth > *b) {
+                best = Some((worth, all));
+            }
+        }
+    }
+    best.map(|(_, all)| all).unwrap_or_default()
+}
+
+/// Add the views drawn at a scale of their own, written by them.
+fn at_own_scale(chosen: &mut Vec<Laid>, spans: &[TextSpan], sheet: &SheetLines) {
+    let Some(main) = chosen.first().map(|c| c.scale) else { return };
+    for span in spans {
+        for scale in stated_scales(std::slice::from_ref(span)) {
+            if (scale / main - 1.0).abs() < 2e-3 {
+                continue;
+            }
+            let p = middle([span.corners[0], span.corners[2]]);
+            let by = |b: [f64; 4]| p[0] >= b[0] - 5.0 && p[0] <= b[2] + 5.0 && p[1] >= b[1] - SCALE_REACH_MM && p[1] <= b[3] + SCALE_REACH_MM;
+            let slot = slots_at(scale, LEAST_FIT, sheet).into_iter().filter_map(|s| s.fits.into_iter().next());
+            let free = |l: &Laid| by(l.outline) && chosen.iter().all(|c| overlap_share(c.outline, l.outline) < 0.02);
+            if let Some(l) = slot.into_iter().find(free) {
+                chosen.push(l);
+            }
+        }
+    }
+}
+
+/// What is drawn on the sheet and laid on no side: the views it names, and the drawings no side
+/// fits.
+fn left_on_sheet(groups: &[[f64; 4]], spans: &[TextSpan], views: &[FoundView], scales: &[(f64, f64)], sheet: &SheetLines) -> Vec<Left> {
+    let mut left: Vec<Left> = Vec::new();
+    let mut titled: Vec<[f64; 2]> = Vec::new();
+    for title in view_titles(spans) {
+        if !left.iter().any(|l| matches!(l, Left::Named(t) if *t == title.text)) {
+            left.push(Left::Named(title.text));
+        }
+        titled.push(title.at);
+    }
+    let apart = |b: &[f64; 4]| views.iter().all(|v| overlap_share(v.outline, *b) < 0.2);
+    let big = |b: &[f64; 4]| b[2] - b[0] >= LEAST_LEFT_MM && b[3] - b[1] >= LEAST_LEFT_MM;
+    // A title stands under its view, or over it.
+    let has_title = |b: &[f64; 4]| {
+        titled.iter().any(|t| t[0] >= b[0] - 10.0 && t[0] <= b[2] + 10.0 && t[1] >= b[1] - SCALE_REACH_MM && t[1] <= b[3] + SCALE_REACH_MM)
+    };
+    let main = views.first().map(|v| v.scale);
+    let loose: Vec<[f64; 4]> = groups.iter().copied().filter(|b| big(b) && apart(b) && !has_title(b) && !is_written(spans, b)).take(12).collect();
+    if loose.is_empty() {
+        return left;
+    }
+    let mut near: Vec<Laid> = Vec::new();
+    for (scale, _) in scales.iter().filter(|(s, _)| main.is_none_or(|m| (s / m - 1.0).abs() < 2e-3)) {
+        near.extend(slots_at(*scale, 0.2, sheet).into_iter().flat_map(|s| s.fits));
+    }
+    for area in loose {
+        let here = near.iter().filter(|l| overlap_share(l.outline, area) > 0.5);
+        let nearest = here.max_by(|a, b| a.fit.total_cmp(&b.fit)).map(|l| (l.side, l.fit));
+        left.push(Left::Unlike { area, nearest });
+    }
+    left
+}
+
+/// Whether the frame `area` holds writing, a notes box or a table, and not a drawing: a view's sizes
+/// are a few numbers apart, a frame of notes is lines of words that fill it.
+fn is_written(spans: &[TextSpan], area: &[f64; 4]) -> bool {
+    let (mut lines, mut filled) = (0, 0.0);
+    for s in spans {
+        let b = s.corners.iter().fold(EMPTY, |b, p| with_point(b, *p));
+        let center = middle([[b[0], b[1]], [b[2], b[3]]]);
+        if center[0] < area[0] || center[0] > area[2] || center[1] < area[1] || center[1] > area[3] {
+            continue;
+        }
+        filled += (b[2] - b[0]) * (b[3] - b[1]);
+        lines += usize::from(s.text.split(|c: char| !c.is_alphabetic()).any(|w| w.chars().count() >= 3));
+    }
+    lines >= LEAST_NOTE_LINES && filled >= LEAST_WRITTEN * (area[2] - area[0]) * (area[3] - area[1])
+}
+
+/// The title of a view that is not an outside view of the part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewTitle {
+    /// As the sheet has it, in capitals: `SECTION A-A`.
+    pub text: String,
+    pub at: [f64; 2],
+}
+
+/// The titles of the sections, details and arrow views the sheet names.
+#[must_use]
+pub fn view_titles(spans: &[TextSpan]) -> Vec<ViewTitle> {
+    let mut out = Vec::new();
+    for span in spans {
+        let words: Vec<String> =
+            span.text.to_uppercase().replace(['\u{2013}', '\u{2014}', '\u{2212}'], "-").split_whitespace().map(str::to_owned).collect();
+        let (kind, letters) = match words.split_first() {
+            Some((kind, rest)) if matches!(kind.as_str(), "SECTION" | "DETAIL" | "VIEW") => (kind.as_str(), rest),
+            // An ISO drawing heads a section with its letters alone.
+            Some(_) if words.len() <= 3 && words.concat().contains('-') => ("SECTION", words.as_slice()),
+            _ => continue,
+        };
+        // `A-A`, `A - A` or `B`; a sentence that starts with the word is a note.
+        let letters: String =
+            letters.iter().take_while(|w| w.len() <= 5 && w.chars().all(|c| c.is_ascii_uppercase() || c == '-')).map(String::as_str).collect();
+        let fits = match letters.split('-').collect::<Vec<_>>().as_slice() {
+            [one] => (1..=2).contains(&one.len()) && kind != "VIEW",
+            [a, b] => (1..=2).contains(&a.len()) && a == b,
+            _ => false,
+        };
+        if fits && out.len() < 64 {
+            out.push(ViewTitle { text: format!("{kind} {letters}"), at: middle([span.corners[0], span.corners[2]]) });
+        }
+    }
+    out
 }
 
 /// The scales written on a sheet (`SCALE 1:2`, `SCALE: 2/1`, a bare `1:2`), as sheet to model.
@@ -424,6 +673,8 @@ struct Laid {
     origin: [f64; 2],
     outline: [f64; 4],
     fit: f64,
+    /// The same of the lines along its outline's box alone; 1 when it has none (a round part).
+    edge_fit: f64,
     drawn_mm: f64,
 }
 
@@ -432,14 +683,11 @@ struct Slot {
     fits: Vec<Laid>,
 }
 
-fn slots_at(scale: f64, least: f64, views: &[Turned], page: &Long, map: &LineMap) -> Vec<Slot> {
+fn slots_at(scale: f64, least: f64, sheet: &SheetLines) -> Vec<Slot> {
     let mut laid: Vec<Laid> = Vec::new();
-    for (index, view) in views.iter().enumerate() {
-        for origin in places(view, scale, page) {
-            if let Some(l) = lay(index, view, scale, origin, map).filter(|l| l.fit >= least) {
-                laid.push(l);
-            }
-        }
+    for (index, view) in sheet.views.iter().enumerate() {
+        let here = places(view, scale, sheet.long);
+        laid.extend(here.into_iter().filter_map(|origin| lay(index, view, scale, origin, sheet.map, least)).filter(|l| !sheet.is_section(l.outline)));
     }
     // The most line work explained first; a fit alone would put a plain box before the real view.
     laid.sort_by(|a, b| (b.fit * b.drawn_mm).total_cmp(&(a.fit * a.drawn_mm)));
@@ -472,21 +720,45 @@ fn overlap_share(a: [f64; 4], b: [f64; 4]) -> f64 {
     w * h / area(a).min(area(b)).max(1e-9)
 }
 
-/// Where the model's origin may fall on the sheet: where the most of the view's lines and circles
-/// land on a line or circle of their own size.
-fn places(view: &Turned, scale: f64, page: &Long) -> Vec<[f64; 2]> {
-    let mut votes: std::collections::BTreeMap<(i64, i64), (f64, [f64; 2])> = std::collections::BTreeMap::new();
-    let mut vote = |sheet: [f64; 2], model: [f64; 2], weight: f64| {
-        let o = [sheet[0] - scale * model[0], sheet[1] - scale * model[1]];
+/// Votes for where the model's origin falls on the sheet.
+#[derive(Default)]
+struct Places(std::collections::BTreeMap<(i64, i64), (f64, [f64; 2])>);
+
+impl Places {
+    fn vote(&mut self, o: [f64; 2], weight: f64) {
         // Half-millimetre squares, counted twice (the second grid shifted half a square), so a true
         // place never splits its votes over an edge.
         for (grid, shift) in [(0, 0.0), (1, 0.5)] {
             let key = |v: f64| 2 * ((v / 0.5 + shift).floor() as i64) + grid;
-            let slot = votes.entry((key(o[0]), key(o[1]))).or_insert((0.0, [0.0, 0.0]));
+            let slot = self.0.entry((key(o[0]), key(o[1]))).or_insert((0.0, [0.0, 0.0]));
             slot.0 += weight;
             slot.1 = [slot.1[0] + weight * o[0], slot.1[1] + weight * o[1]];
         }
-    };
+    }
+
+    /// The places with the most votes, no two on one another.
+    fn most(self, count: usize) -> Vec<[f64; 2]> {
+        let mut votes: Vec<(f64, [f64; 2])> = self.0.into_values().collect();
+        votes.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for (weight, sum) in votes {
+            let o = [sum[0] / weight, sum[1] / weight];
+            if out.iter().all(|p| sheet_length(minus(*p, o)) > 0.5) {
+                out.push(o);
+                if out.len() >= count {
+                    break;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Where the model's origin may fall on the sheet: where the most of the view's lines and circles
+/// land on a line or circle of their own size.
+fn places(view: &Turned, scale: f64, page: &Long) -> Vec<[f64; 2]> {
+    let mut votes = Places::default();
+    let origin = |sheet: [f64; 2], model: [f64; 2]| [sheet[0] - scale * model[0], sheet[1] - scale * model[1]];
     for (line, length, way) in &view.long.lines {
         let wanted = length * scale;
         if wanted < LEAST_LINE_MM {
@@ -496,7 +768,7 @@ fn places(view: &Turned, scale: f64, page: &Long) -> Vec<[f64; 2]> {
         let from = page.lines.partition_point(|l| l.1 > wanted + NEAR_MM);
         for (seen, _, along) in page.lines[from..].iter().take_while(|l| l.1 >= wanted - NEAR_MM) {
             if same_way(*way, *along) {
-                vote(middle(*seen), middle(*line), wanted);
+                votes.vote(origin(middle(*seen), middle(*line)), wanted);
             }
         }
     }
@@ -504,26 +776,53 @@ fn places(view: &Turned, scale: f64, page: &Long) -> Vec<[f64; 2]> {
         let wanted = radius * scale;
         for (seen, r) in &page.circles {
             if (r - wanted).abs() <= NEAR_MM / 2.0 {
-                vote(*seen, *center, 4.0 * wanted);
+                votes.vote(origin(*seen, *center), 4.0 * wanted);
             }
         }
     }
-    let mut votes: Vec<(f64, [f64; 2])> = votes.into_values().collect();
-    votes.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut out: Vec<[f64; 2]> = Vec::new();
-    for (weight, sum) in votes {
-        let o = [sum[0] / weight, sum[1] / weight];
-        if out.iter().all(|p| sheet_length(minus(*p, o)) > 0.5) {
-            out.push(o);
-            if out.len() >= PLACES {
-                break;
-            }
-        }
-    }
-    out
+    votes.most(PLACES)
 }
 
-fn lay(index: usize, view: &Turned, scale: f64, origin: [f64; 2], map: &LineMap) -> Option<Laid> {
+/// The same with the origin known across the row or column (`at`, on the axis other than `free`): a
+/// line only partly drawn, or run on into another, still counts for as much as lies on it.
+fn places_in_line(view: &Turned, scale: f64, page: &Long, free: usize, at: f64) -> Vec<[f64; 2]> {
+    let known = 1 - free;
+    let mut votes = Places::default();
+    let mut vote = |o: f64, weight: f64| votes.vote(if free == 0 { [o, at] } else { [at, o] }, weight);
+    for (line, length, way) in view.long.lines.iter().filter(|l| l.1 * scale >= LEAST_LINE_MM) {
+        let on = |p: [f64; 2]| [scale * p[0] + if known == 0 { at } else { 0.0 }, scale * p[1] + if known == 1 { at } else { 0.0 }];
+        let [a, b] = line.map(on);
+        for (seen, l, _) in page.lines.iter().filter(|l| same_way(*way, l.2)) {
+            if way[known].abs() < 0.05 {
+                // Along the row: end to end.
+                if (l - length * scale).abs() <= NEAR_MM && (seen[0][known] - a[known]).abs() <= NEAR_MM {
+                    vote(middle(*seen)[free] - middle([a, b])[free], *l);
+                }
+                continue;
+            }
+            let span = |p: [[f64; 2]; 2]| [p[0][known].min(p[1][known]), p[0][known].max(p[1][known])];
+            let (m, s) = (span([a, b]), span(*seen));
+            let shared = m[1].min(s[1]) - m[0].max(s[0]);
+            if shared >= LEAST_LINE_MM.min(m[1] - m[0]) && shared >= 0.5 * (m[1] - m[0]) {
+                // Both at the shared part's middle.
+                let mid = f64::midpoint(m[1].min(s[1]), m[0].max(s[0]));
+                let across = |p: [f64; 2]| p[free] + (mid - p[known]) * way[free] / way[known];
+                vote(across(seen[0]) - across(a), shared);
+            }
+        }
+    }
+    for (center, radius) in &view.long.circles {
+        let (c, wanted) = (center[known] * scale + at, radius * scale);
+        for (seen, r) in &page.circles {
+            if (r - wanted).abs() <= NEAR_MM / 2.0 && (seen[known] - c).abs() <= NEAR_MM {
+                vote(seen[free] - scale * center[free], 4.0 * wanted);
+            }
+        }
+    }
+    votes.most(IN_LINE_PLACES)
+}
+
+fn lay(index: usize, view: &Turned, scale: f64, origin: [f64; 2], map: &LineMap, least: f64) -> Option<Laid> {
     let on = |p: [f64; 2]| [origin[0] + scale * p[0], origin[1] + scale * p[1]];
     let total: f64 = view.pieces.iter().flat_map(|p| p.windows(2)).map(|w| scale * sheet_length(minus(w[1], w[0]))).sum();
     if !(total.is_finite() && total >= LEAST_DRAWN_MM) {
@@ -531,6 +830,10 @@ fn lay(index: usize, view: &Turned, scale: f64, origin: [f64; 2], map: &LineMap)
     }
     let step = STEP_MM.max(total / MAX_TESTS as f64);
     let (mut tests, mut hits) = (0usize, 0usize);
+    let (mut edge_tests, mut edge_hits) = (0usize, 0usize);
+    let [x0, y0, x1, y1] = view.bounds;
+    let (lo, hi) = (on([x0, y0]), on([x1, y1]));
+    let on_edge = |p: [f64; 2]| (0..2).any(|k| (p[k] - lo[k]).abs() < NEAR_MM || (p[k] - hi[k]).abs() < NEAR_MM);
     let mut carried = step / 2.0;
     for piece in &view.pieces {
         for w in piece.windows(2) {
@@ -540,17 +843,21 @@ fn lay(index: usize, view: &Turned, scale: f64, origin: [f64; 2], map: &LineMap)
             let Some(bits) = way_bits(d) else { continue };
             while carried < length {
                 let t = carried / length;
+                let p = [a[0] + d[0] * t, a[1] + d[1] * t];
+                let drawn = usize::from(map.drawn(p, bits));
                 tests += 1;
-                hits += usize::from(map.drawn([a[0] + d[0] * t, a[1] + d[1] * t], bits));
+                hits += drawn;
+                if on_edge(p) {
+                    edge_tests += 1;
+                    edge_hits += drawn;
+                }
                 carried += step;
             }
             carried -= length;
         }
     }
     let fit = hits as f64 / tests.max(1) as f64;
-    let [x0, y0, x1, y1] = view.bounds;
-    let (lo, hi) = (on([x0, y0]), on([x1, y1]));
-    (fit >= LEAST_FIT).then_some(Laid {
+    (fit >= least).then_some(Laid {
         view: index,
         side: view.side,
         axes: view.axes,
@@ -558,6 +865,7 @@ fn lay(index: usize, view: &Turned, scale: f64, origin: [f64; 2], map: &LineMap)
         origin,
         outline: [lo[0], lo[1], hi[0], hi[1]],
         fit,
+        edge_fit: if edge_tests < 10 { 1.0 } else { edge_hits as f64 / edge_tests as f64 },
         drawn_mm: total,
     })
 }
@@ -610,25 +918,21 @@ fn also(slots: &[Slot], chosen: &[Laid], one: &Laid) -> Vec<Side> {
 fn follows(anchor: &Laid, other: &Laid, third_angle: bool) -> bool {
     let center = |b: [f64; 4]| middle([[b[0], b[1]], [b[2], b[3]]]);
     let d = minus(center(other.outline), center(anchor.outline));
-    let [r, u] = anchor.axes;
-    let n = toward_reader(anchor.axes);
     // In line with the anchor: its projection along the row or column.
     let in_line = |a: usize| (anchor.outline[a] - other.outline[a]).abs() < 1.0 && (anchor.outline[a + 2] - other.outline[a + 2]).abs() < 1.0;
-    let side = if third_angle { 1 } else { -1 };
-    let wanted = if in_line(1) {
-        let toward = if d[0] > 0.0 { side } else { -side };
-        [-n * toward, u]
+    let axis = if in_line(1) {
+        0
     } else if in_line(0) {
-        let toward = if d[1] > 0.0 { side } else { -side };
-        [r, -n * toward]
+        1
     } else {
         return false;
     };
-    other.axes == wanted
+    other.axes == neighbour(anchor.axes, axis, d[axis] > 0.0, third_angle)
 }
 
-/// Give each view the lines, curves and text that belong to it, and grow its area round them.
-fn share_out(page: &PageLines, spans: &[TextSpan], views: &mut [FoundView]) {
+/// Give each view the lines, curves and text that belong to it, and grow its area round them. The
+/// boxes of the drawings that belong to none, off the sheet's edges, biggest first.
+fn share_out(page: &PageLines, spans: &[TextSpan], views: &mut [FoundView]) -> Vec<[f64; 4]> {
     let border = |l: &[[f64; 2]; 2]| {
         let d = minus(l[1], l[0]);
         d[0].abs() > BORDER_SHARE * page.width_mm || d[1].abs() > BORDER_SHARE * page.height_mm
@@ -683,6 +987,20 @@ fn share_out(page: &PageLines, spans: &[TextSpan], views: &mut [FoundView]) {
         // A size often stands a little off the dimension line it reads.
         give(&s.corners, &joined.near(s.corners.iter().fold(EMPTY, |b, p| with_point(b, *p))), |o| &mut o.spans, i);
     }
+    let ours: std::collections::BTreeSet<u32> = groups.into_iter().flatten().collect();
+    let mut boxes: std::collections::BTreeMap<u32, [f64; 4]> = std::collections::BTreeMap::new();
+    let runs = page.lines.iter().filter(|l| !border(l)).map(|l| l.as_slice()).chain(page.curves.iter().map(Vec::as_slice));
+    for run in runs {
+        for g in joined.of_first(run).difference(&ours) {
+            let b = boxes.entry(*g).or_insert(EMPTY);
+            *b = run.iter().fold(*b, |b, p| with_point(b, *p));
+        }
+    }
+    let inside = |b: &[f64; 4]| b[0] > EDGE_MM && b[1] > EDGE_MM && b[2] < page.width_mm - EDGE_MM && b[3] < page.height_mm - EDGE_MM;
+    let mut boxes: Vec<[f64; 4]> = boxes.into_values().filter(inside).collect();
+    let area = |b: &[f64; 4]| (b[2] - b[0]) * (b[3] - b[1]);
+    boxes.sort_by(|a, b| area(b).total_cmp(&area(a)));
+    boxes
 }
 
 /// Which of the sheet's line work hangs together, on a millimetre grid.

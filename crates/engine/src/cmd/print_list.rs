@@ -108,7 +108,8 @@ pub(super) fn suggested(s: &Session, row: &PrintRow) -> OpFor {
         return none;
     }
     let edge_row = row.size.as_ref().is_some_and(|z| matches!(z.kind.as_str(), "chamfer" | "radius"));
-    let names: Vec<String> = st.bodies.iter().map(|b| b.name.clone()).collect();
+    let fixtures = super::manufacture_fixture_piece::fixture_piece_bodies(s);
+    let names: Vec<String> = st.bodies.iter().map(|b| b.name.clone()).filter(|n| !fixtures.contains(n)).collect();
     let candidates: Vec<&Setup> = s.doc.manufacture.setups.iter().filter(|x| FeatureOp::of(x).op_number != Some(STOCK_PREP_OP)).collect();
     let last_cut = candidates.iter().rev().find(|setup| {
         let bodies = part_bodies(setup, &names);

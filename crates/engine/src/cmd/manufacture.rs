@@ -748,6 +748,7 @@ pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
     setup.id = id.clone();
     let said = offset_changed(&setup, was);
     manufacture(s).setups.push(setup);
+    super::manufacture_fixture_piece::settle(CMD, s, &id, &[])?;
     Ok(setup_reply(id, said))
 }
 
@@ -870,7 +871,16 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
     setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. } | model::SetupFinding::StockCaughtUp { .. }));
     if setup == s.doc.manufacture.setups[i] {
-        return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+        // A plate or soft jaws an earlier save couldn't make are made now, and one a person moved
+        // goes back where the setup has it.
+        let before = s.doc.clone();
+        super::manufacture_fixture_piece::settle(CMD, s, &setup.id, &[])?;
+        if setup == s.doc.manufacture.setups[i] && before.occurrences == s.doc.occurrences {
+            return Err(bad(CMD, "nothing to change: give at least one field that differs"));
+        }
+        let saved =
+            SetupUpdated { setup: setup.id, offset_changed: said, followed: Vec::new(), feeds_filled: Default::default(), feeds_kept: Default::default() };
+        return serde_json::to_value(saved).map_err(|e| bad(CMD, e.to_string()));
     }
     if let Some(m) = &setup.machine {
         super::manufacture_machines::ensure(CMD, s, m)?;
@@ -884,8 +894,12 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let id = setup.id.clone();
     let moved = setup.wcs.origin != s.doc.manufacture.setups[i].wcs.origin;
-    manufacture(s).setups[i] = setup;
+    let before = std::mem::replace(&mut manufacture(s).setups[i], setup).workholding;
     let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
+    super::manufacture_fixture_piece::settle(CMD, s, &id, &before)?;
+    for f in followed.iter().filter(|f| f.why.is_none()) {
+        super::manufacture_fixture_piece::settle(CMD, s, &f.setup, &[])?;
+    }
     serde_json::to_value(SetupUpdated { setup: id, offset_changed: said, followed, feeds_filled, feeds_kept }).map_err(|e| bad(CMD, e.to_string()))
 }
 
@@ -1048,11 +1062,18 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SetupRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
     let setup = &s.doc.manufacture.setups[i];
-    let Some(fitted) = super::manufacture_stock_follow::refitted(CMD, s, &*s.world_state()?, None, setup)? else {
+    let st = s.world_state()?;
+    let Some(fitted) = super::manufacture_stock_follow::refitted(CMD, s, &st, None, setup)? else {
         return Err(bad(CMD, "the stock already fits the part"));
     };
     let id = fitted.id.clone();
-    manufacture(s).setups[i] = fitted;
+    let mut fitted = vec![(i, fitted)];
+    let later = super::manufacture_stock_follow::later_setups(&st, &s.doc.manufacture.setups, &fitted);
+    fitted.extend(later);
+    let m = manufacture(s);
+    for (i, setup) in fitted {
+        m.setups[i] = setup;
+    }
     Ok(json!({ "setup": id }))
 }
 
@@ -1069,6 +1090,7 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     for x in m.setups.iter_mut().filter(|x| x.made_by.as_deref() == Some(gone.id.as_str())) {
         x.made_by = None;
     }
+    super::manufacture_fixture_piece::take_out(s, &gone.workholding);
     Ok(json!({ "deleted": gone.id }))
 }
 

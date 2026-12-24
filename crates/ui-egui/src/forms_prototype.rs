@@ -1559,6 +1559,7 @@ fn viewport_frame(app: &SolveApp, proj: &Proj, ppp: f32, key: u64) -> Frame {
         moving: None,
         motions: Default::default(),
         ground: None,
+        play: None,
     }
 }
 fn fallback(ui: &egui::Ui, proj: &Proj, mesh: &Mesh, color: egui::Color32) {

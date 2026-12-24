@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use solidcraft_engine::doc::manufacture::model::{OperationKind, Strategy};
+
 use super::*;
 use crate::scenario::Harness;
 
@@ -38,7 +40,7 @@ fn faced(h: &mut Harness) -> (String, Operation) {
 
 /// What the form's bottom line says.
 fn checks(live: &Live, h: &Harness) -> Option<Checks> {
-    live.checks(&h.ctx, &live.lines(&h.app.session.doc))
+    live.checks(&h.ctx, &live.lines(&h.app.session.doc), crate::length_input::unit(&h.app.session.doc))
 }
 
 /// Ticks (the clock moving on `step` s each time) until `done` says so.
@@ -122,6 +124,31 @@ fn a_form_that_cannot_be_made_says_why_and_waits_for_a_change() {
     // Live updates off (or the form closed): everything is forgotten.
     live.clear();
     assert!(live.shown().is_none() && checks(&live, &h).is_none());
+}
+
+#[test]
+fn an_empty_toolpath_says_why_in_the_form_and_on_its_row_and_never_looks_made() {
+    // George, 2026-12-24: "i want toolpaths to be clear about why they are not generating when
+    // they fail". His empty Drill read "Generated in 0.22 s" and "Problems: 1".
+    let mut h = Harness::new();
+    let (setup, saved) = faced(&mut h);
+    let id = saved.id.clone();
+    let mut live = Live::default();
+    let mut draft = saved;
+    if let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &mut draft.kind {
+        passes.stepover = 15.0;
+    }
+    let mut now = 0.0;
+    tick_until(&h, &mut live, &(setup, draft.clone()), &mut now, PAUSE_S, |l| l.shown().is_some_and(|(_, current)| current));
+    let said = checks(&live, &h).unwrap();
+    assert!(said.line.starts_with("Nothing cut: ") && said.line.contains("stepover"), "{}", said.line);
+    assert_eq!((said.tone, said.then), (ui_kit::StatusTone::Error, Then::Show));
+    // Saved and made: the same on its row, with no time to generate.
+    h.app.run("cam.operation.update", json!({"operation": id, "kind": draft.kind})).unwrap();
+    h.app.run("cam.operation.generate", json!({"operation": id})).unwrap();
+    let made = crate::manufacture_toolpath_view::Made::of(&h.app);
+    assert!(made.cuts_nothing(&id));
+    assert_eq!(made.generated_in(&[id.as_str()]), None);
 }
 
 #[test]
@@ -254,13 +281,37 @@ fn a_new_operation_saved_keeps_the_toolpath_its_form_made() {
 /// Enter to save it. Nothing is made again.
 #[test]
 fn save_in_a_new_operations_form_keeps_its_toolpath() {
-    use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
+    save_in_a_new_form_keeps_its_toolpath(crate::manufacture_operation_form::StrategyChoice::Face, |_, _| {});
+}
+
+/// The same for a 3D Adaptive in an inch design with the shop's table filling its speeds and
+/// steps: the build PC made every new one twice (2026-12-24).
+#[test]
+fn save_keeps_a_3d_adaptive_the_shops_table_filled() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-live-shop-feeds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = json!({"format": "solidcraft-shop-feeds", "version": 1, "rows": [
+        {"group": "Aluminum", "band": "as supplied", "tool": "end mill", "cut": "adaptive", "size_in": 0.39370079, "sfm": 1010,
+            "chip": 0.0037, "chip_is": "ipt", "woc_x_dia": 0.23, "doc_x_dia": 0.37, "parts": 12},
+    ]});
+    std::fs::write(dir.join("shop-feeds.json"), table.to_string()).unwrap();
+    save_in_a_new_form_keeps_its_toolpath(crate::manufacture_operation_form::StrategyChoice::Adaptive3d, |h, setup| {
+        h.app.run("document.units", json!({"units": "in"})).unwrap();
+        h.app.run("cam.setup.update", json!({"setup": setup, "material_text": "Aluminum 6061-T6"})).unwrap();
+        h.app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn save_in_a_new_form_keeps_its_toolpath(choice: crate::manufacture_operation_form::StrategyChoice, prepare: impl FnOnce(&mut Harness, &str)) {
+    use crate::manufacture_operation_form::OperationForm;
     use crate::manufacture_window::Form;
     let mut h = Harness::new();
     let (setup, _) = faced(&mut h);
+    prepare(&mut h, &setup);
     crate::manufacture_window::open(&mut h.app);
     let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
-    let form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    let form = OperationForm::new(&h.app.session.doc, &program, &setup, choice);
     let w = h.app.manufacture.as_mut().unwrap();
     (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
     let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
@@ -413,6 +464,46 @@ fn stop_holds_on_a_toolpath_carried_on_from_its_form() {
     h2.app.run("cam.setup.update", json!({"setup": setup2, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
     h2.frame();
     assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "an edit starts it over");
+}
+
+/// Stop pressed on a worker in a step that doesn't hear it: the window is done with it within a
+/// second, with the Generate waiting behind it, and live updates start nothing again (George,
+/// 2026-12-24: "Stop still doesn't work").
+#[test]
+fn stop_ends_a_deaf_generate_and_the_one_behind_it_within_a_second() {
+    let mut h = Harness::new();
+    let (setup, id, _work, _tx) = saved_while_made(&mut h);
+    let w = h.app.manufacture.as_mut().unwrap();
+    w.queued_generate = Some(json!({"setup": setup}));
+    // One a person asked for, with live updates not having looked at the design yet.
+    (w.live_generating, w.live_saved) = (false, Saved::default());
+    w.generating.as_ref().unwrap().press_stop();
+    let began = std::time::Instant::now();
+    while being_made(&h).is_some() {
+        assert!(began.elapsed().as_secs_f64() < 0.9, "still held");
+        h.frame();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(h.app.manufacture.as_ref().unwrap().stopped, [id.clone()]);
+    h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+    // Nor when a fixture's file or folder is found changed: live updates look again from nothing.
+    h.app.manufacture.as_mut().unwrap().live_saved = Saved::default();
+    h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(w.generating.is_none() && w.queued_generate.is_none(), "nothing starts again");
+    assert!(!solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == id), "not made");
+    // The next change does.
+    h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
+    for _ in 0..400 {
+        h.frames_at_rest(0.1, 0.05);
+        // Being made, or already made between two looks.
+        let made = solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == id);
+        if made || h.app.manufacture.as_ref().unwrap().generating.is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("an edit makes it again");
 }
 
 /// Generate pressed while a saved form's toolpath is still being made waits for it and takes it.
@@ -655,4 +746,12 @@ fn a_form_opened_on_a_finished_toolpath_and_left_alone_asks_for_the_same_one() {
     assert_eq!((rest(&after), &read(&after)["stepdown"]), (json!(false), &json!(6.35)));
     let new = crate::manufacture_operation_form::StrategyChoice::Adaptive3d;
     assert!(OperationForm::new(&doc, &program, &doc.manufacture.setups[0].id, new).rough_rest);
+}
+
+/// "Stopped: 1 not generated yet" stayed after that toolpath was deleted.
+#[test]
+fn what_a_stop_left_unmade_is_counted_while_it_is_in_the_design() {
+    let program = json!({"setups": [{"operations": [{"id": "op-1"}, {"id": "op-2"}]}, {"operations": [{"id": "op-3"}]}]});
+    let count = |ids: &[&str]| crate::manufacture_window::left_unmade(&ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(), &program);
+    assert_eq!((count(&["op-1", "op-3"]), count(&["op-1", "op-9"]), count(&["op-9"]), count(&[])), (2, 1, 0, 0));
 }

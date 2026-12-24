@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup, Side,
-    Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
+    Compensation, Coolant, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Finding, FindingKind, HeavyBite, Operation, OperationKind, Passes, Setup,
+    Side, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::fixtures::Fixtures;
@@ -208,9 +208,10 @@ fn longest_wait(name: &str, strategy: Strategy, tool: &Tool, geometry: &Geometry
             (made, ended.saturating_duration_since(set.join().unwrap()), ended - begun)
         });
         // Never an empty toolpath that says the geometry failed, which is what a boolean the stop
-        // ended part way answers (Priya, 2026-12-23).
+        // ended part way answers (Priya, 2026-12-23). A clamp in the way of all of it is a true reason.
         if let Ok(t) = &made {
-            assert!(!t.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{name}, clamps {clamped}: {:?}", t.findings);
+            let failed = |f: &Finding| matches!(&f.kind, FindingKind::NotMade { why, .. } if !why.ends_with("in the way"));
+            assert!(!t.findings.iter().any(failed), "{name}, clamps {clamped}: {:?}", t.findings);
         }
         match made {
             Err(ToolpathError::Cancelled) if flag.load(Ordering::Relaxed) => {}
@@ -379,8 +380,17 @@ fn bore_hears_stop() {
         spring_pass: true,
         direction: Default::default(),
     };
-    let round =
-        |c| BoreHole { at: c, diameter: 0.25 * IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, cone: None, full: true };
+    let round = |c| BoreHole {
+        at: c,
+        diameter: 0.25 * IN,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        cone: None,
+        full: true,
+        bottom: None,
+    };
     let holes = Geometry { bores: grid(70).into_iter().map(round).collect(), ..Geometry::default() };
     both("bore", bores.clone(), &mill(), &holes);
     // Walls that are no round hole: the plate's own outline, ramped down.

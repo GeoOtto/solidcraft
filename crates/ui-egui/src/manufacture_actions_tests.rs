@@ -102,6 +102,7 @@ fn gouge(depth: f64, at: [f64; 3], design_at: [f64; 3]) -> serde_json::Value {
         "message": format!("Pocket 1, move 12: the tool cuts into the part, {depth:.3} mm deep"),
         "at": at,
         "depth": depth,
+        "at_least": true,
         "design_at": design_at,
     })
 }
@@ -133,8 +134,13 @@ fn a_hit_reads_in_the_designs_unit_with_its_depth_and_place() {
     let o = posted("s", &json!({"held": true, "part_hits": [gouge(2.54, [25.4, -12.7, 0.0], [0.0, 0.0, 0.0])]}));
     let line = hit_line(&o.hits[0], "in");
     assert!(line.contains("Pocket 1, move 12"), "{line}");
-    assert!(line.contains("0.1000 in"), "{line}");
+    assert!(line.contains("at least 0.1000 in deep"), "to the nearest face, which may not be the one it came in by: {line}");
     assert!(line.contains("X1.0000 in") && line.contains("Y-0.5000 in"), "{line}");
+    // One that says how far the tool went in is said plainly.
+    let mut down = gouge(19.05, [25.4, -12.7, 0.0], [0.0, 0.0, 0.0]);
+    down["at_least"] = json!(false);
+    let line = hit_line(&posted("s", &json!({"held": true, "part_hits": [down]})).hits[0], "in");
+    assert!(line.contains("0.7500 in deep") && !line.contains("at least"), "{line}");
     let mm = hit_line(&o.hits[0], "mm");
     assert!(mm.contains("2.5400 mm"), "{mm}");
     // A may-touch in uncut stock carries no depth: said without "deep" (Bill, 2026-12-20).
@@ -265,7 +271,15 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
         } else {
             drop(tx);
         }
-        Running { setup: "s".into(), command: "cam.post".into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }
+        Running {
+            setup: "s".into(),
+            command: "cam.post".into(),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: rx,
+            step: Arc::default(),
+            writing: Arc::default(),
+            work: Work::new("a test's".into()),
+        }
     };
     let mut state =
         State { last: None, running: Some(running(Some(Ok(json!({"held": true, "part_hits": [], "unchecked": ["x"]}))))), ..State::default() };
@@ -287,6 +301,8 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
             step: Arc::default(),
+            writing: Arc::default(),
+            work: Work::new("a test's".into()),
         }),
         ..State::default()
     };
@@ -299,7 +315,9 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
 /// A run of `command` on setup "s" that has not answered, the worker's end kept.
 fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, String>>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    (Running { setup: "s".into(), command: command.into(), stop: Arc::new(AtomicBool::new(false)), done: rx, step: Arc::default() }, tx)
+    let stop = Arc::new(AtomicBool::new(false));
+    let work = Work::new("a test's".into());
+    (Running { setup: "s".into(), command: command.into(), stop, done: rx, step: Arc::default(), writing: Arc::default(), work }, tx)
 }
 
 #[test]
@@ -320,27 +338,31 @@ fn the_running_line_says_which_operation_the_part_check_is_on() {
 }
 
 #[test]
-fn a_stopped_simulation_lets_go_at_once_and_a_stopped_post_waits_for_its_answer() {
+fn a_stopped_simulation_or_post_lets_go_at_once_but_for_a_post_already_writing() {
     crate::i18n::install();
-    let (r, _tx) = waiting("cam.simulate");
-    let stop = r.stop.clone();
-    let mut state = State { last: None, running: Some(r), ..State::default() };
-    stop_pressed(&mut state);
-    assert!(stop.load(Ordering::Relaxed), "the worker is told to stop");
-    assert!(state.running.is_none(), "the window is free at once");
-    let last = state.last.unwrap();
-    assert_eq!((last.tone, last.text.as_str()), (Tone::Warning, &*tr!("manufacture.output.stopped")));
-    // A post: only its answer says whether anything was written, so it is waited for, and the
-    // line names the check it waits on.
+    for (command, words) in [("cam.simulate", tr!("manufacture.output.stopped")), ("cam.post", tr!("manufacture.output.post_stopped"))] {
+        let (r, _tx) = waiting(command);
+        let stop = r.stop.clone();
+        *r.step.lock().unwrap() = Some(OutputStep::Part { done: 0, of: 2, operation: "Pocket 1".into() });
+        let mut state = State { last: None, running: Some(r), ..State::default() };
+        stop_pressed(&mut state);
+        assert!(stop.load(Ordering::SeqCst), "{command}: the worker is told to stop");
+        assert!(state.running.is_none(), "{command}: the window is free at once, the worker still in a long step");
+        assert_eq!(state.last.unwrap().text, *words);
+    }
+    // A post that says it is writing may have written: only its answer says what.
     let (r, tx) = waiting("cam.post");
-    *r.step.lock().unwrap() = Some(OutputStep::Part { done: 0, of: 2, operation: "Pocket 1".into() });
+    r.writing.store(true, Ordering::SeqCst);
+    *r.step.lock().unwrap() = Some(OutputStep::Writing);
+    assert_eq!(running_words(&r, "s"), tr!("manufacture.output.posting"));
     let mut state = State { last: None, running: Some(r), ..State::default() };
     stop_pressed(&mut state);
     let r = state.running.as_ref().unwrap();
-    assert!(r.stopping() && running_words(r, "s").contains("Pocket 1"), "{}", running_words(r, "s"));
-    tx.send(Ok(json!({"held": true, "part_hits": [], "unchecked": ["stopped before the program was written"]}))).unwrap();
+    assert!(r.stopping() && running_words(r, "s") == tr!("manufacture.output.stopping"));
+    tx.send(Ok(json!({"program": "/tmp/p.nc", "sheet": "/tmp/s.json"}))).unwrap();
     tick(&mut state);
-    assert!(state.running.is_none() && state.last.unwrap().held);
+    let last = state.last.unwrap();
+    assert!(state.running.is_none() && !last.held && last.text.contains("p.nc"), "{}", last.text);
 }
 
 /// The buttons' and Stop's state as assistive technology reports them: (label, enabled).
@@ -377,6 +399,45 @@ fn with_several_setups_and_none_picked_the_buttons_stay_greyed_and_a_run_keeps_i
     let seen = buttons(&mut h.app, None);
     assert!(seen.contains(&(stop, true)), "{seen:?}");
     assert!(seen.contains(&(simulate, false)), "{seen:?}");
+}
+
+#[test]
+fn while_a_simulation_is_open_the_simulate_button_is_the_way_out_of_it() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let (simulate, exit) = (tr!("manufacture.output.simulate").to_string(), tr!("ui.cam.playback_close").to_string());
+    // One frame of the buttons, with `events`: the first two buttons' words and places.
+    let frame = |app: &mut SolveApp, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
+        ctx.enable_accesskit();
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| super::buttons(app, ui, None));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+        let place = |r: egui::accesskit::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 as f32, r.y0 as f32), egui::pos2(r.x1 as f32, r.y1 as f32));
+        let buttons = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button);
+        let mut buttons: Vec<_> = buttons.filter_map(|(_, n)| Some((n.label()?.to_string(), place(n.bounds()?)))).collect();
+        // As they stand, left to right: the nodes come in no order.
+        buttons.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        buttons
+    };
+    let shut = frame(&mut h.app, vec![]);
+    assert_eq!(shut[0].0, simulate, "{shut:?}");
+    crate::manufacture_playback_view::start(&ctx, "s", None);
+    // With no setup picked any more it still leads out.
+    let open = frame(&mut h.app, vec![]);
+    assert_eq!(open[0].0, exit, "{open:?}");
+    assert!(!open.iter().any(|(words, _)| *words == simulate), "{open:?}");
+    assert_eq!((open[0].1, &open[1]), (shut[0].1, &shut[1]), "nothing moves");
+    let at = open[0].1.center();
+    let press =
+        |pressed: bool| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut h.app, vec![egui::Event::PointerMoved(at)]);
+    frame(&mut h.app, vec![press(true)]);
+    frame(&mut h.app, vec![press(false)]);
+    assert!(!crate::manufacture_playback_view::active(&ctx));
+    assert_eq!(frame(&mut h.app, vec![]), shut);
 }
 
 #[test]
@@ -636,6 +697,26 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     assert!(h.app.manufacture_actions.check.done.is_none());
 }
 
+/// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at
+/// again, though the number of steps is what it was before the edit.
+#[test]
+fn undo_puts_the_design_out_of_date_for_a_finished_check() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    h.app.session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let (run, tx) = waiting("cam.simulate");
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(h.app.manufacture_actions.check.done.as_ref().map(|d| d.revision), Some(at));
+    assert!(checked_now(&h.app, "s").is_some(), "it holds for the design it checked");
+    h.app.session.execute("edit.undo", &json!({})).unwrap();
+    assert_ne!(revision(&h.app), at);
+    assert!(checked_now(&h.app, "s").is_none(), "and not for the one undo put back");
+}
+
 /// A check running when a toolpath starts being made gives way to it, and starts again once it is
 /// made (ShopPC-01, 2026-12-23: 92 s instead of 26 s beside the check of the old one).
 #[test]
@@ -748,7 +829,7 @@ fn a_red_line_and_the_hits_it_counts_are_one_line_that_opens() {
     let mut may = hit(20, "gouge", 9.0);
     may["may_touch"] = json!(true);
     let rapid = json!({"operation": "op1", "kind": "rapid_into_stock", "rapid": true, "message": "RAPID through stock: Slot, move 2", "depth": 1.0});
-    let worst = "Slot, move 11: gouge, 0.1 in deep (the worst of 3 like it in this toolpath); other moves of it may touch";
+    let worst = "Slot, move 11: gouge, 0.1 in deep (one of 3 like it in this toolpath); other moves of it may touch";
     let o = simulated(
         "s",
         &json!({"issues": [rapid, hit(11, "gouge", 3.0), hit(12, "gouge", 2.0), hit(13, "gouge", 2.5), may, hit(14, "fixture", 1.0)],

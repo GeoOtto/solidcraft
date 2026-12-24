@@ -118,6 +118,7 @@ pub(crate) enum Field {
     DrillFeedHeight,
     TipThrough,
     BreakThrough,
+    FixtureClearance,
     Dwell,
     RigidTap,
     TipOffset,
@@ -178,6 +179,7 @@ impl Field {
         F::DrillFeedHeight,
         F::TipThrough,
         F::BreakThrough,
+        F::FixtureClearance,
         F::Dwell,
         F::RigidTap,
         F::TipOffset,
@@ -236,6 +238,7 @@ impl Field {
             F::DrillFeedHeight => "drill_feed_height",
             F::TipThrough => "tip_through",
             F::BreakThrough => "break_through",
+            F::FixtureClearance => "fixture_clearance",
             F::Dwell => "dwell",
             F::RigidTap => "rigid_tap",
             F::TipOffset => "tip_offset",
@@ -295,6 +298,7 @@ impl Field {
             F::DrillFeedHeight => tr!("ui.cam_op_drill_feed_height"),
             F::TipThrough => tr!("ui.cam_op_tip_through"),
             F::BreakThrough => tr!("ui.cam_op_break_through"),
+            F::FixtureClearance => tr!("ui.cam_op_fixture_clearance"),
             F::Dwell => tr!("ui.cam_op_dwell"),
             F::RigidTap => tr!("ui.cam_op_rigid"),
             F::TipOffset => tr!("ui.cam_op_tip_offset"),
@@ -347,7 +351,7 @@ impl Field {
             F::TipOffset | F::BreakThrough | F::BlendExtension => from(1.0),
             F::DrillFeedHeight | F::ProbeClearance | F::Overtravel | F::LetterHeight | F::EngraveDepth | F::EngraveClearance => over(0.0),
             F::Clearance | F::Retract | F::TenonHeight => over(0.0),
-            F::StockRoundTo | F::ParallelsHeight => from(0.0),
+            F::StockRoundTo | F::ParallelsHeight | F::FixtureClearance => from(0.0),
             F::Tolerance => Measure::Length { zero: false, most: MAX_TOLERANCE, share: 0.0 },
             F::SizeTolerance | F::CorrectionLimit => Measure::Length { zero: false, most: MAX_SIZE_ERROR, share: 0.0 },
             F::RampAngle => Measure::Angle(0.1, 90.0),
@@ -406,6 +410,7 @@ impl Field {
             F::RoughPasses | F::FinishPasses | F::FinishStepover => s == S::Contour,
             F::LightCuts | F::BothWays => matches!(s, S::Adaptive | S::Adaptive3d),
             F::Peck | F::DrillFeedHeight | F::TipThrough | F::BreakThrough | F::Dwell | F::RigidTap => s == S::Drill,
+            F::FixtureClearance => !s.is_probe(),
             F::TipOffset => s == S::Chamfer,
             F::BorePitch | F::BoreFinish | F::BoreDirection => s == S::Bore,
             F::RadialPasses | F::ThreadDirection => s == S::ThreadMill,
@@ -441,6 +446,7 @@ impl Field {
             F::Peck => &mut f.peck,
             F::DrillFeedHeight => &mut f.drill_feed_height,
             F::BreakThrough => &mut f.break_through,
+            F::FixtureClearance => &mut f.fixture_clearance,
             F::Dwell => &mut f.dwell,
             F::TipOffset => &mut f.tip_offset,
             F::BorePitch => &mut f.bore_pitch,
@@ -908,7 +914,7 @@ fn shop_held(doc: &Document, form: &OperationForm, field: Field) -> Held {
         return Held::Text(length_input::shown(doc, at));
     }
     plain.top.clone_from(&form.top);
-    plain.bottom.clone_from(&form.bottom);
+    plain.bottom = form.bottom_text().to_string();
     if let Some(tool) = doc.manufacture.tool(&form.tool) {
         plain.take_tool(doc, tool);
     }

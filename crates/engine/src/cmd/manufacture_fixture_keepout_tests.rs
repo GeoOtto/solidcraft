@@ -1,10 +1,11 @@
 //! The fixtures as toolpath generation reads them: boxes by use, bands, a tilted frame, the
 //! design's own fixture bodies, what is unchecked, and the key.
 
+use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, Stock};
 use solidcraft_math::Vec3;
 
-use super::super::manufacture_fixture_solids::frame_matrix;
+use super::super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, frame_matrix, stock_inside};
 use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_soft_jaws, write_vise};
 use super::*;
 
@@ -71,11 +72,19 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
         idle: false,
         group: None,
         joined: None,
+        piece: None,
+        jaws: None,
     });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert_eq!(k.names(), ["vise", "vise-2"]);
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise").count(), 5, "three bodies and two parallels");
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise-2").count(), 3);
+    // A warning names the piece and calls the vise what the library does, never its id.
+    let name = st.workholding[0].def.name.clone();
+    let mut pieces: Vec<&str> = k.boxes.iter().filter(|b| b.fixture == "vise").map(|b| b.piece.as_str()).collect();
+    pieces.sort_unstable();
+    pieces.dedup();
+    assert_eq!(pieces, [name.clone(), format!("{name} fixed jaw"), format!("{name} moving jaw"), format!("{name} parallels")]);
     // Only the idle vise is under x 200..300.
     let far: Vec<String> = k.section(-60.0, 0.0, 0.0).into_iter().filter(|(_, r)| rect(r).0 > 150.0).map(|(n, _)| n).collect();
     assert!(!far.is_empty() && far.iter().all(|n| n == "vise-2"), "{far:?}");
@@ -256,11 +265,153 @@ fn a_fixture_drawn_under_the_stock_as_a_guess_is_kept_clear_of_and_said() {
     let mut bare = vise(&hash);
     bare.seat = None;
     let mut st = setup(stock(), bare, plain());
-    let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+    let k = fixture_keepout_doubting(&st, &[], &[], (Some(dir.path()), None), &SAME_FRAME, &|| false);
     assert_eq!(k.boxes.len(), 3, "still kept clear of");
-    assert_eq!(k.unchecked, [("vise".to_string(), PLACE_GUESSED.to_string())]);
+    assert_eq!(k.doubted, [("vise".to_string(), PLACE_GUESSED.to_string())]);
+    assert!(k.unchecked.is_empty(), "it was read: {:?}", k.unchecked);
+    assert_eq!(solidcraft_cam_toolpath::fixtures::Fixtures::unchecked(&k), k.doubted, "and the toolpath says it");
     // A typed place is no guess.
     st.workholding[0].at = Some(Frame { origin: [0.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
-    assert!(k.unchecked.is_empty() && k.boxes.len() == 3, "{:?}", k.unchecked);
+    assert!(k.unchecked.is_empty() && k.doubted.is_empty() && k.boxes.len() == 3, "{k:?}");
+}
+
+/// The library numbers George's self-centering vises had until 2026-12-24: the seat on one jaw's
+/// face, not on the middle line, so the stock stood on top of a jaw and nothing said so.
+#[test]
+fn stock_standing_inside_a_jaw_is_said_and_the_vise_still_kept_clear_of() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut def = vise(&hash);
+    def.slide = def.slide.map(|s| solidcraft_doc::manufacture::model::Slide { centering: true, ..s });
+    let said = |def: &solidcraft_doc::manufacture::model::FixtureDef| {
+        let k = fixture_keepout_doubting(&setup(stock(), def.clone(), plain()), &[], &[], (Some(dir.path()), None), &SAME_FRAME, &|| false);
+        assert!(k.boxes.len() == 3 && k.unchecked.is_empty(), "{k:?}");
+        k.doubted
+    };
+    // The seat is still at Y 0, the fixed jaw's face; the jaws are 50 apart in the model.
+    let wrong = said(&def);
+    assert!(matches!(&wrong[..], [(id, why)] if id == "vise" && why.starts_with("the stock stands inside its ")), "{wrong:?}");
+    if let Some(seat) = def.seat.as_mut() {
+        seat.frame.origin[1] = 25.0;
+    }
+    assert!(said(&def).is_empty());
+}
+
+/// The same vise on a body drawn as the stock, on what an earlier setup leaves, and on a bar.
+#[test]
+fn a_jaw_in_the_stock_itself_is_said_and_one_in_the_box_around_it_is_not() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut wrong = vise(&hash);
+    wrong.slide = wrong.slide.map(|s| solidcraft_doc::manufacture::model::Slide { centering: true, ..s });
+    let mut right = wrong.clone();
+    if let Some(seat) = right.seat.as_mut() {
+        seat.frame.origin[1] = 25.0;
+    }
+    let around = ([0.0, 0.0, -30.0], [60.0, 50.0, 0.0]);
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let casting = [("Casting".to_string(), solidcraft_kernel::box_solid(v(around.0), v(around.1)).unwrap())];
+    let said = |stock: Stock, def: &solidcraft_doc::manufacture::model::FixtureDef, bodies: &[(String, Body)]| {
+        let st = setup(stock, def.clone(), plain());
+        let k = fixture_keepout_doubting(&st, &[], bodies, (Some(dir.path()), Some(around)), &SAME_FRAME, &|| false);
+        assert!(k.boxes.len() == 3 && k.unchecked.is_empty(), "{k:?}");
+        k.doubted.into_iter().map(|(_, why)| why).collect::<Vec<_>>()
+    };
+    let body = || Stock::Body { body: "Casting".into(), also: Vec::new() };
+    let sure = said(body(), &wrong, &casting);
+    assert!(matches!(&sure[..], [why] if why.starts_with("the stock stands inside its ")), "{sure:?}");
+    assert!(said(body(), &right, &casting).is_empty());
+    // A bar is itself, not the box around it.
+    let bar = || Stock::Cylinder { center: [30.0, 25.0, 0.0], radius: 25.0, z_min: -30.0, z_max: 0.0 };
+    let in_bar = said(bar(), &wrong, &[]);
+    assert!(matches!(&in_bar[..], [why] if why.starts_with("the stock stands inside its ")), "{in_bar:?}");
+    assert!(said(bar(), &right, &[]).is_empty());
+    let tube = Stock::Tube { center: [30.0, 25.0, 0.0], outer_radius: 25.0, inner_radius: 10.0, z_min: -30.0, z_max: 0.0 };
+    assert!(said(tube, &right, &[]).is_empty());
+    // What an earlier setup leaves is known by its box alone, which jaws on a machined profile stand
+    // in: no line on the toolpath. A body that can't be read claims nothing either.
+    let earlier: Stock = serde_json::from_value(serde_json::json!({"kind": "from_setup", "setup": "S0"})).unwrap();
+    assert!(said(earlier, &wrong, &[]).is_empty());
+    assert!(said(body(), &wrong, &[]).is_empty());
+}
+
+#[test]
+fn v_jaws_on_a_bar_and_a_pin_in_a_tube_are_not_in_the_stock() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let inside = |stock: Stock, min: [f64; 3], max: [f64; 3]| {
+        let solid = solidcraft_kernel::box_solid(v(min), v(max)).unwrap();
+        let solids = FixtureSolids {
+            solids: vec![FixtureSolid { fixture: "vise".into(), body: format!("Jaw to {max:?} from {min:?}"), solid }],
+            parallels: Vec::new(),
+            findings: Vec::new(),
+            unchecked: Vec::new(),
+            fitted: Vec::new(),
+        };
+        !stock_inside(&setup(stock, vise(&hash), plain()), &solids, &[], &|| false).is_empty()
+    };
+    let bar = || Stock::Cylinder { center: [0.0; 3], radius: 25.0, z_min: -30.0, z_max: 0.0 };
+    // In a corner of the box around the bar, 5 mm each way: clear of the bar.
+    assert!(!inside(bar(), [20.0, 20.0, -30.0], [40.0, 40.0, -10.0]));
+    assert!(inside(bar(), [15.0, 15.0, -30.0], [40.0, 40.0, -10.0]));
+    let tube = || Stock::Tube { center: [0.0; 3], outer_radius: 25.0, inner_radius: 15.0, z_min: -30.0, z_max: 0.0 };
+    assert!(!inside(tube(), [-5.0, -5.0, -30.0], [5.0, 5.0, 0.0]), "a pin in the bore");
+    assert!(inside(tube(), [-5.0, -20.0, -30.0], [5.0, 5.0, 0.0]));
+}
+
+#[test]
+fn a_look_at_the_stock_stopped_in_its_last_body_is_not_kept() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let solid = solidcraft_kernel::box_solid(v([10.0, 0.0, -20.0]), v([40.0, 10.0, -5.0])).unwrap();
+    let solids = FixtureSolids {
+        solids: vec![FixtureSolid { fixture: "vise".into(), body: "Jaw".into(), solid }],
+        parallels: Vec::new(),
+        findings: Vec::new(),
+        unchecked: Vec::new(),
+        fitted: Vec::new(),
+    };
+    // No other test has this bar, so nothing of it is kept from one.
+    let bar = Stock::Cylinder { center: [0.0; 3], radius: 23.5, z_min: -30.0, z_max: 0.0 };
+    let st = setup(bar, vise(&hash), plain());
+    let looks = std::cell::Cell::new(0);
+    let stop = || looks.replace(looks.get() + 1) > 0;
+    assert!(stock_inside(&st, &solids, &[], &stop).is_empty());
+    assert_eq!(looks.get(), 2, "once before the only body and once after it");
+    assert_eq!(stock_inside(&st, &solids, &[], &|| false).as_slice(), [("vise".to_string(), "Jaw".to_string())]);
+}
+
+/// Stock on the step of a stepped jaw stands in the jaw's one box, which kept every toolpath off it.
+#[test]
+fn the_room_over_a_stepped_jaws_step_is_free() {
+    let dir = folder();
+    let mut s = crate::Session::default();
+    let mut run = |id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    // The test vise's jaws, each with a step 12 wide, 10 under its top, facing the stock.
+    for (name, corner, size) in
+        [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 32, 40]), ("Moving", [-60, 38, 50], [120, 32, 40])]
+    {
+        let size = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+        run("solid.box", size);
+    }
+    for (name, y) in [("Fixed", 0), ("Moving", 38)] {
+        let step = json!({"length": 120, "width": 12, "height": 10, "corner": [-60, y, 80], "operation": "cut", "targets": [name]});
+        run("solid.box", step);
+    }
+    let path = dir.path().join("vise.step");
+    run("file.export", json!({"path": path.to_string_lossy()}));
+    let hash = sha256_hex(&std::fs::read(&path).unwrap());
+    let config = FixtureConfig { grip: Some(10.0), ..plain() };
+    let k = fixture_keepout(&setup(stock(), vise(&hash), config), &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+    assert!(k.unchecked.is_empty(), "{:?}", k.unchecked);
+    // The stock stands on the steps, held by the 10 over them.
+    assert_eq!(k.boxes.len(), 5, "{:?}", k.boxes);
+    let top = k.top().unwrap();
+    let over = |low: f64| k.section(low, top, 0.0).iter().map(|(_, r)| rect(r)).any(|r| r.0 < 30.0 && r.2 > 30.0 && r.1 < 5.0 && r.3 > 5.0);
+    assert!(!over(top - 9.0), "over the step is stock, not jaw");
+    assert!(over(top - 11.0), "the step itself is jaw");
+    assert!(k.boxes.iter().all(|b| b.piece != "Vise" || b.max[2] < top - 30.0));
 }

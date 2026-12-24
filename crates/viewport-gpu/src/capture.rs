@@ -808,6 +808,7 @@ fn frame_with_slot(
         moving: None,
         motions: Default::default(),
         ground: None,
+        play: None,
     }
 }
 

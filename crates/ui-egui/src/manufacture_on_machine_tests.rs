@@ -85,6 +85,21 @@ fn a_ticked_place_starts_at_the_middle_of_the_table() {
     assert_eq!(rows.x, "2 in");
 }
 
+/// Vera, 2026-12-23: 0 on a machine whose table is not known is its own zero, not a place on the
+/// table. The boxes ask for their numbers, and no place is sent until all three have one.
+#[test]
+fn a_place_on_a_machine_without_a_known_table_is_asked_for() {
+    let doc = Document::default();
+    let mut rows = OnMachine { machine: Some("m".into()), ..OnMachine::default() };
+    rows.tick(true);
+    assert_eq!(rows.rows(), <[String; 3]>::default());
+    assert_eq!(param(&doc, &on(rows.clone())), Ok(None));
+    (rows.x, rows.y) = ("-300 mm".into(), "-200 mm".into());
+    assert_eq!(param(&doc, &on(rows.clone())), Ok(None), "Z is still asked for");
+    rows.z = "-600 mm".into();
+    assert_eq!(param(&doc, &on(rows)).unwrap().unwrap()["mount"], json!([-300.0, -200.0, -600.0]));
+}
+
 /// No Fixture library section beside the fixture cards (George, 2026-12-23): where the setup
 /// stands on the machine is under More on the card of the fixture on the table.
 #[test]
@@ -94,7 +109,8 @@ fn the_place_on_the_machine_is_on_the_card_of_the_fixture_on_the_table() {
     let mut words = |f: &mut WorkholdingFields, events: Vec<egui::Event>| -> Vec<(String, egui::Pos2)> {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 1600.0));
         let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
-        let output = h.ctx.run_ui(input, |ui| crate::manufacture_workholding::show(&mut h.app, ui, f));
+        let mut output = h.ctx.run_ui(input, |ui| crate::manufacture_workholding::show(&mut h.app, ui, f));
+        output.textures_delta.clear();
         crate::test_support::text_shapes(&output).map(|t| (t.galley.text().to_string(), t.visual_bounding_rect().center())).collect()
     };
     let has = |all: &[(String, egui::Pos2)], text: &str| all.iter().find(|(t, _)| t.eq_ignore_ascii_case(text)).map(|(_, at)| *at);

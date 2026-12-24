@@ -217,15 +217,22 @@ pub struct Cutter {
 }
 
 impl Cutter {
-    /// A cylinder of `radius`, `length` long from its foot, counted as holder: the column the top
-    /// of tool `tool` sweeps when it climbs straight up.
-    pub(crate) fn column(tool: &str, radius: f64, length: f64) -> Cutter {
+    /// A cylinder `length` long from its foot, as wide as the tool's widest piece: the column its
+    /// top sweeps when it climbs straight up. It counts as the tool's topmost part: the holder,
+    /// or the shank (or flutes) of a tool that has none.
+    pub(crate) fn column_above(&self, length: f64) -> Cutter {
+        let radius = self.max_radius(|_| true);
         Cutter {
-            tool: tool.to_string(),
-            pieces: vec![(ToolPart::Holder, Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })],
+            tool: self.tool.clone(),
+            pieces: vec![(self.top_part(), Piece::Frustum { h0: 0.0, h1: length, r0: radius, r1: radius })],
             bottom: BottomOnce::default(),
             flute_length: 0.0,
         }
+    }
+
+    /// The part at the tool's top: its holder, or what it has without one.
+    pub(crate) fn top_part(&self) -> ToolPart {
+        self.pieces.last().map_or(ToolPart::Holder, |&(part, _)| part)
     }
 }
 
