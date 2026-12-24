@@ -947,11 +947,12 @@ fn simulate_post_and_the_stock_box_stay_in_sight_above_a_long_list() {
     assert!(row.y > still[1].y, "the toolpaths are under them");
 }
 
-/// A toolpath's red problem line keeps its place, faded, from a change until the new check is in:
-/// it went away for a second on every Save and the rows under it jumped up and back down (Bill's
-/// check of the Preview, 2026-12-23).
+/// A toolpath's red count of problems is in its own row, so the rows under it don't move when the
+/// check finishes (Wren, 2026-12-24), and it stays, faded, from a change until the new check is
+/// in: as a line under the row it went away for a second on every Save (Bill's check of the
+/// Preview, 2026-12-23).
 #[test]
-fn a_problem_line_keeps_its_place_while_its_toolpath_is_made_and_checked_again() {
+fn a_toolpaths_problems_never_move_the_rows_under_it() {
     use crate::manufacture_actions as actions;
     let mut h = two_faces();
     let setup = h.app.session.doc.manufacture.setups[0].clone();
@@ -964,6 +965,7 @@ fn a_problem_line_keeps_its_place_while_its_toolpath_is_made_and_checked_again()
         let at = |id: &str| crate::scenario::handle_at(id).map(|p| p.y);
         (at(&format!("cam:problems:{first}")), at(&format!("cam:{second}")))
     };
+    let before = place(&mut h);
     // A check that found one problem in the first toolpath as it is now.
     let done = actions::Checked {
         setup: setup.id.clone(),
@@ -981,6 +983,9 @@ fn a_problem_line_keeps_its_place_while_its_toolpath_is_made_and_checked_again()
     (check.running, check.done) = (None, Some(done));
     let still = place(&mut h);
     assert!(still.0.is_some() && still.1.is_some(), "{still:?}");
+    assert_eq!(still.1, before.1, "the check finished and nothing moved");
+    let row = crate::scenario::handle_at(&format!("cam:{first}")).unwrap();
+    assert!((still.0.unwrap() - row.y).abs() < 1.0, "the count is in the toolpath's own row");
     h.app.run("cam.operation.update", json!({"operation": first, "cutting_feed": 1500.0})).unwrap();
     let mut seen = 0;
     for _ in 0..1200 {

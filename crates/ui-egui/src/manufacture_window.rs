@@ -1363,8 +1363,8 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
     };
     let end_space = solidcraft_theme::Tokens::get().space_10;
     // The label stops before the eye, cut short with an ellipsis, never running under it.
-    // Room too for the background check's mark just before the eye ([`check_mark`]).
-    let eye_width = if eye.is_some() { ui_kit::row_height() * 1.8 + end_space } else { 0.0 };
+    // Room too for the background check's mark or count just before the eye ([`check_mark`]).
+    let eye_width = if eye.is_some() { ui_kit::row_height() * 2.0 + end_space } else { 0.0 };
     let response = ui.horizontal(|ui| {
         ui.add_space(indent);
         // Each row starts with its picture, so a setup and each kind of operation read at a
@@ -1486,29 +1486,53 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
 }
 
 /// The background check's mark at the end of an operation's row (George, 2026-12-08): a filled
-/// dot once checked as it is now (clear, or problems), a ring while it is checked or until it is;
-/// what it means on hover.
-fn check_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_actions::OpCheck, key: &str) {
+/// dot once checked as it is now and clear, how many problems it found in red, a ring while it is
+/// checked or until it is; what it means on hover. `found` is how many problems it has as it is
+/// now; while it is checked again the count `before` that stays, faded. The count is in the row, not on a line under it, which pushed every row
+/// below down as the check finished (Wren, 2026-12-24). True when a count of now was clicked: its
+/// list is asked for.
+fn check_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_actions::OpCheck, (found, before): (usize, usize), key: &str) -> bool {
     use crate::manufacture_actions::OpCheck;
     const R: f32 = 3.5;
     let t = solidcraft_theme::Tokens::get();
     let at = egui::pos2(row.rect.right() - 3.0 * R, row.rect.center().y);
-    let (colour, filled, words) = match check {
+    let (colour, filled, words) = match &check {
         OpCheck::Clear => (t.form_success, true, tr!("ui.cam.check_clear").to_string()),
         OpCheck::Problems(n) => (t.error, true, tr!("manufacture.output.operation_problems", count = &n.to_string()).to_string()),
         OpCheck::Checking => (t.accent, false, tr!("ui.cam.check_running").to_string()),
-        OpCheck::Unchecked(why) => (t.warning, false, tr!("ui.cam.check_left", why = &why).to_string()),
+        OpCheck::Unchecked(why) => (t.warning, false, tr!("ui.cam.check_left", why = why).to_string()),
         OpCheck::NotChecked => (t.text_dim, false, tr!("ui.cam.check_not_yet").to_string()),
     };
-    if filled {
-        ui.painter().circle_filled(at, R, colour);
+    let now = found > 0;
+    let count = if now { found } else { before };
+    let spot = if count > 0 {
+        let words = if count > MOST_COUNTED { format!("{MOST_COUNTED}+") } else { count.to_string() };
+        let ink = if now { t.error } else { t.error.gamma_multiply(FADED) };
+        let galley = ui.painter().layout_no_wrap(words, ui_kit::type_face::semibold(t.font_label), ink);
+        let right = row.rect.right() - R;
+        let text = egui::Rect::from_min_size(egui::pos2(right - galley.size().x, at.y - galley.size().y / 2.0), galley.size());
+        ui.painter().galley(text.min, galley, ink);
+        egui::Rect::from_x_y_ranges(text.left() - R..=row.rect.right(), row.rect.y_range())
     } else {
-        ui.painter().circle_stroke(at, R, egui::Stroke::new(1.0, colour));
-    }
-    let spot = egui::Rect::from_center_size(at, egui::vec2(4.0 * R, 4.0 * R));
+        if filled {
+            ui.painter().circle_filled(at, R, colour);
+        } else {
+            ui.painter().circle_stroke(at, R, egui::Stroke::new(1.0, colour));
+        }
+        egui::Rect::from_center_size(at, egui::vec2(4.0 * R, 4.0 * R))
+    };
     crate::scenario::publish_target(&format!("cam:check-mark:{key}"), spot);
-    ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), egui::Sense::hover()).on_hover_text(words);
+    if count > 0 {
+        crate::scenario::publish_target(&format!("cam:problems:{key}"), spot);
+    }
+    // The list holds only what is found now: a faded count has nothing to open yet.
+    let sense = if now { egui::Sense::click() } else { egui::Sense::hover() };
+    let mark = ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), sense).on_hover_text(words);
+    now && mark.on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked()
 }
+
+/// The most problems a toolpath's row counts out: more reads "99+", and the list has them all.
+const MOST_COUNTED: usize = 99;
 
 /// Where a dragged operation lands: before the first operation at or after `slot` in the setup's
 /// list `ops` that is not itself being moved, else at the end of the setup.
@@ -1934,7 +1958,12 @@ fn program_view(
             let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
             // No mark on one that cuts nothing: a green check would read as done.
             if !suppressed && !made.cuts_nothing(&oid) {
-                check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
+                let found = crate::manufacture_actions::operation_problems(app, &oid);
+                let counts = (found, crate::manufacture_actions::problems_before(app, &oid));
+                if check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), counts, &oid) {
+                    w.pick = Some(Pick::Operation(oid.clone()));
+                    crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
+                }
             }
             let row = match made.generated_in(&[oid.as_str()]) {
                 Some(took) if state.is_none() => row.on_hover_text(took),
@@ -1999,29 +2028,6 @@ fn program_view(
                 }
             } else if let Some(a) = row_menu(&row, operation_menu(&oid, &id, suppressed, &ops)) {
                 asked = Some(a);
-            }
-            // What the background check found in it, counted under the operation.
-            let now = crate::manufacture_actions::operation_problems(app, &oid);
-            // While it is checked again the last count keeps the line's place, faded.
-            let before = if now > 0 || suppressed { 0 } else { crate::manufacture_actions::problems_before(app, &oid) };
-            let problems = now.max(before);
-            if problems > 0 {
-                ui.horizontal(|ui| {
-                    ui.add_space(indent * 2.0);
-                    if before > 0 {
-                        ui.multiply_opacity(FADED);
-                    }
-                    let words = tr!("manufacture.output.operation_problems", count = &problems.to_string());
-                    let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
-                    crate::scenario::publish_target(&format!("cam:problems:{oid}"), r.rect);
-                    if before > 0 {
-                        // The list holds only what is found now, so there is nothing to open yet.
-                        r.on_hover_text(tr!("ui.cam.check_not_yet"));
-                    } else if r.interact(egui::Sense::click()).clicked() {
-                        w.pick = Some(Pick::Operation(oid.clone()));
-                        crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
-                    }
-                });
             }
             // A toolpath's findings show as a badge under its operation, also while it is made again.
             if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
