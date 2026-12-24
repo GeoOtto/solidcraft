@@ -38,7 +38,7 @@ use crate::{SolveApp, ui_kit};
 
 #[path = "manufacture_print_list.rs"]
 mod list;
-pub(crate) use list::tag_colour;
+pub(crate) use list::{state_colour, tag_colour};
 
 /// The ribbon command this file answers.
 pub const PRINT_ROWS: &str = "print.rows";

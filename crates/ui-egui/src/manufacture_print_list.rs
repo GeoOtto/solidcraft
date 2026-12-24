@@ -169,11 +169,16 @@ fn typed_mm(typed: &HashMap<(u64, u64), String>, key: (u64, u64), unit: &str) ->
 
 /// Where a row stands, as its tag's colour (on the print too).
 pub(crate) fn tag_colour(row: &Value) -> egui::Color32 {
+    state_colour(row["state"].as_str(), row["status"].as_str())
+}
+
+/// The colour of a row's state, and of what the match said while it waits.
+pub(crate) fn state_colour(state: Option<&str>, status: Option<&str>) -> egui::Color32 {
     let t = solidcraft_theme::Tokens::get();
-    match row["state"].as_str() {
+    match state {
         Some("accepted") => t.agent_ok,
         Some("left_off") => t.text_dim,
-        Some("waiting") if row["status"].as_str().is_some_and(|s| s != "unmatched") => t.warning,
+        Some("waiting") if status.is_some_and(|s| s != "unmatched") => t.warning,
         _ => t.error,
     }
 }

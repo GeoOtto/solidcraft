@@ -72,13 +72,13 @@ fn a_box_faces_us_only_as_its_reader_sees_it() {
 
 #[test]
 fn the_other_unit_keeps_the_prints_precision() {
-    let of = |text: &str, mm: f64, unit: &str| other_unit(&json!({"print_mm": mm, "kind": "linear"}), text, unit);
+    let of = |text: &str, mm: f64, unit: &str| other_unit("linear", mm, text, unit);
     assert_eq!(of("2.000", 50.8, "in").as_deref(), Some("[50.80]"));
     assert_eq!(of(".5", 12.7, "in").as_deref(), Some("[12.7]"));
     assert_eq!(of("42.0", 42.0, "mm").as_deref(), Some("[1.65]"));
     // One that gives both already, and one that is no length.
     assert_eq!(of("2.000 [50.80]", 50.8, "in"), None);
-    assert_eq!(other_unit(&json!({"print_mm": 30.0, "kind": "angle"}), "30°", "in"), None);
+    assert_eq!(other_unit("angle", 30.0, "30°", "in"), None);
 }
 
 #[test]

@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 
 use cad_values::{Loop2, Vec2, Vec3};
 use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
-use serde_json::{Value, json};
+use serde_json::json;
 use solidcraft_engine::doc::manufacture_print::{PrintAnnotation, PrintRecord};
 use solidcraft_engine::geom::Vec3Geom as _;
 use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
@@ -172,7 +172,6 @@ pub(crate) fn show(app: &mut SolveApp) {
 }
 
 fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
-    let listed = app.run(manufacture_print_rows::PRINT_ROWS, json!({})).unwrap_or(Value::Null);
     let prints: Vec<PrintRecord> = app.session.doc.manufacture.prints.clone();
     let mut known = Known {
         document: app.session.document_id.clone(),
@@ -185,11 +184,8 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
     };
     for print in &prints {
         let mut views = if print.laid.is_empty() || canvases_hidden { HashMap::new() } else { on_views(app, print.plane) };
-        let rows = listed["prints"].as_array().and_then(|p| p.iter().find(|p| p["plane"] == print.plane)).map(|p| &p["rows"]);
-        for row in rows.and_then(Value::as_array).into_iter().flatten() {
-            let Some(number) = row["number"].as_u64() else { continue };
-            let Some(kept) = print.rows.iter().find(|r| u64::from(r.number) == number) else { continue };
-            let text = row["text"].as_str().unwrap_or_default().to_owned();
+        for kept in &print.rows {
+            let number = u64::from(kept.number);
             let note = match &kept.annotation {
                 Some(PrintAnnotation::Note { id }) => Some(*id),
                 _ => kept.note,
@@ -197,7 +193,7 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
             .filter(|id| app.session.doc.notes.iter().any(|n| n.id == *id));
             let annotation = kept.annotation.clone().filter(|a| stands(app, a));
             let on_view = views.remove(&number).map(|(canvas, corners)| {
-                let (upright, lines) = set_of(&text, corners);
+                let (upright, lines) = set_of(&kept.text, corners);
                 OnView { canvas, corners, upright, lines }
             });
             known.notes.extend(note);
@@ -212,12 +208,25 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                     _ => {}
                 }
             }
+            // As the list has it (`print.rows`), whose reading of the model isn't needed for this.
+            let state = match (kept.accepted, note.is_some(), annotation.is_some()) {
+                (true, _, true) => "accepted",
+                (true, true, _) if matches!(kept.annotation, Some(PrintAnnotation::Note { .. })) => "accepted",
+                (true, ..) => "not_on_model",
+                _ if kept.left_off => "left_off",
+                (_, true, _) => "waiting",
+                _ => "not_on_model",
+            };
+            let status = kept.size.as_ref().map(|z| z.status.as_str());
+            let other = kept.size.as_ref().filter(|_| app.preferences.dimension_dual_units);
+            let read_in = serde_json::to_value(kept.listed_units.or(print.units)).unwrap_or_default();
+            let unit = if read_in == "mm" { "mm" } else { "in" };
             known.dims.push(Dim {
                 key: (print.plane, number),
-                other: app.preferences.dimension_dual_units.then(|| other_unit(row, &text, print_unit(print, row))).flatten(),
-                text,
-                tag: manufacture_print_rows::tag_colour(row),
-                outside: row["status"] == "outside",
+                other: other.and_then(|z| other_unit(&z.kind, z.nominal?, &kept.text, unit)),
+                text: kept.text.clone(),
+                tag: manufacture_print_rows::state_colour(Some(state), status),
+                outside: status == Some("outside"),
                 on_view,
                 note,
                 annotation,
@@ -251,23 +260,17 @@ fn stands(app: &SolveApp, a: &PrintAnnotation) -> bool {
     }
 }
 
-/// The unit the row was read in, `in` or `mm`.
-fn print_unit(print: &PrintRecord, row: &Value) -> &'static str {
-    let own = serde_json::to_value(print.units).unwrap_or_default();
-    if row["read_in"].as_str().or(own.as_str()) == Some("mm") { "mm" } else { "in" }
-}
-
 /// The callout's size in the unit the print does not give, `[50.80]`: to one place fewer in mm
 /// and one more in inches than the print has, as prints that give both do.
-fn other_unit(row: &Value, text: &str, unit: &str) -> Option<String> {
-    let mm = row["print_mm"].as_f64()?;
-    if text.contains('[') || row["kind"].as_str().is_none_or(|k| !LENGTHS.contains(&k)) {
+fn other_unit(kind: &str, mm: f64, text: &str, unit: &str) -> Option<String> {
+    if text.contains('[') || !LENGTHS.contains(&kind) {
         return None;
     }
     let places = text.split_once('.').map(|(_, after)| after.chars().take_while(char::is_ascii_digit).count());
     let (to, places) = if unit == "mm" { ("in", places.unwrap_or(0) + 1) } else { ("mm", places.unwrap_or(3).saturating_sub(1)) };
-    let places = u8::try_from(places.clamp(if to == "in" { 2 } else { 1 }, 5)).unwrap_or(2);
-    Some(format!("[{}]", crate::prefs::length_number(mm, to, places)))
+    let places = places.clamp(if to == "in" { 2 } else { 1 }, 5);
+    // Not `length_number`, which never writes an inch size to fewer than 3 places.
+    Some(format!("[{:.places$}]", mm * crate::prefs::unit_scale(to).0))
 }
 
 /// How a callout's text is set in its box on the print: whether it runs up the sheet, and about
