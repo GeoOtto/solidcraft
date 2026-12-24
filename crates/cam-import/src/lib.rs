@@ -75,11 +75,13 @@ use solidcraft_cam_model::{
     WorkOffset,
 };
 
-pub use files::{BundleFiles, FolderBundle, MemoryBundle};
+pub use files::{BundleFiles, FolderBundle, MemoryBundle, file_in};
 pub use rebuild::{MAX_FACE_SAMPLES, MAX_GAPS, MAX_PICKS, PickCurve, PickHole, Rebuild, RebuildHeights, RebuildKind};
 
 /// The format tag `job.json` must carry.
 pub const FORMAT: &str = "solidcraft-cam-job/1";
+/// The file in a job's folder that says what the job is.
+pub const JOB_FILE: &str = "job.json";
 /// Largest `job.json` read, bytes.
 pub const MAX_JOB_BYTES: u64 = 16 * 1024 * 1024;
 /// Most moves one operation's file may hold (as `doc::manufacture::MAX_LOCKED_MOVES`).
@@ -515,7 +517,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Reads a job folder. `files` gives the folder's files by relative path; [`FolderBundle`] reads
 /// a folder on disk and refuses any path that leaves it.
 pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
-    let bytes = files.read("job.json", MAX_JOB_BYTES).map_err(Refusal)?;
+    let bytes = files.read(JOB_FILE, MAX_JOB_BYTES).map_err(Refusal)?;
     let job: JobFile = serde_json::from_slice(&bytes).map_err(|e| Refusal(format!("job.json can't be read: {e}")))?;
     if job.format != FORMAT {
         return refuse(format!("job.json is format {:?}; this version reads {FORMAT}", job.format));
