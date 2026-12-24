@@ -855,7 +855,46 @@ impl StripCopy {
     }
 }
 
+/// Rows just past a strip's edge, cut again for that strip alone ([`Strip::beside`]).
+pub(crate) struct Beside {
+    g: Layout,
+    j0: usize,
+    columns: Vec<Column>,
+    tops: Option<Tops>,
+}
+
+impl Beside {
+    /// These rows as a strip, to follow the cuts.
+    pub(crate) fn follow(&mut self, cut: impl FnOnce(&mut Strip<'_>)) {
+        let mut strip = Strip { g: self.g, j0: self.j0, columns: &mut self.columns, tops: self.tops.take() };
+        cut(&mut strip);
+        self.tops = strip.tops.take();
+    }
+
+    fn column(&self, i: usize, j: usize) -> Option<&Column> {
+        self.columns.get(j.checked_sub(self.j0)? * self.g.nx + i)
+    }
+}
+
+/// How many cells away a column may stand for [`Strip::in_cut_skin`] to look at it.
+fn skin_cells(band: f64, cell: f64) -> usize {
+    ((band + cell) / cell).ceil().min(64.0) as usize
+}
+
 impl Strip<'_> {
+    /// The rows on either side of the strip that [`Strip::in_cut_skin`] looks at with `band`, as
+    /// they stand in `from` (on this stock's grid).
+    pub(crate) fn beside(&self, from: &DexelStock, band: f64) -> Vec<Beside> {
+        let ((r0, r1), r, nx) = (self.rows(), skin_cells(band, self.g.cell), self.g.nx);
+        [(r0.saturating_sub(r), r0), (r1, (r1 + r).min(from.ny))]
+            .into_iter()
+            .filter_map(|(a, b)| {
+                let columns = from.columns.get(a * nx..b * nx).filter(|c| !c.is_empty())?.to_vec();
+                Some(Beside { g: self.g, j0: a, columns, tops: Some(Tops::new(b - a, nx)) })
+            })
+            .collect()
+    }
+
     /// The strip's material as it is now, kept apart from later cuts.
     pub(crate) fn copy(&self) -> StripCopy {
         StripCopy { g: self.g, j0: self.j0, columns: self.columns.to_vec() }
@@ -1160,8 +1199,9 @@ impl Strip<'_> {
 
     /// Whether every column of the strip where the pieces `part` accepts meet material at a pose
     /// lies within `band` (and the cell's own width) of a column that a cut has lowered since
-    /// `origin`, the setup's first stock: a column of this strip as it is now, any other as it
-    /// stood in `at_start` (when the run began). That cut must have gone down past where the
+    /// `origin`, the setup's first stock: a column of this strip as it is now, one in `beside`
+    /// (the rows next to it) as it is there, any other as it stood in `at_start` (when the run
+    /// began). That cut must have gone down past where the
     /// pieces meet the column (less the skin): one that only faced the top left no skin 10 mm
     /// down (Verify Vera, 2026-12-23). `origin` and `at_start` stand on this stock's grid.
     /// `true` when the pieces meet nothing here.
@@ -1175,6 +1215,7 @@ impl Strip<'_> {
         band: f64,
         origin: &DexelStock,
         at_start: &DexelStock,
+        beside: &[Beside],
     ) -> bool {
         let Some((lo, hi)) = cutter.bounds(tip, axis, part) else { return true };
         let (r0, r1) = self.rows();
@@ -1184,7 +1225,7 @@ impl Strip<'_> {
             return false;
         }
         let reach = band + cell;
-        let r = (reach / cell).ceil().min(64.0) as usize;
+        let r = skin_cells(band, cell);
         // Lowered, and clear of material over the heights `z0..z1` but for the skin on a floor:
         // `band` is the skin and a cell, of which half a cell is slack. A dip straight down into
         // a floor by less than that still reads as its skin: accepted only because
@@ -1192,7 +1233,11 @@ impl Strip<'_> {
         let floor = band - cell / 2.0;
         let lowered = |i: usize, j: usize, (z0, z1): (f64, f64)| -> bool {
             let Some(first) = origin.columns.get(j * nx + i) else { return false };
-            let now = if (r0..r1).contains(&j) { self.columns.get((j - r0) * nx + i) } else { at_start.columns.get(j * nx + i) };
+            let now = if (r0..r1).contains(&j) {
+                self.columns.get((j - r0) * nx + i)
+            } else {
+                beside.iter().find_map(|b| b.column(i, j)).or_else(|| at_start.columns.get(j * nx + i))
+            };
             now.is_some_and(|c| c != first && !c.iter().any(|&(a, b)| a < z1 && b > z0 + floor))
         };
         let mut cut = Vec::new();

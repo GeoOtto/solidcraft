@@ -1111,6 +1111,26 @@ fn run_core(
                 (start, 0)
             }
         };
+        // Going on from an earlier run's end, the setup's first stock is made again: without it
+        // a wall this setup cut could not be told from stock no cut has reached, and every "may
+        // touch" along it was red (Verify Vera, 2026-12-24). One that can't be made leaves them so.
+        let again = if within.is_some() && i == first && options.model == StockModel::Conservative {
+            if skip == 0 {
+                Some(current.clone())
+            } else {
+                let earlier_end = |id: &str| ends.setups.iter().find(|e| e.setup == id).map(|e| &e.end);
+                match start_stock(s.setup, &earlier_end, bodies, options, cancel) {
+                    Ok(Some(start)) => Some(start),
+                    Ok(None) => {
+                        ends.complete = false;
+                        return Ok(ends);
+                    }
+                    Err(_) => None,
+                }
+            }
+        } else {
+            None
+        };
         for op in s.operations.iter().skip(skip) {
             if cancel() {
                 if let Some(e) = ends.setups.last_mut() {
@@ -1130,9 +1150,10 @@ fn run_core(
                     // a column's cell is square to the tool and its Z is exact.
                     let upright = tp.moves.iter().all(|m| (m.axis[0].abs() + m.axis[1].abs()) < 1e-9 && m.axis[2] > 0.0);
                     let erode = if grow > 0.0 || !upright { Erosion::round(cell + grow) } else { Erosion { across: cell, all_round: 0.0 } };
-                    // The setup's first stock, where this run began it (not when going on from an
-                    // earlier run's end: then nothing is said to be a cut's skin).
-                    let origin = if within.is_some() && i == first { None } else { ends.setups.last().map(|e| &e.end.dexels) };
+                    // The setup's first stock: `end` holds it until the setup is done, but for one
+                    // gone on with.
+                    let origin =
+                        if within.is_some() && i == first { again.as_ref().map(|a| &a.dexels) } else { ends.setups.last().map(|e| &e.end.dexels) };
                     simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
                 })
                 .map_err(|e| e.to_string());
