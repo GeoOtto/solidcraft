@@ -334,7 +334,7 @@ fn current(app: &SolveApp) -> Option<Arc<Result<ShownFixtures, String>>> {
 }
 
 /// What of the shown fixtures is not drawn here, by use id.
-#[derive(Default, Hash)]
+#[derive(Debug, Default, Hash, PartialEq)]
 pub(crate) struct NotDrawn {
     /// The whole of these: hidden one by one with the eye on their card in the open setup form, or
     /// their component shows in the design, which would be drawn twice.
