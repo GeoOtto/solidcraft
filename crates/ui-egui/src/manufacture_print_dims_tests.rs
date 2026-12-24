@@ -1,0 +1,85 @@
+//! The callouts on the part, run through the app, on a made-up plate and its print.
+
+use serde_json::json;
+
+use super::*;
+use crate::manufacture_print_on_part::{Ask, ask, tests::plate_with_print, tests::settle};
+
+const PLATE_CENTRE: Pos2 = pos2(0.0, 0.0);
+
+fn known<R>(app: &SolveApp, f: impl FnOnce(&Known) -> R) -> R {
+    with_known(app, f).expect("the callouts are worked out")
+}
+
+#[test]
+fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
+    let (mut h, plane, folder) = plate_with_print("dims");
+    h.app.preferences.dimension_dual_units = true;
+    h.frames(2);
+    // Read, not laid: each callout stands as its note, drawn here and not as a note.
+    let notes: Vec<u64> = h.app.session.doc.notes.iter().map(|n| n.id).collect();
+    known(&h.app, |k| {
+        assert_eq!(k.dims.len(), 2);
+        assert!(k.dims.iter().all(|d| d.on_view.is_none()));
+        assert_eq!(k.dims.iter().filter_map(|d| d.other.clone()).collect::<Vec<_>>(), ["[76.20]", "[19.05]"]);
+    });
+    let own: Vec<bool> = notes.iter().map(|n| hides_note(&h.app, *n)).collect();
+    assert!(!own.is_empty() && own.iter().all(|o| *o), "{own:?}");
+
+    ask(Ask::Lay { plane });
+    manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
+    h.frames(1);
+    settle(&mut h);
+    h.frames(2);
+    let keys = known(&h.app, |k| {
+        assert!(k.dims.iter().all(|d| d.on_view.is_some()), "both sizes lie on a view");
+        k.dims.iter().map(|d| d.key).collect::<Vec<_>>()
+    });
+    assert!(keys.iter().all(|key| on_part(&h.app, *key) == Some(true)));
+    // The eye over the canvases shut, the notes are back.
+    crate::browser::toggle_folder(&mut h.app, crate::browser::CANVASES);
+    h.frames(1);
+    assert!(known(&h.app, |k| k.dims.iter().all(|d| d.on_view.is_none())));
+    crate::browser::toggle_folder(&mut h.app, crate::browser::CANVASES);
+
+    // A click with the list shut opens it, at the callout's line.
+    manufacture_print_rows::close(&mut h.app);
+    h.frames(1);
+    let tile = Rect::from_center_size(PLATE_CENTRE, vec2(100.0, 100.0));
+    DRAWN.with(|d| *d.borrow_mut() = vec![(tile, keys[0], square(Rect::from_center_size(PLATE_CENTRE, vec2(20.0, 10.0))))]);
+    assert!(!click(&h.app, pos2(40.0, 40.0)) && click(&h.app, PLATE_CENTRE));
+    h.frames(3);
+    assert!(manufacture_print_rows::open(&h.app));
+    assert_eq!(manufacture_print_rows::row_open(&h.app), Some(keys[0]));
+    assert!(clicked().is_none(), "a click is told once");
+    manufacture_print_rows::close(&mut h.app);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_box_faces_us_only_as_its_reader_sees_it() {
+    let q = [[10.0, 40.0], [50.0, 40.0], [50.0, 20.0], [10.0, 20.0]].map(|[x, y]| pos2(x, y));
+    assert!(toward_us(&q) && holds(&q, pos2(30.0, 30.0)) && !holds(&q, pos2(60.0, 30.0)));
+    let mut behind = q;
+    behind.reverse();
+    assert!(!toward_us(&behind));
+}
+
+#[test]
+fn the_other_unit_keeps_the_prints_precision() {
+    let of = |text: &str, mm: f64, unit: &str| other_unit(&json!({"print_mm": mm, "kind": "linear"}), text, unit);
+    assert_eq!(of("2.000", 50.8, "in").as_deref(), Some("[50.80]"));
+    assert_eq!(of(".5", 12.7, "in").as_deref(), Some("[12.7]"));
+    assert_eq!(of("42.0", 42.0, "mm").as_deref(), Some("[1.65]"));
+    // One that gives both already, and one that is no length.
+    assert_eq!(of("2.000 [50.80]", 50.8, "in"), None);
+    assert_eq!(other_unit(&json!({"print_mm": 30.0, "kind": "angle"}), "30°", "in"), None);
+}
+
+#[test]
+fn a_callout_running_up_the_sheet_is_known_from_its_box() {
+    let at = |w: f64, h: f64| [[0.0, 0.0, 0.0], [w, 0.0, 0.0], [w, h, 0.0], [0.0, h, 0.0]];
+    assert_eq!(set_of("3.000", at(28.0, 10.0)), (false, 1.0));
+    assert_eq!(set_of("3.000", at(10.0, 28.0)), (true, 1.0));
+    assert_eq!(set_of("4X .250 THRU EQ SPACED", at(60.0, 20.0)), (false, 2.0));
+}

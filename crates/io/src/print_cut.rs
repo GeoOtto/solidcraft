@@ -15,11 +15,11 @@ const MARGIN_MM: f64 = 1.0;
 const INK_MM: f64 = 0.45;
 /// The dark edge round the ink, pixels.
 const EDGE_PX: usize = 2;
-/// The ink's colour, and its edge's.
-const INK: [u8; 3] = [255, 240, 178];
-const EDGE: [u8; 3] = [16, 20, 26];
+/// The ink's colour, and its edge's (the app draws the model's own annotations to match).
+pub const INK: [u8; 3] = [255, 240, 178];
+pub const EDGE: [u8; 3] = [16, 20, 26];
 /// How solid the edge is.
-const EDGE_ALPHA: f32 = 0.85;
+pub const EDGE_ALPHA: f32 = 0.85;
 /// Fainter ink than this is paper.
 const LEAST_INK: f32 = 0.06;
 

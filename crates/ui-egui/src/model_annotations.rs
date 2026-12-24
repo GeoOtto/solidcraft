@@ -227,7 +227,9 @@ pub(crate) fn draw(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             continue;
         }
         let Some(rect) = screen_rect(app, p, proj) else { continue };
-        let ink = if p.lost { t.warning } else { t.text }.gamma_multiply(fade);
+        // In the print's ink, as every annotation, on a window dark enough for it.
+        let own = if solidcraft_theme::viewport_dark() { crate::print_look::ink(&app.preferences) } else { t.text };
+        let ink = if p.lost { t.warning } else { own }.gamma_multiply(fade);
         DRAWN.with(|d| d.borrow_mut().push((tile, p.id, rect.expand(pad(scale)).intersect(tile))));
         crate::scenario::publish_target(&format!("annotation:{}", p.id), rect);
         paint_box(painter, rect, p.end.and_then(|e| proj.to_screen(e)), p.kind, &p.layout, ink, fade, scale);
@@ -305,6 +307,11 @@ pub(crate) fn end_of(app: &SolveApp, id: u64) -> Option<Vec3> {
 /// overlap: what a right-click there is about.
 pub(crate) fn drawn_at(at: Pos2) -> Option<u64> {
     DRAWN.with(|d| d.borrow().iter().rev().find(|(tile, _, rect)| tile.contains(at) && rect.contains(at)).map(|(_, id, _)| *id))
+}
+
+/// Where frame or datum `id`'s box was drawn last (screen), in the view tile `tile`.
+pub(crate) fn drawn_rect_in(tile: Rect, id: u64) -> Option<Rect> {
+    DRAWN.with(|d| d.borrow().iter().find(|(t, drawn, _)| *drawn == id && *t == tile).map(|(_, _, rect)| *rect))
 }
 
 /// Where frame or datum `id`'s box was drawn last (screen), in any tile.
@@ -414,7 +421,10 @@ fn shown_kind(app: &SolveApp, p: &Placed) -> bool {
         Kind::Frame => FRAMES,
         Kind::Datum => DATUMS,
     };
-    !app.session.folder_hidden(&folder_key(p.component)) && !app.session.folder_hidden(&kind_key(p.component, kind))
+    // A view of the print laid over the part already draws it.
+    !crate::manufacture_print_dims::hides_annotation(app, p.id)
+        && !app.session.folder_hidden(&folder_key(p.component))
+        && !app.session.folder_hidden(&kind_key(p.component, kind))
 }
 
 /// The Annotations folder's menu: show or hide each kind of annotation (dimensions, frames, datums),

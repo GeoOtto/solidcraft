@@ -465,13 +465,15 @@ fn list(
             let linked = card.linked == Some(key);
             let typed = typed_mm(&card.typed, key, unit);
             let check = check_of(row, typed.is_some(), len);
+            // Said on its line: nothing on the part shows it (one left off is a person's choice).
+            let nowhere = row["state"] != "left_off" && crate::manufacture_print_dims::on_part(app, key) == Some(false);
             let line = table.row(ui, &number.to_string(), is_open || linked, |cells| {
                 cells.cell(|ui| tag(ui, number, row));
                 cells.cell(|ui| {
                     ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell);
                 });
                 cells.cell(|ui| {
-                    let (text, bad) = model_text(row, len);
+                    let (text, bad) = if nowhere { (tr!("ui.print_rows.not_on_part").to_string(), true) } else { model_text(row, len) };
                     ui_kit::text(ui, &text, ui_kit::Text::Value("print_rows_model", bad));
                 });
                 cells.cell(|ui| {
