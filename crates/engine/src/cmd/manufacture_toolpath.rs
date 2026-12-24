@@ -503,7 +503,8 @@ pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, ki
             Some(z) => open_sides(&st, bodies, &frame, region, *z).ok()?,
             None => Vec::new(),
         };
-        let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, Stop::NEVER).ok()?;
+        let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, solidcraft_cam_toolpath::Stop::NEVER)
+            .ok()?;
         fit = fit.with(one);
     }
     (fit.pockets > 0).then_some(fit)
