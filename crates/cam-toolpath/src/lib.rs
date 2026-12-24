@@ -1412,7 +1412,7 @@ struct HoleWay {
     /// The radius round `at` that holds every tool center (orbits and lead arcs included).
     reach: f64,
     /// Where the tool comes down to before it cuts: over the hole, or in it where it rapids
-    /// further down (a bore under a counterbore already cut).
+    /// further down (a thread mill, down the middle of a drilled hole).
     start: f64,
     /// The hole's top, and the deepest the tool's tip goes.
     top: f64,
@@ -1511,7 +1511,10 @@ fn holes_cut_among<K: Regions, H: Clone>(
             kept.push(h.clone());
             continue;
         };
-        let (start, bottom, disc) = (w.start, w.bottom, w.disc());
+        // A fixture is read up to `FIXTURE_SECTION_TOL` larger than it is: a tip that stops on it,
+        // at rapid too, goes nowhere into it.
+        let (bottom, disc) = (w.bottom, w.disc());
+        let start = w.start.max(bottom + 2.0 * fixtures::FIXTURE_SECTION_TOL);
         let at = |z: f64| [w.at.x, w.at.y, z];
         let Some(mut hit) = touching.blocking(kernel, &disc, bottom)? else {
             kept.push(h.clone());
@@ -1520,8 +1523,6 @@ fn holes_cut_among<K: Regions, H: Clone>(
             }
             continue;
         };
-        // A fixture is read up to `FIXTURE_SECTION_TOL` larger than it is: a tip that stops on it
-        // goes nowhere into it.
         let mut on_top = touching.blocking(kernel, &disc, start)?;
         if on_top.is_none() && !parts.is_empty() {
             on_top = touching.blocking_among(kernel, &disc, bottom + 2.0 * fixtures::FIXTURE_SECTION_TOL, Some(parts))?;
