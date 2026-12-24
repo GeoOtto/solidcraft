@@ -279,6 +279,31 @@ fn two_setups_of_one_op_are_said_in_red_and_never_share_a_number() {
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
 
+/// OP50.a is another piece of the part: the letter on the part, its own folder spelled as the shop
+/// has it, and the same O number as OP50 (George, 2026-12-24, proshop-project #27).
+#[test]
+fn an_op_with_a_letter_posts_as_its_own_piece() {
+    use solidcraft_cam_sheet::job_file::JobOp;
+    let (mut s, setup, _) = session_with_setup("102936_OP50-1A");
+    with_machine(&mut s, &setup);
+    let second = second_setup(&mut s, &setup, "102936.a_OP50-1A");
+    let gcode = job_folder(&mut s, "lettered-op");
+    s.cam_job.ops = [None, Some("A")].map(|l| JobOp { op: 50, letter: l.map(String::from), ..JobOp::default() }).to_vec();
+    for (setup, folder, name) in [(&setup, "OP50", "102936_OP50-1A"), (&second, "OP50.A", "102936.a_OP50-1A")] {
+        let r = run(&mut s, "cam.post", json!({"setup": setup}));
+        let program = gcode.join(folder).join(format!("{name}.nc"));
+        assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
+        let text = std::fs::read_to_string(&program).unwrap();
+        assert!(text.contains("O05001") && text.contains(name), "{text}");
+        assert!(!r["warnings"].to_string().contains("O05001") && !r["alerts"].to_string().contains("same program name"), "{r}");
+    }
+    // With only OP50.A on the Work Order, a setup that doesn't say so is filed as OP50, and that is said.
+    s.cam_job.ops.remove(0);
+    let r = run(&mut s, "cam.post", json!({"setup": setup}));
+    assert!(r["warnings"].to_string().contains("has OP50.A but no plain OP50"), "{r}");
+    let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
+}
+
 #[test]
 fn a_hand_loaded_tools_program_never_takes_another_setups_number() {
     let (mut s, setup, op) = session_with_setup("OP50-1");
