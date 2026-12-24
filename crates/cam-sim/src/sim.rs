@@ -1063,6 +1063,10 @@ const WHOLE_FLUTES_BAND: f64 = 0.25;
 /// search costs (a 90° chamfer mill on a 7 mm chamfer); this only ends a very long one.
 const WHOLE_FLUTES_MOST: u32 = 4096;
 
+/// The most bands [`PartPlan::part_misses_shrunk`] asks for one shrink before the pose is searched
+/// instead: a cone passing over an edge takes a dozen or two.
+const WHOLE_CONE_MOST: u32 = 256;
+
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
 
@@ -1866,7 +1870,7 @@ impl PartPlan {
     /// tolerance away), which is in the shrunk band that takes the widest piece near `q`, even
     /// at a sharp corner of a shank or holder (Verify Vera on #547: shrunk by the whole
     /// tolerance both ways, a corner touching up to √2 times it deep went unseen). A band not
-    /// missed is halved up to [`WHOLE_POSE_BANDS`] times. False when the solid cannot say, or
+    /// missed is halved up to [`WHOLE_POSE_BANDS`] times, and further where the tool is a cone in it. False when the solid cannot say, or
     /// the part is too slim or short for the argument (a point near the axis). `allowed` says how
     /// deep, in the tolerance's place. With `travel` not nought, every pose within that of `frame`
     /// at once, as [`PartPlan::cleared_whole`] does it.
@@ -1879,21 +1883,26 @@ impl PartPlan {
         allowed: &Allowed,
         cells: &mut u64,
     ) -> bool {
-        let pieces: Vec<(f64, f64, f64)> = self
+        let pieces: Vec<(f64, f64, &Piece)> = self
             .cutter
             .pieces()
             .iter()
             .filter(|(k, _)| *k == part_kind)
             .map(|(_, p)| {
                 let (h0, h1) = p.h_range();
-                (h0, h1, p.max_radius())
+                (h0, h1, p)
             })
             .collect();
         let (Some(lo), Some(hi)) = (pieces.iter().map(|p| p.0).reduce(f64::min), pieces.iter().map(|p| p.1).reduce(f64::max)) else {
             return false;
         };
         allowed.shrinks.iter().any(|&(up, inward)| {
-            let widest = |a: f64, b: f64| pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up).map(|p| p.2).fold(0.0, f64::max) - inward;
+            // (A cone only as wide as it is within reach of the band. Taken as wide as at its top,
+            // the holder's nose running along George's part was searched at 1.16 million poses.)
+            let widest = |a: f64, b: f64| {
+                let near = pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up);
+                near.map(|p| p.2.max_radius_in(a - up, b + up)).fold(0.0, f64::max) - inward
+            };
             // Cut first where the widest piece in reach changes, so the narrow length under a step
             // out is not taken as wide as the step: a holder's flange passing .037 in over the
             // part's top was measured point by point along a whole level.
@@ -1905,6 +1914,7 @@ impl PartPlan {
             ends.extend([lo + up, hi - up]);
             ends.sort_by(f64::total_cmp);
             let mut bands: Vec<(f64, f64, u32)> = ends.windows(2).filter_map(|w| Some((*w.first()?, *w.last()?, 0))).filter(|w| w.0 < w.1).collect();
+            let mut asked = 0u32;
             while let Some((a, b, depth)) = bands.pop() {
                 let r = widest(a, b);
                 // A point within `inward` of the axis moved toward it may cross it: only a
@@ -1913,10 +1923,16 @@ impl PartPlan {
                     return false;
                 }
                 *cells += 1;
+                asked += 1;
+                if asked > WHOLE_CONE_MOST {
+                    return false;
+                }
+                let m = (a + b) / 2.0;
+                // A cone passing close over an edge is cleared only in bands thin beside the gap.
+                let thinner = || b - a > WHOLE_FLUTES_BAND * self.tol && widest(a, m).min(widest(m, b)) < r;
                 match obstacle.misses_cylinder(frame.tip, frame.axis, a - travel.along, b + travel.along, r + travel.across) {
                     Some(Ok(true)) => {}
-                    Some(Ok(false)) if depth < WHOLE_POSE_BANDS => {
-                        let m = (a + b) / 2.0;
+                    Some(Ok(false)) if depth < WHOLE_POSE_BANDS || thinner() => {
                         bands.push((a, m, depth + 1));
                         bands.push((m, b, depth + 1));
                     }

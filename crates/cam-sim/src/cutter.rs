@@ -104,6 +104,14 @@ impl Piece {
         }
     }
 
+    /// The largest radius of the piece from height `a` up to `b`, each clamped into it.
+    pub(crate) fn max_radius_in(&self, a: f64, b: f64) -> f64 {
+        match *self {
+            Piece::Sphere { hc, radius, h0, h1 } if a.max(h0) <= hc && hc <= b.min(h1) => radius,
+            _ => self.radius_at(a).max(self.radius_at(b)),
+        }
+    }
+
     /// Whether the radius never shrinks going up the piece.
     fn widens(&self) -> bool {
         match *self {

@@ -3873,6 +3873,29 @@ fn a_holder_s_step_passing_just_over_the_part_is_cleared_without_a_search() {
 }
 
 #[test]
+fn a_holder_s_nose_passing_just_over_an_edge_is_cleared_without_a_search() {
+    // The holder's nose is a 45 degree cone, 12 across at the 30 stick-out and 24 across 6 above it.
+    // The wall's side is 8 from the axis and its top 0.3 under the cone there: taken as wide as the
+    // cone's top all through (12), every pose was searched (George's 3D Adaptive, 8 minutes).
+    let mut mill = tool(ToolKind::FlatEndMill, 12.0, 0.0, 20.0, 30.0, 12.0);
+    let segment = |height: f64, lower: f64, upper: f64| HolderSegment { height, lower_diameter: lower, upper_diameter: upper };
+    mill.holder = Some(Holder { description: "h".into(), product_id: None, segments: vec![segment(6.0, 12.0, 24.0), segment(40.0, 24.0, 24.0)] });
+    let wall = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(300.0, 20.0, 70.0));
+    let part = Posts { solid: Union(vec![Box::new(BoxSolid { min: wall.0, max: wall.1 })]), boxes: vec![wall], says: true };
+    let options = PartCheckOptions { clearance_limit: 0.01, ..PartCheckOptions::default() };
+    let at = |gap: f64| {
+        let z = 70.0 + gap - 32.0;
+        check_part(&path(vec![rapid([10.0, -8.0, 90.0]), line([10.0, -8.0, z]), line([290.0, -8.0, z])]), &mill, Some(&part), None, &options).unwrap()
+    };
+    let over = at(0.3);
+    assert!(over.events.is_empty(), "{:?}", over.events);
+    assert!(over.cells_searched < 60_000, "{} cells", over.cells_searched);
+    // A few hundredths into it, it is still found.
+    let struck = at(-0.05);
+    assert!(struck.events.iter().any(|e| matches!(e.kind, EventKind::PartCollision { part: ToolPart::Holder })), "{:?}", struck.events);
+}
+
+#[test]
 fn a_tilted_tool_along_a_wall_and_a_v_bit_in_a_corner_are_cleared_or_gouge_as_the_full_search_finds() {
     // Vera on #397. A 6 mm flat tilted 20° in Y-Z (3+2) down the block's x = 50 wall at the stock
     // to leave, then 0.02 into it; and a 30° V-bit dragged along the corner of a floor and a
