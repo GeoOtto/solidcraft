@@ -1411,7 +1411,8 @@ struct HoleWay {
     at: Vec2,
     /// The radius round `at` that holds every tool center (orbits and lead arcs included).
     reach: f64,
-    /// Where the tool comes down to over the hole before it cuts.
+    /// Where the tool comes down to before it cuts: over the hole, or in it where it rapids
+    /// further down (a bore under a counterbore already cut).
     start: f64,
     /// The hole's top, and the deepest the tool's tip goes.
     top: f64,
@@ -1437,7 +1438,7 @@ impl HoleWay {
             }
             reach = reach.max(to.dist(at));
             bottom = bottom.min(m.to[2]);
-            if m.to[2] >= top {
+            if m.to[2] >= top || m.kind == MoveKind::Rapid {
                 start = start.min(m.to[2]);
             }
         }
@@ -1483,14 +1484,15 @@ fn holes_clear_of<K: Regions, H: Clone>(
 /// tool has nowhere else to go, so one it can start is cut to its bottom (George, 2026-12-24:
 /// through holes over the parallels and close inside the jaws were left out, and with every hole
 /// so the operation made nothing):
-/// - the tool goes into a fixture on the way: in red, how far ([`FindingKind::DrillsIntoFixture`]).
+/// - the tool goes into a fixture as it feeds down: in red, how far
+///   ([`FindingKind::DrillsIntoFixture`]).
 /// - over the hole's top the tool or its holder comes closer than the distance kept off: one note
 ///   for all such holes. Inside the part a jaw beside the hole or a parallel right under it is not
 ///   in the way, and nothing is said.
 ///
-/// Left out is only a hole the tool can't come down over: it would touch the fixture at the
-/// height it comes down to over the hole ([`HoleWay::start`]), a clamp on top. And, as every strategy keeps out of them, one that
-/// would go into another part body (`parts`).
+/// Left out is only a hole the tool can't come down to: it would touch a fixture on the rapid way
+/// to [`HoleWay::start`], a clamp on top. And, as every strategy keeps out of them, one that would
+/// go into another part body (`parts`).
 fn holes_cut_among<K: Regions, H: Clone>(
     kernel: &K,
     holes: &[H],

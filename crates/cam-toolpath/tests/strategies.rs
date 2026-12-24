@@ -5650,6 +5650,48 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
     assert!(boss.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "jaw")), "{:?}", boss.findings);
 }
 
+/// A bore under a counterbore already cut rapids down to just over its own top (Vera, 2026-12-24):
+/// a clamp reaching into the hole above that is in the way of the rapid, so the hole is left out,
+/// and with no clamp it is cut from there.
+#[test]
+fn a_bore_never_rapids_down_past_a_clamp_that_sticks_into_the_hole() {
+    use solidcraft_cam_model::CutDirection;
+    use solidcraft_cam_toolpath::bore::BoreHole;
+    const IN: f64 = 25.4;
+    let s = Strategy::Bore {
+        holes: vec![],
+        internal: true,
+        passes: passes(0.0, -1.5 * IN, 1.5 * IN, 0.1 * IN),
+        pitch: Some(0.1 * IN),
+        radial_passes: None,
+        finishing_passes: 1,
+        spring_pass: false,
+        direction: CutDirection::Climb,
+    };
+    let geo = Geometry {
+        bores: vec![BoreHole {
+            at: v(2.0 * IN, IN),
+            diameter: IN,
+            start_diameter: None,
+            start_bottom: None,
+            start_top: None,
+            floor: false,
+            full: true,
+            cone: None,
+        }],
+        bore_material_top: Some(-IN),
+        ..Default::default()
+    };
+    let clamp = ("clamp", [1.0 * IN, 0.5 * IN, -0.6 * IN], [1.9 * IN, 1.5 * IN, -0.3 * IN]);
+    let run = |boxes: Vec<_>| generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&Boxes(boxes, vec![])), Stop::NEVER).unwrap();
+    let open = run(vec![]);
+    let lowest = open.moves.iter().filter(|m| m.kind == MoveKind::Rapid).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!(lowest < -0.8 * IN, "it rapids down into the counterbore: {lowest}");
+    let tp = run(vec![clamp]);
+    assert!(tp.moves.is_empty(), "{:?}", tp.moves);
+    assert!(matches!(&tp.findings[0].kind, FindingKind::NotMade { why, .. } if why == "Nothing cut: clamp is in the way"), "{:?}", tp.findings);
+}
+
 #[test]
 fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
     // Two 20 mm holes, 10 deep, with the 10 mm mill: one at (30, 20) in the open, one at
