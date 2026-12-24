@@ -2431,13 +2431,16 @@ fn columns_off_the_facets_are_the_ones_the_distance_finds() {
         let solid = crate::FacetSolid::for_stock(solid(), 0.01).unwrap();
         // Last with the columns on every second whole mm: right along the walls, and through edges and corners.
         let middle = [(middle, 61.3, 2.7); 7].into_iter().chain([(Vec3::ZERO, 81.0, 2.0); 3]);
-        let views = [(0.0_f64, 0.0), (0.0, 0.9), (22.0, 0.0), (22.0, 0.9), (90.0, 0.9), (180.0, 0.3), (113.0, 0.05), (0.0, 0.0), (0.0, 0.7), (180.0, 0.0)];
+        let views =
+            [(0.0_f64, 0.0), (0.0, 0.9), (22.0, 0.0), (22.0, 0.9), (90.0, 0.9), (180.0, 0.3), (113.0, 0.05), (0.0, 0.0), (0.0, 0.7), (180.0, 0.0)];
         for ((tilt, by), (middle, half, cell)) in views.into_iter().zip(middle) {
             let a = tilt.to_radians();
             let turned = solidcraft_math::Rigid3::frame(Vec3::ZERO, Vec3::X, Vec3::new(0.0, a.cos(), a.sin())).unwrap();
             let frame = solidcraft_math::Rigid3 { shift: middle, ..turned };
             let read = |off_facets: bool| {
-                DexelStock::from_solid(&Grown { solid: &solid, by, off_facets }, &frame, [-half, -half, -90.0], [half, half, 90.0], cell, &|| false).unwrap().unwrap()
+                DexelStock::from_solid(&Grown { solid: &solid, by, off_facets }, &frame, [-half, -half, -90.0], [half, half, 90.0], cell, &|| false)
+                    .unwrap()
+                    .unwrap()
             };
             let (new, old) = (read(true), read(false));
             let alone = solidcraft_cam_par::with_threads(1, || read(true));
@@ -2449,7 +2452,11 @@ fn columns_off_the_facets_are_the_ones_the_distance_finds() {
                 let same = a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() <= near && (a.1 - b.1).abs() <= near);
                 // A column that only just meets the solid may be found by one and not the other.
                 let sliver = |c: &[(f64, f64)]| c.iter().map(|r| r.1 - r.0).sum::<f64>();
-                assert!(same || (sliver(a) - sliver(b)).abs() <= 2.0 * near, "solid {n}, tilt {tilt}, grown {by}, at {:?}: {a:?}, not {b:?}", new.center(i, j));
+                assert!(
+                    same || (sliver(a) - sliver(b)).abs() <= 2.0 * near,
+                    "solid {n}, tilt {tilt}, grown {by}, at {:?}: {a:?}, not {b:?}",
+                    new.center(i, j)
+                );
             }
         }
     }
@@ -2468,7 +2475,11 @@ fn a_stock_with_a_loose_corner_keeps_all_its_material_off_the_facets() {
     let solid = crate::FacetSolid::for_stock(PartSolid::for_stock(vec![block]).unwrap(), 0.00125).unwrap();
     assert!(solid.closed_facets().is_some() && solid.loose_facets() > 0);
     // Right way up, on its side and on the corner's own diagonal.
-    for (x, y) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::new(0.5_f64.sqrt(), -(0.5_f64.sqrt()), 0.0), Vec3::new(1.0, 1.0, -2.0) * (1.0 / 6.0_f64.sqrt()))] {
+    for (x, y) in [
+        (Vec3::X, Vec3::Y),
+        (Vec3::Y, Vec3::Z),
+        (Vec3::new(0.5_f64.sqrt(), -(0.5_f64.sqrt()), 0.0), Vec3::new(1.0, 1.0, -2.0) * (1.0 / 6.0_f64.sqrt())),
+    ] {
         let frame = solidcraft_math::Rigid3::frame(hi, x, y).unwrap();
         let far = 60.0;
         let stock = solidcraft_cam_sim::DexelStock::from_solid(&solid, &frame, [-far; 3], [far; 3], 0.3, &|| false).unwrap().unwrap();

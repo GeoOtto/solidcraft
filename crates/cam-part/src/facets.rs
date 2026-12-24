@@ -804,7 +804,7 @@ impl Facets {
         // v by at₂ − at₀.
         let (du, dv) = (at[1] - at[0], at[2] - at[0]);
         let g2 = (du * du * vv - 2.0 * du * dv * uv + dv * dv * uu) / det;
-        let least = if g2 >= 0.0 && g2 < 1.0 { (d * (1.0 - g2).sqrt() - here).max(d - most) } else { d - most };
+        let least = if (0.0..1.0).contains(&g2) { (d * (1.0 - g2).sqrt() - here).max(d - most) } else { d - most };
         (least, d + here)
     }
 
