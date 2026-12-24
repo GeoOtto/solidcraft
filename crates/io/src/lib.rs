@@ -71,7 +71,6 @@ pub use design::read_design_geometry;
 pub use design::read_design_link_paths;
 pub use design::read_design_link_paths_bytes;
 pub use design::read_design_link_paths_file;
-pub use design::read_design_tools;
 pub use design::read_design_preview;
 pub use design::read_design_provenance;
 pub use design::read_design_provenance_chain;
@@ -81,6 +80,7 @@ pub use design::read_design_provenance_file_checked;
 pub use design::read_design_provenance_summary_file;
 pub use design::read_design_thumbnail;
 pub use design::read_design_thumbnail_file;
+pub use design::read_design_tools;
 pub use design::read_design_with_model;
 pub use design::read_design_with_stale_model;
 pub use design::read_drawing;
@@ -149,11 +149,17 @@ mod ply_complex;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod print_callouts;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod print_crop;
+#[cfg(not(target_arch = "wasm32"))]
 mod print_picture;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod print_read;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod print_render;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod print_scan;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod print_tags;
 pub use ply::ply_counts;
 pub use ply::read_ply_mesh;
 mod point_cloud;

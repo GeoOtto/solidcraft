@@ -1,7 +1,7 @@
 //! Axis-aligned boxes in the toolpath frame, and the exact contact of a tool piece with one.
 
-use cad_geom::det::DetMath;
 use crate::stack::Piece;
+use cad_geom::det::DetMath;
 
 /// An axis-aligned box.
 #[derive(Clone, Copy, Debug, PartialEq)]

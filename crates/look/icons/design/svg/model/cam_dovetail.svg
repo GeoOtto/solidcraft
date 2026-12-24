@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Dovetail flanks</title>
+  <path d="M49.77 26.17L23.58 41.3L28.26 56.95L54.45 41.83Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5.81 21.31L32 36.44L32 46.16L23.58 41.3L28.26 56.95L9.55 46.16L14.23 35.89L5.81 31.04Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5.81 21.31L32 36.44L32 46.16L5.81 31.04Z" fill="#b8c3cf"/>
+  <path d="M58.19 21.31L32 36.44L32 46.16L58.19 31.04Z" fill="#8e9faf"/>
+  <path d="M32 6.19L58.19 21.31L32 36.44L5.81 21.31Z" fill="#e2e8ef"/>
+  <path d="M32 6.19L58.19 21.31L58.19 31.04L32 46.16L5.81 31.04L5.81 21.31Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5.81 21.31L32 36.44L58.19 21.31" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 36.44L32 46.16" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M14.23 35.89L9.55 46.16" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M23.58 41.3L28.26 56.95" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

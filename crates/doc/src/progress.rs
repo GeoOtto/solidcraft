@@ -77,6 +77,12 @@ impl Progress {
         self.cancelled.store(true, Ordering::Relaxed);
         self.stop.stop();
     }
+    /// The flag [`Progress::cancel`] sets, for work that stops on a plain flag (CAM toolpaths
+    /// generated for a control request, `cam.operation.generate`).
+    pub fn cancelled_flag(&self) -> &AtomicBool {
+        &self.cancelled
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }

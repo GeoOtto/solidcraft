@@ -237,6 +237,9 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         };
         let report = match &record.report {
             Ok(r) => r,
+            // A probe cuts nothing: its moves are named once for the setup, with the part check's
+            // notes (`manufacture_output::probe_note`).
+            Err(_) if setup.operations.iter().any(|o| o.id == *op && super::manufacture_toolpath::is_probing(o)) => continue,
             Err(e) => {
                 out.unchecked.push(format!("{name} could not be simulated against the stock: {e}"));
                 continue;

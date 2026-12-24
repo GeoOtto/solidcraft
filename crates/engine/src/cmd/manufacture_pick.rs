@@ -3,11 +3,11 @@
 //! read from exact geometry here, never from the mesh, and the form only shows and sends it.
 
 use cad_geom::det::DetMath;
-use solidcraft_kernel::api::eval::CurveEval as _;
 use serde_json::Value;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Stock, Wcs};
 use solidcraft_kernel::FaceSurface;
+use solidcraft_kernel::api::eval::CurveEval as _;
 use solidcraft_kernel::api::record::brep::Curve;
 
 use super::manufacture::{from_wcs, setup_preview, stock_box};
