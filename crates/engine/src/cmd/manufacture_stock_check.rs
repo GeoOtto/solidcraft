@@ -67,6 +67,11 @@ pub(crate) fn margin(cell: f64) -> f64 {
 /// A stock's solid as the simulation reads it, on several cores at once.
 pub(super) type StockSolid = Box<dyn Obstacle + Send + Sync>;
 
+/// The shapes of a stock's bodies by name, for telling whether a kept stock still holds.
+pub(super) fn stock_shapes(st: &ModelState, stock: &Stock) -> Vec<(String, solidcraft_kernel::Body)> {
+    stock.bodies().into_iter().filter_map(|b| st.body(&b).map(|m| (b.clone(), m.body.clone()))).collect()
+}
+
 /// How far a body stock's facets may stand off its faces, mm (0.0004 in, far below the stock's
 /// grid), then coarser ones (0.002 and 0.008 in) for a body they don't work out on: the stock is
 /// that much larger, never smaller.
