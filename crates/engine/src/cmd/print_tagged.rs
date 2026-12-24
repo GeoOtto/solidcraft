@@ -117,7 +117,7 @@ fn status(s: &Session, row: &PrintRow) -> solidcraft_io::print_tags::TagStatus {
         TagStatus::NotFound
     } else if row.left_off {
         TagStatus::LeftOut
-    } else if noted && found {
+    } else if noted && (found || row.never_looked_for()) {
         TagStatus::Waiting
     } else {
         TagStatus::NotFound

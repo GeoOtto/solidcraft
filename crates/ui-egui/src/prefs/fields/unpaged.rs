@@ -65,6 +65,9 @@ macro_rules! unpaged_preferences {
             /// The user pulled the Manufacture panels that shared one spot apart: they are left where they
             /// were put, however small the window. Reset Layout clears it.
             cam_panels_apart: bool = false;
+            /// The size the print shown beside Print Callouts was dragged to (its page, points); none:
+            /// never dragged.
+            cam_print_window: Option<[u32; 2]> = None;
             /// What Manufacture calls one cut of a setup: an operation when on, else a toolpath
             /// (George, 2026-12-23: in the shop an operation is a step of the job). The words only;
             /// commands and saved files keep their names.

@@ -235,7 +235,8 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                 (_, true, _) => "waiting",
                 _ => "not_on_model",
             };
-            let status = kept.size.as_ref().map(|z| z.status.as_str());
+            // A note was never looked for on the model: it waits, it isn't missing.
+            let status = kept.size.as_ref().map(|z| z.status.as_str()).or_else(|| kept.never_looked_for().then_some("note"));
             let other = kept.size.as_ref().filter(|_| app.preferences.dimension_dual_units);
             let read_in = serde_json::to_value(kept.listed_units.or(print.units)).unwrap_or_default();
             let unit = if read_in == "mm" { "mm" } else { "in" };
