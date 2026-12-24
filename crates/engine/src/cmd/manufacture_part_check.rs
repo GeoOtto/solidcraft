@@ -428,6 +428,9 @@ fn check_inner(
                     base.tolerance,
                     t.mark
                 );
+                if f.bare_faces() > 0 {
+                    log::info!("part check: {}: the face(s) without triangles: {}", names.join(", "), f.bare_words());
+                }
                 Box::new(f)
             }
             Err((exact, why)) => {
@@ -591,6 +594,7 @@ fn check_inner(
         };
         let began = web_time::Instant::now();
         let asked = solidcraft_cam_part::exact_asked();
+        let _ = solidcraft_cam_part::take_not_cleared();
         let exact = || {
             let now = solidcraft_cam_part::exact_asked();
             format!("the exact part asked {} times, {:.1} s over every core", now.0.saturating_sub(asked.0), now.1 - asked.1)
@@ -627,6 +631,12 @@ fn check_inner(
                 if trusted { ", made against the part (flutes on feeds not checked)" } else { "" },
                 if r.cancelled { ", stopped" } else { "" }
             );
+            // What made it search rather than clear the tool in one look (part 9's drill in its own
+            // hole, 2026-12-24: 449 s).
+            let (tools, why) = solidcraft_cam_part::take_not_cleared();
+            for (reason, n) in why.iter().take(4) {
+                log::info!("part check: {}: of {tools} tools not cleared whole, {n} of the first looked at: {reason}", op.name);
+            }
         }
         if !su.workholding.is_empty() {
             let fixtures_began = web_time::Instant::now();

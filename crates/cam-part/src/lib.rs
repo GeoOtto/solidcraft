@@ -33,6 +33,7 @@
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -376,29 +377,56 @@ impl PartSolid {
     }
 
     /// What the faces of body `member` (in the order given to [`PartSolid::new`]) say of the
-    /// cylinder, from their own surfaces, boxes and edges ([`whole`]): `None` is "not known";
+    /// cylinder, from their own surfaces, boxes and edges ([`whole`]): an error is "not known";
     /// else it holds no point of any face so long as none of the points given (one on each
-    /// surface it crosses) is on the body.
-    pub(crate) fn member_misses_cylinder(&self, member: usize, c: &whole::Cylinder) -> Option<Vec<Vec3>> {
-        let m = self.members.get(member)?;
-        let seams = m.seams.as_ref()?;
+    /// surface it crosses, with that face) is on the body.
+    pub(crate) fn member_misses_cylinder(&self, member: usize, c: &whole::Cylinder) -> Result<Vec<(usize, Vec3)>, Unsaid> {
+        let m = self.members.get(member).ok_or(Unsaid::NoEdges)?;
+        let seams = m.seams.as_ref().ok_or(Unsaid::NoEdges)?;
         // Clear of the body's box by more than any edge of it may be off.
         let by = seams.most();
         if c.box_clear_of(m.lo - Vec3::new(by, by, by), m.hi + Vec3::new(by, by, by)) {
-            return Some(Vec::new());
+            return Ok(Vec::new());
         }
-        if !seams.clear_of(c) {
-            return None;
+        if let Some(edge) = seams.beside(c) {
+            return Err(Unsaid::Edge(edge));
         }
         let mut ask = Vec::new();
-        for f in &m.bounds {
+        for (i, f) in m.bounds.iter().enumerate() {
             match f.surface.crossing(c, f.lo, f.hi, f.along) {
                 whole::Crossing::Misses => {}
-                whole::Crossing::Maybe(p) => ask.push(p),
-                whole::Crossing::Unknown => return None,
+                whole::Crossing::Maybe(p) => ask.push((i, p)),
+                whole::Crossing::Unknown => return Err(Unsaid::Face(i)),
             }
         }
-        Some(ask)
+        Ok(ask)
+    }
+
+    /// What kept body `member` from saying it is clear of a whole tool, in words for the log: sizes
+    /// only, never where on the part.
+    pub(crate) fn unsaid_words(&self, member: usize, why: Unsaid) -> String {
+        let edge = |e: usize| self.members.get(member)?.seams.as_ref()?.words(e);
+        match why {
+            Unsaid::NoEdges => "its edges could not be read".into(),
+            Unsaid::Edge(e) => format!("beside {}", edge(e).unwrap_or_else(|| "an edge".into())),
+            Unsaid::Face(f) => format!("{} says nothing of it", self.face_words(member, f)),
+            Unsaid::Side(f) => format!("the facets do not say whether it is in {}", self.face_words(member, f)),
+        }
+    }
+
+    /// The kind and the size of face `face` of body `member`, for the log.
+    pub(crate) fn face_words(&self, member: usize, face: usize) -> String {
+        let Some(f) = self.members.get(member).and_then(|m| m.bounds.get(face)) else { return "a face".into() };
+        let kind = match &f.surface {
+            SurfaceBound::Plane { .. } => "a plane",
+            SurfaceBound::Revolved { profile: bound::Profile::Line { slope, .. }, .. } if *slope == 0.0 => "a cylinder",
+            SurfaceBound::Revolved { profile: bound::Profile::Line { .. }, .. } => "a cone",
+            SurfaceBound::Revolved { .. } => "a ball or a torus",
+            SurfaceBound::Patches(_) => "a spline face",
+            SurfaceBound::BoxOnly => "a face of another kind",
+        };
+        let size = f.hi - f.lo;
+        format!("{kind} {:.3} x {:.3} x {:.3} mm", size.x, size.y, size.z)
     }
 
     /// How far `p` is from the faces `faces` of body `member`, as the kernel solves it; `None`
@@ -713,6 +741,45 @@ static ASKED: (AtomicU64, AtomicU64) = (AtomicU64::new(0), AtomicU64::new(0));
 #[must_use]
 pub fn exact_asked() -> (u64, f64) {
     (ASKED.0.load(Ordering::Relaxed), ASKED.1.load(Ordering::Relaxed) as f64 * 1e-9)
+}
+
+/// Why the faces' own surfaces do not say that a body is clear of a whole tool
+/// ([`PartSolid::member_misses_cylinder`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Unsaid {
+    /// Its edges could not be walked.
+    NoEdges,
+    /// The tool is beside this edge (of the walked ones).
+    Edge(usize),
+    /// This face's surface says nothing of it.
+    Face(usize),
+    /// The tool crosses this face's surface, and the facets do not say that the face is not there.
+    Side(usize),
+}
+
+/// The tools no part cleared whole since [`take_not_cleared`]: how many, and why the first
+/// [`REASONS_KEPT`] of them.
+static NOT_CLEARED: (AtomicU64, Mutex<BTreeMap<String, u64>>) = (AtomicU64::new(0), Mutex::new(BTreeMap::new()));
+
+/// How many are asked why: words for each of millions would slow the check they are about.
+const REASONS_KEPT: u64 = 200;
+
+/// Keeps `why` a tool was not cleared whole, for the log.
+pub(crate) fn not_cleared(why: impl FnOnce() -> String) {
+    if NOT_CLEARED.0.fetch_add(1, Ordering::Relaxed) < REASONS_KEPT
+        && let Ok(mut kept) = NOT_CLEARED.1.lock()
+    {
+        *kept.entry(why()).or_default() += 1;
+    }
+}
+
+/// How many tools were not cleared whole since the last call, and why the first of them were not,
+/// the most common first: a tool that is not has its surface searched, which is where a slow check
+/// spends its time. Counted for every part checked at the time, for a log line.
+pub fn take_not_cleared() -> (u64, Vec<(String, u64)>) {
+    let mut why: Vec<_> = NOT_CLEARED.1.lock().map(|mut kept| std::mem::take(&mut *kept)).unwrap_or_default().into_iter().collect();
+    why.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    (NOT_CLEARED.0.swap(0, Ordering::Relaxed), why)
 }
 
 /// How many sets of copies of the bodies a part makes at most: with its own bodies, that many

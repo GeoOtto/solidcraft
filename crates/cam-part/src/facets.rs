@@ -359,6 +359,13 @@ impl FacetSolid {
         self.bodies.iter().map(|b| b.bare.len()).sum()
     }
 
+    /// The kind and the size of the first few of them, for the log.
+    #[must_use]
+    pub fn bare_words(&self) -> String {
+        let named = self.bodies.iter().enumerate().flat_map(|(i, b)| b.bare.iter().map(move |&f| self.exact.face_words(i, f)));
+        named.take(8).collect::<Vec<_>>().join(", ")
+    }
+
     /// The exact part behind the facets.
     #[must_use]
     pub fn exact(&self) -> &PartSolid {
@@ -1897,13 +1904,17 @@ impl Obstacle for FacetSolid {
         // grown by it, wider and longer, is missed) means no surface in it.
         let whole = Cylinder::new(base, axis, h0, h1, radius);
         for (i, (b, m)) in self.bodies.iter().zip(&self.exact.members).enumerate() {
-            if let Some(ask) = self.exact.member_misses_cylinder(i, &whole)
-                && ask.iter().all(|&p| b.off(m, p) > 0.0 || (!b.bare.is_empty() && self.off_the_bare(i, b, p)))
-            {
-                continue;
-            }
+            let off = |p: Vec3| b.off(m, p) > 0.0 || (!b.bare.is_empty() && self.off_the_bare(i, b, p));
+            let unsaid = match self.exact.member_misses_cylinder(i, &whole) {
+                Ok(ask) => match ask.into_iter().find(|&(_, p)| !off(p)) {
+                    None => continue,
+                    Some((face, _)) => crate::Unsaid::Side(face),
+                },
+                Err(why) => why,
+            };
             let (from, to, wide) = (h0 - b.slack, h1 + b.slack, radius + b.slack);
             if !(b.misses_cylinder(base, axis, from, to, wide) && b.bare_miss(m, base, axis, from, to, wide)) {
+                crate::not_cleared(|| format!("{:.4} mm round, {:.2} mm long: {}", 2.0 * radius, h1 - h0, self.exact.unsaid_words(i, unsaid)));
                 return Some(Ok(false));
             }
         }

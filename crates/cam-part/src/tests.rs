@@ -779,7 +779,7 @@ fn an_edge_is_held_to_how_far_it_really_stands_off_its_two_faces() {
     let over = |by: f64, h0: f64| {
         let part = PartSolid::new(vec![box_with_an_edge_off(by)]).unwrap();
         let c = crate::whole::Cylinder::new(Vec3::new(50.0, 1.0, 18.0), Vec3::new(0.0, 0.0, 1.0), h0, 10.0, 3.0);
-        part.member_misses_cylinder(0, &c).is_some()
+        part.member_misses_cylinder(0, &c).is_ok()
     };
     // Faces that meet exactly: to the walk alone.
     let walk = crate::whole::EDGE_CHORD;
@@ -2426,4 +2426,17 @@ fn a_stop_ends_the_reading_of_a_stock_body() {
     let kept = solid();
     assert!(stop.within(|| read(kept)).is_err());
     assert_eq!(read(solid()).unwrap(), whole);
+}
+
+/// What keeps a whole tool from being cleared is said by its kind and size, for the log.
+#[test]
+fn a_tool_not_cleared_whole_says_what_it_is_beside() {
+    let part = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(40.0, 40.0, 25.0)).unwrap()]).unwrap();
+    let tool = |x: f64| crate::whole::Cylinder::new(Vec3::new(x, 20.0, 0.0), Vec3::Z, 20.0, 60.0, 3.0);
+    let why = |x: f64| part.member_misses_cylinder(0, &tool(x)).map_err(|why| part.unsaid_words(0, why));
+    assert!(why(-3.1).is_ok(), "beside the wall");
+    let words = why(-2.9).unwrap_err();
+    assert!(words.starts_with("beside an edge 40.000 mm long, up to 0.0004 mm off its faces"), "{words}");
+    let faces: Vec<String> = (0..6).map(|f| part.face_words(0, f)).collect();
+    assert_eq!(faces.iter().filter(|w| *w == "a plane 40.000 x 40.000 x 0.000 mm").count(), 2, "{faces:?}");
 }
