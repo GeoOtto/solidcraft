@@ -217,6 +217,7 @@ fn a_saved_fixture_comes_in_with_its_first_vise_holding_the_stock_and_a_second_s
 
 #[test]
 fn a_plate_left_without_a_name_is_named_by_its_sizes() {
+    crate::i18n::install();
     let (doc, mut library) = (Document::default(), vec![riser()]);
     let plate = NewPlate::new(&doc);
     let first = plate.auto_name(&doc, &library).unwrap();
