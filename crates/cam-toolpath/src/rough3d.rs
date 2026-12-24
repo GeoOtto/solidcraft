@@ -324,10 +324,38 @@ struct LevelOut {
     /// The tool-centre region the level cleared (or found nothing to cut in): air from above
     /// down to the level's height, where a step-up level above it comes down and starts from.
     area: Option<Vec<Region2>>,
+    /// Where it left stock standing within its reach ([`Cleared::uncut`]).
+    uncut: Vec<Region2>,
     /// Why the level cut nothing, when it did not and nothing went wrong.
     quiet: Option<Quiet>,
     /// A step-up level no outline could clear: a point of it, for a flat to be named by.
     missed: Option<[f64; 3]>,
+}
+
+/// A level that was cut, and the stock it left standing within its reach ([`Cleared::uncut`]).
+type Floor = (f64, Vec<Region2>);
+
+/// The height a way in to the level at `z` may come down from: `from`, or, where any of it, ramping
+/// from there in `moves`, lies over stock the level at `from` left standing, the lowest of the
+/// `floors` above (from the top down) that left none there, else `top`.
+fn cleared_down_to(moves: &[Move], z: f64, from: f64, floors: &[Floor], top: f64, radius: f64) -> f64 {
+    if floors.iter().all(|(_, uncut)| uncut.is_empty()) {
+        return from;
+    }
+    let mut fed = Vec::new();
+    for w in moves.windows(2) {
+        if w[1].to[2] > z + TOL_LINK && w[1].to[2] <= from + TOL_LINK {
+            crate::landing::feed_along(&w[1].kind, w[0].to, w[1].to, radius, &mut fed);
+        }
+    }
+    let stands = |uncut: &[Region2]| {
+        let on = |p: [f64; 2]| {
+            let p = solidcraft_math::Vec2::new(p[0], p[1]);
+            uncut.iter().any(|g| g.outer.contains(p) && !g.holes.iter().any(|h| h.contains(p)))
+        };
+        fed.iter().any(|&(a, b, _)| on(a) || on(b))
+    };
+    floors.iter().rev().filter(|(at, _)| *at >= from).find(|(_, uncut)| !stands(uncut)).map_or(top, |(at, _)| *at)
 }
 
 /// Why a level cut nothing without a finding of its own: said once for the toolpath when no level
@@ -584,6 +612,8 @@ fn rough_with<K: Regions + Sync>(
     let mut done_at: Option<f64> = None;
     // The area each level cleared, for the step-up levels above it.
     let mut areas: Vec<(f64, Vec<Region2>)> = Vec::new();
+    // The levels cut, from the top down, and the stock each left standing.
+    let mut floors: Vec<Floor> = Vec::new();
     // Why levels cut nothing, for the note when none cut anything.
     let mut quiet: Vec<Quiet> = Vec::new();
     // With step-up levels, the levels take the first half of the bar.
@@ -596,6 +626,7 @@ fn rough_with<K: Regions + Sync>(
                 from: &mut f64,
                 done_at: &mut Option<f64>,
                 areas: &mut Vec<(f64, Vec<Region2>)>,
+                floors: &mut Vec<Floor>,
                 quiet: &mut Vec<Quiet>| {
         quiet.extend(o.quiet);
         if o.cut
@@ -607,6 +638,7 @@ fn rough_with<K: Regions + Sync>(
         out.findings.extend(o.findings);
         if o.cut {
             *from = z;
+            floors.push((z, o.uncut));
         }
         if o.done {
             *done_at = Some(z);
@@ -626,7 +658,8 @@ fn rough_with<K: Regions + Sync>(
             let z = zs[k];
             let start = out.moves.last().map(|m| m.to);
             let o = job.level(z, from, done_at, Some(start), surface_stop, &|_| {}, None)?;
-            keep(o, z, &mut out, &mut from, &mut done_at, &mut areas, &mut quiet);
+            let o = job.down_from_floor(o, z, from, done_at, start, &floors, surface_stop)?;
+            keep(o, z, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut quiet);
             k += 1;
             continue;
         };
@@ -735,6 +768,7 @@ fn rough_with<K: Regions + Sync>(
                     Err(e) => return Err(e.into()),
                 }
             }
+            o = job.down_from_floor(o, z, from, done_at, start, &floors, surface_stop)?;
             last = if o.cut {
                 Went::Cut
             } else if o.done {
@@ -742,7 +776,7 @@ fn rough_with<K: Regions + Sync>(
             } else {
                 Went::Left
             };
-            keep(o, z, &mut out, &mut from, &mut done_at, &mut areas, &mut quiet);
+            keep(o, z, &mut out, &mut from, &mut done_at, &mut areas, &mut floors, &mut quiet);
             k = j + 1;
             shown = shown.max(k as f64 / count as f64);
             surface_stop.report(shown);
@@ -750,7 +784,7 @@ fn rough_with<K: Regions + Sync>(
     }
     let mut t = Sums::start();
     if fine.is_some() || !flats.is_empty() {
-        job.step_up(&zs, &areas, fine.unwrap_or(f64::INFINITY), &flats, &mut out, surface_stop, spread)?;
+        job.step_up(&zs, &areas, &floors, fine.unwrap_or(f64::INFINITY), &flats, &mut out, surface_stop, spread)?;
     }
     sums.lap(&mut t, "step-up levels, whole (wall time)");
     if let Some(b) = began {
@@ -1003,6 +1037,8 @@ struct Space<'a> {
     seed: Option<&'a [Region2]>,
     /// The heights from the bottom up, and whether each stands just above a flat.
     heights: Vec<(f64, bool)>,
+    /// The levels cut, and the stock each left standing.
+    floors: &'a [Floor],
 }
 
 /// The most the corners it is fitted from stand inside its arcs, and the most the fit leaves
@@ -1194,8 +1230,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             None => Stop::NEVER,
         };
         stop.check()?;
-        let mut out =
-            LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: false, nothing: false, area: None, quiet: None, missed: None };
+        let mut out = LevelOut::default();
         // Every move in a level's area stands at least half the tolerance off the part
         // ([`Job::outline`]), so the last check, which resolves to a quarter of the tolerance, can
         // prove it.
@@ -1380,6 +1415,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                     // straight down .107 into the solid block over one (George's part 9,
                     // 2026-12-24). Refused, none of the level counts as cut.
                     out.area = if uncut.is_empty() { Some(full) } else { crate::remaining::combine(kernel, &full, &uncut, BoolOp::Cut).ok() };
+                    out.uncut = uncut;
                     break;
                 }
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
@@ -1554,6 +1590,33 @@ impl<K: Regions + Sync> Job<'_, K> {
         Ok(Some((zone, air, left)))
     }
 
+    /// `o`, the level at `z` coming down from the level at `from`, or, where a way in lies over stock
+    /// that level left standing, the level made again coming down from the last one that cut there
+    /// ([`cleared_down_to`]): it would else start its ramp down in the stock. `band_top` and
+    /// `start` as for [`Job::level`].
+    #[allow(clippy::too_many_arguments)]
+    fn down_from_floor(
+        &self,
+        o: LevelOut,
+        z: f64,
+        from: f64,
+        band_top: Option<f64>,
+        start: Option<[f64; 3]>,
+        floors: &[Floor],
+        surface_stop: solidcraft_cam_surface::Stop<'_>,
+    ) -> Result<LevelOut, Rough3dError> {
+        let (mut o, mut from) = (o, from);
+        while o.cut {
+            let clear = cleared_down_to(&o.moves, z, from, floors, self.s.top, self.cutter.radius);
+            if clear <= from {
+                break;
+            }
+            from = clear;
+            o = self.level(z, from, band_top, Some(start), surface_stop, &|_| {}, None)?;
+        }
+        Ok(o)
+    }
+
     /// The step-up levels in `space`, from the bottom up, each coming down into the area the one
     /// below it cleared. Where the level at the bottom cleared nothing, a flat in the space is cut
     /// as a level is, and the ones above it go on from there. `start` as for [`Job::level`].
@@ -1573,7 +1636,10 @@ impl<K: Regions + Sync> Job<'_, K> {
             if seed.is_none() && !flat {
                 continue;
             }
-            let o = self.level(z, high, Some(high), at, surface_stop, &|f| progress((j as f64 + f) / n), seed.as_deref())?;
+            let mut o = self.level(z, high, Some(high), at, surface_stop, &|f| progress((j as f64 + f) / n), seed.as_deref())?;
+            if seed.is_none() {
+                o = self.down_from_floor(o, z, high, Some(high), at.flatten(), space.floors, surface_stop)?;
+            }
             if o.cut {
                 at = Some(o.moves.last().map(|m| m.to));
             }
@@ -1602,6 +1668,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         &self,
         zs: &[f64],
         areas: &[(f64, Vec<Region2>)],
+        floors: &[Floor],
         fine: f64,
         flats: &[f64],
         out: &mut Roughed,
@@ -1630,7 +1697,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             heights.sort_by(|a, b| a.0.total_cmp(&b.0));
             // The tool comes down from the nearest cleared level above.
             let high = zs.iter().take(k).rev().copied().find(|&a| area_at(a).is_some()).unwrap_or(self.s.top);
-            gaps.push(Space { high, seed, heights });
+            gaps.push(Space { high, seed, heights, floors });
         }
         if gaps.is_empty() {
             return Ok(());
@@ -1684,6 +1751,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                         done: true,
                         nothing: false,
                         area: None,
+                        uncut: Vec::new(),
                         quiet: None,
                         missed: None,
                     }));
@@ -1940,6 +2008,22 @@ mod tests {
         assert_eq!(piece_with(&pieces, &square(-1.0, 1.0)), Some(1));
         assert_eq!(piece_with(&pieces, &square(40.0 - 1e-7, 50.0)), Some(2));
         assert_eq!(piece_with(&[], &square(0.0, 1.0)), None);
+    }
+
+    /// A way in ramps down from the last level that cut there, not from one that left it standing.
+    #[test]
+    fn a_ramp_starts_from_the_last_level_that_cut_there() {
+        let mv = |kind, to| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 100.0, role: Default::default() };
+        // Down to -10 and a turn of a helix about 0, 0 (its far side at X -3) on the way to -15.
+        let arc = |to| mv(MoveKind::Arc { center: [0.0, 0.0, -10.0], normal: [0.0, 0.0, 1.0], ccw: true }, to);
+        let moves = [mv(MoveKind::Rapid, [3.0, 0.0, 5.0]), mv(MoveKind::Linear, [3.0, 0.0, -10.0]), arc([3.0, 0.0, -12.0]), arc([3.0, 0.0, -15.0])];
+        let from = |floors: &[Floor]| cleared_down_to(&moves, -15.0, -10.0, floors, 0.0, 5.0);
+        let there = || vec![block([-4.0, -1.0], [-2.0, 1.0])];
+        let elsewhere = || vec![block([10.0, 10.0], [20.0, 20.0])];
+        assert_eq!(from(&[(-5.0, Vec::new()), (-10.0, Vec::new())]), -10.0);
+        assert_eq!(from(&[(-5.0, there()), (-10.0, elsewhere())]), -10.0);
+        assert_eq!(from(&[(-5.0, elsewhere()), (-10.0, there())]), -5.0);
+        assert_eq!(from(&[(-5.0, there()), (-10.0, there())]), 0.0);
     }
 
     use solidcraft_kernel_api::record::Vec2;
