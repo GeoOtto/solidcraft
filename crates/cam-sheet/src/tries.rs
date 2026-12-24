@@ -211,6 +211,9 @@ pub struct Control<'a> {
     /// The part name the programmer typed for it (George, 2026-12-23: "I type a short part name
     /// per job"); without one the end of the part number stands in.
     pub short_part: Option<&'a str>,
+    /// The letter of a lettered op (`50.a`), kept after the typed name (`11D6.a_OP50-1A`), which
+    /// stands for every piece of the part.
+    pub letter: Option<&'a str>,
 }
 
 /// `text` as a name a SmoothEz control takes: letters, digits, `+ - _ .`, not starting with a
@@ -236,7 +239,11 @@ pub fn control_name(name: &ProgramName, control: Control<'_>, piece: Option<usiz
     let ending = ProgramName { part: String::new(), ..name.clone() }.to_string() + &piece;
     let room = max.saturating_sub(ending.chars().count() + 1);
     let part = match control.short_part {
-        Some(typed) => control_text(typed).chars().take(room).collect(),
+        Some(typed) => {
+            let letter = control.letter.map_or_else(String::new, |l| format!(".{}", l.to_ascii_lowercase()));
+            let typed: String = control_text(typed).chars().take(room.saturating_sub(letter.len())).collect();
+            typed + &letter
+        }
         None => control_text(&name.part.chars().skip(name.part.chars().count().saturating_sub(room)).collect::<String>()),
     };
     if part.is_empty() { ending } else { format!("{part}_{ending}") }

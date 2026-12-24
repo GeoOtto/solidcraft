@@ -19,6 +19,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 pub use solidcraft_cam_sheet::JobContext;
 use solidcraft_cam_sheet::filing::ProgramName;
+use solidcraft_cam_sheet::job_file::JobOp;
 use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, SetupSheet, SheetInput, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
@@ -94,9 +95,9 @@ pub(crate) fn program_ext(m: &Manufacture, setup: &Setup) -> &'static str {
 
 /// The setup's control, when it takes only so many characters in a program's name. A short part
 /// name a design file holds that the control would not take counts as none.
-fn name_limit<'a>(m: &'a Manufacture, setup: &Setup) -> Option<Control<'a>> {
+fn name_limit<'a>(m: &'a Manufacture, setup: &Setup, letter: Option<&'a str>) -> Option<Control<'a>> {
     let short_part = m.short_part.as_deref().filter(|n| check_short_part(n).is_ok());
-    (program_ext(m, setup) == "eia").then_some(Control { max: tries::MAZAK_NAME_LEN, short_part })
+    (program_ext(m, setup) == "eia").then_some(Control { max: tries::MAZAK_NAME_LEN, short_part, letter })
 }
 
 /// What `post_as` asks for, as the naming rules take it.
@@ -821,17 +822,16 @@ pub fn next_op_number(s: &Session, first: u32) -> u32 {
 /// `OP<n>` ones.
 const NO_OP_FOLDER: &str = "No op number";
 
-/// The op's folder in the job's sheet folder ([`NO_OP_FOLDER`] with no op number); `None` when the
-/// job has no sheet folder.
-fn op_folder(job: &JobContext, op: Option<u32>) -> Option<PathBuf> {
-    let name = op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| format!("OP{op}"));
+/// The op's folder in the job's sheet folder (`OP50`, `OP50.a` for a `lettered` op, or
+/// [`NO_OP_FOLDER`] with no op number); `None` when the job has no sheet folder.
+fn op_folder(job: &JobContext, op: Option<u32>, lettered: Option<&JobOp>) -> Option<PathBuf> {
+    let name = op.map_or_else(|| NO_OP_FOLDER.to_string(), |op| naming::op_folder_name(op, lettered));
     job.sheet_folder.as_deref().map(|base| Path::new(base).join(name))
 }
 
-/// Where a post writes: the program file and the folder it is in. `path` wins; else the job's
-/// sheet folder's `OP<n>` folder ([`NO_OP_FOLDER`] when the setup has no op number), with the
-/// file named like the sheet.
-pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: Option<u32>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
+/// Where a post writes: the program file and the folder it is in. `path` wins; else `folder`, the
+/// op's in the job's sheet folder ([`op_folder`]), with the file named like the sheet.
+pub(crate) fn destination(cmd: &str, path: Option<&str>, folder: Option<PathBuf>, stem: &str, ext: &str) -> Result<(PathBuf, PathBuf)> {
     if let Some(path) = path {
         let path = path.trim();
         if path.is_empty() || path.len() > MAX_PATH_BYTES || path.chars().any(char::is_control) {
@@ -845,8 +845,8 @@ pub(crate) fn destination(cmd: &str, path: Option<&str>, job: &JobContext, op: O
         let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
         return Ok((folder, file));
     }
-    let folder = op_folder(job, op)
-        .ok_or_else(|| bad(cmd, "there is no sheet folder: give `path`, or set the job's sheet folder (cam.job.set or --sheet-folder)"))?;
+    let folder =
+        folder.ok_or_else(|| bad(cmd, "there is no sheet folder: give `path`, or set the job's sheet folder (cam.job.set or --sheet-folder)"))?;
     let file = folder.join(format!("{stem}.{ext}"));
     Ok((folder, file))
 }
@@ -908,6 +908,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         return Err(bad(CMD, format!("{} has no toolpaths to post", setup.name)));
     }
     let op = op_number(&setup, &s.cam_job);
+    let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).cloned();
+    let ops_folder = op_folder(&s.cam_job, op, lettered.as_ref());
     let mut warnings = Vec::new();
     // The shop's program name and O number (proshop-project #14), no number used twice in the job.
     let names = super::manufacture_program_names::program_names(s, &setup, r.program_number).map_err(|e| bad(CMD, e))?;
@@ -918,10 +920,10 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     // The files' stem: the shop's program name when the part and op are known, else the sheet's
     // own name (`OP50 ACME-1234 26-1177`).
     let program = s.doc.manufacture.clone();
-    let limit = name_limit(&program, &setup);
+    let limit = name_limit(&program, &setup, lettered.as_ref().and_then(|o| o.letter.as_deref()));
     let post_as = post_as_of(&r);
     let mut named = None;
-    match (&names.name, op_folder(&s.cam_job, op).filter(|_| r.path.is_none())) {
+    match (&names.name, ops_folder.clone().filter(|_| r.path.is_none())) {
         (Some(own), Some(folder)) => {
             let there = super::manufacture_filing::listing(&folder)?;
             let archived = super::manufacture_filing::archived_names(&folder)?;
@@ -962,7 +964,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             "the control takes {max} characters in a program's name, so {full} is filed as {stem}; the whole name is in its first line"
         ));
     }
-    let (folder, file) = destination(CMD, r.path.as_deref(), &s.cam_job, op, &stem, program_ext(&s.doc.manufacture, &setup))?;
+    let (folder, file) = destination(CMD, r.path.as_deref(), ops_folder, &stem, program_ext(&s.doc.manufacture, &setup))?;
     // The program sits on its own in the op's folder; the sheet and its pictures go in a folder
     // inside it (George, 2026-12-22).
     let sheet_folder = folder.join(naming::SHEET_SUBFOLDER);
