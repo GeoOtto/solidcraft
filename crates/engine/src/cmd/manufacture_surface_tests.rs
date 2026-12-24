@@ -4,7 +4,7 @@
 use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FindingKind, MoveKind};
+use solidcraft_doc::manufacture::model::{FindingKind, Move, MoveKind};
 use solidcraft_kernel::FaceSurface;
 
 use super::*;
@@ -755,7 +755,7 @@ fn blend_says_what_is_wrong_with_the_curves_picked() {
     for (start, end, words) in [
         (json!([low]), json!([]), "pick the end curve for Blend"),
         (json!([]), json!([high]), "pick the start curve for Blend"),
-        (json!([low]), json!([low]), "both"),
+        (json!([low]), json!([low]), "the same edge is picked"),
         (json!([low]), json!([foot]), "picked faces"),
     ] {
         let op = add_op(&mut s, &setup, blend(&top, json!({"curves": {"start": start, "end": end}})));

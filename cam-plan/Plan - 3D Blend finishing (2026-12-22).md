@@ -24,7 +24,7 @@ Defaults sit in the shop defaults file. No ramp. Entry/exit passes and intermedi
 
 ## Contract
 
-`Strategy::Blend3d { faces, passes, from: BlendFrom, extension, order, cusp, tolerance, surfaces, direction }`, `BlendFrom { Boundary, Curves { first, last } }`. Command `cam.operation.blend`. `MultiAxisStrategy::Flow` and Flow3d untouched.
+As built: `Strategy::Blend3d { faces, passes, extension, curves: Option<BlendCurves { start, end }>, order, cusp, tolerance, surfaces, direction }`; no `curves` means from the surface boundary. Made with `cam.operation.create`; its own command comes with the form. `MultiAxisStrategy::Flow` and Flow3d untouched.
 
 ## How
 

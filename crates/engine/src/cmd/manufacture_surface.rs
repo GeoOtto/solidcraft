@@ -447,11 +447,10 @@ fn band_of(part: &Part3d, follow: &[FlowFace], passes: &Passes, surfaces: &[Surf
     let picked = || part.patches.iter().filter(|q| follow.iter().any(|f| f.face == q.face));
     let b = picked().map(|q| q.bounds).reduce(|a, b| a.union(&b))?;
     // A face in a surface group keeps that group's stock.
-    let on_top =
-        picked().filter_map(|q| surfaces.get(q.group.checked_sub(1)?)).fold(passes.axial_stock_to_leave.max(0.0), |most, g| match g.role {
-            SurfaceRole::Cut { axial_stock_to_leave, .. } => most.max(axial_stock_to_leave),
-            SurfaceRole::Avoid { clearance: up } | SurfaceRole::Ride { offset: up } => most.max(up),
-        });
+    let on_top = picked().filter_map(|q| surfaces.get(q.group.checked_sub(1)?)).fold(passes.axial_stock_to_leave.max(0.0), |most, g| match g.role {
+        SurfaceRole::Cut { axial_stock_to_leave, .. } => most.max(axial_stock_to_leave),
+        SurfaceRole::Avoid { clearance: up } | SurfaceRole::Ride { offset: up } => most.max(up),
+    });
     let reach = tool.diameter + on_top + tolerance;
     Some(Passes { top: passes.top.min(b.max[2] + on_top + tolerance), bottom: passes.bottom.max(b.min[2] - reach), ..passes.clone() })
 }

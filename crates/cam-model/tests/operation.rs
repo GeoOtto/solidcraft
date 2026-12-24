@@ -461,7 +461,8 @@ fn a_flow_reads_its_defaults_and_round_trips() {
     assert_eq!((*along, *cusp, *tolerance, *direction), (FlowLines::Longer, None, 0.01016, CutDirection::Climb));
     assert!(surfaces.is_empty());
     let s: Strategy =
-        serde_json::from_str(&format!(r#"{{"strategy":"flow3d","faces":["part::f3"],{PASSES},"along":"v","cusp":0.005,"direction":"both"}}"#)).unwrap();
+        serde_json::from_str(&format!(r#"{{"strategy":"flow3d","faces":["part::f3"],{PASSES},"along":"v","cusp":0.005,"direction":"both"}}"#))
+            .unwrap();
     assert!(matches!(s, Strategy::Flow3d { along: FlowLines::V, cusp: Some(0.005), direction: CutDirection::Both, .. }), "{s:?}");
     assert_eq!(serde_json::from_str::<Strategy>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
 }
