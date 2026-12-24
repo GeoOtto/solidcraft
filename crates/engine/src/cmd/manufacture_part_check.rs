@@ -430,6 +430,14 @@ fn check_inner(
                 );
                 if f.bare_faces() > 0 {
                     log::info!("part check: {}: the face(s) without triangles: {}", names.join(", "), f.bare_words());
+                    if t.undecided.0 > 0 {
+                        log::info!(
+                            "part check: {}: {} of them, in {} piece(s), because too few points told which side is out",
+                            names.join(", "),
+                            t.undecided.1,
+                            t.undecided.0
+                        );
+                    }
                 }
                 Box::new(f)
             }
@@ -594,10 +602,16 @@ fn check_inner(
         };
         let began = web_time::Instant::now();
         let asked = solidcraft_cam_part::exact_asked();
+        let sides = solidcraft_cam_part::sides_told();
         let _ = solidcraft_cam_part::take_not_cleared();
         let exact = || {
             let now = solidcraft_cam_part::exact_asked();
-            format!("the exact part asked {} times, {:.1} s over every core", now.0.saturating_sub(asked.0), now.1 - asked.1)
+            let told = solidcraft_cam_part::sides_told().saturating_sub(sides);
+            format!(
+                "the exact part asked {} times, {:.1} s over every core, {told} points told in or out",
+                now.0.saturating_sub(asked.0),
+                now.1 - asked.1
+            )
         };
         // A long check says where it is, so one that is given up on can still be read.
         let said = std::cell::Cell::new(0.0);

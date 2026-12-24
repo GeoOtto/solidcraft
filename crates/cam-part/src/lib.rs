@@ -486,6 +486,7 @@ impl PartSolid {
     /// One body's signed distance at `p`: exact sign, a lower bound outside, a solve's depth
     /// (never shallower) inside.
     fn exact(&self, m: &Member, body: &Body, p: Vec3) -> Result<f64, ObstacleError> {
+        SIDES.fetch_add(1, Ordering::Relaxed);
         let class = body.classify_point(p).map_err(|e| failed("point classification", e))?;
         self.located(m, body, p, class)
     }
@@ -539,6 +540,7 @@ impl PartSolid {
                 continue;
             }
             let at: Vec<Vec3> = exact.iter().filter_map(|&i| points.get(i).copied()).collect();
+            SIDES.fetch_add(at.len() as u64, Ordering::Relaxed);
             let classes = body.classify_points(&at).map_err(|e| failed("point classification", e))?;
             if classes.len() != at.len() {
                 return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), at.len())));
@@ -741,6 +743,16 @@ static ASKED: (AtomicU64, AtomicU64) = (AtomicU64::new(0), AtomicU64::new(0));
 #[must_use]
 pub fn exact_asked() -> (u64, f64) {
     (ASKED.0.load(Ordering::Relaxed), ASKED.1.load(Ordering::Relaxed) as f64 * 1e-9)
+}
+
+/// How many points the exact part has told the side of ([`sides_told`]).
+static SIDES: AtomicU64 = AtomicU64::new(0);
+
+/// How many points the exact bodies of any part have told in or out since the app started: for the
+/// same log line, as on a faulty body a single one of them can be told wrong.
+#[must_use]
+pub fn sides_told() -> u64 {
+    SIDES.load(Ordering::Relaxed)
 }
 
 /// Why the faces' own surfaces do not say that a body is clear of a whole tool
