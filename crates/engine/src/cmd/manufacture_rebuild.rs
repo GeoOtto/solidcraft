@@ -680,6 +680,8 @@ fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r:
         profile: EdgeProfile::Chamfer,
         cusp: DEFAULT_CHAMFER_CUSP,
         past_model: true,
+        // Edges that don't close are cut alone, never the whole loop they are on.
+        open_chain: open_ends(&r.edges) > 0,
     };
     finish(original, strategy, gaps, &defaults)
 }
