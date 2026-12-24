@@ -89,7 +89,7 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
         {
             let at = paths.iter().position(|(id, _)| id == op).ok_or_else(|| {
                 if su.operations.iter().any(|o| o.id == op) {
-                    bad(CMD, format!("operation {op:?} is suppressed: it leaves no stock of its own"))
+                    bad(CMD, format!("{op:?} is suppressed: it leaves no stock of its own"))
                 } else {
                     bad(CMD, format!("setup {setup:?} has no operation {op:?}"))
                 }
@@ -99,12 +99,8 @@ fn plan(s: &mut Session, setup: &str, operation: Option<&str>) -> Result<Planned
         let mut runs = Vec::with_capacity(paths.len());
         for (id, t) in paths {
             let tool_id = su.operations.iter().find(|o| o.id == id).map(|o| o.tool.clone()).unwrap_or_default();
-            let tool = s
-                .doc
-                .manufacture
-                .tool(&tool_id)
-                .cloned()
-                .ok_or_else(|| bad(CMD, format!("operation {id:?}: its tool {tool_id:?} is not in the program")))?;
+            let tool =
+                s.doc.manufacture.tool(&tool_id).cloned().ok_or_else(|| bad(CMD, format!("{id:?}: its tool {tool_id:?} is not in the program")))?;
             runs.push((t, tool));
         }
         setups.push((su, runs));
@@ -149,7 +145,7 @@ fn simulate(p: &Planned, cell: f64, grow: f64, with_operations: bool, cancel: &d
         for st in &done.setups {
             for op in &st.operations {
                 if let Err(e) = &op.report {
-                    return Err(bad(CMD, format!("operation {:?} could not be simulated: {e}", op.operation)));
+                    return Err(bad(CMD, format!("toolpath {:?} could not be simulated: {e}", op.operation)));
                 }
             }
         }

@@ -401,10 +401,10 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
         }
         ToolpathError::Unsupported(what) => note(format!("No toolpath made: {what} is not built yet"), &[]),
         ToolpathError::FreeForm => {
-            note("No toolpath made: the picked geometry has a free-form curve; this operation follows lines and arcs".into(), &[])
+            note("No toolpath made: the picked geometry has a free-form curve; this toolpath follows lines and arcs".into(), &[])
         }
         ToolpathError::TaperedTool { number, .. } => {
-            note(format!("No toolpath made: tool {number} is tapered; this operation takes straight tools"), &[])
+            note(format!("No toolpath made: tool {number} is tapered; this toolpath takes straight tools"), &[])
         }
         ToolpathError::NoGeometry => note("Nothing to cut: nothing is picked, or nothing picked is left to cut".into(), &[]),
         ToolpathError::ToolDoesNotFit => note(format!("Nothing cut: tool {} does not fit anywhere in the picked area", tool.number), &[]),
@@ -418,7 +418,7 @@ pub fn not_made(op: &Operation, tool: &Tool, geometry: &Geometry, e: &ToolpathEr
         ToolpathError::TooManyPasses => note("No toolpath made: it would take too many passes; check the stepdown and stepover".into(), &[]),
         ToolpathError::Kernel(_) => note("No toolpath made: the tool's path along the picked shape could not be worked out".into(), &[]),
         ToolpathError::Probe(why) => note(format!("No probe cycles made: {why}"), &[]),
-        ToolpathError::Remaining(why) => note(format!("No toolpath made: the stock left by the operations before could not be read ({why})"), &[]),
+        ToolpathError::Remaining(why) => note(format!("No toolpath made: the stock left by the toolpaths before could not be read ({why})"), &[]),
         ToolpathError::Fixtures(why) => note(format!("No toolpath made: the setup's fixtures could not be read ({why})"), &[]),
         ToolpathError::Cancelled => note("No toolpath made: stopped".into(), &[]),
     };
@@ -961,7 +961,7 @@ fn made<K: Regions>(
         // Rest machining reads the stock the operations before left: without it, refused, never
         // cut as a whole pocket (cam-plan "Plan - 2.5D rest machining").
         Strategy::Pocket2d { rest: true, .. } | Strategy::Adaptive2d { rest: true, .. } if remaining.is_none() => {
-            return Err(ToolpathError::Unsupported("rest machining (needs the stock the operations before left)"));
+            return Err(ToolpathError::Unsupported("rest machining (needs the stock the toolpaths before left)"));
         }
         Strategy::Pocket2d { passes, rest, .. } => {
             let off = floors_run_off(kernel, geometry, setup, work_plane.as_ref(), cutter, passes, None)?;
@@ -983,8 +983,7 @@ fn made<K: Regions>(
             }
             moves
         }
-        // Not built yet (cam-plan MD995101S gap 5): refused when set, never ignored.
-        Strategy::Drill { cycle, chamfer, tip_through, break_through, .. } => {
+        Strategy::Drill { cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height, .. } => {
             // A hole chamfer: each hole plunged as deep as the tool's point makes the chamfer.
             let chamfered;
             let geometry_holes: &[drill::Hole] = match chamfer {
@@ -1005,22 +1004,22 @@ fn made<K: Regions>(
                 None => &geometry.holes,
             };
             let all_left_out = geometry_holes.is_empty() && !geometry.holes.is_empty();
-            // The model carries no drill heights yet: rapids between holes run above the stock.
+            let stock_bottom = face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2];
+            let reached: Vec<drill::Hole> = geometry_holes
+                .iter()
+                .map(|h| if *to_stock_bottom && chamfer.is_none() { drill::to_stock_bottom(h, stock_bottom) } else { *h })
+                .collect();
+            // Rapids between holes run above the stock, and never below the highest R plane.
             let top = face::stock_top(&setup.stock, work_plane.as_ref())?;
-            // Material standing over a hole lifts its R plane; the rapids between stay over it.
-            let above = drill::DEFAULT_RETRACT_ABOVE;
-            let clearance =
-                geometry_holes.iter().filter(|h| h.standing.is_some()).map(|h| h.r_plane(above)).fold(top + drill::DEFAULT_CLEARANCE_ABOVE, f64::max);
-            findings.extend(drill::standing_findings(geometry_holes));
+            let above = feed_height.unwrap_or(drill::DEFAULT_RETRACT_ABOVE);
+            let clearance = reached.iter().fold(top + drill::DEFAULT_CLEARANCE_ABOVE, |z, h| z.max(h.top + above));
             // A chamfer's depth is the chamfer's own: going through the part is for drilling.
             let extra = if chamfer.is_some() { 0.0 } else { drill::extra_depth(*cycle, *tip_through, *break_through, tool)? };
-            let deep: Vec<drill::Hole> = geometry_holes.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
-            findings.extend(drill::through_findings(
-                geometry_holes,
-                extra,
-                face::stock_extent(&setup.stock, work_plane.as_ref())?.0[2],
-                has_workholding(setup),
-            ));
+            let deep: Vec<drill::Hole> = reached.iter().map(|h| drill::Hole { depth: h.depth + extra, ..*h }).collect();
+            // Material standing over a hole lifts its R plane; the rapids between stay over it.
+            let clearance = deep.iter().map(|h| h.r_plane(above)).fold(clearance, f64::max);
+            findings.extend(drill::standing_findings(&deep));
+            findings.extend(drill::through_findings(&reached, extra, stock_bottom, has_workholding(setup)));
             let drill = |holes: &[drill::Hole], clearance: f64| drill::drill(holes, *cycle, clearance, above, feeds.plunge);
             match fixtures {
                 Some(fx) => {

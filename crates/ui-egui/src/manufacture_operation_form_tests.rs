@@ -1071,6 +1071,148 @@ fn a_floor_click_not_square_to_the_tool_says_how_far_it_is_turned() {
     assert_eq!(picked.why.as_deref(), Some(tr!("ui.cam_op_why_floor_for_walls").as_ref()));
 }
 
+/// George (2026-12-23): "rgh stratigies should already have stock to leave". Only a new roughing
+/// type opens with it, by its tool's size, in the design's unit; a typed amount stays, and another
+/// type starts at 0.
+#[test]
+fn a_new_roughing_operation_leaves_stock_by_its_tool() {
+    for (units, zero) in [("mm", "0 mm"), ("in", "0 in")] {
+        let (mut app, setup) = job();
+        run(&mut app, "document.units", json!({"units": units}));
+        let p = program(&mut app);
+        let doc = &app.session.doc;
+        let mut half = doc.manufacture.tools[0].clone();
+        half.diameter = 12.7;
+        let mut quarter = half.clone();
+        quarter.diameter = 6.35;
+        let stock = |form: &OperationForm| (form.radial_stock.clone(), form.axial_stock.clone());
+        let left = |inches: f64| {
+            let text = crate::length_input::shown(doc, inches * 25.4);
+            (text.clone(), text)
+        };
+        assert_eq!(left(0.0).0, zero);
+        for &choice in StrategyChoice::ALL {
+            let mut form = OperationForm::new(doc, &p, &setup, choice);
+            form.take_tool(doc, &half);
+            let roughs = matches!(choice, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d);
+            assert_eq!(stock(&form), left(if roughs { 0.020 } else { 0.0 }), "{units} {choice:?}");
+        }
+        if units == "in" {
+            assert_eq!(left(0.020).0, "0.02 in");
+        }
+
+        // It follows the tool and the type.
+        let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive3d);
+        form.take_tool(doc, &half);
+        form.take_tool(doc, &quarter);
+        assert_eq!(stock(&form), left(0.010));
+        form.switch_strategy(doc, Some(&quarter), StrategyChoice::Pocket);
+        assert_eq!(stock(&form), left(0.0));
+        form.switch_strategy(doc, Some(&quarter), StrategyChoice::Adaptive);
+        assert_eq!(stock(&form), left(0.010));
+
+        // Typed, 0 too, it stays with any tool and type.
+        form.radial_stock = "0".into();
+        form.axial_stock = "0.3 mm".into();
+        form.take_tool(doc, &half);
+        form.switch_strategy(doc, Some(&half), StrategyChoice::Pocket);
+        assert_eq!(stock(&form), ("0".into(), "0.3 mm".into()));
+    }
+}
+
+/// An operation opened to edit keeps the stock it was saved with, whatever tool or type it takes.
+#[test]
+fn a_saved_operation_keeps_its_stock_to_leave() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    form.radial_stock = "0".into();
+    form.axial_stock = "0".into();
+    form.geometry = {
+        let st = app.session.world_state().unwrap();
+        refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&top(&app)), Geometry::Floors).refs
+    };
+    form.bottom = "12 mm".into();
+    let (command, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, command, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::edit(doc, &p, &op).unwrap();
+    form.take_tool(doc, &doc.manufacture.tools[0].clone());
+    form.switch_strategy(doc, None, StrategyChoice::Pocket);
+    form.switch_strategy(doc, None, StrategyChoice::Adaptive);
+    let zero = crate::length_input::shown(doc, 0.0);
+    assert_eq!((&form.radial_stock, &form.axial_stock), (&zero, &zero));
+}
+
+/// A face group set to Cut starts with what the rest of the operation leaves; the same number
+/// never becomes the clearance of a group set back to Avoid.
+#[test]
+fn a_group_set_to_cut_leaves_what_the_operation_leaves() {
+    let stock = ["0.02 in", "0.01 in"];
+    let mut g = GroupForm { role: 1, faces: Vec::new(), first: "0 in".into(), second: String::new(), ..Default::default() };
+    g.role_changed(0, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0.02 in", "0.01 in"));
+    g.role = 0;
+    g.role_changed(1, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0 in", "0 in"));
+    // A typed amount stays.
+    g.first = "0.1 in".into();
+    g.role = 1;
+    g.role_changed(0, stock, "0 in");
+    assert_eq!((g.first.as_str(), g.second.as_str()), ("0.1 in", "0.01 in"));
+}
+
+/// A group cut with the roughing stock doesn't keep it when the type is changed to a finishing one
+/// (Verify Vera on #774): a finish would leave those faces heavy. It follows the tool and the
+/// stock typed for the rest too; an amount typed for the group stays.
+#[test]
+fn a_cut_groups_stock_follows_the_type_and_the_tool() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let shown = |mm: f64| crate::length_input::shown(doc, mm);
+    let mut half = doc.manufacture.tools[0].clone();
+    half.diameter = 12.7;
+    let mut quarter = half.clone();
+    quarter.diameter = 6.35;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive3d);
+    let boxes = |form: &OperationForm| (form.groups[0].first.clone(), form.groups[0].second.clone());
+    let both = |text: String| (text.clone(), text);
+    form.take_tool(doc, &half);
+    form.groups.push(GroupForm::new(&shown(0.0)));
+    form.groups[0].role = 1;
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), both(shown(0.508)));
+    form.take_tool(doc, &quarter);
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), both(shown(0.254)));
+    form.radial_stock = "0.4 mm".into();
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), ("0.4 mm".into(), shown(0.254)));
+    form.switch_strategy(doc, Some(&quarter), StrategyChoice::Parallel);
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), both(shown(0.0)), "a finish leaves none of it");
+
+    form.groups[0].first = "0.1 mm".into();
+    form.switch_strategy(doc, Some(&quarter), StrategyChoice::Adaptive3d);
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), ("0.1 mm".into(), shown(0.254)), "typed stays");
+
+    // A saved group's amounts are the person's.
+    form.groups[0] = GroupForm { role: 1, first: shown(0.0), second: shown(0.0), ..Default::default() };
+    form.follow_groups(doc);
+    assert_eq!(boxes(&form), both(shown(0.0)));
+}
+
+#[test]
+fn a_roughing_operation_leaves_four_percent_of_its_tool_within_limits() {
+    // Diameter and what is left, both in inches.
+    for (d, leaves) in [(0.5, 0.020), (0.375, 0.015), (0.25, 0.010), (0.2, 0.008), (0.0625, 0.005), (2.0, 0.020), (0.0, 0.020), (f64::NAN, 0.020)] {
+        assert!((rough_leaves(d * 25.4) - leaves * 25.4).abs() < 1e-9, "{d}: {}", rough_leaves(d * 25.4) / 25.4);
+    }
+}
+
 #[test]
 fn an_adaptive_clear_takes_a_tenth_of_the_tool_and_keeps_its_heavy_cut_choice() {
     let (mut app, setup) = job();
@@ -1094,6 +1236,131 @@ fn an_adaptive_clear_takes_a_tenth_of_the_tool_and_keeps_its_heavy_cut_choice() 
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!(back.strategy, StrategyChoice::Adaptive);
     assert_eq!((back.optimal_load.as_str(), back.heavy_bite), ("1.5 mm", 1));
+}
+
+/// A form's step box and the cusp height box beside it.
+type StepAndCusp = fn(&mut OperationForm) -> (&mut String, &mut String);
+
+/// Tabs to the step's box, or to the cusp height's (`height`), told by the stray letter that lands
+/// in it, and types `text` over what it holds, a key a frame.
+fn type_over(frame: &mut dyn FnMut(&mut OperationForm, Vec<egui::Event>), form: &mut OperationForm, pair: StepAndCusp, height: bool, text: &str) {
+    let press =
+        |k, modifiers| [true, false].map(|pressed| egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers }).to_vec();
+    for _ in 0..200 {
+        frame(form, press(egui::Key::Tab, egui::Modifiers::NONE));
+        frame(form, vec![]);
+        frame(form, vec![egui::Event::Text("q".into())]);
+        let (step, cusp) = pair(form);
+        let here = if height { cusp } else { step }.contains('q');
+        if !here {
+            frame(form, press(egui::Key::Backspace, egui::Modifiers::NONE));
+            continue;
+        }
+        frame(form, press(egui::Key::A, egui::Modifiers::COMMAND));
+        frame(form, press(egui::Key::Backspace, egui::Modifiers::NONE));
+        for c in text.chars() {
+            frame(form, vec![egui::Event::Text(c.to_string())]);
+        }
+        frame(form, vec![]);
+        frame(form, vec![]);
+        return;
+    }
+    panic!("{:?}: no box to type in, height {height}", form.strategy);
+}
+
+/// The Adaptive's feed when not cutting can be typed over key by key: worked out until then, as
+/// typed after, and worked out again once emptied and left.
+#[test]
+fn the_feed_when_not_cutting_can_be_typed() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+    let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+        let (mut run, mut error) = (None, None);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            show(&mut app, ui, &p, form, &mut run, &mut error);
+        });
+        out.textures_delta.clear();
+    };
+    let feed: StepAndCusp = |f| (&mut f.free_feed, &mut f.cutting_feed);
+    frame(&mut form, vec![]);
+    frame(&mut form, vec![]);
+    let worked_out = form.free_feed.clone();
+    assert!(!worked_out.is_empty() && !form.free_feed_typed);
+    type_over(&mut frame, &mut form, feed, false, "123");
+    assert_eq!((form.free_feed.as_str(), form.free_feed_typed), ("123", true));
+    type_over(&mut frame, &mut form, feed, false, "");
+    assert_eq!(form.free_feed, "", "empty while the cursor is in it");
+    // On to the next box, which then has the cursor.
+    let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(&mut form, vec![tab(true), tab(false)]);
+    frame(&mut form, vec![]);
+    frame(&mut form, vec![]);
+    assert!(ctx.memory(|m| m.focused()).is_some());
+    assert_eq!((form.free_feed.as_str(), form.free_feed_typed), (worked_out.as_str(), false));
+}
+
+/// George (2026-12-23, Steep and Shallow): "it wouldn't let me adjust the cusp height only the
+/// step I should be able to do either". Typed key by key in the open form, whichever of the two is
+/// typed stays as typed and the other follows. An emptied height is filled again once left.
+#[test]
+fn a_cusp_height_or_its_step_can_be_typed_in_every_finishing_form() {
+    use crate::length_input;
+    use solidcraft_engine::doc::expr::Kind;
+    let (mut app, setup) = job();
+    let mut ball = end_mill();
+    ball["id"] = json!("ball");
+    ball["kind"] = json!("ball_end_mill");
+    ball["diameter"] = json!(6.35);
+    ball["corner_radius"] = json!(3.175);
+    run(&mut app, "cam.tools.add", json!({"tools": [ball]}));
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let p = program(&mut app);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+    let floors: StepAndCusp = |f| (&mut f.stepover, &mut f.cusp);
+    let walls: StepAndCusp = |f| (&mut f.stepdown, &mut f.wall_cusp);
+    let doc = app.session.doc.clone();
+    let inches = |text: &str| length_input::eval(&doc, text, Kind::Length).unwrap_or(f64::NAN) / 25.4;
+    let height = |step: f64| solidcraft_cam_library::cusp::height(0.125, step).unwrap();
+    let step = |height: f64| solidcraft_cam_library::cusp::spacing(0.125, height).unwrap();
+    for (choice, pair) in [(StrategyChoice::SteepShallow, floors), (StrategyChoice::SteepShallow, walls), (StrategyChoice::Parallel, floors)] {
+        let mut form = OperationForm::new(&doc, &p, &setup, choice);
+        form.tool = "ball".into();
+        form.radial_stock = "0".into();
+        let ctx = egui::Context::default();
+        let mut frame = |form: &mut OperationForm, events: Vec<egui::Event>| {
+            let (mut run, mut error) = (None, None);
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                show(&mut app, ui, &p, form, &mut run, &mut error);
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut form, vec![]);
+        frame(&mut form, vec![]);
+        for typed in [".0005", ".0002"] {
+            type_over(&mut frame, &mut form, pair, true, typed);
+            let (at, cusp) = pair(&mut form);
+            assert_eq!(cusp, typed, "{choice:?}: the height stays as typed");
+            assert!((inches(at) - step(inches(typed))).abs() < 1e-5, "{choice:?}: {at} for a {typed} height");
+            // The step typed over it leads again.
+            type_over(&mut frame, &mut form, pair, false, ".015");
+            let (at, cusp) = pair(&mut form);
+            assert_eq!(at, ".015", "{choice:?}: the step stays as typed");
+            assert!((inches(cusp) - height(0.015)).abs() < 1e-6, "{choice:?}: {cusp} for a .015 step");
+        }
+        type_over(&mut frame, &mut form, pair, true, "");
+        assert_eq!(pair(&mut form).1, "", "{choice:?}: empty while the cursor is in it");
+        // On to the next box, which then has the cursor.
+        let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut form, vec![tab(true), tab(false)]);
+        frame(&mut form, vec![]);
+        frame(&mut form, vec![]);
+        assert!(ctx.memory(|m| m.focused()).is_some());
+        let (at, cusp) = pair(&mut form);
+        assert!((inches(cusp) - height(inches(at))).abs() < 1e-6, "{choice:?}: {cusp} for a {at} step once left");
+    }
 }
 
 #[test]
@@ -1156,6 +1423,80 @@ fn a_thread_mill_takes_the_thread_named_on_the_print_or_a_typed_pitch() {
     assert!(form.command(&app.session.doc).is_err());
 }
 
+/// The job's first tool, made another one.
+fn set_tool(app: &mut SolveApp, tool: Tool) {
+    let doc = std::sync::Arc::make_mut(&mut app.session.doc);
+    std::sync::Arc::make_mut(&mut doc.manufacture).tools[0] = tool;
+}
+
+/// George, 2026-12-23: nothing blank. A thread mill's boxes show what will be cut, and are still
+/// saved as automatic, so another hole, thread or tool brings its own.
+#[test]
+fn a_thread_mills_boxes_show_what_it_will_cut() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let mut mill = app.session.doc.manufacture.tools[0].clone();
+    (mill.kind, mill.thread_pitch, mill.thread_teeth, mill.profile_angle) = (ToolKind::ThreadMill, Some(1.27), Some(4), None);
+    set_tool(&mut app, mill.clone());
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    let all: Vec<Sel> = faces(&app).into_iter().map(|(p, _)| p).collect();
+    let holes = refs_from_selection(&wcs(&app, &st, &setup), &all, Geometry::Holes).refs;
+    let shown = |app: &SolveApp, mm: f64| crate::length_input::shown(&app.session.doc, mm);
+    let inch = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap() / 25.4;
+
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::ThreadMill);
+    form.drive_defaults(&app.session.doc);
+    assert_eq!((form.pitch.clone(), form.teeth_per_step.as_str()), (shown(&app, 1.27), "4"), "the tool's own");
+    assert_eq!((form.major.as_str(), form.thread_top.as_str(), form.thread_bottom.as_str()), ("", "", ""), "no hole picked yet");
+
+    form.geometry = holes.clone();
+    measure(&mut app, &mut form);
+    form.drive_defaults(&app.session.doc);
+    // A .3150 hole and a .0500 pitch: .0271 deep a side, so .3691 major; the hole is .7874 deep.
+    assert!((inch(&app, &form.thread_depth) - 0.027065).abs() < 1e-4, "{}", form.thread_depth);
+    assert!((inch(&app, &form.major) - 0.36909).abs() < 2e-4, "{}", form.major);
+    assert!((inch(&app, &form.thread_top) - inch(&app, &form.thread_bottom) - 0.7874).abs() < 2e-4);
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    for key in ["major_diameter", "thread_depth", "top", "bottom", "teeth_per_step"] {
+        assert_eq!(params["kind"][key], Value::Null, "{key} stays automatic");
+    }
+    // Clear takes the hole's numbers with the hole.
+    form.clear_picks();
+    form.drive_defaults(&app.session.doc);
+    assert_eq!((form.major.as_str(), form.thread_top.as_str(), form.thread_bottom.as_str()), ("", "", ""));
+    form.geometry = holes.clone();
+    measure(&mut app, &mut form);
+
+    // A named thread brings its own, and a second one after it; both are saved with the thread.
+    for (name, major, depth) in [("1/2-13 UNC-2B", 0.5, 0.5413 / 13.0), ("3/8-16 UNC-2B", 0.375, 0.5413 / 16.0)] {
+        form.thread = name.into();
+        form.drive_defaults(&app.session.doc);
+        assert!((inch(&app, &form.major) - major).abs() < 1e-4, "{name}: {}", form.major);
+        assert!((inch(&app, &form.thread_depth) - depth).abs() < 1e-4, "{name}: {}", form.thread_depth);
+        let (_, params) = form.command(&app.session.doc).unwrap();
+        assert!((params["kind"]["major_diameter"].as_f64().unwrap() / 25.4 - major).abs() < 1e-9);
+    }
+
+    // Holes that differ have no one number; typed amounts stay and are saved.
+    form.walls = vec![[0.0, -10.0, 8.0], [0.0, -12.0, 8.0]];
+    form.thread_depth = "0.03 in".into();
+    form.teeth_per_step = "2".into();
+    form.drive_defaults(&app.session.doc);
+    assert_eq!((form.thread_top.clone(), form.thread_bottom.as_str()), (shown(&app, 0.0), ""));
+    let (_, params) = form.command(&app.session.doc).unwrap();
+    let kind = &params["kind"];
+    assert!((kind["thread_depth"].as_f64().unwrap() - 0.762).abs() < 1e-9);
+    assert_eq!((kind["teeth_per_step"].as_u64(), kind["bottom"].clone()), (Some(2), Value::Null));
+
+    // A mill that isn't 60 degrees has no standard depth: the box waits for one.
+    mill.profile_angle = Some(55f64.to_radians());
+    set_tool(&mut app, mill);
+    let mut other = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::ThreadMill);
+    other.drive_defaults(&app.session.doc);
+    assert_eq!(other.thread_depth, "");
+}
+
 #[test]
 fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() {
     let (mut app, setup) = job();
@@ -1182,7 +1523,7 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     form.boundary = 1;
     assert!(form.command(&app.session.doc).is_err(), "a face boundary needs faces");
     form.boundary_faces = top_face.clone();
-    form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: "0.5 mm".into(), second: String::new() });
+    form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: "0.5 mm".into(), second: String::new(), ..Default::default() });
     assert!(form.command(&app.session.doc).unwrap_err().contains('1'), "the empty group is named");
     form.groups[0].faces = wall.clone();
     let (id, params) = form.command(&app.session.doc).unwrap();
@@ -1205,7 +1546,7 @@ fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() 
     assert!(form.command(&app.session.doc).is_err());
     form.slope = "40 deg".into();
     form.cut_direction = 2;
-    form.groups[0] = GroupForm { role: 1, faces: wall.clone(), first: "0.2 mm".into(), second: "0.1 mm".into() };
+    form.groups[0] = GroupForm { role: 1, faces: wall.clone(), first: "0.2 mm".into(), second: "0.1 mm".into(), ..Default::default() };
     let (_, params) = form.command(&app.session.doc).unwrap();
     let kind = &params["kind"];
     assert!((kind["slope"].as_f64().unwrap() - 40f64.to_radians()).abs() < 1e-12);
@@ -1876,6 +2217,38 @@ fn speeds_and_feeds_show_rounded_and_save_exact() {
     assert_eq!(params["spindle_rpm"].as_f64(), Some(3819.718634));
 }
 
+/// Two feeds rounded to the same text each keep their own value, in one form and across forms. A
+/// new 3D Adaptive's feed went back to the rounded one once another tool's looked the same, and
+/// Save made its toolpath again (Bill's screen check, 2026-12-23).
+#[test]
+fn a_feed_that_looks_like_another_keeps_its_own_value() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let tool = |id: &str, number: u32, rpm: f64, cutting: f64, plunge: f64| {
+        let mut t = end_mill();
+        (t["id"], t["number"]) = (json!(id), json!(number));
+        let preset = &mut t["presets"][0];
+        (preset["spindle_rpm"], preset["cutting_feed"], preset["plunge_feed"]) = (json!(rpm), json!(cutting * 25.4), json!(plunge * 25.4));
+        t
+    };
+    let tools = [tool("one", 4, 3819.718634, 3.4377, 3.3511), tool("two", 5, 3820.2, 3.4211, 3.44)];
+    run(&mut app, "cam.tools.add", json!({"tools": tools.clone()}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let forms = tools.map(|t| {
+        let tool: Tool = serde_json::from_value(t).unwrap();
+        let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
+        form.take_tool(doc, &tool);
+        (form, tool.presets[0].clone())
+    });
+    for (form, preset) in &forms {
+        assert_eq!([&form.spindle_rpm, &form.cutting_feed, &form.plunge_feed], ["3820", "3.4", "3.4"]);
+        let (_, params) = form.command(doc).unwrap();
+        let got = |k: &str| params[k].as_f64().unwrap();
+        assert_eq!([got("spindle_rpm"), got("cutting_feed"), got("plunge_feed")], [preset.spindle_rpm, preset.cutting_feed, preset.plunge_feed]);
+    }
+}
+
 #[test]
 fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
     let (mut app, setup) = job();
@@ -2092,6 +2465,73 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
     form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Pocket);
     form.switch_strategy(&app.session.doc, tool.as_ref(), StrategyChoice::Contour);
     assert_eq!(form.lead_radius, "5 mm");
+}
+
+/// Lean forms (plan #398, Verify Vera): the tool orientation waits in the More fold on a 3-axis
+/// machine, and stays on the form on a machine that can tilt, with no machine named, or for an
+/// operation already on a face.
+#[test]
+fn the_tool_orientation_folds_on_a_3_axis_machine_and_stays_on_a_tilting_one() {
+    let (mut app, no_machine) = job();
+    let vertical = run(&mut app, "cam.setup.create", json!({"machine": "haas-vf-2ss"}))["setup"].as_str().unwrap().to_string();
+    let tilting = run(&mut app, "cam.setup.create", json!({"machine": "haas-umc-750"}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let form = |setup: &str| OperationForm::new(doc, &p, setup, StrategyChoice::Pocket);
+    assert!(!orientation_on_form(doc, &form(&vertical)), "a 3-axis machine: in the fold");
+    assert!(orientation_on_form(doc, &form(&tilting)), "a machine that tilts: on the form");
+    assert!(orientation_on_form(doc, &form(&no_machine)), "no machine named: nothing assumed");
+    let mut on_face = form(&vertical);
+    on_face.orientation = 1;
+    assert!(orientation_on_form(doc, &on_face), "already on a face: on the form");
+}
+
+/// A saved operation whose rarely changed value is not the shop default shows it: the row in the
+/// More fold notes the shop's value, and the fold opens by itself once. A new one seeded from the
+/// shop defaults notes nothing and stays closed.
+#[test]
+fn a_saved_operation_with_a_row_off_the_shop_default_opens_the_more_fold() {
+    let shop = solidcraft_cam_library::shop_defaults::ShopDefaults::default();
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let new = OperationForm::new(doc, &p, &setup, StrategyChoice::Drill).seeded(doc, &p, Some(shop.clone()));
+    assert!(off_shop(doc, &new).is_empty(), "a new one starts at the shop default");
+    let mut saved = new.clone();
+    saved.dwell = "0.5".into();
+    let off = off_shop(doc, &saved);
+    assert_eq!(off.len(), 1, "{off:?}");
+    assert_eq!(off[0].0, Rare::Dwell);
+    saved.shop = None;
+    assert!(off_shop(doc, &saved).is_empty(), "no shop defaults read: nothing is off");
+
+    // A length compared as shown: the same 0.5 mm typed in inches is not off.
+    let mut chamfer = OperationForm::new(doc, &p, &setup, StrategyChoice::Chamfer).seeded(doc, &p, Some(shop.clone()));
+    let mm = length_input_eval(doc, &chamfer.tip_offset);
+    chamfer.tip_offset = format!("{} in", mm / 25.4);
+    assert!(off_shop(doc, &chamfer).is_empty(), "{:?}", chamfer.tip_offset);
+    chamfer.tip_offset = "1 mm".into();
+    assert_eq!(off_shop(doc, &chamfer).first().map(|o| o.0), Some(Rare::TipOffset));
+
+    // Drawn: the fold opens once for a row in it that is off, and a new one stays closed. A
+    // drill's dwell is by its speeds, in sight, so it opens nothing.
+    let mut h = crate::scenario::Harness::new();
+    *h.app = app;
+    h.app.home.open = false;
+    crate::manufacture_window::open(&mut h.app);
+    for (form, opens) in [(new, false), (saved, false), (chamfer, true)] {
+        h.app.manufacture.as_mut().expect("window open").form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+        h.frames(2);
+        let opened = match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+            Some(crate::manufacture_window::Form::Operation(f)) => f.more_opened,
+            _ => panic!("the form is open"),
+        };
+        assert_eq!(opened, opens);
+    }
+}
+
+fn length_input_eval(doc: &solidcraft_engine::doc::Document, text: &str) -> f64 {
+    crate::length_input::eval(doc, text, solidcraft_engine::doc::expr::Kind::Length).unwrap()
 }
 
 /// The shop's table (George, 2026-12-22): a new operation starts at its values, a typed box
@@ -2572,6 +3012,13 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     assert!(form.contour_open_chain, "one edge alone ticks it");
     let (_, params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["open_chain"], true, "{params}");
+    // A hole's rim is one edge and a whole loop: still cut round (Bill's screen check, 2026-12-23).
+    form.geometry.clear();
+    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0) * (q.x - 20.0) + (q.y - 15.0) * (q.y - 15.0) - 16.0).abs() < 1e-5 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    refresh_shown(&app, &mut form);
+    assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Ring) && form.geometry.len() == 1, "{:?}", form.geometry);
+    assert!(!form.contour_open_chain, "a rim leaves it off");
     // Set by hand, the picks no longer move it.
     form.open_chain_set = true;
     form.contour_open_chain = true;
@@ -2760,4 +3207,562 @@ fn one_click_takes_a_round_face_that_came_in_as_two_halves() {
     // Holes found by size: the hole once, not once a half.
     let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
     assert_eq!(all_holes(&mut app, &form).len(), 1);
+}
+
+/// George (2026-12-23): "i keep getting kicked out of the text boxes while i am trying to change
+/// these". Every box of every form keeps the cursor while its toolpath starts and stops being
+/// made and while a line above the form comes and goes, and takes what is typed meanwhile.
+#[test]
+fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut kinds: Vec<Option<StrategyChoice>> = StrategyChoice::ALL.iter().copied().map(Some).collect();
+    kinds.push(None);
+    for kind in kinds {
+        app.start("cam.setup.create");
+        if let Some(choice) = kind {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+        }
+        let ctx = egui::Context::default();
+        let frame = |app: &mut SolveApp, generating: bool, extra: bool, width: f32, events: Vec<egui::Event>| {
+            app.manufacture.as_mut().unwrap().live.pretend_generating(generating);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 3000.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                if extra {
+                    ui.label("a line that comes and goes");
+                }
+                form_content(app, ui);
+            });
+            out.textures_delta.clear();
+            let focused = ctx.memory(|m| m.focused());
+            focused.filter(|id| egui::TextEdit::load_state(&ctx, *id).is_some())
+        };
+        frame(&mut app, false, false, 420.0, vec![]);
+        frame(&mut app, false, false, 420.0, vec![]);
+        let mut boxes: Vec<egui::Id> = Vec::new();
+        for _ in 0..120 {
+            let tab = vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)];
+            frame(&mut app, false, false, 420.0, tab);
+            let Some(at) = frame(&mut app, false, false, 420.0, vec![]) else { continue };
+            if boxes.contains(&at) {
+                break;
+            }
+            boxes.push(at);
+            // The narrow form has its picture over the boxes, the wide one beside them.
+            let changes = [(true, false, 420.0), (false, false, 420.0), (true, true, 420.0), (false, true, 300.0), (false, false, 420.0)];
+            for (generating, extra, width) in changes {
+                let now = frame(&mut app, generating, extra, width, vec![egui::Event::Text("1".into())]);
+                assert_eq!(now, Some(at), "{kind:?}, box {}, generating {generating}, a line above {extra}, {width} wide", boxes.len());
+            }
+        }
+        assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
+    }
+}
+
+/// George's rule: every control explains itself on hover. On 2026-12-23 no box of any toolpath form
+/// did, on its label, its picture or the box, with More open or closed.
+#[test]
+fn every_row_of_every_toolpath_form_explains_itself_on_hover() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let mut silent = Vec::new();
+    for kind in StrategyChoice::ALL {
+        let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(
+            &app.session.doc,
+            &p,
+            Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()),
+        );
+        app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let mut time = 0.0;
+        let mut frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
+            time += 0.5;
+            solidcraft_ui_registry::clear_handles();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), focused: true, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        frame(&mut app, vec![]);
+        let nodes = frame(&mut app, vec![]);
+        let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
+        let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(&mut app, vec![button(false), egui::Event::PointerGone]);
+        (0..4).for_each(|_| drop(frame(&mut app, vec![])));
+        let mut places = Vec::new();
+        for part in ["dialog:label:", "dialog:control:", "dialog:widget:"] {
+            places.extend(solidcraft_ui_registry::rects(part).into_iter().filter(|(_, r)| r.is_positive()));
+        }
+        assert!(places.len() > 10, "{kind:?} has rows");
+        for (name, rect) in places {
+            frame(&mut app, vec![egui::Event::PointerGone]);
+            frame(&mut app, vec![egui::Event::PointerMoved(rect.center())]);
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            let shows = ctx.memory(|m| m.layer_ids().any(|l| l.order == egui::Order::Tooltip && m.areas().visible_last_frame(&l)));
+            if !shows {
+                silent.push(format!("{kind:?}: {name}"));
+            }
+        }
+    }
+    assert!(silent.is_empty(), "nothing on hover:\n{}", silent.join("\n"));
+}
+
+/// George, 2026-12-24, on a drill's form in a narrow panel: "text is overlapping here when the view
+/// is squished". Beside the picture the rows get two thirds of the panel; where that would cut a
+/// name short the picture goes over them instead. Every type, at every width a panel is dragged to.
+#[test]
+fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let t = solidcraft_theme::Tokens::get();
+    let (mut cut, mut beside, mut over) = (Vec::new(), 0, 0);
+    for kind in StrategyChoice::ALL {
+        for width in [300.0, 335.0, 350.0, 368.0, 390.0, 440.0, 520.0_f32] {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(
+                &app.session.doc,
+                &p,
+                Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()),
+            );
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let ctx = egui::Context::default();
+            for step in 0..3 {
+                solidcraft_ui_registry::clear_handles();
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 3000.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64), focused: true, ..Default::default() };
+                ctx.run_ui(input, |ui| form_content(&mut app, ui)).textures_delta.clear();
+            }
+            let Some(pic) = solidcraft_ui_registry::rect_of("cam:op-picture") else { continue };
+            // The rows beside the picture; over them, those the picture is just above.
+            let next_to = |r: egui::Rect| r.left() >= pic.right() && r.top() >= pic.top() - 1.0 && r.bottom() <= pic.bottom().max(pic.top() + 400.0);
+            let mut any = false;
+            for (name, rect) in
+                solidcraft_ui_registry::rects("dialog:label:").into_iter().filter(|(_, r)| r.is_positive() && r.top() >= pic.top() - 1.0)
+            {
+                any |= next_to(rect);
+                let words = name.trim_start_matches("dialog:label:").to_string();
+                let need = ctx
+                    .fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            words,
+                            egui::FontId::proportional(if rect.height() < t.control_height { t.font_small } else { t.font_label }),
+                            t.form_ink,
+                        )
+                    })
+                    .size()
+                    .x;
+                if need + t.space_4 > rect.width() {
+                    cut.push(format!("{kind:?} at {width}: {name} has {} of {need}", rect.width()));
+                }
+            }
+            *(if any { &mut beside } else { &mut over }) += 1;
+        }
+    }
+    assert!(cut.is_empty(), "cut short:\n{}", cut.join("\n"));
+    assert!(beside > 0 && over > 0, "both layouts are seen: {beside} beside, {over} over");
+}
+
+/// Pictures of the forms in narrow panels, for a person to look at: set the folder to write them to.
+#[test]
+fn narrow_panel_evidence() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let Some(dir) = std::env::var_os("SOLIDCRAFT_NARROW_FORM_EVIDENCE").map(std::path::PathBuf::from) else { return };
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    for (kind, lit) in [
+        (StrategyChoice::Drill, tr!("ui.cam_op_break_through")),
+        (StrategyChoice::Pocket, tr!("ui.cam_op_stepdown")),
+        (StrategyChoice::Face, tr!("ui.cam_op_top")),
+    ] {
+        for width in [300.0, 340.0, 368.0, 440.0_f32] {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(
+                &app.session.doc,
+                &p,
+                Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()),
+            );
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let ctx = crate::fonts::test_context();
+            ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+            let mut textures = Default::default();
+            for step in 0..6 {
+                let mut events = Vec::new();
+                if let Some(at) = solidcraft_ui_registry::rect_of(&format!("dialog:label:{lit}")).filter(|_| step > 2) {
+                    events.push(egui::Event::PointerMoved(at.center()));
+                }
+                solidcraft_ui_registry::clear_handles();
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64 * 0.1), focused: true, events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().dialog_bg);
+                    form_content(&mut app, ui);
+                });
+                crate::ui_kit::test_textures_update(&mut textures, &out.textures_delta);
+                out.textures_delta.clear();
+                if step == 5 {
+                    let shot = crate::ui_kit::test_raster(&ctx, out.shapes, out.pixels_per_point, screen, &textures);
+                    shot.save(dir.join(format!("{kind:?}-{width}.png"))).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// The wheel turned far enough to reach any form's end.
+fn wheel_down() -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// With the form scrolled to its end on a small screen, the rows slid down one when the line over
+/// Save went away after a typed value, so the next value went in the box above (2026-12-23: 1.5 in
+/// typed into Stepdown). Nothing moves while a value is typed or its toolpath is made, with More
+/// open, the shop's defaults read and a contour deeper than the flutes.
+#[test]
+fn no_box_moves_while_a_value_is_typed_or_the_toolpath_is_made() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(8.0);
+    std::sync::Arc::make_mut(&mut app.session.doc_mut().manufacture).tools = vec![serde_json::from_value(short).unwrap()];
+    open(&mut app);
+    let p = program(&mut app);
+    let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut moved = Vec::new();
+    for kind in StrategyChoice::ALL {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.0;
+        // The tall screen shows every box; the small one scrolls as the cursor goes down the form.
+        // How it scrolls is the same for every form, so two are enough there.
+        let small = matches!(kind, StrategyChoice::Adaptive3d | StrategyChoice::Contour).then_some(420.0);
+        for height in std::iter::once(3000.0).chain(small) {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, height));
+            let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(
+                &app.session.doc,
+                &p,
+                Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()),
+            );
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let mut frame = |app: &mut SolveApp, generating: bool, events: Vec<egui::Event>| {
+                time += 0.5;
+                app.manufacture.as_mut().unwrap().live.pretend_generating(generating);
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+                out.textures_delta.clear();
+                out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+            };
+            frame(&mut app, false, vec![]);
+            if height > 1000.0 {
+                let nodes = frame(&mut app, false, vec![]);
+                let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
+                let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+                let button =
+                    |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                frame(&mut app, false, vec![egui::Event::PointerMoved(pos), button(true)]);
+                frame(&mut app, false, vec![button(false), egui::Event::PointerGone]);
+                (0..4).for_each(|_| drop(frame(&mut app, false, vec![])));
+            }
+            let mut boxes: Vec<egui::Id> = Vec::new();
+            let mut at_end = 0;
+            for _ in 0..120 {
+                frame(&mut app, true, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
+                (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
+                let Some(at) = ctx.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(&ctx, *id).is_some()) else { continue };
+                if boxes.contains(&at) {
+                    break;
+                }
+                boxes.push(at);
+                if height < 1000.0 {
+                    // Typing in a box half out of sight brings it into view, as it should.
+                    frame(&mut app, true, vec![egui::Event::Text("1".into())]);
+                    (0..4).for_each(|_| drop(frame(&mut app, true, vec![])));
+                    // Then to the form's very end, as far as the box stays in sight.
+                    frame(&mut app, true, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+                    (0..12).for_each(|_| drop(frame(&mut app, true, vec![])));
+                    if ctx.read_response(at).is_none_or(|r| r.rect.top() < 40.0) {
+                        continue;
+                    }
+                    at_end += 1;
+                }
+                let places = || boxes.iter().filter_map(|id| Some((*id, ctx.read_response(*id)?.rect.top()))).collect::<Vec<_>>();
+                let before = places();
+                for (step, generating, typed) in [("typed", true, "1"), ("nothing to say", false, ""), ("made again", true, "")] {
+                    let events = if typed.is_empty() { vec![] } else { vec![egui::Event::Text(typed.into())] };
+                    frame(&mut app, generating, events);
+                    (0..3).for_each(|_| drop(frame(&mut app, generating, vec![])));
+                    let now = places();
+                    let slid =
+                        |(id, was): &(egui::Id, f32)| now.iter().find(|n| n.0 == *id).map(|n| (*was, n.1)).filter(|(a, b)| (a - b).abs() > 0.5);
+                    if let Some((was, is)) = before.iter().find_map(slid) {
+                        moved.push(format!("{kind:?}, {height} high, box {}, {step}: {was} to {is}", boxes.len()));
+                    }
+                }
+            }
+            assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
+            assert!(height > 1000.0 || at_end > 0, "{kind:?} has boxes in sight at its end");
+        }
+    }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
+}
+
+/// All the forms scroll in one place: after a long one is left scrolled to its end, the next one
+/// opens at its top, where it is with nothing opened before it.
+#[test]
+fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
+    use crate::manufacture_window::{form_content, open};
+    let (mut app, _) = job();
+    open(&mut app);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 420.0));
+    // The top of the open form's highest box, after `events`.
+    let first = |app: &mut SolveApp, ctx: &egui::Context, events: Vec<egui::Event>| {
+        let mut events = Some(events);
+        let mut nodes = Vec::new();
+        for _ in 0..20 {
+            let time = Some(ctx.input(|i| i.time) + 0.5);
+            let input = egui::RawInput { screen_rect: Some(screen), time, events: events.take().unwrap_or_default(), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+            out.textures_delta.clear();
+            nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
+        }
+        let boxes = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::TextInput);
+        boxes.filter_map(|(_, n)| n.bounds()).map(|b| b.y0).fold(f64::INFINITY, f64::min)
+    };
+    let new = || {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx
+    };
+    for command in ["cam.setup.create", "cam.operation.drill", "cam.operation.contour"] {
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start(command);
+        let alone = first(&mut app, &new(), vec![]);
+        assert!((0.0..420.0).contains(&alone), "{command}: {alone}");
+        let ctx = new();
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start("cam.operation.pocket");
+        let long = first(&mut app, &ctx, vec![]);
+        let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+        assert!(end < long, "scrolled: {long} to {end}");
+        app.manufacture.as_mut().unwrap().form = None;
+        app.start(command);
+        let after = first(&mut app, &ctx, vec![]);
+        assert!((after - alone).abs() < 0.5, "{command} opened at {after}, not {alone}");
+    }
+    // The same kind twice, the first one closed with the panel's X or replaced while open: the
+    // form is not drawn in between.
+    for command in ["cam.setup.create", "cam.operation.drill", "cam.operation.contour"] {
+        for close in [true, false] {
+            let ctx = new();
+            app.start(command);
+            let top = first(&mut app, &ctx, vec![]);
+            let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+            assert!(end < top, "{command} scrolled: {top} to {end}");
+            if close {
+                crate::manufacture_window::close_form(&mut app);
+            }
+            app.start(command);
+            let again = first(&mut app, &ctx, vec![]);
+            assert!((again - top).abs() < 0.5, "{command} opened again at {again}, not {top} (closed: {close})");
+        }
+    }
+}
+
+/// George's screenshot (2026-12-23): "Add tools first" stayed under a form that had its tool.
+#[test]
+fn a_form_opens_without_what_was_said_before_it() {
+    let (mut app, _) = job();
+    crate::manufacture_window::open(&mut app);
+    for command in ["cam.operation.pocket", "cam.setup.create"] {
+        let w = app.manufacture.as_mut().unwrap();
+        (w.form, w.error) = (None, Some("Add tools first".into()));
+        app.start(command);
+        let w = app.manufacture.as_ref().unwrap();
+        assert!(w.form.is_some(), "{command}: {:?}", w.error);
+        assert_eq!(w.error, None, "{command}");
+    }
+}
+
+/// A new drilling starts feeding .3 in above each hole (the shop's file may say otherwise), and
+/// the program's R word is that height; an older one keeps the R it had until it is changed, and
+/// no drilling loses its tip through or break through by being opened and saved.
+#[test]
+fn a_drills_feed_height_is_its_r_plane_in_the_program() {
+    let (mut app, _) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    // Stock flush with the part's top, so nothing stands over the hole.
+    let stock = json!({"side": 2.0, "top": 0.0, "bottom": 0.0});
+    let setup = run(&mut app, "cam.setup.create", json!({"machine": "haas-vf-2ss", "stock_around": stock}))["setup"].as_str().unwrap().to_string();
+    let mut drill = end_mill();
+    drill["id"] = json!("dr8");
+    drill["number"] = json!(5);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(8.0);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 1);
+    assert_eq!(form.drill_feed_height, "0.3 in");
+    form.drill_feed_height = ".25".into();
+    form.drill_depth = 1;
+    form.tip_through = true;
+    form.break_through = ".05".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let dir = std::env::temp_dir().join(format!("solidcraft-drill-r-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("r.nc");
+    run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "program_number": 1}));
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    // R is .25 in over the hole's top.
+    let word = |line: &str, w: char| line.split_whitespace().find_map(|t| t.strip_prefix(w)).and_then(|n| n.parse::<f64>().ok());
+    let block = text.lines().find(|l| l.contains("G81")).unwrap_or_else(|| panic!("{text}"));
+    let saved = app.session.doc.manufacture.setup(&setup).unwrap().clone();
+    let top = 20.0 - saved.wcs.origin[2];
+    assert!((word(block, 'R').unwrap() - (top / 25.4 + 0.25)).abs() < 2e-4, "{block}");
+
+    let p = program(&mut app);
+    let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((again.drill_feed_height.as_str(), again.drill_depth, again.tip_through), ("0.25 in", 1, true));
+    let (_, same) = again.command(&app.session.doc).unwrap();
+    assert!((same["kind"]["break_through"].as_f64().unwrap() - 1.27).abs() < 1e-6, "{same}");
+
+    // An older drilling has no feed height: shown as what it does, saved as it was.
+    let mut kind = same["kind"].clone();
+    kind.as_object_mut().unwrap().remove("feed_height");
+    run(&mut app, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    let p = program(&mut app);
+    let mut old = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(old.command(&app.session.doc).unwrap().1["kind"].get("feed_height").is_none());
+    old.drill_feed_height = ".1".into();
+    assert_eq!(old.command(&app.session.doc).unwrap().1["kind"]["feed_height"], 2.54);
+}
+
+/// George, 2026-12-23: heights are set by the stock and the fixture, not only the part. A height
+/// nobody typed goes over what stands highest; a typed one stays, and says when it is below it.
+#[test]
+fn clearance_and_retract_go_over_the_stock_and_the_fixture() {
+    use crate::manufacture_clear_heights::{below, hover};
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    // Half an inch of stock over the part.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 12.7, "bottom": 0.0}}));
+    let inch = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap() / 25.4;
+    let part = 20.0 / 25.4;
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    measure(&mut app, &mut form);
+    read_clear(&app, None, &mut form);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 2e-4, "{a} is not {b}");
+    near(inch(&app, &form.top), part);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+    near(inch(&app, &form.clearance), part + 0.5 + 0.4);
+    // Another pick measures again, and the heights stay over the stock.
+    measure(&mut app, &mut form);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+
+    // A 3 in clamp beside it (the box in the design's inches): over that, and the hover names it.
+    run(&mut app, "solid.box", json!({"length": 0.4, "width": 1.2, "height": 3.0, "corner": [2.4, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    read_clear(&app, None, &mut form);
+    near(inch(&app, &form.retract), 3.2);
+    near(inch(&app, &form.clearance), 3.4);
+    let clear = form.clear.answer().cloned().unwrap();
+    let over = clear.retract.clone().unwrap();
+    assert!(hover("Tip.", Some(&over), Some(&clear)).contains("Clamp"));
+    assert_eq!(below(&app.session.doc, 25.4 * 3.2, &over), None);
+
+    // Typed under the clamp: it stays, and says by how much it is under.
+    form.retract = "2.9".into();
+    form.clear = Default::default();
+    read_clear(&app, None, &mut form);
+    assert_eq!(form.retract, "2.9");
+    near(inch(&app, &form.clearance), 3.4);
+    let line = below(&app.session.doc, 25.4 * 2.9, &over).unwrap();
+    assert!(line.contains("Clamp") && line.contains("0.1"), "{line}");
+}
+
+/// Asked beside the window, once: the box is filled when the answer comes, and nothing is asked
+/// again until what it depends on changes.
+#[test]
+fn what_stands_highest_is_worked_out_beside_the_window() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let ctx = egui::Context::default();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while form.clear.answer().is_none() {
+        assert!(std::time::Instant::now() < end, "no answer");
+        read_clear(&app, Some(&ctx), &mut form);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(form.retract, "26 mm", "1 mm of stock over the 20 mm part, and 5 over that");
+    // Set by hand to see whether it is asked again: it isn't.
+    let shown = form.clear.answer().cloned().unwrap();
+    form.clear.set_answer(solidcraft_engine::schema::manufacture_toolpath::ClearHeights { retract: None, ..shown });
+    read_clear(&app, Some(&ctx), &mut form);
+    assert!(form.clear.answer().unwrap().retract.is_none());
+}
+
+/// Saved and opened again: a height nobody typed is filled in from what stands there now, and a
+/// typed one is as it was typed.
+#[test]
+fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut form);
+    read_clear(&app, None, &mut form);
+    assert_eq!((form.clearance.as_str(), form.retract.as_str()), ("31 mm", "26 mm"));
+    form.clearance = "40 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let refs = &params["kind"]["passes"]["height_refs"];
+    assert_eq!((&refs["retract"]["follows"], refs["retract"]["offset"].as_f64()), (&json!(true), Some(26.0)), "{refs}");
+    assert_eq!((&refs["clearance"]["follows"], refs["clearance"]["offset"].as_f64()), (&Value::Null, Some(40.0)), "{refs}");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    // 5 mm of stock over the part instead of 1.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 5.0, "bottom": 0.0}}));
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "26 mm"), "as saved");
+    // Saved before the engine has said what stands highest, it goes on following.
+    assert!(edit.clear.answer().is_none());
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    let refs = &params["kind"]["passes"]["height_refs"];
+    assert_eq!((&refs["retract"]["follows"], &refs["clearance"]["follows"]), (&json!(true), &Value::Null), "{refs}");
+    read_clear(&app, None, &mut edit);
+    assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "30 mm"));
+
+    // All typed: plain heights again, as an older build saves them.
+    edit.retract = "35 mm".into();
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    assert!(params["kind"]["passes"].get("height_refs").is_none_or(Value::is_null), "{params}");
+
+    // A box cleared and left goes back to following.
+    edit.retract.clear();
+    edit.drive_defaults(&app.session.doc);
+    assert_eq!(edit.retract, "30 mm");
 }

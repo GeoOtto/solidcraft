@@ -500,7 +500,7 @@ fn a_setup_with_nothing_to_cut_is_not_posted() {
     run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
     let dir = scratch("suppressed");
     let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
-    assert!(e.contains("no operations"), "{e}");
+    assert!(e.contains("no toolpaths"), "{e}");
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -973,7 +973,7 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     // A program of nothing but LEFT OUT comments is not filed as the proven one.
     assert_eq!(r["programs"], json!([]), "{r}");
-    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
+    assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
     let there = files_in(&op);
     assert_eq!(there, ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc", "Setup sheet"]);
     // The same with an operation whose toolpath can't be made.
@@ -981,7 +981,7 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].tool = "gone".into();
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     assert_eq!(r["programs"], json!([]), "{r}");
-    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
+    assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
     assert_eq!(files_in(&op), there);
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
@@ -1043,7 +1043,7 @@ fn a_refused_operation_and_one_left_out_leave_the_folder_as_it_is() {
         let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": post_as}));
         assert_eq!(r["programs"], json!([]), "{r}");
         assert!(says(&r, "alerts", "Side face is left out of the program"), "{r}");
-        assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
+        assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
         assert_eq!(files_in(&op), there);
         assert_eq!(texts(), before);
         assert!(!gcode.join("Archive G-code").exists(), "{r}");
@@ -1696,7 +1696,7 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
     assert!(!before.1.is_empty(), "the job makes a toolpath");
     let changed = json!({
         "clearance_above": 30.0, "retract_above": 20.0, "lead_radius": 3.0, "ramp_angle": 10.0, "finish_stepover": 1.0,
-        "chamfer_tip_offset": 1.0, "chamfer_cusp": 0.05, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
+        "chamfer_tip_offset": 1.0, "chamfer_cusp": 0.05, "drill_feed_above": 9.0, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
         "spring_pass": true, "steep_angle": 45.0, "probe_clearance": 9.0, "engrave_height": 6.0, "engrave_depth": 0.5,
         "engrave_clearance": 5.0, "engrave_feed": 900.0, "engrave_plunge": 500.0, "stock_round_to": 3.0,
         "tenon_height": 4.0, "parallels_height": 25.0, "lead_radius_of_diameter": 0.4,

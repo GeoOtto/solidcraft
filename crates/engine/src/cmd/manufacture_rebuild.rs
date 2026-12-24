@@ -624,7 +624,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                     None => gaps.push("the tap has no pitch, so its feed can't be checked".into()),
                 }
             }
-            Strategy::Drill { holes, cycle, chamfer: None, tip_through: false, break_through: 0.0 }
+            Strategy::Drill { holes, cycle, chamfer: None, tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None }
         }
     };
     finish(original, strategy, gaps, &defaults)
@@ -640,7 +640,7 @@ fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defau
         OperationKind::Positional { origin, x_axis, z_axis, .. } => {
             OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy }
         }
-        OperationKind::MultiAxis(_) => return Err("a multi-axis operation is not rebuilt yet".into()),
+        OperationKind::MultiAxis(_) => return Err("a multi-axis toolpath is not rebuilt yet".into()),
     };
     Ok(Rebuilt { kind, gaps })
 }
