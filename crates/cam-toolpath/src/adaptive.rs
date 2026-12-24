@@ -2240,7 +2240,7 @@ pub fn next_front<K: Regions>(
     // thousandths of the time. It is given only when it holds every side of the last front's
     // region (so the front never shrinks). Where the kernel refuses that front, the bands build
     // it as before.
-    if let Some(grown) = crate::dilate::grow_any(prev, ae) {
+    if let Some(grown) = crate::dilate::grow_any(prev, ae, stop) {
         match front_from(kernel, &grown, prev, piece) {
             Err(ToolpathError::Kernel(_)) => {}
             other => return other,

@@ -1414,6 +1414,26 @@ fn a_print_is_not_called_missing_when_it_is_there_twice_or_a_folder_does_not_ans
         let why = silent["why"].as_str().unwrap();
         assert!(silent["path"].is_null() && why.contains("didn't answer") && why.contains("A_CUSTOMER"), "{silent}");
         assert_eq!(silent["unread"].as_array().unwrap().len(), 1, "{silent}");
+
+        // No revision asked for: the only print seen is read, and a newer one may be missed.
+        write(&prints("B_CUSTOMER").join("2-77777_Rev_B.pdf"), b"%PDF-1.4");
+        let ask = json!({"part": "2-77777", "customers_folder": root.path().to_string_lossy()});
+        let seen = run(&mut s, "print.find", ask.clone());
+        let why = seen["why"].as_str().unwrap_or_default();
+        assert!(seen["path"].as_str().is_some_and(|p| p.ends_with("2-77777_Rev_B.pdf")), "{seen}");
+        assert!(why.contains("a newer print may be there: press Read print again"), "{seen}");
+        assert_eq!((seen["how"].as_str(), seen["revision"].as_str()), (Some("only"), Some("B")), "{seen}");
+
+        // A folder this login may not open: asking again is no help (root opens every folder).
+        use std::os::unix::fs::PermissionsExt;
+        let part = root.path().join("A_CUSTOMER").join("2-77777");
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&part).is_err() {
+            let closed = run(&mut s, "print.find", ask);
+            let why = closed["why"].as_str().unwrap_or_default();
+            assert!(why.contains("can't be opened with this Windows login") && !why.contains("press Read print"), "{closed}");
+        }
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
 
