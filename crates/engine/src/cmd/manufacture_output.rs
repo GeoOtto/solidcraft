@@ -405,7 +405,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         }
     }
     if let Some(why) = super::manufacture_stock_check::no_spindle(&s.doc.manufacture, setup).filter(|_| !check.spindle_low.is_empty()) {
-        let names: Vec<String> = check.spindle_low.iter().map(name_of).collect();
+        let names: Vec<String> = check.spindle_low.iter().map(|op| name_of(op)).collect();
         warnings.push(format!("{why}, and a fixture near the tool stands higher than it comes in {}", names.join(", ")));
     }
     if !check.on_exact_faces.is_empty() {
