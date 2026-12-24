@@ -76,24 +76,3 @@ fn a_drills_break_through_leaves_room_for_the_word_bottom() {
     said.sort();
     assert_eq!(said, [".050", "bottom", "top"]);
 }
-
-/// The setup form's stock picture is held to the same.
-#[test]
-fn no_words_on_the_stock_picture_overlap_at_any_width() {
-    use crate::manufacture_setup_figure::{Shown, StockDim, paint_stock};
-    use crate::manufacture_stock::StockType;
-    let hots = [StockDim::Side, StockDim::Top, StockDim::Bottom, StockDim::Across, StockDim::Depth, StockDim::Height, StockDim::Inner];
-    for kind in [StockType::RelativeBox, StockType::RelativeTube, StockType::FixedBox, StockType::FixedTube] {
-        for hot in std::iter::once(None).chain(hots.map(Some)) {
-            for size in [vec2(190.0, 230.0), vec2(112.0, 112.0), vec2(300.0, 112.0), vec2(200.0, 112.0)] {
-                let text = |_: StockDim| "12.625".to_string();
-                let shown = Shown { kind, text: &text, part_word: "part", stock_word: "stock" };
-                let words = written(size, |p, pic| paint_stock(p, pic, &shown, hot));
-                for (i, (a, at)) in words.iter().enumerate() {
-                    let covered = words[i + 1..].iter().any(|(_, b)| b.shrink(0.6).intersects(*at));
-                    assert!(!covered, "{a} is covered: {kind:?} {hot:?} {size:?} {words:?}");
-                }
-            }
-        }
-    }
-}

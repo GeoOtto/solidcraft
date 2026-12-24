@@ -84,8 +84,9 @@ fn a_missing_body_is_named_and_the_rest_is_kept() {
     let (mut s, setup) = plate();
     clamp(&mut s, &setup, 40.0);
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
-    s.doc.manufacture.setups[i].fixture_bodies.push("Gone".into());
-    s.doc.manufacture.setups[i].part_bodies.push("Lost".into());
+    let held = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i];
+    held.fixture_bodies.push("Gone".into());
+    held.part_bodies.push("Lost".into());
     let c = clear(&s, &setup, None, &[]);
     near(&c.clearance, 40.0, StandsHighest::Fixture);
     let names: Vec<&str> = c.unread.iter().map(|u| u.name.as_str()).collect();

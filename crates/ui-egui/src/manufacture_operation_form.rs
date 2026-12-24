@@ -1774,6 +1774,7 @@ impl OperationForm {
     /// 2026-12-17): a contour's stepdown is the full depth (one pass) unless the tool gives one, a
     /// bore's pitch 10% of the tool, and the hole size range the tool's diameter. A box the
     /// person typed in stays; one still holding the driven value follows its source.
+    #[cfg(test)]
     pub(crate) fn drive_defaults(&mut self, doc: &Document) {
         self.follow_values(doc, false);
     }
@@ -4399,7 +4400,7 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
         let walls = items.clone().map(|i| {
             let z = |key: &str| i.get(key).and_then(Value::as_f64);
             let round = i.get("kind").and_then(Value::as_str) == Some("cylinder");
-            Some([z("z_max")?, z("z_min")?, z("diameter")?]).filter(|_| round)
+            if round { Some([z("z_max")?, z("z_min")?, z("diameter")?]) } else { None }
         });
         form.walls = walls.collect::<Option<Vec<_>>>().unwrap_or_default();
         form.diameters = items.filter_map(|i| Some((i.get("ref")?.as_str()?.to_string(), i.get("diameter")?.as_f64()?))).collect();
