@@ -78,3 +78,40 @@ fn names_compare_by_the_tool_library_rule() {
         assert_eq!(normalise(t), solidcraft_cam_library::materials::normalise(t));
     }
 }
+
+/// The materials are on a shared drive: the setup form is drawn and typed in while they are read,
+/// and a drive that hangs is said so without holding the window. A late answer still comes in.
+#[test]
+fn the_list_is_read_beside_the_window() {
+    let ctx = egui::Context::default();
+    let mut app = SolveApp::new(Session::default(), crate::Services::default());
+    let dir = std::env::temp_dir().join(format!("solidcraft-setup-materials-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
+    let mut f = MaterialFields { text: "6061-t6".into(), ..Default::default() };
+    refresh(&app, Some(&ctx), &mut f);
+    assert!(f.waiting.is_some() && f.list.is_empty() && f.note.is_none(), "asked, and nothing said yet");
+    for _ in 0..200 {
+        refresh(&app, Some(&ctx), &mut f);
+        if f.waiting.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(f.waiting.is_none() && f.note.is_none(), "a folder with no materials file is not a fault");
+    // One that hangs, then answers after all.
+    let slot = Arc::new(OnceLock::new());
+    let long_ago = web_time::Instant::now().checked_sub(shop_feeds::GIVE_UP * 2).unwrap();
+    f.waiting = Some((Arc::clone(&slot), long_ago));
+    refresh(&app, Some(&ctx), &mut f);
+    assert!(f.note.is_some() && f.waiting.is_some(), "said, and still waited for");
+    let answer = json!({"found": true, "materials": [{"id": "al-6061", "name": "Aluminum 6061", "aliases": ["6061-T6"]}], "problems": []});
+    slot.set(Some(Ok(answer))).unwrap();
+    refresh(&app, Some(&ctx), &mut f);
+    assert_eq!((f.id(), f.note.is_none(), f.waiting.is_none()), (Some("al-6061"), true, true));
+    // A folder that isn't there says why.
+    std::fs::remove_dir_all(&dir).ok();
+    let mut f = MaterialFields::default();
+    refresh(&app, None, &mut f);
+    assert!(f.note.is_some());
+}

@@ -41,7 +41,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_setup")
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupUpdated>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds); feeds_folder_away? → setup: id, feeds_filled?: [operation id]"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds); feeds_folder_away?; feeds_folder_as_read? → setup: id, feeds_filled?: [operation id]"),
     CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
         .icon("cam_stock")
         .contract(&SETUP_REFIT)
@@ -685,7 +685,8 @@ fn setup_index(cmd: &str, s: &Session, id: &str) -> Result<usize> {
 fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "cam.setup.update";
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
-    let (feeds_folder, away) = (r.feeds_folder.clone(), r.feeds_folder_away);
+    let feeds_folder = r.feeds_folder.clone();
+    let look = super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read);
     let (i, mut setup) = updated_setup(CMD, s, r)?;
     if setup == s.doc.manufacture.setups[i] {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
@@ -697,7 +698,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     let new_material = (&setup.material, &setup.material_text) != (&old.material, &old.material_text);
     let reads = new_material || setup.machine != old.machine;
     let (feeds_filled, feeds_kept) = match feeds_folder.filter(|_| reads) {
-        Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, away, new_material, &s.doc.manufacture),
+        Some(folder) => super::manufacture_feeds::after_material(&mut setup, &folder, look, new_material, &s.doc.manufacture),
         None => Default::default(),
     };
     let id = setup.id.clone();

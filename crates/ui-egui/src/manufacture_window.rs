@@ -1806,10 +1806,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
                 // that took them.
                 if let (true, Some(p)) = (uses_folder, p.as_object_mut()) {
                     p.insert("feeds_folder".into(), json!(folder));
-                    // Save never waits on a shared drive that hangs.
-                    if away {
-                        p.insert("feeds_folder_away".into(), json!(true));
-                    }
+                    // Save never waits on the shared drive: it was read beside the window.
+                    let how = if away { "feeds_folder_away" } else { "feeds_folder_as_read" };
+                    p.insert(how.into(), json!(true));
                 }
                 (id, p)
             })
