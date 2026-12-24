@@ -9024,6 +9024,60 @@ mod open_chains {
         }
     }
 
+    /// An edge that ends where the outline turns toward the tool: the centre stops with its radius at
+    /// the top face off the next edge, not its offset, so that edge gets no nick. The open end, and a
+    /// turn too slight to stop short of, stay as they are.
+    #[test]
+    fn a_chamfer_stops_short_of_the_next_edge_at_an_inside_corner() {
+        use solidcraft_cam_toolpath::open_chain::off_next_edge;
+        let (d, reach) = (1.27_f64, 1.397_f64);
+        let most = (reach * reach - d * d).sqrt();
+        for outside in [true, false] {
+            let up = if outside { 1.0 } else { -1.0 };
+            let ends = |corner: [f64; 2]| {
+                // The part over the edge (or, inside an opening, under it), its outline counterclockwise.
+                let mut pts =
+                    vec![v(0.0, 0.0), v(60.0, 0.0), v(corner[0], -corner[1] * up), v(100.0, -20.0 * up), v(100.0, 50.0 * up), v(0.0, 50.0 * up)];
+                let edge = Seg2::Line { a: v(0.0, 0.0), b: v(60.0, 0.0) };
+                let chain = if outside { edge } else { edge.reversed() };
+                if !outside {
+                    pts.reverse();
+                }
+                let oc = OpenChain { area: region(Loop2::polygon(&pts), vec![]), chain: vec![chain], outside_area: true, on: false };
+                let path = off_next_edge(&oc, edge_path(&K, &oc, d, Stop::NEVER).unwrap(), reach, most);
+                let mut x = [path[0].start().x, path[path.len() - 1].end().x];
+                x.sort_by(f64::total_cmp);
+                x
+            };
+            let square = ends([60.0, 20.0]);
+            assert!(square[0].abs() < 1e-6 && (square[1] - (60.0 - reach)).abs() < 1e-6, "{outside}: {square:?}");
+            let slight = ends([99.0, 2.0]);
+            assert!(slight[0].abs() < 1e-6 && slight[1] > 60.0 - 0.1, "{outside}: {slight:?}");
+        }
+    }
+
+    /// Half of the front edge chamfered .03 in wide, the tip .05 in below it: the tool's round
+    /// (radius .08 in at the top, its axis .05 in off the edge) reaches .0624 in past the end the
+    /// edge goes on from, said in orange; the end at the corner has nothing past it.
+    #[test]
+    fn a_chamfer_that_stops_along_a_smooth_edge_says_how_far_its_round_reaches() {
+        let mut t = tool();
+        t.kind = ToolKind::ChamferMill;
+        t.tip_angle = Some(std::f64::consts::FRAC_PI_2);
+        let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+        let notes = |to: f64| {
+            let mut oc = front(true, false);
+            oc.chain = vec![Seg2::Line { a: v(0.0, 0.0), b: v(to, 0.0) }];
+            let (_, found) =
+                chamfer::chamfer_around(&K, &[], &[], &[oc], &t, 0.03 * 25.4, 0.05 * 25.4, heights, None, None, &feeds(), Stop::NEVER).unwrap();
+            found
+        };
+        assert!(notes(100.0).is_empty());
+        let half = notes(50.0);
+        let [solidcraft_cam_model::Finding { at, kind: FindingKind::Note { lengths, .. } }] = &half[..] else { panic!("{half:?}") };
+        assert!((at[0] - 50.0).abs() < 1e-9 && (lengths[0] / 25.4 - 0.0624).abs() < 1e-4, "{half:?}");
+    }
+
     /// A wall past the start that straight on would hit, with room to curve off before it.
     #[test]
     fn a_part_past_an_end_is_curved_away_from_where_there_is_room() {

@@ -233,6 +233,50 @@ pub fn edge_path<K: Regions>(kernel: &K, oc: &OpenChain, d: f64, stop: Stop) -> 
     Ok(split_full_circles(if metal_on_left { segs.iter().rev().map(|s| s.reversed()).collect() } else { segs }))
 }
 
+/// `path` ([`edge_path`]'s) stopped short of an inside corner, where the outline turns toward the
+/// tool past a picked end: the centre stays `reach` (the tool's radius at the top face) off the next
+/// edge, where `d` off it alone cut a nick as wide as the chamfer in that edge (Fusion comparison
+/// part 9, 2026-12-24). An end is left as it is where stopping short takes more than `most` off it
+/// (the outline hardly turns), or leaves nothing.
+pub fn off_next_edge(oc: &OpenChain, mut path: Vec<Seg2>, reach: f64, most: f64) -> Vec<Seg2> {
+    let (Some(first), Some(last)) = (oc.chain.first(), oc.chain.last()) else { return path };
+    let meets = |a: Vec2, b: Vec2| a.dist(b) < 1e-6;
+    let segs = || oc.area.loops().flat_map(|l| l.segs.iter());
+    let before = segs().find(|g| meets(g.end(), first.start())).map(|g| (g, first.start(), first.start_tangent(), -g.end_tangent()));
+    let after = segs().find(|g| meets(g.start(), last.end())).map(|g| (g, last.end(), last.end_tangent(), g.start_tangent()));
+    for (next, corner, along, on) in [before, after].into_iter().flatten() {
+        let (Some(along), Some(on)) = (along.normalized(), on.normalized()) else { continue };
+        if on.dot(side_of(oc, along)) < 1e-3 {
+            continue;
+        }
+        let (Some(a), Some(b)) = (path.first().map(|s| s.start()), path.last().map(|s| s.end())) else { return path };
+        let at_start = a.dist(corner) < b.dist(corner);
+        let end = if at_start { path.first() } else { path.last() };
+        let Some(end) = end.copied() else { return path };
+        // From the far end of the path's last piece (0) to its end by the corner (1).
+        let at = |t: f64| end.point_at(if at_start { 1.0 - t } else { t });
+        let clear = |t: f64| next.distance_to(at(t)) >= reach - TOL;
+        if clear(1.0) || !clear(0.0) {
+            continue;
+        }
+        let (mut good, mut bad) = (0.0, 1.0);
+        for _ in 0..50 {
+            let mid = (good + bad) / 2.0;
+            if clear(mid) { good = mid } else { bad = mid }
+        }
+        if at(good).dist(at(1.0)) > most {
+            continue;
+        }
+        let pieces = crate::adaptive::split_at_points(&end, &[at(good)]);
+        let kept = if at_start { pieces.last() } else { pieces.first() };
+        let place = if at_start { path.first_mut() } else { path.last_mut() };
+        if let (Some(kept), Some(place)) = (kept, place) {
+            *place = *kept;
+        }
+    }
+    path
+}
+
 /// The tool-centre path of one pass along `oc`, `d` (tool radius plus what the pass leaves) off
 /// the chain, run out past both ends, in the climb direction. Findings name an end that could
 /// not run out.
