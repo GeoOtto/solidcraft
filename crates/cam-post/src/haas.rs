@@ -1163,7 +1163,7 @@ impl<'a> Haas<'a> {
                 let later_here = visits.iter().skip(k + 1).filter_map(|&(j2, _)| order.get(base + j2)).flatten().flatten();
                 let after = order.iter().skip(base + count).flatten().flatten();
                 let next = match later_here.chain(after).find(|t| t.number != tool.number) {
-                    Some(t) => Some(t.number).filter(|_| !t.manual_tool_change),
+                    Some(t) => (!t.manual_tool_change).then_some(t.number),
                     None => probe_for_next_run(order, tool, &self.carry),
                 };
                 // A toolpath with no operation in the setup (a test, a hand-made file) is Computer.

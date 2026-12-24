@@ -257,7 +257,7 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     let stock_box = match (&setup.stock, r.stock_box) {
         (Stock::Body { .. } | Stock::FromSetup { .. }, Some([min, max])) => Some((min, max)),
         (_, Some(_)) => return Err(bad(CMD, "`stock_box` is only for a body stock or an earlier setup's result")),
-        (_, None) => None,
+        (_, None) => super::manufacture_toolpath::fixture_stock_box(s, setup),
     };
     let placed = fixture::place_setup(setup, stock_box).map_err(|e| bad(CMD, e.to_string()))?;
     let mut findings = placed.findings.clone();
