@@ -21,7 +21,7 @@ use std::sync::Arc;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{BodyRole, BodyShape, Machine, Primitive, Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{BodyRole, BodyShape, Machine, Primitive, Setup, Stock, Tool, Toolpath};
 use solidcraft_geom::Vec2Geom;
 use solidcraft_math::Vec2;
 
