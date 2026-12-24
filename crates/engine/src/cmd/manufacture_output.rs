@@ -350,6 +350,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
                 in_cut_skin: false,
+                in_earlier_cut_skin: false,
                 went_in: h.went_in,
             };
             let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
