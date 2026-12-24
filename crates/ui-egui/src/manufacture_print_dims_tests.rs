@@ -124,3 +124,18 @@ fn a_callout_running_up_the_sheet_is_known_from_its_box() {
     assert_eq!(set_of("3.000", at(10.0, 28.0)), (true, 1.0));
     assert_eq!(set_of("4X .250 THRU EQ SPACED", at(60.0, 20.0)), (false, 2.0));
 }
+
+#[test]
+fn a_click_anywhere_on_a_line_opens_it() {
+    let (mut h, plane, folder) = plate_with_print("line");
+    manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
+    h.frames(3);
+    assert_eq!(manufacture_print_rows::row_open(&h.app), None);
+    let number = known(&h.app, |k| k.dims.iter().find(|d| d.text.contains("3.000")).unwrap().key.1);
+    let [x, y] = h.widget("3.000").expect("the callout's words on its line");
+    h.call("ui.click", json!({"x": x, "y": y}));
+    h.frames(3);
+    assert_eq!(manufacture_print_rows::row_open(&h.app), Some((plane, number)));
+    manufacture_print_rows::close(&mut h.app);
+    let _ = std::fs::remove_dir_all(folder);
+}

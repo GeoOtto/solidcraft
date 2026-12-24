@@ -551,13 +551,13 @@ fn list(
             let check = check_of(row, typed.is_some(), len);
             // Said on its line: nothing on the part shows it (one left off is a person's choice).
             let nowhere = row["state"] != "left_off" && crate::manufacture_print_dims::on_part(app, key) == Some(false);
+            // The text takes its own clicks, so they are passed on to the line.
+            let mut on_text = false;
             let line = table.row(ui, &number.to_string(), is_open || linked, |cells| {
                 cells.cell(|ui| tag(ui, number, row));
+                cells.cell(|ui| on_text = ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell).clicked());
                 cells.cell(|ui| {
-                    ui_kit::text(ui, row["text"].as_str().unwrap_or_default(), ui_kit::Text::Cell);
-                });
-                cells.cell(|ui| {
-                    let (text, bad) = if nowhere { (tr!("ui.print_rows.not_on_part").to_string(), true) } else { model_text(row, len) };
+                    let (text, bad) = if nowhere { (tr!("ui.print_rows.not_found").to_string(), true) } else { model_text(row, len) };
                     ui_kit::text(ui, &text, ui_kit::Text::Value("print_rows_model", bad));
                 });
                 cells.cell(|ui| {
@@ -578,7 +578,7 @@ fn list(
             } else if linked && out.row.is_none() {
                 out.hovered = sizes_faces(row);
             }
-            if line.clicked() {
+            if line.clicked() || on_text {
                 card.open = if is_open { None } else { Some(key) };
             }
             if is_open {
