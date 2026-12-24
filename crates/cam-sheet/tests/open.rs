@@ -132,8 +132,6 @@ fn named_and_fixture_setups_are_left_alone() {
     assert!(none.renames.is_empty() && none.left_alone[0].1.contains("no part number"));
 }
 
-/// A setup already set for an OP number keeps its name, whatever it is called, and its op is
-/// never given to another setup (plan #201).
 /// OP50.a can't name a setup, and must not hand its setup to OP60 (Verify Vera, #775).
 #[test]
 fn an_op_with_a_letter_never_shifts_the_names_after_it() {
@@ -161,6 +159,8 @@ fn an_op_with_a_letter_never_shifts_the_names_after_it() {
     assert_eq!(names(&read(&[cut("50"), deburr, cut("70")].join(",")), &three), ["P_OP50-1A", "P_OP70-1A"]);
 }
 
+/// A setup already set for an OP number keeps its name, whatever it is called, and its op is
+/// never given to another setup (plan #201).
 #[test]
 fn a_setup_set_for_an_op_is_left_alone() {
     let j = job(Some("P"), &[50, 60], &[]);
