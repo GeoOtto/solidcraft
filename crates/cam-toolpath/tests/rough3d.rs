@@ -2151,9 +2151,17 @@ fn a_heavy_side_load_clears_every_level_like_a_light_one() {
 /// beside the boss cut first; and the length cut at the level that takes the top off.
 fn faced_over_a_hole(hole: f64) -> (solidcraft_cam_toolpath::rough3d::Roughed, f64) {
     let i = 25.4;
+    faced_over(
+        &ok(solidcraft_kernel::cylinder(Vec3::new(0.844 * i, 0.5625 * i, -2.0 * i), Vec3::new(0.0, 0.0, 1.0), 0.5 * hole * i, 3.0 * i)),
+        0.1,
+    )
+}
+
+/// [`faced_over_a_hole`], the opening `cutout` in place of the hole, to `tolerance` (mm).
+fn faced_over(cutout: &solidcraft_kernel::Body, tolerance: f64) -> (solidcraft_cam_toolpath::rough3d::Roughed, f64) {
+    let i = 25.4;
     let b = |a: [f64; 3], c: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0] * i, a[1] * i, a[2] * i), Vec3::new(c[0] * i, c[1] * i, c[2] * i)));
-    let drill = ok(solidcraft_kernel::cylinder(Vec3::new(0.844 * i, 0.5625 * i, -2.0 * i), Vec3::new(0.0, 0.0, 1.0), 0.5 * hole * i, 3.0 * i));
-    let drilled = |body| ok(solidcraft_kernel::boolean(&body, &drill, solidcraft_kernel::BoolOp::Cut)).expect("a body");
+    let drilled = |body| ok(solidcraft_kernel::boolean(&body, cutout, solidcraft_kernel::BoolOp::Cut)).expect("a body");
     let (plate, boss) = (drilled(b([0.0, 0.0, -1.5], [1.688, 1.125, -0.6])), drilled(b([0.055, 0.0, -0.7], [1.633, 1.125, -0.125])));
     let facets = facets_of(&[&plate, &boss], 0.01);
     let tool = Tool { flute_length: i, ..flat_tool(0.375 * i) };
@@ -2177,7 +2185,7 @@ fn faced_over_a_hole(hole: f64) -> (solidcraft_cam_toolpath::rough3d::Roughed, f
         bottom: -0.98 * i,
         stepdown: 0.75 * i,
         ae: 0.035 * i,
-        tolerance: 0.1,
+        tolerance,
         fine_stepdown: Some(0.75 * i),
         flats: vec![-0.125 * i, -0.6 * i],
         ramp_angle: Some(2f64.to_radians()),
@@ -2222,4 +2230,25 @@ fn a_block_over_an_open_hole_is_faced_from_one_side() {
     let ((whole, none), (_, open)) = (faced_over_a_hole(0.45), faced_over_a_hole(0.6));
     assert!(whole.findings.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. })), "a hole too small to get into: {:?}", whole.findings);
     assert!(open > 1.578 * 1.125 / 0.035 - 0.6 * 0.6 / 0.035 && open < 1.1 * none, "{open} in over an open hole, {none} over none");
+}
+
+/// An opening a hair wider than the tool, too narrow to get into: the level over the ledge has only a
+/// sliver of it left to cut and leaves it, and told the level above it was cut. That one came
+/// straight down .100 over it into solid block (George's part 9 on the Preview, 2026-12-24).
+#[test]
+fn an_opening_a_hair_wider_than_the_tool_is_not_a_way_down_for_the_levels_above() {
+    let i = 25.4;
+    let slot = |w: f64, l: f64| {
+        ok(solidcraft_kernel::box_solid(
+            Vec3::new((0.844 - 0.5 * l) * i, (0.5625 - 0.5 * w) * i, -2.0 * i),
+            Vec3::new((0.844 + 0.5 * l) * i, (0.5625 + 0.5 * w) * i, i),
+        ))
+    };
+    // No opening the tool could see: what every one of them comes out as.
+    let (_, whole) = faced_over(&slot(0.1, 0.1), 0.1016);
+    for (w, l) in [(0.41, 0.7), (0.41, 0.9), (0.42, 0.42), (0.43, 0.9)] {
+        let (got, cut) = faced_over(&slot(w, l), 0.1016);
+        assert!(!got.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. })), "{w} x {l}: {:?}", got.findings);
+        assert!((cut - whole).abs() < 0.01 * whole, "{w} x {l}: {cut} in, {whole} with none");
+    }
 }
