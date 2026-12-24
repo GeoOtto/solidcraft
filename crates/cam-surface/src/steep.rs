@@ -583,6 +583,37 @@ fn clear_at(part: &Part3d, wide: &Stack, q: [f64; 2], z: f64, tol: f64, stop: St
     Ok(search::fits(part, wide, q[0], q[1], z, tol, stop)? == Fit::Proved)
 }
 
+/// The outline `lp` with points added where it goes in or out of what `kept` asks for, and a cell
+/// further in. A straight wall's outline has points at its two ends only: with one past the
+/// boundary the contour stopped at the other, and with both past it the wall got none at all.
+fn with_ends(lp: &[[f64; 2]], cell: f64, kept: &dyn Fn([f64; 2]) -> bool) -> Vec<[f64; 2]> {
+    let mut out = Vec::with_capacity(lp.len());
+    for (&a, &b) in lp.iter().zip(lp.iter().cycle().skip(1)) {
+        out.push(a);
+        let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / (0.5 * cell)).ceil() as usize;
+        let on = |k: usize| {
+            let t = k as f64 / n as f64;
+            [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+        };
+        let mut before = kept(a);
+        let mut last = 0;
+        for k in 1..=n {
+            let now = kept(on(k));
+            if now != before {
+                let places = if now { [k, k + 2] } else { [k.saturating_sub(3), k - 1] };
+                for at in places {
+                    if at > last && at < n {
+                        out.push(on(at));
+                        last = at;
+                    }
+                }
+            }
+            before = now;
+        }
+    }
+    out
+}
+
 /// The outward normal of a loop (the allowed side on its left) at each point.
 fn normals(lp: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let k = lp.len();
@@ -675,6 +706,7 @@ fn steep_passes(
             if lp.len() < 3 {
                 continue;
             }
+            let lp = &with_ends(lp, sp.cell, &|p| sp.steep_at(p) && inside(p));
             let ns = normals(lp);
             let pts: Vec<Option<Pushed>> = solidcraft_cam_par::try_map(lp.len(), |i| {
                 let (Some(p), Some(n)) = (lp.get(i), ns.get(i)) else { return Ok(None) };
