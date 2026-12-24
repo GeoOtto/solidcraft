@@ -391,6 +391,15 @@ pub const SHANK_STOCK_LEFT: &str = "The shank, wider than the cutter, would hit 
 pub const SPINDLE_STOCK_LEFT: &str =
     "The spindle would hit stock still standing, so some stock is left from height {} down. A tool sticking out at least {} more clears that stock";
 
+/// The red lines where the part itself, not stock, keeps the holder, shank or spindle out: the height
+/// stock is left from, and how much more tool is enough to clear the part.
+pub const HOLDER_PART_LEFT: &str =
+    "The holder would hit the part, so some stock is left from height {} down. Sticking the tool out {} more clears the part";
+pub const SHANK_PART_LEFT: &str =
+    "The shank, wider than the cutter, would hit the part, so some stock is left from height {} down. A neck {} longer clears the part";
+pub const SPINDLE_PART_LEFT: &str =
+    "The spindle would hit the part, so some stock is left from height {} down. Sticking the tool out {} more clears the part";
+
 /// Said once where the holder is kept off standing stock and the passes leave ridges on the floor.
 pub const HOLDER_OVER_RIDGES_NOTE: &str =
     "The holder is kept clear of the stock left standing, but not of the ridges up to {} high the passes leave on a floor";
@@ -934,6 +943,8 @@ fn rough_with<K: Regions + Sync>(
             out.findings.push(Finding { at: first.at, kind });
         }
     }
+    out.findings.extend(job.part_in_the_way(&zs, surface_stop)?);
+    sums.lap(&mut t, "the part in the way of the holder");
     let ridge = crate::adaptive::floor_ridge(cutter.radius, cutter.corner, s.ae);
     if ridge >= crate::adaptive::FLOOR_RIDGE_LEAST && standing.bands.lock().is_ok_and(|b| !b.is_empty()) {
         let at = out.moves.first().map_or([0.0; 3], |m| m.to);
@@ -1403,22 +1414,9 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// What the level at `z` leaves for the holder's sake: `lost`, the part of its area not gone
     /// over, less what the tool still cuts from the rest (`kept`). `None` where that is nothing.
     fn held(&self, z: f64, from: f64, lost: &[Region2], kept: &[Region2]) -> Result<Option<HeldOff>, ToolpathError> {
-        let (kernel, r, tol) = (self.kernel, self.cutter.radius, self.s.tolerance);
+        let kernel = self.kernel;
         let Some(stock) = self.stock() else { return Ok(None) };
-        let section = section_of(stock, z, from.max(z), tol)?;
-        let left = crate::remaining::meet(kernel, &section, &crate::remaining::grown(kernel, lost, r - tol)?)?;
-        let left = if left.is_empty() || kept.is_empty() {
-            left
-        } else {
-            crate::remaining::combine(kernel, &left, &crate::remaining::grown(kernel, kept, r + tol)?, BoolOp::Cut)?
-        };
-        let Some(most) = left.iter().max_by(|a, b| area_of(std::slice::from_ref(a)).total_cmp(&area_of(std::slice::from_ref(b)))) else {
-            return Ok(None);
-        };
-        if area_of(&left) < HELD_LEAST {
-            return Ok(None);
-        }
-        let Some(p) = most.outer.segs.first().map(Seg2::start) else { return Ok(None) };
+        let Some(p) = self.left_of(z, from, lost, kept, self.s.tolerance)? else { return Ok(None) };
         // Which part is in the way: the lowest one that is, since what is above it may be too.
         let (mut part, mut radius, mut lift) = (solidcraft_cam_surface::Part::Holder, 0.0, 0.0);
         for (i, (at, r, of)) in self.wide().into_iter().enumerate() {
@@ -1443,6 +1441,81 @@ impl<K: Regions + Sync> Job<'_, K> {
         let clears = top - z + HOLDER_CLEARANCE;
         let needs = if part == solidcraft_cam_surface::Part::Spindle { clears - lift } else { clears };
         Ok(Some(HeldOff { at: [p.x, p.y, z], needs, part }))
+    }
+
+    /// A place of the stock at `z` that only the tool at `lost` cuts, not at `kept` (told apart to
+    /// `near`). `None` where that is next to nothing.
+    fn left_of(&self, z: f64, from: f64, lost: &[Region2], kept: &[Region2], near: f64) -> Result<Option<solidcraft_math::Vec2>, ToolpathError> {
+        let (kernel, r) = (self.kernel, self.cutter.radius);
+        let Some(stock) = self.stock() else { return Ok(None) };
+        let section = section_of(stock, z, from.max(z), self.s.tolerance)?;
+        let left = crate::remaining::meet(kernel, &section, &crate::remaining::grown(kernel, lost, r - self.s.tolerance)?)?;
+        let left = if left.is_empty() || kept.is_empty() {
+            left
+        } else {
+            crate::remaining::combine(kernel, &left, &crate::remaining::grown(kernel, kept, r + near)?, BoolOp::Cut)?
+        };
+        if area_of(&left) < HELD_LEAST {
+            return Ok(None);
+        }
+        let most = left.iter().max_by(|a, b| area_of(std::slice::from_ref(a)).total_cmp(&area_of(std::slice::from_ref(b))));
+        Ok(most.and_then(|m| m.outer.segs.first()).map(Seg2::start))
+    }
+
+    /// Said in red where the part itself keeps the shank, holder or spindle out of stock the
+    /// cutter alone would reach (George, 2026-12-24: "It didn't even tell me"). The levels keep
+    /// off it, but only see less room. Read at the lowest level, then at the few it takes to find
+    /// the highest one.
+    fn part_in_the_way(&self, zs: &[f64], surface_stop: solidcraft_cam_surface::Stop<'_>) -> Result<Vec<Finding>, Rough3dError> {
+        use solidcraft_cam_surface::Part;
+        let (Some(top), Some(&low)) = (self.part.bounds().map(|b| b.max[2]), zs.last()) else { return Ok(Vec::new()) };
+        let at = self.looked_at(self.boundary);
+        let slack = 2.0 * self.s.tolerance;
+        let cell = waterline::cell_for(at.0, at.1, self.s.tolerance.max(waterline::MIN_SEGMENT));
+        let room = |z: f64, upto: &[Part]| -> Result<Vec<Region2>, Rough3dError> {
+            let mut stack = self.stack.clone();
+            for part in [Part::Shank, Part::Holder, Part::Spindle] {
+                if !upto.contains(&part) {
+                    stack = stack.without(part);
+                }
+            }
+            let grown = stack.widened(slack);
+            let level = waterline::level_quick(self.part, &grown, z - slack, at.0, at.1, cell, self.s.tolerance, surface_stop)?;
+            Ok(crate::remaining::meet(self.kernel, &regions_of(&level.loops, slack, STEPS * cell), self.boundary)?)
+        };
+        let mut found = Vec::new();
+        let mut with = vec![Part::Flutes];
+        for (part, why) in [(Part::Shank, SHANK_PART_LEFT), (Part::Holder, HOLDER_PART_LEFT), (Part::Spindle, SPINDLE_PART_LEFT)] {
+            let before = with.clone();
+            with.push(part);
+            let lift = self.wide().iter().filter(|w| w.2 == part).map(|w| w.0).fold(f64::INFINITY, f64::min);
+            if low + lift > top + slack {
+                continue;
+            }
+            let left_at = |k: usize| -> Result<Option<solidcraft_math::Vec2>, Rough3dError> {
+                let Some(&z) = zs.get(k).filter(|&&z| z + lift <= top + slack) else { return Ok(None) };
+                let (all, kept) = (room(z, &before)?, room(z, &with)?);
+                let lost = crate::remaining::combine(self.kernel, &all, &kept, BoolOp::Cut)?;
+                if area_of(&lost) < HELD_LEAST {
+                    return Ok(None);
+                }
+                let from = k.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(self.s.top);
+                Ok(self.left_of(z, from, &lost, &kept, 2.0 * (slack + cell))?)
+            };
+            let (mut clear, mut hit) = (None, zs.len() - 1);
+            let Some(mut p) = left_at(hit)? else { continue };
+            while hit > clear.map_or(0, |c: usize| c + 1) {
+                let mid = clear.map_or(0, |c| c + 1).midpoint(hit);
+                match left_at(mid)? {
+                    Some(q) => (hit, p) = (mid, q),
+                    None => clear = Some(mid),
+                }
+            }
+            let z = zs.get(hit).copied().unwrap_or(low);
+            let kind = FindingKind::LeftUncut { why: why.to_string(), lengths: vec![z, top - (low + lift) + HOLDER_CLEARANCE] };
+            found.push(Finding { at: [p.x, p.y, z], kind });
+        }
+        Ok(found)
     }
 
     /// The room beside a level's area for the tool to come down outside the stock.

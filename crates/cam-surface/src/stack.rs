@@ -208,6 +208,12 @@ impl Stack {
         Stack { pieces: self.pieces.iter().map(&f).collect(), groups: self.groups.iter().map(|g| g.iter().map(&f).collect()).collect() }
     }
 
+    /// The tool without one part of it, in every group.
+    pub fn without(&self, part: Part) -> Stack {
+        let keep = |v: &Vec<Piece>| v.iter().filter(|p| p.part != part).copied().collect();
+        Stack { pieces: keep(&self.pieces), groups: self.groups.iter().map(keep).collect() }
+    }
+
     /// Only the pieces of one part of the tool, in every group.
     pub fn only(&self, part: Part) -> Stack {
         let keep = |v: &Vec<Piece>| v.iter().filter(|p| p.part == part).copied().collect();

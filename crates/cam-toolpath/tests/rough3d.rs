@@ -2834,18 +2834,30 @@ struct Deep<'a> {
     stock_top: f64,
     /// The machine's spindle there instead of the holder.
     spindle: bool,
+    /// Half the width of the part's own square hole; none, the part is only the floor.
+    walls: Option<f64>,
     fixtures: Option<&'a (dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
 }
 
 impl Deep<'_> {
     fn new(lift: f64) -> Self {
-        Deep { tool: flat_tool(10.0), holder: (lift, 15.0), half: 20.0, stock_top: 50.0, spindle: false, fixtures: None }
+        Deep { tool: flat_tool(10.0), holder: (lift, 15.0), half: 20.0, stock_top: 50.0, spindle: false, walls: None, fixtures: None }
     }
 
     /// 50 deep from height 50, over a flat floor 1 below it.
     fn rough(&self, width: Option<Spread>) -> solidcraft_cam_toolpath::rough3d::Roughed {
         let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, -5.0), Vec3::new(50.0, 50.0, -1.0)));
-        let part = Part3d::read(&[floor.record()], &Frame::IDENTITY).unwrap();
+        let wall = |lo: [f64; 2], hi: [f64; 2]| ok(solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], -5.0), Vec3::new(hi[0], hi[1], 50.0)));
+        let walls: Vec<_> = self
+            .walls
+            .map(|h| {
+                [wall([-50.0, h], [50.0, 50.0]), wall([-50.0, -50.0], [50.0, -h]), wall([h, -50.0], [50.0, 50.0]), wall([-50.0, -50.0], [-h, 50.0])]
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+        let bodies: Vec<_> = std::iter::once(&floor).chain(&walls).map(|b| b.record()).collect();
+        let part = Part3d::read(&bodies, &Frame::IDENTITY).unwrap();
         let stock = BoxStock { half: 50.0, top: self.stock_top };
         let s = Rough3d { top: 50.0, bottom: 0.0, stepdown: 5.0, retract_height: 65.0, clearance_height: 70.0, ..settings() };
         let mut stack = Stack::of(&self.tool, 0.0).unwrap();
@@ -2883,6 +2895,27 @@ fn the_holder_stays_off_stock_still_standing_and_what_it_leaves_is_said() {
     assert!(holder_red(&long).is_none(), "{:?}", long.findings);
     assert_eq!(long.moves, Deep::new(500.0).rough(None).moves);
     assert!(cut_length(&long.moves) > cut_length(&short.moves));
+}
+
+/// Where the part itself is in the way, not stock, that is said too: the stock left round the foot
+/// of a deep pocket, or all of it where there is no room at all, used to go unsaid.
+#[test]
+fn stock_left_because_the_holder_or_the_spindle_would_hit_the_part_is_said() {
+    use solidcraft_cam_toolpath::rough3d::{HOLDER_PART_LEFT, SPINDLE_PART_LEFT};
+    // The holder, 30 across, has room in a hole 51 wide but not at its walls; the spindle, as wide, has
+    // none in one 28 wide.
+    for (walls, spindle, line) in [(25.5, false, HOLDER_PART_LEFT), (14.0, true, SPINDLE_PART_LEFT)] {
+        let said = |lift: f64| {
+            let got = Deep { spindle, walls: Some(walls), half: walls - 5.2, ..Deep::new(lift) }.rough(None);
+            got.findings.iter().find_map(|f| match &f.kind {
+                FindingKind::LeftUncut { why, lengths } if why == line => Some(lengths.clone()),
+                _ => None,
+            })
+        };
+        let short = said(20.0).expect("the part is named in red");
+        assert!((25.0..=30.0).contains(&short[0]) && (short[1] - 30.508).abs() < 1e-6, "{walls}: {short:?}");
+        assert_eq!(said(20.0 + short[1]), None, "that much more clears it");
+    }
 }
 
 /// A bull nose leaves more at the foot of each level: the holder stays off that too, and what that
