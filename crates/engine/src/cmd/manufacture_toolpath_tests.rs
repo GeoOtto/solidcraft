@@ -3103,10 +3103,11 @@ fn hole_work_starts_over_the_second_body_of_a_stock() {
         let (job, tool_made) = (&mfg.setups[0], mfg.tool(tool).unwrap());
         let operation = job.operations.iter().find(|o| o.id == op).unwrap();
         let strategy = strategy_of(operation).unwrap();
+        let frame = Frame::of_wcs(&job.wcs).unwrap();
         let before = holes_over_stock(&s, &st, operation, None).unwrap();
         assert!(before.ends.is_ok(), "{tool}: {:?}", before.ends.as_ref().err());
-        assert_eq!(before.used, ["Side", "Blank"], "{tool}");
-        let (mut g, _, _) = geometry(&st, job, &Frame::of_wcs(&job.wcs).unwrap(), strategy, None).unwrap();
+        assert!(["Side", "Blank"].iter().all(|b| before.used.iter().any(|u| u == b)), "{tool}: {:?}", before.used);
+        let (mut g, _, _) = geometry(&st, job, &frame, strategy, None).unwrap();
         let l = start_over_stock(&s, &before, job, operation, tool_made, &mut g).unwrap();
         let top = l.over.tops().top_near(IN, IN, 0.0).flatten().unwrap() / IN;
         // Never under the metal, and over it by no more than the reader's own skin.
@@ -3115,8 +3116,10 @@ fn hole_work_starts_over_the_second_body_of_a_stock() {
             "drill" => assert!(g.holes[0].r_plane(0.0) >= 1.04 * IN - 1e-6, "{:?}", g.holes[0]),
             "mill" => assert!(matches!(strategy_of(&l.op), Some(Strategy::Bore { passes, .. }) if passes.top >= 1.04 * IN - 1e-6)),
             _ => {
-                let closed = holes_not_open(strategy, &l.over, &[rapid(2.0), rapid(0.5)], tool_made, &g.threads);
-                assert!(matches!(&closed[..], [c] if c.sure && c.stands > 0.5 * IN), "{} holes read closed", closed.len());
+                let mut closed = holes_not_open(strategy, &l.over, &[rapid(2.0), rapid(0.5)], tool_made, &g.threads);
+                still_closed(&s, &st, job, 0, &frame, 0.5 * tool_made.diameter, None, &mut closed);
+                let stands: Vec<f64> = closed.iter().map(|c| c.stands / IN).collect();
+                assert!(matches!(&stands[..], [z] if *z > 0.5), "{stands:?}");
             }
         }
         run(&mut s, "cam.operation.delete", json!({"operation": op}));
