@@ -1153,21 +1153,23 @@ impl Strip<'_> {
         true
     }
 
-    /// Whether the pieces `part` accepts, standing straight up on the tip all along a straight
-    /// span, meet none of the strip's material: their exact sweep ([`Sweep`]) against each column.
+    /// Whether the pieces `part` accepts, on the tip all along a straight span with the tool
+    /// standing along `axis`, meet none of the strip's material: their exact sweep ([`Sweep`],
+    /// at any tilt) against each column.
     /// It holds every pose between the ends, so where this is `true` [`Strip::overlap`] finds
     /// nothing at any of them; `false` where they do, or only just touch.
-    pub(crate) fn clear_swept(&mut self, cutter: &Cutter, a: Vec3, b: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> bool {
-        let up = Vec3::Z;
-        let (Some(low_a), Some(low_b)) = (cutter.lowest_z(a, up, part), cutter.lowest_z(b, up, part)) else { return true };
+    pub(crate) fn clear_swept(&mut self, cutter: &Cutter, a: Vec3, b: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> bool {
+        let upright = axis.x == 0.0 && axis.y == 0.0;
+        let (Some(low_a), Some(low_b)) = (cutter.lowest_z(a, axis, part), cutter.lowest_z(b, axis, part)) else { return true };
+        let (Some((lo_a, hi_a)), Some((lo_b, hi_b))) = (cutter.bounds(a, axis, part), cutter.bounds(b, axis, part)) else { return true };
         let low = low_a.min(low_b) - 1e-6;
         if low >= self.g.top {
             return true;
         }
         let radius = cutter.max_radius(part) + 1e-5;
-        let wide = Vec3::new(radius, radius, 0.0);
-        let Some((i0, i1, j0, j1)) = self.g.range(a.min(b) - wide, a.max(b) + wide, self.rows()) else { return true };
-        let sweep = Sweep::new(cutter, a, b, up, part);
+        let hair = Vec3::new(1e-5, 1e-5, 1e-5);
+        let Some((i0, i1, j0, j1)) = self.g.range(lo_a.min(lo_b) - hair, hi_a.max(hi_b) + hair, self.rows()) else { return true };
+        let sweep = Sweep::new(cutter, a, b, axis, part);
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let l2 = dx * dx + dy * dy;
         let mut cut = Vec::new();
@@ -1184,7 +1186,8 @@ impl Strip<'_> {
                 let (x, y) = self.g.center(i, j);
                 let (ex, ey) = (x - a.x, y - a.y);
                 let t = if l2 > 1e-24 { ((ex * dx + ey * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
-                if (ex - t * dx).powi(2) + (ey - t * dy).powi(2) > radius * radius {
+                // A tool standing straight up or down meets nothing beyond its radius.
+                if upright && (ex - t * dx).powi(2) + (ey - t * dy).powi(2) > radius * radius {
                     continue;
                 }
                 sweep.column(x, y, &mut cut);
@@ -2050,6 +2053,60 @@ mod column_tests {
             }
         }
         assert!(touched > 200 && told > 200 && 2 * told > clear, "{told} of {clear} clear told, {touched} touched");
+    }
+
+    /// A whole tilted move told clear ([`Strip::clear_swept`]) holds no pose that touches, at 90,
+    /// 180, 30 degrees both ways and any tilt; and where no pose touches it is mostly told so.
+    #[test]
+    fn a_tilted_move_told_clear_has_no_pose_that_touches() {
+        let mut seed = 977_u64;
+        let mut next = |a: f64, b: f64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            a + (b - a) * ((seed >> 11) as f64 / (1_u64 << 53) as f64)
+        };
+        let mut t = crate::tests::tool(solidcraft_cam_model::ToolKind::BullNoseEndMill, 12.7, 1.524, 9.0, 20.0, 10.0);
+        t.holder = Some(solidcraft_cam_model::Holder {
+            description: "h".into(),
+            product_id: None,
+            segments: vec![solidcraft_cam_model::HolderSegment { height: 20.0, lower_diameter: 16.0, upper_diameter: 22.0 }],
+        });
+        let cutter = Cutter::from_tool(&t).unwrap();
+        let mut stock = DexelStock::boxed([0.0; 3], [70.0, 45.0, 20.0], 0.5).unwrap();
+        let (g, columns) = (stock.layout(), &mut stock.columns);
+        let columns = &mut columns[7 * g.nx..61 * g.nx];
+        let tops = Some(Tops::new(columns.len() / g.nx, g.nx));
+        let mut strip = Strip { g, j0: 7, columns, tops };
+        let (s, c) = std::f64::consts::FRAC_PI_6.sin_cos();
+        let (mut told, mut clear, mut touched) = (0, 0, 0);
+        for k in 0..400 {
+            let axis = match k % 6 {
+                0 => Vec3::X,
+                1 => Vec3::new(0.0, 0.0, -1.0),
+                2 => Vec3::new(0.0, s, c),
+                3 => Vec3::new(0.0, -s, c),
+                4 => Vec3::Z,
+                _ => Vec3::new(next(-1.0, 1.0), next(-1.0, 1.0), next(-1.0, 1.0)).normalized().unwrap(),
+            };
+            let from = Vec3::new(next(-10.0, 80.0), next(-10.0, 55.0), next(-10.0, 30.0));
+            let to = from + Vec3::new(next(-25.0, 25.0), next(-25.0, 25.0), next(-9.0, 9.0));
+            let span = Span { move_index: k, from, to, axis_from: axis, axis_to: axis, rapid: false, feed: 1000.0 };
+            if k % 3 == 0 {
+                strip.cut_span(&cutter, &span);
+            }
+            for part in [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holder] {
+                let n = 60;
+                let touches = (0..=n).any(|i| {
+                    let pose = span.at(i as f64 / n as f64);
+                    strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, None).is_some()
+                });
+                let passed = strip.clear_swept(&cutter, from, to, axis, |q| q == part);
+                assert!(!(passed && touches), "{part:?} touches on move {k} along {axis:?}");
+                told += usize::from(passed);
+                clear += usize::from(!touches);
+                touched += usize::from(touches);
+            }
+        }
+        assert!(touched > 200 && told > 200 && 10 * told > 9 * clear, "{told} of {clear} clear told, {touched} touched");
     }
 
     #[test]
