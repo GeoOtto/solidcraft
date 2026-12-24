@@ -37,8 +37,9 @@ fn wanted(cmd: &str, st: &ModelState, setup: &Setup) -> Result<Stock> {
 }
 
 /// `setup` with the stock its rule makes around its part as `st` has it, its fixtures and heights
-/// gone along; `None` when it has that stock already.
-pub(super) fn refitted(cmd: &str, s: &Session, st: &ModelState, setup: &Setup) -> Result<Option<Setup>> {
+/// gone along; `None` when it has that stock already. `before` is the design before the change that
+/// made the stock wrong, where that is known.
+pub(super) fn refitted(cmd: &str, s: &Session, st: &ModelState, before: Option<&ModelState>, setup: &Setup) -> Result<Option<Setup>> {
     let stock = wanted(cmd, st, setup)?;
     if same(&stock, &setup.stock) {
         return Ok(None);
@@ -48,8 +49,8 @@ pub(super) fn refitted(cmd: &str, s: &Session, st: &ModelState, setup: &Setup) -
     let mut fitted = Setup { stock, ..setup.clone() };
     // The fixtures hold it elsewhere, so zero is elsewhere on the machine.
     super::manufacture_on_machine::settle(s, &mut fitted, None);
-    let under = super::manufacture_heights::follow_stock_top(st, setup, &mut fitted);
-    fitted.note_not_followed(under, "the stock's top is now over a height you typed".into());
+    let left = super::manufacture_heights::follow_stock(st, before, setup, &mut fitted);
+    fitted.note_not_followed(left, "the stock was sized again and is now over a height they were given".into());
     Ok(Some(fitted))
 }
 
@@ -94,7 +95,7 @@ pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool 
         if untouched(x) {
             continue;
         }
-        let Ok(Some(mut next)) = refitted(CMD, s, &now, x) else { continue };
+        let Ok(Some(mut next)) = refitted(CMD, s, &now, before, x) else { continue };
         // Behind before this change: an older design, whose stock nobody saw move.
         if before.is_some_and(|was| wanted(CMD, was, x).is_ok_and(|had| !same(&had, &x.stock))) {
             next.findings.retain(|f| !matches!(f, SetupFinding::StockCaughtUp { .. }));

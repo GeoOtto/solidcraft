@@ -1048,7 +1048,7 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SetupRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
     let setup = &s.doc.manufacture.setups[i];
-    let Some(fitted) = super::manufacture_stock_follow::refitted(CMD, s, &*s.world_state()?, setup)? else {
+    let Some(fitted) = super::manufacture_stock_follow::refitted(CMD, s, &*s.world_state()?, None, setup)? else {
         return Err(bad(CMD, "the stock already fits the part"));
     };
     let id = fitted.id.clone();

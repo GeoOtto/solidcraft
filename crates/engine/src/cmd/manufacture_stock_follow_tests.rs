@@ -120,10 +120,14 @@ fn a_part_the_fixtures_cant_hold_is_still_changed() {
     assert!(part_past_stock(&s, &s.doc.manufacture.setups[0]).is_some());
 }
 
-/// The heights of a setup's operation: top, clearance and retract, in.
-fn heights(s: &Session, setup: usize, op: usize) -> [f64; 3] {
-    let p = super::super::manufacture_heights::passes_of(&s.doc.manufacture.setups[setup].operations[op].kind).unwrap();
-    [p.top, p.clearance_height, p.retract_height].map(|z| z / 25.4)
+/// The heights of an operation of the first setup: top, bottom, clearance and retract, in.
+fn heights(s: &Session, op: usize) -> [f64; 4] {
+    let p = super::super::manufacture_heights::passes_of(&s.doc.manufacture.setups[0].operations[op].kind).unwrap();
+    [p.top, p.bottom, p.clearance_height, p.retract_height].map(|z| z / 25.4)
+}
+
+fn at_heights(s: &Session, op: usize, want: [f64; 4]) -> bool {
+    heights(s, op).iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6)
 }
 
 /// Gives an operation the heights the form saves: a top on the stock's top at `top`, a clearance
@@ -135,15 +139,15 @@ fn set_heights(s: &mut Session, op: usize, top: f64, nobody_typed: bool) {
     let at = |z: f64, follows| HeightRef { from: HeightFrom::Absolute, offset: z * 25.4, follows };
     p.height_refs = Some(Box::new(HeightRefs {
         top: at(top, false),
-        bottom: at(top - 0.1, false),
+        bottom: at(top - 0.05, false),
         clearance: at(top + 0.6, nobody_typed),
         retract: at(top + 0.2, nobody_typed),
     }));
-    (p.top, p.bottom, p.clearance_height, p.retract_height) = (top * 25.4, (top - 0.1) * 25.4, (top + 0.6) * 25.4, (top + 0.2) * 25.4);
+    (p.top, p.bottom, p.clearance_height, p.retract_height) = (top * 25.4, (top - 0.05) * 25.4, (top + 0.6) * 25.4, (top + 0.2) * 25.4);
 }
 
 /// Verify Vera, 2026-12-23: the part grows 1 in up. A top on the stock's top and rapids nobody
-/// typed go up with it, so Face starts on the new top and no rapid runs through the new stock; a
+/// typed go up with it, so Face starts on the new top, stops at the new part, and no rapid runs through the new stock; a
 /// typed rapid stays where it was typed and the operation is named.
 #[test]
 fn heights_go_up_with_the_stocks_top_and_typed_ones_are_said() {
@@ -173,8 +177,8 @@ fn heights_go_up_with_the_stocks_top_and_typed_ones_are_said() {
 
     run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"height": 2}}));
     assert!(close(size(&s, 0), [12.0, 4.0, 2.05]), "{:?}", size(&s, 0));
-    assert!(close(heights(&s, 0, 0), [top + 1.0, top + 1.6, top + 1.2]), "all go along: {:?}", heights(&s, 0, 0));
-    assert!(close(heights(&s, 0, 1), [top + 1.0, top + 0.6, top + 0.2]), "the typed rapids stay: {:?}", heights(&s, 0, 1));
+    assert!(at_heights(&s, 0, [top + 1.0, top + 0.95, top + 1.6, top + 1.2]), "all go along, the bottom with the part: {:?}", heights(&s, 0));
+    assert!(at_heights(&s, 1, [top + 1.0, top + 0.95, top + 0.6, top + 0.2]), "the typed rapids stay: {:?}", heights(&s, 1));
     let setup = &s.doc.manufacture.setups[0];
     let second = setup.operations[1].id.clone();
     assert!(
@@ -185,7 +189,7 @@ fn heights_go_up_with_the_stocks_top_and_typed_ones_are_said() {
 
     // Down again: the top goes back on the stock, and no rapid comes down by itself.
     run(&mut s, "timeline.edit", json!({"feature": feature, "set": {"height": 1}}));
-    assert!(close(heights(&s, 0, 0), [top, top + 1.6, top + 1.2]), "{:?}", heights(&s, 0, 0));
+    assert!(at_heights(&s, 0, [top, top - 0.05, top + 1.6, top + 1.2]), "{:?}", heights(&s, 0));
 }
 
 /// A design whose part changed before stock followed it says so until then, is sized again with

@@ -10,7 +10,7 @@
 use serde_json::{Value, json};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    HeightFrom, HeightLevels, HeightRefs, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Setup, Stock, Strategy,
+    HeightFrom, HeightLevels, HeightRefs, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Setup, Stock, StockRule, Strategy,
 };
 
 use super::CommandSpec;
@@ -203,40 +203,81 @@ fn span_of(st: &ModelState, names: &[String], frame: &Frame) -> Option<(f64, f64
     span
 }
 
-/// How far over a level a height may be and still be that level (mm): the forms write lengths to
-/// four places in inches.
+/// How far from a level a height may be and still be on it (mm): the forms write lengths to a
+/// millionth of an inch, people to four places.
 const ON_LEVEL: f64 = 3e-3;
 
-/// Takes the operations of `now` along with the top of its stock, from where it was in `was`: a
-/// top that lay on the stock's top stays on it, and a clearance or retract nobody typed goes up as
-/// far as the stock does (never down). A typed height stays. Gives the ids of the operations that
-/// started over the stock, or ran their rapids over it, and no longer do.
-pub(super) fn follow_stock_top(st: &ModelState, was: &Setup, now: &mut Setup) -> Vec<String> {
-    let mut under = Vec::new();
+/// A level of the design along an operation's tool axis, before and after a change.
+type Moved = Option<(f64, f64)>;
+
+/// How far `z` goes when it lay on one of `levels`: with the first it was on. 0 on none.
+fn goes_with(z: f64, levels: &[Moved]) -> f64 {
+    levels.iter().flatten().find(|(old, _)| (z - old).abs() <= ON_LEVEL).map_or(0.0, |(old, new)| new - old)
+}
+
+/// The part's lowest and highest points in setup `was`, as its stock was sized on them: the rule's
+/// top is over the part's exactly, its bottom only where the size was not rounded up.
+fn part_under(was: &Setup, before: Option<(f64, f64)>) -> (Option<f64>, Option<f64>) {
+    let (lo, hi) = (before.map(|b| b.0), before.map(|b| b.1));
+    let (Some(rule), Stock::Box { min: [.., z_min], max: [.., z_max], .. } | Stock::Cylinder { z_min, z_max, .. } | Stock::Tube { z_min, z_max, .. }) =
+        (was.stock_rule, &was.stock)
+    else {
+        return (lo, hi);
+    };
+    let (StockRule::RelativeBox { top, bottom, round_to, .. } | StockRule::RelativeCylinder { top, bottom, round_to, .. }) = rule;
+    (if round_to.is_none() { Some(z_min + bottom) } else { lo }, Some(z_max - top))
+}
+
+/// Takes the operations of `now` along with its stock, sized again from what it was in `was`, and
+/// its part (`before`: the design before the change, where that is known), each in its own work
+/// plane. A top or bottom that lay on the stock or the part stays on it, so a Face still starts on
+/// the stock and stops at the part, and a pocket still starts at the part (Fern, 2026-12-23: what
+/// the forms fill in); a clearance or retract nobody typed goes up as far as the stock does, never
+/// down. A typed height stays. Gives the ids of the operations that no longer start, or run their
+/// rapids, over the stock as they did, and of tilted ones whose old part can't be measured.
+pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &Setup, now: &mut Setup) -> Vec<String> {
+    let mut left = Vec::new();
     let mut operations = std::mem::take(&mut now.operations);
     for op in &mut operations {
         let Ok(frame) = Frame::of_operation(&was.wcs, op) else { continue };
-        let (Some((_, old)), Some((_, new))) = (stock_span(st, was, op, &frame), stock_span(st, now, op, &frame)) else { continue };
-        let up = new - old;
-        if up.abs() <= 1e-6 {
+        let (Some(stock_was), Some(stock_now)) = (stock_span(st, was, op, &frame), stock_span(st, now, op, &frame)) else { continue };
+        let (tilted, face, over_stock) = match &op.kind {
+            OperationKind::ThreeAxis(k) => (false, matches!(k, Strategy::Face { .. }), starts_on_stock(k)),
+            OperationKind::Positional { strategy: k, .. } => (true, matches!(k, Strategy::Face { .. }), starts_on_stock(k)),
+            OperationKind::MultiAxis(_) => continue,
+        };
+        if passes_of(&op.kind).is_none() {
             continue;
         }
+        let old_part = before.and_then(|was_st| span_of(was_st, &was.part_bodies, &frame));
+        let (lo, hi) = if tilted { (old_part.map(|p| p.0), old_part.map(|p| p.1)) } else { part_under(was, old_part) };
+        let part_now = span_of(st, &now.part_bodies, &frame);
+        let part_top: Moved = hi.zip(part_now.map(|p| p.1));
+        let part_bottom: Moved = lo.zip(part_now.map(|p| p.0));
+        let stock_top: Moved = Some((stock_was.1, stock_now.1));
+        let stock_bottom: Moved = Some((stock_was.0, stock_now.0));
         let Some(p) = passes_mut(&mut op.kind) else { continue };
-        let before = [p.top, p.clearance_height, p.retract_height];
-        let on_top = (p.top - old).abs() <= ON_LEVEL;
+        let was_at = [p.top, p.clearance_height, p.retract_height];
+        let up = goes_with(p.top, &if over_stock { [stock_top, part_top] } else { [part_top, stock_top] });
+        let down_to = goes_with(p.bottom, &[if face { part_top } else { None }, part_bottom, stock_bottom]);
+        let risen = (stock_now.1 - stock_was.1).max(0.0);
         match p.height_refs.as_deref_mut() {
             Some(refs) => {
-                if refs.top.from == HeightFrom::Absolute && on_top {
-                    refs.top.offset += up;
+                for (r, by) in [(&mut refs.top, up), (&mut refs.bottom, down_to)] {
+                    if r.from == HeightFrom::Absolute {
+                        r.offset += by;
+                    }
                 }
                 for r in [&mut refs.clearance, &mut refs.retract] {
                     if r.from == HeightFrom::Absolute && r.follows {
-                        r.offset += up.max(0.0);
+                        r.offset += risen;
                     }
                 }
             }
-            None if on_top => p.top += up,
-            None => {}
+            None => {
+                p.top += up;
+                p.bottom += down_to;
+            }
         }
         // The saved heights are what the references give, as Update Heights leaves them.
         if let Some(Ok(h)) = resolve(st, now, op)
@@ -244,13 +285,30 @@ pub(super) fn follow_stock_top(st: &ModelState, was: &Setup, now: &mut Setup) ->
         {
             set_heights(p, h);
         }
-        let after = passes_of(&op.kind).map(|p| [p.top, p.clearance_height, p.retract_height]);
-        if after.is_some_and(|after| before.iter().zip(after).any(|(b, a)| *b >= old - ON_LEVEL && a < new - ON_LEVEL)) {
-            under.push(op.id.clone());
+        let is_at = passes_of(&op.kind).map_or(was_at, |p| [p.top, p.clearance_height, p.retract_height]);
+        let under = was_at.iter().zip(is_at).any(|(b, a)| *b >= stock_was.1 - ON_LEVEL && a < stock_now.1 - ON_LEVEL);
+        if under || (tilted && part_top.is_none()) {
+            left.push(op.id.clone());
         }
     }
     now.operations = operations;
-    under
+    left
+}
+
+/// Whether the forms start this kind on the stock's top; the others start on the part's.
+fn starts_on_stock(kind: &Strategy) -> bool {
+    matches!(
+        kind,
+        Strategy::Face { .. }
+            | Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
+            | Strategy::Scallop3d { .. }
+            | Strategy::Pencil3d { .. }
+            | Strategy::Contour3d { .. }
+            | Strategy::SteepShallow3d { .. }
+    )
 }
 
 /// The stock's lowest and highest points along the operation's tool axis.
