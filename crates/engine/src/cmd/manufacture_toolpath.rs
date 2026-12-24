@@ -370,6 +370,8 @@ fn open_ends_kept(st: &ModelState, frame: &Frame, cut_into: &[(String, f64, Regi
     const PAST: f64 = 0.05;
     // Less of it than this (square mm) is a corner, not a side.
     const CORNER: f64 = 0.1;
+    // The largest fillet (mm, 1 in) at a wall's foot that is still read as that wall.
+    const FOOT: f64 = 25.4;
     let boolean = |a: &[Region2], b: &[Region2], op| Solidcore.region_boolean(a, b, op, 1e-6).ok();
     let kept = |(body, floor, region): &(String, f64, Region2)| -> Option<Finding> {
         let b = st.body(body)?;
@@ -382,7 +384,9 @@ fn open_ends_kept(st: &ModelState, frame: &Frame, cut_into: &[(String, f64, Regi
         }
         let up = CLOSED_IN_ABOVE.max(section_clearance(b));
         let walls = section_clear(frame, b, &[floor + up, floor + 3.0 * up, floor + 10.0 * up]).ok()?;
-        let walls = if walls.is_empty() { walls } else { offset_regions(&Solidcore, &walls, 4.0 * PAST).ok()? };
+        // This far up, a fillet at a wall's foot has already drawn back from the floor.
+        let drawn_back = (2.0 * FOOT * up).sqrt().max(4.0 * PAST);
+        let walls = if walls.is_empty() { walls } else { offset_regions(&Solidcore, &walls, drawn_back).ok()? };
         let past = if walls.is_empty() { band } else { boolean(&band, &walls, BoolOp::Cut)? };
         let side = past.iter().find(|r| region_area(r) > CORNER)?;
         let at = side.outer.segs.first().map(solidcraft_math::Seg2Geom::start)?;
