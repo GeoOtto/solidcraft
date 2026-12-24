@@ -145,9 +145,11 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet)
     let Some(size) = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside")) else { return Vec::new() };
     let Some(cand) = size.candidates.first() else { return Vec::new() };
     let round = radius_of(cand);
+    // Measured between faces a person picked, it is for those and no other of its size.
+    let picked = |c: &PrintCandidate| !size.by_hand || std::ptr::eq(c, cand);
     // Every round of that size: the callout's is told by where it stands.
     let alike: Vec<&PrintCandidate> =
-        size.candidates.iter().filter(|c| round.zip(radius_of(c)).is_some_and(|(a, b)| (a - b).abs() <= SAME_MM)).collect();
+        size.candidates.iter().filter(|c| picked(c)).filter(|c| round.zip(radius_of(c)).is_some_and(|(a, b)| (a - b).abs() <= SAME_MM)).collect();
     let sheet = match round {
         Some(radius) => match round_sheet(rims, &alike, radius, sheet) {
             Some(sheet) => sheet,
@@ -164,7 +166,11 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet)
             (_, "bolt_circle") => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
                 // The same size elsewhere on the part is told apart by where the callout stands.
-                let same = size.candidates.iter().filter(|c| LINEAR.contains(&c.what.as_str()) && (c.size - cand.size).abs() <= SAME_MM);
+                let same = size
+                    .candidates
+                    .iter()
+                    .filter(|c| picked(c))
+                    .filter(|c| LINEAR.contains(&c.what.as_str()) && (c.size - cand.size).abs() <= SAME_MM);
                 let mut spans: Vec<Span> = Vec::new();
                 for c in same {
                     if c.what == "distance" { flat_spans(st, c, &sheet, &mut spans) } else { position_spans(st, rims, c, &sheet, &mut spans) }

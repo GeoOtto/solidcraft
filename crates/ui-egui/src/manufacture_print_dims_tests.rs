@@ -216,6 +216,14 @@ fn a_callout_shows_only_while_nothing_stands_in_front_of_what_it_measures() {
     assert_eq!(sees(&mut h.app, -1.2, vec![bottom.clone()]).1, 1);
     h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [90, 90, 0]})).unwrap();
     assert_eq!(sees(&mut h.app, -1.2, vec![bottom.clone()]), (true, 0), "a changed design is looked at again");
+    // Two views side by side each keep their own.
+    SIGHT.with(|k| k.borrow_mut().clear());
+    let beside = Rect::from_min_size(pos2(800.0, 0.0), vec2(800.0, 600.0));
+    let proj = Proj { cam: h.app.cam, vp: h.app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+    for t in [tile, beside, tile, beside] {
+        Sight::of(&h.app, &proj, t, &[]).keep();
+    }
+    assert_eq!(SIGHT.with(|k| k.borrow().len()), 2);
     h.app.cam.pitch = 0.1;
     assert_eq!(sees(&mut h.app, 1.1, vec![top, bottom]), (false, 0), "both ends of a length have to show");
 }

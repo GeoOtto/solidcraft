@@ -648,13 +648,18 @@ fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_p
     let (r, d) = print_look::readable(r, d);
     let centre = start + (below_end - start) * 0.5;
     print_look::text(painter, &galley, centre, r, d, ink, 1.0);
+    let mut reach = galley.size().x;
     if let Some(other) = &dim.other {
         let galley_other = painter.layout_no_wrap(other.clone(), font, ink);
         let under = (galley.size().y + galley_other.size().y) * 0.5;
         print_look::text(painter, &galley_other, centre + d * under, r, d, ink, 1.0);
+        reach = reach.max(galley_other.size().x);
         let foot = d * galley_other.size().y;
         if d.dot(below - start) > 0.0 { (below, below_end) = (below + foot, below_end + foot) } else { (start, end) = (start + foot, end + foot) }
     }
+    // Out to the ends of its longest line, which may be wider than its box on the print.
+    let more = (end - start).normalized() * ((reach * scale - box_size.x) * 0.5).max(0.0);
+    (start, below, end, below_end) = (start - more, below - more, end + more, below_end + more);
     let taken = [below, below_end, end, start];
     let width = (line_high * 0.09).clamp(0.9, 1.6);
     for l in &p.lines {
@@ -732,7 +737,8 @@ impl Sight {
         SIGHT.with(|s| {
             let mut s = s.borrow_mut();
             // A view that is gone, or was another size.
-            s.retain(|k| !k.tile.intersects(self.tile));
+            // Views side by side share an edge.
+            s.retain(|k| !k.tile.shrink(1.0).intersects(self.tile));
             s.truncate(MAX_TILES);
             s.push(self);
         });

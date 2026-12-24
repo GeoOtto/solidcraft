@@ -1167,6 +1167,22 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     let tips: Vec<[[f64; 3]; 2]> = serde_json::from_value(up[0]["arrows"].clone()).unwrap();
     let (a, b) = (tips[0][0][1], tips[1][0][1]);
     assert!(a.min(b).abs() < 1e-6 && (a.max(b) - 20.0).abs() < 1e-6 && (tips[0][0][0] - tips[1][0][0]).abs() < 1e-6, "{tips:?}");
+    // Measured by a person off the step's two ends, it is on the step, wherever its callout stands.
+    let (name, ends) = {
+        let st = s.world_state().unwrap();
+        let b = &st.bodies[0];
+        let end = |x: f64| {
+            let at = |k: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *k), Some(solidcraft_kernel::FaceSurface::Plane { origin, normal, .. }) if { let n: solidcraft_kernel::api::record::Vec3 = normal.into(); n.x > 0.999 && (origin.x - x).abs() < 1e-6 });
+            (0..b.body.face_count()).find(at).unwrap()
+        };
+        (b.name.clone(), [end(40.0), end(60.0)])
+    };
+    let row = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(".787")).unwrap().number;
+    run(&mut s, "print.measure_faces", json!({"plane": plane, "row": row, "faces": ends.map(|k| json!({"body": name, "index": k}))}));
+    let step = places(&mut s, ".787");
+    let tips: Vec<[[f64; 3]; 2]> = serde_json::from_value(step[0]["arrows"].clone()).unwrap();
+    let (a, b) = (tips[0][0][0], tips[1][0][0]);
+    assert!((a.min(b) - 40.0).abs() < 1e-6 && (a.max(b) - 60.0).abs() < 1e-6, "{tips:?}");
 
     let laid = s.doc.manufacture.prints[0].laid.iter().find(|v| v.side == "top").unwrap();
     let texts = laid.texts.as_ref().unwrap();
