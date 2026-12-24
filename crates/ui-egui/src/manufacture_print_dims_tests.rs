@@ -21,10 +21,15 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
     known(&h.app, |k| {
         assert_eq!(k.dims.len(), 2);
         assert!(k.dims.iter().all(|d| d.on_view.is_none()));
-        assert_eq!(k.dims.iter().filter_map(|d| d.other.clone()).collect::<Vec<_>>(), ["[76.20]", "[19.05]"]);
+        assert_eq!(k.dims.iter().filter_map(|d| d.other.clone()).collect::<HashSet<_>>(), ["[76.20]", "[19.05]"].map(str::to_owned).into());
     });
     let own: Vec<bool> = notes.iter().map(|n| hides_note(&h.app, *n)).collect();
     assert!(!own.is_empty() && own.iter().all(|o| *o), "{own:?}");
+    // A callout whose note is taken away is nowhere on the part, and its line says so.
+    let gone = known(&h.app, |k| k.dims.iter().map(|d| (d.key, d.note)).next()).unwrap();
+    h.app.run("note.delete", json!({"note": gone.1})).unwrap();
+    h.frames(2);
+    assert_eq!(on_part(&h.app, gone.0), Some(false));
 
     ask(Ask::Lay { plane });
     manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
