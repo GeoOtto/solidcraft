@@ -4148,18 +4148,22 @@ pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(Strin
             tr!("ui.cam_op_fit_in_pockets", line = &line, count = &count.to_string(), all = &fit.pockets.to_string()).to_string()
         }
     };
+    // Read off the picks: shown to .0001 in or .001 mm, not to the last digit of the arithmetic.
+    let scale = expr::unit_info(length_input::unit(doc)).map_or(1.0, |(_, scale)| scale);
+    let places = if length_input::unit(doc) == "in" { 1e4 } else { 1e3 };
+    let read = |mm: f64| len((mm / scale * places).round() / places * scale);
     if let Some((count, width)) = fit.shut {
-        out.push((of(tr!("ui.cam_op_fit_shut", needs = &needs, width = &len(width)).to_string(), count), ui_kit::StatusTone::Warning));
+        out.push((of(tr!("ui.cam_op_fit_shut", needs = &needs, width = &read(width)).to_string(), count), ui_kit::StatusTone::Warning));
     }
     if let Some((count, width)) = fit.necked {
-        out.push((of(tr!("ui.cam_op_fit_neck", needs = &needs, width = &len(width)).to_string(), count), ui_kit::StatusTone::Warning));
+        out.push((of(tr!("ui.cam_op_fit_neck", needs = &needs, width = &read(width)).to_string(), count), ui_kit::StatusTone::Warning));
     }
     let corners = match (fit.tight, fit.sharp) {
         (None, 0) => return out,
         (None, sharp) => tr!("ui.cam_op_fit_sharp", count = &sharp.to_string()),
-        (Some((tight, radius)), 0) => tr!("ui.cam_op_fit_tight", count = &tight.to_string(), radius = &len(radius)),
+        (Some((tight, radius)), 0) => tr!("ui.cam_op_fit_tight", count = &tight.to_string(), radius = &read(radius)),
         (Some((tight, radius)), sharp) => {
-            tr!("ui.cam_op_fit_tight_and_sharp", count = &tight.to_string(), radius = &len(radius), sharp = &sharp.to_string())
+            tr!("ui.cam_op_fit_tight_and_sharp", count = &tight.to_string(), radius = &read(radius), sharp = &sharp.to_string())
         }
     };
     out.push((of(corners.to_string(), fit.cornered), ui_kit::StatusTone::Dim));
