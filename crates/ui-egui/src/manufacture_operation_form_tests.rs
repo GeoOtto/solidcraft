@@ -3976,11 +3976,12 @@ fn narrow_panel_evidence() {
                 }
                 solidcraft_ui_registry::clear_handles();
                 let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64 * 0.1), focused: true, events, ..Default::default() };
-                let out = ctx.run_ui(input, |ui| {
+                let mut out = ctx.run_ui(input, |ui| {
                     ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().form_fill);
                     form_content(&mut app, ui);
                 });
                 crate::ui_kit::test_textures_update(&mut textures, &out.textures_delta);
+                out.textures_delta.clear();
                 if step == 5 {
                     let shot = crate::ui_kit::test_raster(&ctx, out.shapes, out.pixels_per_point, screen, &textures);
                     shot.save(dir.join(format!("{kind:?}-{width}.png"))).unwrap();
