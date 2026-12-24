@@ -33,10 +33,13 @@ pub(crate) struct Live {
     /// Why the form as it is now could not be made (its `seen` text, the reason): not tried again
     /// until the form or the design changes.
     failed: Option<(String, String)>,
-    /// The `seen` text a toolpath made already was last looked for, and how many had been made
-    /// then: looked for again only when one of those changes, since each look reads the vises'
-    /// model files.
-    looked: Option<(String, u64)>,
+    /// The `seen` text a toolpath made already was last looked for, how many had been made then,
+    /// and how often the fixture files had changed: looked for again only when one of those does.
+    looked: Option<(String, u64, u64)>,
+    /// How often the fixture files had changed as last seen.
+    files: u64,
+    /// Why nothing is made for now: the fixture folder can't be reached, or a file in it is gone.
+    away: Option<String>,
     /// How much longer the form waits for its heights: nothing is made before.
     pub(crate) wait: Option<std::time::Duration>,
 }
@@ -83,6 +86,11 @@ impl Live {
             }
             let items = vec![why.clone()];
             return Some(Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), items, bad: true, busy: false });
+        }
+        if let Some(line) = &self.away
+            && !self.shown.as_ref().is_some_and(|(_, current)| *current)
+        {
+            return Some(Checks { line: line.clone(), ..Checks::default() });
         }
         let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
         // The same words at several places are one line, with how many.
@@ -175,6 +183,13 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
             live.job = None;
         }
     }
+    // A vise's model file changed: the toolpath shown was made round the old one.
+    let files = solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_changed();
+    if std::mem::replace(&mut live.files, files) != files
+        && let Some((_, current)) = &mut live.shown
+    {
+        *current = false;
+    }
     let Some((seen, setup, op, since)) = live.seen.clone() else { return };
     if live.shown.as_ref().is_some_and(|(_, current)| *current) || live.job.is_some() {
         return;
@@ -192,7 +207,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     // Made already (or saved unchanged): shown without making it again. Looked for once, and
     // again when another toolpath has been made: a form open on the operation a Generate is at
     // waits here for minutes, on every repaint.
-    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made());
+    let look = (seen.clone(), solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made(), files);
     if live.looked.as_ref() != Some(&look) {
         #[cfg(test)]
         LOOKS.with(|n| n.set(n.get() + 1));
@@ -206,6 +221,11 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     // Its heights are on their way: made now, it would be made again when they are in.
     if let Some(left) = live.wait {
         ctx.request_repaint_after(left);
+        return;
+    }
+    // With the fixture folder out of reach, or not read yet, it would be made round no vise.
+    live.away = crate::manufacture_fixture_read::away_line(&app.session);
+    if !solidcraft_engine::cmd::manufacture_fixture_files::fixture_files_ready(&app.session) {
         return;
     }
     // A Generate in hand goes first.
