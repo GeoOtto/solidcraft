@@ -1,0 +1,377 @@
+//! The one-page operation form's own pieces (George, 2026-12-23, "everything on one page"): the
+//! operation types as pictures in groups, the header, surface speed and chip load beside the
+//! speed and feed, boxes side by side, and boxes beside the picture of the cut. The rows
+//! themselves, their defaults and what is saved stay in `manufacture_operation_form`.
+
+use egui::Rect;
+use solidcraft_cam_library::linked::{Edited, Linked, per_rev_kind, relink};
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::expr::Kind as ValueKind;
+use solidcraft_engine::doc::manufacture::model::ToolKind;
+
+use crate::length_input;
+use crate::manufacture_cut_figure::{self as figure, Cut, CutDim, Scene};
+use crate::manufacture_operation_form::{OperationForm, SpeedBox, StrategyChoice, tip, trim_number};
+use crate::manufacture_page as page;
+pub(crate) use crate::manufacture_page::{pair, picture_choice, section, section_with_tip, watch};
+use crate::manufacture_shop_feeds::ShopField;
+use crate::ui_kit;
+
+/// Whether the form shows the operation types instead of its boxes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Choosing {
+    #[default]
+    No,
+    /// A new operation that has no type yet: nothing to save or draw a toolpath for.
+    First,
+    /// Change type was pressed; the form's boxes are kept.
+    Change,
+}
+
+/// The picker's groups, in the order a job is usually programmed.
+fn groups() -> [(&'static str, &'static str, &'static [StrategyChoice]); 4] {
+    use StrategyChoice as S;
+    [
+        ("2d", tr!("ui.cam_op_group_2d"), &[S::Face, S::Adaptive, S::Pocket, S::Contour, S::Slot, S::Chamfer, S::Trace, S::Engrave]),
+        ("holes", tr!("ui.cam_op_group_holes"), &[S::Drill, S::Bore, S::ThreadMill]),
+        ("3d", tr!("ui.cam_op_group_3d"), &[S::Adaptive3d, S::Parallel, S::SteepShallow]),
+        ("check", tr!("ui.cam_op_group_check"), &[S::Probe]),
+    ]
+}
+
+/// One line saying what a type does, with the other names it goes by: the find box looks here too.
+fn about(s: StrategyChoice) -> &'static str {
+    match s {
+        StrategyChoice::Face => tr!("ui.cam_op_about_face"),
+        StrategyChoice::Adaptive => tr!("ui.cam_op_about_adaptive"),
+        StrategyChoice::Pocket => tr!("ui.cam_op_about_pocket"),
+        StrategyChoice::Contour => tr!("ui.cam_op_about_contour"),
+        StrategyChoice::Slot => tr!("ui.cam_op_about_slot"),
+        StrategyChoice::Chamfer => tr!("ui.cam_op_about_chamfer"),
+        StrategyChoice::Trace => tr!("ui.cam_op_about_trace"),
+        StrategyChoice::Engrave => tr!("ui.cam_op_about_engrave"),
+        StrategyChoice::Drill => tr!("ui.cam_op_about_drill"),
+        StrategyChoice::Bore => tr!("ui.cam_op_about_bore"),
+        StrategyChoice::ThreadMill => tr!("ui.cam_op_about_thread_mill"),
+        StrategyChoice::Adaptive3d => tr!("ui.cam_op_about_adaptive3d"),
+        StrategyChoice::Parallel => tr!("ui.cam_op_about_parallel"),
+        StrategyChoice::SteepShallow => tr!("ui.cam_op_about_steep_shallow"),
+        StrategyChoice::Probe => tr!("ui.cam_op_about_probe"),
+    }
+}
+
+/// The picture of a type, as the program tree and the ribbon show it.
+pub(crate) fn picture(s: StrategyChoice) -> &'static str {
+    match s {
+        StrategyChoice::Probe => "cam_probe",
+        StrategyChoice::Engrave => "cam_engrave",
+        s => crate::manufacture_window::strategy_icon(s.model_word().unwrap_or("")),
+    }
+}
+
+/// Whether the words typed in the find box are in the type's name or its line.
+pub(crate) fn finds(s: StrategyChoice, find: &str) -> bool {
+    let words = format!("{} {}", s.label(), about(s)).to_lowercase();
+    find.to_lowercase().split_whitespace().all(|w| words.contains(w))
+}
+
+/// The operation types as pictures in groups; the one pressed. `now` is lit.
+pub(crate) fn pick_type(ui: &mut egui::Ui, now: Option<StrategyChoice>, find: &mut String) -> Option<StrategyChoice> {
+    let mut pressed = None;
+    ui_kit::search_field(ui, egui::Id::unique("cam_op_find"), find, tr!("ui.cam_op_find_hint"));
+    let mut any = false;
+    for (key, heading, types) in groups() {
+        let shown: Vec<StrategyChoice> = types.iter().copied().filter(|s| finds(*s, find)).collect();
+        if shown.is_empty() {
+            continue;
+        }
+        any = true;
+        section(ui, heading);
+        let list: Vec<page::Tile<'_>> = shown
+            .iter()
+            .map(|s| page::Tile {
+                icon: picture(*s),
+                label: s.label(),
+                about: about(*s),
+                on: now == Some(*s),
+                target: format!("cam:op-type:{}", picture(*s)),
+            })
+            .collect();
+        if let Some(s) = page::tiles(ui, key, 6, &list).and_then(|i| shown.get(i)) {
+            pressed = Some(*s);
+        }
+    }
+    if !any {
+        ui_kit::status_line(ui, tr!("ui.cam_op_find_none"), ui_kit::StatusTone::Dim);
+    }
+    pressed
+}
+
+/// The form's head: the operation's picture, its name to type over, its type and Change type.
+/// True when that was pressed.
+pub(crate) fn header(ui: &mut egui::Ui, form: &mut OperationForm) -> bool {
+    page::head(ui, picture(form.strategy), |ui| {
+        let help = tr!("ui.cam_op_tip_name");
+        ui_kit::named_control(ui, tr!("ui.cam_op_name"), |ui| {
+            ui.spacing_mut().text_edit_width = ui.available_width();
+            ui_kit::text_field_tip(ui, &mut form.name, tr!("ui.cam_op_name_hint"), help)
+        });
+        page::head_line(ui, form.strategy.label(), tr!("ui.cam_op_change_type"), "swap", tr!("ui.cam_op_tip_change_type"), "cam:op-change-type")
+    })
+}
+
+/// The boxes `add` draws beside the picture of the cut they size.
+pub(crate) fn beside_picture<R>(
+    ui: &mut egui::Ui,
+    form: &mut OperationForm,
+    doc: &Document,
+    add: impl FnOnce(&mut egui::Ui, &mut OperationForm, &mut Option<CutDim>) -> R,
+) -> R {
+    page::beside_picture(ui, form, "cam:op-picture", add, |ui, form, pic, hot| paint(ui, form, doc, pic, hot))
+}
+
+fn scene(form: &OperationForm) -> Scene {
+    match form.strategy {
+        StrategyChoice::Drill => Scene::Hole,
+        StrategyChoice::Face => Scene::Face,
+        StrategyChoice::Contour if form.side == 0 => Scene::Wall,
+        StrategyChoice::Contour if form.side == 1 => Scene::Pocket,
+        StrategyChoice::Bore if !form.internal => Scene::Wall,
+        StrategyChoice::Trace => Scene::Wall,
+        s if s.is_3d() => Scene::Surface,
+        _ => Scene::Pocket,
+    }
+}
+
+fn paint(ui: &egui::Ui, form: &OperationForm, doc: &Document, pic: Rect, hot: Option<CutDim>) {
+    let mm = |text: &str| length_input::eval(doc, text, ValueKind::Length).ok();
+    let levels = match (mm(&form.top), mm(&form.bottom), mm(&form.stepdown)) {
+        (Some(top), Some(bottom), Some(down)) if top > bottom && down > 0.0 => ((top - bottom) / down - 1e-6).ceil().clamp(1.0, 50.0) as usize,
+        _ => 1,
+    };
+    let drill = form.strategy == StrategyChoice::Drill;
+    let text = |d: CutDim| -> String {
+        match d {
+            // A drill's top and bottom are each hole's own.
+            CutDim::Top | CutDim::Bottom if drill => "",
+            CutDim::Top => form.top.trim(),
+            CutDim::Bottom => form.bottom.trim(),
+            CutDim::Stepdown => form.stepdown.trim(),
+            CutDim::Stepover => form.spacing_text(),
+            CutDim::WallStock => form.radial_stock.trim(),
+            CutDim::FloorStock => form.axial_stock.trim(),
+            CutDim::FeedHeight => form.drill_feed_height.trim(),
+            CutDim::Peck => form.peck.trim(),
+            CutDim::Through => form.break_through.trim(),
+        }
+        .to_string()
+    };
+    let ball = doc.manufacture.tool(&form.tool).is_some_and(|t| t.diameter > 0.0 && t.corner_radius >= t.diameter * 0.499);
+    let cut =
+        Cut { scene: scene(form), ball, levels, text: &text, top_word: tr!("ui.cam_op_figure_top"), bottom_word: tr!("ui.cam_op_figure_bottom") };
+    figure::paint(ui.painter(), pic, &cut, hot);
+}
+
+/// Surface speed and chip load as shown beside the speed and feed they go with. Only the speed
+/// (rpm) and feed are saved; these are worked out from them, and typing one works out the other
+/// way (George, 2026-12-06).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SpeedLinks {
+    pub(crate) surface: String,
+    pub(crate) chip: String,
+    /// The speed and tool `surface` was last worked out for, and the speed, feed and tool `chip` was.
+    surface_for: Option<(String, ToolSize)>,
+    chip_for: Option<(String, String, ToolSize)>,
+    /// The chip load was typed last (mm a tooth or a turn): the feed keeps to it when the speed
+    /// changes, until a feed is typed.
+    held: Option<f64>,
+}
+
+/// What of a tool its speeds go by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ToolSize {
+    diameter: f64,
+    flutes: u32,
+    per_rev: bool,
+    tap: bool,
+}
+
+/// The tool's size for the linked boxes; `None` with no tool or no diameter.
+pub(crate) fn tool_size(doc: &Document, form: &OperationForm) -> Option<ToolSize> {
+    let tool = doc.manufacture.tool(&form.tool).filter(|t| t.diameter.is_finite() && t.diameter > 0.0)?;
+    Some(ToolSize { diameter: tool.diameter, flutes: tool.flutes, per_rev: per_rev_kind(tool.kind), tap: tool.kind == ToolKind::Tap })
+}
+
+impl SpeedLinks {
+    /// mm for each shown length unit and m/min for each shown surface speed unit.
+    fn scales(doc: &Document) -> (f64, f64) {
+        if length_input::unit(doc) == "in" { (25.4, 0.3048) } else { (1.0, 1.0) }
+    }
+}
+
+fn number(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn linked(form: &OperationForm, doc: &Document, size: ToolSize) -> Linked {
+    let rpm = form.typed_rpm(doc);
+    let feed = form.feed_value(doc).filter(|v| v.is_finite() && *v > 0.0);
+    relink(Linked { rpm, feed, ..Linked::default() }, Edited::Feed, size.diameter, size.flutes)
+}
+
+/// Work surface speed and chip load out again where the speed, feed or tool changed, keeping the
+/// feed to a typed chip load when the speed moved.
+pub(crate) fn link_speeds(doc: &Document, form: &mut OperationForm) {
+    let Some(size) = tool_size(doc, form) else {
+        form.links = SpeedLinks::default();
+        return;
+    };
+    let (len, surf) = SpeedLinks::scales(doc);
+    // The feed typed over (or put back to the shop's), or another tool: the chip load follows.
+    if let Some((_, feed, at)) = &form.links.chip_for
+        && (feed != form.feed_text() || *at != size)
+    {
+        form.links.held = None;
+    }
+    if let Some(load) = form.links.held
+        && form.links.chip_for.as_ref().is_some_and(|(rpm, ..)| *rpm != form.spindle_rpm)
+        && let Some(feed) = feed_for(load, form.typed_rpm(doc), size)
+    {
+        form.put_feed(doc, feed);
+        form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
+    }
+    let v = linked(form, doc, size);
+    let surface_for = Some((form.spindle_rpm.clone(), size));
+    if form.links.surface_for != surface_for {
+        form.links.surface = v.surface_speed.map(|s| trim_number((s / surf).round())).unwrap_or_default();
+        form.links.surface_for = surface_for;
+    }
+    let chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
+    if form.links.chip_for != chip_for {
+        let load = if size.per_rev { v.feed_per_rev } else { v.feed_per_tooth };
+        form.links.chip = load.map(|l| trim_number(((l / len) * 1e4).round() / 1e4)).unwrap_or_default();
+        form.links.chip_for = chip_for;
+    }
+}
+
+/// The feed (mm/min) that takes `load` (mm a tooth, or a turn) at `rpm`.
+fn feed_for(load: f64, rpm: Option<f64>, size: ToolSize) -> Option<f64> {
+    let at = Linked { rpm, feed_per_tooth: Some(load), feed_per_rev: Some(load), ..Linked::default() };
+    let edited = if size.per_rev { Edited::FeedPerRev } else { Edited::FeedPerTooth };
+    relink(at, edited, size.diameter, size.flutes).feed
+}
+
+/// The surface speed box was typed in: the speed follows it.
+fn take_surface(doc: &Document, form: &mut OperationForm, size: ToolSize) {
+    let (_, surf) = SpeedLinks::scales(doc);
+    let Some(speed) = number(&form.links.surface) else { return };
+    let v = relink(Linked { surface_speed: Some(speed * surf), ..Linked::default() }, Edited::SurfaceSpeed, size.diameter, size.flutes);
+    if let Some(rpm) = v.rpm {
+        form.put_speed(doc, SpeedBox::Rpm, rpm);
+        // The box being typed in keeps its words.
+        form.links.surface_for = Some((form.spindle_rpm.clone(), size));
+    }
+}
+
+/// The chip load box was typed in: the feed follows it.
+fn take_chip(doc: &Document, form: &mut OperationForm, size: ToolSize) {
+    let (len, _) = SpeedLinks::scales(doc);
+    let Some(load) = number(&form.links.chip).map(|v| v * len) else { return };
+    if let Some(feed) = feed_for(load, form.typed_rpm(doc), size) {
+        form.put_feed(doc, feed);
+        form.links.held = Some(load);
+        form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
+    }
+}
+
+/// The surface speed box: SFM, or m/min in a metric design.
+pub(crate) fn surface_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let label = if length_input::unit(doc) == "in" { tr!("ui.cam_op_surface_sfm") } else { tr!("ui.cam_op_surface_m_min") };
+    let Some(size) = tool_size(doc, form) else {
+        ui_kit::value_row(ui, label, tr!("ui.cam_feeds_unavailable"));
+        return;
+    };
+    let before = form.links.surface.clone();
+    tip(ui, tr!("ui.cam_op_tip_surface"), |ui| ui_kit::expr_row_positive(ui, label, &mut form.links.surface));
+    if form.links.surface != before {
+        take_surface(doc, form, size);
+    }
+}
+
+/// The chip load box: a tooth for mills, a turn for drills and the like. A tap's is its pitch.
+pub(crate) fn chip_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let size = tool_size(doc, form);
+    let per_rev = size.is_some_and(|s| s.per_rev);
+    let label = match (length_input::unit(doc) == "in", per_rev) {
+        (true, false) => tr!("ui.cam_op_chip_ipt"),
+        (true, true) => tr!("ui.cam_op_chip_ipr"),
+        (false, false) => tr!("ui.cam_op_chip_mm_tooth"),
+        (false, true) => tr!("ui.cam_op_chip_mm_rev"),
+    };
+    let help = if per_rev { tr!("ui.cam_op_tip_chip_rev") } else { tr!("ui.cam_op_tip_chip_tooth") };
+    let Some(size) = size.filter(|s| s.per_rev || s.flutes > 0) else {
+        ui_kit::value_row(ui, label, tr!("ui.cam_feeds_unavailable"));
+        return;
+    };
+    if size.tap {
+        tip(ui, help, |ui| ui_kit::value_row(ui, label, &form.links.chip));
+        return;
+    }
+    let before = form.links.chip.clone();
+    tip(ui, help, |ui| ui_kit::expr_row_positive(ui, label, &mut form.links.chip));
+    if form.links.chip != before {
+        take_chip(doc, form, size);
+    }
+}
+
+/// What works itself out on the page, and what from: the boxes nobody typed in, by where their
+/// numbers come from (George, 2026-12-23: "as much as is possible should be controlled by
+/// parameters"). The shop's table marks its own boxes.
+pub(crate) fn follows(doc: &Document, form: &OperationForm) -> String {
+    let own = |text: &str, filled: &Option<String>| !text.trim().is_empty() && filled.as_deref() == Some(text);
+    let tooled = |i: usize, field: ShopField| own(form.shop_text(field), &form.shop_filled[i]) && form.shop_value(doc, field).is_none();
+    let contour = form.strategy == StrategyChoice::Contour;
+    let spacing = if matches!(form.strategy, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d) {
+        tr!("ui.cam_op_optimal_load")
+    } else {
+        tr!("ui.cam_op_stepover")
+    };
+    let model = [
+        (own(&form.top, &form.filled.top), tr!("ui.cam_op_top")),
+        (own(&form.bottom, &form.filled.bottom), tr!("ui.cam_op_bottom")),
+        (contour && own(&form.stepdown, &form.filled.stepdown), tr!("ui.cam_op_stepdown")),
+    ];
+    let tool = [
+        (!contour && !matches!(form.strategy, StrategyChoice::Bore) && tooled(3, ShopField::Stepdown), tr!("ui.cam_op_stepdown")),
+        (form.strategy != StrategyChoice::Slot && tooled(4, ShopField::Stepover), spacing),
+        (form.strategy == StrategyChoice::Bore && own(&form.bore_pitch, &form.filled.bore_pitch), tr!("ui.cam_op_bore_pitch")),
+    ];
+    let names = |rows: &[(bool, &'static str)]| rows.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect::<Vec<_>>().join(", ");
+    let (model, tool) = (names(&model), names(&tool));
+    let mut said = Vec::new();
+    if !model.is_empty() {
+        said.push(tr!("ui.cam_op_follows_model", boxes = &model).to_string());
+    }
+    if !tool.is_empty() {
+        said.push(tr!("ui.cam_op_follows_tool", boxes = &tool).to_string());
+    }
+    said.join(" ")
+}
+
+/// The closed More fold's line: the settings most often looked for in it, with their values.
+pub(crate) fn more_line(form: &OperationForm) -> String {
+    if !form.strategy.has_passes() {
+        return String::new();
+    }
+    let ramp = if form.ramp { form.ramp_angle.trim() } else { tr!("ui.cam_op_shop_off") };
+    page::more_line(&[
+        (tr!("ui.cam_op_lead_radius"), form.lead_radius.trim()),
+        (tr!("ui.cam_op_ramp"), ramp),
+        (tr!("ui.cam_op_retract"), form.retract.trim()),
+        (tr!("ui.cam_op_clearance"), form.clearance.trim()),
+    ])
+}
+
+#[cfg(test)]
+#[path = "manufacture_operation_layout_tests.rs"]
+mod tests;

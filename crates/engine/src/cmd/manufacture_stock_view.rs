@@ -59,7 +59,7 @@ pub fn begin_stock_view(s: &Session, operation: &str) -> Result<StockViewJob, St
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(operation).ok_or_else(|| format!("no operation {operation:?}"))?;
     if mfg.setups[si].operations[oi].suppressed {
-        return Err("the operation is suppressed: it cuts nothing".into());
+        return Err("the toolpath is suppressed: it cuts nothing".into());
     }
     Ok(StockViewJob { session: s.scratch(), operation: operation.to_string() })
 }

@@ -549,6 +549,73 @@ fn row_label_tooltips_override_full_label_text_only_inside_their_scope() {
     }
 }
 
+/// 2026-12-23: a label that drags its value covers the words under it, so no hover explanation
+/// showed on any number box's row, and boxes and check boxes had none at all.
+#[test]
+fn a_row_tooltip_shows_over_its_label_box_and_check_box() {
+    let tip = "What this value controls";
+    let own = "Put the shop's value back";
+    let ctx = crate::test_support::context();
+    ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+    let (mut value, mut marked, mut on) = ("20 mm".to_owned(), "5 mm".to_owned(), false);
+    let mut paint = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 400.0))),
+            time: Some(ctx.cumulative_frame_nr() as f64 / 15.0),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        raw_frame(&ctx, input, |ui| {
+            ui.set_width(280.0);
+            scope(ui, |ui| {
+                with_row_label_tooltip(ui, tip, |ui| expr_row(ui, "Radius", &mut value));
+                with_row_label_tooltip(ui, tip, |ui| checkbox(ui, "Ramp", &mut on));
+                let mark = RowMark { icon: "delete", tip: own, button: true };
+                with_row_label_tooltip(ui, tip, |ui| marked_expr_row(ui, "Depth", &mut marked, "", Some(mark)));
+            });
+        })
+    };
+    for _ in 0..3 {
+        paint(vec![]);
+    }
+    let rect = |name: &str| registry::rect_of(name).unwrap_or_else(|| panic!("{name}"));
+    let label = rect("dialog:label:Radius");
+    let field = rect("dialog:control:Radius").center();
+    let check = registry::rects("dialog:widget:").into_iter().map(|(_, r)| r).find(|r| r.top() > label.bottom()).expect("check box");
+    let places = [
+        ("label", label.center(), tip),
+        ("box", field, tip),
+        ("check box", check.center(), tip),
+        ("a scrubbed label beside a mark", rect("dialog:label:Depth").center(), tip),
+        ("the mark's own", rect("dialog:mark:Depth").center(), own),
+    ];
+    let mut shown = |at: egui::Pos2| {
+        paint(vec![egui::Event::PointerGone]);
+        paint(vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..4 {
+            paint(vec![]);
+        }
+        let output = paint(vec![]);
+        text_shapes(&output).map(|text| text.galley.text().to_owned()).filter(|text| text == tip || text == own).collect::<Vec<_>>()
+    };
+    for (name, at, expected) in places {
+        assert_eq!(shown(at), [expected], "over the {name}");
+    }
+    // Typing in the box: nothing over what is typed.
+    let button = |pressed| egui::Event::PointerButton { pos: field, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    paint(vec![egui::Event::PointerMoved(field), button(true)]);
+    paint(vec![button(false)]);
+    for step in 0..6 {
+        let output = paint(vec![egui::Event::PointerMoved(field + egui::vec2((step % 2) as f32, 0.0))]);
+        assert!(!text_shapes(&output).any(|text| text.galley.text() == tip), "over the box being typed in");
+    }
+    for _ in 0..4 {
+        paint(vec![]);
+    }
+    assert!(!text_shapes(&paint(vec![])).any(|text| text.galley.text() == tip), "over the box being typed in, the pointer still");
+}
+
 #[test]
 fn row_height_and_label_column_are_fixed_for_long_labels_and_expressions() {
     let ctx = crate::test_support::context();
@@ -910,4 +977,109 @@ fn list_row_with_detail_wraps_narrow_and_stays_single_line_when_wide() {
         crate::test_support::text_shapes(&plain).any(|s| s.galley.text() == "Pattern 1 · Feature (3 bodies)" && s.galley.elided),
         "list_row_inked must elide without string-sniffing"
     );
+}
+
+/// A box keeps the cursor and what is typed while lines come and go above it, also when another
+/// row has its label.
+#[test]
+fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
+    let ctx = crate::test_support::context();
+    let mut typed = [String::from("a"), String::from("b"), String::from("c")];
+    let mut name = String::from("OP10");
+    let mut frame = |lines: usize, events: Vec<egui::Event>| {
+        let mut ids = Vec::new();
+        crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+            ids.clear();
+            with_steady_rows(ui, |ui| {
+                for _ in 0..lines {
+                    text(ui, "Generating: 38%", Text::Note("steady_line"));
+                }
+                for (label, value) in ["Stepover", "Stock", "Stock"].into_iter().zip(typed.iter_mut()) {
+                    ids.push(row(ui, label, |ui| ui.add(egui::TextEdit::singleline(value)).id));
+                }
+                // A box with no label beside it, as a form's name.
+                ids.push(named_control(ui, "Name", |ui| ui.add(egui::TextEdit::singleline(&mut name)).id));
+            });
+        });
+        (ids, typed.clone())
+    };
+    let (ids, _) = frame(0, vec![]);
+    assert!(ids[0] != ids[1] && ids[1] != ids[2], "{ids:?}");
+    ctx.memory_mut(|m| m.request_focus(ids[2]));
+    frame(0, vec![]);
+    for lines in [1, 0, 3, 1] {
+        let (now, _) = frame(lines, vec![egui::Event::Text("5".into())]);
+        assert_eq!(now, ids, "with {lines} lines above");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(ids[2]), "with {lines} lines above");
+    }
+    let (_, typed) = frame(0, vec![]);
+    assert_eq!(typed[2].matches('5').count(), 4, "{typed:?}");
+    assert_eq!(&typed[..2], ["a", "b"]);
+}
+
+/// Measured rows moved from under a form's picture to beside it, and back, keep the cursor in the
+/// box being typed in.
+#[test]
+fn measured_rows_keep_the_cursor_when_the_picture_moves() {
+    let ctx = crate::test_support::context();
+    let mut typed = [String::from("a"), String::from("b")];
+    let mut frame = |beside: bool, events: Vec<egui::Event>| {
+        crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+            with_steady_rows(ui, |ui| {
+                let key = ui.scope_id().with("rows");
+                let mut rows = |ui: &mut egui::Ui| {
+                    with_rows_measured(ui, key, |ui| {
+                        for (label, value) in ["Passes", "Pitch"].into_iter().zip(typed.iter_mut()) {
+                            row(ui, label, |ui| field(ui, value));
+                        }
+                    })
+                };
+                if beside {
+                    let area = ui.available_rect_before_wrap().with_min_x(120.0);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(area), rows);
+                } else {
+                    ui.allocate_exact_size(egui::vec2(120.0, 80.0), egui::Sense::hover());
+                    rows(ui);
+                }
+            });
+        });
+        typed.clone()
+    };
+    let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(true, vec![]);
+    frame(true, vec![tab(true), tab(false)]);
+    frame(true, vec![]);
+    let at = ctx.memory(|m| m.focused()).expect("a box has the cursor");
+    for beside in [false, true, true, false] {
+        frame(beside, vec![egui::Event::Text("5".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(at), "picture beside the rows: {beside}");
+    }
+    let typed = frame(true, vec![]);
+    assert_eq!(typed.concat().matches('5').count(), 4, "{typed:?}");
+}
+
+/// Rows inside `with_labels_above` stack the label over a control as wide as the row, so two fit
+/// side by side; outside it nothing changes.
+#[test]
+fn labels_above_give_the_control_the_rows_whole_width() {
+    let ctx = context();
+    let control = |above: bool| {
+        let (mut width, mut top) = (0.0, 0.0);
+        raw_frame(&ctx, egui::RawInput::default(), |ui| {
+            scope(ui, |ui| {
+                ui.set_width(150.0);
+                let start = ui.next_widget_position().y;
+                let mut add = |ui: &mut egui::Ui| {
+                    row(ui, "Spindle (rpm)", |ui| {
+                        (width, top) = (ui.max_rect().width(), ui.max_rect().top() - start);
+                    })
+                };
+                if above { with_labels_above(ui, add) } else { add(ui) }
+            })
+        });
+        (width, top)
+    };
+    let (beside, over) = (control(false), control(true));
+    assert!(over.0 > beside.0 + 20.0 && over.0 >= 149.0, "{beside:?} {over:?}");
+    assert!(beside.1.abs() < 0.5 && over.1 > 10.0, "{beside:?} {over:?}");
 }
