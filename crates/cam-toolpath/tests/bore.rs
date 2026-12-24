@@ -10,7 +10,7 @@ use solidcraft_cam_toolpath::bore_cone::{Cone, DEFAULT_CUSP, SPIRAL_TOLERANCE, c
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
 
 const FEEDS: Feeds =
-    Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
+    Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 , both_ways: false};
 const AT: Vec2 = Vec2 { x: 30.0, y: -12.0 };
 
 fn mill(diameter: f64) -> Tool {

@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam_op_both_ways": "Cut both ways",
+    "ui.cam_op_tip_both_ways": "Open passes are cut back and forth, climb then conventional, so the tool doesn't go back for every pass. The last pass along a wall always climbs. Conventional rubs as the tooth starts its cut, so a lighter load than climb is normal. Off: every pass climbs."
+  },
+  "ar": {
+    "ui.cam_op_both_ways": "القطع في الاتجاهين",
+    "ui.cam_op_tip_both_ways": "تُقطع التمريرات المفتوحة ذهابًا وإيابًا، تسلقيًا ثم تقليديًا، فلا تعود الأداة قبل كل تمريرة. آخر تمريرة بمحاذاة الجدار تكون دائمًا تسلقية. القطع التقليدي يحتك عند بدء دخول السن، لذا من المعتاد استخدام حمل أخف. عند الإيقاف: كل التمريرات تسلقية."
+  },
+  "de": {
+    "ui.cam_op_both_ways": "In beide Richtungen schneiden",
+    "ui.cam_op_tip_both_ways": "Offene Bahnen werden hin und her geschnitten, erst Gleichlauf, dann Gegenlauf, damit das Werkzeug nicht für jede Bahn zurückfährt. Die letzte Bahn an einer Wand läuft immer im Gleichlauf. Im Gegenlauf reibt die Schneide beim Eintritt, eine kleinere Belastung ist daher üblich. Aus: Jede Bahn läuft im Gleichlauf."
+  },
+  "he": {
+    "ui.cam_op_both_ways": "חיתוך בשני הכיוונים",
+    "ui.cam_op_tip_both_ways": "מעברים פתוחים נחתכים הלוך ושוב, מטפס ואז רגיל, כך שהכלי לא חוזר לפני כל מעבר. המעבר האחרון לאורך דופן תמיד מטפס. בחיתוך רגיל השן מתחככת בתחילת הכניסה, ולכן מקובל עומס קל יותר. כבוי: כל המעברים מטפסים."
+  },
+  "ja": {
+    "ui.cam_op_both_ways": "往復で切削",
+    "ui.cam_op_tip_both_ways": "開いたパスをダウンカットとアップカットで交互に往復し、パスごとに戻る動きを減らします。壁に沿う最後のパスは必ずダウンカットです。アップカットは刃の入り始めでこすれるため、負荷を軽くするのが普通です。オフ: すべてのパスがダウンカットです。"
+  },
+  "ko": {
+    "ui.cam_op_both_ways": "왕복 절삭",
+    "ui.cam_op_tip_both_ways": "열린 패스를 하향 절삭과 상향 절삭으로 번갈아 왕복해 패스마다 되돌아가지 않습니다. 벽을 따르는 마지막 패스는 항상 하향 절삭입니다. 상향 절삭은 날이 들어갈 때 문질러지므로 부하를 더 가볍게 하는 것이 보통입니다. 끄면 모든 패스가 하향 절삭입니다."
+  },
+  "vi": {
+    "ui.cam_op_both_ways": "Cắt cả hai chiều",
+    "ui.cam_op_tip_both_ways": "Các đường cắt hở chạy qua lại, cắt thuận rồi cắt nghịch, để dao không phải quay về trước mỗi đường. Đường cuối dọc theo thành luôn cắt thuận. Khi cắt nghịch, răng dao bị cọ lúc bắt đầu vào phôi nên thường dùng tải nhẹ hơn. Tắt: mọi đường đều cắt thuận."
+  },
+  "zh": {
+    "ui.cam_op_both_ways": "双向切削",
+    "ui.cam_op_tip_both_ways": "开放刀路往复切削，顺铣与逆铣交替，刀具不必每刀都返回。沿壁的最后一刀始终为顺铣。逆铣时刀齿切入处会摩擦，因此通常采用较小的负荷。关闭：每一刀都是顺铣。"
+  }
+}

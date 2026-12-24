@@ -37,6 +37,11 @@ pub struct Operation {
     /// down either way.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub speed_up_light_cuts: bool,
+    /// 2D and 3D Adaptive: open passes are cut climb and conventional in turn instead of going
+    /// back to climb every one (George, 2026-12-23: "sometimes i will run them both ways"). A pass
+    /// along a wall still climbs. The load and feed are the climb ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub both_ways: bool,
     /// Hand edits of the generated toolpath, applied in order after every generation
     /// ([`crate::edit`]). Empty: the toolpath is the strategy's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -3768,6 +3768,7 @@ pub(crate) fn unsaved(editing: Option<&str>, tool: &Tool, kind: &OperationKind) 
         compensation: Default::default(),
         feeds_filled: Vec::new(),
         speed_up_light_cuts: true,
+        both_ways: false,
         kind: kind.clone(),
         suppressed: false,
         fixture_avoid: None,

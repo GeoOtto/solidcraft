@@ -1182,8 +1182,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         stop.check()?;
         let mut out =
             LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: false, nothing: false, area: None, quiet: None, missed: None };
-        // Every move in a level's area stands at least half the tolerance off the part, so the last
-        // check, which resolves to a quarter of the tolerance, can prove it.
+        // Every move in a level's area stands at least half the tolerance off the part ([`Job::outline`]), so the last check, which
+        // resolves to a quarter of the tolerance, can prove it.
         // The level's outline is fitted with lines and arcs that may take in up to `slack` past it,
         // so it is worked out for the tool widened by that as well: any point within `slack` of a
         // proved one is still that far off the part. The kernel's fronts refuse some outlines; a
@@ -2052,7 +2052,7 @@ mod tests {
         let tool = flat_tool(10.0);
         let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
         let feeds =
-            Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
+            Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 , both_ways: false};
         let s = Rough3d {
             top: 20.0,
             bottom: 8.0,

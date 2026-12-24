@@ -1460,7 +1460,7 @@ fn the_light_cuts_line_wraps_in_a_narrow_panel() {
 }
 
 #[test]
-fn an_adaptives_light_cuts_speed_up_until_unticked() {
+fn an_adaptives_light_cuts_speed_up_until_unticked_and_both_ways_is_kept() {
     let (mut app, setup) = job();
     run(&mut app, "document.units", json!({"units": "in"}));
     let p = program(&mut app);
@@ -1468,7 +1468,7 @@ fn an_adaptives_light_cuts_speed_up_until_unticked() {
     let floor = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
     for choice in [StrategyChoice::Adaptive, StrategyChoice::Adaptive3d] {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
-        assert!(form.speed_up_light_cuts, "on for a new operation");
+        assert!(form.speed_up_light_cuts && !form.both_ways, "on, and off, for a new operation");
         form.geometry = floor.clone();
         form.bottom = ".5".into();
         form.cutting_feed = "80".into();
@@ -1477,18 +1477,22 @@ fn an_adaptives_light_cuts_speed_up_until_unticked() {
         assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up");
         form.cutting_feed = "80".into();
         form.speed_up_light_cuts = false;
+        form.both_ways = true;
         assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up");
-        assert!(!form.draft(&app.session.doc, &p).unwrap().1.speed_up_light_cuts, "the live toolpath follows the box");
+        let live = form.draft(&app.session.doc, &p).unwrap().1;
+        assert!(!live.speed_up_light_cuts && live.both_ways, "the live toolpath follows the boxes");
         let (id, params) = form.command(&app.session.doc).unwrap();
         let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
         let now = program(&mut app);
         let mut back = OperationForm::edit(&app.session.doc, &now, &op).unwrap();
-        assert!(!back.speed_up_light_cuts, "kept when the operation is opened again");
+        assert!(!back.speed_up_light_cuts && back.both_ways, "kept when the operation is opened again");
         back.speed_up_light_cuts = true;
+        back.both_ways = false;
         let (id, params) = back.command(&app.session.doc).unwrap();
         run(&mut app, id, params);
         let now = program(&mut app);
-        assert!(OperationForm::edit(&app.session.doc, &now, &op).unwrap().speed_up_light_cuts);
+        let back = OperationForm::edit(&app.session.doc, &now, &op).unwrap();
+        assert!(back.speed_up_light_cuts && !back.both_ways);
     }
     let pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
     assert!(!pocket.strategy.speeds_up_light_cuts(), "no such row on a pocket");
