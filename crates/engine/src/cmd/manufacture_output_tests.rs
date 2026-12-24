@@ -1726,7 +1726,7 @@ fn a_tool_on_another_tools_offsets_is_red_in_post_on_the_sheet_and_in_the_progra
         let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
         let red = |lines: Vec<String>| lines.iter().filter(|a| a.contains("H5 and D5 are not T9's own offsets")).count();
         let alerts = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect();
-        let sheet = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(dir.join("a.sheet.json")).unwrap()).unwrap();
+        let sheet = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap()).unwrap();
         (red(alerts), red(sheet.warnings), std::fs::read_to_string(&path).unwrap())
     };
     let (alerts, sheet, text) = post(5);
