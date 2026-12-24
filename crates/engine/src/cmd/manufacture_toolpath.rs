@@ -4086,16 +4086,16 @@ fn surface_toolpath(
     };
     let fixtures = match strategy {
         Some(Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }) => {
-            fixtures_of(s, st, setup, op)
+            fixtures_of(s, st, setup, op, stop)
         }
         _ => None,
     };
     let keep = fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync));
     // The stock the operations before leave, for a finishing operation's rapids.
     let mfg = &s.doc.manufacture;
-    // Hole work reads it for itself ([`holes_over_stock`]).
-    let chain =
-        mfg.find_operation(&op.id).filter(|_| !strategy.is_some_and(starts_over_stock)).and_then(|(si, oi)| Some((si, oi, rest_chain(mfg, si, oi)?)));
+    // Hole work and the 2D operations read it for themselves ([`holes_over_stock`]).
+    let itself = |st: &Strategy| starts_over_stock(st) || super::manufacture_over_stock::links(st).is_some();
+    let chain = mfg.find_operation(&op.id).filter(|_| !strategy.is_some_and(itself)).and_then(|(si, oi)| Some((si, oi, rest_chain(mfg, si, oi)?)));
     let before = match &chain {
         Some((si, oi, chain)) => match stock_before(s, st, chain, *si, *oi, stop) {
             Ok(made) => Ok(made),
