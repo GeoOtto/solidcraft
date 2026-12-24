@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Manufacture setup</title>
+  <path d="M7.75 32.91L32 46.91L32 58.91L7.75 44.91Z" fill="#b8c3cf"/>
+  <path d="M56.25 32.91L32 46.91L32 58.91L56.25 44.91Z" fill="#8e9faf"/>
+  <path d="M32 18.91L56.25 32.91L32 46.91L7.75 32.91Z" fill="#e2e8ef"/>
+  <path d="M32 18.91L56.25 32.91L56.25 44.91L32 58.91L7.75 44.91L7.75 32.91Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M7.75 32.91L32 46.91L56.25 32.91" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 46.91L32 58.91" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 18.91L32 12.91" fill="none" stroke="#ffffff" stroke-width="6.45" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 4.91L36.5 13.91L27.5 13.91Z" fill="#ffffff" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 18.91L32 12.91" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 4.91L36.5 13.91L27.5 13.91Z" fill="#236ead"/>
+  <path d="M32 18.91L38.93 22.91" fill="none" stroke="#ffffff" stroke-width="6.45" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M45.86 26.91L35.81 26.31L40.31 18.51Z" fill="#ffffff" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 18.91L38.93 22.91" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M45.86 26.91L35.81 26.31L40.31 18.51Z" fill="#236ead"/>
+  <path d="M32 18.91L25.07 22.91" fill="none" stroke="#ffffff" stroke-width="6.45" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M18.14 26.91L23.69 18.51L28.19 26.31Z" fill="#ffffff" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 18.91L25.07 22.91" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M18.14 26.91L23.69 18.51L28.19 26.31Z" fill="#236ead"/>
+  <circle cx="32" cy="18.91" r="3.4" fill="#236ead"/>
+</svg>
