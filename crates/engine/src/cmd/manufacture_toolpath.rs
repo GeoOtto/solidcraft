@@ -4545,7 +4545,7 @@ fn make_and_keep(
     let op = &setup.operations[oi];
     // Heights given as references are worked out again now; one that can't be keeps the last
     // absolute heights and becomes a finding.
-    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, setup, op);
+    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, &super::manufacture_heights::measurable(s, setup), op);
     let op = resolved.as_ref().unwrap_or(op);
     // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
     let manual = solidcraft_doc::manufacture::is_manual_nc(op);
@@ -4724,6 +4724,16 @@ fn strategy_toolpath(
                 _ => None,
             };
             let op = lifted.as_ref().map_or(op, |l| &l.op);
+            // Stock given as a body or as an earlier setup's in-process stock: these read their
+            // heights and the area to face from the box around it (go-through rule). The others
+            // need no size of it, and clearing from outside treats such stock as of no known size.
+            let boxed = match strategy {
+                Strategy::Face { .. } | Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Chamfer2d { .. } => {
+                    super::manufacture::stock_as_box(s, setup).map(|b| (Setup { stock: b.stock, ..setup.clone() }, b.note, b.part_box))
+                }
+                _ => None,
+            };
+            let cut_setup = boxed.as_ref().map_or(setup, |(su, _, _)| su);
             let mut raw = match strategy {
                 // Engraving has its own crate: the text's font and the control's engraving cycle.
                 Strategy::Engrave(_) => solidcraft_cam_engrave::toolpath(op).map_err(|e| e.to_string())?,
@@ -4759,17 +4769,36 @@ fn strategy_toolpath(
                     match fixtures {
                         Some((fixtures, notes, bodies)) => {
                             used.extend(bodies);
-                            let mut t =
-                                solidcraft_cam_toolpath::generate_with(&Solidcore, setup, op, need_tool()?, &geometry, None, Some(&fixtures), stop)
-                                    .map_err(|e| e.to_string())?;
+                            let mut t = solidcraft_cam_toolpath::generate_with(
+                                &Solidcore,
+                                cut_setup,
+                                op,
+                                need_tool()?,
+                                &geometry,
+                                None,
+                                Some(&fixtures),
+                                stop,
+                            )
+                            .map_err(|e| e.to_string())?;
                             t.findings.extend(notes);
                             t
                         }
-                        None => solidcraft_cam_toolpath::generate_until(&Solidcore, setup, op, need_tool()?, &geometry, stop)
+                        None => solidcraft_cam_toolpath::generate_until(&Solidcore, cut_setup, op, need_tool()?, &geometry, stop)
                             .map_err(|e| e.to_string())?,
                     }
                 }
             };
+            match boxed {
+                // The part's top standing in for the stock's: red.
+                Some((_, why, true)) => {
+                    raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::HeightUnresolved { height: "stock top".into(), why } })
+                }
+                // Only facing cuts by the box; the others only go over it.
+                Some((_, note, false)) if matches!(strategy, Strategy::Face { .. }) => {
+                    raw.findings.push(Finding { at: [0.0; 3], kind: FindingKind::note(&note, &[]) });
+                }
+                _ => {}
+            }
             if let Some(tool) = tool {
                 raw.findings.extend(floors_not_cut(st, setup, frame, strategy, tool, &raw));
             }
