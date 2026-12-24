@@ -740,6 +740,123 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
     assert!(matches!(tp.findings.as_slice(), [f] if format!("{:?}", f.kind).contains("Control comp isn't offered")), "{:?}", tp.findings);
 }
 
+#[test]
+fn a_chamfer_under_comp_has_a_span_at_each_height_and_a_stepped_one_has_none() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let chamfer = |profile: EdgeProfile| Strategy::Chamfer2d {
+        edges: vec![],
+        width: 1.0,
+        tip_offset: 0.5,
+        profile,
+        cusp: 0.05,
+        past_model: true,
+        leads: None,
+        open_chain: false,
+    };
+    // Two plates, the second 4 mm lower: each picked loop is entered with comp at its own height
+    // (1.5 = width + tip offset below its edge, 90° tool).
+    let geo = Geometry {
+        regions: vec![region(rect(-40.0, -10.0, -10.0, 10.0), vec![]), region(rect(10.0, -10.0, 40.0, 10.0), vec![])],
+        region_tops: vec![0.0, -4.0],
+        top: Some(0.0),
+        ..Default::default()
+    };
+    let tp = generate(&K, &setup(), &comp_op(chamfer(EdgeProfile::Chamfer), Compensation::Wear), &t, &geo).unwrap();
+    assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+    let at: Vec<f64> = span_leads(&tp.moves).iter().map(|s| s.3).collect();
+    assert!(at.len() == 2 && (at[0] + 1.5).abs() < 1e-9 && (at[1] + 5.5).abs() < 1e-9, "{at:?}");
+    // A round cut in steps with a ball: no step's centre is offset the way the control offsets,
+    // so it is cut exactly as Computer cuts it, with one note, under every kind of comp.
+    let mut ball = tool();
+    ball.kind = ToolKind::BallEndMill;
+    ball.diameter = 6.0;
+    ball.corner_radius = 3.0;
+    ball.tip_angle = None;
+    let plain = generate(&K, &setup(), &op(chamfer(EdgeProfile::Radius)), &ball, &geo).unwrap();
+    for c in [Compensation::Wear, Compensation::InverseWear, Compensation::Control] {
+        let tp = generate(&K, &setup(), &comp_op(chamfer(EdgeProfile::Radius), c), &ball, &geo).unwrap();
+        assert_eq!(tp.moves, plain.moves);
+        assert!(tp.control_profile.is_none());
+        assert_eq!(tp.findings.len(), plain.findings.len() + 1, "{:?}", tp.findings);
+        assert!(solidcraft_cam_model::comp_left_off(&tp.findings), "{:?}", tp.findings);
+    }
+}
+
+#[test]
+fn a_compensated_roughing_pass_that_meets_no_stock_is_left_out() {
+    // A 40 square, three passes 4 apart (tool centres 5, 9 and 13 off it), its stock 1 or 5 out:
+    // only the passes the 10 mm tool would touch it on are cut, each whole on its own leads.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], ..Default::default() };
+    let mut s = one_pass_contour(-5.0, 5.0, 8.0, Side::Outside);
+    let Strategy::Contour2d { passes, stepovers, .. } = &mut s else { panic!() };
+    (passes.stepover, *stepovers) = (4.0, 3);
+    for (out, cut) in [(1.0, 1), (5.0, 2)] {
+        let stock = Slab(vec![region(rect(-out, -out, 40.0 + out, 40.0 + out), vec![])]);
+        let tp = generate_with(&K, &setup(), &comp_op(s.clone(), Compensation::Wear), &tool(), &geo, Some(&stock), None, Stop::NEVER).unwrap();
+        assert_eq!(span_leads(&tp.moves).len(), cut, "stock {out} out");
+        let said = format!("{} of 3 roughing passes were left out", 3 - cut);
+        assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with(&said))), "{:?}", tp.findings);
+    }
+}
+
+#[test]
+fn a_contour_with_comp_at_the_control_lifts_between_its_depths() {
+    // Outside a 4 x 2 in block, two depths .25 in apart, a .5 in tool on .3 in leads. As Computer
+    // the tool goes round its lead circle and down; with G41/G42 it must go up to the retract
+    // height and come down again with the compensation off, in one pass or with a finish pass.
+    const INCH: f64 = 25.4;
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 4.0 * INCH, 2.0 * INCH), vec![])], ..Default::default() };
+    let mut t = tool();
+    t.diameter = 0.5 * INCH;
+    for finish in [0, 1] {
+        let mut s = one_pass_contour(-0.5 * INCH, 0.25 * INCH, 0.3 * INCH, Side::Outside);
+        let Strategy::Contour2d { passes, finish_passes, finish_stepover, .. } = &mut s else { panic!() };
+        (*finish_passes, *finish_stepover) = (finish, 0.01 * INCH);
+        let retract = passes.retract_height;
+        let plain = generate(&K, &setup(), &op(s.clone()), &t, &geo).unwrap();
+        let at = |m: &Move, z: f64| !m.kind.is_marker() && (m.to[2] - z * INCH).abs() < 1e-9;
+        let first = plain.moves.iter().position(|m| at(m, -0.25)).unwrap();
+        let second = plain.moves.iter().position(|m| at(m, -0.5)).unwrap();
+        assert!(plain.moves[first..=second].iter().all(|m| m.to[2] <= -0.25 * INCH + 1e-9), "Computer goes round and down");
+        for comp in [Compensation::Wear, Compensation::InverseWear, Compensation::Control] {
+            let tp = generate(&K, &setup(), &comp_op(s.clone(), comp), &t, &geo).unwrap();
+            assert!(tp.findings.is_empty(), "{comp:?}: {:?}", tp.findings);
+            let lifts = lifts_between_spans(&tp.moves);
+            assert_eq!(lifts.len(), 1 + finish as usize, "{comp:?}");
+            assert!(lifts.iter().all(|z| *z >= retract - 1e-9), "{comp:?}: {lifts:?}");
+            // Nothing changes Z while compensation is on.
+            for sp in solidcraft_cam_model::compensation_spans(&tp.moves).unwrap() {
+                let z = tp.moves[sp.lead_in].to[2];
+                assert!(tp.moves[sp.lead_in..=sp.lead_out].iter().all(|m| m.kind.is_marker() || (m.to[2] - z).abs() < 1e-12));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edge_cut_in_steps_takes_no_comp_and_says_so() {
+    // A ball rounds the edge in steps, each at its own offset: as Computer, with one note.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
+    let mut t = tool();
+    (t.kind, t.corner_radius) = (ToolKind::BallEndMill, t.diameter / 2.0);
+    let s = Strategy::Chamfer2d {
+        edges: vec![],
+        width: 1.0,
+        tip_offset: 0.0,
+        leads: None,
+        profile: EdgeProfile::Radius,
+        cusp: 0.1,
+        past_model: true,
+        open_chain: false,
+    };
+    let tp = generate(&K, &setup(), &comp_op(s.clone(), Compensation::Wear), &t, &geo).unwrap();
+    assert_eq!(tp.moves, generate(&K, &setup(), &op(s), &t, &geo).unwrap().moves);
+    assert!(solidcraft_cam_model::comp_left_off(&tp.findings), "{:?}", tp.findings);
+}
+
 // ---- pocket --------------------------------------------------------------------------------
 
 #[test]
