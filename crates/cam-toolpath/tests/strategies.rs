@@ -763,6 +763,7 @@ fn a_chamfer_kept_off_the_part_over_its_edge_is_cut_without_comp_and_says_so() {
         cusp: solidcraft_cam_model::DEFAULT_CHAMFER_CUSP,
         past_model: true,
         leads: None,
+        open_chain: false,
     };
     let own = OwnSection { name: "Part".into(), regions: vec![region(rect(40.0, 0.0, 60.0, 30.0), vec![])], bottom: 0.0, top: 20.0, over: None };
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], own_part: vec![own], top: Some(0.0), ..Default::default() };
