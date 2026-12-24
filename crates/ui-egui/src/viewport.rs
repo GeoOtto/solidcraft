@@ -9687,6 +9687,7 @@ fn highlighted_cow(app: &SolveApp) -> std::borrow::Cow<'_, [Sel]> {
         && crate::joint_handles::began_on(app).is_none()
         && crate::agent_chat::hovered_chip(app).is_empty()
         && !crate::manufacture_inspect::lights(app)
+        && !crate::manufacture_print_rows::lights(app)
     {
         std::borrow::Cow::Borrowed(&app.session.selection)
     } else {
@@ -15605,7 +15606,8 @@ pub(crate) fn note_callouts(app: &SolveApp, painter: &egui::Painter, proj: &Proj
     let t = Tokens::get();
     // The note whose text is edited in place: its box stands where its callout was.
     let editing = crate::model_notes::editing(app);
-    app.session
+    let mut drawn: Vec<DrawnNote> = app
+        .session
         .doc
         .notes
         .iter()
@@ -15616,8 +15618,42 @@ pub(crate) fn note_callouts(app: &SolveApp, painter: &egui::Painter, proj: &Proj
             let text_rect = Rect::from_min_size(anchor + vec2(14.0, -14.0) - vec2(0.0, galley.size().y + 8.0), galley.size() + vec2(12.0, 8.0));
             Some(DrawnNote { id: n.id, anchor, text_rect, text: n.text.clone(), galley })
         })
-        .collect()
+        .collect();
+    spread_notes(&mut drawn);
+    drawn
 }
+
+/// Many notes close together (a print's callouts on one part) would draw their boxes over each
+/// other: each box that would overlap one already placed moves up just past it, its leader still
+/// running to its own anchor. Placed from the lowest anchor up, so they stack upwards as callouts do.
+/// Run every frame, so it is kept cheap (Vera): one pass a box over the boxes placed beside it,
+/// and past [`MAX_SPREAD`] notes the rest stay where they are.
+pub(crate) fn spread_notes(notes: &mut [DrawnNote]) {
+    const GAP: f32 = 2.0;
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    order.sort_by(|a, b| notes[*b].anchor.y.total_cmp(&notes[*a].anchor.y));
+    order.truncate(MAX_SPREAD);
+    let mut placed: Vec<Rect> = Vec::with_capacity(order.len());
+    let mut beside: Vec<Rect> = Vec::with_capacity(order.len());
+    for i in order {
+        let mut rect = notes[i].text_rect;
+        // The boxes it could run into, lowest top first: once it is moved above one, every box
+        // already passed has its top lower still, so one pass is enough.
+        beside.clear();
+        beside.extend(placed.iter().filter(|p| p.min.x - GAP < rect.max.x && p.max.x + GAP > rect.min.x).copied());
+        beside.sort_by(|a, b| b.min.y.total_cmp(&a.min.y));
+        for p in &beside {
+            if p.expand(GAP).intersects(rect) {
+                rect = rect.translate(vec2(0.0, p.min.y - GAP - rect.max.y));
+            }
+        }
+        notes[i].text_rect = rect;
+        placed.push(rect);
+    }
+}
+
+/// The most notes [`spread_notes`] moves apart in a frame.
+pub(crate) const MAX_SPREAD: usize = 400;
 
 pub(crate) fn draw_notes(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if app.session.doc.notes.is_empty() {
