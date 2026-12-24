@@ -1970,6 +1970,97 @@ fn a_contour_takes_roughing_and_finishing_passes_and_reads_them_back() {
     assert!(form.command(&app.session.doc).unwrap_err().contains("two"));
 }
 
+/// Holding tabs: none until ticked, then 4 of .25 x .04 in ramped over (George, 2026-12-06), each
+/// box saved and read back; tabs saved at picked places stay there; unticked, they are gone.
+#[test]
+fn contour_tabs_are_off_until_ticked_and_read_back() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let edges = refs_from_selection(&wcs(&app, &st, &setup), &[edge], Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.geometry = edges;
+    let tabs = |app: &SolveApp, form: &OperationForm| form.command(&app.session.doc).map(|(_, params)| params["kind"]["tabs"].clone());
+    assert!(tabs(&app, &form).unwrap().is_null());
+    form.contour_tabs.on = true;
+    let start = json!({"placement": {"kind": "even", "count": 4}, "width": 6.35, "height": 1.016, "ramp": true});
+    assert_eq!(tabs(&app, &form).unwrap(), start);
+    // Typed over. The tool is 10 mm across, and a box can be typed by it.
+    (form.contour_tabs.count, form.contour_tabs.width, form.contour_tabs.ramp) = ("6".into(), "dia / 2".into(), false);
+    let typed = json!({"placement": {"kind": "even", "count": 6}, "width": 5.0, "height": 1.016, "ramp": false});
+    assert_eq!(tabs(&app, &form).unwrap(), typed);
+    for bad in ["0", "2.5", "101", ""] {
+        let good = std::mem::replace(&mut form.contour_tabs.count, bad.into());
+        assert!(tabs(&app, &form).unwrap_err().contains(tr!("ui.cam_op_tab_count")), "{bad}");
+        form.contour_tabs.count = good;
+    }
+    let good = std::mem::replace(&mut form.contour_tabs.height, "0".into());
+    assert!(tabs(&app, &form).unwrap_err().contains(tr!("ui.cam_op_tab_height")));
+    form.contour_tabs.height = good;
+
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(back.contour_tabs.on);
+    assert_eq!(tabs(&app, &back).unwrap(), typed);
+
+    let picked = json!({"placement": {"kind": "at", "points": [[1.0, 2.0, 0.0]]}, "width": 5.0, "height": 1.016, "ramp": false});
+    let mut kind = back.kind(&app.session.doc).unwrap();
+    kind["tabs"] = picked.clone();
+    run(&mut app, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    let p = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(tabs(&app, &back).unwrap(), picked);
+
+    back.contour_tabs.on = false;
+    let (id, params) = back.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert!(p["setups"][0]["operations"][0]["kind"]["tabs"].is_null());
+    assert!(!OperationForm::edit(&app.session.doc, &p, &op).unwrap().contour_tabs.on);
+}
+
+/// Clicks put the tabs where they land, leave the edges to cut alone, and take a tab out again; a
+/// click at another height over a place is that place. With the last out they are even again.
+#[test]
+fn contour_tabs_stand_where_the_part_is_clicked() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let cut = form.geometry.clone();
+    assert_eq!(cut.len(), 4);
+    form.contour_tabs.on = true;
+    form.pick_into = PickInto::Tabs;
+    let click = |app: &mut SolveApp, form: &mut OperationForm, at: [f64; 3]| {
+        run(app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": 0, "point": at}]}));
+        live_pick(app, form, false);
+        assert!(app.session.selection.is_empty());
+        assert_eq!(form.pick_into, PickInto::Tabs, "until Done");
+        let tabs = form.contour_tabs.tabs(|text| form.eval(&app.session.doc, text, solidcraft_engine::doc::expr::Kind::Length));
+        serde_json::to_value(tabs.unwrap()).unwrap()["placement"].clone()
+    };
+    let at = |points: Value| json!({"kind": "at", "points": points});
+    assert_eq!(click(&mut app, &mut form, [5.0, 0.0, 10.0]), at(json!([[5.0, 0.0, 10.0]])));
+    assert_eq!(click(&mut app, &mut form, [20.0, 0.0, 10.0]), at(json!([[5.0, 0.0, 10.0], [20.0, 0.0, 10.0]])));
+    // Inside the first tab's .25 in, and lower down the wall.
+    assert_eq!(click(&mut app, &mut form, [8.0, 0.0, 1.0]), at(json!([[20.0, 0.0, 10.0]])));
+    let even = json!({"kind": "even", "count": 4});
+    assert_eq!(click(&mut app, &mut form, [20.0, 0.0, 10.0]), even);
+    assert_eq!(form.geometry, cut);
+    // Unticked with a place picked: ticked again, they start evenly spaced, and clicks pick edges.
+    click(&mut app, &mut form, [20.0, 0.0, 10.0]);
+    form.contour_tabs.on = false;
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| crate::manufacture_contour_tabs::draw(ui, &mut form)).textures_delta.clear();
+    assert_eq!(form.pick_into, PickInto::Geometry);
+    form.contour_tabs.on = true;
+    assert_eq!(form.kind(&app.session.doc).unwrap()["tabs"]["placement"], even);
+}
+
 /// Cutter comp at the control (G41/G42): Computer until chosen, saved and read back, and dropped
 /// when the operation turns into one that can't place it.
 #[test]
@@ -3489,7 +3580,8 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
     for kind in kinds {
         app.start("cam.setup.create");
         if let Some(choice) = kind {
-            let form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            form.contour_tabs.on = true;
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
         }
         let ctx = egui::Context::default();
@@ -3652,6 +3744,7 @@ fn narrow_panel_evidence() {
         (StrategyChoice::Drill, tr!("ui.cam_op_break_through")),
         (StrategyChoice::Pocket, tr!("ui.cam_op_stepdown")),
         (StrategyChoice::Face, tr!("ui.cam_op_top")),
+        (StrategyChoice::Contour, tr!("ui.cam_op_tab_width")),
     ] {
         for width in [300.0, 340.0, 368.0, 440.0_f32] {
             let mut form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(
@@ -3659,6 +3752,7 @@ fn narrow_panel_evidence() {
                 &p,
                 Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()),
             );
+            form.contour_tabs.on = true;
             if kind == StrategyChoice::Pocket {
                 // The through hole has no floor: an edge of it is picked.
                 let edges = app.session.world_state().unwrap().body("Part").unwrap().edge_points();
@@ -3670,7 +3764,7 @@ fn narrow_panel_evidence() {
             app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
             let ctx = crate::fonts::test_context();
             ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1300.0));
             let mut textures = Default::default();
             for step in 0..6 {
                 let mut events = Vec::new();
