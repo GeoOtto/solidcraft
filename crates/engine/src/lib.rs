@@ -6160,6 +6160,9 @@ impl Session {
                         if part_may_change && !self.sketch_finish_pending && self.replacements == replacements {
                             self.follow_part_stock(part_before.as_deref());
                         }
+                    } else if spec.id == "sketch.finish" && outermost && !self.sketch_finish_pending && self.replacements == replacements {
+                        // Finishing makes no undo step: the sketch's own changes made theirs.
+                        self.follow_finished_sketch();
                     }
                     if pin {
                         if !display_only

@@ -1874,9 +1874,9 @@ fn a_setup_whose_stock_is_off_has_a_mark_that_opens_the_list() {
     h.app.run("document.units", json!({"units": "in"})).unwrap();
     h.app.run("solid.box", json!({"length": 12, "width": 4, "height": 1, "body_name": "Part"})).unwrap();
     let feature = json!(h.app.session.doc.features.last().unwrap().id);
-    let params = json!({"part_bodies": ["Part"], "stock_fixed": {"size": [12.5, 4.5, 1.25], "top": 0.05}});
+    let params = json!({"part_bodies": ["Part"], "stock_fixed": {"size": [317.5, 114.3, 31.75], "top": 1.27}});
     let setup = h.app.run("cam.setup.create", params).unwrap()["setup"].as_str().unwrap().to_string();
-    let next = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 0.125}})).unwrap();
+    let next = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 3.175}})).unwrap();
     h.app.ui.tab = TAB.into();
     let (mark, below) = (format!("cam:setup-mark:{setup}"), format!("cam:{}", next["setup"].as_str().unwrap()));
     let drawn = |h: &mut Harness| {
@@ -1885,8 +1885,8 @@ fn a_setup_whose_stock_is_off_has_a_mark_that_opens_the_list() {
         (handle_at(&mark), handle_at(&below).expect("the next setup's row"))
     };
     let (none, was) = drawn(&mut h);
-    assert_eq!(none, None, "nothing is off yet");
-    h.app.run("timeline.edit", json!({"feature": feature, "set": {"length": 15}})).unwrap();
+    assert_eq!(none, None, "nothing is off yet: {:?}", setup_warnings(&h.app, &h.ctx));
+    h.app.run("timeline.edit", json!({"feature": feature, "set": {"length": 381.0}})).unwrap();
     let (at, now) = drawn(&mut h);
     let pos = at.expect("the setup's row has its mark");
     assert_eq!(now, was, "nothing under the row moved");
