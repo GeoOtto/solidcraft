@@ -55,19 +55,10 @@ pub(super) fn boxes(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> V
     boxes
 }
 
-/// The boxes found before for the same jaw, there or slid somewhere else, moved to where it is now.
+/// The boxes found before for the same jaw in the same place.
 fn kept(body: &Body, whole: Corners) -> Option<Vec<Corners>> {
     let all = SPLIT.lock().ok()?;
-    all.iter().rev().find_map(|was| {
-        let by: [f64; 3] = std::array::from_fn(|k| whole.0[k] - was.whole.0[k]);
-        if (0..3).any(|k| (whole.1[k] - was.whole.1[k] - by[k]).abs() > SAME) {
-            return None;
-        }
-        let slide = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [by[0], by[1], by[2], 1.0]];
-        let moved = |p: &[f64; 3]| std::array::from_fn(|k| p[k] + by[k]);
-        (body.same_content(&was.body) || body.is_moved_from(&was.body, &slide))
-            .then(|| was.boxes.iter().map(|(low, high)| (moved(low), moved(high))).collect())
-    })
+    all.iter().rev().find(|was| was.whole == whole && body.same_content(&was.body)).map(|was| was.boxes.clone())
 }
 
 fn split(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> Option<Vec<Corners>> {
