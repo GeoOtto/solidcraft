@@ -56,6 +56,12 @@ pub struct SetupForm {
     /// What the view draws for the form now: the parameters it was made from, and the setup they
     /// make (`None` when the engine refuses them).
     pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
+    /// What the engine makes of the zero picks as they stand: the setup parameters and picks it
+    /// read, and its reading (`None` when the parameters make no setup).
+    pub zero_read: Option<(Value, Vec<Value>, Option<solidcraft_engine::cmd::manufacture_zero::ZeroRead>)>,
+    /// Whether the edited setup's zero still holds on its picks, by the design it was checked on
+    /// (session, revision, setup): checked again only when one of them changes, never each frame.
+    pub zero_moved: Option<((u64, u64, String), Option<String>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -495,6 +501,24 @@ fn operations(program: &Value) -> impl Iterator<Item = (&Value, &Value)> {
     program["setups"].as_array().into_iter().flatten().flat_map(|s| s["operations"].as_array().into_iter().flatten().map(move |o| (s, o)))
 }
 
+/// The setups before `this` in the program (every setup, for a new one), as `(id, words)`: "OP
+/// 50" by its op number, else its name, as the engine names them.
+pub(crate) fn earlier_setups(program: &Value, this: Option<&str>) -> Vec<(String, String)> {
+    program["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take_while(|s| this.is_none_or(|id| s["id"] != id))
+        .map(|s| {
+            let words = match s["op_number"].as_u64() {
+                Some(n) => tr!("ui.cam.setup_op", n = &n.to_string()).to_string(),
+                None => text(&s["name"]).to_string(),
+            };
+            (text(&s["id"]).to_string(), words)
+        })
+        .collect()
+}
+
 /// The design's body names, and the program's setups other than `except` as `(id, name)`, for
 /// the stock pickers.
 fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<String>, Vec<(String, String)>) {
@@ -511,7 +535,8 @@ fn stock_choices(app: &SolveApp, program: &Value, except: Option<&str>) -> (Vec<
 
 fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
     let (bodies, setups) = stock_choices(app, program, None);
-    let place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
+    let mut place = crate::manufacture_setup::Placement::new(bodies.clone(), |b| app.session.body_visible(b));
+    place.earlier = earlier_setups(program, None);
     SetupForm {
         editing: None,
         shop_reach: Default::default(),
@@ -522,6 +547,8 @@ fn new_setup_form(app: &SolveApp, program: &Value, n: usize) -> SetupForm {
         offset_place_was: String::new(),
         material: crate::manufacture_material::new_fields(&app.session.doc, &place.part),
         preview: None,
+        zero_read: None,
+        zero_moved: None,
         place,
         stock: crate::manufacture_stock::new_fields(&app.session.doc, bodies, setups).after_earlier_setups(),
         workholding: crate::manufacture_workholding::new_fields(),
@@ -584,7 +611,10 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         offset: offset_text(&s["wcs"]["offset"]),
         offset_place: offset_place_text(&app.session.doc, &s["offset_place"]),
         offset_place_was: offset_place_text(&app.session.doc, &s["offset_place"]),
-        place: crate::manufacture_setup::Placement::edit(bodies.clone(), s),
+        place: crate::manufacture_setup::Placement {
+            earlier: earlier_setups(program, Some(text(&s["id"]))),
+            ..crate::manufacture_setup::Placement::edit(bodies.clone(), s)
+        },
         stock: crate::manufacture_stock::edit_fields(&app.session.doc, s, bodies, setups),
         workholding: crate::manufacture_workholding::edit_fields(&app.session.doc, s),
         refit: s["stock_rule"].is_object(),
@@ -593,6 +623,8 @@ fn edit_setup_form(app: &SolveApp, program: &Value, s: &Value) -> SetupForm {
         template: Default::default(),
         material: crate::manufacture_material::edit_fields(s),
         preview: None,
+        zero_read: None,
+        zero_moved: None,
     }
 }
 
@@ -1291,6 +1323,15 @@ fn program_view(
         if let Some(a) = row_menu(&row, setup_menu(&id)) {
             asked = Some(a);
         }
+        // A zero that followed an earlier setup's says so under the setup, until it is saved.
+        for f in s["findings"].as_array().into_iter().flatten().filter(|f| f["kind"] == "zero_followed") {
+            let by = crate::length_input::shown(&app.session.doc, f["by"].as_f64().unwrap_or_default());
+            let words = tr!("ui.cam.zero_followed", from = f["from"].as_str().unwrap_or_default(), by = &by);
+            ui.horizontal(|ui| {
+                ui.add_space(indent * 2.0);
+                ui_kit::text(ui, &words, ui_kit::Text::Note(&format!("cam_zero_followed_{id}")));
+            });
+        }
         let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
         // Above a setup's row is the end of the setup before it; below it, this setup's start.
         let above = match si.checked_sub(1) {
@@ -1708,6 +1749,72 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
     Some(place)
 }
 
+/// The setup's fixtures that have named places for zero, known as the setup knows them.
+pub(crate) fn zero_fixtures(w: &crate::manufacture_workholding::WorkholdingFields) -> Vec<crate::manufacture_setup::ZeroFixture> {
+    w.uses
+        .iter()
+        .map(|u| crate::manufacture_setup::ZeroFixture {
+            id: u.def.id.clone(),
+            name: u.def.name.clone(),
+            datums: u.def.datums.iter().map(|d| (d.id.clone(), d.name.clone(), d.moves_with_jaw)).collect(),
+        })
+        .collect()
+}
+
+/// For a setup being edited whose zero was made from picks: what happened when the picks no
+/// longer give the saved zero, in the shop's words; `None` while they hold.
+fn zero_moved_words(app: &SolveApp, f: &mut SetupForm) -> Option<String> {
+    use solidcraft_engine::cmd::manufacture_zero::{ZeroCheck, check_setup};
+    f.place.zero_was.as_ref()?;
+    let id = f.editing.clone()?;
+    let key = (app.session.uid, app.session.doc_revision(), id);
+    if let Some((was, words)) = &f.zero_moved
+        && *was == key
+    {
+        return words.clone();
+    }
+    let words = app.session.doc.manufacture.setup(&key.2).and_then(|setup| match check_setup(&app.session, setup) {
+        ZeroCheck::Holds => None,
+        ZeroCheck::Moved { by } => Some(tr!("ui.cam.zero_moved", by = &crate::length_input::shown(&app.session.doc, by)).to_string()),
+        ZeroCheck::Unresolved(why) => Some(tr!("ui.cam.zero_unread", why = &why).to_string()),
+    });
+    f.zero_moved = Some((key, words.clone()));
+    words
+}
+
+/// The parameters of `probe` with zero left where it is (an edit) or on the design's zero (a new
+/// setup): the setup the zero picks are read against while they are being gathered.
+fn params_without_picks(doc: &solidcraft_engine::doc::Document, probe: &SetupForm) -> Option<Value> {
+    let mut bare = probe.clone();
+    bare.place.origin = if bare.editing.is_some() { crate::manufacture_setup::Origin::AsSet } else { crate::manufacture_setup::Origin::Design };
+    setup_params(doc, &bare).ok()
+}
+
+/// Asks the engine again what the form's zero picks give, when they or the setup changed.
+fn refresh_zero_read(app: &SolveApp, f: &mut SetupForm) {
+    let Some(picks) = f.place.zero_picks() else {
+        f.zero_read = None;
+        return;
+    };
+    let picks = &picks;
+    let mut probe = f.clone();
+    (probe.preview, probe.zero_read) = (None, None);
+    if probe.machine.is_none() {
+        probe.machine = probe.machines.first().map(|(id, _)| id.clone());
+    }
+    let Some(bare) = params_without_picks(&app.session.doc, &probe) else {
+        f.zero_read = None;
+        return;
+    };
+    if f.zero_read.as_ref().is_some_and(|(was, had, _)| *was == bare && had == picks) {
+        return;
+    }
+    let read = serde_json::from_value::<Vec<solidcraft_engine::doc::manufacture::model::ZeroPick>>(Value::Array(picks.clone()))
+        .ok()
+        .and_then(|typed| solidcraft_engine::cmd::manufacture_zero::read(&app.session, &bare, &typed).ok());
+    f.zero_read = Some((bare, picks.clone(), read));
+}
+
 /// A stock type picked with sizes blank starts them at the size of the stock around the part
 /// (George, 2026-12-17: nothing starts blank). Only on picking the type, so a size cleared to
 /// type again stays clear.
@@ -1729,24 +1836,87 @@ fn fill_stock_blanks(app: &SolveApp, f: &mut SetupForm) {
 
 /// Works the drawn setup out again when the form's parameters changed.
 fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manufacture_setup::Placement>) {
+    refresh_zero_read(app, f);
     let mut probe = f.clone();
     if let Some(place) = shown {
         probe.place = place;
     }
-    probe.preview = None;
+    (probe.preview, probe.zero_read) = (None, None);
     // Save waits for a machine to be picked; the drawing doesn't.
     if probe.machine.is_none() {
         probe.machine = probe.machines.first().map(|(id, _)| id.clone());
     }
-    let Ok(params) = setup_params(&app.session.doc, &probe) else {
+    // While the zero picks do not pin a point yet, the stock is still drawn, with zero where it
+    // was.
+    let Some(params) = setup_params(&app.session.doc, &probe).ok().or_else(|| params_without_picks(&app.session.doc, &probe)) else {
         f.preview = None;
         return;
     };
     if f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
         return;
     }
-    let made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params).ok();
+    let mut made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &params).ok();
+    if made.is_none()
+        && probe.place.zero_picks().is_some()
+        && let Some(bare) = params_without_picks(&app.session.doc, &probe)
+    {
+        made = solidcraft_engine::cmd::manufacture_pick::preview(&app.session, &bare).ok();
+    }
     f.preview = Some((params, made));
+}
+
+/// One part of the setup form under a header that folds it away. Folded, the header keeps
+/// one line saying what the part holds; egui keeps each fold as it was left, form to form.
+fn setup_part(ui: &mut egui::Ui, id: &str, title: &str, summary: &str, add: impl FnOnce(&mut egui::Ui)) {
+    if ui_kit::section(ui, id, title, true, add).is_none() && !summary.is_empty() {
+        ui_kit::text(ui, summary, ui_kit::Text::Note(id));
+    }
+}
+
+/// The bodies being machined, as listed.
+pub(crate) fn part_summary(p: &crate::manufacture_setup::Placement) -> String {
+    p.part.join(", ")
+}
+
+/// The stock's type, then its typed sizes: "Fixed box: 4.00 x 3.00 x 1.00".
+pub(crate) fn stock_summary(s: &crate::manufacture_stock::StockFields) -> String {
+    use crate::manufacture_stock::StockType;
+    let Some((t, key)) = crate::manufacture_stock::STOCK_TYPES.get(s.kind) else { return String::new() };
+    let name = solidcraft_ui_text::tr_by_id(key).to_string();
+    let typed = |v: &[&String]| v.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>();
+    let sizes = match t {
+        StockType::FixedBox | StockType::FixedDovetail => typed(&[&s.size[0], &s.size[1], &s.size[2]]).join(" x "),
+        StockType::FixedCylinder => typed(&[&s.diameter, &s.length]).join(" x "),
+        StockType::FixedTube => typed(&[&s.diameter, &s.inner_diameter, &s.length]).join(" x "),
+        StockType::Body => s.bodies.get(s.body).cloned().unwrap_or_default(),
+        StockType::FromSetup => s.setups.get(s.from_setup).map(|(_, n)| n.clone()).unwrap_or_default(),
+        _ => typed(&[&s.side, &s.top, &s.bottom]).join(" / "),
+    };
+    if sizes.is_empty() { name } else { format!("{name}: {sizes}") }
+}
+
+/// The picked material, else what was typed.
+pub(crate) fn material_summary(m: &crate::manufacture_material::MaterialFields) -> String {
+    match m.pick.checked_sub(1).and_then(|i| m.list.get(i)) {
+        Some(e) if !e.missing => e.name.clone(),
+        _ => m.text.trim().to_string(),
+    }
+}
+
+/// The fixtures from the library, then the design's bodies that are fixtures.
+pub(crate) fn fixture_summary(w: &crate::manufacture_workholding::WorkholdingFields) -> String {
+    w.uses.iter().map(|u| u.def.name.clone()).chain(w.design.iter().cloned()).collect::<Vec<_>>().join(", ")
+}
+
+/// The tool axis and X as picked: "Z: +Z · X: +X".
+pub(crate) fn orientation_summary(p: &crate::manufacture_setup::Placement) -> String {
+    let dir =
+        |i: Option<usize>| i.and_then(|i| crate::manufacture_setup::DIRECTIONS.get(i)).map(|(k, _)| solidcraft_ui_text::tr_by_id(k).to_string());
+    match (dir(p.z), dir(p.x)) {
+        (Some(z), Some(x)) => format!("Z: {z} · X: {x}"),
+        _ if p.z_free.is_some() || p.x_free.is_some() => tr!("ui.cam.as_picked").to_string(),
+        _ => tr!("ui.cam.as_set").to_string(),
+    }
 }
 
 /// The setup form. False when it closes (Cancel, or OK sent its command).
@@ -1763,14 +1933,22 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     ui_kit::text_row(ui, tr!("ui.cam.name"), &mut f.name, tr!("ui.cam.name_hint"));
     ui_kit::text_row(ui, tr!("ui.cam.op_number"), &mut f.op_number, "");
     machine_row(ui, f);
-    // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
-    crate::manufacture_setup::show_model(ui, &mut f.place);
+    // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset. Each
+    // part folds away once it is done (George 2026-12-07), and folded shows what it holds.
+    // The material list and the fixture library are read whether or not their parts are folded
+    // (egui keeps a fold from form to form): a new setup must still start on the default fixture,
+    // and a typed material must still be matched, with its part folded away.
+    crate::manufacture_material::refresh(app, Some(ui.ctx()), &mut f.material);
+    crate::manufacture_workholding::refresh(app, &mut f.workholding);
+    let summary = part_summary(&f.place);
+    setup_part(ui, "cam_setup_part", tr!("ui.cam.section_part"), &summary, |ui| crate::manufacture_setup::show_model(ui, &mut f.place));
     let stock_body = |s: &crate::manufacture_stock::StockFields| {
         (s.stock_type() == crate::manufacture_stock::StockType::Body).then(|| s.bodies.get(s.body).cloned()).flatten()
     };
     let stock_was = stock_body(&f.stock);
     let kind_was = f.stock.kind;
-    crate::manufacture_stock::show(app, ui, &mut f.stock);
+    let summary = stock_summary(&f.stock);
+    setup_part(ui, "cam_setup_stock", tr!("ui.cam.section_stock"), &summary, |ui| crate::manufacture_stock::show(app, ui, &mut f.stock));
     if f.stock.kind != kind_was {
         fill_stock_blanks(app, f);
     }
@@ -1788,18 +1966,34 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     {
         f.place.part.retain(|p| *p != b);
     }
-    crate::manufacture_material::show(app, ui, &mut f.material);
+    let summary = material_summary(&f.material);
+    setup_part(ui, "cam_setup_material", tr!("ui.cam.material"), &summary, |ui| crate::manufacture_material::show(app, ui, &mut f.material));
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
+    // A zero pick on a fixture body or on the stock's body says which it is on.
+    f.place.fixture_bodies.clone_from(&f.workholding.design);
+    f.place.stock_body = stock_body(&f.stock);
     take_setup_click(app, f, error);
-    crate::manufacture_workholding::show(app, ui, &mut f.workholding);
-    crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
-    crate::manufacture_setup::show_orientation(ui, &mut f.place);
-    crate::manufacture_setup::show_origin(ui, &mut f.place, f.editing.is_some());
+    let summary = fixture_summary(&f.workholding);
+    setup_part(ui, "cam_setup_fixture", tr!("ui.cam.fix_heading"), &summary, |ui| {
+        crate::manufacture_workholding::show(app, ui, &mut f.workholding);
+        crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
+    });
+    let summary = orientation_summary(&f.place);
+    setup_part(ui, "cam_setup_orientation", tr!("ui.cam.section_orientation"), &summary, |ui| {
+        crate::manufacture_setup::show_orientation(ui, &mut f.place)
+    });
     let shown = hovered_placement(app, f);
     let st = app.session.world_state().ok();
     let words = crate::manufacture_setup::origin_words(shown.as_ref().unwrap_or(&f.place), st.as_deref());
-    crate::manufacture_setup::show_origin_words(ui, words.as_deref());
+    let editing = f.editing.is_some();
+    let fixtures = zero_fixtures(&f.workholding);
+    let read = f.zero_read.as_ref().and_then(|(_, _, read)| read.clone());
+    let moved = zero_moved_words(app, &mut *f);
+    setup_part(ui, "cam_setup_origin", tr!("ui.cam.section_origin"), words.as_deref().unwrap_or_default(), |ui| {
+        crate::manufacture_setup::show_origin(ui, &mut f.place, editing, &fixtures, read.as_ref(), moved.as_deref());
+        crate::manufacture_setup::show_origin_words(ui, words.as_deref());
+    });
     refresh_preview(app, f, shown);
     ui_kit::text_row(ui, tr!("ui.cam.work_offset"), &mut f.offset, "");
     ui_kit::text_row(
