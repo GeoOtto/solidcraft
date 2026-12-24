@@ -246,8 +246,6 @@ fn operation(kind: OperationKind) -> Operation {
         compensation: Compensation::Computer,
         kind,
         suppressed: false,
-        fixture_avoid: None,
-        fixtures_ignored: Vec::new(),
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
