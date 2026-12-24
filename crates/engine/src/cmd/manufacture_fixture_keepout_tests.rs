@@ -4,7 +4,7 @@
 use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureUse, Frame, Parallels, Stock};
 use solidcraft_math::Vec3;
 
-use super::super::manufacture_fixture_solids::frame_matrix;
+use super::super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, frame_matrix, stock_inside};
 use super::super::manufacture_fixture_solids::tests::{folder, plain, setup, soft, vise, vise_with_soft_jaws, write_vise};
 use super::*;
 
@@ -291,7 +291,7 @@ fn stock_standing_inside_a_jaw_is_said_and_the_vise_still_kept_clear_of() {
 
 /// The same vise on a body drawn as the stock, on what an earlier setup leaves, and on a bar.
 #[test]
-fn a_jaw_in_a_stock_body_is_said_and_what_cant_be_told_is_not_claimed() {
+fn a_jaw_in_the_stock_itself_is_said_and_one_in_the_box_around_it_is_not() {
     let dir = folder();
     let hash = write_vise(dir.path());
     let mut wrong = vise(&hash);
@@ -313,16 +313,41 @@ fn a_jaw_in_a_stock_body_is_said_and_what_cant_be_told_is_not_claimed() {
     let sure = said(body(), &wrong, &casting);
     assert!(matches!(&sure[..], [why] if why.starts_with("the stock stands inside its ")), "{sure:?}");
     assert!(said(body(), &right, &casting).is_empty());
-    let unsure = |why: &[String]| matches!(why, [w] if w.starts_with("could not check whether the stock stands inside its "));
-    // The body can't be read, or only the box around the stock is known.
-    let earlier: Stock = serde_json::from_value(serde_json::json!({"kind": "from_setup", "setup": "S0"})).unwrap();
+    // A bar is itself, not the box around it.
     let bar = || Stock::Cylinder { center: [30.0, 25.0, 0.0], radius: 25.0, z_min: -30.0, z_max: 0.0 };
-    for stock in [body(), earlier.clone(), bar()] {
-        let why = said(stock, &wrong, &[]);
-        assert!(unsure(&why), "{why:?}");
-    }
-    for stock in [body(), earlier, bar()] {
-        let why = said(stock, &right, &[]);
-        assert!(why.is_empty(), "clear of the box is clear: {why:?}");
-    }
+    let in_bar = said(bar(), &wrong, &[]);
+    assert!(matches!(&in_bar[..], [why] if why.starts_with("the stock stands inside its ")), "{in_bar:?}");
+    assert!(said(bar(), &right, &[]).is_empty());
+    let tube = Stock::Tube { center: [30.0, 25.0, 0.0], outer_radius: 25.0, inner_radius: 10.0, z_min: -30.0, z_max: 0.0 };
+    assert!(said(tube, &right, &[]).is_empty());
+    // What an earlier setup leaves is known by its box alone, which jaws on a machined profile stand
+    // in: no line on the toolpath. A body that can't be read claims nothing either.
+    let earlier: Stock = serde_json::from_value(serde_json::json!({"kind": "from_setup", "setup": "S0"})).unwrap();
+    assert!(said(earlier, &wrong, &[]).is_empty());
+    assert!(said(body(), &wrong, &[]).is_empty());
+}
+
+#[test]
+fn v_jaws_on_a_bar_and_a_pin_in_a_tube_are_not_in_the_stock() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let inside = |stock: Stock, min: [f64; 3], max: [f64; 3]| {
+        let solid = solidcraft_kernel::box_solid(v(min), v(max)).unwrap();
+        let solids = FixtureSolids {
+            solids: vec![FixtureSolid { fixture: "vise".into(), body: "Jaw".into(), solid }],
+            parallels: Vec::new(),
+            findings: Vec::new(),
+            unchecked: Vec::new(),
+            fitted: Vec::new(),
+        };
+        !stock_inside(&setup(stock, vise(&hash), plain()), &solids, &[], &|| false).is_empty()
+    };
+    let bar = || Stock::Cylinder { center: [0.0; 3], radius: 25.0, z_min: -30.0, z_max: 0.0 };
+    // In a corner of the box around the bar, 5 mm each way: clear of the bar.
+    assert!(!inside(bar(), [20.0, 20.0, -30.0], [40.0, 40.0, -10.0]));
+    assert!(inside(bar(), [15.0, 15.0, -30.0], [40.0, 40.0, -10.0]));
+    let tube = || Stock::Tube { center: [0.0; 3], outer_radius: 25.0, inner_radius: 15.0, z_min: -30.0, z_max: 0.0 };
+    assert!(!inside(tube(), [-5.0, -5.0, -30.0], [5.0, 5.0, 0.0]), "a pin in the bore");
+    assert!(inside(tube(), [-5.0, -20.0, -30.0], [5.0, 5.0, 0.0]));
 }
