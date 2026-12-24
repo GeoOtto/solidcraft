@@ -311,6 +311,14 @@ pub struct PrintRowListed {
     /// How many places of the model have the first of `sizes`: holes and chamfers only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub places: Option<u32>,
+    /// The print says TYP and gives no number: a person has to say how many (`print.places`) before
+    /// it can be accepted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks_count: bool,
+    /// Each place of a callout that covers several, once how many is known and the model has as
+    /// many: 24.1 to 24.4.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub places_listed: Vec<PrintPlaceListed>,
     /// `print`, `title_block` or `typed`, when it has a tolerance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tolerance_from: Option<String>,
@@ -371,6 +379,44 @@ pub struct PrintSizeListed {
 pub struct PrintFaceListed {
     pub body: String,
     pub index: usize,
+}
+
+/// One place of a callout that covers several.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintPlaceListed {
+    /// Its number on the model, `24.3`: the balloon's, then its own, which never changes.
+    pub label: String,
+    pub sub: u32,
+    /// A point on it for its tag, model mm, and the way that point faces.
+    pub at: [f64; 3],
+    pub out: [f64; 3],
+    pub faces: Vec<PrintFaceListed>,
+}
+
+/// `print.places`: how many places a callout covers, where the print says TYP and gives no number.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct PrintPlacesParams {
+    /// The print's annotation plane.
+    pub plane: u64,
+    /// The balloon number.
+    pub row: u32,
+    /// How many places, from 1.
+    pub count: u32,
+}
+
+/// What `print.places` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintPlacesSet {
+    pub number: u32,
+    pub count: u32,
+    /// How many places have a sub-number now: `count`, or 0 when it is one or the model has a
+    /// different number of its size.
+    pub places: usize,
+    /// How many places of the model have its size, when it is on one feature each.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_model: Option<usize>,
 }
 
 /// `print.leave_off`: rows a person leaves off the model ("Leave off").

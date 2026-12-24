@@ -2528,6 +2528,85 @@ fn a_chamfers_places_are_counted() {
     assert!(r["notes"].to_string().contains("the print calls out 3, the model has 4 chamfers"), "{r}");
 }
 
+/// A callout over several places keeps one number and gives each place its own: 24.1 to 24.4
+/// (George, 2026-12-24). Each has its faces, a point and the way it faces, and keeps its number
+/// when the print is read again.
+#[test]
+fn each_place_of_a_4x_callout_has_its_sub_number() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20}));
+    let corners = [(10.0, 10.0), (50.0, 10.0), (10.0, 30.0), (50.0, 30.0)];
+    for (x, y) in corners {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 12, "base": [x, y, 8], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    run(&mut s, "solid.chamfer", json!({"edges": [[0, 0, 10], [60, 0, 10], [0, 40, 10], [60, 40, 10]], "distance": 1}));
+    let chamfer = |count: Option<u64>, text: &str| json!({"number": 2, "page": 1, "kind": "chamfer", "value": 1.0, "places": 1, "degrees": 45.0, "deviations": [0.1, -0.1], "count": count, "lines": [text]});
+    let params = |chamfer: Value| {
+        json!({
+            "callouts": [
+                {"number": 1, "page": 1, "kind": "hole", "value": 6.0, "places": 1, "diameter_sign": true, "count": 4, "deviations": [0.1, -0.1], "lines": ["4X \u{00D8}6.0"]},
+                chamfer,
+                {"number": 3, "page": 1, "kind": "chamfer", "value": 1.0, "places": 1, "degrees": 45.0, "count": 3, "lines": ["1.0 X 45\u{00B0} TYP (3)"]},
+            ],
+            "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+            "part": {"number": "2-99996"},
+            "print": {"file": "2-99996.pdf"},
+            "units": "mm",
+        })
+    };
+    let plane = run(&mut s, "print.to_model", params(chamfer(None, "1.0 X 45\u{00B0} TYP")))["plane"].as_u64().unwrap();
+    let rows = |s: &mut Session| run(s, "print.rows", json!({}))["prints"][0]["rows"].as_array().unwrap().clone();
+    let listed = rows(&mut s);
+    let places = listed[0]["places_listed"].as_array().unwrap_or_else(|| panic!("{:#}", listed[0]));
+    let labels: Vec<&str> = places.iter().map(|p| p["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["1.1", "1.2", "1.3", "1.4"]);
+    for p in places {
+        let at: [f64; 3] = serde_json::from_value(p["at"].clone()).unwrap();
+        assert!(corners.iter().any(|(x, y)| (at[0] - x).abs() < 1e-6 && (at[1] - y).abs() < 1e-6) && (at[2] - 20.0).abs() < 1e-6, "{p}");
+        let out: [f64; 3] = serde_json::from_value(p["out"].clone()).unwrap();
+        assert!(out[2] > 0.999, "out of the hole's open end: {p}");
+        assert!(!p["faces"].as_array().unwrap().is_empty(), "{p}");
+    }
+    let faces: std::collections::BTreeSet<u64> =
+        places.iter().flat_map(|p| p["faces"].as_array().unwrap()).map(|f| f["index"].as_u64().unwrap()).collect();
+    assert_eq!(faces.len(), places.iter().map(|p| p["faces"].as_array().unwrap().len()).sum::<usize>(), "no face is on two places");
+
+    // TYP with no number: nothing is numbered, and it can't be accepted, until a person says.
+    assert_eq!((&listed[1]["asks_count"], &listed[1]["places"], &listed[1]["places_listed"]), (&json!(true), &json!(4), &Value::Null));
+    let refused = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 2}]}));
+    assert!(refused["left"][0]["why"].as_str().unwrap().contains("how many places"), "{refused}");
+    // Three called out of the model's four: which three is not known.
+    assert_eq!((&listed[2]["asks_count"], &listed[2]["places_listed"]), (&Value::Null, &Value::Null));
+    let said = run(&mut s, "print.places", json!({"plane": plane, "row": 2, "count": 4}));
+    assert_eq!((&said["places"], &said["on_model"]), (&json!(4), &json!(4)), "{said}");
+    let four = rows(&mut s)[1].clone();
+    assert_eq!((&four["count"], &four["asks_count"]), (&json!(4), &Value::Null), "{four}");
+    for p in four["places_listed"].as_array().unwrap() {
+        let out: [f64; 3] = serde_json::from_value(p["out"].clone()).unwrap();
+        assert!((out[0].abs() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6 && out[2].abs() < 1e-6, "{p}");
+        // Out of the material: away from the part's middle.
+        let at: [f64; 3] = serde_json::from_value(p["at"].clone()).unwrap();
+        assert!((at[0] - 30.0) * out[0] > 0.0 && (at[1] - 20.0) * out[1] > 0.0, "{p}");
+    }
+    assert!(s.execute("print.places", &json!({"plane": plane, "row": 2, "count": 0})).is_err());
+
+    // Read again: the answer and every sub-number stay, even with the numbers kept out of order.
+    let manufacture = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+    let kept = &mut manufacture.prints[0].rows[1].places;
+    (kept[0].sub, kept[3].sub) = (kept[3].sub, kept[0].sub);
+    let was: Vec<(u32, [f64; 3])> = kept.iter().map(|p| (p.sub, p.at)).collect();
+    run(&mut s, "print.to_model", params(chamfer(None, "1.0 X 45\u{00B0} TYP")));
+    let now = &s.doc.manufacture.prints[0].rows[1];
+    assert_eq!((now.count_said, now.places.len()), (Some(4), 4));
+    for (sub, at) in was {
+        let same = now.places.iter().find(|p| p.sub == sub).unwrap();
+        assert!((0..3).all(|k| (same.at[k] - at[k]).abs() < 1e-9), "{sub}: {same:?} {at:?}");
+    }
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 2}]}));
+    assert_eq!(done["accepted"].as_array().unwrap().len() + done["left"].as_array().unwrap().len(), 2, "{done}");
+    assert_eq!(rows(&mut s)[0]["places_listed"].as_array().unwrap().len(), 4);
+}
+
 /// The list says which rows were looked for on the model and which never are, and how many places
 /// the print calls out and the model has (George, 2026-12-24).
 #[test]
