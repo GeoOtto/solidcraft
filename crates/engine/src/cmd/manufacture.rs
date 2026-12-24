@@ -194,7 +194,7 @@ pub(super) fn part_bounds_in(cmd: &str, st: &solidcraft_doc::ModelState, wcs: &W
         let body = st.body(name).ok_or_else(|| bad(cmd, format!("no body named {name:?}")))?;
         let (lo, hi) = body_box_in_wcs(&body.body, wcs).or_else(|e| {
             log::warn!("{cmd}: can't measure body {name:?}: {e}");
-            picture::box_of(name, &body.mesh(), wcs).ok_or_else(|| {
+            picture::of(name, body, wcs).ok_or_else(|| {
                 let why = "one of its faces is damaged. Take out the last change made to it, or run Repair Part on it";
                 bad(cmd, format!("body {name:?} can't be measured: {why}"))
             })
@@ -233,6 +233,12 @@ pub(super) mod picture {
         let out = draw();
         let taken = TAKEN.with(|t| t.borrow().clone()).unwrap_or_default();
         (out, taken)
+    }
+
+    /// The box in the WCS around the picture of body `name`, while [`allowed`].
+    pub(super) fn of(name: &str, body: &solidcraft_doc::ModelBody, wcs: &Wcs) -> Option<([f64; 3], [f64; 3])> {
+        let mesh = TAKEN.with(|t| t.borrow().is_some()).then(|| body.mesh())?;
+        box_of(name, &mesh, wcs)
     }
 
     /// The box in the WCS around `mesh`, the picture of body `name`, while [`allowed`].
