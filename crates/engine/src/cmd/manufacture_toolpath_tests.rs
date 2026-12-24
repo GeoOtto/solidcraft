@@ -3716,6 +3716,126 @@ fn a_chamfer_of_one_picked_edge_cuts_only_that_edge() {
     assert!(round.iter().any(|p| p[1] > w), "the whole loop: {round:?}");
 }
 
+/// A 3.25 x 1.00 x .50 in block with two .400 holes through it, each under a .600 countersink
+/// opening in the top face, and with `pad` a pad standing that far from the front edge and that high (in).
+/// Read back from a STEP that states `uncertainty` mm.
+fn countersunk_block(uncertainty: f64, pad: Option<(f64, f64)>) -> (Session, String) {
+    countersunk_block_with(uncertainty, pad, &[])
+}
+
+/// [`countersunk_block`] with holes of (radius, depth) (in) down its middle too.
+fn countersunk_block_with(uncertainty: f64, pad: Option<(f64, f64)>, middle: &[(f64, f64)]) -> (Session, String) {
+    let mut s = Session::default();
+    let new =
+        |l: f64, w: f64, h: f64, at: [f64; 3]| json!({"length": l * INCH, "width": w * INCH, "height": h * INCH, "corner": at.map(|v| v * INCH)});
+    let mut block = new(3.25, 1.0, 0.5, [0.0; 3]);
+    block["operation"] = json!("new");
+    block["body_name"] = json!("Part");
+    run(&mut s, "solid.box", block);
+    if let Some((from_edge, height)) = pad {
+        let mut pad = new(1.0, 0.2, height, [1.125, from_edge, 0.5]);
+        pad["operation"] = json!("join");
+        pad["targets"] = json!(["Part"]);
+        run(&mut s, "solid.box", pad);
+    }
+    for x in [0.5, 2.75] {
+        let hole = json!({"radius": 0.2 * INCH, "height": 0.6 * INCH, "base": [x * INCH, 0.5 * INCH, -0.05 * INCH], "axis": [0, 0, 1],
+            "operation": "cut", "targets": ["Part"]});
+        run(&mut s, "solid.cylinder", hole);
+        let mouth = json!({"radius": 0.3 * INCH, "top_radius": 0.2 * INCH, "height": 0.1 * INCH, "base": [x * INCH, 0.5 * INCH, 0.5 * INCH],
+            "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]});
+        run(&mut s, "solid.cone", mouth);
+    }
+    for (radius, deep) in middle {
+        let hole = json!({"radius": radius * INCH, "height": deep * INCH, "base": [1.625 * INCH, 0.5 * INCH, 0.5 * INCH], "axis": [0, 0, -1],
+            "operation": "cut", "targets": ["Part"]});
+        run(&mut s, "solid.cylinder", hole);
+    }
+    let text = {
+        let st = s.world_state().unwrap();
+        solidcraft_kernel::step_export(&[&st.body("Part").unwrap().body], "look-alike").unwrap()
+    };
+    let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
+    let from = text.find(key).unwrap() + key.len();
+    let to = from + text[from..].find(')').unwrap();
+    let dir = tempfile::Builder::new().prefix("solidcraft-countersunk-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let path = dir.path().join("Part.step");
+    std::fs::write(&path, format!("{}{uncertainty:E}{}", &text[..from], &text[to..])).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    if name != "Part" {
+        run(&mut s, "body.rename", json!({"body": name, "name": "Part"}));
+    }
+    let setup = inch_setup(&mut s);
+    let mut mill = end_mill("CM1");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["diameter"] = json!(0.25 * INCH);
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    (s, setup)
+}
+
+/// George's comparison part 4 (2026-12-23): a .010 chamfer, its tip .040 past, all round the top
+/// edge of a part with countersunk holes in that face made no moves at all. The countersinks'
+/// boxes reach over the top by the STEP's tolerance, and the section read there is the whole face.
+#[test]
+fn a_chamfer_round_a_top_face_with_countersunk_holes_is_cut() {
+    for uncertainty in [0.001, 0.01, 0.02, 0.05] {
+        let (mut s, setup) = countersunk_block(uncertainty, None);
+        let top = 0.5 * INCH;
+        let front = edge_where(&s, |p| (p.z - top).abs() < 1e-6 && p.y.abs() < 1e-6);
+        let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.01 * INCH, "tip_offset": 0.04 * INCH});
+        let op = add_op_with(&mut s, &setup, "CM1", kind);
+        let notes = findings_of(&mut s, &op);
+        assert!(!notes.iter().any(|(k, _)| k == "part_blocked"), "stated {uncertainty}: {notes:?}");
+        // The tip runs .040 out from the walls, all the way round: past all four corners.
+        let cuts = cuts_at(&mut s, &op, top - 0.05 * INCH);
+        for (axis, at) in [(0, -0.04), (0, 3.29), (1, -0.04), (1, 1.04)] {
+            let side = cuts.iter().filter(|p| (p[axis] - at * INCH).abs() < 1e-6).count();
+            assert!(side >= 2, "stated {uncertainty}: the side at {at}: {cuts:?}");
+        }
+    }
+}
+
+/// Fusion comparison part 9 (2026-12-24): a .005 chamfer where a .2165 hole meets the floor of a
+/// .3937 counterbore, its tip .050 past, was left out whole, though the .250 mill stands .014 off
+/// the counterbore's wall. A sloped face on the part opens in the same top face, and the slice
+/// just over that face took the counterbore for solid.
+#[test]
+fn a_chamfer_at_the_foot_of_a_counterbore_is_cut_beside_a_sloped_face() {
+    for uncertainty in [0.001, 0.01, 0.02] {
+        let (hole, bore, deep) = (0.2165 / 2.0, 0.3937 / 2.0, 0.1969);
+        let more = [(hole, 0.6), (bore, deep)];
+        let (mut s, setup) = countersunk_block_with(uncertainty, None, &more);
+        let floor = (0.5 - deep) * INCH;
+        let rim = edge_where(&s, |p| (p.z - floor).abs() < 1e-6 && (p.x - 1.625 * INCH).det_hypot(p.y - 0.5 * INCH) < (hole + 0.01) * INCH);
+        let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [rim], "width": 0.005 * INCH, "tip_offset": 0.05 * INCH});
+        let op = add_op_with(&mut s, &setup, "CM1", kind);
+        let notes = findings_of(&mut s, &op);
+        assert!(!notes.iter().any(|(k, _)| k == "part_blocked" || k == "part_not_kept"), "stated {uncertainty}: {notes:?}");
+        assert!(!cuts_at(&mut s, &op, floor - 0.055 * INCH).is_empty(), "stated {uncertainty}: the hole's edge is cut");
+    }
+}
+
+/// A real pad on that face still counts. At the top of a .050 high pad the .250 mill is .060 past
+/// the edge (.010 wide, 45 degrees up): it clears a pad .100 in, and is kept off one .040 in.
+#[test]
+fn a_pad_within_reach_of_a_chamfered_edge_keeps_the_tool_off() {
+    for (from_edge, meets) in [(0.1, false), (0.04, true)] {
+        let (mut s, setup) = countersunk_block(0.01, Some((from_edge, 0.05)));
+        let top = 0.5 * INCH;
+        let front = edge_where(&s, |p| (p.z - top).abs() < 1e-6 && p.y.abs() < 1e-6);
+        let kind = json!({"kind": "three_axis", "strategy": "chamfer2d", "edges": [front], "width": 0.01 * INCH, "tip_offset": 0.04 * INCH});
+        let op = add_op_with(&mut s, &setup, "CM1", kind);
+        let notes = findings_of(&mut s, &op);
+        assert_eq!(notes.iter().any(|(k, _)| k == "part_blocked"), meets, "a pad {from_edge} in: {notes:?}");
+        let beside = cuts_at(&mut s, &op, top - 0.05 * INCH);
+        assert!(!beside.is_empty(), "the rest of the edge is cut");
+    }
+}
+
 /// With Open chain on (Verify Vera, 2026-12-23): a whole hole rim is chamfered from inside the
 /// hole, and an edge along the bottom of a modelled chamfer alone is cut past the model there.
 #[test]

@@ -1877,6 +1877,10 @@ fn other_parts(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Strateg
 /// levels, for [`standing_over`].
 const CURVED_READS: u32 = 8;
 
+/// The most the box of a sloped face may end from a flat one (mm) and be taken to end at it, however
+/// loose the body: .004 in.
+const FLAT_TOUCH_MOST: f64 = 0.1;
+
 /// `b` where it stands over `level` (a contour's or chamfer's picked edges), as the sections the
 /// operation keeps its cutter out of: an upright stretch once, exact over all its heights; a stretch with a sloped
 /// or curved face at single heights, exact at each, close together over `level` where the
@@ -1911,9 +1915,24 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
             frame.point_in(corner)[2]
         });
         if let Some((lo, hi)) = span(heights) {
-            levels.extend([lo, hi]);
             sloped.push((lo, hi));
         }
+    }
+    // A sloped face's box is grown by the body's tolerance, so one that opens in a flat face
+    // reaches that far past it, where there is nothing of the body or only what goes on. A section
+    // that near a flat face is the face itself or worse: over a STEP part's top, whose stated
+    // uncertainty is .01 mm, a counterbore's closed rim read as solid and the chamfer in it was
+    // left out (Fusion comparison part 9, 2026-12-24). A box ending there ends at the flat face,
+    // however loose the body no more than .004 in away.
+    let clear = section_clearance(b);
+    let flat = levels.clone();
+    let settled = |z: f64| {
+        let near = flat.iter().copied().filter(|f| (f - z).abs() <= clear.min(FLAT_TOUCH_MOST));
+        near.reduce(|a, b| if (b - z).abs() < (a - z).abs() { b } else { a }).unwrap_or(z)
+    };
+    for s in &mut sloped {
+        *s = (settled(s.0), settled(s.1));
+        levels.extend([s.0, s.1]);
     }
     let top = edges.map_or(level, |(_, hi)| hi);
     let top = sloped.iter().map(|(_, hi)| *hi).fold(top, f64::max);
@@ -1921,7 +1940,6 @@ fn standing_over(frame: &Frame, b: &ModelBody, level: f64, corner: f64) -> std::
     levels.push(level);
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|z, below| *z - *below < THIN_SLAB);
-    let clear = section_clearance(b);
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     for w in levels.windows(2) {
         let [bottom, top] = [w[0], w[1]];
