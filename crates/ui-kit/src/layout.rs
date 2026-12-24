@@ -15,6 +15,7 @@ pub(super) const FIXED_LABEL: &str = "sc_fixed_label_width";
 pub(super) const GROW_LABEL: &str = "sc_grow_label_column";
 const LABEL_TOOLTIP: &str = "sc_row_label_tooltip";
 const LABEL_ABOVE: &str = "sc_label_above";
+pub(super) const ROWS_MEASURED: &str = "sc_rows_measured";
 
 /// Marks the rows drawn inside [`with_steady_rows`], with where it counts their labels.
 const STEADY_ROWS: &str = "sc_steady_rows";
@@ -37,6 +38,18 @@ type RowsSeen = std::collections::HashMap<egui::Id, usize>;
 /// pictures, tooltips and label dragging are the rows' own. Tokens: `row, font_small, space_16, space_4`.
 pub fn with_labels_above<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag(LABEL_ABOVE)), add).inner
+}
+
+/// Measure the rows `add` draws: [`rows_need`] then says how wide they have to be for no label or
+/// check box name to be cut short, so a form can give them that room. Tokens: `font_label`.
+pub fn with_rows_measured<R>(ui: &mut Ui, key: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(egui::UiStackInfo::default().with_tag_value(ROWS_MEASURED, key)), add).inner
+}
+
+/// The width the rows last drawn under `key` need ([`with_rows_measured`]); `None` before the
+/// first time. It does not depend on the width they were given. Tokens: `none`.
+pub fn rows_need(ui: &Ui, key: egui::Id) -> Option<f32> {
+    ui.data(|d| d.get_temp::<(u64, f32)>(key)).map(|(_, width)| width)
 }
 
 /// The id of the controls of the row labelled `text`, inside [`with_steady_rows`].

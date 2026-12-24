@@ -172,7 +172,8 @@ pub(crate) fn watch<D: Copy, R>(ui: &mut egui::Ui, hot: &mut Option<D>, dim: D, 
     drawn.inner
 }
 
-/// The narrowest form that has the picture beside its boxes; a narrower one has it over them.
+/// The narrowest form that has the picture beside its boxes; a narrower one has it over them, and
+/// so has a wider one whose rows' names would be cut short beside it (George, 2026-12-24).
 const BESIDE: f32 = 330.0;
 
 /// The boxes `add` draws beside the picture they size, which `paint` draws after them with the
@@ -187,8 +188,12 @@ pub(crate) fn beside_picture<C, D, R>(
     let t = Tokens::get();
     let mut hot = None;
     let width = ui.available_width();
-    let (pic, out) = if width >= BESIDE {
-        let wide = (width * 0.34).min(190.0);
+    let wide = (width * 0.34).min(190.0);
+    let rows = ui.scope_id().with(("cam_beside_rows", target));
+    let beside = |need: Option<f32>| width >= BESIDE && need.is_none_or(|need| need <= width - wide - t.space_8);
+    let was = beside(ui_kit::rows_need(ui, rows));
+    let add = |ui: &mut egui::Ui, ctx: &mut C, hot: &mut Option<D>| ui_kit::with_rows_measured(ui, rows, |ui| add(ui, ctx, hot));
+    let (pic, out) = if was {
         let top = ui.next_widget_position();
         let area = Rect::from_min_max(pos2(top.x + wide + t.space_8, top.y), pos2(top.x + width, f32::INFINITY));
         let drawn = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| add(ui, ctx, &mut hot));
@@ -200,6 +205,10 @@ pub(crate) fn beside_picture<C, D, R>(
         let (pic, _) = ui.allocate_exact_size(vec2(width, ui_kit::row_height() * 4.0), egui::Sense::hover());
         (pic, add(ui, ctx, &mut hot))
     };
+    // Rows not seen before, or changed: drawn again before they are shown.
+    if beside(ui_kit::rows_need(ui, rows)) != was {
+        ui.ctx().request_discard("the rows' names fit beside the picture or no longer do");
+    }
     paint(ui, ctx, pic, hot);
     crate::scenario::publish_target(target, pic);
     out
