@@ -6413,6 +6413,46 @@ fn a_chamfer_on_a_floor_keeps_out_of_the_wall_at_the_floors_end() {
     assert_eq!(kept.moves, tp.moves);
 }
 
+/// Two counterbored holes chamfered where each hole meets its counterbore's floor, the floors 5
+/// and 6 down and the tip 1.5 under its edge (Fusion comparison part 9, 2026-12-24: the look of it).
+/// Each edge is kept off what stands over it: the higher one was kept off what stands over the
+/// lower, which is the higher one's own floor, and was left out whole.
+#[test]
+fn chamfers_picked_at_two_close_heights_are_each_kept_off_what_stands_over_them() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.diameter = 6.0;
+    t.tip_angle = Some(PI / 2.0);
+    let s = Strategy::Chamfer2d {
+        edges: vec![],
+        width: 0.25,
+        tip_offset: 1.25,
+        profile: EdgeProfile::default(),
+        cusp: DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+        leads: None,
+        open_chain: false,
+    };
+    // The plate (0..60, 0..30) at a height: the holes there, by what they are across.
+    let circle = |x: f64, r: f64| Loop2::circle(Vec2::new(x, 15.0), r);
+    let plate = |a: f64, b: f64| vec![region(rect(0.0, 0.0, 60.0, 30.0), vec![circle(15.0, a).reversed(), circle(45.0, b).reversed()])];
+    let (hole, bore) = (3.0, 5.0);
+    let own = |over: f64, bottom: f64, top: f64, regions| OwnSection { name: "Part".into(), regions, bottom, top, over: Some(over) };
+    let own_part = vec![own(-6.0, -6.0, -5.0, plate(hole, bore)), own(-6.0, -5.0, 0.0, plate(bore, bore)), own(-5.0, -5.0, 0.0, plate(bore, bore))];
+    let geo = Geometry {
+        openings: vec![region(circle(15.0, hole), vec![]), region(circle(45.0, hole), vec![])],
+        opening_tops: vec![-5.0, -6.0],
+        own_part,
+        ..Default::default()
+    };
+    let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+    assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. } | FindingKind::NotMade { .. })), "{:?}", tp.findings);
+    for (x, z) in [(15.0, -6.5), (45.0, -7.5)] {
+        let round = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - x).abs() < hole && (m.to[2] - z).abs() < 1e-6);
+        assert!(round, "the hole at x {x} is cut");
+    }
+}
+
 #[test]
 fn a_bull_nose_is_not_kept_out_of_the_fillet_it_cuts() {
     // A 40 x 30 boss 20 tall with a 3 mm fillet round its foot, followed at its wall: a 3 mm bull

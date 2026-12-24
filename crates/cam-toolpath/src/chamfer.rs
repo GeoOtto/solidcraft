@@ -148,7 +148,7 @@ pub fn chamfer_around<K: Regions>(
     end_round_notes(chains, past_end(width + offset, offset), top, &mut findings);
     let z = top - depth;
     let fence = match keep {
-        Some(k) => k.at(kernel, z)?,
+        Some(k) => k.at_edges(kernel, z, Some(top))?,
         None => Vec::new(),
     };
     let mut blocked = Vec::new();
@@ -536,7 +536,7 @@ pub fn chamfer_stepped<K: Regions>(
         let (paths, _) = centre_paths(kernel, regions, openings, chains, s.offset, top, &mut narrow, stop)?;
         let z = top - s.depth;
         let fence = match keep {
-            Some(k) => k.at(kernel, z)?,
+            Some(k) => k.at_edges(kernel, z, Some(top))?,
             None => Vec::new(),
         };
         let follow = fence.is_empty() && paths.len() == ends.len();
