@@ -74,7 +74,7 @@ pub fn joint_where_it_stands(setup: &Setup, use_id: &str) -> Option<JointTarget>
 pub fn at_a_height_that_holds(setup: &Setup, stock_box: Option<StockBox>, use_id: &str, point: JawPoint, mut to: JointTarget) -> JointTarget {
     let mut workholding = setup.workholding.clone();
     let Some(u) = workholding.iter_mut().find(|u| u.use_id() == use_id) else { return to };
-    u.joined = Some(StockJoint { point, to: to.to.clone(), at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: to.keep_grip });
+    u.joined = Some(StockJoint { point, to: to.to.clone(), at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: to.keep_grip, across: None });
     (u.idle, u.at) = (false, None);
     let found = place(&workholding, &setup.stock, stock_box).map(|p| p.findings).unwrap_or_default();
     let misses = |f: &SetupFinding| matches!(f, SetupFinding::JointMisses { fixture, miss: JointMiss::Above { .. } | JointMiss::UnderFloor { .. } } if fixture == use_id);

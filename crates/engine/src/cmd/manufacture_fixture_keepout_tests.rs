@@ -76,6 +76,12 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
     assert_eq!(k.names(), ["vise", "vise-2"]);
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise").count(), 5, "three bodies and two parallels");
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise-2").count(), 3);
+    // A warning names the piece and calls the vise what the library does, never its id.
+    let name = st.workholding[0].def.name.clone();
+    let mut pieces: Vec<&str> = k.boxes.iter().filter(|b| b.fixture == "vise").map(|b| b.piece.as_str()).collect();
+    pieces.sort_unstable();
+    pieces.dedup();
+    assert_eq!(pieces, [name.clone(), format!("{name} fixed jaw"), format!("{name} moving jaw"), format!("{name} parallels")]);
     // Only the idle vise is under x 200..300.
     let far: Vec<String> = k.section(-60.0, 0.0, 0.0).into_iter().filter(|(_, r)| rect(r).0 > 150.0).map(|(n, _)| n).collect();
     assert!(!far.is_empty() && far.iter().all(|n| n == "vise-2"), "{far:?}");
@@ -263,4 +269,26 @@ fn a_fixture_drawn_under_the_stock_as_a_guess_is_kept_clear_of_and_said() {
     st.workholding[0].at = Some(Frame { origin: [0.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert!(k.unchecked.is_empty() && k.boxes.len() == 3, "{:?}", k.unchecked);
+}
+
+/// The library numbers George's self-centering vises had until 2026-12-24: the seat on one jaw's
+/// face, not on the middle line, so the stock stood on top of a jaw and nothing said so.
+#[test]
+fn stock_standing_inside_a_jaw_is_said_and_the_vise_still_kept_clear_of() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut def = vise(&hash);
+    def.slide = def.slide.map(|s| solidcraft_doc::manufacture::model::Slide { centering: true, ..s });
+    let said = |def: &solidcraft_doc::manufacture::model::FixtureDef| {
+        let k = fixture_keepout(&setup(stock(), def.clone(), plain()), &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+        assert_eq!(k.boxes.len(), 3);
+        k.unchecked
+    };
+    // The seat is still at Y 0, the fixed jaw's face; the jaws are 50 apart in the model.
+    let wrong = said(&def);
+    assert!(matches!(&wrong[..], [(id, why)] if id == "vise" && why.starts_with("the stock stands inside its ")), "{wrong:?}");
+    if let Some(seat) = def.seat.as_mut() {
+        seat.frame.origin[1] = 25.0;
+    }
+    assert!(said(&def).is_empty());
 }

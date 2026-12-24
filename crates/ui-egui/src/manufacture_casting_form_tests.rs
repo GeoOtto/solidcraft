@@ -180,7 +180,7 @@ fn a_castings_vise_draws_with_any_jaws_and_nothing_typed() {
     });
     let doc = h.app.session.doc.clone();
     change(&mut h, |f| crate::manufacture_fixture_build::add(&doc, &mut f.workholding, &vise));
-    let mut grip = |h: &mut Harness, jaws: usize| {
+    let grip = |h: &mut Harness, jaws: usize| {
         change(h, |f| f.workholding.uses[0].jaw_set = jaws);
         for _ in 0..200 {
             h.frames(1);
