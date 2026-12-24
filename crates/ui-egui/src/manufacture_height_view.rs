@@ -46,7 +46,7 @@ impl Height {
             Height::Clearance => &f.clearance,
             Height::Retract => &f.retract,
             Height::Top => &f.top,
-            Height::Bottom => &f.bottom,
+            Height::Bottom => f.bottom_text(),
         }
     }
 
