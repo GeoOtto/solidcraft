@@ -185,7 +185,7 @@ fn an_operation_that_cuts_nothing_always_carries_a_red_finding() {
     assert!(t.moves.is_empty());
     assert!(
         matches!(&t.findings[..], [a, b]
-        if matches!(&a.kind, FindingKind::NotMade { lengths, .. } if lengths == &[2.5]) && a.at[..2] == [3.0, 4.0]
+        if matches!(&a.kind, FindingKind::NotMade { lengths, .. } if lengths == &[tool().diameter, 2.5]) && a.at[..2] == [3.0, 4.0]
             && matches!(b.kind, FindingKind::TooNarrow { needs } if needs == 2.5)),
         "{:?}",
         t.findings
@@ -3992,7 +3992,7 @@ fn a_rest_pocket_or_adaptive_cuts_nothing_and_says_why_until_generate_is_given_t
         Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: true },
         Strategy::Adaptive2d { faces: vec![], passes: p.clone(), optimal_load: 1.0, from_outside: false, heavy_bite: Default::default(), rest: true },
     ] {
-        assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).ends_with("is not built yet"));
+        assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).starts_with("Nothing cut: this can't be made yet: rest machining"));
     }
 }
 
@@ -5052,7 +5052,10 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
     assert!(!cuts.is_empty());
     assert!(cuts.iter().all(|m| reach(m) <= 5.0 + 1e-6), "a move past the wall");
     assert!(cuts.iter().any(|m| (reach(m) - 5.0).abs() < 1e-6 && (m.to[2] + 10.0).abs() < 1e-6), "the wall not reached at the bottom");
-    assert!(not_made(generate(&K, &setup(), &op(bore(CutDirection::Both)), &tool(), &geo)).ends_with("is not built yet"));
+    assert!(
+        not_made(generate(&K, &setup(), &op(bore(CutDirection::Both)), &tool(), &geo))
+            .starts_with("Nothing cut: this can't be made yet: a bore cutting")
+    );
 }
 
 #[test]
@@ -5330,6 +5333,12 @@ fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
     let none = generate_with(&K, &setup(), &op(s), &tool(), &geo_all, None, Some(&fx), Stop::NEVER).unwrap();
     assert!(!none.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. })));
     assert_eq!(none.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })).count(), 1);
+    // It says so before anything else: never an empty toolpath that looks made (George, 2026-12-24).
+    assert!(
+        matches!(&none.findings[0].kind, FindingKind::NotMade { why, .. } if why == "Nothing cut: strap clamp is in the way"),
+        "{:?}",
+        none.findings
+    );
 }
 
 /// A plate on parallels in a vise (George, 2026-12-24: a Drill through it made nothing, with Tip
@@ -5653,7 +5662,10 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         );
         let (cut, found) = run(vec![clamp]);
         assert_eq!(cut, 0, "{what}");
-        assert!(matches!(found.as_slice(), [FindingKind::FixtureBlocked { fixture, .. }] if fixture == "clamp"), "{what}: {found:?}");
+        assert!(
+            matches!(found.as_slice(), [FindingKind::NotMade { why, .. }, FindingKind::FixtureBlocked { fixture, .. }] if why == "Nothing cut: clamp is in the way" && fixture == "clamp"),
+            "{what}: {found:?}"
+        );
     }
     let boss = generate_with(&K, &setup(), &op(bore(false)), &tool(), &bores, None, Some(&Boxes(vec![jaw], vec![])), Stop::NEVER).unwrap();
     assert!(boss.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "jaw")), "{:?}", boss.findings);
