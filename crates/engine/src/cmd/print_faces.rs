@@ -21,7 +21,10 @@
 //!
 //! All from exact faces and edges; nothing here changes the design.
 
+use std::cell::RefCell;
 use std::f64::consts::TAU;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
 
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
@@ -63,8 +66,28 @@ struct Rim {
 /// The part's circle edges, read once for all of a print's callouts.
 pub(super) struct Rims(Vec<Rim>);
 
+thread_local! {
+    /// The rims of the part looked at last: read again only when its bodies change.
+    static KEPT: RefCell<Option<(Weak<ModelState>, Rc<Rims>)>> = const { RefCell::new(None) };
+}
+
 impl Rims {
-    pub(super) fn of(st: &ModelState) -> Self {
+    /// The rims of `st`, as kept from the last time when it is the same part.
+    pub(super) fn of(st: &Arc<ModelState>) -> Rc<Self> {
+        KEPT.with(|k| {
+            let mut k = k.borrow_mut();
+            if let Some((of, rims)) = k.as_ref()
+                && of.upgrade().is_some_and(|of| Arc::ptr_eq(&of, st))
+            {
+                return rims.clone();
+            }
+            let rims = Rc::new(Self::read(st));
+            *k = Some((Arc::downgrade(st), rims.clone()));
+            rims
+        })
+    }
+
+    fn read(st: &ModelState) -> Self {
         let mut rims = Vec::new();
         for b in &st.bodies {
             let topology = b.body.topology();
