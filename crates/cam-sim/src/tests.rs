@@ -4536,3 +4536,102 @@ fn a_shallow_rapid_is_listed_however_many_deeper_rubs_there_are() {
     let clip = r.events.iter().find(|e| e.move_index == last);
     assert!(clip.is_some_and(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }) && e.depth < 1.0), "{:?}", r.events);
 }
+
+/// A plate 60 × 40 × 28 as a body, and a 10 mm end mill with 20 mm flutes and a shank as wide.
+fn plate_body() -> (Setup, BoxSolid, Tool) {
+    let solid = BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(60.0, 40.0, 28.0) };
+    (setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Body { body: "b".into(), also: Vec::new() }), solid, flat(10.0))
+}
+
+/// Along the plate's far side to the wall `y`, at each `(z, y)` in turn, back outside between.
+fn along_the_side(name: &str, levels: &[(f64, f64)]) -> Toolpath {
+    let mut moves = Vec::new();
+    for &(z, y) in levels {
+        moves.extend([rapid([-10.0, 50.0, 40.0]), rapid([-10.0, 50.0, z]), line([-10.0, y + 5.0, z]), line([70.0, y + 5.0, z])]);
+        moves.push(line([70.0, 50.0, z]));
+        moves.push(rapid([70.0, 50.0, 40.0]));
+    }
+    named(name, moves)
+}
+
+fn shank_hits(r: &SimReport) -> Vec<&SimEvent> {
+    r.events.iter().filter(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Shank })).collect()
+}
+
+#[test]
+fn a_shank_beside_the_wall_its_own_cut_left_is_that_cuts_skin_wherever_the_wall_stands() {
+    // Verify Vera (2026-12-24, from Bill's plate): two levels down the same wall, the shank beside
+    // the top of it on the second. Where the wall ran along the last row of a strip of the stock,
+    // the cut beside it was the next strip's, and it read as stock no cut has reached.
+    let (s, solid, tool) = plate_body();
+    let options = ProcessOptions { cell: Some(0.25), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let mut met = 0;
+    // Every row of two strips and more, and between the rows.
+    for k in 0..40 {
+        let y = 37.0 - 0.11 * f64::from(k);
+        let cut = along_the_side("two", &[(10.0, y), (0.0, y)]);
+        let run = SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &cut, tool: &tool }] };
+        let p = process::run(&[run], &[("b", &solid)], &options, &|| false).unwrap();
+        let r = p.operation("op1", "two").unwrap().report.as_ref().unwrap();
+        for e in shank_hits(r) {
+            met += 1;
+            assert!(e.within_erosion && e.in_cut_skin, "wall at {y}: {e:?}");
+        }
+    }
+    assert!(met > 0, "no shank ever met the layer: this shows nothing");
+}
+
+#[test]
+fn a_shank_pushed_into_a_wall_the_level_above_left_proud_is_no_cut_skin() {
+    // The level above leaves the wall .2 mm (.008 in) further out, so the shank below runs into it.
+    let (s, solid, tool) = plate_body();
+    let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
+    for k in 0..12 {
+        let y = 37.0 - 0.09 * f64::from(k);
+        let cut = along_the_side("proud", &[(10.0, y + 0.2), (0.0, y)]);
+        let run = || SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &cut, tool: &tool }] };
+        // With fine cells the shank less the erosion still meets it.
+        let options = ProcessOptions { cell: Some(0.15), model: StockModel::Conservative, ..ProcessOptions::default() };
+        let p = process::run(&[run()], &bodies, &options, &|| false).unwrap();
+        let r = p.operation("op1", "proud").unwrap().report.as_ref().unwrap();
+        assert!(shank_hits(r).iter().any(|e| e.move_index == 9 && !e.within_erosion), "wall at {y}: {:?}", r.events);
+        // With wide ones the closer look is certain of it.
+        let asked = std::collections::BTreeMap::from([("proud".to_string(), std::collections::BTreeSet::from([9]))]);
+        let seen = crate::sure_hits_closer(&run(), &bodies, 1.0, 0.025, &asked, &|| false).unwrap().unwrap();
+        assert!(seen.iter().any(|(_, events)| events.iter().any(|e| e.move_index == 9)), "wall at {y}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_shank_beside_the_stocks_own_uncut_side_is_no_cut_skin() {
+    // The flutes pass below the plate and the shank .05 mm into its side: nothing was cut there.
+    let (s, solid, tool) = plate_body();
+    let options = ProcessOptions { cell: Some(0.25), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let below =
+        named("below", vec![rapid([-10.0, 50.0, 40.0]), rapid([-10.0, 50.0, -21.0]), line([-10.0, 44.95, -21.0]), line([70.0, 44.95, -21.0])]);
+    let run = SetupRun { setup: &s, operations: vec![OperationRun { toolpath: &below, tool: &tool }] };
+    let p = process::run(&[run], &[("b", &solid)], &options, &|| false).unwrap();
+    let hits = shank_hits(p.operation("op1", "below").unwrap().report.as_ref().unwrap());
+    assert!(hits.iter().any(|e| e.move_index == 3 && e.within_erosion && !e.in_cut_skin), "{hits:?}");
+}
+
+#[test]
+fn a_run_gone_on_with_tells_a_cut_wall_from_uncut_stock_as_a_whole_run_does() {
+    // Verify Vera (2026-12-24): Simulate goes on from the stock Generate kept, and there nothing
+    // was said to be a cut's skin, so the shank beside its own wall was red.
+    let (s, solid, tool) = plate_body();
+    let bodies: [(&str, &(dyn Obstacle + Sync)); 1] = [("b", &solid)];
+    let options = ProcessOptions { cell: Some(0.25), model: StockModel::Conservative, ..ProcessOptions::default() };
+    let (first, then) = (along_the_side("first", &[(10.0, 37.0)]), along_the_side("then", &[(0.0, 37.0)]));
+    let job = |n: usize| SetupRun {
+        setup: &s,
+        operations: [&first, &then].into_iter().take(n).map(|toolpath| OperationRun { toolpath, tool: &tool }).collect(),
+    };
+    let whole = process::run_ends(&[job(2)], &bodies, &options, &|| false).unwrap();
+    let hits = shank_hits(whole.operation("op1", "then").unwrap().report.as_ref().unwrap());
+    assert!(!hits.is_empty() && hits.iter().all(|e| e.in_cut_skin), "{hits:?}");
+    for n in 0..2 {
+        let prior = process::run_ends(&[job(n)], &bodies, &options, &|| false).unwrap();
+        assert_eq!(process::run_from(&prior, &[job(2)], &bodies, &options, &|| false).unwrap(), whole, "gone on after {n}");
+    }
+}
