@@ -166,7 +166,7 @@ impl Setup {
 
     /// Adds `operations` (ids) to this setup's [`crate::SetupFinding::OperationsNotFollowed`]
     /// warning, making it when there is none; `why` is the latest reason.
-    fn note_not_followed(&mut self, operations: Vec<String>, why: String) {
+    pub fn note_not_followed(&mut self, operations: Vec<String>, why: String) {
         if operations.is_empty() {
             return;
         }

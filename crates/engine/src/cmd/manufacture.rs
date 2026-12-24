@@ -183,7 +183,11 @@ pub(super) fn part_bounds(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String]) 
     if bodies.is_empty() {
         return Err(bad(cmd, "there are no part bodies to size the stock on: give `part_bodies` or `stock`"));
     }
-    let st = s.world_state()?;
+    part_bounds_in(cmd, &*s.world_state()?, wcs, bodies)
+}
+
+/// [`part_bounds`] of the bodies as `st` has them.
+pub(super) fn part_bounds_in(cmd: &str, st: &solidcraft_doc::ModelState, wcs: &Wcs, bodies: &[String]) -> Result<([f64; 3], [f64; 3])> {
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
     for name in bodies {
@@ -864,7 +868,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let said = offset_changed(&setup, was);
     // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
-    setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. }));
+    setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. } | model::SetupFinding::StockCaughtUp { .. }));
     if setup == s.doc.manufacture.setups[i] {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
@@ -1044,25 +1048,9 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SetupRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
     let setup = &s.doc.manufacture.setups[i];
-    let rule = setup.stock_rule.ok_or_else(|| bad(CMD, "this setup's stock has fixed sizes: there is nothing to size again"))?;
-    // A tube keeps its bore and a dovetail blank its tenon.
-    let (inner, tenon) = match setup.stock {
-        Stock::Tube { inner_radius, .. } => (Some(inner_radius), None),
-        Stock::Box { tenon, .. } => (None, tenon),
-        _ => (None, None),
-    };
-    let stock = rule
-        .stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon)
-        .map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
-    mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
-    if stock == setup.stock {
+    let Some(fitted) = super::manufacture_stock_follow::refitted(CMD, s, &*s.world_state()?, None, setup)? else {
         return Err(bad(CMD, "the stock already fits the part"));
-    }
-    // The setup's fixtures must still hold the new stock.
-    mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(CMD, e))?;
-    // The fixtures hold the new stock elsewhere, so zero is elsewhere on the machine.
-    let mut fitted = Setup { stock, ..setup.clone() };
-    super::manufacture_on_machine::settle(s, &mut fitted, None);
+    };
     let id = fitted.id.clone();
     manufacture(s).setups[i] = fitted;
     Ok(json!({ "setup": id }))

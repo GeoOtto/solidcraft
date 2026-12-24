@@ -685,6 +685,19 @@ pub enum SetupFinding {
     /// The soft jaws of `fixture` cut to the part: `what` a person should know. Worked out each
     /// time the jaws are cut, never stored.
     SoftJaws { fixture: String, what: SoftJawNote },
+    /// The part reaches `by` mm past the setup's stock: a typed size smaller than the part, or one
+    /// the part has outgrown. Worked out each time, never stored.
+    PartPastStock { by: f64 },
+    /// The stock is an amount added to the part, but it is not that size now: `has` and `wants` are
+    /// its sizes (mm; length, width and height, or diameter and length), and `why` says what keeps
+    /// it from the new size (the fixtures can't hold it, a feature of the part failed); empty where
+    /// nothing does, in a design whose part changed before stock followed it. Worked out each
+    /// time, never stored.
+    StockBehind { has: Vec<f64>, wants: Vec<f64>, why: String },
+    /// The stock had fallen behind the part before this build opened the design, and went from
+    /// size `from` to `to` (as in `StockBehind`) with the first change to the part. A note, not
+    /// red; saving the setup again takes it off.
+    StockCaughtUp { from: Vec<f64>, to: Vec<f64> },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -708,7 +721,7 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
@@ -734,6 +747,8 @@ impl SetupFinding {
             | SetupFinding::JawsAbovePart { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
             | SetupFinding::ZeroNotFromTemplate { .. }
+            | SetupFinding::PartPastStock { .. }
+            | SetupFinding::StockBehind { .. }
             | SetupFinding::Other => true,
         }
     }
