@@ -30,7 +30,7 @@ pub const MAX_JOB_FILE_BYTES: u64 = 1 << 20;
 pub const MAX_STOCK_ROWS: usize = 64;
 pub const MAX_JOB_OPS: usize = 200;
 /// The most letters after an OP number (`50.a`).
-const MAX_OP_LETTERS: usize = 4;
+pub(crate) const MAX_OP_LETTERS: usize = 4;
 pub const MAX_JOB_FIXTURES: usize = 200;
 /// The longest free text (an op's description, a status, a note, a material) kept, in characters.
 pub const MAX_TEXT_LEN: usize = 256;
@@ -129,14 +129,9 @@ impl JobOp {
         }
     }
 
-    /// Whether this is an op with a letter, written `op` (`50.a`, in any case).
-    pub(crate) fn is_lettered_op(&self, op: &str) -> bool {
-        self.letter.is_some() && self.number().eq_ignore_ascii_case(op)
-    }
-
-    /// Whether this op has a letter and would name a setup if it had none: cut on a machine, or a
-    /// dovetail op, by the rule `open::propose_setup_names` has for the others.
-    pub(crate) fn names_a_setup(&self) -> bool {
+    /// Whether this op has a letter and gives a setup its name: cut on a machine, or a dovetail
+    /// op, by the rule `open::propose_setup_names` has for the others.
+    pub fn is_lettered_setup_op(&self) -> bool {
         let cut = self.machining.unwrap_or(self.resource.is_some());
         self.letter.is_some() && (cut || self.description.as_deref().is_some_and(crate::open::is_dovetail))
     }
@@ -326,12 +321,8 @@ pub fn merge_into(job: &mut JobContext, file: JobFile, now: Option<i64>) -> Resu
     agree(&mut job.revision, file.revision, "--rev", "the revision", same_id)?;
     agree(&mut job.sheet_folder, file.programs_folder, "--sheet-folder", "the programs folder", same_folder)?;
     agree(&mut job.link, file.link, "--job-link", "the Work Order link", |a, b| a == b)?;
-    // A setup, its folder and its program number are kept by whole OP number, so a lettered op can't
-    // fill them: OP50.a's machine must never be read as OP50's.
-    let lettered: Vec<String> = file.ops.iter().filter(|o| o.names_a_setup()).map(|o| format!("OP{}", o.number())).collect();
-    if !lettered.is_empty() {
-        job.notes.push(format!("No setup is named from {}: an op with a letter can't name one yet", lettered.join(", ")));
-    }
+    // `machines` and `op_names` are kept by whole OP number, so a lettered op never fills them:
+    // OP50.a's machine must never be read as OP50's. Its setup is named from `ops`.
     for op in file.ops.iter().filter(|o| o.letter.is_none()) {
         if let Some(resource) = &op.resource {
             match job.machines.iter().find(|m| m.op == Some(op.op)) {
