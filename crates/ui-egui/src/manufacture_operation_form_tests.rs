@@ -2143,6 +2143,38 @@ fn speeds_and_feeds_show_rounded_and_save_exact() {
     assert_eq!(params["spindle_rpm"].as_f64(), Some(3819.718634));
 }
 
+/// Two feeds rounded to the same text each keep their own value, in one form and across forms. A
+/// new 3D Adaptive's feed went back to the rounded one once another tool's looked the same, and
+/// Save made its toolpath again (Bill's screen check, 2026-12-23).
+#[test]
+fn a_feed_that_looks_like_another_keeps_its_own_value() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let tool = |id: &str, number: u32, rpm: f64, cutting: f64, plunge: f64| {
+        let mut t = end_mill();
+        (t["id"], t["number"]) = (json!(id), json!(number));
+        let preset = &mut t["presets"][0];
+        (preset["spindle_rpm"], preset["cutting_feed"], preset["plunge_feed"]) = (json!(rpm), json!(cutting * 25.4), json!(plunge * 25.4));
+        t
+    };
+    let tools = [tool("one", 4, 3819.718634, 3.4377, 3.3511), tool("two", 5, 3820.2, 3.4211, 3.44)];
+    run(&mut app, "cam.tools.add", json!({"tools": tools.clone()}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let forms = tools.map(|t| {
+        let tool: Tool = serde_json::from_value(t).unwrap();
+        let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
+        form.take_tool(doc, &tool);
+        (form, tool.presets[0].clone())
+    });
+    for (form, preset) in &forms {
+        assert_eq!([&form.spindle_rpm, &form.cutting_feed, &form.plunge_feed], ["3820", "3.4", "3.4"]);
+        let (_, params) = form.command(doc).unwrap();
+        let got = |k: &str| params[k].as_f64().unwrap();
+        assert_eq!([got("spindle_rpm"), got("cutting_feed"), got("plunge_feed")], [preset.spindle_rpm, preset.cutting_feed, preset.plunge_feed]);
+    }
+}
+
 #[test]
 fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
     let (mut app, setup) = job();
@@ -2705,6 +2737,13 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     assert!(form.contour_open_chain, "one edge alone ticks it");
     let (_, params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["open_chain"], true, "{params}");
+    // A hole's rim is one edge and a whole loop: still cut round (Bill's screen check, 2026-12-23).
+    form.geometry.clear();
+    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    refresh_shown(&app, &mut form);
+    assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Ring) && form.geometry.len() == 1, "{:?}", form.geometry);
+    assert!(!form.contour_open_chain, "a rim leaves it off");
     // Set by hand, the picks no longer move it.
     form.open_chain_set = true;
     form.contour_open_chain = true;
