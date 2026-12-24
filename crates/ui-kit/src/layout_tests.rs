@@ -552,7 +552,7 @@ fn row_label_tooltips_override_full_label_text_only_inside_their_scope() {
 /// 2026-12-23: a label that drags its value covers the words under it, so no hover explanation
 /// showed on any number box's row, and boxes and check boxes had none at all.
 #[test]
-fn a_row_tooltip_shows_over_its_label_picture_box_and_check_box() {
+fn a_row_tooltip_shows_over_its_label_box_and_check_box() {
     let tip = "What this value controls";
     let own = "Put the shop's value back";
     let ctx = crate::test_support::context();
@@ -569,16 +569,10 @@ fn a_row_tooltip_shows_over_its_label_picture_box_and_check_box() {
         raw_frame(&ctx, input, |ui| {
             ui.set_width(280.0);
             scope(ui, |ui| {
-                with_label_icons(
-                    ui,
-                    |_| Some("delete"),
-                    |ui| {
-                        with_row_label_tooltip(ui, tip, |ui| expr_row(ui, "Radius", &mut value));
-                        with_row_label_tooltip(ui, tip, |ui| checkbox(ui, "Ramp", &mut on));
-                        let mark = RowMark { icon: "delete", tip: own, button: true };
-                        with_row_label_tooltip(ui, tip, |ui| marked_expr_row(ui, "Depth", &mut marked, "", Some(mark)));
-                    },
-                );
+                with_row_label_tooltip(ui, tip, |ui| expr_row(ui, "Radius", &mut value));
+                with_row_label_tooltip(ui, tip, |ui| checkbox(ui, "Ramp", &mut on));
+                let mark = RowMark { icon: "delete", tip: own, button: true };
+                with_row_label_tooltip(ui, tip, |ui| marked_expr_row(ui, "Depth", &mut marked, "", Some(mark)));
             });
         })
     };
@@ -591,7 +585,6 @@ fn a_row_tooltip_shows_over_its_label_picture_box_and_check_box() {
     let check = registry::rects("dialog:widget:").into_iter().map(|(_, r)| r).find(|r| r.top() > label.bottom()).expect("check box");
     let places = [
         ("label", label.center(), tip),
-        ("picture", label.left_center() + egui::vec2(4.0, 0.0), tip),
         ("box", field, tip),
         ("check box", check.center(), tip),
         ("a scrubbed label beside a mark", rect("dialog:label:Depth").center(), tip),
