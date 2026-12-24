@@ -320,6 +320,7 @@ mod manufacture;
 pub use manufacture::OPERATION_TYPES as CAM_OPERATION_TYPES;
 pub mod manufacture_built_fixtures;
 pub mod manufacture_casting;
+pub mod manufacture_casting_feature;
 pub(crate) mod manufacture_ceiling;
 pub mod manufacture_clear_top;
 pub mod manufacture_face_spots;

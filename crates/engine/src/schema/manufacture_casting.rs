@@ -26,10 +26,14 @@ pub struct CopyPart {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct FillHolesParams {
-    /// A wall of each hole, `<copy>::<face name>`. The whole hole goes: its other half, its
-    /// chamfer, its bottom, and whatever is deeper than it on the same axis. Any other face is
-    /// deleted as picked, and the faces beside it close the gap.
+    /// A face of each hole, slot, pocket or notch, `<copy>::<face name>`. The whole of it goes: a
+    /// hole's other half, its chamfer, its bottom, and whatever is deeper than it on the same axis;
+    /// a slot's walls, floor and rounds, and what lies in it. A face that is on no such feature is
+    /// deleted as picked. The faces around close the gap.
     pub faces: Vec<String>,
+    /// Delete the faces given and no others, together.
+    #[serde(default)]
+    pub just_these: bool,
     /// Fill every hole of the same diameter on the copy too.
     #[serde(default)]
     pub same_size: bool,
