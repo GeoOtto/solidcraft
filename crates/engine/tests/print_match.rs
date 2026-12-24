@@ -1123,7 +1123,9 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     let (x, y, front) = (300.0 + 40.0 * PT, 450.0, 250.0);
     let (end, step) = (300.0 + 60.0 * PT, front + 12.0 * PT);
     let lines = format!("1 w {x} {y} m {x} {0} l S {x} {1} m {x} {step} l {end} {step} l S ", y + 40.0 * PT, front + 20.0 * PT);
-    let words = [(490.0, 545.0, "\u{d8}.394 THRU"), (320.0, 585.0, "BREAK EDGES")];
+    // The hole's .787 up from the front edge; the step is .787 long too.
+    let up = (end as f32 + 24.0, y as f32 + 8.0 * PT as f32, ".787");
+    let words = [(490.0, 545.0, "\u{d8}.394 THRU"), (320.0, 585.0, "BREAK EDGES"), up];
     std::fs::write(&print, block_pages_with(1, &lines, &words)).unwrap();
     let pdf = print.to_string_lossy().to_string();
     let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
@@ -1149,6 +1151,11 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     assert!((depth(&length[0]) - 20.0).abs() < 1e-6 && depth(&length[1]).abs() < 1e-6, "{length:?}");
     let tips: Vec<[[f64; 3]; 2]> = serde_json::from_value(length[0]["arrows"].clone()).unwrap();
     assert!(tips[0][0][0].abs() < 1e-6 && (tips[1][0][0] - 60.0).abs() < 1e-6, "{tips:?}");
+    // One size the part has more than once is the one its callout stands at.
+    let up = places(&mut s, ".787");
+    let tips: Vec<[[f64; 3]; 2]> = serde_json::from_value(up[0]["arrows"].clone()).unwrap();
+    let (a, b) = (tips[0][0][1], tips[1][0][1]);
+    assert!(a.min(b).abs() < 1e-6 && (a.max(b) - 20.0).abs() < 1e-6 && (tips[0][0][0] - tips[1][0][0]).abs() < 1e-6, "{tips:?}");
 
     let laid = s.doc.manufacture.prints[0].laid.iter().find(|v| v.side == "top").unwrap();
     let texts = laid.texts.as_ref().unwrap();

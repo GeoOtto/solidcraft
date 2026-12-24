@@ -14,6 +14,8 @@
 //! - A place is given for both sides. A person looking sees one of them: `seen` has points just off
 //!   the faces it is for, and the app draws a place only when they are in sight. `FARSIDE` or
 //!   `NEARSIDE` alone on the print leaves the other side out.
+//! - The same size at more than one place on the part is told apart by where its callout stands on
+//!   the view; where that doesn't tell, nothing is given for it.
 //! - Nothing is given for a callout with no single match (a note, several sizes that fit, an angle,
 //!   a chamfer): the print's own picture shows it.
 //!
@@ -34,6 +36,13 @@ use crate::schema::print_features::PrintFacePlace;
 const SAME_MM: f64 = 1e-3;
 /// How far off its face a point looked for is, mm.
 const OFF_MM: f64 = 0.05;
+/// The sizes measured straight from one thing to another.
+const LINEAR: [&str; 4] = ["distance", "hole_to_face", "hole_spacing", "hole_from_axis"];
+/// Most places on the part one linear size is looked for at.
+const MAX_SPANS: usize = 200;
+/// How much worse than standing off to the side of what it measures a callout standing past its
+/// ends is: a dimension's number is between its extension lines unless there is no room.
+const PAST_ENDS: f64 = 10.0;
 /// Most rims and corners of a part looked at.
 const MAX_RIMS: usize = 20_000;
 /// Most points given for one face to be seen by.
@@ -131,8 +140,15 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, sheet: Sheet)
         .filter_map(|(sheet, _)| match (round, cand.what.as_str()) {
             (Some(radius), _) => round_place(rims, cand, radius, sheet),
             (_, "bolt_circle") => ring_place(st, rims, cand, sheet),
-            (_, "distance") => flats_place(st, cand, sheet),
-            (_, "hole_to_face" | "hole_spacing" | "hole_from_axis") => position_place(st, rims, cand, sheet),
+            (_, what) if LINEAR.contains(&what) => {
+                // The same size elsewhere on the part is told apart by where the callout stands.
+                let same = size.candidates.iter().filter(|c| LINEAR.contains(&c.what.as_str()) && (c.size - cand.size).abs() <= SAME_MM);
+                let mut spans: Vec<Span> = Vec::new();
+                for c in same {
+                    if c.what == "distance" { flat_spans(st, c, &sheet, &mut spans) } else { position_spans(st, rims, c, &sheet, &mut spans) }
+                }
+                best_span(&sheet, &spans).and_then(|s| between(&sheet, s.along, &s.a, &s.b))
+            }
             _ => None,
         })
         .collect()
@@ -236,13 +252,6 @@ fn leader(place: &mut PrintFacePlace, sheet: &Sheet, center: Vec3, radius: f64) 
     }
 }
 
-/// The center marks of a circle: a cross a little past it.
-fn center_marks(place: &mut PrintFacePlace, sheet: &Sheet, center: Vec3, radius: f64) {
-    for d in [sheet.right, sheet.up] {
-        place.lines.push(points(vec![center - d * (radius * 1.25), center + d * (radius * 1.25)]));
-    }
-}
-
 fn round_place(rims: &Rims, cand: &PrintCandidate, radius: f64, sheet: Sheet) -> Option<PrintFacePlace> {
     let n = sheet.toward();
     let near = |r: &&Rim| {
@@ -255,7 +264,6 @@ fn round_place(rims: &Rims, cand: &PrintCandidate, radius: f64, sheet: Sheet) ->
     let rim = outermost(own().filter(|r| on_line(r.center, nearest.center, n)), n)?;
     let mut place = place_at(&sheet, rim.center);
     leader(&mut place, &sheet, rim.center, radius);
-    center_marks(&mut place, &sheet, rim.center, radius);
     place.seen.push(points(round_points(rim.center, radius, &sheet, RIM_POINTS, OFF_MM)));
     Some(place)
 }
@@ -293,6 +301,7 @@ fn ring_place(st: &ModelState, rims: &Rims, cand: &PrintCandidate, sheet: Sheet)
 
 /// One of the two things a distance is between: where it may be measured from, and its points to be
 /// seen by.
+#[derive(Clone)]
 struct End {
     from: Vec<Vec3>,
     seen: Vec<Vec3>,
@@ -322,40 +331,90 @@ fn hole_end(sheet: &Sheet, (center, radius): (Vec3, f64)) -> End {
     End { from: vec![center], seen: round_points(center, radius, sheet, RIM_POINTS, OFF_MM) }
 }
 
-fn flats_place(st: &ModelState, cand: &PrintCandidate, sheet: Sheet) -> Option<PrintFacePlace> {
+/// Two things a linear size could be between, the way from one to the other.
+struct Span {
+    along: Vec3,
+    a: End,
+    b: End,
+}
+
+impl Span {
+    /// Where its ends stand along it from the callout, and how far off to the side they are.
+    fn stands(&self, sheet: &Sheet) -> (f64, f64, f64) {
+        let across = sheet.toward().cross(self.along);
+        let end = |e: &End| {
+            let near = |d: Vec3| e.from.iter().map(|p| (*p - sheet.middle).dot(d)).min_by(|x, y| x.abs().total_cmp(&y.abs())).unwrap_or(0.0);
+            (near(self.along), near(across).abs())
+        };
+        let ((a, off_a), (b, off_b)) = (end(&self.a), end(&self.b));
+        (a.min(b), a.max(b), (off_a + off_b) * 0.5)
+    }
+}
+
+/// The span the callout stands at on the print: between its ends, or nearest to that. None when
+/// two are as good as each other, or none is near: the print's own picture shows it then.
+fn best_span<'a>(sheet: &Sheet, spans: &'a [Span]) -> Option<&'a Span> {
+    let score = |s: &Span| {
+        let (lo, hi, off) = s.stands(sheet);
+        let past = lo.max(-hi).max(0.0);
+        // Past its ends by more than it is long and its own words are: not this one's.
+        (past <= (hi - lo) + sheet.half(s.along) * 4.0).then_some((past * PAST_ENDS + off, lo, hi))
+    };
+    let scored: Vec<(&Span, (f64, f64, f64))> = spans.iter().filter_map(|s| Some((s, score(s)?))).collect();
+    let (best, (least, lo, hi)) = scored.iter().min_by(|a, b| a.1.0.total_cmp(&b.1.0))?;
+    let letter = sheet.wide.min(sheet.high);
+    let elsewhere = |s: &Span, l: f64, h: f64| !parallel(s.along, best.along) || (l - lo).abs() > SAME_MM || (h - hi).abs() > SAME_MM;
+    let unsure = scored.iter().any(|(s, (other, l, h))| elsewhere(s, *l, *h) && *other < least * 1.25 + letter * 0.5);
+    (!unsure).then_some(*best)
+}
+
+fn flat_spans(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, spans: &mut Vec<Span>) {
     let n = sheet.toward();
     let flats: Vec<(&str, usize, Vec3, Vec3)> = cand
         .faces
         .iter()
         .filter_map(|f| match solidcraft_kernel::face_surface(&st.body(&f.body)?.body, f.index)? {
-            FaceSurface::Plane { normal, point } => Some((f.body.as_str(), f.index, Vec3::from(normal), point)),
+            // Seen side on, or this view can't show it.
+            FaceSurface::Plane { normal, point } if Vec3::from(normal).dot(n).abs() <= 1e-9 => {
+                Some((f.body.as_str(), f.index, Vec3::from(normal), point))
+            }
             _ => None,
         })
         .collect();
+    let mut ends: Vec<Option<Option<End>>> = vec![None; flats.len()];
+    let mut end = |i: usize| ends.get_mut(i)?.get_or_insert_with(|| flats.get(i).and_then(|f| face_end(st, f.0, f.1, n))).clone();
     for (i, a) in flats.iter().enumerate() {
-        for b in &flats[i + 1..] {
+        for (j, b) in flats.iter().enumerate().skip(i + 1) {
             let apart = (b.3 - a.3).dot(a.2);
-            // Seen side on, or this view can't show it.
-            if parallel(a.2, b.2) && (apart.abs() - cand.size).abs() <= SAME_MM && a.2.dot(n).abs() <= 1e-9 {
-                return between(&sheet, a.2 * apart.signum(), &face_end(st, a.0, a.1, n)?, &face_end(st, b.0, b.1, n)?);
+            if spans.len() < MAX_SPANS
+                && parallel(a.2, b.2)
+                && (apart.abs() - cand.size).abs() <= SAME_MM
+                && let (Some(from), Some(to)) = (end(i), end(j))
+            {
+                spans.push(Span { along: a.2 * apart.signum(), a: from, b: to });
             }
         }
     }
-    None
 }
 
-fn position_place(st: &ModelState, rims: &Rims, cand: &PrintCandidate, sheet: Sheet) -> Option<PrintFacePlace> {
+fn position_spans(st: &ModelState, rims: &Rims, cand: &PrintCandidate, sheet: &Sheet, spans: &mut Vec<Span>) {
     let n = sheet.toward();
     let holes: Vec<(Vec3, f64)> = cand.at.iter().filter_map(|at| hole_at(rims, cand, Vec3::from(*at), n)).collect();
-    // The hole the callout stands nearest to first.
-    let near = |p: Vec3| {
-        let across = sheet.middle - p;
-        (across - n * across.dot(n)).len()
-    };
-    let mut holes = holes;
-    holes.sort_by(|a, b| near(a.0).total_cmp(&near(b.0)));
-    if cand.what == "hole_to_face" {
-        for f in &cand.faces {
+    let full = |spans: &Vec<Span>| spans.len() >= MAX_SPANS;
+    if cand.what == "hole_spacing" {
+        for (i, a) in holes.iter().enumerate() {
+            for b in &holes[i + 1..] {
+                if !full(spans)
+                    && let Some(along) = along_which(sheet, a.0, b.0, cand.size)
+                {
+                    spans.push(Span { along, a: hole_end(sheet, *a), b: hole_end(sheet, *b) });
+                }
+            }
+        }
+        return;
+    }
+    for f in &cand.faces {
+        if cand.what == "hole_to_face" {
             let Some(FaceSurface::Plane { normal, point }) = st.body(&f.body).and_then(|b| solidcraft_kernel::face_surface(&b.body, f.index)) else {
                 continue;
             };
@@ -363,36 +422,25 @@ fn position_place(st: &ModelState, rims: &Rims, cand: &PrintCandidate, sheet: Sh
             if normal.dot(n).abs() > 1e-9 {
                 continue;
             }
+            let Some(face) = face_end(st, &f.body, f.index, n) else { continue };
             for hole in &holes {
                 let apart = (point - hole.0).dot(normal);
-                if (apart.abs() - cand.size).abs() <= SAME_MM {
-                    return between(&sheet, normal * apart.signum(), &hole_end(&sheet, *hole), &face_end(st, &f.body, f.index, n)?);
+                if !full(spans) && (apart.abs() - cand.size).abs() <= SAME_MM {
+                    spans.push(Span { along: normal * apart.signum(), a: hole_end(sheet, *hole), b: face.clone() });
                 }
             }
-        }
-        return None;
-    }
-    if cand.what == "hole_from_axis" {
-        for f in &cand.faces {
+        } else {
             let Some((origin, axis)) = axis_of(st, &f.body, f.index).filter(|(_, a)| parallel(*a, n)) else { continue };
             for hole in &holes {
                 let axis_at = at_depth(origin, hole.0, axis);
-                if let Some(along) = along_which(&sheet, axis_at, hole.0, cand.size) {
-                    let start = End { from: vec![axis_at], seen: Vec::new() };
-                    return between(&sheet, along, &start, &hole_end(&sheet, *hole));
+                if !full(spans)
+                    && let Some(along) = along_which(sheet, axis_at, hole.0, cand.size)
+                {
+                    spans.push(Span { along, a: End { from: vec![axis_at], seen: Vec::new() }, b: hole_end(sheet, *hole) });
                 }
             }
         }
-        return None;
     }
-    for (i, a) in holes.iter().enumerate() {
-        for b in &holes[i + 1..] {
-            if let Some(along) = along_which(&sheet, a.0, b.0, cand.size) {
-                return between(&sheet, along, &hole_end(&sheet, *a), &hole_end(&sheet, *b));
-            }
-        }
-    }
-    None
 }
 
 /// The way from `a` to `b` a size between them is given along: the view's across or up, else

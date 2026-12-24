@@ -624,7 +624,10 @@ fn tag_places(callouts: &[[Pos2; 4]]) -> Vec<(Pos2, f32)> {
     for q in callouts {
         let (start, along) = (q[3] + (q[0] - q[3]) * 0.5, q[2] - q[3]);
         let radius = TAG_RADIUS.min((q[0] - q[3]).length() * 0.6 + 3.0);
-        let mut at = start - along.normalized() * (radius + TAG_GAP * 0.5);
+        // Text seen at a slant leans over the place before it: its side is cleared, not its middle.
+        let (run, side) = (along.normalized(), (q[0] - q[3]).normalized());
+        let slant = (run.x * side.y - run.y * side.x).abs().max(0.3);
+        let mut at = start - run * ((radius + TAG_GAP * 0.5) / slant);
         for _ in 0..=places.len() {
             let Some((other, r)) = places.iter().find(|(o, r)| (*o - at).length() < radius + r) else { break };
             at.y = other.y - radius - r - 1.0;
