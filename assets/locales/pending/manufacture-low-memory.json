@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.cam.check_low_memory": "The check waits: this PC is low on memory",
+    "ui.cam.generating_low_memory": "slower, this PC is low on memory"
+  },
+  "ar": {
+    "ui.cam.check_low_memory": "الفحص ينتظر: ذاكرة هذا الكمبيوتر منخفضة",
+    "ui.cam.generating_low_memory": "أبطأ، ذاكرة هذا الكمبيوتر منخفضة"
+  },
+  "de": {
+    "ui.cam.check_low_memory": "Die Prüfung wartet: Dieser PC hat wenig freien Speicher",
+    "ui.cam.generating_low_memory": "langsamer, dieser PC hat wenig freien Speicher"
+  },
+  "he": {
+    "ui.cam.check_low_memory": "הבדיקה ממתינה: הזיכרון במחשב זה נמוך",
+    "ui.cam.generating_low_memory": "איטי יותר, הזיכרון במחשב זה נמוך"
+  },
+  "ja": {
+    "ui.cam.check_low_memory": "チェックは待機中: この PC のメモリが不足しています",
+    "ui.cam.generating_low_memory": "この PC のメモリが少ないため遅くなっています"
+  },
+  "ko": {
+    "ui.cam.check_low_memory": "검사 대기 중: 이 PC의 메모리가 부족합니다",
+    "ui.cam.generating_low_memory": "이 PC의 메모리가 부족하여 느려짐"
+  },
+  "vi": {
+    "ui.cam.check_low_memory": "Đang chờ kiểm tra: máy tính này sắp hết bộ nhớ",
+    "ui.cam.generating_low_memory": "chậm hơn, máy tính này sắp hết bộ nhớ"
+  },
+  "zh": {
+    "ui.cam.check_low_memory": "检查正在等待：此电脑内存不足",
+    "ui.cam.generating_low_memory": "较慢，此电脑内存不足"
+  }
+}
