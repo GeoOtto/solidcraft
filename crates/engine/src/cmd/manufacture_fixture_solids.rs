@@ -221,7 +221,7 @@ fn stood_on(workholding: &[FixtureUse], id: &str) -> usize {
 /// toolpaths that keep out of the fixtures): SHA-256 of every fixture's whole definition and
 /// configuration, so any edit to any of them gives another key.
 pub fn workholding_key(setup: &Setup) -> String {
-    sha256_hex(&serde_json::to_vec(&setup.workholding).unwrap_or_default())
+    sha256_hex(&super::manufacture_fixture_piece::uses_text(&setup.workholding))
 }
 
 /// [`fixture_solids`]; with `by_stamp`, a model whose file still has the size and time it had when
@@ -764,7 +764,7 @@ pub(crate) fn stock_inside(
     cancel: &dyn Fn() -> bool,
 ) -> Inside {
     let checked = solids.solids.iter().map(|s| (&s.fixture, &s.body)).collect::<Vec<_>>();
-    let key = sha256_hex(&serde_json::to_vec(&(&setup.workholding, &setup.stock, &setup.wcs, checked)).unwrap_or_default());
+    let key = sha256_hex(&serde_json::to_vec(&(super::manufacture_fixture_piece::uses_text(&setup.workholding), &setup.stock, &setup.wcs, checked)).unwrap_or_default());
     let same = |k: &KeptInside| k.key == key && k.stock.len() == bodies.len() && k.stock.iter().zip(bodies).all(|(a, (_, b))| a.same_shape(b));
     if let Some(kept) = INSIDE.lock().ok().and_then(|k| k.iter().find(|k| same(k)).map(|k| k.found.clone())) {
         return kept;

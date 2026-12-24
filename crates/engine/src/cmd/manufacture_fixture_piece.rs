@@ -279,6 +279,28 @@ pub(crate) fn as_in_library(u: &FixtureUse) -> Option<std::borrow::Cow<'_, Fixtu
     }
 }
 
+/// `uses` as text, for a key of anything worked out from them. A use that is a component of the
+/// design reads as the library's until a person changes it, so making the component, or cutting its
+/// jaws again to the same part, puts no toolpath out of date; a change to it does.
+pub(crate) fn uses_text(uses: &[FixtureUse]) -> Vec<u8> {
+    let plain = |u: &FixtureUse| FixtureUse {
+        def: as_in_library(u).map_or_else(|| u.def.clone(), std::borrow::Cow::into_owned),
+        piece: None,
+        jaws: None,
+        ..u.clone()
+    };
+    let mut text = serde_json::to_vec(&uses.iter().map(plain).collect::<Vec<_>>()).unwrap_or_default();
+    for piece in uses.iter().flat_map(pieces_of) {
+        match &piece.read {
+            Some(PieceRead::Read { edited: true, .. }) => text.push(b'e'),
+            Some(PieceRead::Jaws { edited: true, model }) => text.extend(format!("{}{:?}", model.sha256, piece.opening).as_bytes()),
+            Some(PieceRead::Lost { why }) => text.extend(why.as_bytes()),
+            _ => {}
+        }
+    }
+    text
+}
+
 /// Makes the setup's own pieces components of the design, moves them where the setup has them now,
 /// and takes out the ones it no longer uses. `before` is its workholding until this step. Part of
 /// the setup's own undo step.

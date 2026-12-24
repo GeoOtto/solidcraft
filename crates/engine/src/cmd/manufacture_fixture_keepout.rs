@@ -421,7 +421,7 @@ pub(crate) fn fixture_keepout_key_from(
     stock_box: Option<StockBox>,
     wcs_to_frame: &[[f64; 4]; 4],
 ) -> String {
-    let mut text = serde_json::to_vec(&setup.workholding).unwrap_or_default();
+    let mut text = super::manufacture_fixture_piece::uses_text(&setup.workholding);
     text.extend(serde_json::to_vec(&setup.fixture_bodies).unwrap_or_default());
     text.extend(serde_json::to_vec(&setup.wcs).unwrap_or_default());
     // The fixtures are placed around the stock: a box stock that changes size or gains a tenon

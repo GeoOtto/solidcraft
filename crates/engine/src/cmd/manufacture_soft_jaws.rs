@@ -337,21 +337,28 @@ pub(super) fn pockets(solids: &FixtureSolids, setup: &Setup, held: &Held, cancel
         let id = u.use_id();
         let fitted = solids.fitted.iter().find(|(f, _)| f == id).map(|(_, j)| j.as_str());
         let Some(Ok(tools)) = u.config.cut.map(|cut| cutters(&bodies, cut)) else { continue };
-        // Of jaws changed in the design nothing is known but their boxes.
         let changed = super::manufacture_soft_jaw_piece::changed(u);
-        for s in solids.solids.iter().filter(|s| !changed && s.fixture == id && is_cut(u, fitted, &s.body)) {
+        let is_jaw = |body: &str| if changed { super::manufacture_soft_jaw_piece::is_changed_jaw(body) } else { is_cut(u, fitted, body) };
+        for s in solids.solids.iter().filter(|s| s.fixture == id && is_jaw(&s.body)) {
             if cancel() {
                 return out;
             }
             let Ok(bounds) = s.solid.exact_bounds() else { continue };
             let cut: Result<Vec<_>, String> = tools.iter().filter_map(|t| pocket(t, &bounds).transpose()).collect();
             let Ok(cut) = cut else { continue };
-            if !cut.is_empty() && cut.iter().all(|(_, why)| why.is_none()) {
+            // A person who changed them may have left metal there, and then it is no pocket.
+            let open = |p: &Body| matches!(metal_shared(&s.solid, p), Some(v) if v <= PART_IN_WORKHOLDING_VOLUME);
+            if !cut.is_empty() && cut.iter().all(|(p, why)| why.is_none() && (!changed || open(p))) {
                 out.push(Pockets { fixture: id.to_string(), jaw: s.body.clone(), bodies: cut.into_iter().map(|(b, _)| b).collect() });
             }
         }
     }
     out
+}
+
+/// How much metal `a` and `b` share, mm3; `None` when the kernel can't tell.
+fn metal_shared(a: &Body, b: &Body) -> Option<f64> {
+    solidcraft_kernel::boolean(a, b, BoolOp::Intersect).ok()?.map_or(Some(0.0), |both| both.volume_at(0.0))
 }
 
 /// The cut jaws of fixture `id`, by where they are in `solids`.

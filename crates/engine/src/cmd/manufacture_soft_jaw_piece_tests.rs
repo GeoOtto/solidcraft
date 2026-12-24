@@ -213,3 +213,28 @@ fn jaws_go_with_their_setup_unless_a_person_changed_them() {
     run(&mut s, "cam.setup.delete", json!({"setup": setup}));
     assert_eq!(names(&s, piece.component).len(), 2);
 }
+
+#[test]
+fn only_a_change_to_the_jaws_puts_a_toolpath_out_of_date_and_their_pocket_stays_open() {
+    use super::super::manufacture_fixture_keepout::{SAME_FRAME, fixture_keepout_key};
+    let (dir, mut s, setup) = job();
+    let key = |s: &Session| {
+        let now = manufacture_stock_joint::follow(s, s.doc.manufacture.setup(&setup).unwrap()).into_owned();
+        fixture_keepout_key(&now, Some(dir.path()), None, &SAME_FRAME)
+    };
+    let pockets = |s: &Session| {
+        let now = manufacture_stock_joint::follow(s, s.doc.manufacture.setup(&setup).unwrap()).into_owned();
+        let solids = fixture_solids(&now, Some(dir.path()), None, &|| false).unwrap();
+        manufacture_soft_jaws::pockets(&solids, &now, &manufacture_soft_jaws::held(&now, &s.world_state().unwrap()), &|| false).len()
+    };
+    let before = key(&s);
+    // The same with no component, as an older design has it.
+    let piece = jaws(&s, &setup);
+    s.doc_mut().manufacture.setup_mut(&setup).unwrap().workholding[0].jaws = None;
+    assert_eq!(key(&s), before);
+    s.doc_mut().manufacture.setup_mut(&setup).unwrap().workholding[0].jaws = Some(piece.clone());
+    assert_eq!((key(&s), pockets(&s)), (before.clone(), 2));
+    change(&mut s, piece.component);
+    assert_ne!(key(&s), before);
+    assert_eq!(pockets(&s), 2);
+}

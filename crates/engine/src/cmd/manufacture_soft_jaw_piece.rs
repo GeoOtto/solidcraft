@@ -24,6 +24,14 @@ use crate::{Result, Session};
 /// How far the vise may open differently than when its jaws were cut and changed ones still fit, mm.
 const SAME_OPENING: f64 = 0.01;
 
+/// What the bodies of changed jaws are called among a fixture's solids ([`put_in`]).
+const CHANGED: &str = "soft jaw ";
+
+/// Whether `body`, of a fixture whose jaws are [`changed`], is one of them.
+pub(super) fn is_changed_jaw(body: &str) -> bool {
+    body.starts_with(CHANGED)
+}
+
 /// Whether `u` holds stock in jaws cut to it.
 fn has_cut_jaws(u: &FixtureUse) -> bool {
     u.config.cut.is_some() && !u.idle && u.at.is_none()
@@ -58,7 +66,7 @@ pub(super) fn put_in(mine: &mut Vec<FixtureSolid>, u: &FixtureUse, at: &PlacedFi
     for b in &model.bodies {
         let solid = solidcraft_kernel::transform_matrix(&b.body, frame_matrix(&at.frame))
             .map_err(|e| format!("its soft jaws can't be moved into place: {e}"))?;
-        mine.push(FixtureSolid { fixture: u.use_id().to_string(), body: format!("soft jaw {}", b.name), solid });
+        mine.push(FixtureSolid { fixture: u.use_id().to_string(), body: format!("{CHANGED}{}", b.name), solid });
     }
     Ok(())
 }
