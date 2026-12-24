@@ -592,21 +592,23 @@ mod desktop {
     fn left_line(page: u32, left: &Left, [width, height]: [f64; 2]) -> String {
         match left {
             Left::Named(title) => format!("page {page}: {title} stays on the sheet"),
-            Left::Unlike { area: [x0, y0, x1, y1], nearest } => {
+            Left::Unlike { area, .. } | Left::Picture { area } => {
+                let [x0, y0, x1, y1] = area;
                 let third = |v: f64, of: f64, words: [&'static str; 3]| words[((v / of * 3.0) as usize).min(2)];
                 let place = [
                     third(f64::midpoint(*y0, *y1), height, ["bottom", "middle", "top"]),
                     third(f64::midpoint(*x0, *x1), width, ["left", "center", "right"]),
                 ];
-                let near = nearest.map_or_else(String::new, |(side, fit)| format!(", nearest {} at {:.0}% of its lines", side.word(), fit * 100.0));
+                let why = match left {
+                    Left::Unlike { nearest: Some((side, fit)), .. } => {
+                        format!("matches no side of the part, nearest {} at {:.0}% of its lines", side.word(), fit * 100.0)
+                    }
+                    Left::Unlike { .. } => "matches no side of the part".to_owned(),
+                    _ => "looks like a 3D picture and stays there".to_owned(),
+                };
                 let inches = |mm: f64| mm / 25.4;
-                format!(
-                    "page {page}: the drawing at the {} {}, {:.1} x {:.1} in on the sheet, matches no side of the part{near}",
-                    place[0],
-                    place[1],
-                    inches(x1 - x0),
-                    inches(y1 - y0)
-                )
+                let size = format!("{:.1} x {:.1} in", inches(x1 - x0), inches(y1 - y0));
+                format!("page {page}: the drawing at the {} {}, {size} on the sheet, {why}", place[0], place[1])
             }
         }
     }
