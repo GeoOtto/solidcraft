@@ -334,7 +334,8 @@ fn measure_seat(app: &mut SolveApp, folder: &str, e: &mut Edit) {
             let old = e.def.slide;
             let model_opening = opening.or(old.map(|s| s.model_opening)).unwrap_or(0.0);
             let open_max = old.map_or(model_opening, |s| s.open_max.max(model_opening));
-            e.def.slide = Some(Slide { axis, model_opening, open_max, centering: old.is_some_and(|s| s.centering) });
+            // The seat found is on the jaw's face: the self-centering row moves it to the middle.
+            e.def.slide = Some(Slide { axis, model_opening, open_max, centering: false });
             // The most opening is never less than the model is drawn open; a typed one that is
             // (or none yet) starts again from what the model shows.
             let typed = crate::length_input::eval(doc, &e.open_max, solidcraft_engine::doc::expr::Kind::Length).ok();
