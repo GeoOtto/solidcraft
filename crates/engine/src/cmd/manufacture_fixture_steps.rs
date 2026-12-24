@@ -65,7 +65,8 @@ fn kept(body: &Body, whole: Corners) -> Option<Vec<Corners>> {
         }
         let slide = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [by[0], by[1], by[2], 1.0]];
         let moved = |p: &[f64; 3]| std::array::from_fn(|k| p[k] + by[k]);
-        (body.same_content(&was.body) || body.is_moved_from(&was.body, &slide)).then(|| was.boxes.iter().map(|(low, high)| (moved(low), moved(high))).collect())
+        (body.same_content(&was.body) || body.is_moved_from(&was.body, &slide))
+            .then(|| was.boxes.iter().map(|(low, high)| (moved(low), moved(high))).collect())
     })
 }
 

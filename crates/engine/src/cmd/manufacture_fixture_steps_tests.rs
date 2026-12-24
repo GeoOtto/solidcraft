@@ -102,11 +102,9 @@ fn a_jaw_with_bolt_holes_is_known_again_too() {
     }
     let at = |by: [f64; 3]| (by, [150.0 + by[0], 40.0 + by[1], 50.0 + by[2]]);
     let (here, there) = ([3.7, -2.9, 0.1], [11.0, -4.0, 0.1]);
-    for (name, body, by, known) in [
-        ("placed", slid(&jaw, here), here, false),
-        ("placed again", slid(&jaw, here), here, true),
-        ("slid along", slid(&jaw, there), there, true),
-    ] {
+    for (name, body, by, known) in
+        [("placed", slid(&jaw, here), here, false), ("placed again", slid(&jaw, here), here, true), ("slid along", slid(&jaw, there), there, true)]
+    {
         let whole = at(by);
         assert_eq!(kept(&body, whole).is_some(), known, "{name}");
         let start = std::time::Instant::now();
