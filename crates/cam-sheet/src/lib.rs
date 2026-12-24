@@ -1019,7 +1019,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("core_left", format!("A core {across} across is left standing in the middle of the bore {place}{then}"))
         }
         FindingKind::HolderLimited { lift } => {
-            ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
+            ("holder_limited", format!("Left high: the holder, shank or spindle kept the tool up {place} (up to {})", length(*lift, units, true)))
         }
         FindingKind::EditSkipped { edit, why } => {
             use solidcraft_cam_model::SkipReason;

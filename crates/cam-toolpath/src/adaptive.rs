@@ -513,6 +513,7 @@ const AIR_LOOP_GAP: f64 = 0.01;
 
 const NOT_BLENDED_NO_WALL: &str = "there is no wall to blend to";
 const NOT_BLENDED_NO_ROOM: &str = "the band round the walls fills the whole area";
+const NOT_BLENDED_BEHIND: &str = "the band round the walls stands between the air and the rest";
 
 /// `lp` as a filled region (counter-clockwise).
 fn filled(lp: &Loop2) -> Region2 {
@@ -626,12 +627,26 @@ fn banded<K: Regions>(
     // its stretches in the band. A front so crosses the band's edge and stops there, never runs
     // along it (along it the tool would have the band's uncut stock beside it).
     let zp = piece_plan(kernel, piece.clone(), r, ae, radii, FrontStyle::Rounded, false, stop, reached, air)?;
-    let mut fronts = Vec::with_capacity(zp.fronts.len());
+    let mut fronts: Vec<Front> = Vec::with_capacity(zp.fronts.len());
     for f in zp.fronts {
         stop.check()?;
         let chains = out_of_air(kernel, f.chains, &band, stop)?;
         if chains.is_empty() {
             continue;
+        }
+        // Air along a stretch of a wall's loop leaves the band's stock between that air and the open
+        // stock: the first front there starts in the middle of it, .1 in straight down and cutting
+        // two and a half stepovers (over a clamp, the stock running out to the boundary on one side
+        // of it, 2026-12-24).
+        if let Some(air) = seed.filter(|s| !s.is_empty()) {
+            let cut = fronts.last().map_or(&[][..], |b| b.region.as_slice());
+            // A floor whose edge can't be measured to counts as beside the pass.
+            let off = |on: &[Region2], q: Vec2| crate::link::nearest_inside(on, q).map_or(0.0, |p| p.dist(q));
+            let gap = |q: Vec2| if cut.is_empty() { off(air, q) } else { off(air, q).min(off(cut, q)) };
+            let mut on = chains.iter().flat_map(|c| c.segs.iter()).flat_map(|s| [s.start(), s.mid()]);
+            if on.any(|q| gap(q) > BAND_STEPOVERS * ae + TOL) {
+                return Ok(Err(NOT_BLENDED_BEHIND));
+            }
         }
         let region = crate::remaining::combine(kernel, &f.region, &zone, BoolOp::Intersect)?;
         let links = crate::remaining::combine(kernel, &f.region, &clear, BoolOp::Intersect)?;
@@ -3044,6 +3059,41 @@ fn floor_side(back: bool) -> &'static [f64] {
     if back { &[-1.0] } else { &[1.0, -1.0] }
 }
 
+/// The way into the stock from `here`, in the air beside it, onto the pass that starts at `onto`
+/// (the point and the direction): the widest easing arc that fits in the `region` the tool may cut,
+/// the air beside the stock too, and a straight bit along its own
+/// start out to the air (`cleared`) where it begins in the stock.
+#[allow(clippy::too_many_arguments)]
+fn roll_in<K: Regions>(
+    kernel: &K,
+    region: &[Region2],
+    cleared: &[Region2],
+    here: Vec2,
+    (start, t): (Vec2, Vec2),
+    r: f64,
+    back: bool,
+) -> Result<Option<(Option<Seg2>, Seg2)>, ToolpathError> {
+    for k in LEAD_RADII {
+        for turn in floor_side(back) {
+            let Some(arc) = ease_arc(kernel, region, &[], start, t, k * r, false, &[*turn])? else { continue };
+            let (from, along) = (arc.start(), arc.start_tangent());
+            if link_inside(kernel, cleared, here, from)? {
+                return Ok(Some((None, arc)));
+            }
+            for out in ROLL_OUT {
+                let p = from - along * (out * r);
+                if link_inside(kernel, cleared, here, p)? && link_inside(kernel, region, p, from)? {
+                    return Ok(Some((Some(Seg2::Line { a: p, b: from }), arc)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// How far out before its arc a roll-in may start, in tool radii.
+const ROLL_OUT: [f64; 4] = [0.125, 0.25, 0.5, 1.0];
+
 /// [`ease_arc`] out of the cut at the largest of [`LEAD_RADII`] that fits.
 fn ease_arc_any<K: Regions>(
     kernel: &K,
@@ -3518,7 +3568,12 @@ pub fn next_front<K: Regions>(
             // region, built from every boundary segment instead.
             Err(ToolpathError::Kernel(_)) => {
                 let loops: Vec<Chain> = prev.iter().flat_map(|r| r.loops()).map(|lp| Chain { segs: lp.segs.clone(), closed: true }).collect();
-                grow_by_chains(kernel, prev, &loops, ae, stop)?
+                match grow_by_chains(kernel, prev, &loops, ae, stop) {
+                    // Refused as well, the region's own growth: a lump on a casting was left standing
+                    // for the want of it, and the next level fed through it (2026-12-24).
+                    Err(ToolpathError::Kernel(_)) => offset_regions_until(kernel, prev, ae, stop)?,
+                    other => other?,
+                }
             }
             other => other?,
         },
@@ -4865,6 +4920,8 @@ fn cut_worked<K: Regions>(
                     // the front region; else straight as before.
                     let here0 = path.pos().map(|p| Vec2::new(p[0], p[1]));
                     let mut start_arc: Option<Seg2> = None;
+                    // The straight bit out to the air before it, where the arc begins in the stock.
+                    let mut rolled: Option<Seg2> = None;
                     // A pass that ends on an island's wall, the next starting on the same wall:
                     // round the island along its wall, over floor already cut, so the passes
                     // and links make rings round it (George 2026-12-16, "full rings round a
@@ -4918,10 +4975,28 @@ fn cut_worked<K: Regions>(
                         lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &out_arcs, z, split)?;
                         start_arc = Some(in_arc);
                     }
-                    let q = start_arc.map(|a| a.start()).unwrap_or(q);
+                    // The first pass in from the air rolls into the stock on an arc: fed straight at the
+                    // wall and turned along it, the front of the tool took .28 for a load of .10 at a
+                    // corner of an 8 x 5 in block (Bill, 2026-12-24).
+                    if last_end.is_none()
+                        && down
+                        && piece.seed.is_some()
+                        && let Some(h) = here0
+                        && let Some(t1) = chain.segs.first().map(|s| s.start_tangent())
+                    {
+                        if let Some((straight, arc)) =
+                            roll_in(kernel, std::slice::from_ref(&piece.region), cleared, h, (q, t1), cutter.radius, backs[1])?
+                        {
+                            (rolled, start_arc) = (straight, Some(arc));
+                        }
+                    }
+                    let q = rolled.or(start_arc).map(|a| a.start()).unwrap_or(q);
                     let here = path.pos().map(|p| Vec2::new(p[0], p[1]));
                     let lead_in = |path: &mut Path| match start_arc {
-                        Some(a) => lead_moves(kernel, path, solidcraft_cam_model::MoveRole::LeadIn, &[a], z, split),
+                        Some(a) => {
+                            let into: Vec<Seg2> = rolled.into_iter().chain([a]).collect();
+                            lead_moves(kernel, path, solidcraft_cam_model::MoveRole::LeadIn, &into, z, split)
+                        }
                         None => Ok(()),
                     };
                     let prev_end = last_end;
@@ -4969,6 +5044,30 @@ fn cut_worked<K: Regions>(
                         // a lift.
                         lead_in(&mut path)?;
                         path.segs_at_slowed(segs, z, slowed);
+                    } else if down
+                        && let Some(floor) = floor_beside(kernel, before, arcs_in, q, BESIDE_STEPOVERS * ae)?
+                        && let far = reach(path.pos(), floor, z)
+                        && stay_down_within(
+                            kernel,
+                            &mut path,
+                            before,
+                            None,
+                            floor,
+                            z,
+                            passes,
+                            &link_feeds,
+                            far,
+                            front.links.is_some(),
+                            Some(split),
+                        )?
+                    {
+                        // Back over cut floor alone, and across into the pass beside its start. A route
+                        // straight to the start goes slantwise through the pass's own stock where the
+                        // floor runs along it, and was lifted over: 16 ways back 3 in long on a round
+                        // blank (Bill, 2026-12-24).
+                        crate::pocket::link_to(kernel, &mut path, split, q, z)?;
+                        lead_in(&mut path)?;
+                        path.segs_at_slowed(segs, z, slowed);
                     } else if !chain.closed {
                         // Down at the pass's own start: cut from there, its run along the wall too. No
                         // link let the tool into a pass turned round, whose start stands in stock: it
@@ -4998,10 +5097,18 @@ fn cut_worked<K: Regions>(
                         {
                             lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &[a], z, split)?;
                         }
-                        // An open chain starts on floor an earlier front cut at this level: the tool
-                        // comes down there, not at the start of an easing arc, which may lie over
-                        // floor the tool's centre has not crossed.
-                        path.retract_and_land(q, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        // Down on floor an earlier front cut at this level, or in the air, and across
+                        // to the pass: not at the start of an easing arc, which may lie over floor the
+                        // tool's centre has not crossed, nor at the pass's own start where that stands
+                        // in stock (a front cut short at a blended band's edge starts a stepover off
+                        // the floor: .1 in straight down beside a clamp, 2026-12-24).
+                        let floor = floor_beside(kernel, before, arcs_in, q, BESIDE_STEPOVERS * ae)?.unwrap_or(q);
+                        path.retract_and_land(floor, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        if floor.dist(q) > TOL {
+                            let way = [Seg2::Line { a: floor, b: q }];
+                            let bites = bite.slowed(&way)?;
+                            path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.segs_at_slowed(&way, z, &bites));
+                        }
                         path.segs_at_slowed(segs, z, slowed);
                     } else if let Some(floor) =
                         floor_beside(kernel, before, arcs_in, chain.segs.first().map_or(q, |s| s.start()), BESIDE_STEPOVERS * ae)?
@@ -5427,12 +5534,16 @@ pub fn clear_level_kept<K: Regions>(
     };
     progress(PLAN_SHARE);
     let (moves, findings) = cut_worked(kernel, &worked, cutter, &passes, &[z], ae, feeds, stop)?;
+    let unreached = match area {
+        Area::ToolCentre(_) => floor_unreached(kernel, &worked.plan),
+        _ => Vec::new(),
+    };
     let uncut = match area {
         Area::ToolCentre(t) => left_uncut(kernel, t, &worked.plan, r),
         Area::Floor(_) => Vec::new(),
     };
     progress(1.0);
-    Ok(Cleared { moves, findings, uncut })
+    Ok(Cleared { moves, findings, uncut, unreached })
 }
 
 /// One level cleared ([`clear_level_kept`]).
@@ -5443,6 +5554,8 @@ pub struct Cleared {
     /// The places of the area given (the tool's centre) where stock is left standing at this level
     /// all the same: nothing may come down there from above as if it were cut ([`left_uncut`]).
     pub uncut: Vec<Region2>,
+    /// Of `uncut`, the floor the fronts of a piece the tool did get into never reached.
+    pub unreached: Vec<Region2>,
 }
 
 /// Where in `area` (the tool's centre) `plan` leaves stock standing: the pieces with no way in,
@@ -5453,6 +5566,16 @@ pub struct Cleared {
 fn left_uncut<K: Regions>(kernel: &K, area: &[Region2], plan: &Plan, r: f64) -> Vec<Region2> {
     let mut left: Vec<Region2> =
         plan.no_entry.iter().filter_map(|n| crate::rough3d::piece_at(area, n.at)).filter_map(|k| area.get(k).cloned()).collect();
+    left.extend(floor_unreached(kernel, plan));
+    for piece in &plan.pieces {
+        left.extend(piece.fronts.iter().filter_map(|f| f.post).map(|(Post::Standing(p) | Post::Unmeasured(p))| disk(p, r)));
+    }
+    left
+}
+
+/// The floor (the tool's centre) the fronts of `plan`'s pieces did not reach.
+fn floor_unreached<K: Regions>(kernel: &K, plan: &Plan) -> Vec<Region2> {
+    let mut left = Vec::new();
     for piece in &plan.pieces {
         if piece.unreached.is_some() {
             let whole = std::slice::from_ref(&piece.region);
@@ -5463,7 +5586,6 @@ fn left_uncut<K: Regions>(kernel: &K, area: &[Region2], plan: &Plan, r: f64) -> 
                 _ => left.push(piece.region.clone()),
             }
         }
-        left.extend(piece.fronts.iter().filter_map(|f| f.post).map(|(Post::Standing(p) | Post::Unmeasured(p))| disk(p, r)));
     }
     left
 }
