@@ -148,11 +148,11 @@ pub fn chamfer_around<K: Regions>(
     }
     let (depth, offset) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0)?;
     let mut findings = Vec::new();
-    let (paths, centres) = centre_paths(kernel, regions, openings, chains, offset, top, &mut findings, stop)?;
+    let (paths, centres) = centre_paths(kernel, regions, openings, chains, (offset, width + offset), top, &mut findings, stop)?;
     end_round_notes(chains, past_end(width + offset, offset), top, &mut findings);
     let z = top - depth;
     let fence = match keep {
-        Some(k) => k.at(kernel, z)?,
+        Some(k) => k.at_edges(kernel, z, Some(top))?,
         None => Vec::new(),
     };
     let mut blocked = Vec::new();
@@ -260,14 +260,15 @@ impl CentrePath {
 
 /// The paths of [`centre_loops`], then one along each of `chains`. A chain the tool's centre does
 /// not fit beside is a [`FindingKind::TooNarrow`] and the rest are cut; refused only when nothing
-/// is left. With them, where a loop's centre may run.
+/// is left. With them, where a loop's centre may run. The centre goes `offset` from the edges;
+/// `reach` is the tool's radius at the top face, which an open chain's end keeps off the next edge.
 #[allow(clippy::too_many_arguments)]
 fn centre_paths<K: Regions>(
     kernel: &K,
     regions: &[Region2],
     openings: &[Region2],
     chains: &[OpenChain],
-    offset: f64,
+    (offset, reach): (f64, f64),
     top: f64,
     findings: &mut Vec<Finding>,
     stop: Stop,
@@ -302,7 +303,7 @@ fn centre_paths<K: Regions>(
     for oc in chains {
         stop.check()?;
         let segs = match open_chain::edge_path(kernel, oc, offset, stop) {
-            Ok(segs) => segs,
+            Ok(segs) => open_chain::off_next_edge(oc, segs, reach, past_end(reach, offset)),
             Err(ToolpathError::ToolDoesNotFit) => Vec::new(),
             Err(e) => return Err(e),
         };
@@ -531,10 +532,11 @@ pub fn chamfer_stepped<K: Regions>(
     for s in &steps {
         stop.check()?;
         narrow.clear();
-        let (paths, _) = centre_paths(kernel, regions, openings, chains, s.offset, top, &mut narrow, stop)?;
+        let (paths, _) =
+            centre_paths(kernel, regions, openings, chains, (s.offset, radius_at(radius, tool.corner_radius, s.depth)), top, &mut narrow, stop)?;
         let z = top - s.depth;
         let fence = match keep {
-            Some(k) => k.at(kernel, z)?,
+            Some(k) => k.at_edges(kernel, z, Some(top))?,
             None => Vec::new(),
         };
         let follow = fence.is_empty() && paths.len() == ends.len();

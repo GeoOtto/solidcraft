@@ -1447,3 +1447,79 @@ fn no_pass_of_steep_and_shallow_stands_above_the_top_height() {
         verify(&part, &stack, Some(&region), &plan.moves, None, fine(), Stop::NEVER).unwrap();
     }
 }
+
+/// How far `p` is from the line between `a` and `b`.
+fn to_line(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l = dx * dx + dy * dy;
+    let t = if l > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l).clamp(0.0, 1.0) } else { 0.0 };
+    (a[0] + t * dx - p[0]).det_hypot(a[1] + t * dy - p[1])
+}
+
+/// A block's outline, counterclockwise: long straight walls, a 21 degree bend in one and a corner
+/// of about 76 degrees (as on SurfCAM row 39, 2026-12-24).
+const BENT: [[f64; 2]; 5] = [[-60.0, -40.0], [50.0, -40.0], [37.0, 12.0], [0.0, 43.0], [-60.0, 40.0]];
+
+/// `outline` as a block from `low` to `high`: its walls and top, in triangles.
+fn walls(outline: &[[f64; 2]], low: f64, high: f64) -> Vec<([[f64; 3]; 3], usize)> {
+    let at = |p: [f64; 2], z: f64| [p[0], p[1], z];
+    let k = outline.len();
+    let mut t = Vec::new();
+    for i in 0..k {
+        let (p, q) = (outline[i], outline[(i + 1) % k]);
+        t.push(([at(p, low), at(q, low), at(q, high)], i));
+        t.push(([at(p, low), at(q, high), at(p, high)], i));
+        t.push(([[0.0, 0.0, high], at(p, high), at(q, high)], k));
+    }
+    t
+}
+
+/// The places along the walls of [`BENT`], a tool of radius `r` against them, that no cut in
+/// `moves` at the height `z` comes near; those within `r` of a corner are not asked.
+fn uncut(moves: &[Move], r: f64, z: f64) -> Vec<[f64; 2]> {
+    let cuts: Vec<_> = level_moves(moves).into_iter().filter(|(a, _)| (a[2] - z).abs() < 1e-5).collect();
+    let mut out = Vec::new();
+    for (i, &p) in BENT.iter().enumerate() {
+        let q = BENT[(i + 1) % BENT.len()];
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let l = dx.det_hypot(dy);
+        let (u, n) = ([dx / l, dy / l], [dy / l, -dx / l]);
+        for k in r.ceil() as usize..(l - r) as usize {
+            let c = [0, 1].map(|a| p[a] + k as f64 * u[a] + r * n[a]);
+            if cuts.iter().all(|(a, b)| to_line(c, [a[0], a[1]], [b[0], b[1]]) > 0.1) {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// An open pass along a wall is cut to its ends where the tool, let down there, would come to rest
+/// on the edge of a step under the wall: the step is not what the pass cuts. The passes were taken
+/// for ones that only roll over that edge and left out, with nothing said (SurfCAM row 39,
+/// 2026-12-24).
+#[test]
+fn a_pass_beside_a_wall_keeps_its_ends_over_a_step_lower_down() {
+    let r = 6.35;
+    let step: Vec<[f64; 2]> = BENT.iter().map(|p| [p[0] * 1.06, p[1] * 1.06]).collect();
+    let mut t = walls(&step, 0.0, 8.0);
+    t.extend(walls(&BENT, 8.0, 20.0));
+    let part = solidcraft_cam_surface::facets::Facets::new(t, 0.0).unwrap();
+    // The boundary cuts the block in two, so every pass is open.
+    let half = vec![vec![[-20.0, -80.0], [80.0, -80.0], [80.0, 80.0], [-20.0, 80.0]]];
+    for corner in [0.5, 1.5, r] {
+        let kind = if corner == r { ToolKind::BallEndMill } else { ToolKind::BullNoseEndMill };
+        let stack = Stack::of(&tool(kind, 2.0 * r, corner), 0.0).unwrap();
+        let s = SteepShallow { top: 20.0, floor: 9.0, stepdown: 1.0, stepover: 2.0, ..settings() };
+        for plan in [contours, steep_shallow] {
+            let made = plan(&part, &stack, &half, &s, Stop::NEVER).unwrap();
+            let heights: std::collections::BTreeSet<i64> =
+                level_moves(&made.moves).iter().filter(|(a, _)| a[2] < 20.0 - corner).map(|(a, _)| (a[2] * 1e6).round() as i64).collect();
+            assert!(heights.len() >= 4, "corner {corner}: {heights:?}");
+            for z in heights {
+                let left: Vec<_> = uncut(&made.moves, r, z as f64 * 1e-6).into_iter().filter(|c| c[0] > -19.0).collect();
+                assert!(left.is_empty(), "corner {corner}, height {z}: {} places uncut, {:?}", left.len(), left.first());
+            }
+        }
+    }
+}

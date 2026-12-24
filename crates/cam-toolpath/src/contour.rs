@@ -169,7 +169,8 @@ pub fn contour_passes<K: Regions>(
 ///
 /// With `comp` (cutter compensation at the control), every pass is cut on its compensation
 /// leads as [`contour_with`] cuts it, but a pass that lifts over tabs or is cut round a fixture,
-/// which is cut as Computer and named once.
+/// which is cut as Computer and named once. A roughing pass that meets no stock is left out all the
+/// same; one that meets any is cut whole: a pass in pieces has no place for the leads.
 ///
 /// With `remaining`, the stock before the operation (a superset of what is there), each roughing
 /// pass is cut only where the tool could touch it at that depth and [`STOCK_MARGIN`] past there,
@@ -203,9 +204,8 @@ pub fn contour_passes_around<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    // One roughing pass is not trimmed: only what steps in toward the edge. Under compensation
-    // every pass is a full lap: a pass in pieces has no place for the G41/G42 leads.
-    let mut remaining = remaining.filter(|_| stepovers > 1 && comp.is_none());
+    // One roughing pass is not trimmed: only what steps in toward the edge.
+    let mut remaining = remaining.filter(|_| stepovers > 1);
     if stepovers == 1 && finish_passes == 0 && tabs.is_none() && entry.is_none() && keep.is_none() {
         return contour_with(kernel, regions, cutter, side, passes, feeds, comp, stop);
     }
@@ -742,6 +742,14 @@ fn pass_round<K: Regions>(
                         let p = segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start());
                         log.comp.lifted.get_or_insert([p.x, p.y, z]);
                     } else {
+                        // In no stock at all, left out; in any, cut whole.
+                        if let Some(stock) = stock
+                            && clip::runs_in_stock(kernel, &segs, &[], stock, stop)?.iter().all(|r| !r.kept())
+                        {
+                            log.met.air = true;
+                            continue;
+                        }
+                        log.met.cut = true;
                         first.get_or_insert(segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start()));
                         comp::cut(path, &segs, &leads, z_above, z, passes.ramp_angle, (passes.retract_height, passes.clearance_height), false)?;
                         continue;

@@ -34,6 +34,7 @@ fn the_first_operation_goes_over_the_raw_stock() {
     near(&c.clearance, 21.0, StandsHighest::Stock);
     near(&c.retract, 21.0, StandsHighest::Stock);
     assert_eq!((c.stock, c.unread.len()), (StockRead::Raw, 0), "{:?}", c.unread);
+    assert_eq!((c.part_top, c.stock_top), (Some(20.0), Some(21.0)));
 }
 
 #[test]
@@ -43,12 +44,14 @@ fn after_a_face_the_retract_is_over_the_faced_part_and_the_clearance_still_over_
     let c = clear(&s, &setup, None, &[]);
     near(&c.retract, 21.0, StandsHighest::Stock);
     assert_eq!(c.stock, StockRead::RawForNow, "the face has no toolpath yet");
+    assert_eq!(c.stock_top, Some(21.0));
 
     run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let c = clear(&s, &setup, None, &[]);
     near(&c.retract, 20.0, StandsHighest::Part);
     near(&c.clearance, 21.0, StandsHighest::Stock);
     assert_eq!(c.stock, StockRead::Left);
+    assert_eq!(c.stock_top, Some(20.0), "faced off: the part's own top");
 
     // The face itself still starts over the raw stock.
     let c = clear(&s, &setup, Some(&op), &[]);

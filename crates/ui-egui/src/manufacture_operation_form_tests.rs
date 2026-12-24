@@ -4706,3 +4706,150 @@ fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
     edit.drive_defaults(&app.session.doc);
     assert_eq!(edit.retract, "30 mm");
 }
+
+/// Bill, 2026-12-24: an island's top picked with stock over it gave the same top and bottom, so
+/// nothing was cut. On the part's top a pocket and a 2D adaptive start at the stock's.
+#[test]
+fn a_pocket_or_adaptive_on_the_parts_top_starts_at_the_stocks_top() {
+    let (mut app, setup) = job();
+    // A step 7.62 mm (.3 in) down one end of the part, and .4 in of stock over it all.
+    run(&mut app, "solid.box", json!({"length": 12, "width": 30, "height": 20, "corner": [0, 0, 12.38], "operation": "cut", "targets": ["Part"]}));
+    run(&mut app, "document.units", json!({"units": "in"}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 10.16, "bottom": 0.0}}));
+    let inch = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap() / 25.4;
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 2e-4, "{a} is not {b}");
+    let part = 20.0 / 25.4;
+    let st = app.session.world_state().unwrap();
+    let up: Vec<(Sel, f64)> = faces(&app)
+        .into_iter()
+        .filter_map(|(p, s)| match s {
+            Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 => Some((p, point.z / 25.4)),
+            _ => None,
+        })
+        .collect();
+    let at = |z: f64| up.iter().find(|(_, h)| (h - z).abs() < 1e-3).unwrap().0.clone();
+    let refs = |app: &SolveApp, picks: &[Sel]| refs_from_selection(&wcs(app, &st, &setup), picks, Geometry::Floors).refs;
+    let (island, step) = (refs(&app, &[at(part)]), refs(&app, &[at(12.38 / 25.4)]));
+    assert_eq!((island.len(), step.len()), (1, 1));
+    let p = program(&mut app);
+    for strategy in [StrategyChoice::Pocket, StrategyChoice::Adaptive] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+        form.geometry = island.clone();
+        measure(&mut app, &mut form);
+        near(inch(&app, &form.top), part + 0.4);
+        near(inch(&app, &form.bottom), part);
+        read_clear(&app, None, &mut form);
+        form.drive_defaults(&app.session.doc);
+        near(inch(&app, &form.top), part + 0.4);
+
+        // The step's floor is lower than the part's top: from the part's top, as before.
+        form.geometry = [island.clone(), step.clone()].concat();
+        measure(&mut app, &mut form);
+        form.drive_defaults(&app.session.doc);
+        near(inch(&app, &form.top), part);
+        near(inch(&app, &form.bottom), 12.38 / 25.4);
+
+        // A typed top stays.
+        form.top = "1.0".into();
+        form.geometry = island.clone();
+        measure(&mut app, &mut form);
+        form.drive_defaults(&app.session.doc);
+        assert_eq!(form.top, "1.0");
+    }
+    // A contour of the same top is not touched.
+    let mut contour = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    contour.geometry = island.clone();
+    measure(&mut app, &mut contour);
+    near(inch(&app, &contour.top), part);
+
+    // After a face took the stock down to the part, there is none to start over.
+    let mut face = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut face);
+    face.drive_defaults(&app.session.doc);
+    let (id, params) = face.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    run(&mut app, "cam.operation.generate", json!({"operation": op}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    form.geometry = island;
+    read_clear(&app, None, &mut form);
+    measure(&mut app, &mut form);
+    near(inch(&app, &form.top), part);
+}
+
+/// Theo and Bill, 2026-12-24: From outside ticks itself on the part's top with the bottom below
+/// it, and nowhere else; a tick by hand stays, and a saved toolpath keeps its own.
+#[test]
+fn from_outside_ticks_itself_on_the_parts_top_only() {
+    let (mut app, setup) = job();
+    // A closed pocket 6 mm deep beside the hole.
+    run(&mut app, "solid.box", json!({"length": 8, "width": 16, "height": 6, "corner": [4, 6, 14], "operation": "cut", "targets": ["Part"]}));
+    let st = app.session.world_state().unwrap();
+    let floor = faces(&app)
+        .into_iter()
+        .find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, point }) if normal.z > 0.99 && (point.z - 14.0).abs() < 1e-6))
+        .unwrap()
+        .0;
+    let island = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
+    let floor = refs_from_selection(&wcs(&app, &st, &setup), &[floor], Geometry::Floors).refs;
+    let mouth: Vec<String> = level_edges(&app, &setup)
+        .iter()
+        .flat_map(|e| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs)
+        .collect();
+    let p = program(&mut app);
+    let pick = |app: &mut SolveApp, form: &mut OperationForm, refs: &[String]| {
+        form.geometry = refs.to_vec();
+        measure(app, form);
+        form.drive_defaults(&app.session.doc);
+    };
+    let saved = |app: &SolveApp, form: &OperationForm| form.command(&app.session.doc).unwrap().1["kind"]["from_outside"].clone();
+
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    pick(&mut app, &mut form, &island);
+    assert_eq!(form.bottom, "20 mm");
+    assert!(!form.clears_outside(&app.session.doc), "down to the picked face: it is cleared over");
+    form.bottom = "5 mm".into();
+    assert!(form.clears_outside(&app.session.doc));
+    assert_eq!(saved(&app, &form), json!(true));
+    // The floor stock counts: a bottom under the face by less than it still cuts to the face.
+    form.bottom = "19.9 mm".into();
+    form.axial_stock = "0.5 mm".into();
+    assert!(!form.clears_outside(&app.session.doc));
+
+    // The same deeper bottom on a floor inside walls, on both, and on an edge at the part's top.
+    let edge = mouth.iter().find(|r| {
+        let m = run(&mut app, "cam.geometry.measure", json!({"setup": setup, "refs": [r]}));
+        m["items"][0]["z_min"].as_f64().is_some_and(|z| (z - 20.0).abs() < 1e-6)
+    });
+    let edge = vec![edge.unwrap().clone()];
+    for refs in [floor.clone(), [island.clone(), floor.clone()].concat(), edge.clone(), [island.clone(), edge].concat()] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+        pick(&mut app, &mut form, &refs);
+        form.bottom = "5 mm".into();
+        assert!(!form.clears_outside(&app.session.doc), "{refs:?}");
+        assert_eq!(saved(&app, &form), json!(false), "{refs:?}");
+    }
+
+    // Unticked by hand it stays off, saved off and read back off.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    pick(&mut app, &mut form, &island);
+    form.bottom = "5 mm".into();
+    (form.from_outside, form.from_outside_set) = (false, true);
+    pick(&mut app, &mut form, &island);
+    assert_eq!(saved(&app, &form), json!(false));
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let now = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &now, &op).unwrap();
+    measure(&mut app, &mut back);
+    back.drive_defaults(&app.session.doc);
+    assert!(!back.clears_outside(&app.session.doc), "as it was saved");
+
+    // Stock given as a body has no outline to come in from.
+    run(&mut app, "solid.box", json!({"length": 50, "width": 40, "height": 25, "corner": [-5, -5, 0], "operation": "new", "body_name": "Stock"}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock": {"kind": "body", "body": "Stock"}}));
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive);
+    pick(&mut app, &mut form, &island);
+    form.bottom = "5 mm".into();
+    assert!(!form.clears_outside(&app.session.doc));
+}

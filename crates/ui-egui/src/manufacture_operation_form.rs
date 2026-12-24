@@ -45,7 +45,7 @@ use solidcraft_cam_engrave::snap::{Guide, Held, Spots};
 use solidcraft_engine::cmd::manufacture_face_spots::{design_to_plane, face_spots};
 use solidcraft_engine::cmd::manufacture_finish_after::{After, FinishAfter, begin_finish_after};
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, ToolFit, begin_picks_fit, bore_passes, flute_passes, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, ToolFit, begin_picks_fit, bore_passes, floor_over, flute_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -713,15 +713,20 @@ pub struct OperationForm {
     pub engrave_clearance: String,
     pub sharp_corners: bool,
     /// 2D adaptive: the radial width each cut takes, and what to do where it would bite more
-    /// (index into [`HEAVY_BITES`]). `from_outside` is kept as saved: the strategy does not cut
-    /// it yet, so the form does not offer it.
+    /// (index into [`HEAVY_BITES`]).
     pub optimal_load: String,
     pub heavy_bite: usize,
     /// 2D and 3D Adaptive: light cuts run faster than the cutting feed.
     pub speed_up_light_cuts: bool,
     /// Adaptive: the open passes cut climb and conventional in turn.
     pub both_ways: bool,
+    /// 2D adaptive: clear round the picked top from outside the stock, once `from_outside_set`
+    /// (ticked or unticked by hand, or read from a saved operation); until then the picks and the
+    /// bottom say ([`OperationForm::clears_outside`]).
     pub from_outside: bool,
+    pub from_outside_set: bool,
+    /// The picks, where all are flat faces, as last measured.
+    picked_flats: Option<PickedFlats>,
     /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
     /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
     /// optional box is left to the thread or the hole.
@@ -902,6 +907,34 @@ pub struct Filled {
     pub thread_bottom: Option<String>,
     pub teeth_per_step: Option<String>,
 }
+
+/// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PickedFlats {
+    lowest: f64,
+    part_top: Option<f64>,
+    /// The raw stock's top, when it has one of its own.
+    stock_top: Option<f64>,
+}
+
+impl PickedFlats {
+    /// `None` where a pick is no flat face square to the tool: an edge at the part's top is the
+    /// mouth of a pocket, not the part's top.
+    fn of(measure: &Value) -> Option<PickedFlats> {
+        let z = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
+        let items = measure.get("items").and_then(Value::as_array).filter(|i| !i.is_empty())?;
+        let flat = |i: &Value| {
+            let (low, high) = (z(i, "z_min")?, z(i, "z_max")?);
+            (i.get("kind").and_then(Value::as_str) == Some("plane") && high - low <= SAME_LEVEL).then_some(low)
+        };
+        let levels = items.iter().map(flat).collect::<Option<Vec<f64>>>()?;
+        let lowest = levels.into_iter().reduce(f64::min)?;
+        Some(PickedFlats { lowest, part_top: z(measure, "part_top"), stock_top: z(measure, "stock_top") })
+    }
+}
+
+/// Faces this close (mm) are at one height: what a floor may stand over the bottom and still be cut.
+const SAME_LEVEL: f64 = 0.01;
 
 /// The bottoms of a form's picks.
 #[derive(Clone, Debug, PartialEq)]
@@ -1166,6 +1199,8 @@ impl OperationForm {
             speed_up_light_cuts: true,
             both_ways: false,
             from_outside: false,
+            from_outside_set: false,
+            picked_flats: None,
             rest: false,
             rough_rest: true,
             internal: true,
@@ -1464,6 +1499,7 @@ impl OperationForm {
                 self.read_passes(doc, passes);
                 self.optimal_load = len(*optimal_load);
                 self.from_outside = *from_outside;
+                self.from_outside_set = true;
                 self.heavy_bite = HEAVY_BITES.iter().position(|h| h == heavy_bite).unwrap_or(0);
             }
             Strategy::Bore { holes, internal, passes, pitch, radial_passes, finishing_passes, spring_pass, direction } => {
@@ -2050,6 +2086,9 @@ impl OperationForm {
             drive(&mut self.axial_stock, &mut self.filled.axial_stock, shown(leaves), typing);
         }
         self.take_clear(doc, typing);
+        if let Some(top) = self.stock_over_picks() {
+            drive(&mut self.top, &mut self.filled.top, shown(top), typing);
+        }
         if self.strategy == StrategyChoice::Contour {
             let top = self.eval(doc, &self.top, ValueKind::Length);
             let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
@@ -2141,6 +2180,7 @@ impl OperationForm {
         self.auto_holes = false;
         self.modelled_chamfer_angle = None;
         self.geometry.clear();
+        self.picked_flats = None;
         self.walls.clear();
         self.diameters.clear();
         self.note = None;
@@ -2236,6 +2276,40 @@ impl OperationForm {
         self.speed_base = None;
     }
 
+    /// The height of the picks when the lowest of them is the top of the part: what is cut is the
+    /// stock over and round them. Both answers bound the part from above, so either will do.
+    fn picks_part_top(&self) -> Option<f64> {
+        let flats = self.picked_flats.filter(|_| !self.geometry.is_empty())?;
+        let tops = [flats.part_top, self.clear.answer().and_then(|c| c.part_top)];
+        tops.iter().flatten().any(|t| (t - flats.lowest).abs() <= SAME_LEVEL).then_some(flats.lowest)
+    }
+
+    /// Where a pocket or 2D adaptive on the part's top starts: the top of the stock as it stands
+    /// at the operation where that is known, else the raw stock's.
+    fn stock_over_picks(&self) -> Option<f64> {
+        if !matches!(self.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive) {
+            return None;
+        }
+        let picked = self.picks_part_top()?;
+        let stock = self.clear.answer().and_then(|c| c.stock_top).or(self.picked_flats.and_then(|f| f.stock_top))?;
+        Some(stock.max(picked))
+    }
+
+    /// Whether a 2D adaptive clears round the picks from outside the stock: as ticked or saved,
+    /// else when the picks are the part's top and the cut goes below it. Stock given as a body or
+    /// carried from another setup has no outline to come in from, so it is never ticked by itself.
+    pub(crate) fn clears_outside(&self, doc: &Document) -> bool {
+        if self.from_outside_set {
+            return self.from_outside;
+        }
+        let sized = || doc.manufacture.setup(&self.setup).and_then(stock_z).is_some();
+        let below = |top: f64| {
+            let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
+            at(&self.bottom).zip(at(&self.axial_stock)).is_some_and(|(b, left)| floor_over(top, b + left.max(0.0)))
+        };
+        self.strategy == StrategyChoice::Adaptive && self.picks_part_top().is_some_and(below) && sized()
+    }
+
     /// What a face group's two boxes start with set to Cut (walls, floors), and set to anything
     /// else: a roughing type's groups leave what the rest of it leaves (Verify Vera, 2026-12-23).
     fn group_starts(&self, doc: &Document) -> [String; 3] {
@@ -2252,11 +2326,13 @@ impl OperationForm {
     }
 
     /// Fill the heights from `measure`, the answer of `cam.geometry.measure` for the form's
-    /// geometry: the top of the part (the stock's for Face), the floor or lowest edge for the
+    /// geometry: the top of the part (the stock's for Face, and for a pocket or 2D adaptive on the
+    /// part's top, which would have nothing to cut), the floor or lowest edge for the
     /// bottom. A height the person typed is kept.
     pub(crate) fn take_heights(&mut self, doc: &Document, measure: &Value) {
         let len = |mm: f64| length_input::shown(doc, mm);
         let z = |key: &str| measure.get(key).and_then(Value::as_f64);
+        self.picked_flats = PickedFlats::of(measure);
         let items = measure.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
         let lowest = items.iter().filter_map(|i| i.get("z_min").and_then(Value::as_f64)).reduce(f64::min);
         if self.strategy == StrategyChoice::Engrave {
@@ -2271,7 +2347,7 @@ impl OperationForm {
             // 3D: from the stock's top down to the lowest picked face, else the part's bottom
             // (never left at 0 for stock given as a body; George, 2026-12-07), else the stock's.
             s if s.is_3d() => (z("stock_top").or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
-            _ => (z("part_top"), lowest),
+            _ => (self.stock_over_picks().or(z("part_top")), lowest),
         };
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
@@ -2292,10 +2368,12 @@ impl OperationForm {
     }
 
     /// How much longer to wait for the heights being read before the form's toolpath is made;
-    /// `None` when both are typed.
+    /// `None` when all are typed.
     pub(crate) fn wait_for_heights(&self) -> Option<std::time::Duration> {
         let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
-        let ours = filled(&self.clearance, &self.filled.clearance) || filled(&self.retract, &self.filled.retract);
+        let ours = filled(&self.clearance, &self.filled.clearance)
+            || filled(&self.retract, &self.filled.retract)
+            || (self.stock_over_picks().is_some() && filled(&self.top, &self.filled.top));
         self.clear.wait().filter(|_| ours && self.strategy.has_passes())
     }
 
@@ -2441,7 +2519,7 @@ impl OperationForm {
                 faces: geometry,
                 passes: passes()?,
                 optimal_load: len(&self.optimal_load, tr!("ui.cam_op_optimal_load").to_string())?,
-                from_outside: self.from_outside,
+                from_outside: self.clears_outside(doc),
                 heavy_bite: HEAVY_BITES.get(self.heavy_bite).copied().unwrap_or_default(),
                 rest: self.rest,
             },
@@ -5798,7 +5876,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     if !matches!(picked, Press::None) {
         press = picked;
     }
-    draw_side(ui, form);
+    draw_side(&app.session.doc, ui, form);
     if orientation_here && let Some(p) = orientation_rows(ui, form) {
         press = p;
     }
@@ -6018,8 +6096,19 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
     press
 }
 
-/// Which side of the picked edges the tool runs on.
-fn draw_side(ui: &mut egui::Ui, form: &mut OperationForm) {
+/// The From outside box of a 2D adaptive; a tick by hand stays.
+fn from_outside_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let was = form.clears_outside(doc);
+    let mut outside = was;
+    tip(ui, tr!("ui.cam_op_tip_from_outside"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_from_outside"), &mut outside));
+    if outside != was {
+        form.from_outside = outside;
+        form.from_outside_set = true;
+    }
+}
+
+/// Which side of the picked edges the tool runs on, or whether it clears round the picked top.
+fn draw_side(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
     match form.strategy {
         StrategyChoice::Contour => {
             open_chain_row(ui, form);
@@ -6038,6 +6127,7 @@ fn draw_side(ui: &mut egui::Ui, form: &mut OperationForm) {
             }
         }
         StrategyChoice::Chamfer => open_chain_row(ui, form),
+        StrategyChoice::Adaptive => from_outside_row(doc, ui, form),
         _ => {}
     }
 }

@@ -192,6 +192,14 @@ pub struct ClearHeights {
     /// left (the raw stock where that can't be told: `stock`).
     pub retract: Option<Highest>,
     pub stock: StockRead,
+    /// The part's highest point.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_top: Option<f64>,
+    /// Where the stock stands at the operation: as the ones before it left it, else the raw
+    /// stock's top (`stock`; also where a fixture stands over the raw stock, which is not cut to
+    /// find out). The part's top where none of it is left over the part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stock_top: Option<f64>,
     /// The highest fixture the operation ignores, when it stands over the retract's own height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ignored: Option<Highest>,
