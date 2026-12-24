@@ -331,8 +331,9 @@ fn chamfer_hears_stop() {
 #[test]
 fn hole_strategies_hear_stop() {
     let at = grid(70);
-    let holes = at.iter().map(|c| Hole { at: *c, top: 0.0, depth: 0.9 * IN, diameter: Some(0.125 * IN) }).collect();
-    let drills = Strategy::Drill { holes: vec![], cycle: DrillCycle::Peck { peck: 0.02 * IN }, chamfer: None };
+    let holes = at.iter().map(|c| Hole { at: *c, top: 0.0, depth: 0.9 * IN, diameter: Some(0.125 * IN), open_depth: 0.0, standing: None }).collect();
+    let drills =
+        Strategy::Drill { holes: vec![], cycle: DrillCycle::Peck { peck: 0.02 * IN }, chamfer: None, tip_through: false, break_through: 0.0 };
     both("drill", drills, &tool(ToolKind::Drill, 0.125 * IN), &Geometry { holes, ..Geometry::default() });
 
     let threads = at.iter().map(|c| ThreadHole { at: *c, top: 0.0, depth: 0.9 * IN, diameter: 0.2 * IN }).collect();
@@ -363,11 +364,12 @@ fn bore_hears_stop() {
         internal: true,
         passes: Passes { stepdown: 0.002 * IN, ..passes() },
         pitch: None,
+        radial_passes: None,
         finishing_passes: 3,
         spring_pass: true,
         direction: Default::default(),
     };
-    let round = |c| BoreHole { at: c, diameter: 0.25 * IN, start_diameter: None, start_bottom: None, full: true };
+    let round = |c| BoreHole { at: c, diameter: 0.25 * IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true };
     let holes = Geometry { bores: grid(70).into_iter().map(round).collect(), ..Geometry::default() };
     both("bore", bores.clone(), &mill(), &holes);
     // Walls that are no round hole: the plate's own outline, ramped down.
