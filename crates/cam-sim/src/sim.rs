@@ -240,7 +240,9 @@ pub(crate) fn simulate_eroded(
     let reach_y: Vec<(f64, f64)> = spans
         .iter()
         .map(|s| {
-            let r = if s.fixed_axis() && (s.axis_from - Vec3::Z).len2() < 1e-18 { wide } else { reach + wide };
+            // Straight down, or straight up from below in a setup turned over.
+            let upright = (s.axis_from - Vec3::Z).len2() < 1e-18 || (s.axis_from + Vec3::Z).len2() < 1e-18;
+            let r = if s.fixed_axis() && upright { wide } else { reach + wide };
             (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
         })
         .collect();
@@ -1287,6 +1289,12 @@ impl PartPlan {
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                     if let Some(obstacle) = part.filter(|_| self.flutes_on_feeds || !grow) {
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
+                        // Only the flutes' clearance is measured; for the shank and holder all
+                        // that is reported is whether they meet the part, so their search stops
+                        // at the tolerance instead of the clearance limit (102936's Steep and
+                        // Shallow: the shank along deep walls, searched to the limit at every
+                        // pose, took most of the check).
+                        let limit = if *part_kind == ToolPart::Flutes { limit } else { limit.min(tol) };
                         // The whole tool's box (grown by the stock to leave) held at least
                         // `limit` off the solid: the search could only answer `limit`.
                         let g = Vec3::new(grown, grown, grown);

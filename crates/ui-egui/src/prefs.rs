@@ -4898,6 +4898,21 @@ fn theme_file(app: &SolveApp, id: &str, system_dark: bool) -> serde_json::Value 
     }
 }
 
+/// Every file saved while new designs started in millimetres carries `mm` (and `kg`), chosen or
+/// not: each reads as the shop's own unit. Any other unit was chosen, and stays.
+fn take_shop_units(p: &mut Prefs, length: Option<&str>, mass: Option<&str>) {
+    if let Some(length) = length
+        && p.default_units == "mm"
+    {
+        p.default_units = length.into();
+    }
+    if let Some(mass) = mass
+        && p.mass_unit == "kg"
+    {
+        p.mass_unit = mass.into();
+    }
+}
+
 /// Fold a setting an older release kept in its own field into the one this version reads.
 /// `orbit_cursor` (`true` = the point under the cursor) became `orbit_around`. A 3D mouse
 /// calibration that can't be used as it is (a hand edit) is dropped, so the device is read as it
@@ -4947,6 +4962,10 @@ pub fn migrate(mut p: Prefs) -> Prefs {
     if !p.escape_twice_migrated {
         p.escape_twice_finishes_sketch = false;
         p.escape_twice_migrated = true;
+    }
+    if !p.shop_units_migrated {
+        take_shop_units(&mut p, crate::fork_options::OPEN_IN_UNITS, crate::fork_options::MASS_UNIT);
+        p.shop_units_migrated = true;
     }
     let valid_resource = |(kind, id): &(String, String)| !kind.is_empty() && kind.len() <= 64 && !id.is_empty() && id.len() <= 4096;
     p.render_library_favorites = p.render_library_favorites.into_iter().filter(valid_resource).take(256).collect();
@@ -5178,6 +5197,7 @@ pub fn lenient(saved: &serde_json::Value) -> Prefs {
         o.insert("agent_chat_turn_limit_migrated".into(), serde_json::Value::Bool(false));
         o.insert("navigator_texture_migrated".into(), serde_json::Value::Bool(false));
         o.insert("escape_twice_migrated".into(), serde_json::Value::Bool(false));
+        o.insert("shop_units_migrated".into(), serde_json::Value::Bool(false));
         for (k, v) in src.iter().take(1000) {
             // Keys this version doesn't have are ignored anyway.
             if !o.contains_key(k) && !LEGACY_PANEL_FIELDS.contains(&k.as_str()) {
@@ -12191,8 +12211,10 @@ mod tests {
                     "{theme} {width}: highlight={} track={track:?} input_range={input_range:?}",
                     h.app.preferences.print_face_highlight
                 );
-                super::reveal_preference(&mut h, "prefs:check_now");
-                assert!(body.contains_rect(crate::scenario::rect_of("prefs:check_now").unwrap()));
+                if !crate::update::STORE_BUILD {
+                    super::reveal_preference(&mut h, "prefs:check_now");
+                    assert!(body.contains_rect(crate::scenario::rect_of("prefs:check_now").unwrap()));
+                }
                 assert!(h.app.prefs_window.shell.open);
                 h.step(&json!({"click":{"handle":"prefs:cancel"}})).unwrap();
                 assert_eq!((h.app.preferences.max_step_file_mb, h.app.preferences.max_design_file_mb), (DEFAULT_STEP_MB, DEFAULT_DESIGN_MB));
@@ -15657,6 +15679,33 @@ mod tests {
         );
     }
 
+    /// The shop's build puts preferences left on millimetres and kilograms in inches and pounds,
+    /// once; SolidCraft's own leaves them alone.
+    #[test]
+    fn units_left_on_millimetres_are_the_shops_once() {
+        let units = |p: &Prefs| (p.default_units.clone(), p.mass_unit.clone());
+        let named = |length: &str, mass: &str| (length.to_string(), mass.to_string());
+        let shop = if crate::fork_options::SHOP_BUILD { named("in", "lb") } else { named("mm", "kg") };
+        assert_eq!(units(&Prefs::default()), shop, "a new install");
+        let old = json!({"default_units": "mm", "mass_unit": "kg"});
+        assert_eq!(units(&lenient(&old)), shop);
+        let mut spoiled = old.clone();
+        spoiled["msaa"] = json!("lots");
+        assert_eq!(units(&lenient(&spoiled)), shop, "the read that drops a bad value");
+        // A unit nobody gets by default was chosen.
+        assert_eq!(units(&lenient(&json!({"default_units": "cm", "mass_unit": "g"}))), named("cm", "g"));
+        // The switch itself, whatever the build.
+        let mut p = Prefs { default_units: "mm".into(), mass_unit: "kg".into(), ..Default::default() };
+        super::take_shop_units(&mut p, Some("in"), Some("lb"));
+        assert_eq!(units(&p), named("in", "lb"));
+        // Millimetres chosen since stay across a save and a restart.
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        control(&mut app, &json!({"default_units": "mm", "mass_unit": "kg"})).unwrap();
+        let mut restored = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        restored.load_prefs(&app.prefs());
+        assert_eq!(units(&restored.preferences), named("mm", "kg"));
+    }
+
     #[test]
     fn double_esc_finishing_a_sketch_is_off_once_for_older_preferences() {
         assert!(!Prefs::default().escape_twice_finishes_sketch);
@@ -16966,6 +17015,9 @@ mod settings_search_tests {
                 let bounds = node.bounds().unwrap();
                 assert!(field.contains(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)));
             }
+        }
+        if crate::update::STORE_BUILD {
+            return; // no Updates section to search
         }
         // An unavailable control is still a real result. Invisible search probes are also
         // disabled, so require the live navigation hit and painted label as well as metadata.

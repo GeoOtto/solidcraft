@@ -330,7 +330,7 @@ pub fn generate<K: Curves>(
     let lowering = Lowering {
         part,
         stack,
-        needle: Stack { pieces: vec![Piece::cylinder(NEEDLE, 0.0, Part::Flutes)] },
+        needle: Stack { pieces: vec![Piece::cylinder(NEEDLE, 0.0, Part::Flutes)], groups: Vec::new() },
         // Below anything the tool can rest on: a tip there is a tip with nothing under the tool.
         floor: bounds.min[2] - depth - 1.0,
         tolerance,
@@ -385,5 +385,14 @@ pub fn generate<K: Curves>(
         // Straight up from the cut's end: clear for the same reason.
         moves.push(rapid([end[0], end[1], if n + 1 == cuts.len() { clearance_z } else { retract_z }]));
     }
-    Ok(Toolpath { operation: op.id.clone(), tool: op.tool.clone(), spindle_rpm: op.spindle_rpm, coolant: op.coolant, work_plane, moves, findings })
+    Ok(Toolpath {
+        operation: op.id.clone(),
+        tool: op.tool.clone(),
+        spindle_rpm: op.spindle_rpm,
+        coolant: op.coolant,
+        work_plane,
+        moves,
+        findings,
+        control_profile: None,
+    })
 }

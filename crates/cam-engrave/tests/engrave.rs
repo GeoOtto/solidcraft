@@ -251,6 +251,7 @@ fn operation(kind: OperationKind) -> Operation {
         feeds_filled: Vec::new(),
         imported: None,
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
     }
 }
