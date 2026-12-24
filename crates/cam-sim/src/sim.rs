@@ -323,11 +323,12 @@ pub(crate) fn simulate_asked(
     // retracts out of their own cut, against the thin layer Conservative stock keeps there).
     let columns: Vec<Option<Cutter>> = (0..spans.len()).map(|k| retract_column(spans, &toolpath.moves, k, &cutter)).collect();
     // The same columns less the erosion, to tell the check's own skin from material, as the tool's
-    // own parts are told. A holder's is asked whole, as a holder is.
+    // own parts are told. A holder's is asked whole, as a holder is, and so is one no longer than
+    // the skin at both its ends, of which nothing would be left to meet material.
     let thin_columns = columns
         .iter()
         .map(|c| match c {
-            Some(c) if erode > 0.0 && c.top_part() != ToolPart::Holder => c.shrunk(erode, |_| true).map(Some),
+            Some(c) if erode > 0.0 && c.top_part() != ToolPart::Holder => c.shrunk(erode, |_| true).map(|c| (c.length() > 0.0).then_some(c)),
             _ => Ok(None),
         })
         .collect::<Result<Vec<Option<Cutter>>, _>>()?;

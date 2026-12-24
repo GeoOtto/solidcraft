@@ -1823,7 +1823,19 @@ fn a_climb_past_only_the_skin_of_its_own_wall_is_not_a_hit_on_material() {
     let solid = run(false, false);
     assert!(solid.iter().any(|e| !e.within_erosion && near(e.depth, 2.0, 1e-9)), "real material above the tool stays a hit: {solid:?}");
     let held = run(true, true);
-    assert!(held.iter().any(|e| !e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Holder }), "a holder is asked whole: {held:?}");
+    assert!(
+        held.iter().any(|e| !e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Holder }),
+        "a holder is asked whole: {held:?}"
+    );
+}
+
+#[test]
+fn a_climb_shorter_than_the_skin_into_solid_stock_is_a_hit() {
+    // Vera, 2026-12-24: the skin comes off both ends of the column, so of a climb of 1 at a skin
+    // of .6 nothing is left, and solid stock above the tool would read as only the skin.
+    let r = cut_then(vec![rapid([50.0, 20.0, 11.0])], 60.0);
+    let hits: Vec<_> = r.events.iter().filter(|e| e.move_index == 3).collect();
+    assert!(matches!(hits[..], [e] if !e.within_erosion && near(e.depth, 1.0, 1e-9)), "{hits:?}");
 }
 
 #[test]
