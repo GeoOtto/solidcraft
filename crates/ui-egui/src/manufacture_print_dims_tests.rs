@@ -173,3 +173,49 @@ fn a_callout_goes_with_its_picture_where_a_section_cuts_it_away() {
     assert!(seen.contains(&true) && seen.contains(&false), "{seen:?}");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+fn place(right: [f64; 3], up: [f64; 3], arrows: Vec<[[f64; 3]; 2]>) -> Place {
+    Place { right, up, middle: [0.0; 3], wide: 1.0, high: 1.0, lines: Vec::new(), arrows, seen: Vec::new() }
+}
+
+#[test]
+fn along_the_tool_keeps_what_is_read_down_it_and_depths_along_it() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let (x, y, up, down) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+    let across = vec![[[0.0; 3], x], [[5.0, 0.0, 0.0], x]];
+    let deep = vec![[[0.0; 3], up], [[0.0, 0.0, 5.0], up]];
+    // Read from above, whatever it measures; from below, the tool isn't there.
+    assert!(place(x, y, across.clone()).in_line(z));
+    assert!(!place([-1.0, 0.0, 0.0], y, across.clone()).in_line(z));
+    // From the side: a depth, not a width, nor a leader that happens to point down.
+    assert!(place(x, up, deep.clone()).in_line(z));
+    assert!(!place(x, up, across).in_line(z));
+    assert!(!place(x, up, vec![[[0.0; 3], down]]).in_line(z));
+    // The same part tipped on its side turns it round.
+    assert!(!place(x, y, deep).in_line(Vec3::new(1.0, 0.0, 0.0)));
+}
+
+#[test]
+fn a_callout_shows_only_while_nothing_stands_in_front_of_what_it_measures() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.run("solid.box", json!({"length": 40, "width": 40, "height": 20})).unwrap();
+    let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let sees = |app: &mut SolveApp, pitch: f64, seen: Vec<Vec<[f64; 3]>>| {
+        (app.cam.target, app.cam.pitch, app.cam.yaw) = (Vec3::new(20.0, 20.0, 10.0), pitch, 0.3);
+        let proj = Proj { cam: app.cam, vp: app.cam.view_proj(800.0 / 600.0, 100.0), rect: tile, bounds: None };
+        let mut sight = Sight::of(app, &proj, tile, &[]);
+        let kept = sight.answers.len();
+        let shows = sight.shows(&proj, (1, 1), 0, &Place { seen, ..place([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Vec::new()) });
+        sight.keep();
+        (shows, kept)
+    };
+    let (top, bottom) = (vec![[20.0, 20.0, 20.05]], vec![[20.0, 20.0, -0.05]]);
+    assert_eq!(sees(&mut h.app, 1.2, vec![top.clone()]), (true, 0), "looked at from above");
+    assert_eq!(sees(&mut h.app, 1.2, vec![top.clone()]), (true, 1), "kept while the view is still");
+    assert_eq!(sees(&mut h.app, -1.2, vec![top.clone()]), (false, 0), "the block is in front of it");
+    assert_eq!(sees(&mut h.app, -1.2, vec![bottom.clone()]).1, 1);
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [90, 90, 0]})).unwrap();
+    assert_eq!(sees(&mut h.app, -1.2, vec![bottom.clone()]), (true, 0), "a changed design is looked at again");
+    h.app.cam.pitch = 0.1;
+    assert_eq!(sees(&mut h.app, 1.1, vec![top, bottom]), (false, 0), "both ends of a length have to show");
+}
