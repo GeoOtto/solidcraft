@@ -88,6 +88,8 @@ pub struct ManufactureWindow {
     pub live_on: bool,
     /// When the saved operations were last made again live.
     pub(crate) live_saved: crate::manufacture_live::Saved,
+    /// The fixture library's files, read beside the window.
+    pub(crate) fixture_files: crate::manufacture_fixture_read::FixtureFiles,
     /// Whether the Generate in hand was started by a live update (stopped by the next edit, and
     /// its Stop not counted as the machinist's).
     pub(crate) live_generating: bool,
@@ -162,6 +164,7 @@ pub fn open(app: &mut SolveApp) {
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
+        fixture_files: Default::default(),
         live_generating: false,
         also: Vec::new(),
         drag: None,
@@ -739,14 +742,25 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     // The saved operations: after an edit (and the pause), those generated before that the edit
     // made out of date are made again; a newer edit stops that work and starts it over. The
     // operation whose form is open waits for its OK.
+    // Nothing is made by itself while the fixture folder can't be reached: it would keep clear of
+    // no vise and replace a toolpath that does (Verify Vera).
+    use solidcraft_engine::cmd::manufacture_fixture_files::{fixture_files_ready, fixture_folder_away};
+    // A vise's model file found changed makes toolpaths out of date without an edit: looked at again.
+    if w.fixture_files.tick(app, ctx) {
+        w.live_saved = crate::manufacture_live::Saved::default();
+    }
     let revision = app.session.doc_revision();
     if w.live_generating
-        && w.live_saved.changed_since_tried(revision)
+        && (w.live_saved.changed_since_tried(revision) || fixture_folder_away(&app.session))
         && let Some(job) = &w.generating
     {
         job.stop();
     }
-    if w.live_on && w.generating.is_none() && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time)) {
+    if w.live_on
+        && w.generating.is_none()
+        && fixture_files_ready(&app.session)
+        && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time))
+    {
         let open = match &w.form {
             Some(Form::Operation(f)) => f.editing.clone(),
             _ => None,
@@ -1436,6 +1450,11 @@ fn program_view(
         });
     } else if w.stopped > 0 {
         ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    }
+    if w.live_on
+        && let Some(line) = crate::manufacture_fixture_read::away_line(&app.session)
+    {
+        ui_kit::text(ui, &line, ui_kit::Text::Note("cam_fixture_folder_away"));
     }
     // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
     // setup and nothing picked, on that one.

@@ -321,6 +321,7 @@ pub(crate) mod manufacture_ceiling;
 pub mod manufacture_clear_top;
 mod manufacture_feeds;
 mod manufacture_filing;
+pub mod manufacture_fixture_files;
 pub mod manufacture_fixture_keepout;
 pub mod manufacture_fixture_solids;
 mod manufacture_fixtures;
