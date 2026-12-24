@@ -46,6 +46,12 @@ fn plate_with_print(name: &str) -> (Harness, u64, std::path::PathBuf) {
     (h, plane, folder)
 }
 
+/// One test lays a print at a time: the views found ahead are kept in one place for the program.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LAYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LAYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn settle(h: &mut Harness) {
     for _ in 0..600 {
         h.frames(1);
@@ -59,6 +65,7 @@ fn settle(h: &mut Harness) {
 
 #[test]
 fn the_button_lays_the_views_and_the_slider_moves_them_before_it_lets_go() {
+    let _one = one_at_a_time();
     let (mut h, plane, folder) = plate_with_print("slide");
     manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
     h.frames(2);
@@ -92,6 +99,7 @@ fn the_button_lays_the_views_and_the_slider_moves_them_before_it_lets_go() {
 
 #[test]
 fn a_callout_on_the_part_and_its_row_point_at_each_other() {
+    let _one = one_at_a_time();
     let (mut h, plane, folder) = plate_with_print("link");
     manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
     h.frames(2);
@@ -122,6 +130,7 @@ fn a_box_faces_us_only_as_its_reader_sees_it() {
 
 #[test]
 fn a_print_being_worked_on_is_not_laid_until_that_is_done() {
+    let _one = one_at_a_time();
     let (mut h, plane, folder) = plate_with_print("busy");
     // Something else is being done to it, with the step box's Stop its own.
     let other = manufacture_print_rows::start_work(PrintStep::Tagging);
@@ -134,5 +143,31 @@ fn a_print_being_worked_on_is_not_laid_until_that_is_done() {
     settle(&mut h);
     assert_eq!(laid(&h.app, plane).len(), 2, "{:?}", h.app.status);
     assert!(!manufacture_print_rows::working());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_part_changed_while_its_views_are_found_has_them_found_again_off_the_window() {
+    let _one = one_at_a_time();
+    let (mut h, plane, folder) = plate_with_print("changed");
+    ask(Ask::Lay { plane });
+    h.frames(1);
+    assert!(LAYING.with(|l| l.borrow().is_some()));
+    // The answer for the plate as it was is in, not taken yet, when a hole is cut.
+    let pdf = manufacture_print_rows::print_pdf(&h.app, plane).unwrap();
+    for _ in 0..600 {
+        if solidcraft_engine::cmd::print_lay_is_ready(&h.app.session, plane, &pdf) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(solidcraft_engine::cmd::print_lay_is_ready(&h.app.session, plane, &pdf));
+    let hole = json!({"radius": 3, "height": 40, "base": [20, 20, -5], "axis": [0, 0, 1], "operation": "cut"});
+    h.app.run("solid.cylinder", hole).unwrap();
+    assert!(!solidcraft_engine::cmd::print_lay_is_ready(&h.app.session, plane, &pdf));
+    h.frames(1);
+    assert!(LAYING.with(|l| l.borrow().is_some()) && laid(&h.app, plane).is_empty(), "found again on a worker, nothing laid yet");
+    settle(&mut h);
+    assert_eq!(laid(&h.app, plane).len(), 2, "{:?}", h.app.status);
     let _ = std::fs::remove_dir_all(folder);
 }

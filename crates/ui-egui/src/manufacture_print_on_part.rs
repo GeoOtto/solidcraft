@@ -270,6 +270,10 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
     if was.document != app.session.document_id {
         return;
     }
+    // The part was changed while its views were found: found again, still off the window's thread.
+    if answer.is_ok() && !solidcraft_engine::cmd::print_lay_is_ready(&app.session, was.plane, &was.pdf) {
+        return start(app, was.plane, was.pdf);
+    }
     match answer.and_then(|()| app.run(LAY, json!({"plane": was.plane, "pdf": was.pdf}))) {
         Err(e) => app.set_status(e, true),
         Ok(v) => {

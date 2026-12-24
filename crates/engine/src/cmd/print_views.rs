@@ -244,7 +244,7 @@ fn lay(_s: &mut Session, _request: &PrintLayViewsParams) -> Result<PrintViewsLai
 #[cfg(not(target_arch = "wasm32"))]
 use desktop::lay;
 #[cfg(not(target_arch = "wasm32"))]
-pub use desktop::{LayInput, lay_ahead, lay_input};
+pub use desktop::{LayInput, lay_ahead, lay_input, lay_is_ready};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
@@ -357,18 +357,32 @@ mod desktop {
         Ok(())
     }
 
+    impl LayInput {
+        /// Whether what was made for `was` is what this one asks for: the same solids, shown the
+        /// same, and the same print.
+        fn same_as(&self, was: &Self) -> bool {
+            // The solids themselves, not the state holding them: in an assembly that is made anew by
+            // any edit, a setup's too.
+            let solid = |of: &Self, name: &String| of.state.bodies.iter().find(|b| b.name == *name).map(|b| b.body.clone());
+            let unchanged = |name: &String| solid(was, name).zip(solid(self, name)).is_some_and(|(a, b)| a.same_shape(&b) || a.same_content(&b));
+            (&was.bodies, &was.pdf, &was.sha256) == (&self.bodies, &self.pdf, &self.sha256)
+                && (Arc::ptr_eq(&was.state, &self.state) || self.bodies.iter().all(unchanged))
+        }
+    }
+
+    /// Whether `print.lay_views` would take what [`lay_ahead`] made. False when the design was
+    /// changed meanwhile: the command would then find the views again, on the caller's thread.
+    pub fn lay_is_ready(s: &Session, plane: u64, pdf: &str) -> bool {
+        lay_input(s, plane, pdf).is_ok_and(|input| AHEAD.lock().is_ok_and(|last| last.as_ref().is_some_and(|(was, _)| input.same_as(was))))
+    }
+
     /// The views made ahead for this very model and print, else made now.
     fn made(input: &LayInput) -> std::result::Result<Arc<Made>, String> {
-        let ahead = AHEAD.lock().ok().and_then(|mut last| last.take());
-        if let Some((was, made)) = ahead
-            && Arc::ptr_eq(&was.state, &input.state)
-            && (&was.bodies, &was.pdf) == (&input.bodies, &input.pdf)
-            && was.sha256.is_some()
-            && was.sha256 == input.sha256
-        {
-            return Ok(made);
+        let ahead = AHEAD.lock().ok().and_then(|mut last| last.take_if(|(was, _)| input.same_as(was)));
+        match ahead {
+            Some((_, made)) => Ok(made),
+            None => make(input).map(Arc::new),
         }
-        make(input).map(Arc::new)
     }
 
     fn make(input: &LayInput) -> std::result::Result<Made, String> {
@@ -585,7 +599,14 @@ mod desktop {
                     third(f64::midpoint(*x0, *x1), width, ["left", "center", "right"]),
                 ];
                 let near = nearest.map_or_else(String::new, |(side, fit)| format!(", nearest {} at {:.0}% of its lines", side.word(), fit * 100.0));
-                format!("page {page}: the drawing at the {} {} matches no side of the part{near}", place[0], place[1])
+                let inches = |mm: f64| mm / 25.4;
+                format!(
+                    "page {page}: the drawing at the {} {}, {:.1} x {:.1} in on the sheet, matches no side of the part{near}",
+                    place[0],
+                    place[1],
+                    inches(x1 - x0),
+                    inches(y1 - y0)
+                )
             }
         }
     }

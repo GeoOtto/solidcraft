@@ -162,6 +162,9 @@ const SCALE_REACH_MM: f64 = 45.0;
 const LEAST_LEFT_MM: f64 = 20.0;
 /// A group of lines this near the sheet's edge is its border or title block.
 const EDGE_MM: f64 = 22.0;
+/// The lines of words a frame of notes has at least, and the share of it they fill.
+const LEAST_NOTE_LINES: usize = 4;
+const LEAST_WRITTEN: f64 = 0.15;
 /// The least a view may measure on the sheet, millimetres of outline drawn.
 const LEAST_DRAWN_MM: f64 = 20.0;
 /// Fits this close are one fit: the sides look alike there.
@@ -375,7 +378,7 @@ fn left_on_sheet(groups: &[[f64; 4]], spans: &[TextSpan], views: &[FoundView], s
         titled.iter().any(|t| t[0] >= b[0] - 10.0 && t[0] <= b[2] + 10.0 && t[1] >= b[1] - SCALE_REACH_MM && t[1] <= b[3] + SCALE_REACH_MM)
     };
     let main = views.first().map(|v| v.scale);
-    let loose: Vec<[f64; 4]> = groups.iter().copied().filter(|b| big(b) && apart(b) && !has_title(b)).take(12).collect();
+    let loose: Vec<[f64; 4]> = groups.iter().copied().filter(|b| big(b) && apart(b) && !has_title(b) && !is_written(spans, b)).take(12).collect();
     if loose.is_empty() {
         return left;
     }
@@ -389,6 +392,22 @@ fn left_on_sheet(groups: &[[f64; 4]], spans: &[TextSpan], views: &[FoundView], s
         left.push(Left::Unlike { area, nearest });
     }
     left
+}
+
+/// Whether the frame `area` holds writing, a notes box or a table, and not a drawing: a view's sizes
+/// are a few numbers apart, a frame of notes is lines of words that fill it.
+fn is_written(spans: &[TextSpan], area: &[f64; 4]) -> bool {
+    let (mut lines, mut filled) = (0, 0.0);
+    for s in spans {
+        let b = s.corners.iter().fold(EMPTY, |b, p| with_point(b, *p));
+        let center = middle([[b[0], b[1]], [b[2], b[3]]]);
+        if center[0] < area[0] || center[0] > area[2] || center[1] < area[1] || center[1] > area[3] {
+            continue;
+        }
+        filled += (b[2] - b[0]) * (b[3] - b[1]);
+        lines += usize::from(s.text.split(|c: char| !c.is_alphabetic()).any(|w| w.chars().count() >= 3));
+    }
+    lines >= LEAST_NOTE_LINES && filled >= LEAST_WRITTEN * (area[2] - area[0]) * (area[3] - area[1])
 }
 
 /// The title of a view that is not an outside view of the part.
