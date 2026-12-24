@@ -144,6 +144,7 @@ pub mod manufacture;
 pub mod manufacture_fixtures;
 pub mod manufacture_import_compare;
 pub mod manufacture_inspect;
+pub mod manufacture_job;
 pub mod manufacture_job_import;
 pub mod manufacture_machines;
 pub mod manufacture_materials;

@@ -105,7 +105,7 @@ pub fn chamfer_with_openings<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    chamfer_around(kernel, regions, openings, tool, width, tip_offset, heights, None, feeds, stop)
+    chamfer_around(kernel, regions, openings, tool, width, tip_offset, heights, None, None, feeds, stop)
 }
 
 /// [`chamfer_with_openings`] among fixtures (cam-plan "Plan - Fixture keep-out", path
@@ -123,6 +123,7 @@ pub fn chamfer_around<K: Regions>(
     tip_offset: f64,
     heights: ChamferHeights,
     keep: Option<&crate::fixtures::KeepOut>,
+    comp: Option<&crate::comp::Comp>,
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -140,7 +141,7 @@ pub fn chamfer_around<K: Regions>(
     }
     let (depth, offset) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0)?;
     let mut findings = Vec::new();
-    let loops = centre_loops(kernel, regions, openings, offset, top, &mut findings, stop)?;
+    let centres = centre_loops(kernel, regions, openings, offset, top, &mut findings, stop)?;
     let z = top - depth;
     let fence = match keep {
         Some(k) => k.at(kernel, z)?,
@@ -149,12 +150,31 @@ pub fn chamfer_around<K: Regions>(
     let mut blocked = Vec::new();
     let mut path = Path::new(*feeds);
     path.section("chamfer", true);
-    for lp in loops {
+    let loops = centres.loops();
+    // With comp at the control, each loop is also kept, with its leads, on the side the tool
+    // centre may go: outside the grown regions, inside each shrunk opening.
+    let outer = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.around, RegionPlace::Outside)), entry: None };
+    let within = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.inside, RegionPlace::Inside)), entry: None };
+    let mut log = crate::comp::CompLog::default();
+    for (lp, place) in loops {
         stop.check()?;
         let segs = split_full_circles(restart_loop(&lp, 0, 0.0));
         if !fence.is_empty() {
+            if comp.is_some() {
+                log.lifted.get_or_insert_with(|| segs.first().map_or([0.0, 0.0, z], |s| [s.start().x, s.start().y, z]));
+            }
             crate::clip::cut_loop_outside(kernel, &mut path, &segs, z, retract, clearance, &fence, &mut blocked)?;
             continue;
+        }
+        if let Some(c) = comp {
+            let kept = if place == RegionPlace::Inside { &within } else { &outer };
+            match crate::contour::comp_start(kernel, &lp, kept, c, c.tool_radius)? {
+                Some((segs, leads)) => {
+                    crate::comp::cut(&mut path, &segs, &leads, z, z, None, (retract, clearance), false)?;
+                    continue;
+                }
+                None => log.missed(kept, &lp, z),
+            }
         }
         let Some(p) = segs.first().map(|s| s.start()) else { continue };
         path.retract_and_enter(p, z, retract, clearance);
@@ -163,10 +183,30 @@ pub fn chamfer_around<K: Regions>(
     for (fixture, length, p) in blocked {
         findings.push(Finding { at: [p.x, p.y, z], kind: FindingKind::FixtureBlocked { fixture, length } });
     }
+    findings.extend(log.findings());
     Ok((path.finish(clearance), findings))
 }
 
-/// The tool-centre loops, in cutting order and direction, for a tool centre `offset` (mm) from
+/// Where the tool centre may run for an edge pass: outside `around` (the picked regions grown)
+/// and inside `inside` (the picked openings shrunk).
+struct Centres {
+    around: Vec<Region2>,
+    inside: Vec<Region2>,
+}
+
+impl Centres {
+    /// The tool-centre loops in cutting order and direction, each with the side of its region
+    /// the centre may go. Climb: round the grown regions the part is on the tool's right, so
+    /// every loop runs reversed (the outer one clockwise, each hole counter-clockwise); inside
+    /// an opening the part is outside the loop, so it runs as it is.
+    fn loops(&self) -> Vec<(Loop2, RegionPlace)> {
+        let around = self.around.iter().flat_map(|r| r.loops().map(|lp| (lp.reversed(), RegionPlace::Outside)));
+        let inside = self.inside.iter().flat_map(|r| r.loops().map(|lp| (lp.clone(), RegionPlace::Inside)));
+        around.chain(inside).collect()
+    }
+}
+
+/// Where the tool-centre loops run ([`Centres::loops`]) for a tool centre `offset` (mm) from
 /// the edges of `regions` (outward) and `openings` (inward); negative runs the centre over the
 /// part's side of the edge. An edge the centre can't come within `offset` of gets a
 /// [`FindingKind::TooNarrow`] in `findings`; refused only when no loop is left.
@@ -178,7 +218,7 @@ fn centre_loops<K: Regions>(
     top: f64,
     findings: &mut Vec<Finding>,
     stop: Stop,
-) -> Result<Vec<Loop2>, ToolpathError> {
+) -> Result<Centres, ToolpathError> {
     let centre = offset_regions_until(kernel, regions, offset, stop)?;
     let mut first_unreached = None;
     if offset > REACH_SLACK {
@@ -241,10 +281,7 @@ fn centre_loops<K: Regions>(
     if centre.is_empty() && inside.is_empty() {
         return Err(first_unreached.unwrap_or(ToolpathError::ToolDoesNotFit));
     }
-    // Climb: round the grown regions the part is on the tool's right, so every loop runs reversed
-    // (the outer one clockwise, each hole counter-clockwise); inside an opening the part is
-    // outside the loop, so it runs as it is.
-    Ok(centre.iter().flat_map(|r| r.loops().map(|lp| lp.reversed())).chain(inside.iter().flat_map(|r| r.loops().cloned())).collect())
+    Ok(Centres { around: centre, inside })
 }
 
 /// The most steps a stepped edge takes; past it the steps are spread evenly and a note says what
@@ -382,7 +419,7 @@ pub fn chamfer_stepped<K: Regions>(
     for s in &steps {
         stop.check()?;
         narrow.clear();
-        let loops = centre_loops(kernel, regions, openings, s.offset, top, &mut narrow, stop)?;
+        let loops = centre_loops(kernel, regions, openings, s.offset, top, &mut narrow, stop)?.loops();
         let z = top - s.depth;
         let fence = match keep {
             Some(k) => k.at(kernel, z)?,
@@ -390,7 +427,7 @@ pub fn chamfer_stepped<K: Regions>(
         };
         let follow = fence.is_empty() && loops.len() == ends.len();
         let mut next_ends = Vec::new();
-        for (i, lp) in loops.iter().enumerate() {
+        for (i, (lp, _)) in loops.iter().enumerate() {
             let start = if follow { crate::contour::nearest_on(lp, ends[i]) } else { (0, 0.0) };
             let segs = split_full_circles(restart_loop(lp, start.0, start.1));
             let Some(p) = segs.first().map(|s| s.start()) else { continue };
