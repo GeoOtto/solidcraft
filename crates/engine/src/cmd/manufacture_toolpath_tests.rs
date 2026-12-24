@@ -4897,6 +4897,19 @@ fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
     assert!(deepest < 0.0006 * IN, "{} in into the fillet at {at:?}", deepest / IN);
 }
 
+/// How far these moves cut, mm.
+fn cut_length(moves: &[Move]) -> f64 {
+    let mut at: Option<[f64; 3]> = None;
+    let mut n = 0.0;
+    for m in moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })) {
+        if let Some(p) = at.filter(|_| m.kind != MoveKind::Rapid) {
+            n += (0..3).map(|i| (m.to[i] - p[i]) * (m.to[i] - p[i])).sum::<f64>().sqrt();
+        }
+        at = Some(m.to);
+    }
+    n
+}
+
 /// A weldment of six bodies in one setup, a hair into or short of one another as a STEP's welded
 /// parts are: a base, two walls, a cross bar over them, a round pin through the bar and an arm.
 fn weldment() -> (Session, String) {

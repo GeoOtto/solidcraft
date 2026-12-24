@@ -11,7 +11,7 @@ use solidcraft_cam_sim::PartCheckOptions;
 
 use super::{PartCheck, check_with, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
-use crate::cmd::manufacture_toolpath::tests::{add_op, floor_face, mv, passes, plate, run};
+use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, floor_face, mv, passes, plate, run};
 
 fn never() -> bool {
     false
