@@ -1197,6 +1197,16 @@ fn a_prints_section_is_laid_on_a_cut_where_its_line_is() {
     run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
     assert_eq!(names(&s), ["Print: Section B-B"]);
     assert!((s.doc.saved_sections[0].planes[0].origin.x - 30.0).abs() < 1e-9);
+    // Found ahead, the views are taken as they are after an edit elsewhere, and found again only
+    // when the part itself changed.
+    let ready = |s: &Session| solidcraft_engine::cmd::print_lay_is_ready(s, plane, &pdf);
+    assert!(!ready(&s));
+    solidcraft_engine::cmd::print_lay_ahead(solidcraft_engine::cmd::print_lay_input(&s, plane, &pdf).unwrap()).unwrap();
+    assert!(ready(&s));
+    run(&mut s, "inspect.section.save", json!({"name": "Mine"}));
+    assert!(ready(&s));
+    run(&mut s, "solid.cylinder", json!({"radius": 1, "height": 90, "base": [4, 4, -20], "axis": [0, 0, 1], "operation": "cut"}));
+    assert!(!ready(&s));
     // Told to stop, the finding of the views gives up and lays nothing.
     use solidcraft_engine::cmd::print_progress::{PRINT_STOPPED, PrintProgress, PrintStep};
     let input = solidcraft_engine::cmd::print_lay_input(&s, plane, &pdf).unwrap();
