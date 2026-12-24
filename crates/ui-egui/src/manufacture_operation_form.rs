@@ -4168,7 +4168,11 @@ pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(Strin
     let mut out = Vec::new();
     // Which pockets it is about, when there are several.
     let of = |line: String, count: usize| {
-        if fit.pockets < 2 { line } else { tr!("ui.cam_op_fit_in_pockets", line = &line, count = count, all = fit.pockets).to_string() }
+        if fit.pockets < 2 {
+            line
+        } else {
+            tr!("ui.cam_op_fit_in_pockets", line = &line, count = &count.to_string(), all = &fit.pockets.to_string()).to_string()
+        }
     };
     if let Some((count, width)) = fit.shut {
         out.push((of(tr!("ui.cam_op_fit_shut", needs = &needs, width = &len(width)).to_string(), count), ui_kit::StatusTone::Warning));
@@ -4178,9 +4182,11 @@ pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(Strin
     }
     let corners = match (fit.tight, fit.sharp) {
         (None, 0) => return out,
-        (None, sharp) => tr!("ui.cam_op_fit_sharp", count = sharp),
-        (Some((tight, radius)), 0) => tr!("ui.cam_op_fit_tight", count = tight, radius = &len(radius)),
-        (Some((tight, radius)), sharp) => tr!("ui.cam_op_fit_tight_and_sharp", count = tight, radius = &len(radius), sharp = sharp),
+        (None, sharp) => tr!("ui.cam_op_fit_sharp", count = &sharp.to_string()),
+        (Some((tight, radius)), 0) => tr!("ui.cam_op_fit_tight", count = &tight.to_string(), radius = &len(radius)),
+        (Some((tight, radius)), sharp) => {
+            tr!("ui.cam_op_fit_tight_and_sharp", count = &tight.to_string(), radius = &len(radius), sharp = &sharp.to_string())
+        }
     };
     out.push((of(corners.to_string(), fit.cornered), ui_kit::StatusTone::Dim));
     out
@@ -5131,7 +5137,7 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) ->
             }
         }
         for (line, tone) in tool_fit_lines(&app.session.doc, form) {
-            ui_kit::status_line(ui, line, tone);
+            ui_kit::status_line(ui, &line, tone);
         }
         if let Some(note) = &form.note {
             ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
