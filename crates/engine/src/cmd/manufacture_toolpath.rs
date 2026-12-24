@@ -6545,7 +6545,8 @@ fn fixtures_of(
 
 /// Where `t` (`op`'s toolpath, in its own frame) meets the setup's library fixtures, with no
 /// avoid distance: real contact only. The design's fixture bodies are left out (the part check
-/// measures them itself). With them, the library fixtures that could not be read.
+/// measures them itself). With them, the library fixtures that could not be read, and those
+/// checked as they are drawn whose numbers are not sure (`kept_off_as_drawn`).
 ///
 /// # Errors
 /// The operation's frame, a fixture section or the kernel refused, in words.
@@ -6567,7 +6568,8 @@ pub(crate) fn library_fixture_hits(
     let mut keepout = fixture_keepout_as_cut(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
     keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
     let (hits, more) = solidcraft_cam_toolpath::keep_clear::fixture_hits(&Solidcore, &keepout, tool, &t.moves, LIBRARY_HITS).map_err(|e| e.to_string())?;
-    Ok((hits, more, keepout.unchecked.clone()))
+    let as_drawn = keepout.doubted.iter().filter(|(_, why)| solidcraft_doc::manufacture::model::kept_off_as_drawn(why));
+    Ok((hits, more, keepout.unchecked.iter().chain(as_drawn).cloned().collect()))
 }
 
 /// A key for everything [`library_fixture_hits`] reads of the library fixtures for `op`

@@ -355,6 +355,12 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
     run(&mut s, "cam.fixtures.save", save_params(&dir, &edited, listed["hashes"][0].as_str()));
     let stale = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
     assert!(stale.unchecked.iter().any(|u| u.fixture == "vise" && u.reason.contains("changed in the fixture library")), "{:?}", stale.unchecked);
+    // The tool is kept off it all the same, as the setup has it, and that is said.
+    let same = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let kept = crate::cmd::manufacture_fixture_keepout::fixture_keepout(&setup, &[], Some(dir.path()), None, &same, &|| false);
+    assert!(kept.boxes.iter().any(|b| b.fixture == "vise") && !kept.unchecked.iter().any(|(f, _)| f == "vise"), "{kept:?}");
+    let kept_off = solidcraft_doc::manufacture::model::kept_off_as_drawn;
+    assert!(matches!(&kept.doubted[..], [(f, why)] if f == "vise" && kept_off(why) && why.contains("Use the library's copy")), "{:?}", kept.doubted);
     // The default is not removed until another is; then the setup is unchecked.
     let was = run(&mut s, "cam.fixtures.library", json!({"folder": path(&dir)}))["hashes"][0].clone();
     run(
@@ -370,6 +376,9 @@ fn removing_or_changing_a_fixture_leaves_its_setups_unchecked() {
     run(&mut s, "cam.fixtures.remove", json!({"folder": path(&dir), "id": "vise"}));
     let gone = fixture_solids(&setup, Some(dir.path()), None, &|| false).unwrap();
     assert!(gone.unchecked.iter().any(|u| u.reason.contains("removed from the fixture library")), "{:?}", gone.unchecked);
+    let kept = crate::cmd::manufacture_fixture_keepout::fixture_keepout(&setup, &[], Some(dir.path()), None, &same, &|| false);
+    assert!(kept.boxes.iter().any(|b| b.fixture == "vise") && kept.unchecked.is_empty(), "{kept:?}");
+    assert!(matches!(&kept.doubted[..], [(_, why)] if kept_off(why) && why.contains("no longer")), "{:?}", kept.doubted);
     assert!(dir.path().join("vise.step").exists(), "the model file stays");
     assert!(refused(&mut s, "cam.fixtures.remove", json!({"folder": path(&dir), "id": "vise"})).contains("no fixture"));
 }

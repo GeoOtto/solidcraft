@@ -723,7 +723,12 @@ fn check_inner(
                         mine.partly.push((op_id.clone(), "too many fixture hits to list: only the first are shown".into()));
                     }
                     for (fixture, why) in unread {
-                        mine.partly.push((op_id.clone(), format!("fixture {fixture} could not be read, so nothing checks against it: {why}")));
+                        let line = if solidcraft_doc::manufacture::model::kept_off_as_drawn(&why) {
+                            format!("fixture {fixture} is checked where it is drawn, but {why}")
+                        } else {
+                            format!("fixture {fixture} could not be read, so nothing checks against it: {why}")
+                        };
+                        mine.partly.push((op_id.clone(), line));
                     }
                 }
                 Err(e) => {
