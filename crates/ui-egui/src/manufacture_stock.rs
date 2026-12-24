@@ -103,9 +103,10 @@ pub struct StockFields {
     pub tenon_height: String,
     pub tenon_angle: String,
     pub tenon_along: usize,
-    /// The design's bodies, and the picked one for a stock from a body.
+    /// The design's bodies, and the ones picked for a stock from a selection, in that order. One
+    /// that is gone from the design stays picked, so an edit doesn't change the stock by itself.
     pub bodies: Vec<String>,
-    pub body: usize,
+    pub picked: Vec<String>,
     /// The other setups `(id, name)`, and the picked one for a stock from an earlier setup.
     pub setups: Vec<(String, String)>,
     pub from_setup: usize,
@@ -169,6 +170,34 @@ impl StockFields {
             || (fixed && !t.boxed() && (blank(&self.diameter) || blank(&self.length)))
             || (matches!(t, StockType::FixedTube | StockType::RelativeTube) && blank(&self.inner_diameter))
             || (t.dovetail() && blank(&self.tenon_width))
+    }
+
+    /// Adds `bodies` (one body, or a component's) to the picked stock, or takes them out when
+    /// every one is in it already.
+    pub fn toggle_picked(&mut self, bodies: &[String]) {
+        if bodies.iter().all(|b| self.picked.contains(b)) {
+            self.picked.retain(|b| !bodies.contains(b));
+            return;
+        }
+        for b in bodies {
+            if self.bodies.contains(b) && !self.picked.contains(b) {
+                self.picked.push(b.clone());
+            }
+        }
+        let all = &self.bodies;
+        self.picked.sort_by_key(|b| all.iter().position(|x| x == b).unwrap_or(usize::MAX));
+    }
+
+    /// The bodies the tick list shows: the design's, then the picked ones that are no longer in
+    /// it (`true`), so one that is gone can be unticked and the setup saved.
+    pub fn body_rows(&self) -> Vec<(String, bool)> {
+        let gone = self.picked.iter().filter(|b| !self.bodies.contains(b)).map(|b| (b.clone(), true));
+        self.bodies.iter().map(|b| (b.clone(), false)).chain(gone).collect()
+    }
+
+    /// The bodies the stock is made of: empty unless the stock is a selection.
+    pub fn stock_bodies(&self) -> &[String] {
+        if self.stock_type() == StockType::Body { &self.picked } else { &[] }
     }
 
     pub fn stock_type(&self) -> StockType {
@@ -251,7 +280,10 @@ pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(
             f.inner_diameter = length_input::shown(doc, 2.0 * num("inner_radius"));
             f.length = length_input::shown(doc, num("z_max") - num("z_min"));
         }
-        Some("body") => f.body = f.bodies.iter().position(|b| stock["body"] == **b).unwrap_or(0),
+        Some("body") => {
+            let also = stock["also"].as_array().into_iter().flatten();
+            f.picked = std::iter::once(&stock["body"]).chain(also).filter_map(|b| b.as_str().map(str::to_owned)).collect();
+        }
         Some("from_setup") => {
             f.from_setup = f.setups.iter().position(|(id, _)| stock["setup"] == **id).unwrap_or(0);
             f.cuts = stock["cuts"].as_array().into_iter().flatten().filter_map(cut_row).collect();
@@ -272,8 +304,12 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
     let t = f.stock_type();
     let param = match t {
         StockType::Body => {
-            let body = f.bodies.get(f.body).ok_or_else(|| tr!("ui.cam.stock_no_body").to_string())?;
-            ("stock".to_string(), json!({ "kind": "body", "body": body }))
+            let (body, also) = f.picked.split_first().ok_or_else(|| tr!("ui.cam.stock_no_body").to_string())?;
+            let mut p = json!({ "kind": "body", "body": body });
+            if !also.is_empty() {
+                p["also"] = json!(also);
+            }
+            ("stock".to_string(), p)
         }
         StockType::FromSetup => {
             let (setup, _) = f.setups.get(f.from_setup).ok_or_else(|| tr!("ui.cam.stock_no_setup").to_string())?;
@@ -604,8 +640,15 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let t = f.stock_type();
     match t {
         StockType::Body => {
-            let bodies: Vec<&str> = f.bodies.iter().map(String::as_str).collect();
-            ui_kit::choice_row(ui, tr!("ui.cam.stock_body_pick"), "cam_stock_body", &mut f.body, &bodies);
+            for (body, gone) in f.body_rows() {
+                let mut on = f.picked.contains(&body);
+                let label = if gone { tr!("ui.cam.stock_body_gone", body = &body).to_string() } else { body.clone() };
+                ui.push_id(("cam_stock_body", body.as_str()), |ui| {
+                    if ui_kit::checkbox(ui, &label, &mut on).changed() {
+                        f.toggle_picked(std::slice::from_ref(&body));
+                    }
+                });
+            }
         }
         StockType::FromSetup => {
             let setups: Vec<&str> = f.setups.iter().map(|(_, name)| name.as_str()).collect();

@@ -241,8 +241,15 @@ pub enum Stock {
     /// A tube along the WCS Z axis: material between the two radii (`0 < inner_radius <
     /// outer_radius`).
     Tube { center: Vec3, outer_radius: f64, inner_radius: f64, z_min: f64, z_max: f64 },
-    /// A body of the design (a casting, or the previous setup's result).
-    Body { body: String },
+    /// Bodies of the design taken together as one stock: a casting, a blank and its tabs, a
+    /// weldment, or the previous setup's result.
+    Body {
+        body: String,
+        /// The other bodies of the stock, when it is more than `body` alone. A component picked
+        /// as the stock is saved as its bodies.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<String>,
+    },
     /// What the named earlier setup left behind, from simulation, less any saw cuts made by hand
     /// between the two setups.
     FromSetup {
@@ -252,6 +259,24 @@ pub enum Stock {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cuts: Vec<SawCut>,
     },
+}
+
+impl Stock {
+    /// The design bodies a [`Stock::Body`] is made of, in the order saved; empty for any other
+    /// stock.
+    pub fn bodies(&self) -> Vec<String> {
+        match self {
+            Stock::Body { body, also } => std::iter::once(body).chain(also).cloned().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the solid of a [`Stock::Body`] goes by in the simulation: the body's name, or every
+    /// name on its own line when there are several (two setups may share one body of many).
+    /// `None` for any other stock.
+    pub fn solid_name(&self) -> Option<String> {
+        matches!(self, Stock::Body { .. }).then(|| self.bodies().join("\n"))
+    }
 }
 
 /// A cut made by hand off the machine: everything on the `normal` side of the plane through

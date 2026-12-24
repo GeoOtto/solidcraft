@@ -213,7 +213,7 @@ fn a_bad_arc_mid_toolpath_and_a_setup_that_could_not_run_are_named_in_the_notes(
     assert!(super::run_notes(mfg, &done).is_empty());
     // A setup whose stock body is not given is named, and the run goes on.
     let mut gone = su.clone();
-    gone.stock = Stock::Body { body: "Gone".into() };
+    gone.stock = Stock::Body { body: "Gone".into(), also: Vec::new() };
     let done = process::run(&[SetupRun { setup: &gone, operations: vec![] }], &[], &opts, &|| false).unwrap();
     let notes = super::run_notes(mfg, &done);
     assert!(notes.len() == 1 && notes[0].contains("could not be simulated") && notes[0].contains(&su.name), "{notes:?}");

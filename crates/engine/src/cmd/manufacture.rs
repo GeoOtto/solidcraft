@@ -260,7 +260,7 @@ pub(crate) fn stock_box(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, depth:
         Stock::Box { min, max, .. } => Ok((*min, *max)),
         Stock::Cylinder { center, radius, z_min, z_max } => Ok(round(center, *radius, *z_min, *z_max)),
         Stock::Tube { center, outer_radius, z_min, z_max, .. } => Ok(round(center, *outer_radius, *z_min, *z_max)),
-        Stock::Body { body } => part_bounds(cmd, s, wcs, std::slice::from_ref(body)),
+        stock @ Stock::Body { .. } => part_bounds(cmd, s, wcs, &stock.bodies()),
         // Saw cuts only take stock away, so the earlier setup's box still holds what is left.
         Stock::FromSetup { setup, .. } => {
             if depth >= mfg::MAX_SETUPS {
@@ -602,7 +602,12 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
     let stock: Stock = serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`stock`: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     match &stock {
-        Stock::Body { body } if !body_names(s)?.contains(body) => return Err(bad(cmd, format!("`stock.body`: no body named {body:?}"))),
+        Stock::Body { .. } => {
+            let known = body_names(s)?;
+            if let Some(gone) = stock.bodies().iter().find(|b| !known.contains(b)) {
+                return Err(bad(cmd, format!("`stock`: no body named {gone:?}")));
+            }
+        }
         Stock::FromSetup { setup, .. } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
         Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => {
             return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}")));

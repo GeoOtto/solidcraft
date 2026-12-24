@@ -405,9 +405,13 @@ pub(crate) fn start_stock<'a>(
             let dexels = DexelStock::round(*center, outer_radius + g, inner, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
             Ok(InProcessStock { dexels, frame })
         }
-        Stock::Body { body } => {
-            let solid =
-                bodies.iter().find(|(name, _)| name == body).map(|(_, s)| *s).ok_or_else(|| named(format!("no solid was given for body {body}")))?;
+        stock @ Stock::Body { .. } => {
+            let name = stock.solid_name().unwrap_or_default();
+            let solid = bodies
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, s)| *s)
+                .ok_or_else(|| named(format!("no solid was given for body {}", stock.bodies().join(", "))))?;
             // The body's box in the WCS: its design box's corners brought in, plus a margin.
             let (lo, hi) = solid.bounds();
             let back = frame.inverse();
@@ -494,7 +498,8 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
 }
 
 /// Simulates every setup in order and keeps the stock before and after each operation.
-/// `bodies` gives a solid (in the design's coordinates) for each body a [`Stock::Body`] names.
+/// `bodies` gives a solid (in the design's coordinates) for each [`Stock::Body`], under its
+/// [`Stock::solid_name`]: all of its bodies as one solid.
 /// `cancel` is asked before each operation; once it answers true the run stops and says so.
 ///
 /// Nothing stops the run before the end (George's rule, 2026-12-08: Simulate runs to the end and

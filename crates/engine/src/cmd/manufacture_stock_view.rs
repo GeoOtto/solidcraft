@@ -21,6 +21,7 @@ use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{Operation, Setup, Stock, Tool, Toolpath};
 use solidcraft_kernel::Body;
 
+use super::manufacture_stock_check::stock_solid;
 use super::manufacture_toolpath::{current_made, current_toolpath_in, is_probing, toolpath_of};
 use crate::Session;
 
@@ -118,9 +119,8 @@ pub fn stock_toolpaths(s: &Session, operation: &str) -> StockToolpaths {
         // Every setup's own stock first: a change to one is a change to all that is cut from it.
         for su in chain.iter().filter_map(|k| mfg.setups.get(*k)) {
             (&su.id, serde_json::to_string(&(&su.stock, &su.wcs)).ok()).hash(&mut h);
-            if let Stock::Body { body } = &su.stock {
-                out.bodies.extend(st.as_deref().and_then(|st| st.body(body)).map(|m| m.body.clone()));
-            }
+            let bodies = su.stock.bodies();
+            out.bodies.extend(bodies.iter().filter_map(|b| st.as_deref()?.body(b)).map(|m| m.body.clone()));
         }
         out.steps.push(h.finish());
         for o in chain.iter().flat_map(|k| live(*k)).filter(|o| !cuts_nothing(o)) {
@@ -345,9 +345,8 @@ pub(crate) fn gather<'a>(
     }
     let mut solids = Vec::new();
     for &k in &chain {
-        if let Some(Stock::Body { body }) = mfg.setups.get(k).map(|su| &su.stock) {
-            let b = st.body(body).ok_or_else(|| format!("the stock body {body:?} is not in the design"))?;
-            solids.push((body.clone(), PartSolid::new(vec![b.body.clone()]).map_err(|e| e.to_string())?));
+        if let Some(su) = mfg.setups.get(k) {
+            solids.extend(stock_solid(st, &su.stock)?);
         }
     }
     Ok(Gathered { made, solids, notes })
