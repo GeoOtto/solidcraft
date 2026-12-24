@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicBool;
 use serde_json::json;
 use solidcraft_kernel::FaceSurface;
 
-use super::{STOPPED, begin_stock_view, stock_toolpaths};
+use super::{Frame, STOPPED, ShownStock, begin_stock_view, joined, moved_stock, stock_toolpaths};
 use crate::cmd::manufacture_toolpath::tests::{add_op, face_named, floor_face, front_bottom_edge, passes, plate, probe_tool, run};
 
 fn bounds(p: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
