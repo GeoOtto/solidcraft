@@ -7660,9 +7660,14 @@ fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part()
         assert!(outside_box(*p, [30.0, 10.0, 0.0], [70.0, 40.0, 0.0]) >= 5.0 - 1e-6, "into the part at {p:?}");
     }
     // No lap round the floor's outer edge out in the air (George: no wasted circles when the cut
-    // is open): every arc cut at a level touches the stock (tool radius 5).
+    // is open): every arc cut at a level touches the stock (tool radius 5). The arc that rolls the
+    // tool in from the air (fast up to the stock, then at the cutting feed) starts out there.
+    let rolls = |m: &solidcraft_cam_model::Move| m.role == solidcraft_cam_model::MoveRole::LeadIn;
+    let far = |p: [f64; 3]| outside_box(p, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]) >= 5.0;
+    let rolled = tp.moves.windows(2).filter(|w| rolls(&w[1]) && far(w[0].to) && far(w[1].to));
+    assert!(rolled.count() <= entries.len(), "more than one way in a level");
     for w in tp.moves.windows(2) {
-        if matches!(w[1].kind, MoveKind::Arc { .. }) && (w[1].to[2] - w[0].to[2]).abs() < 1e-9 {
+        if matches!(w[1].kind, MoveKind::Arc { .. }) && !rolls(&w[1]) && (w[1].to[2] - w[0].to[2]).abs() < 1e-9 {
             let off = outside_box(w[0].to, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]).min(outside_box(w[1].to, [0.0, 0.0, 0.0], [100.0, 50.0, 0.0]));
             assert!(off < 5.0, "an arc in the air from {:?} to {:?}", w[0].to, w[1].to);
         }

@@ -513,6 +513,7 @@ const AIR_LOOP_GAP: f64 = 0.01;
 
 const NOT_BLENDED_NO_WALL: &str = "there is no wall to blend to";
 const NOT_BLENDED_NO_ROOM: &str = "the band round the walls fills the whole area";
+const NOT_BLENDED_BEHIND: &str = "the band round the walls stands between the air and the rest";
 
 /// `lp` as a filled region (counter-clockwise).
 fn filled(lp: &Loop2) -> Region2 {
@@ -626,12 +627,26 @@ fn banded<K: Regions>(
     // its stretches in the band. A front so crosses the band's edge and stops there, never runs
     // along it (along it the tool would have the band's uncut stock beside it).
     let zp = piece_plan(kernel, piece.clone(), r, ae, radii, FrontStyle::Rounded, false, stop, reached, air)?;
-    let mut fronts = Vec::with_capacity(zp.fronts.len());
+    let mut fronts: Vec<Front> = Vec::with_capacity(zp.fronts.len());
     for f in zp.fronts {
         stop.check()?;
         let chains = out_of_air(kernel, f.chains, &band, stop)?;
         if chains.is_empty() {
             continue;
+        }
+        // Air along a stretch of a wall's loop leaves the band's stock between that air and the open
+        // stock: the first front there starts in the middle of it, .1 in straight down and cutting
+        // two and a half stepovers (over a clamp, the stock running out to the boundary on one side
+        // of it, 2026-12-24).
+        if let Some(air) = seed.filter(|s| !s.is_empty()) {
+            let cut = fronts.last().map_or(&[][..], |b| b.region.as_slice());
+            // A floor whose edge can't be measured to counts as beside the pass.
+            let off = |on: &[Region2], q: Vec2| crate::link::nearest_inside(on, q).map_or(0.0, |p| p.dist(q));
+            let gap = |q: Vec2| if cut.is_empty() { off(air, q) } else { off(air, q).min(off(cut, q)) };
+            let mut on = chains.iter().flat_map(|c| c.segs.iter()).flat_map(|s| [s.start(), s.mid()]);
+            if on.any(|q| gap(q) > BAND_STEPOVERS * ae + TOL) {
+                return Ok(Err(NOT_BLENDED_BEHIND));
+            }
         }
         let region = crate::remaining::combine(kernel, &f.region, &zone, BoolOp::Intersect)?;
         let links = crate::remaining::combine(kernel, &f.region, &clear, BoolOp::Intersect)?;
@@ -5053,10 +5068,18 @@ fn cut_worked<K: Regions>(
                         {
                             lead_moves(kernel, &mut path, solidcraft_cam_model::MoveRole::LeadOut, &[a], z, split)?;
                         }
-                        // An open chain starts on floor an earlier front cut at this level: the tool
-                        // comes down there, not at the start of an easing arc, which may lie over
-                        // floor the tool's centre has not crossed.
-                        path.retract_and_land(q, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        // Down on floor an earlier front cut at this level, or in the air, and across
+                        // to the pass: not at the start of an easing arc, which may lie over floor the
+                        // tool's centre has not crossed, nor at the pass's own start where that stands
+                        // in stock (a front cut short at a blended band's edge starts a stepover off
+                        // the floor: .1 in straight down beside a clamp, 2026-12-24).
+                        let floor = floor_beside(kernel, before, arcs_in, q, BESIDE_STEPOVERS * ae)?.unwrap_or(q);
+                        path.retract_and_land(floor, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        if floor.dist(q) > TOL {
+                            let way = [Seg2::Line { a: floor, b: q }];
+                            let bites = bite.slowed(&way)?;
+                            path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.segs_at_slowed(&way, z, &bites));
+                        }
                         path.segs_at_slowed(segs, z, slowed);
                     } else if let Some(floor) =
                         floor_beside(kernel, before, arcs_in, chain.segs.first().map_or(q, |s| s.start()), BESIDE_STEPOVERS * ae)?

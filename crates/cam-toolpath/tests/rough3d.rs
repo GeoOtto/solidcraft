@@ -1704,6 +1704,48 @@ fn a_clamp_on_a_ledge_between_two_levels_is_kept_off() {
     assert!(got.findings.iter().any(|f| format!("{:?}", f.kind).contains("a fixture stands in the way")), "{:?}", got.findings);
 }
 
+/// A clamp up in the stock with a short tool: the holder leaves stock under it, and the finer steps up
+/// went after that below the clamp, the shank through it (Bill, small-31, 2026-12-24).
+#[test]
+fn finer_steps_do_not_go_under_a_clamp() {
+    let i = 25.4;
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-2.0 * i, -2.0 * i, -0.5 * i), Vec3::new(2.0 * i, 2.0 * i, 0.4 * i)));
+    let part = Part3d::read(&[floor.record()], &Frame::IDENTITY).unwrap();
+    let clamp = Jaws(vec![([1.0 * i, -0.3 * i, 0.8 * i], [2.0 * i, 0.3 * i, 1.2 * i])]);
+    let stock = BoxStock { half: 2.0 * i, top: 2.0 * i };
+    let tool = Tool { flute_length: 0.75 * i, shoulder_length: 0.75 * i, body_length: 0.95 * i, ..flat_tool(0.5 * i) };
+    let (mut stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(0.6 * i, 0.95 * i, solidcraft_cam_surface::Part::Holder));
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    let s = Rough3d {
+        top: 2.0 * i,
+        bottom: 0.4 * i,
+        stepdown: 0.2 * i,
+        ae: 0.08 * i,
+        tolerance: 0.004 * i,
+        retract_height: 2.2 * i,
+        clearance_height: 2.6 * i,
+        fine_stepdown: Some(0.05 * i),
+        ..settings()
+    };
+    let outside = Outside { stock: &stock, standing: None, fixtures: Some(&clamp), past_boundary: true };
+    let got = rough_outside(&K, &part, &stack, cutter, &[square(2.3 * i)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+    let (a, b) = clamp.0[0];
+    let (mut at, mut low) = (got.moves[0].to, 0);
+    for m in &got.moves {
+        for p in samples(at, m, 0.5) {
+            low += usize::from(p[2] < 0.6 * i);
+            let off = (a[0] - p[0]).max(p[0] - b[0]).max(0.0).hypot((a[1] - p[1]).max(p[1] - b[1]).max(0.0));
+            let clear = matches!(m.kind, MoveKind::Section { .. }) || p[2] > b[2] || off >= cutter.radius + avoid.radial - 0.01;
+            assert!(clear, "the tool is {off:.2} off the clamp at {p:?}");
+        }
+        at = m.to;
+    }
+    assert!(low > 0, "the stock below the clamp is still cut");
+    // Over the clamp the stock stands out to the boundary: no pass starts in the middle of it.
+    assert!(!got.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. })), "{:?}", got.findings);
+}
+
 #[test]
 fn keeping_a_long_finish_off_the_vise_ends_soon_after_stop() {
     // George, 2026-12-24: "Stop still doesn't work." A finish at a small cusp is a great many

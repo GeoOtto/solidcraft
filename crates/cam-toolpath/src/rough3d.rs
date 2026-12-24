@@ -1812,7 +1812,6 @@ impl<K: Regions + Sync> Job<'_, K> {
                         out.done = true;
                         break;
                     };
-                    fixtures_off = true;
                     Some(clear)
                 }
                 _ => None,
@@ -1869,6 +1868,12 @@ impl<K: Regions + Sync> Job<'_, K> {
                 },
                 (None, None) => (area, None, material.clone()),
             };
+            // What the passes may count as cleared: a step's own area clear of the fixtures (its zone
+            // is only the band it cuts), a level's with the air it came in by.
+            let clear_of_fixtures = match &on_step {
+                Some((clear, _)) => Some(clear.clone()),
+                None => fixtures_off.then(|| area.clone()),
+            };
             // All of it under a fixture.
             if area.is_empty() {
                 out.done = true;
@@ -1922,9 +1927,9 @@ impl<K: Regions + Sync> Job<'_, K> {
                     // straight down .107 into the solid block over one (George's part 9,
                     // 2026-12-24). Refused, none of the level counts as cut.
                     let cleared = if uncut.is_empty() { Some(full) } else { crate::remaining::combine(kernel, &full, &uncut, BoolOp::Cut).ok() };
-                    out.went = match cleared {
-                        Some(cleared) if fixtures_off => crate::remaining::meet(kernel, &cleared, &area).ok(),
-                        cleared => cleared,
+                    out.went = match (cleared, &clear_of_fixtures) {
+                        (Some(cleared), Some(clear)) => crate::remaining::meet(kernel, &cleared, clear).ok(),
+                        (cleared, _) => cleared,
                     };
                     out.uncut = uncut;
                     break;
