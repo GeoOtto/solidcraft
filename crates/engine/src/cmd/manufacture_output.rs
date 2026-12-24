@@ -21,10 +21,10 @@ pub use solidcraft_cam_sheet::JobContext;
 use solidcraft_cam_sheet::filing::ProgramName;
 use solidcraft_cam_sheet::job_file::JobOp;
 use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
-use solidcraft_cam_sheet::{self as sheet, DisplayUnits, SetupSheet, SheetInput, filing, naming};
+use solidcraft_cam_sheet::{self as sheet, DisplayUnits, SetupSheet, SheetInput, SheetUnits, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
 
-use model::{FindingKind, Operation, Setup, Toolpath};
+use model::{FindingKind, NcTime, Operation, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
@@ -152,7 +152,8 @@ const MAX_PATH_BYTES: usize = 1024;
 
 use super::manufacture_stock_check::{StockCheck, earlier_toolpaths, stock_check};
 /// What an event is called in `cam.simulate`'s `issues`, and in words.
-pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units: DisplayUnits) -> SimulationIssue {
+pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units: impl Into<SheetUnits>) -> SimulationIssue {
+    let units = units.into();
     use cam_sim::{EventKind as K, ToolPart};
     let part = |p: ToolPart| match p {
         ToolPart::Flutes => "the flutes",
@@ -204,6 +205,27 @@ struct PartIssues {
     unchecked: Vec<String>,
 }
 
+/// `out` as a command answers it: its lines are read on the screen, so their lengths are in the
+/// design's unit alone (George: the shop works in inches only). The setup sheet's, written from the
+/// same lines, keep both.
+fn on_screen(cmd: &str, out: impl serde::Serialize, units: SheetUnits) -> Result<Value> {
+    fn alone(v: &mut Value, units: SheetUnits, said: bool) {
+        match v {
+            Value::String(line) if said => *line = units.first_alone(line),
+            Value::Array(all) => all.iter_mut().for_each(|v| alone(v, units, said)),
+            Value::Object(all) => {
+                for (key, v) in all.iter_mut() {
+                    alone(v, units, matches!(key.as_str(), "alerts" | "unchecked" | "warnings" | "message" | "why"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(out).map_err(|e| bad(cmd, e.to_string()))?;
+    alone(&mut value, units, false);
+    Ok(value)
+}
+
 /// The one line that says what a setup's probe operations were and were not checked against:
 /// Generate looks at the part and the fixture bodies (`cam_toolpath::probe`) and names each
 /// library fixture in red. None when the setup has no probe operation.
@@ -219,7 +241,7 @@ fn probe_note(probes: &[&Operation]) -> Option<String> {
 
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
 /// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
-fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool) -> PartIssues {
+fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool, units: SheetUnits) -> PartIssues {
     // A probe cuts nothing: its operations are left out of the check and said in one plain line.
     let probing = |op: &str| setup.operations.iter().find(|o| o.id == op && super::manufacture_toolpath::is_probing(o));
     let probes: Vec<&Operation> = toolpaths.iter().filter_map(|(op, _)| probing(op)).collect();
@@ -262,7 +284,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
             };
-            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, display_units(s));
+            let mut issue = issue_of(&h.operation, &name_of(&h.operation), &event, units);
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
         })
@@ -422,15 +444,22 @@ pub(crate) fn utc_now() -> Option<String> {
 
 /// A length of `mm` in the design's units, as the shop reads it: inches to four places, or mm to
 /// three (Vera on #419: the shop works in inches).
-pub(crate) fn length_words(mm: f64, units: DisplayUnits) -> String {
-    match units {
+pub(crate) fn length_words(mm: f64, units: impl Into<SheetUnits>) -> String {
+    let units = units.into();
+    units.write(|u| match u {
         DisplayUnits::Inches => format!("{:.4} in", mm / 25.4),
         DisplayUnits::Millimetres => format!("{mm:.3} mm"),
-    }
+    })
 }
 
 pub(crate) fn display_units(s: &Session) -> DisplayUnits {
     if s.doc.units.trim().eq_ignore_ascii_case("in") { DisplayUnits::Inches } else { DisplayUnits::Millimetres }
+}
+
+/// The units a program's sheet and red lines are written in: the design's, and the other one after
+/// it unless `dual` says not to (George: dual dimensions on the setup sheet, always).
+pub(crate) fn sheet_units(s: &Session, dual: Option<bool>) -> SheetUnits {
+    SheetUnits { first: display_units(s), dual: dual.unwrap_or(true) }
 }
 
 fn generator() -> String {
@@ -438,26 +467,37 @@ fn generator() -> String {
 }
 
 /// The sheet of one setup (the program's other setups are left out, but count for its index).
-fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>) -> SetupSheet {
-    build_sheet_with(s, setup, toolpaths, program, None)
+fn build_sheet(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, units: SheetUnits) -> SetupSheet {
+    build_sheet_with(s, setup, toolpaths, program, units, None, None)
 }
 
-/// [`build_sheet`] naming the pictures written beside it.
-fn build_sheet_with(s: &Session, setup: &Setup, toolpaths: &[Toolpath], program: Option<&sheet::Program>, pictures: Option<&Pictures>) -> SetupSheet {
+/// [`build_sheet`] naming the pictures written beside it, with the posted program's time.
+fn build_sheet_with(
+    s: &Session,
+    setup: &Setup,
+    toolpaths: &[Toolpath],
+    program: Option<&sheet::Program>,
+    units: SheetUnits,
+    pictures: Option<&Pictures>,
+    program_time: Option<NcTime>,
+) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let mut extras = std::collections::BTreeMap::new();
+    let mut setup_extras = sheet::SetupExtras { program_time, ..Default::default() };
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
-        extras.insert(setup.id.clone(), sheet::SetupExtras { picture: p.setup.clone(), plan_picture: p.top.clone(), ..Default::default() });
+        setup_extras.picture = p.setup.clone();
+        setup_extras.plan_picture = p.top.clone();
         tool_pictures = p.tools.clone();
     }
+    let extras = std::collections::BTreeMap::from([(setup.id.clone(), setup_extras)]);
     let order: Vec<String> = m.setups.iter().map(|x| x.id.clone()).collect();
     let created = utc_now();
     let design = (!s.doc.name.trim().is_empty()).then_some(s.doc.name.as_str());
     sheet::build(&SheetInput {
         generator: &generator,
-        display_units: display_units(s),
+        display_units: units.first,
+        dual_units: units.dual,
         job: &s.cam_job,
         design,
         program,
@@ -498,6 +538,7 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
     out.feed_time = sh.feed_time;
     out.rapid_time = sh.rapid_time;
     out.cycle_time = sh.cycle_time;
+    out.cycle_time_leaves_out.clone_from(&sh.cycle_time_leaves_out);
     out.warnings = sheet.warnings.clone();
     // A Manual NC entry moves nothing the simulation can follow: one plain note each (plan
     // "Manual NC finish").
@@ -560,7 +601,8 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:
 /// each kind that once held the post ([`FindingKind::holds_post`]). Each is said in red like an
 /// unchecked part check (Verify Vera, 2026-12-07).
-pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: DisplayUnits) -> Vec<String> {
+pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units: impl Into<SheetUnits>) -> Vec<String> {
+    let units = units.into();
     let name_of = |id: &str| setup.operations.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
     let fixture_of = |id: &str| setup.workholding.iter().find(|w| w.def.id == id).map_or_else(|| id.to_string(), |w| w.def.name.clone());
     let mut out = Vec::new();
@@ -659,7 +701,8 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 
 /// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
-pub(crate) fn setup_lines(setup: &Setup, units: DisplayUnits) -> Vec<String> {
+pub(crate) fn setup_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
+    let units = units.into();
     let mut out: Vec<String> = Vec::new();
     for f in &setup.findings {
         let line = sheet::setup_finding(f, units).text;
@@ -694,20 +737,18 @@ pub(crate) fn post_warning_lines(setup: &Setup, programs: &[cam_post::Program]) 
 /// The red line for a setup whose zero picks no longer give its stored zero, in the design's
 /// units; `None` for any other finding.
 /// A length for a sheet line, in the design's units.
-fn length_in(mm: f64, units: DisplayUnits) -> String {
-    match units {
+fn length_in(mm: f64, units: SheetUnits) -> String {
+    units.write(|u| match u {
         DisplayUnits::Inches => format!("{:.4}\"", mm / 25.4),
         DisplayUnits::Millimetres => format!("{mm:.3} mm"),
-    }
+    })
 }
 
-pub(crate) fn zero_line(kind: &FindingKind, units: DisplayUnits) -> Option<String> {
+pub(crate) fn zero_line(kind: &FindingKind, units: impl Into<SheetUnits>) -> Option<String> {
+    let units = units.into();
     let FindingKind::ZeroPicksMoved { by, why } = kind else { return None };
     Some(if why.is_empty() {
-        let by = match units {
-            DisplayUnits::Inches => format!("{:.4}\"", by / 25.4),
-            DisplayUnits::Millimetres => format!("{by:.3} mm"),
-        };
+        let by = length_in(*by, units);
         format!("the zero is not confirmed: the faces it was picked from have moved {by} since it was set; set the zero again")
     } else {
         format!("the zero is not confirmed: {why}; set the zero again")
@@ -762,14 +803,14 @@ fn owned(paths: Vec<(String, Arc<Toolpath>)>) -> Vec<Toolpath> {
 
 /// The stock check of `setup` with `own` toolpaths: the setups its stock comes from are made and
 /// cut first. One that cannot be made leaves the stock unchecked (said in red).
-fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)], w: &Watch<'_>) -> StockCheck {
+fn stock_issues(s: &mut Session, setup: &Setup, own: &[(String, Arc<Toolpath>)], w: &Watch<'_>, units: SheetUnits) -> StockCheck {
     (w.progress)(OutputStep::Stock);
     let mut chain = match earlier_toolpaths(s, &setup.id) {
         Ok(chain) => chain,
         Err(e) => return StockCheck { unchecked: vec![format!("the stock is not checked: {e}")], ..StockCheck::default() },
     };
     chain.push((setup.id.clone(), own.to_vec()));
-    stock_check(s, &chain, w.cancel)
+    stock_check(s, &chain, w.cancel, units)
 }
 
 fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -781,21 +822,22 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.simulate";
     let r: SimulateParams = crate::schema::read(CMD, p)?;
     let setup = the_setup(CMD, s, &r.setup)?;
+    let units = sheet_units(s, r.dual_units);
     (w.progress)(OutputStep::Toolpaths);
     let (shared, left_out) = made_toolpaths(s, &setup)?;
-    let stock = stock_issues(s, &setup, &shared, w);
+    let stock = stock_issues(s, &setup, &shared, w, units);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
-    let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation);
-    unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
-    unchecked.extend(setup_lines(&setup, display_units(s)));
+    let PartIssues { hits, notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
+    unchecked.extend(finding_holds(&setup, &shared, units));
+    unchecked.extend(setup_lines(&setup, units));
     let toolpaths = owned(shared);
-    let sheet = build_sheet(s, &setup, &toolpaths, None);
+    let sheet = build_sheet(s, &setup, &toolpaths, None, units);
     let mut out = report(&setup, &sheet, &toolpaths, stock);
     out.unchecked.splice(0..0, unchecked);
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
     out.issues.splice(0..0, hits);
     out.warnings.extend(notes);
-    serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+    on_screen(CMD, out, units)
 }
 
 /// The setup's op number: its own, else `OP<n>` in its name, else the job's.
@@ -893,6 +935,26 @@ fn post(s: &mut Session, p: &Value) -> Result<Value> {
     post_with(s, p, &Watch::NONE)
 }
 
+/// The time of each operation in the posted program: its sections added up.
+fn operation_times(time: &NcTime) -> Vec<OperationTime> {
+    let mut out: Vec<OperationTime> = Vec::new();
+    for s in &time.sections {
+        let Some(id) = &s.operation else { continue };
+        let i = out.iter().position(|o| o.operation == *id).unwrap_or_else(|| {
+            out.push(OperationTime { operation: id.clone(), ..OperationTime::default() });
+            out.len() - 1
+        });
+        if let Some(o) = out.get_mut(i) {
+            o.feed += s.parts.feed_s;
+            o.rapid += s.parts.rapid_s;
+            o.rotary += s.parts.rotary_s;
+            o.tool_change += s.parts.tool_change_s;
+            o.dwell += s.parts.dwell_s;
+        }
+    }
+    out
+}
+
 /// `cam.post`, asking `cancel` between pieces of work (stopped, nothing is written).
 fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.post";
@@ -911,6 +973,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let lettered = naming::lettered_op(&s.cam_job, &setup.name, op).cloned();
     let ops_folder = op_folder(&s.cam_job, op, lettered.as_ref());
     let mut warnings = Vec::new();
+    let units = sheet_units(s, r.dual_units);
     // The shop's program name and O number (proshop-project #14), no number used twice in the job.
     let names = super::manufacture_program_names::program_names(s, &setup, r.program_number).map_err(|e| bad(CMD, e))?;
     warnings.extend(names.notes);
@@ -948,7 +1011,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let try_mark = name.as_ref().and_then(|n| n.try_mark);
     // The whole name, which the program's first comment line carries whatever the control takes.
     let full = name.as_ref().and_then(|name| filing::file_stem(&name.to_string())).unwrap_or_else(|| {
-        let named = sheet::file_name(&build_sheet(s, &setup, &toolpaths, None));
+        let named = sheet::file_name(&build_sheet(s, &setup, &toolpaths, None, units));
         named.strip_suffix(sheet::SHEET_FILE_SUFFIX).unwrap_or(&named).to_string()
     });
     let stem = match (limit, &name) {
@@ -972,14 +1035,20 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let (mut programs, refused) =
         post_what_can_be(&s.doc.manufacture, &setup, &names.numbers, &names.others, &full, &toolpaths).map_err(|e| bad(CMD, e))?;
     let cuts_nothing = nothing_posted(&toolpaths, &programs, &refused);
-    left_out.extend(refused.into_iter().map(|(_, line)| line));
+    let (mut not_posted, refused): (Vec<String>, Vec<String>) = refused.into_iter().unzip();
+    left_out.extend(refused);
     // What the post itself says about the programs (#314): operations it left out first, then
     // the rest, each in red.
     let (post_left_out, mut post_notes) = post_warning_lines(&setup, &programs);
     left_out.extend(post_left_out);
     // The programs read back and run on the machine: a rotary past its travel or a program wider
     // than an axis is said in red like the post's own warnings; the probe ranges are warnings.
-    let on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, display_units(s), w.cancel);
+    let mut on_machine = super::manufacture_machine_check::check_programs(&s.doc.manufacture, &setup, &programs, units, w.cancel);
+    if let Some(t) = &mut on_machine.time {
+        not_posted.extend(programs.iter().flat_map(|p| &p.warnings).filter(|w| w.left_out).filter_map(|w| w.operation.clone()));
+        let posted = |id: &str| toolpaths.iter().any(|t| t.operation == id) && !not_posted.iter().any(|n| n == id);
+        super::manufacture_machine_check::name_operations(t, &setup, &posted);
+    }
     post_notes.extend(on_machine.alerts);
     // Said for the op's own folder, where the other setup's program is moved to the archive.
     if r.path.is_none() || r.program_number.is_some() || op.is_none() {
@@ -1005,18 +1074,18 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     }
     // The part check last: it is the slow step, so whatever the post refuses is said first.
     folder_can_be_had(CMD, &folder, r.path.is_none())?;
-    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation);
+    let PartIssues { hits: part_hits, notes: part_notes, mut unchecked } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     // The stock check too: a rapid through material, or the shank or holder in it, is said in red
     // like a gouge (Verify Vera, 2026-12-06).
-    let stock = stock_issues(s, &setup, &shared, w);
+    let stock = stock_issues(s, &setup, &shared, w, units);
     let stock_hits: Vec<SimulationIssue> = stock.holding().cloned().collect();
     unchecked.extend(stock.unchecked);
     unchecked.extend(on_machine.unchecked);
-    unchecked.extend(finding_holds(&setup, &shared, display_units(s)));
-    unchecked.extend(setup_lines(&setup, display_units(s)));
+    unchecked.extend(finding_holds(&setup, &shared, units));
+    unchecked.extend(setup_lines(&setup, units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
-    if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, display_units(s)))
+    if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, units))
         && !unchecked.contains(&line)
     {
         unchecked.push(line);
@@ -1043,7 +1112,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             warnings,
             ..PostResult::default()
         };
-        return serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
+        return on_screen(CMD, out, units);
     }
     // The first program is the file asked for; a hand-loaded tool's own program goes beside it,
     // named with its program number.
@@ -1068,7 +1137,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             .flatten(),
     };
     // Checked before anything is written: a sheet that can't be made writes nothing.
-    sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record))).map_err(|e| bad(CMD, e))?;
+    sheet::to_json(&build_sheet(s, &setup, &toolpaths, Some(&program_record), units)).map_err(|e| bad(CMD, e))?;
     ensure_folder(CMD, &folder, r.path.is_none())?;
     ensure_folder(CMD, &sheet_folder, true)?;
     // In the op's folder a different program of the same name goes to the archive first; a file
@@ -1100,7 +1169,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             }
         }
     }
-    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), Some(&pictures));
+    let mut built = build_sheet_with(s, &setup, &toolpaths, Some(&program_record), units, Some(&pictures), on_machine.time);
     warnings.extend(built.warnings.iter().cloned());
     // A picture left out is said on the sheet too, where the operator looks for it.
     built.warnings.extend(pictures.warnings.iter().cloned());
@@ -1121,9 +1190,12 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         setup: setup.id,
         folder: folder.to_string_lossy().into_owned(),
         program: written.first().cloned(),
-        programs: written,
         sheet: sheet_path.to_string_lossy().into_owned(),
         lines,
+        cycle_time: (!written.is_empty()).then(|| built.setups.first().and_then(|x| x.cycle_time)).flatten(),
+        cycle_time_leaves_out: built.setups.first().map(|x| x.cycle_time_leaves_out.clone()).unwrap_or_default(),
+        operation_times: built.setups.first().and_then(|x| x.program_time.as_ref()).map(operation_times).unwrap_or_default(),
+        programs: written,
         warnings,
         held: false,
         part_hits,
@@ -1131,7 +1203,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked,
         alerts,
     };
-    serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+    on_screen(CMD, out, units)
 }
 
 /// ProShop's stock sizes for a part, as the shop's tools leave them on the shop's drive.

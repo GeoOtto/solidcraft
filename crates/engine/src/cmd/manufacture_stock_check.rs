@@ -20,12 +20,14 @@ use std::sync::Arc;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{MoveKind, Setup, Stock, Toolpath};
 
 use cam_sim::Obstacle;
 use cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, conservative_erosion};
 
-use super::manufacture_output::{display_units, length_words};
+use solidcraft_cam_sheet::SheetUnits;
+
+use super::manufacture_output::length_words;
 use crate::Session;
 use crate::schema::manufacture_output::SimulationIssue;
 
@@ -184,7 +186,7 @@ pub(crate) fn earlier_toolpaths(s: &mut Session, setup: &str) -> Result<Vec<(Str
 
 /// The stock check of the last setup in `chain` (each setup's id and toolpaths, earlier setups
 /// first: [`earlier_toolpaths`], then the setup's own). `cancel` is asked between operations.
-pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpath>)>)], cancel: &dyn Fn() -> bool) -> StockCheck {
+pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpath>)>)], cancel: &dyn Fn() -> bool, units: SheetUnits) -> StockCheck {
     let m = &s.doc.manufacture;
     let Some((last, own)) = chain.last() else {
         return StockCheck::default();
@@ -215,6 +217,11 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let Some(su) = m.setup(id) else { continue };
         let mut ops = Vec::new();
         for (_, t) in paths {
+            // A Manual NC entry (a stop, a note) runs with no tool and cuts nothing; `manual_note`
+            // says what it does.
+            if t.tool.is_empty() && t.moves.iter().all(|mv| matches!(mv.kind, MoveKind::Manual { .. })) {
+                continue;
+            }
             match m.tool(&t.tool) {
                 Some(tool) => {
                     if id == last {
@@ -263,7 +270,6 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
             }
         };
         let edge = margin(record.after.dexels.cell());
-        let units = display_units(s);
         for e in &report.events {
             let mut issue = super::manufacture_output::issue_of(op, &name, e, units);
             if holds(&issue.kind) && e.within_erosion {
