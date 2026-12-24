@@ -2124,7 +2124,15 @@ fn floors_run_off<K: Regions>(
         Some(o) => Some(offset::offset_regions(kernel, &[rect_region(o)], out)?),
         None => None,
     };
-    match open_floor::run_off(kernel, &geometry.regions, &geometry.floors, &standing, past + out, within.as_deref()) {
+    let off = open_floor::RunOff {
+        standing: &standing,
+        whole: &whole,
+        within: within.as_deref(),
+        over_part: out,
+        past_part: past + out,
+        radius: cutter.radius,
+    };
+    match open_floor::run_off(kernel, &geometry.regions, &geometry.floors, &off) {
         Ok((regions, ran_off)) => Ok(FloorsRunOff { regions, ran_off, outline, note: None }),
         // Cut as picked, and said: a toolpath, never a refusal.
         Err(e) => {
