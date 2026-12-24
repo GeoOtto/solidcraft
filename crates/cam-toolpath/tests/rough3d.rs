@@ -11,8 +11,8 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION,
-    NO_WORKHOLDING, Outside, Rough3d, Rough3dError, Spread, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, NO_WORKHOLDING, Outside,
+    Rough3d, Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -2456,117 +2456,63 @@ fn a_blank_with_rounded_corners_is_cut_round_without_a_lift_every_step() {
     }
 }
 
-/// How far a holder (`lift` over the tip, `radius`) reaches into stock still standing, the worst
-/// over every move: a grid of heights cut in the order of the moves by a cutter with a rounded `corner`.
-fn holder_in_stock(moves: &[solidcraft_cam_model::Move], (half, top): (f64, f64), (cutter, corner): (f64, f64), (lift, radius): (f64, f64)) -> f64 {
-    let step = 0.5;
-    let n = (2.0 * half / step) as usize + 1;
-    let mut heights = vec![top; n * n];
-    let mut under = |p: [f64; 3], r: f64, seen: &mut dyn FnMut(&mut f64, f64)| {
-        let span = |c: f64| {
-            let to = |v: f64| ((v + half) / step).clamp(0.0, n as f64);
-            to(c - r) as usize..(to(c + r) as usize + 1).min(n)
-        };
-        for i in span(p[0]) {
-            for j in span(p[1]) {
-                let (x, y) = (i as f64 * step - half - p[0], j as f64 * step - half - p[1]);
-                if x * x + y * y < r * r {
-                    seen(&mut heights[i * n + j], (x * x + y * y).sqrt());
-                }
-            }
-        }
-    };
-    let mut worst: f64 = 0.0;
-    let mut last: Option<[f64; 3]> = None;
-    for m in moves {
-        if matches!(m.kind, MoveKind::Section { .. }) {
-            continue;
-        }
-        if let Some(a) = last {
-            let points: Vec<[f64; 3]> = match &m.kind {
-                MoveKind::Arc { center, ccw, normal, .. } => {
-                    let r = (a[0] - center[0]).hypot(a[1] - center[1]);
-                    let from = (a[1] - center[1]).atan2(a[0] - center[0]);
-                    let turn = std::f64::consts::TAU;
-                    let mut sweep = (m.to[1] - center[1]).atan2(m.to[0] - center[0]) - from;
-                    let ccw = *ccw == (normal[2] > 0.0);
-                    if ccw && sweep <= 1e-9 {
-                        sweep += turn;
-                    } else if !ccw && sweep >= -1e-9 {
-                        sweep -= turn;
-                    }
-                    let k = (sweep.abs() * r / 0.5).ceil().max(1.0) as usize;
-                    (1..=k)
-                        .map(|i| {
-                            let t = i as f64 / k as f64;
-                            [center[0] + r * (from + sweep * t).cos(), center[1] + r * (from + sweep * t).sin(), a[2] + (m.to[2] - a[2]) * t]
-                        })
-                        .collect()
-                }
-                _ => {
-                    let d = (m.to[0] - a[0]).hypot(m.to[1] - a[1]).hypot(m.to[2] - a[2]);
-                    let k = (d / 0.5).ceil().max(1.0) as usize;
-                    (1..=k).map(|i| std::array::from_fn(|c| a[c] + (m.to[c] - a[c]) * i as f64 / k as f64)).collect()
-                }
-            };
-            for p in points {
-                under(p, cutter, &mut |h, d| {
-                    let e = (d - (cutter - corner)).max(0.0);
-                    *h = h.min(p[2] + corner - (corner * corner - e * e).max(0.0).sqrt());
-                });
-                under(p, radius, &mut |h, _| worst = worst.max(*h - (p[2] + lift)));
-            }
-        }
-        last = Some(m.to);
-    }
-    worst
-}
-
-fn holder_red(got: &solidcraft_cam_toolpath::rough3d::Roughed) -> Option<&Vec<f64>> {
-    got.findings.iter().find_map(|f| match &f.kind {
-        FindingKind::LeftUncut { why, lengths } if why == HOLDER_STOCK_LEFT => Some(lengths),
-        _ => None,
-    })
-}
-
-/// George, 2026-12-24: "The holder is clear of the model but not the stock." A 40 mm wide hole 50
-/// deep in box stock 100 wide, over a flat floor 1 below it, with a holder 30 across 20 up the tool.
+/// The first pass in from the air takes stock: the air stands off a bar by the stock to leave and a
+/// link's clearance more, so at a load under that the tool went once round beside it first, 3.3 in at
+/// the cutting feed (the 3/8 rougher on George's part 8, 2026-12-24).
 #[test]
-fn the_holder_stays_off_stock_still_standing_and_what_it_leaves_is_said() {
-    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, -5.0), Vec3::new(50.0, 50.0, -1.0)));
-    let part = Part3d::read(&[floor.record()], &Frame::IDENTITY).unwrap();
-    let flat = flat_tool(10.0);
-    let stock = BoxStock { half: 50.0, top: 50.0 };
-    let s = Rough3d { top: 50.0, bottom: 0.0, stepdown: 5.0, retract_height: 55.0, clearance_height: 60.0, ..settings() };
-    let go = |tool: &Tool, lift: f64, width: Option<Spread>| {
-        let mut stack = Stack::of(tool, 0.0).unwrap();
-        stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(15.0, lift, solidcraft_cam_surface::Part::Holder));
-        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: false };
-        rough_outside(&K, &part, &stack, Cutter::of(tool).unwrap(), &[square(20.0)], &s, &feeds(), None, Stop::NEVER, width, None, Some(outside))
-            .unwrap()
-    };
-    let short = go(&flat, 20.0, None);
-    assert!(
-        holder_in_stock(&short.moves, (50.0, 50.0), (5.0, 0.0), (20.0, 15.0)) < 0.2,
-        "{}",
-        holder_in_stock(&short.moves, (50.0, 50.0), (5.0, 0.0), (20.0, 15.0))
-    );
-    let said = holder_red(&short).expect("the stock left for the holder's sake is named in red");
-    assert!(
-        (said[0] - 25.0).abs() < 1e-6 && (said[1] - 50.508).abs() < 1e-6,
-        "left from 25 down, 50 and the .5 kept clear of stick-out clears it: {said:?}"
-    );
-    // A bull nose leaves more at the foot of each level: the holder stays off that too.
-    let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 2.0, ..flat_tool(10.0) };
-    let round = go(&bull, 21.0, None);
-    let hit = holder_in_stock(&round.moves, (50.0, 50.0), (5.0, 2.0), (21.0, 15.0));
-    assert!(hit < 0.2 && holder_red(&round).is_some(), "{hit}: {:?}", round.findings);
-    // The same toolpath with the levels worked out many at a time.
-    let many = go(&flat, 20.0, Some(&on_threads));
-    assert_eq!(short.moves, many.moves);
-    // Long enough, it goes all the way down and nothing is said; the holder is never looked at.
-    let long = go(&flat, 50.0, None);
-    assert!(holder_red(&long).is_none(), "{:?}", long.findings);
-    assert_eq!(long.moves, go(&flat, 500.0, None).moves);
-    assert!(cut_length(&long.moves) > cut_length(&short.moves));
+fn the_first_pass_in_from_the_air_takes_stock() {
+    let i = 25.4;
+    let body = ok(solidcraft_kernel::box_solid(Vec3::new(-0.36 * i, -0.36 * i, -0.5 * i), Vec3::new(0.36 * i, 0.36 * i, 0.0)));
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(0.375 * i);
+    let (stack, cutter) = (Stack::of(&tool, 0.02 * i).unwrap(), Cutter::of(&tool).unwrap());
+    struct Bar(f64, f64);
+    impl Remaining for Bar {
+        fn section(&self, low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            let round = Region2 { outer: Loop2::circle(Vec2::new(0.0, 0.0), self.0), holes: vec![] };
+            Ok(if low < self.1 { vec![round] } else { Vec::new() })
+        }
+        fn top(&self) -> Option<f64> {
+            Some(self.1)
+        }
+    }
+    let stock = Bar(0.5 * i, 0.02 * i);
+    for (ae, rest) in [(0.015, true), (0.015, false), (0.05, true)] {
+        let s = Rough3d {
+            top: 0.02 * i,
+            bottom: -0.5 * i,
+            stepdown: 0.75 * i,
+            ae: ae * i,
+            tolerance: 0.004 * i,
+            ramp_angle: None,
+            retract_height: 0.2 * i,
+            clearance_height: 0.6 * i,
+            style: FrontStyle::Sharp,
+            ..settings()
+        };
+        let past = 0.5 * i + cutter.radius + 0.1;
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let rest = rest.then_some(&stock as &dyn Remaining);
+        let got = rough_outside(&K, &part, &stack, cutter, &[sides(past, past)], &s, &feeds(), rest, Stop::NEVER, None, None, Some(outside)).unwrap();
+        // Round about the bar's middle a pass bulges out: its ends are nearest, its middle farthest.
+        let (mut at, mut beside) = (got.moves[0].to, 0.0);
+        for m in &got.moves {
+            let d = (m.to[0] - at[0]).hypot(m.to[1] - at[1]);
+            let cuts = !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.feed <= 1.5 * feeds().cutting && m.to[2] < 0.0;
+            let most = match &m.kind {
+                MoveKind::Arc { center, .. } => {
+                    let (mid, c) = ([(at[0] + m.to[0]) / 2.0 - center[0], (at[1] + m.to[1]) / 2.0 - center[1]], center);
+                    let (r, to) = ((at[0] - c[0]).hypot(at[1] - c[1]), mid[0].hypot(mid[1]).max(1e-9));
+                    (c[0] + mid[0] * r / to).hypot(c[1] + mid[1] * r / to)
+                }
+                _ => ((at[0] + m.to[0]) / 2.0).hypot((at[1] + m.to[1]) / 2.0),
+            };
+            if cuts && most < stock.0 + cutter.radius - 0.1 * ae * i {
+                break;
+            }
+            beside += if cuts { d } else { 0.0 };
+            at = m.to;
+        }
+        assert!(beside < 0.3 * i, "{:.2} in fed beside the bar before the first cut at a load of {ae}", beside / i);
+    }
 }
