@@ -461,6 +461,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         drag: None,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
@@ -940,6 +941,54 @@ fn simulate_post_and_the_stock_box_stay_in_sight_above_a_long_list() {
     assert!(row.y > still[1].y, "the toolpaths are under them");
 }
 
+/// A toolpath's red problem line keeps its place, faded, from a change until the new check is in:
+/// it went away for a second on every Save and the rows under it jumped up and back down (Bill's
+/// check of the Preview, 2026-12-23).
+#[test]
+fn a_problem_line_keeps_its_place_while_its_toolpath_is_made_and_checked_again() {
+    use crate::manufacture_actions as actions;
+    let mut h = two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].clone();
+    let (first, second) = (setup.operations[0].id.clone(), setup.operations[1].id.clone());
+    let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
+    wait_for(&mut h, "the toolpaths", &|h| all_made(h) && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none()));
+    let place = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        let at = |id: &str| crate::scenario::handle_at(id).map(|p| p.y);
+        (at(&format!("cam:problems:{first}")), at(&format!("cam:{second}")))
+    };
+    // A check that found one problem in the first toolpath as it is now.
+    let done = actions::Checked {
+        setup: setup.id.clone(),
+        revision: (h.app.session.uid, h.app.session.doc_revision()),
+        toolpaths: h.app.manufacture_actions.check.now.clone(),
+        outcome: actions::simulated(&setup.id, &json!({"issues": [], "checked": true})),
+        problems: vec![(first.clone(), 1)],
+        marks: Vec::new(),
+        marked_on: 0,
+        left: Default::default(),
+        every: true,
+        finished: true,
+    };
+    let check = &mut h.app.manufacture_actions.check;
+    (check.running, check.done) = (None, Some(done));
+    let still = place(&mut h);
+    assert!(still.0.is_some() && still.1.is_some(), "{still:?}");
+    h.app.run("cam.operation.update", json!({"operation": first, "cutting_feed": 1500.0})).unwrap();
+    let mut seen = 0;
+    for _ in 0..1200 {
+        let now = place(&mut h);
+        if !matches!(actions::operation_check(&h.app, &first), actions::OpCheck::Checking | actions::OpCheck::NotChecked) {
+            break;
+        }
+        assert_eq!(now, still, "after {seen} frames");
+        seen += 1;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(seen > 3, "the change was made and checked again: {seen}");
+}
+
 /// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
 #[test]
 fn the_offset_on_the_machine_row_sends_mm_only_when_changed_and_blank_clears_it() {
@@ -1027,6 +1076,49 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     assert_eq!(edit.stock.round_to, "0 in", "not rounded shows 0, never a blank box");
     assert_eq!(edit.workholding.parallels_height, "1.5 in");
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The shop's starting values are read beside the window while the workspace is up, so a form that
+/// opens has them without looking at the shared drive; a drive that drops out leaves them.
+#[test]
+fn the_shops_defaults_are_read_beside_the_window() {
+    let folder = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-shop-defaults-beside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_tool_library = folder.to_string_lossy().into_owned();
+    let text = h.app.preferences.cam_tool_library.clone();
+    let d = solidcraft_cam_library::shop_defaults::ShopDefaults { stock_round_to: 0.125 * 25.4, ..Default::default() };
+    h.app.run("cam.shop_defaults.save", json!({"folder": text, "defaults": d, "base": null})).unwrap();
+    forget_shop_defaults();
+    h.app.ui.tab = TAB.into();
+    let kept = |h: &mut Harness| {
+        for _ in 0..500 {
+            h.frames(1);
+            if SHOP_DEFAULTS.with(|c| c.borrow().settled()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the shop's file was not read beside the window");
+    };
+    kept(&mut h);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(shop_defaults(&mut h.app).as_ref(), Some(&d), "kept: the folder is gone and the form still has them");
+
+    // A minute on, the read finds no folder: the values stay.
+    let read_at = || SHOP_DEFAULTS.with(|c| c.borrow().read_at());
+    SHOP_DEFAULTS.with(|c| c.borrow_mut().age(crate::manufacture_shop_file::FRESH));
+    let before = read_at();
+    h.frames(1);
+    kept(&mut h);
+    assert!(read_at() != before, "it was looked at again");
+    assert_eq!(shop_defaults(&mut h.app).as_ref(), Some(&d));
+
+    // A save on Preferences forgets them.
+    forget_shop_defaults();
+    assert!(shop_defaults(&mut h.app).is_none());
 }
 
 /// Simulate on a two-operation job with its toolpaths made reaches a playing playback, and the

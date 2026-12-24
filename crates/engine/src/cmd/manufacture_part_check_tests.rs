@@ -652,6 +652,71 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_cut_deeper_is() {
     assert!(gouges(&check) > 0, "{check:?}");
 }
 
+/// A 0.010 in break on sharp edges is no gouge anywhere round the part (Iggy, 2026-12-22:
+/// comparison part 6 had 25 false gouges 0.0041 to 0.0051 in deep on one): on straight edges, on
+/// round and rounded inside corners, in a pocket's and a notch's sharp inside corners, and round
+/// a hole. The same moves 0.002 in deeper are one.
+#[test]
+fn a_ten_thou_break_on_sharp_edges_is_no_gouge_in_inside_corners_and_round_arcs() {
+    let mut s = crate::Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 70, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    // Two corner notches (inside corners at (70, 50) and (25, 50)) and a pocket 6 deep.
+    for (at, size) in [([70, 50, 0], [30, 20, 20]), ([0, 50, 0], [25, 20, 20]), ([20, 10, 14], [30, 20, 6])] {
+        run(
+            &mut s,
+            "solid.box",
+            json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": "cut", "targets": ["Part"]}),
+        );
+    }
+    run(&mut s, "solid.fillet", json!({"edges": [[25, 50, 10]], "radius": 6}));
+    run(&mut s, "solid.fillet", json!({"edges": [[0, 0, 10], [100, 0, 10]], "radius": 8}));
+    run(&mut s, "solid.cylinder", json!({"radius": 5, "height": 20, "base": [75, 25, 20], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}));
+    let mut mill = end_mill("T2");
+    mill["number"] = json!(2);
+    mill["kind"] = json!("chamfer_mill");
+    mill["diameter"] = json!(6.35);
+    mill["shaft_diameter"] = json!(6.35);
+    mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}}))
+        ["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Every edge of the top face.
+    let edges: Vec<String> = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let all = b.body.edge_faces_and_points();
+        let top = all.iter().enumerate().filter(|(_, (_, pts))| pts.len() >= 2 && pts.iter().all(|p| (p.z - 20.0).abs() < 1e-9));
+        top.map(|(i, _)| crate::cmd::manufacture_toolpath::format_geometry_ref("Part", &names[i])).collect()
+    };
+    assert!(edges.len() >= 14, "{edges:?}");
+    let op = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T2", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 0.254, "tip_offset": 1.0}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, t) = toolpaths.iter().find(|(o, _)| *o == op).expect("the chamfer's toolpath");
+    let fine = PartCheckOptions { tolerance: 0.01, resolution: 0.02, pose_step: 2.0, ..PartCheckOptions::default() };
+    let gouges = |check: &PartCheck| check.hits.iter().filter(|h| h.kind == EventKind::Gouge).count();
+    let check = check_with(&s, &setup, &[(op.clone(), t.clone())], &never, &fine).unwrap();
+    assert_eq!(gouges(&check), 0, "{check:?}");
+    assert!(check.partly.is_empty(), "{check:?}");
+    let mut lower = (**t).clone();
+    for m in &mut lower.moves {
+        m.to[2] -= 0.002 * 25.4;
+    }
+    let check = check_with(&s, &setup, &[(op.clone(), Arc::new(lower))], &never, &fine).unwrap();
+    assert!(gouges(&check) > 0, "{check:?}");
+}
+
 /// `op`'s toolpath on the plate checked as made, and with every move shifted by `by`.
 fn as_made_and_shifted(s: &mut crate::Session, setup: &str, op: &str, by: [f64; 3]) -> (PartCheck, PartCheck) {
     let toolpaths = setup_toolpaths(s, setup).unwrap();
@@ -831,4 +896,53 @@ fn a_thread_given_only_by_its_name_is_cut_and_checked_at_its_own_size() {
     }
     let (made, _) = as_made_and_shifted(&mut s, &setup, &drilled, [0.0; 3]);
     assert!(gouges(&made) > 0, "the name is what told its size: {made:?}");
+}
+
+/// A block read from a STEP file that states `off` mm for its corners and edges, with two facing
+/// operations over it, as Simulate answers.
+fn simulate_a_block_loose_by(off: f64) -> (serde_json::Value, Vec<String>) {
+    let block = solidcraft_kernel::build::box_solid(solidcraft_math::Vec3::ZERO, solidcraft_math::Vec3::new(60.0, 40.0, 20.0)).unwrap();
+    let text = solidcraft_kernel::step_export(&[&block], "block").unwrap();
+    let key = "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(";
+    let start = text.find(key).unwrap() + key.len();
+    let end = start + text[start..].find(')').unwrap();
+    let dir = std::env::temp_dir().join(format!("solidcraft-loose-{off}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("block.step");
+    std::fs::write(&path, format!("{}{off:E}{}", &text[..start], &text[end..])).unwrap();
+    let mut s = crate::Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "file.insert_step", json!({"path": path.to_string_lossy()}));
+    let _ = std::fs::remove_dir_all(&dir);
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let made = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": [name], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}}));
+    let setup = made["setup"].as_str().unwrap().to_string();
+    let face = json!({"kind": "three_axis", "strategy": "face", "passes": passes(21.0, 20.5)});
+    let ops = vec![add_op(&mut s, &setup, face.clone()), add_op(&mut s, &setup, face)];
+    (run(&mut s, "cam.simulate", json!({"setup": setup})), ops)
+}
+
+#[test]
+fn a_part_with_loose_corners_says_so_once_and_marks_its_operations_only_past_two_thousandths() {
+    let lines = |v: &serde_json::Value, key: &str| -> Vec<String> {
+        let all = v[key].as_array().cloned().unwrap_or_default();
+        let words = |l: &serde_json::Value| l.as_str().or_else(|| l["why"].as_str()).unwrap_or_default().to_string();
+        all.iter().map(words).filter(|l| l.contains("corners or edges of")).collect()
+    };
+    // .0016 in, looser than the check but not by enough to hold an operation: a plain note.
+    let (v, _) = simulate_a_block_loose_by(0.04);
+    let said = lines(&v, "warnings");
+    assert!(said.len() == 1 && said[0].contains("0.0016 in"), "{said:?} {v}");
+    assert!(lines(&v, "unchecked").is_empty() && lines(&v, "unchecked_operations").is_empty(), "{v}");
+    // .0024 in: one line, and both operations marked.
+    let (v, ops) = simulate_a_block_loose_by(0.06);
+    let said = lines(&v, "unchecked");
+    assert!(said.len() == 1 && said[0].contains("0.0024 in"), "{said:?} {v}");
+    assert!(lines(&v, "warnings").is_empty(), "{v}");
+    let marked: Vec<String> = v["unchecked_operations"].as_array().unwrap().iter().map(|u| u["operation"].as_str().unwrap().to_string()).collect();
+    assert!(ops.iter().all(|o| marked.contains(o)) && lines(&v, "unchecked_operations").len() == 2, "{v}");
+    // No looser than the check: nothing said.
+    let (v, _) = simulate_a_block_loose_by(0.005);
+    assert!(["warnings", "unchecked", "unchecked_operations"].iter().all(|k| lines(&v, k).is_empty()), "{v}");
 }

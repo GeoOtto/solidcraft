@@ -29,6 +29,15 @@ const ROWS: usize = 64;
 /// A touch this much above the tip does not count (as the facets' own fit).
 const TOUCH: f64 = 1e-9;
 
+/// A cell's reach is rounded up to this fraction of a cell: beside a face running along X one
+/// column's reaches differ from the next one's by no more than rounding, and only columns that
+/// are the same to the last bit are worked out once. Rounding up only ever keeps the tool out.
+const REACH_STEPS: f64 = 1_048_576.0;
+
+/// How far past a cell's edge (in cells) a point still counts as on it: what working out the
+/// edge's place twice can differ by, and far more.
+const EDGE: f64 = 1e-6;
+
 /// How far from its axis `piece`, its tip `under` below a point, is still below that point: the
 /// radius of the circle the point keeps the axis out of, or `None` when the piece is above it
 /// everywhere.
@@ -69,6 +78,36 @@ fn clip(poly: &[P3], axis: usize, lo: f64, hi: f64, out: &mut Vec<P3>, tmp: &mut
     };
     half(poly, tmp, lo, true);
     half(tmp, out, hi, false);
+}
+
+/// The highest point of the flat polygon `poly` over each cell of a line of them: cell `j` runs
+/// along Y from `start + j * cell`, `tops[k]` is for cell `first + k`, and minus infinity is left
+/// where the polygon has nothing. Over a cell a flat polygon is highest on its edge, so one walk
+/// round its sides tells every cell, where cutting it down to each cell in turn took most of the
+/// time a sloped face did.
+fn tops_along(poly: &[P3], start: f64, cell: f64, first: usize, tops: &mut [f64]) {
+    tops.fill(f64::NEG_INFINITY);
+    let last = first + tops.len().saturating_sub(1);
+    let of = |y: f64| (((y - start) / cell).floor().max(0.0) as usize).clamp(first, last);
+    for k in 0..poly.len() {
+        let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+        let (lo, hi) = if a[1] <= b[1] { (a, b) } else { (b, a) };
+        let rise = (hi[2] - lo[2]) / (hi[1] - lo[1]);
+        for j in of(lo[1])..=of(hi[1]) {
+            let (y0, y1) = (start + j as f64 * cell, start + j as f64 * cell + cell);
+            // (Not skipped where it stands on the cell's edge and rounding puts the edge past it.)
+            if hi[1] < y0 - EDGE * cell || lo[1] > y1 + EDGE * cell {
+                continue;
+            }
+            // A side cut at the cell's edge is no higher there than its higher end.
+            let at = |y: f64| (lo[2] + (y - lo[1]) * rise).min(lo[2].max(hi[2]));
+            let low = if lo[1] >= y0 { lo[2] } else { at(y0) };
+            let high = if hi[1] <= y1 { hi[2] } else { at(y1) };
+            if let Some(top) = tops.get_mut(j - first) {
+                *top = top.max(low).max(high);
+            }
+        }
+    }
 }
 
 /// One line of the transform: `out[q] = min over p of (q - p)² + f[p]`, `f` infinite where there
@@ -192,19 +231,24 @@ pub(crate) fn allowed<'a>(
         }
         // Per cell, minus the square of the radius (in cells) of the circle it keeps the axis out of.
         let mut weight = vec![f64::INFINITY; columns * big_m];
-        let (mut slab, mut piece, mut tmp) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut slab, mut tops, mut tmp) = (Vec::new(), Vec::new(), Vec::new());
         for &(p, zmax, group) in &over[k] {
             // A group past the stack's own is met with group 0's pieces, as `Stack::group` does for
             // every other question (the reader numbers groups from the same list the stack is made
             // from, so it does not happen).
             let g = if (group as usize) < groups { group as usize } else { 0 };
             let zmin = p[0][2].min(p[1][2]).min(p[2][2]);
-            let level = zmax - zmin <= 1e-9;
             let whole = radius_of(g, zmax);
+            // The same radius all over it: level, or the tool as wide at its lowest point already.
+            let level = zmax - zmin <= 1e-9 || radius_of(g, zmin) == whole;
             let xs = (p[0][0].min(p[1][0]).min(p[2][0]), p[0][0].max(p[1][0]).max(p[2][0]));
             for i in column(xs.0, start[0], big_n).max(first)..=column(xs.1, start[0], big_n).min(first + columns - 1) {
                 let x0 = start[0] + i as f64 * cell;
                 clip(p, 0, x0, x0 + cell, &mut slab, &mut tmp);
+                if slab.is_empty() {
+                    // It stands on the column's edge, and rounding puts the edge just past it.
+                    clip(p, 0, x0 - EDGE * cell, x0 + (1.0 + EDGE) * cell, &mut slab, &mut tmp);
+                }
                 if slab.is_empty() {
                     continue;
                 }
@@ -212,25 +256,26 @@ pub(crate) fn allowed<'a>(
                 if ys.1 < start[1] || ys.0 > start[1] + big_m as f64 * cell {
                     continue;
                 }
+                let line = &mut weight[(i - first) * big_m..(i - first + 1) * big_m];
+                let (j0, j1) = (column(ys.0, start[1], big_m), column(ys.1, start[1], big_m));
+                let mut keep_out = |j: usize, r: Option<f64>| {
+                    if let Some(r) = r {
+                        let reach = (r / cell * REACH_STEPS).ceil() / REACH_STEPS;
+                        line[j] = line[j].min(-reach * reach);
+                    }
+                };
                 let slab_top = slab.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max);
                 let slab_low = slab.iter().map(|q| q[2]).fold(f64::INFINITY, f64::min);
-                let even = level || slab_top - slab_low <= 1e-9;
                 let slab_radius = if level { whole } else { radius_of(g, slab_top) };
-                for j in column(ys.0, start[1], big_m)..=column(ys.1, start[1], big_m) {
-                    let r = if even {
-                        slab_radius
-                    } else {
-                        let y0 = start[1] + j as f64 * cell;
-                        clip(&slab, 1, y0, y0 + cell, &mut piece, &mut tmp);
-                        if piece.is_empty() {
-                            continue;
-                        }
-                        radius_of(g, piece.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max))
-                    };
-                    if let Some(r) = r {
-                        let reach = r / cell;
-                        let w = &mut weight[(i - first) * big_m + j];
-                        *w = w.min(-reach * reach);
+                if level || slab_top - slab_low <= 1e-9 || radius_of(g, slab_low) == slab_radius {
+                    (j0..=j1).for_each(|j| keep_out(j, slab_radius));
+                    continue;
+                }
+                tops.resize(j1 - j0 + 1, 0.0);
+                tops_along(&slab, start[1], cell, j0, &mut tops);
+                for (j, &top) in (j0..=j1).zip(&tops) {
+                    if top > f64::NEG_INFINITY {
+                        keep_out(j, radius_of(g, top));
                     }
                 }
             }
@@ -316,8 +361,77 @@ mod tests {
         assert!(none.iter().all(|v| *v == f64::INFINITY));
     }
 
+    /// A sloped polygon's highest point over each cell, against cutting it down to each cell.
+    #[test]
+    fn the_tops_along_a_polygon_are_those_of_its_pieces() {
+        let mut seed = 0x70b5_u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let (start, cell, count) = (-2.0, 0.25, 40);
+        let mut met = 0;
+        for k in 0..2000 {
+            // Some stand past either end of the line of cells, some have a side along X, and some
+            // a corner on a cell's edge.
+            let mut p = [[0.0; 3]; 3].map(|_| [next(), 14.0 * next() - 4.0, 5.0 * next()]);
+            if k % 3 == 0 {
+                p[1][1] = p[0][1];
+            }
+            if k % 5 == 0 {
+                p[2][1] = start + cell * (p[2][1] * 2.0).round();
+            }
+            let mut tops = vec![0.0; count];
+            tops_along(&p, start, cell, 0, &mut tops);
+            let (mut piece, mut tmp) = (Vec::new(), Vec::new());
+            for (j, &top) in tops.iter().enumerate() {
+                let y0 = start + j as f64 * cell;
+                clip(&p, 1, y0, y0 + cell, &mut piece, &mut tmp);
+                // A corner that only touches a cell from the next one belongs to the next one.
+                let low = piece.iter().map(|q| q[1]).fold(f64::INFINITY, f64::min);
+                if piece.is_empty() || low >= y0 + cell {
+                    continue;
+                }
+                let want = piece.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, f64::max);
+                assert!((top - want).abs() < 1e-9, "cell {j} of {p:?}: {top}, want {want}");
+                met += 1;
+            }
+        }
+        assert!(met > 10_000, "{met}");
+    }
+
+    /// A lone wall standing straight up on an edge between two cells is in one of them, however
+    /// the edge's place rounds.
+    #[test]
+    fn a_wall_on_a_cell_s_edge_is_not_lost_between_two_cells() {
+        let (n, cell) = (60, 0.1);
+        let pin = Piece { lift: 0.0, flat: 0.01, corner: 0.0, slope: 0.0, radius: 0.01, part: crate::stack::Part::Flutes };
+        // (A corner, so that the wall's reach is not the same all over it and it is walked.)
+        let ball = Piece { lift: 0.0, flat: 0.0, corner: 0.3, slope: 0.0, radius: 0.3, part: crate::stack::Part::Flutes };
+        for origin in [0.0, -0.7, 1.3, 25.4 / 3.0] {
+            for k in 1..n - 1 {
+                // The same place worked out two ways, a hair apart where they round differently.
+                for at in [origin + k as f64 * cell, (origin / cell + k as f64) * cell] {
+                    for axis in 0..2 {
+                        let mut wall = [[at, at, 1.0]; 3];
+                        for (corner, (along, z)) in wall.iter_mut().zip([(1.0, 0.05), (4.0, 0.05), (4.0, 0.25)]) {
+                            corner[1 - axis] = origin + along;
+                            corner[2] = z;
+                        }
+                        for piece in [pin, ball] {
+                            let stack = Stack { pieces: vec![piece], groups: Vec::new() };
+                            let got = allowed([(&wall, 0.25, 0)].into_iter(), 0.0, &stack, 0.0, [origin; 2], cell, n, n).unwrap();
+                            let free = |across: usize, along: usize| got[if axis == 0 { across * n + along } else { along * n + across }];
+                            assert!((12..38).all(|j| !free(k, j) && !free(k - 1, j)), "axis {axis}, edge {k} from {origin}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Small triangles, each inside one cell: a cell is free exactly where none of them stands
-    /// within its circle, measured between the cells' nearest points, whatever strip of the grid
+    /// within its circle (its reach rounded up, [`REACH_STEPS`]), measured between the cells' nearest points, whatever strip of the grid
     /// it falls in and beyond the grid's edge too.
     #[test]
     fn a_cell_is_free_where_no_circle_reaches_it() {
@@ -345,7 +459,7 @@ mod tests {
                 let free = spots.iter().all(|&(a, b, h)| {
                     let near = |d: i64| (d.abs() - 1).max(0) as f64;
                     let (dx, dy) = (near(a - i as i64), near(b - j as i64));
-                    reach(&ball, h).is_none_or(|r| dx * dx + dy * dy > (r / cell) * (r / cell))
+                    reach(&ball, h).is_none_or(|r| dx * dx + dy * dy > ((r / cell * REACH_STEPS).ceil() / REACH_STEPS).powi(2))
                 });
                 assert_eq!(got[i * m + j], free, "cell {i}, {j}");
                 kept_out += usize::from(!free);

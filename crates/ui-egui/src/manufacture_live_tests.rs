@@ -292,9 +292,83 @@ fn save_in_a_new_operations_form_keeps_its_toolpath() {
     assert!(h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none()), "nothing made again");
 }
 
+/// The stock an earlier toolpath leaves is known only once that one is made, which making the open
+/// form's does too: its retract stays as it was cut, and comes down with the next change.
+#[test]
+fn a_retract_that_could_come_down_does_not_make_a_good_toolpath_again() {
+    use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
+    use crate::manufacture_window::Form;
+    let mut h = Harness::new();
+    let (setup, _) = faced(&mut h);
+    crate::manufacture_window::open(&mut h.app);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    let w = h.app.manufacture.as_mut().unwrap();
+    (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
+    fn retract(h: &Harness) -> f64 {
+        match h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) {
+            Some(Form::Operation(f)) => f.retract.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().unwrap(),
+            _ => panic!("the form is open"),
+        }
+    }
+    let current = |h: &Harness| h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_some_and(|(_, current)| current));
+    let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
+        for _ in 0..3000 {
+            h.frame();
+            if done(h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never: {what}");
+    };
+    // Whichever is made first, the Face before it or the form's own, the form's is made once.
+    wait(&mut h, "made", &current);
+    let made_at = retract(&h);
+    for _ in 0..40 {
+        h.frame();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(current(&h), "made once");
+    }
+    assert_eq!(retract(&h), made_at);
+    match h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) {
+        Some(Form::Operation(f)) => f.cutting_feed = "1234".into(),
+        _ => panic!("the form is open"),
+    }
+    wait(&mut h, "made again", &current);
+    assert_eq!(retract(&h), 25.0, "over the part the Face before it left, before it was made again");
+}
+
+/// The rule itself: over raw stock "for now", the retract is asked again only when the form's
+/// toolpath is not a good one.
+#[test]
+fn a_retract_over_raw_stock_is_asked_again_only_when_its_toolpath_is_not_good() {
+    use crate::manufacture_operation_form::{OperationForm, StrategyChoice, read_clear};
+    let mut h = Harness::new();
+    let (setup, before) = faced(&mut h);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    read_clear(&h.app, None, &mut form);
+    let raw = form.retract.clone();
+    h.app.run("cam.operation.generate", json!({"operation": before.id})).unwrap();
+    form.clear.in_use = true;
+    read_clear(&h.app, None, &mut form);
+    assert_eq!(form.retract, raw, "made with it: left alone");
+    form.clear.in_use = false;
+    read_clear(&h.app, None, &mut form);
+    assert_ne!(form.retract, raw, "over what the Face before it left");
+}
+
 /// A new operation saved while its form is making the toolpath, in the window: the setup, the
 /// operation, and the form's work that goes on as its own.
-fn saved_while_made(h: &mut Harness) -> (String, String, solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, std::sync::mpsc::Sender<solidcraft_engine::cmd::manufacture_toolpath::GenerateDone>) {
+fn saved_while_made(
+    h: &mut Harness,
+) -> (
+    String,
+    String,
+    solidcraft_engine::cmd::manufacture_toolpath::GenerateJob,
+    std::sync::mpsc::Sender<solidcraft_engine::cmd::manufacture_toolpath::GenerateDone>,
+) {
     use solidcraft_engine::cmd::manufacture_toolpath as mt;
     let (setup, saved) = faced(h);
     h.app.run("cam.operation.generate", json!({"operation": saved.id})).unwrap();
@@ -483,7 +557,7 @@ fn a_type_changed_in_the_form_takes_the_old_types_toolpath_away() {
             _ => panic!("the form is open"),
         }
     };
-    crate::manufacture_toolpath_view::set_selected(&h.ctx, std::slice::from_ref(&op.id));
+    h.app.manufacture.as_mut().unwrap().pick = Some(crate::manufacture_window::Pick::Operation(op.id.clone()));
     for other in [StrategyChoice::Adaptive, StrategyChoice::Drill] {
         turn_to(&mut h, other);
         // Nothing is picked for the new type yet, so nothing can be made for it.
@@ -495,4 +569,71 @@ fn a_type_changed_in_the_form_takes_the_old_types_toolpath_away() {
         turn_to(&mut h, StrategyChoice::Face);
         wait_shown(&mut h);
     }
+
+    // With live updates off the form makes none, and the saved one goes and comes back the same.
+    h.app.manufacture.as_mut().unwrap().live_on = false;
+    let saved_drawn = |h: &mut Harness| {
+        h.frame();
+        crate::manufacture_toolpath_view::drawn_toolpaths(&h.app, &h.ctx).iter().any(|t| t.operation == op.id)
+    };
+    assert!(saved_drawn(&mut h));
+    turn_to(&mut h, StrategyChoice::Drill);
+    assert!(!saved_drawn(&mut h), "the saved Face is not drawn for a Drill");
+    turn_to(&mut h, StrategyChoice::Face);
+    assert!(saved_drawn(&mut h));
+}
+
+#[test]
+fn a_form_opened_on_a_finished_toolpath_and_left_alone_asks_for_the_same_one() {
+    use crate::manufacture_operation_form::OperationForm;
+    let mut h = Harness::new();
+    let (_, op) = faced(&mut h);
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    // Values finer than a box shows, as an older design or a model's own heights have them.
+    let passes = json!({"top": 21.000_012_3, "bottom": 20.000_004_7, "stepdown": 1.000_003_3, "stepover": 7.000_007_1, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.000_009_9, "retract_height": 25.000_001_1, "ramp_angle": null, "lead_radius": 0.0});
+    let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+    h.app
+        .run("cam.operation.update", json!({"operation": op.id, "kind": kind, "spindle_rpm": 8000.4, "cutting_feed": 1000.21, "plunge_feed": 300.17}))
+        .unwrap();
+    let saved = |h: &Harness| h.app.session.doc.manufacture.setups[0].operations[0].clone();
+    let before = saved(&h);
+    let doc = h.app.session.doc.clone();
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut form = OperationForm::edit(&doc, &program, &op.id).unwrap();
+    // Another value shown as the same text doesn't turn this one into what the box says.
+    let _ = crate::manufacture_operation_form::shown_rpm(8000.1);
+    let _ = crate::manufacture_operation_form::mm_per_min(&doc, 1000.2);
+    assert_eq!(form.draft(&doc, &program).unwrap().1, before);
+    // Saved like that, it is still the same toolpath.
+    let (id, p) = form.save_command(&doc).unwrap();
+    let _ = h.app.run(id, p);
+    assert_eq!((saved(&h).kind, saved(&h).cutting_feed), (before.kind.clone(), before.cutting_feed));
+    // A value typed is taken, and the others stay as they were saved.
+    form.stepover = "0.25 in".into();
+    form.cutting_feed = "40".into();
+    let typed = form.draft(&doc, &program).unwrap().1;
+    let read = |o: &Operation| serde_json::to_value(o).unwrap()["kind"]["passes"].clone();
+    assert!((read(&typed)["stepover"].as_f64().unwrap() - 6.35).abs() < 1e-9 && (typed.cutting_feed - 1016.0).abs() < 1e-9);
+    assert_eq!((&read(&typed)["top"], typed.spindle_rpm), (&read(&before)["top"], before.spindle_rpm));
+    // The three values that made a finished 3D Adaptive again each time its form was opened, and
+    // what the form made of them (ShopPC-01, 2026-12-23).
+    let tool = json!({
+        "id": "T2", "number": 2, "length_offset": 2, "diameter_offset": 2,
+        "kind": "flat_end_mill", "description": "2 in", "vendor": null, "product_id": null,
+        "diameter": 50.8, "corner_radius": 0.0, "tip_angle": null, "flute_length": 50.8,
+        "shoulder_length": 50.8, "body_length": 101.6, "overall_length": 127.0, "shaft_diameter": 38.1,
+        "flutes": 5, "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []
+    });
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    let passes = json!({"top": 21.0, "bottom": -92.199_993_4, "stepdown": 12.7, "stepover": 38.099_999_999_999_994, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    let kind =
+        json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "passes": passes, "optimal_load": 38.099_999_999_999_994, "rest": true});
+    let rough = json!({"setup": h.app.session.doc.manufacture.setups[0].id, "tool": "T2", "kind": kind, "spindle_rpm": 3000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    let id = h.app.run("cam.operation.create", rough).unwrap()["operation"].as_str().unwrap().to_string();
+    let before = h.app.session.doc.manufacture.setups[0].operations[1].clone();
+    let doc = h.app.session.doc.clone();
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    assert_eq!(OperationForm::edit(&doc, &program, &id).unwrap().draft(&doc, &program).unwrap().1, before);
 }

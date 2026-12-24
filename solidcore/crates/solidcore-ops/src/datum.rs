@@ -876,6 +876,82 @@ fn face_kind(record: &Brep, face: usize) -> Result<Option<Analytic>> {
     }
 }
 
+/// The analytic surface a face held as a spline follows within `tolerance` (mm), for a caller
+/// that reads a face's shape without changing it: the kernel's
+/// [`analytic_of`](solidcore::surface::recognise::analytic_of) over the whole spline, which may
+/// reach past the face's trim. A plane's normal is the spline's or its opposite. `None` for a
+/// spline that strays further, and for a surface of any other kind.
+///
+/// # Errors
+/// [`Error::Argument`] for a `tolerance` that is not positive and finite or a spline that does
+/// not evaluate; the kernel's.
+pub fn spline_analytic_within(surface: &Surface, tolerance: f64) -> Result<Option<Analytic>> {
+    use solidcore::surface::implicit::Implicit;
+    if !(tolerance.is_finite() && tolerance > 0.0) {
+        return Err(Error::Argument);
+    }
+    let (Surface::Spline {
+        u_knots, v_knots, ..
+    }
+    | Surface::RationalSpline {
+        u_knots, v_knots, ..
+    }) = surface
+    else {
+        return Ok(None);
+    };
+    let ends = |k: &[f64]| Some([*k.first()?, *k.last()?]);
+    let (Some(u), Some(v)) = (ends(u_knots), ends(v_knots)) else {
+        return Err(Error::Argument);
+    };
+    let label = solidcore_convert::surface(surface).map_err(|_| Error::Argument)?;
+    run("datum::spline_analytic_within", |k| {
+        let made = solidcore::surface::face_surface::face_surface(k, &label, None, [u, v], &[])?;
+        let found = solidcore::surface::recognise::analytic_of(k, &made.surface, tolerance)?;
+        Ok(found.map(|found| match found.implicit {
+            Implicit::Plane { origin, normal } => Analytic::Plane {
+                point: arr(origin),
+                normal: arr(normal),
+            },
+            Implicit::Cone {
+                origin,
+                axis,
+                radius,
+                tan_angle,
+            } => {
+                if tan_angle == 0.0 {
+                    Analytic::Cylinder {
+                        origin: arr(origin),
+                        axis: arr(axis),
+                        radius,
+                    }
+                } else {
+                    // the axis from the apex into the cone
+                    Analytic::Cone {
+                        apex: arr(origin - axis * (radius / tan_angle)),
+                        axis: arr(axis * tan_angle.signum()),
+                        half_angle: cad_geom::det::atan(tan_angle.abs()),
+                    }
+                }
+            }
+            Implicit::Sphere { centre, radius } => Analytic::Sphere {
+                centre: arr(centre),
+                radius,
+            },
+            Implicit::Torus {
+                centre,
+                axis,
+                major,
+                minor,
+            } => Analytic::Torus {
+                centre: arr(centre),
+                axis: arr(axis),
+                major,
+                minor,
+            },
+        }))
+    })
+}
+
 /// A face's analytic surface.
 ///
 /// # Errors

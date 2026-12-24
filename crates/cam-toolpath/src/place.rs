@@ -163,10 +163,16 @@ impl<'a> Places<'a> {
     }
 
     /// How many times the region's loops wind round `p`: as [`crate::grow::winding`] says, its
-    /// loops together.
+    /// loops together (each hole the other way round from the outer loop).
     pub(crate) fn around(&self, p: Vec2) -> i64 {
         match self.surely(p) {
-            Some(RegionPlace::Inside) => 1,
+            Some(RegionPlace::Inside) => {
+                if self.region.outer.signed_area() < 0.0 {
+                    -1
+                } else {
+                    1
+                }
+            }
             Some(_) => 0,
             None => self.region.loops().map(|l| crate::grow::winding(l, p)).sum(),
         }

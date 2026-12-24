@@ -1,0 +1,66 @@
+{
+  "en": {
+    "ui.cam_op_cut_to_size": "Cut to size",
+    "ui.cam_op_leave_on": "Leave {amount} on {name}",
+    "ui.cam_op_leave_on_wait": "Still checking what this toolpath finishes. Press Save again in a moment.",
+    "ui.cam_op_left_for": "Left for {names}.",
+    "ui.cam_op_nothing_after": "Nothing after it takes that stock off.",
+    "ui.cam_op_tip_leave_on": "{name}, before this toolpath, cuts the same walls or floors to size. Ticked, it leaves {amount} for this one once you save. One Undo puts both back."
+  },
+  "ar": {
+    "ui.cam_op_cut_to_size": "القطع إلى المقاس",
+    "ui.cam_op_leave_on": "ترك {amount} في {name}",
+    "ui.cam_op_leave_on_wait": "ما زال يجري التحقق مما ينهيه هذا المسار. اضغط حفظ مرة أخرى بعد لحظة.",
+    "ui.cam_op_left_for": "متروك لـ {names}.",
+    "ui.cam_op_nothing_after": "لا شيء بعده يزيل هذه المادة.",
+    "ui.cam_op_tip_leave_on": "{name}، قبل هذا المسار، يقطع الجدران أو الأرضيات نفسها إلى المقاس. عند التحديد يترك {amount} لهذا المسار بعد الحفظ. تراجع واحد يعيد كليهما."
+  },
+  "de": {
+    "ui.cam_op_cut_to_size": "Auf Maß fräsen",
+    "ui.cam_op_leave_on": "{amount} bei {name} stehen lassen",
+    "ui.cam_op_leave_on_wait": "Es wird noch geprüft, was diese Werkzeugbahn schlichtet. Gleich noch einmal speichern.",
+    "ui.cam_op_left_for": "Stehen gelassen für {names}.",
+    "ui.cam_op_nothing_after": "Nichts danach nimmt dieses Material ab.",
+    "ui.cam_op_tip_leave_on": "{name}, vor dieser Werkzeugbahn, fräst dieselben Wände oder Böden auf Maß. Mit Haken lässt es nach dem Speichern {amount} für diese stehen. Einmal Rückgängig stellt beide zurück."
+  },
+  "he": {
+    "ui.cam_op_cut_to_size": "חיתוך למידה",
+    "ui.cam_op_leave_on": "להשאיר {amount} ב-{name}",
+    "ui.cam_op_leave_on_wait": "עדיין נבדק מה המסלול הזה מסיים. יש ללחוץ שוב על שמירה בעוד רגע.",
+    "ui.cam_op_left_for": "נשאר עבור {names}.",
+    "ui.cam_op_nothing_after": "שום דבר אחריו לא מסיר את החומר הזה.",
+    "ui.cam_op_tip_leave_on": "{name}, לפני המסלול הזה, חותך את אותם קירות או רצפות למידה. בסימון הוא ישאיר {amount} למסלול הזה אחרי השמירה. ביטול אחד מחזיר את שניהם."
+  },
+  "ja": {
+    "ui.cam_op_cut_to_size": "寸法どおりに切削",
+    "ui.cam_op_leave_on": "{name} に {amount} 残す",
+    "ui.cam_op_leave_on_wait": "このツールパスが仕上げる範囲をまだ確認中です。少し待ってからもう一度保存してください。",
+    "ui.cam_op_left_for": "{names} のために残します。",
+    "ui.cam_op_nothing_after": "この後にその残りを削るものはありません。",
+    "ui.cam_op_tip_leave_on": "このツールパスの前の {name} が同じ壁や底を寸法まで切削しています。チェックすると、保存後に {amount} をこのツールパス用に残します。元に戻すは1回で両方戻ります。"
+  },
+  "ko": {
+    "ui.cam_op_cut_to_size": "치수대로 절삭",
+    "ui.cam_op_leave_on": "{name}에 {amount} 남기기",
+    "ui.cam_op_leave_on_wait": "이 툴패스가 무엇을 마무리하는지 아직 확인 중입니다. 잠시 후 다시 저장하세요.",
+    "ui.cam_op_left_for": "{names}을(를) 위해 남깁니다.",
+    "ui.cam_op_nothing_after": "이후에 그 남은 소재를 깎는 것이 없습니다.",
+    "ui.cam_op_tip_leave_on": "이 툴패스 앞의 {name}이(가) 같은 벽이나 바닥을 치수까지 깎습니다. 선택하면 저장 후 이 툴패스를 위해 {amount}을(를) 남깁니다. 실행 취소 한 번으로 둘 다 되돌립니다."
+  },
+  "vi": {
+    "ui.cam_op_cut_to_size": "Cắt đúng kích thước",
+    "ui.cam_op_leave_on": "Chừa {amount} ở {name}",
+    "ui.cam_op_leave_on_wait": "Vẫn đang kiểm tra đường chạy dao này gia công tinh những gì. Hãy bấm Lưu lại sau giây lát.",
+    "ui.cam_op_left_for": "Chừa lại cho {names}.",
+    "ui.cam_op_nothing_after": "Không có gì sau đó lấy phần phôi này đi.",
+    "ui.cam_op_tip_leave_on": "{name}, trước đường chạy dao này, cắt cùng các vách hoặc đáy đúng kích thước. Khi chọn, nó chừa {amount} cho đường này sau khi bạn lưu. Một lần Hoàn tác trả lại cả hai."
+  },
+  "zh": {
+    "ui.cam_op_cut_to_size": "切到尺寸",
+    "ui.cam_op_leave_on": "在 {name} 上留 {amount}",
+    "ui.cam_op_leave_on_wait": "仍在检查此刀具路径精加工的部位。请稍后再次保存。",
+    "ui.cam_op_left_for": "留给 {names}。",
+    "ui.cam_op_nothing_after": "之后没有任何刀路去除这些余量。",
+    "ui.cam_op_tip_leave_on": "此刀具路径之前的 {name} 把同样的侧壁或底面切到了尺寸。勾选后，保存时它会为此刀具路径留 {amount}。一次撤销可同时恢复两者。"
+  }
+}

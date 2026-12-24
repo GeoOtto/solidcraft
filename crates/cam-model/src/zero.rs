@@ -9,6 +9,7 @@
 //! [`ZeroRule`] (a plane, a line or a point in design coordinates), and [`solve`] says where zero
 //! is, which way it can still slide, or which two picks disagree.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
@@ -196,14 +197,14 @@ pub fn on_axes(rule: ZeroRule, axes: &[Vec3]) -> Result<Vec<ZeroRule>, String> {
         ZeroRule::Plane { point, normal } if finite(point) => {
             let n = unit(normal).ok_or_else(|| "the face has no direction".to_string())?;
             let [a] = axes.as_slice() else { return Err("a flat face sets one axis, the one it is square to".into()) };
-            if norm(cross(n, *a)) > ZERO_SAME_DIRECTION.sin() {
+            if norm(cross(n, *a)) > ZERO_SAME_DIRECTION.det_sin() {
                 return Err("the face is not square to that axis: pick a face square to it".into());
             }
             Ok(vec![plane(point, *a)])
         }
         ZeroRule::Line { point, direction } if finite(point) => {
             let d = unit(direction).ok_or_else(|| "the edge has no direction".to_string())?;
-            if axes.iter().any(|a| dot(d, *a).abs() > ZERO_SAME_DIRECTION.sin()) {
+            if axes.iter().any(|a| dot(d, *a).abs() > ZERO_SAME_DIRECTION.det_sin()) {
                 return Err("the edge runs along an axis it would set: pick one square to it".into());
             }
             Ok(axes.iter().map(|a| plane(point, *a)).collect())
@@ -362,12 +363,12 @@ impl Pinned {
     fn take(&mut self, a: Vec3, q: Vec3, pick: usize) -> Step {
         let r = self.outside(a);
         let sine = norm(r);
-        if sine <= ZERO_SAME_DIRECTION.sin() {
+        if sine <= ZERO_SAME_DIRECTION.det_sin() {
             // The same direction as what is pinned: it must agree where the pick is.
             let by = dot(a, sub(self.nearest(q), q)).abs();
             return if by <= ZERO_AGREE_TOL { Step::Agrees } else { Step::Stop(ZeroSolve::Clash { first: self.leans_on(a), second: pick, by }) };
         }
-        if sine < ZERO_SQUARE_ENOUGH.sin() {
+        if sine < ZERO_SQUARE_ENOUGH.det_sin() {
             return Step::Stop(ZeroSolve::NearlyParallel { first: self.leans_on(a), second: pick });
         }
         let Some(dir) = unit(r) else { return Step::Agrees };

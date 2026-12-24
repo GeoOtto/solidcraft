@@ -17,6 +17,7 @@
 //! Lengths are mm and angles radians, as everywhere in this crate. Every frame is right-handed with
 //! unit, perpendicular axes and `y = z × x`, as [`crate::Wcs`].
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 use crate::Vec3;
@@ -474,6 +475,10 @@ pub struct StockJoint {
     pub to: crate::ZeroPick,
     /// Where `to` was when it was last read, in the setup's WCS, mm: used while it can't be read.
     pub at: [f64; 3],
+    /// Where the click was, in design coordinates: how high on a hole's middle line it is joined. It
+    /// holds whatever zero the setup has, as `at` doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<[f64; 3]>,
     /// From `to` to `point`, mm: along the jaws (the seat's X) and up.
     #[serde(default)]
     pub offset: [f64; 2],
@@ -559,7 +564,7 @@ impl Tenon {
     /// over the tenon's `height` (`width + 2·height·tan(angle)`), mm. Decided 2026-12-09 (Verify
     /// Vera, plan "Dovetail pre-op OP 40").
     pub fn far_width(&self) -> f64 {
-        self.width + 2.0 * self.height * self.angle.tan()
+        self.width + 2.0 * self.height * self.angle.det_tan()
     }
 }
 
