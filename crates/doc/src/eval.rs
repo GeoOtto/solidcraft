@@ -158,6 +158,9 @@ pub struct ModelBody {
     /// every pick and size (T-4536: over half a second each on a spline rim). Shared by
     /// snapshots of this geometry; the body's shape guards direct replacement.
     blend_edge_lines: Arc<OnceLock<(Body, Option<Arc<Vec<kernel::EdgeInfo>>>)>>,
+    /// The pieces each face is one face with ([`ModelBody::face_pieces`]), worked out once. Shared
+    /// by snapshots of this geometry and guarded as `running_on` is.
+    face_pieces: Arc<std::sync::Mutex<Option<(Body, Arc<Vec<Vec<usize>>>)>>>,
     /// For a mirrored copy: its faces as a world state shows them, a rigid move of the source's
     /// [`placed_mesh::OppositeHand`]. Display only: the model reads the copy's own triangles.
     mirrored_mesh: Option<Arc<placed_mesh::PlacedMesh>>,
@@ -532,6 +535,7 @@ impl ModelBody {
             edge_lines: Arc::new(OnceLock::new()),
             running_on: Arc::new(std::sync::Mutex::new(None)),
             blend_edge_lines: Arc::new(OnceLock::new()),
+            face_pieces: Arc::default(),
             mirrored_mesh: None,
             opposite_hand: Arc::new(OnceLock::new()),
             plan: Arc::new(Default::default()),
@@ -867,6 +871,20 @@ impl ModelBody {
         };
         let (body, lines) = self.blend_edge_lines.get_or_init(|| (self.body.clone(), work()));
         if placed_mesh::same_triangles(body, &self.body) { lines.clone() } else { work() }
+    }
+
+    /// Every face with the faces on the same surface joined to it (the halves of a hole's wall),
+    /// itself among them, by face index ([`kernel::same_surface_pieces`]); empty for a mesh body.
+    /// Worked out once and shared by the snapshots of this geometry, so asking about each of a
+    /// plate's holes reads the body once.
+    pub fn face_pieces(&self) -> Arc<Vec<Vec<usize>>> {
+        let mut kept = self.face_pieces.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, pieces)) = kept.as_ref().filter(|(body, _)| placed_mesh::same_triangles(body, &self.body)) {
+            return pieces.clone();
+        }
+        let pieces = Arc::new(kernel::same_surface_pieces(&self.body));
+        *kept = Some((self.body.clone(), pieces.clone()));
+        pieces
     }
 
     /// The display edges that are one edge to the user with display edge `edge`, sorted, `edge`

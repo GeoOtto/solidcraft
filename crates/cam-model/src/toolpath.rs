@@ -102,6 +102,11 @@ pub enum FindingKind {
     /// A hole or notch narrower than `needs` (mm, the room the tool's centre needs there): its
     /// edge is left uncut.
     TooNarrow { needs: f64 },
+    /// A bore's passes, counted in from the wall, stop short of the middle: a core `diameter`
+    /// across (mm) is left standing at `at`, cut round in solid. `loose`: nothing of the part
+    /// holds it from below (a through hole), so it can come loose. Red. Decided 2026-12-23
+    /// (integrator, Verify Vera).
+    CoreLeft { diameter: f64, loose: bool },
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -163,6 +168,19 @@ pub enum FindingKind {
     /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
     /// red (Verify Vera on #283): Post holds it.
     PickLeftOut { pick: String, why: String },
+    /// Part of what was asked for is not cut, and the rest is: where the cut stops and what would
+    /// finish it, `why` written like a [`FindingKind::Note`]'s, its lengths in `lengths` (mm). `at`
+    /// is a place that is left. Red: work not done.
+    LeftUncut {
+        why: String,
+        #[serde(default)]
+        lengths: Vec<f64>,
+    },
+    /// The operation was cut without keeping off the part body `body`: its shape could not be
+    /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
+    /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
+    /// origin. Red: nothing else would catch it (Verify Vera on #539).
+    PartNotKept { body: String, why: String },
     /// A 2D chamfer saved before its Width meant the extra cut past a chamfer already modelled
     /// in the part (George, 2026-12-22): it is cut as it was, `width` (mm) from the sharp edge,
     /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
@@ -174,10 +192,24 @@ pub enum FindingKind {
     /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
     /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
     FixtureBlocked { fixture: String, length: f64 },
+    /// Cutting near `at` was left out because the tool would cut into `body`, another part body
+    /// of the setup than the ones the operation's picks are on (George's comparison part 3,
+    /// 2026-12-22: a contour round a plate ran through the corner bodies beside it). `length` is
+    /// the path left out at feed (mm), or 0 for a skipped hole or a floor piece. Red.
+    PartBlocked { body: String, length: f64 },
     /// The setup's fixture `fixture` (its `FixtureUse::use_id`) could not be checked (`reason`: its model is missing, has
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// A finishing toolpath goes through stock no operation before it has taken: the rapids it
+    /// would have made there (plunges, between passes, up out of a pass) were fed instead, `length` (mm)
+    /// of them in all, from `at`. The roughing is missing or runs after it, so the finishing tool
+    /// cuts the full stock (Verify Vera, 2026-12-10). Red: Post holds the program.
+    UnroughedStock { length: f64 },
+    /// A thread mill comes down in a hole nothing before it has opened: `stands` (mm) of
+    /// material may still stand where it comes down, which it feeds through and can't cut. `at`
+    /// is the hole, at the material's top.
+    HoleNotOpen { stands: f64 },
     /// One of the operation's heights given as a reference (`Passes.height_refs`) could not be
     /// worked out now (`height`: `top`, `bottom`, `clearance` or `retract`; `why`: one plain
     /// sentence, such as a picked face no longer on the part), so the toolpath was made from the
@@ -307,8 +339,14 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::CoreLeft { .. }
+            | Self::LeftUncut { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
+            | Self::UnroughedStock { .. }
+            | Self::HoleNotOpen { .. }
+            | Self::PartNotKept { .. }
+            | Self::PartBlocked { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

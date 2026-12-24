@@ -9,6 +9,8 @@ use serde_json::Value;
 use solidcraft_doc::manufacture_print::PrintRow;
 
 use super::CommandSpec;
+#[cfg(not(target_arch = "wasm32"))]
+use super::print_progress::{self, PRINT_STOPPED, PrintStep};
 use crate::params::bad;
 use crate::schema::print_features::{PrintTaggedCopy, PrintTaggedCopyParams};
 use crate::schema::{TypedContract, output_schema_for};
@@ -83,6 +85,7 @@ pub fn tagged_job(s: &Session, plane: u64, pdf: &str, out: &str) -> Result<Tagge
 impl TaggedJob {
     /// Reads the print, checks it is the one the list was read from, and writes the new file.
     pub fn write(self) -> Result<PrintTaggedCopy> {
+        print_progress::step(PrintStep::Tagging);
         let (bytes, _) = super::print_read::read_files(&self.pdf, None).map_err(|e| bad(CMD, e))?;
         if let Some(sha) = self.sha256.as_deref()
             && super::print_read::sha256(&bytes) != sha
@@ -92,6 +95,10 @@ impl TaggedJob {
         let tagged = solidcraft_io::print_tags::tag_print(&bytes, &self.tags).map_err(|e| bad(CMD, e.to_string()))?;
         let mut skipped = self.skipped;
         skipped.extend(tagged.skipped);
+        // Stop pressed: no file is made.
+        if print_progress::stopped() {
+            return Err(bad(CMD, PRINT_STOPPED));
+        }
         solidcraft_io::safe_write::create_atomic(std::path::Path::new(&self.out), &tagged.pdf).map_err(|e| bad(CMD, format!("{}: {e}", self.out)))?;
         Ok(PrintTaggedCopy { file: self.out, drawn: tagged.drawn, skipped })
     }

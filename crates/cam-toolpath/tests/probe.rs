@@ -601,6 +601,7 @@ fn probe_tool() -> Tool {
 fn probe_op(p: Probe) -> Operation {
     Operation {
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
         id: "probe1".into(),
         name: "Probe top".into(),
