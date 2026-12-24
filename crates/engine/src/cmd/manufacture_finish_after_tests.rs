@@ -117,7 +117,10 @@ fn a_finish_that_cannot_reach_what_was_cut_is_offered_nothing() {
     let cut = pocket(&floor, passes(21.0, 15.0, 0.0, 0.0));
     let rough = add_op(&mut s, &setup, cut.clone());
     let with = |s: &mut Session, first: &str, then: &str, kind: &Value| {
-        run(s, "cam.operation.update", json!({"operation": rough, "tool": first}));
+        // An update that changes nothing is refused.
+        if s.doc.manufacture.setups[0].operations[0].tool != first {
+            run(s, "cam.operation.update", json!({"operation": rough, "tool": first}));
+        }
         let kind: OperationKind = serde_json::from_value(kind.clone()).unwrap();
         let found = begin_finish_after(s, &setup, None, then, &kind).unwrap().run(&AtomicBool::new(false)).unwrap();
         found.before.iter().map(|c| (c.wall, c.floor)).collect::<Vec<_>>()
