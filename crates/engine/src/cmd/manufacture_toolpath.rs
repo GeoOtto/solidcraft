@@ -4431,9 +4431,8 @@ struct Entry {
     raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
-    /// The design revision, the fixture library folder and its files as read, it was last found
-    /// current at.
-    checked: Option<(u64, Option<String>, Option<Arc<Stamps>>)>,
+    /// What it was last found current at.
+    checked: Option<Checked>,
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
@@ -5166,6 +5165,29 @@ impl Files {
     }
 }
 
+/// What an answer that a toolpath is current was worked out from. The model stands beside the
+/// design's revision: a repaired import, or a rebuild taken in, gives other bodies from the same
+/// document, while a view-only change (the active component, a move not captured) keeps it.
+struct Checked {
+    revision: u64,
+    model: std::sync::Weak<ModelState>,
+    folder: Option<String>,
+    stamps: Option<Arc<Stamps>>,
+}
+
+impl Checked {
+    fn now(s: &Session, stamps: Option<Arc<Stamps>>) -> Checked {
+        Checked { revision: s.doc_revision(), model: Arc::downgrade(&s.model.state()), folder: s.cam_fixture_folder.clone(), stamps }
+    }
+
+    fn holds(&self, s: &Session, stamps: &Option<Arc<Stamps>>) -> bool {
+        self.revision == s.doc_revision()
+            && std::ptr::eq(self.model.as_ptr(), Arc::as_ptr(&s.model.state()))
+            && self.folder == s.cam_fixture_folder
+            && same_files(&self.stamps, stamps)
+    }
+}
+
 /// Whether two answers were worked out from the same reading of the files: files found to hold what
 /// they did keep their stamps (`manufacture_fixture_files`).
 fn same_files(a: &Option<Arc<Stamps>>, b: &Option<Arc<Stamps>>) -> bool {
@@ -5176,25 +5198,18 @@ fn same_files(a: &Option<Arc<Stamps>>, b: &Option<Arc<Stamps>>) -> bool {
     }
 }
 
-/// Whether `e` still matches the design as it is now. Remembered on it for this revision and
-/// fixture library folder once `files` were read for them: an answer from the files held before is
+/// Whether `e` still matches the design as it is now. Remembered on it for this revision, model
+/// and fixture library folder once `files` were read for them: an answer from the files held before is
 /// for drawing, and Post never takes it.
 fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry, files: &Files) -> bool {
-    let at = |(revision, folder, stamps): &(u64, Option<String>, Option<Arc<Stamps>>)| {
-        *revision == s.doc_revision() && *folder == s.cam_fixture_folder && same_files(stamps, &files.stamps)
-    };
-    // Asked each time, never remembered: the bodies can change while the document stands still (an
-    // imported part repaired after it was shown).
-    if !st.is_some_and(|st| bodies_unchanged(st, &e.bodies)) {
-        return false;
-    }
-    if e.checked.as_ref().is_some_and(at) {
+    if e.checked.as_ref().is_some_and(|c| c.holds(s, &files.stamps)) {
         return true;
     }
     let ok = matches_key(&key_kept(s, &e.operation, files), e)
+        && st.is_some_and(|st| bodies_unchanged(st, &e.bodies))
         && edits_of(s, &e.operation) == Some(e.edits);
     if ok && files.read {
-        e.checked = Some((s.doc_revision(), s.cam_fixture_folder.clone(), files.stamps.clone()));
+        e.checked = Some(Checked::now(s, files.stamps.clone()));
         // Current for the design's own operation (OK saved the draft's values): it is that
         // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
         if !is_draft(s) {
@@ -5764,7 +5779,7 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
             edits,
             raw,
             bodies,
-            checked: Some((s.doc_revision(), s.cam_fixture_folder.clone(), files)),
+            checked: Some(Checked::now(s, files)),
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             paths,
