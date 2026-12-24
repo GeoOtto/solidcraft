@@ -133,8 +133,11 @@ fn a_probe_between_two_contours_takes_nothing_from_the_stock_and_puts_no_red_lin
     let probes = [&ops[1], &ops[3]].map(|id| s.doc.manufacture.setups[0].operations.iter().find(|o| o.id == *id).unwrap().name.clone());
     let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
     let plain = run(&mut bare, "cam.simulate", json!({"setup": bare_setup}));
-    // Red as without the probes, line for line, and nothing else left unchecked for them.
-    assert_eq!((&r["alerts"], &r["unchecked"]), (&plain["alerts"], &plain["unchecked"]), "{r}");
+    // Red as without the probes, line for line, and nothing else left unchecked for them. The
+    // second contour's name counts the probe before it, so it is put back first.
+    let name = |s: &crate::Session, id: &str| s.doc.manufacture.setups[0].operations.iter().find(|o| o.id == id).unwrap().name.clone();
+    let red = |r: &serde_json::Value, named: String| [&r["alerts"], &r["unchecked"]].map(|v| v.to_string().replace(&named, "the finish"));
+    assert_eq!(red(&r, name(&s, &ops[2])), red(&plain, name(&bare, &two[1])), "{r}");
     let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("Probing (")).collect();
     assert!(said.len() == 1 && said[0].contains("not against the stock left") && probes.iter().all(|n| said[0].contains(n.as_str())), "{said:?}");
 }
