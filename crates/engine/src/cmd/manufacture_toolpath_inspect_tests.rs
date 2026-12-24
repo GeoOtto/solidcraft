@@ -1,6 +1,7 @@
 //! Inspecting picked moves: the pass they belong to and the tool's clearance from the part.
 
 use cad_geom::det::DetMath;
+use cad_values::Vec3;
 use solidcraft_derive::json;
 use solidcraft_doc::manufacture::model::{Move, MoveKind, OperationKind, Strategy};
 
@@ -178,4 +179,17 @@ fn a_toolpath_point_or_move_measures_against_the_part() {
     assert!(
         s.execute("inspect.measure", &json!({"items": [{"type": "toolpath_point", "operation": long, "index": 0, "point": [0, 0, 0]}]})).is_err()
     );
+}
+
+#[test]
+fn offsets_go_along_a_turned_setups_axes() {
+    let (a, b) = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 8.0, 5.0));
+    let path = |setup: serde_json::Value| super::super::measure_axis_path(&json!({ "setup": setup }), a, b).map(|p| [p.x, p.y, p.z]);
+    // The setup's X is the design's Y and its Y the design's -X: 6 along X, then -3 along Y, then 2 up.
+    let turned = json!({"x": [0, 1, 0], "y": [-1, 0, 0], "z": [0, 0, 1]});
+    assert_eq!(path(turned), [[1.0, 2.0, 3.0], [1.0, 8.0, 3.0], [4.0, 8.0, 3.0], [4.0, 8.0, 5.0]]);
+    // No setup, or one that lacks an axis: along the design's.
+    let design = [[1.0, 2.0, 3.0], [4.0, 2.0, 3.0], [4.0, 8.0, 3.0], [4.0, 8.0, 5.0]];
+    assert_eq!(path(json!(null)), design);
+    assert_eq!(path(json!({"x": [0, 1, 0], "y": [-1, 0, 0]})), design);
 }
