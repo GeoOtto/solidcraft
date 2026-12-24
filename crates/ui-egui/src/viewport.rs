@@ -13512,6 +13512,7 @@ fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {
             && !crate::manufacture_saw_cut_view::start_drag(app, &proj, a)
             && !crate::manufacture_height_view::start_drag(app, &proj, a)
             && !crate::manufacture_table_view::start_drag(app, &proj, a)
+            && !crate::manufacture_vise_slide::start_drag(app, &proj, a)
             && !crate::plane_resize::drag_start(app, &proj, a)
             && !crate::occurrence_drag::start(app, &proj, a)
             && !crate::joint_drag::start(app, &proj, a)

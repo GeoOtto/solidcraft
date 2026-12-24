@@ -30,7 +30,7 @@ pub enum Making {
 }
 
 /// `mm` as a place to start from: to the tenth of an inch, or the millimetre.
-fn round_start(doc: &Document, mm: f64) -> String {
+pub(crate) fn round_start(doc: &Document, mm: f64) -> String {
     let step = if length_input::unit(doc) == "in" { 2.54 } else { 1.0 };
     length_input::shown(doc, (mm / step).round() * step)
 }

@@ -1163,6 +1163,28 @@ pub const FACE_RUN_OUT_OF_DIAMETER: f64 = 0.1;
 /// by more than a tenth of a small cutter, which feeds down right there (Verify Vera).
 pub const FACE_LEAST_RUN_OUT: f64 = 1.016;
 
+/// The stock a new roughing operation leaves on walls and floors, as a share of its tool's
+/// diameter: what the shop's Fusion jobs leave (.020 in with a .500 cutter, .010 with a .250,
+/// .008 with a .200).
+pub const ROUGH_LEAVES_OF_DIAMETER: f64 = 0.04;
+/// The most a new roughing operation leaves by itself (mm, .020 in), however big its tool.
+pub const ROUGH_LEAVES_MOST: f64 = 0.508;
+/// The least (mm, .005 in): more than roughing's tolerance, .004 in.
+pub const ROUGH_LEAVES_LEAST: f64 = 0.127;
+
+/// What a new roughing operation leaves on walls and floors for the finishing one, for a tool of
+/// this diameter, in mm (George, 2026-12-23: "rgh stratigies should already have stock to leave").
+/// The nearest half thousandth of an inch, between [`ROUGH_LEAVES_LEAST`] and
+/// [`ROUGH_LEAVES_MOST`]. A diameter that isn't finite or above 0 gives the most.
+#[must_use]
+pub fn rough_leaves(diameter: f64) -> f64 {
+    const STEP: f64 = 0.0127;
+    if !(diameter.is_finite() && diameter > 0.0) {
+        return ROUGH_LEAVES_MOST;
+    }
+    ((ROUGH_LEAVES_OF_DIAMETER * diameter / STEP).round() * STEP).clamp(ROUGH_LEAVES_LEAST, ROUGH_LEAVES_MOST)
+}
+
 /// A facing pass's arc radius as a share of the tool's diameter when nobody chose.
 pub const FACE_ARC_OF_DIAMETER: f64 = 0.1;
 
@@ -1223,6 +1245,12 @@ pub struct HeightRefs {
 pub struct HeightRef {
     pub from: HeightFrom,
     pub offset: f64,
+    /// The clearance or the retract as the form filled it in, over the part, the stock and the
+    /// fixtures: nobody typed it, so the form fills it in again when the operation is opened
+    /// (George, 2026-12-23: as much as possible is set by the stock, the tool and the fixture).
+    /// The height itself is `from` and `offset`. Older files have none: typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
 }
 
 /// What a height is measured from.

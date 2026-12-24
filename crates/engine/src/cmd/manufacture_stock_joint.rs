@@ -5,9 +5,10 @@
 
 use std::borrow::Cow;
 
+pub use solidcraft_cam_fixture::along_line;
 use solidcraft_cam_fixture::{StockBox, place};
 use solidcraft_doc::manufacture::model::zero::{ZeroGeometry, ZeroPick, ZeroRule};
-use solidcraft_doc::manufacture::model::{JawPoint, Setup, SetupFinding, Stock, Vec3 as Point};
+use solidcraft_doc::manufacture::model::{JawPoint, JointMiss, Setup, SetupFinding, Stock, StockJoint, Vec3 as Point};
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::api::record::Vec3;
 use solidcraft_math::Vec3Geom;
@@ -24,6 +25,8 @@ pub struct JointTarget {
     pub to: ZeroPick,
     /// Where it is, in the setup's WCS, mm.
     pub at: Point,
+    /// The click, in design coordinates.
+    pub near: Point,
     /// A hole's or a round stock's middle was clicked: that says where along the jaws, but not how
     /// high, so the height stays with the grip.
     pub keep_grip: bool,
@@ -36,6 +39,47 @@ pub fn jaw_points(setup: &Setup, stock_box: Option<StockBox>, use_id: &str) -> V
     let Ok(placed) = place(&setup.workholding, &setup.stock, stock_box) else { return Vec::new() };
     let points = solidcraft_cam_fixture::jaw_points(&setup.workholding, &placed, use_id);
     points.into_iter().map(|(point, at)| (point, from_wcs(&setup.wcs, at))).collect()
+}
+
+/// The line a vise slides on along its jaws, in design coordinates: a point of it, and the unit
+/// direction its joint's distance along them counts in.
+pub type JawLine = (Point, Point);
+
+/// The line fixture `use_id` slides on, where it stands now.
+#[must_use]
+pub fn jaw_line(setup: &Setup, stock_box: Option<StockBox>, use_id: &str) -> Option<JawLine> {
+    let placed = place(&setup.workholding, &setup.stock, stock_box).ok()?;
+    let (point, along) = solidcraft_cam_fixture::jaw_line(&setup.workholding, &placed, use_id)?;
+    let (from, zero, ahead) = (from_wcs(&setup.wcs, point), v(from_wcs(&setup.wcs, [0.0; 3])), v(from_wcs(&setup.wcs, along)));
+    Some((from, p(ahead - zero)))
+}
+
+/// What joins a vise placed by itself right where it is, for a drag to start from: the spot of a
+/// box stock's top over the middle of the jaws. `None` for other stock.
+#[must_use]
+pub fn joint_where_it_stands(setup: &Setup, use_id: &str) -> Option<JointTarget> {
+    let Stock::Box { min, max, .. } = &setup.stock else { return None };
+    let placed = place(&setup.workholding, &setup.stock, None).ok()?;
+    let (middle, _) = solidcraft_cam_fixture::jaw_line(&setup.workholding, &placed, use_id)?;
+    let at = on_box_side("+z", middle, *min, *max)?;
+    let near = from_wcs(&setup.wcs, at);
+    let to = ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name: "+z".into(), at: near } };
+    Some(JointTarget { to, at, near, keep_grip: true })
+}
+
+/// `to`, with the height left to the grip when joining vise `use_id` by `point` there would lift
+/// the stock off its jaws or push it into its bed: a corner of the part's top clicked for the jaws'
+/// top says where along the part, not that the jaws reach all the way up it.
+#[must_use]
+pub fn at_a_height_that_holds(setup: &Setup, stock_box: Option<StockBox>, use_id: &str, point: JawPoint, mut to: JointTarget) -> JointTarget {
+    let mut workholding = setup.workholding.clone();
+    let Some(u) = workholding.iter_mut().find(|u| u.use_id() == use_id) else { return to };
+    u.joined = Some(StockJoint { point, to: to.to.clone(), at: to.at, near: Some(to.near), offset: [0.0; 2], keep_grip: to.keep_grip });
+    (u.idle, u.at) = (false, None);
+    let found = place(&workholding, &setup.stock, stock_box).map(|p| p.findings).unwrap_or_default();
+    let misses = |f: &SetupFinding| matches!(f, SetupFinding::JointMisses { fixture, miss: JointMiss::Above { .. } | JointMiss::UnderFloor { .. } } if fixture == use_id);
+    to.keep_grip |= found.iter().any(misses);
+    to
 }
 
 /// Where the vises of `setup` are joined, in design coordinates, to mark in the view.
@@ -63,8 +107,12 @@ pub fn follow<'a>(s: &Session, setup: &'a Setup) -> Cow<'a, Setup> {
 /// Reads again where the points the vises of `setup` are joined to are, and gives what can't be
 /// read.
 pub(crate) fn refresh(s: &Session, setup: &mut Setup) -> Vec<SetupFinding> {
-    let joined: Vec<(usize, ZeroPick, Point)> =
-        setup.workholding.iter().enumerate().filter_map(|(i, u)| u.joined.as_ref().map(|j| (i, j.to.clone(), j.at))).collect();
+    let joined: Vec<(usize, ZeroPick, Point)> = setup
+        .workholding
+        .iter()
+        .enumerate()
+        .filter_map(|(i, u)| u.joined.as_ref().map(|j| (i, j.to.clone(), j.near.unwrap_or_else(|| from_wcs(&setup.wcs, j.at)))))
+        .collect();
     if joined.is_empty() {
         return Vec::new();
     }
@@ -73,7 +121,7 @@ pub(crate) fn refresh(s: &Session, setup: &mut Setup) -> Vec<SetupFinding> {
         Ok(st) => {
             let design = design_rules(s, &picks);
             let c = context(s, setup, &design);
-            joined.iter().map(|(_, to, was)| point_of(&st, &c, to, *was)).collect()
+            joined.iter().map(|(_, to, near)| point_of(&st, &c, to, *near)).collect()
         }
         Err(e) => vec![Err(e.to_string()); joined.len()],
     };
@@ -92,6 +140,21 @@ pub(crate) fn refresh(s: &Session, setup: &mut Setup) -> Vec<SetupFinding> {
     lost
 }
 
+/// `setup` with what is wrong with its joints said in its findings, when only its stock's measured
+/// box shows it: a body or an earlier setup's result has none for whoever places the setup without
+/// the session.
+pub(crate) fn with_misses(s: &Session, mut setup: Setup) -> Setup {
+    let measured = matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
+    if !measured || setup.workholding.iter().all(|u| u.joined.is_none()) {
+        return setup;
+    }
+    let Ok(stock_box) = super::manufacture::stock_box("cam.setup.placement", s, &setup.wcs, &setup.stock, 0) else { return setup };
+    let placed = place(&setup.workholding, &setup.stock, Some(stock_box)).map(|p| p.findings).unwrap_or_default();
+    let of_joints = placed.into_iter().filter(|f| matches!(f, SetupFinding::JointMisses { .. } | SetupFinding::JointOffStation { .. }));
+    setup.findings.extend(of_joints);
+    setup
+}
+
 /// What a joint is read against. No box of a body stock: only a fixture's own places need it, and
 /// nothing is joined to those.
 fn context<'a>(s: &'a Session, setup: &'a Setup, design: &'a [(ZeroPick, Result<ZeroRule, String>)]) -> ZeroContext<'a> {
@@ -108,9 +171,9 @@ fn context<'a>(s: &'a Session, setup: &'a Setup, design: &'a [(ZeroPick, Result<
     }
 }
 
-/// Where `to` is now, in the setup's WCS. `was`: where it was last, which says how high on a
-/// hole's middle line. A spot on a face goes with the face: to the nearest place still on it.
-fn point_of(st: &ModelState, c: &ZeroContext, to: &ZeroPick, was: Point) -> Result<Point, String> {
+/// Where `to` is now, in the setup's WCS. `near`: the click, in the design, which says how high on
+/// a hole's middle line. A spot on a face goes with the face: to the nearest place still on it.
+fn point_of(st: &ModelState, c: &ZeroContext, to: &ZeroPick, near: Point) -> Result<Point, String> {
     let at = match (to, c.stock) {
         (ZeroPick::Stock { geometry: ZeroGeometry::OnFace { name, at } }, Stock::Box { min, max, .. }) => {
             return on_box_side(name, to_wcs(c.wcs, *at), *min, *max).ok_or_else(|| format!("the stock has no {name} side"));
@@ -123,9 +186,7 @@ fn point_of(st: &ModelState, c: &ZeroContext, to: &ZeroPick, was: Point) -> Resu
         }
         _ => match rule(st, c, to)? {
             ZeroRule::Point(p) => p,
-            ZeroRule::Line { point, direction } => {
-                nearest_on_line(point, direction, from_wcs(c.wcs, was)).ok_or("that hole has no usable middle line")?
-            }
+            ZeroRule::Line { point, direction } => nearest_on_line(point, direction, near).ok_or("that hole has no usable middle line")?,
             ZeroRule::Plane { .. } => return Err("a whole face is not one point: click a spot, a corner or a hole".into()),
         },
     };
@@ -231,8 +292,8 @@ pub fn joint_target(s: &Session, setup: &Setup, click: &Click) -> Result<Option<
     };
     let keep_grip =
         matches!(&to, ZeroPick::Part { geometry: ZeroGeometry::Axis { .. }, .. } | ZeroPick::Stock { geometry: ZeroGeometry::Axis { .. } });
-    let at = point_of(&st, &context(s, setup, &[]), &to, to_wcs(&setup.wcs, p(near)))?;
-    Ok(Some(JointTarget { to, at, keep_grip }))
+    let at = point_of(&st, &context(s, setup, &[]), &to, p(near))?;
+    Ok(Some(JointTarget { to, at, near: p(near), keep_grip }))
 }
 
 /// The name of the corner of `b` under the click, else of its round edge there (for its center);

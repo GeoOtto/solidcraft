@@ -2352,6 +2352,67 @@ fn control_comp_checks_the_centre_path_and_posts_the_part_edge() {
 }
 
 #[test]
+fn a_wear_comp_program_reads_back_to_its_moves_and_a_control_one_is_named() {
+    use crate::haas::{read_back, read_back_posted};
+    use solidcraft_cam_model::{NcFinding, NcMotionKind};
+    let (centre, edge) = rounded_square();
+    let ends = |moves: &[Move]| -> Vec<[f64; 3]> { moves.iter().filter(|m| !m.kind.is_marker()).map(|m| m.to).collect() };
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 0.0001 * IN);
+    for comp in [Compensation::Wear, Compensation::InverseWear] {
+        let text = post_comp(comp, path("Contour", "em", 5000.0, centre.clone()), &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+        let r = read_back_posted(&text, &vf2(), &[("Contour name", comp)]);
+        assert!(r.findings.is_empty(), "{:?}\n{text}", r.findings);
+        // Every move's end is read, in order, the arcs with their centres.
+        let mut read = r.motions.iter().filter_map(|m| m.target.xyz());
+        for end in ends(&centre) {
+            assert!(read.any(|at| near(at, end)), "{end:?} is not read\n{text}");
+        }
+        assert!(r.motions.iter().any(|m| matches!(m.kind, NcMotionKind::Arc { .. })), "{text}");
+        // Not told which operations write the centre, or two of one name that differ: not followed.
+        for r in [
+            read_back(&text, &vf2(), &["Contour name"]),
+            read_back_posted(&text, &vf2(), &[("Contour name", comp), ("Contour name", Compensation::Control)]),
+            read_back_posted(&text, &vf2(), &[("Contour name", comp), ("Contour name", Compensation::Computer)]),
+        ] {
+            assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+        }
+    }
+    // The part edge: the lead-in to the last move before G40 have no X or Y, and one line says so.
+    let mut tp = path("Contour", "em", 5000.0, centre);
+    tp.control_profile = Some(edge);
+    let text = post_comp(Compensation::Control, tp, &vf2(), PostOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    let r = read_back_posted(&text, &vf2(), &[("Contour name", Compensation::Control)]);
+    let line = |word: &str| text.lines().position(|l| l.contains(word)).map(|i| i + 1).unwrap_or_default();
+    assert!(
+        matches!(&r.findings[..], [NcFinding::NotFollowed { line: at, what }] if *at == line("G41") && what.starts_with("G41")),
+        "{:?}",
+        r.findings
+    );
+    for m in r.motions.iter().filter(|m| m.section.is_some() && matches!(m.kind, NcMotionKind::Linear)) {
+        let under = (line("G41")..line("G40 X")).contains(&m.line);
+        assert_eq!(m.target.x.is_none() && m.target.y.is_none(), under, "line {}\n{text}", m.line);
+    }
+}
+
+/// A Manual NC entry is saved as Computer, and its lines are posted as typed: a `G41` in one is
+/// named as not followed, never read as the tool's centre (Vera, 2026-12-23).
+#[test]
+fn a_typed_g41_is_named_as_not_followed() {
+    use solidcraft_cam_model::{ManualAction, NcFinding};
+    for lines in [vec!["G41 D1"], vec!["G41 D1", "G01 X1. Y1. F10.", "G40"]] {
+        let lines = lines.into_iter().map(String::from).collect();
+        let text = run(&vf2(), &[cut("Face", "em"), manual_nc("Typed", ManualAction::PassThrough { lines }), cut("Contour", "em")]);
+        // Whether the cut before it writes the tool's centre or not: the typed lines aren't that cut's.
+        for before in [Compensation::Computer, Compensation::Wear] {
+            let ops = [("Face name", before), ("Typed name", Compensation::Computer), ("Contour name", Compensation::Computer)];
+            let r = crate::haas::read_back_posted(&text, &vf2(), &ops);
+            let named = |f: &&NcFinding| matches!(f, NcFinding::NotFollowed { what, .. } if what.starts_with("G41"));
+            assert_eq!(r.findings.iter().filter(named).count(), 1, "{:?}\n{text}", r.findings);
+        }
+    }
+}
+
+#[test]
 fn control_comp_ties_each_arc_point_to_its_own_radial() {
     use solidcraft_cam_model::CompSide;
     // A 0.1 in profile round on the corner at (0, 0), split in two at 45 degrees; the centre path
@@ -2447,6 +2508,27 @@ fn compensation_the_control_cannot_run_is_refused_with_its_reason() {
         let said = warnings.iter().filter(|w| !w.left_out && w.operation.as_deref() == Some("Contour") && w.text.contains(named)).count();
         assert_eq!(said, usize::from(left_off), "{warnings:?}");
     }
+    // Many without G41 are one line with their count, each place once and the first six named.
+    let many = |places: &[f64]| {
+        let mut some = tp(square(0.25));
+        for x in places {
+            let kind = solidcraft_cam_model::FindingKind::note(solidcraft_cam_model::comp_notes::NO_ROOM, &[]);
+            some.findings.push(solidcraft_cam_model::Finding { at: [x * 25.4, 0.0, 0.0], kind });
+        }
+        let mut s = setup(54);
+        s.operations = vec![operation("Contour", Compensation::Wear)];
+        let (_, warnings) = run_warned(&vf2(), &s, &tools(), &[some], PostOptions::default(), Some(&TestTable)).unwrap_or_else(|e| panic!("{e}"));
+        let said: Vec<String> = warnings.into_iter().map(|w| w.text).filter(|t| t.contains("cut without G41")).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        said.concat()
+    };
+    let two = many(&[0.0, 2.0, 0.0]);
+    assert!(two.starts_with("the 2 at X0. Y0., X2. Y0. are cut without G41"), "{two}");
+    let nine = many(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    assert!(nine.starts_with("9 holes or loops, at X0. Y0.,") && !nine.contains("X6."), "{nine}");
+    assert!(nine.contains("X5. Y0. and 3 more places, are cut"), "{nine}");
+    let turned: Vec<String> = ["X0. Y0.", "X1. Y0."].map(String::from).to_vec();
+    assert!(crate::haas::without_g41(&turned, true).starts_with("2 of its holes or loops are cut without G41"));
     // A lead-in of 0.05 in (1.27 mm), under the 2.54 mm minimum.
     let mut short = square(0.25);
     short[1] = rapid(p(0.5, -0.3, -0.1));
@@ -2521,7 +2603,7 @@ fn compensation_markers_are_refused_on_a_computer_operation_and_out_of_place() {
         line(p(1.0, -0.5, -0.1), 10.0),
     ];
     let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, moves)], PostOptions::default(), None);
-    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("is Computer")), "{e:?}");
+    assert!(matches!(&e, Err(PostError::Toolpath(op, why)) if op == "Finish" && why.contains("is set to Computer")), "{e:?}");
     // A marker out of place is refused for that, before anything is written.
     let lone = vec![rapid(p(0.0, 0.0, 0.1)), mk(None), line(p(1.0, 0.0, 0.1), 10.0)];
     let e = run_with(&vf2(), 54, &[path("Finish", "em", 5000.0, lone)], PostOptions::default(), None);

@@ -25,6 +25,7 @@ use solidcraft_math::prelude::*;
 use crate::ToolpathError;
 use crate::adaptive::split_at_points;
 use crate::geom2::{arc_meets_seg, check_regions, seg_meets_seg, split_full_circles};
+use crate::place::Places;
 
 /// The engagement angle (radians, 0 to 2 pi; 0 to pi with a direction) of a tool of `radius` at
 /// `centre` against `material`. With `direction`, only the half of the circle ahead of the
@@ -80,7 +81,7 @@ pub fn engagement<K: Regions>(kernel: &K, material: &[Region2], centre: Vec2, ra
         let q = centre + Vec2::from_angle(mid) * radius;
         let mut inside = false;
         for region in material {
-            inside |= kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside;
+            inside |= crate::place::place_of(kernel, region, q)? == RegionPlace::Inside;
         }
         if inside {
             total += span;
@@ -221,7 +222,8 @@ impl SegGrid {
 
 /// [`engagement_after`] with the curves looked up in grids: `walls` holds the loops of `floor`
 /// and `removed` (in buckets at least the radius wide) and `swept` the sweep so far (buckets at
-/// least twice the radius wide). The same answer, without scanning every segment per sample.
+/// least twice the radius wide), `places` the regions of `floor` and of `removed` laid out for
+/// asking. The same answer, without scanning every segment per sample.
 /// `floor` and `removed` are checked by the caller ([`check_regions`]), and `radius` is above 0.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn engagement_in_grids<K: Regions>(
@@ -230,12 +232,14 @@ pub(crate) fn engagement_in_grids<K: Regions>(
     removed: &[Region2],
     walls: &SegGrid,
     swept: &SegGrid,
+    places: &[Vec<Places<'_>>; 2],
     centre: Vec2,
     radius: f64,
     direction: Vec2,
 ) -> Result<f64, ToolpathError> {
     let near_swept = swept.near(centre, 2.0 * radius);
-    let material = Material::of_checked(kernel, floor, removed, &near_swept, centre, radius)?;
+    let mut material = Material::of_checked(kernel, floor, removed, &near_swept, centre, radius)?;
+    material.places = Some(places);
     let Some(front) = direction.normalized().map(|u| u.angle()) else {
         return Err(ToolpathError::Parameter { name: "direction of travel", value: 0.0 });
     };
@@ -300,10 +304,27 @@ pub fn uncut_area_near<K: Regions>(
     tool: f64,
     disc: f64,
 ) -> Result<f64, ToolpathError> {
+    uncut_area_of(kernel, floor, removed, None, swept, centre, tool, disc)
+}
+
+/// [`uncut_area_near`], with the regions of `floor` and of `removed` laid out in `places` when
+/// it is asked at many places.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn uncut_area_of<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    removed: &[Region2],
+    places: Option<&[Vec<Places<'_>>; 2]>,
+    swept: &[Seg2],
+    centre: Vec2,
+    tool: f64,
+    disc: f64,
+) -> Result<f64, ToolpathError> {
     if !(disc.is_finite() && disc > 0.0) {
         return Err(ToolpathError::Parameter { name: "radius looked round", value: disc });
     }
     let mut material = Material::new(kernel, floor, removed, swept, centre, tool)?;
+    material.places = places;
     if disc > tool {
         material.near = swept.iter().filter(|s| s.distance_to(centre) < tool + disc + 1e-9).collect();
     }
@@ -327,6 +348,8 @@ pub fn uncut_area_near<K: Regions>(
     }
     let curves = split_full_circles(curves);
     let mut pieces: Vec<Seg2> = Vec::new();
+    // Each piece's start, end and middle.
+    let mut ends: Vec<(Vec2, Vec2, Vec2)> = Vec::new();
     for (i, a) in curves.iter().enumerate() {
         let mut points = Vec::new();
         for (j, b) in curves.iter().enumerate() {
@@ -335,14 +358,15 @@ pub fn uncut_area_near<K: Regions>(
             }
         }
         for piece in split_at_points(a, &points) {
-            let (m0, m1) = (piece.start(), piece.end());
-            let dup = pieces.iter().any(|p| {
-                let same = p.start().dist(m0) <= 1e-9 && p.end().dist(m1) <= 1e-9;
-                let flipped = p.start().dist(m1) <= 1e-9 && p.end().dist(m0) <= 1e-9;
-                (same || flipped) && p.mid().dist(piece.mid()) <= 1e-9
+            let (m0, m1, mid) = (piece.start(), piece.end(), piece.mid());
+            let dup = ends.iter().any(|(p0, p1, at)| {
+                let same = || p0.dist(m0) <= 1e-9 && p1.dist(m1) <= 1e-9;
+                let flipped = || p0.dist(m1) <= 1e-9 && p1.dist(m0) <= 1e-9;
+                at.dist(mid) <= 1e-9 && (same() || flipped())
             });
             if !dup && piece.length() > 1e-12 {
                 pieces.push(piece);
+                ends.push((m0, m1, mid));
             }
         }
     }
@@ -372,6 +396,8 @@ struct Material<'a, K> {
     /// The swept segments near enough to reach the tool's disc.
     near: Vec<&'a Seg2>,
     radius: f64,
+    /// `floor`'s regions and `removed`'s, laid out for asking many times.
+    places: Option<&'a [Vec<Places<'a>>; 2]>,
 }
 
 impl<'a, K: Regions> Material<'a, K> {
@@ -402,7 +428,7 @@ impl<'a, K: Regions> Material<'a, K> {
         }
         // Only a segment within two radii of the centre can sweep any of the tool's disc.
         let near = swept.iter().filter(|s| s.distance_to(centre) < 2.0 * radius + 1e-9).collect();
-        Ok(Material { kernel, floor, removed, near, radius })
+        Ok(Material { kernel, floor, removed, near, radius, places: None })
     }
 
     /// Every curve that can carry the material's boundary near the tool.
@@ -421,13 +447,26 @@ impl<'a, K: Regions> Material<'a, K> {
         if self.near.iter().any(|s| s.distance_to(q) <= self.radius + SWEEP_SLACK) {
             return Ok(false);
         }
+        if let Some([floor, removed]) = self.places {
+            for region in removed {
+                if region.place(self.kernel, q)? != RegionPlace::Outside {
+                    return Ok(false);
+                }
+            }
+            for region in floor {
+                if region.place(self.kernel, q)? == RegionPlace::Inside {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
         for region in self.removed {
-            if self.kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if crate::place::place_of(self.kernel, region, q)? != RegionPlace::Outside {
                 return Ok(false);
             }
         }
         for region in self.floor {
-            if self.kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+            if crate::place::place_of(self.kernel, region, q)? == RegionPlace::Inside {
                 return Ok(true);
             }
         }

@@ -29,20 +29,23 @@ use solidcraft_engine::doc::manufacture::model::probe::{
 };
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, BlendCurves, BlendOrder, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT,
-    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe,
-    ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind,
-    TraceChamfer, WorkOffset,
+    DrillCycle, EdgeProfile, Engrave, EngraveContent, FaceEnds, FlowLines, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation,
+    OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed,
+    ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset, rough_leaves,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
 use solidcraft_kernel::threads::{ThreadItem, ThreadSide};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use solidcraft_cam_engrave::snap::{Guide, Held, Spots};
 use solidcraft_engine::cmd::manufacture_face_spots::{design_to_plane, face_spots};
+use solidcraft_engine::cmd::manufacture_finish_after::{After, FinishAfter, begin_finish_after};
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, bore_passes, flute_passes, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, ToolFit, begin_picks_fit, bore_passes, flute_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -637,6 +640,13 @@ pub struct OperationForm {
     /// What clearing the picked holes takes, read again when the model or the form's values
     /// change ([`refresh_bore_count`]).
     pub(crate) bore_count: BoreCount,
+    /// How the tool goes with the picked walls ([`refresh_tool_fit`]).
+    pub(crate) tool_fit: PartRead<ToolFit>,
+    /// What the toolpaths before and after this one do to its walls and floors
+    /// ([`refresh_finish_after`]).
+    pub(crate) finish_after: PartRead<FinishAfter>,
+    /// The ones before it ticked to leave stock for it, once it is saved.
+    pub(crate) leave_on: Vec<String>,
     pub bore_direction: usize,
     /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
@@ -772,6 +782,8 @@ pub struct OperationForm {
     /// entry's diameter) is kept from them as it was. The engraving form shows every field, so
     /// a field added to `Engrave` is a compile error in [`OperationForm::kind`], never dropped.
     pub saved_passes: Option<Passes>,
+    /// The operation being edited, as it was saved: what [`keep_saved`] goes by.
+    pub as_saved: Option<AsSaved>,
     /// While the text's box is dragged in the view: where in the box it was grabbed (WCS X and
     /// Y from the start).
     pub drag_grab: Option<[f64; 2]>,
@@ -802,6 +814,8 @@ pub struct OperationForm {
     pub filled: Filled,
     /// What the shop's speeds and feeds table gives for this tool, material and type.
     pub(crate) shop_feeds: crate::manufacture_shop_feeds::Held,
+    /// What stands highest over the operation: its clearance and retract go over it.
+    pub(crate) clear: crate::manufacture_clear_heights::Held,
     /// The speeds, feeds and cuts as the form last filled them itself, in [`ShopField::ALL`]'s
     /// order; `None` for a box it never filled. One still holding that text follows the table.
     pub(crate) shop_filled: [Option<String>; 5],
@@ -893,28 +907,6 @@ fn drive_known(field: &mut String, last: &mut Option<String>, value: Option<Stri
         }
         None => {}
     }
-}
-
-/// The stock a new roughing operation leaves on walls and floors, as a share of its tool's
-/// diameter. The shop's jobs leave .010, .020 and .008 in most often (survey, 2026-12-05); tying
-/// that to the tool's size is our rule: .020 with a .500 cutter, .010 with a .250.
-pub(crate) const ROUGH_LEAVES_OF_DIAMETER: f64 = 0.04;
-/// The most a new roughing operation leaves by itself (mm, .020 in), however big its tool.
-pub(crate) const ROUGH_LEAVES_MOST: f64 = 0.508;
-/// The least (mm, .005 in): more than roughing's tolerance, .004 in.
-pub(crate) const ROUGH_LEAVES_LEAST: f64 = 0.127;
-
-/// What a new roughing operation leaves on walls and floors for the finishing one, for a tool of
-/// this diameter, in mm (George, 2026-12-23: "rgh stratigies should already have stock to leave").
-/// The nearest half thousandth of an inch, between [`ROUGH_LEAVES_LEAST`] and
-/// [`ROUGH_LEAVES_MOST`]. A diameter that isn't finite or above 0 gives the most.
-#[must_use]
-pub(crate) fn rough_leaves(diameter: f64) -> f64 {
-    const STEP: f64 = 0.0127;
-    if !(diameter.is_finite() && diameter > 0.0) {
-        return ROUGH_LEAVES_MOST;
-    }
-    ((ROUGH_LEAVES_OF_DIAMETER * diameter / STEP).round() * STEP).clamp(ROUGH_LEAVES_LEAST, ROUGH_LEAVES_MOST)
 }
 
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
@@ -1101,6 +1093,9 @@ impl OperationForm {
             bore_finish: "1".into(),
             bore_passes: tr!("ui.cam_op_bore_passes_all").to_string(),
             bore_count: BoreCount::default(),
+            tool_fit: PartRead::default(),
+            finish_after: PartRead::default(),
+            leave_on: Vec::new(),
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
@@ -1197,6 +1192,7 @@ impl OperationForm {
             probe_angle: AngleSettings::default(),
             probe_print: Default::default(),
             saved_passes: None,
+            as_saved: None,
             drag_grab: None,
             drag_spots: None,
             drag_guides: [None, None],
@@ -1209,6 +1205,7 @@ impl OperationForm {
             named_for: None,
             filled: Filled::default(),
             shop_feeds: Default::default(),
+            clear: Default::default(),
             shop_filled: Default::default(),
             cutting_feed_unseen: false,
             shop_as_saved: false,
@@ -1297,6 +1294,13 @@ impl OperationForm {
         self.mine.above(above_for(doc, self.shop.as_ref()))
     }
 
+    /// What the clearance (else the retract) is measured up from: what stands highest there once
+    /// the engine said, `None` until then (the toolpath's top).
+    pub(crate) fn stands_highest(&self, clearance: bool) -> Option<&solidcraft_engine::schema::manufacture_toolpath::Highest> {
+        let c = self.clear.answer().filter(|_| self.strategy.has_passes())?;
+        if clearance { c.clearance.as_ref() } else { c.retract.as_ref() }
+    }
+
     /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
     fn lead_share(&self) -> f64 {
         self.shop.as_ref().map_or(0.25, |d| d.lead_radius_of_diameter)
@@ -1380,6 +1384,7 @@ impl OperationForm {
         if form.kept_kind.is_none() && made_name(doc, p.tool(&o.tool), form.strategy, &o.name) {
             form.auto_name = o.name.clone();
         }
+        form.as_saved = serde_json::to_value(o).ok().map(|op| AsSaved { op, speeds: form.speeds_shown() });
         Some(form)
     }
 
@@ -1689,6 +1694,10 @@ impl OperationForm {
         self.axial_stock = len(p.axial_stock_to_leave);
         self.clearance = len(p.clearance_height);
         self.retract = len(p.retract_height);
+        // Heights nobody typed go on following what stands highest.
+        let follows = |of: fn(&HeightRefs) -> &HeightRef| p.height_refs.as_deref().is_some_and(|r| of(r).follows);
+        self.filled.clearance = follows(|r| &r.clearance).then(|| self.clearance.clone());
+        self.filled.retract = follows(|r| &r.retract).then(|| self.retract.clone());
         self.ramp = p.ramp_angle.is_some();
         if let Some(a) = p.ramp_angle {
             self.ramp_angle = format!("{} deg", trim_number(a.to_degrees()));
@@ -1947,6 +1956,7 @@ impl OperationForm {
             drive(&mut self.radial_stock, &mut self.filled.radial_stock, shown(leaves), typing);
             drive(&mut self.axial_stock, &mut self.filled.axial_stock, shown(leaves), typing);
         }
+        self.take_clear(doc, typing);
         if self.strategy == StrategyChoice::Contour {
             let top = self.eval(doc, &self.top, ValueKind::Length);
             let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
@@ -2142,13 +2152,39 @@ impl OperationForm {
         };
         if let Some(t) = top {
             refill(&mut self.top, &mut self.filled.top, len(t));
-            let (clearance, retract) = self.above(doc);
-            refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
-            refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
+            if !self.take_clear(doc, true) && self.editing.is_none() {
+                let (clearance, retract) = self.above(doc);
+                refill(&mut self.clearance, &mut self.filled.clearance, len(t + clearance));
+                refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
+            }
         }
         if let Some(b) = bottom {
             refill(&mut self.bottom, &mut self.filled.bottom, len(b));
         }
+    }
+
+    /// How much longer to wait for the heights being read before the form's toolpath is made;
+    /// `None` when both are typed.
+    pub(crate) fn wait_for_heights(&self) -> Option<std::time::Duration> {
+        let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
+        let ours = filled(&self.clearance, &self.filled.clearance) || filled(&self.retract, &self.filled.retract);
+        self.clear.wait().filter(|_| ours && self.strategy.has_passes())
+    }
+
+    /// The clearance and retract over what the engine says stands highest, where nobody typed one
+    /// (a box left blank counts, once nobody is `typing`). Returns whether it said.
+    pub(crate) fn take_clear(&mut self, doc: &Document, typing: bool) -> bool {
+        use crate::manufacture_clear_heights::height;
+        if !self.strategy.has_passes() {
+            return false;
+        }
+        let Some(over) = self.clear.answer().and_then(|c| Some((c.clearance.as_ref()?, c.retract.as_ref()?))) else { return false };
+        let (clearance, retract) = self.above(doc);
+        let retract = height(over.1, retract);
+        let clearance = height(over.0, clearance).max(retract);
+        drive(&mut self.clearance, &mut self.filled.clearance, length_input::shown(doc, clearance), typing);
+        drive(&mut self.retract, &mut self.filled.retract, length_input::shown(doc, retract), typing);
+        true
     }
 
     /// The operation's kind as the program takes it, or why it cannot be made.
@@ -2219,15 +2255,21 @@ impl OperationForm {
                 StrategyChoice::Bore => base.stepdown,
                 _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
             };
+            let clearance_height = len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?;
+            let retract_height = len(&self.retract, tr!("ui.cam_op_retract").to_string())?;
+            // Saved before the engine said what stands highest too: the next form opened fills it in.
+            let ours = |text: &String, filled: &Option<String>| filled.as_ref() == Some(text);
+            let follows = [ours(&self.clearance, &self.filled.clearance), ours(&self.retract, &self.filled.retract)];
             Ok(Passes {
+                height_refs: height_refs(&base, [top, bottom, clearance_height, retract_height], follows),
                 top,
                 bottom,
                 stepdown,
                 stepover: len(&self.stepover, tr!("ui.cam_op_stepover").to_string())?,
                 radial_stock_to_leave: len(&self.radial_stock, tr!("ui.cam_op_radial_stock").to_string())?,
                 axial_stock_to_leave: len(&self.axial_stock, tr!("ui.cam_op_axial_stock").to_string())?,
-                clearance_height: len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?,
-                retract_height: len(&self.retract, tr!("ui.cam_op_retract").to_string())?,
+                clearance_height,
+                retract_height,
                 ramp_angle,
                 lead_radius: len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?,
                 ..base
@@ -2797,6 +2839,9 @@ impl OperationForm {
             let (clearance, retract) = self.above(doc);
             self.clearance = len(clearance);
             self.retract = len(retract);
+            // They follow what stands highest along the new plane.
+            self.filled.clearance = Some(self.clearance.clone());
+            self.filled.retract = Some(self.retract.clone());
         }
     }
 
@@ -2851,6 +2896,20 @@ impl OperationForm {
     /// change of its tool or material. The numbers shown are sent with them.
     pub(crate) fn save_command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
         let (id, mut p) = self.command(doc)?;
+        if !self.leave_on.is_empty() {
+            // What this one finishes may just have changed: never leave stock nothing takes off.
+            let Some(read) = &self.finish_after.read else { return Err(tr!("ui.cam_op_leave_on_wait").to_string()) };
+            let ticked = read.before.iter().filter(|c| self.leave_on.contains(&c.operation));
+            let leave: Vec<Value> = ticked
+                .map(|c| {
+                    let on = |cut: bool| cut.then_some(c.leaves);
+                    json!({"operation": c.operation, "walls": on(c.wall), "floors": on(c.floor)})
+                })
+                .collect();
+            if let Some(p) = p.as_object_mut() {
+                p.insert("leave_on".into(), json!(leave));
+            }
+        }
         let fill = self.held_from_shop(doc);
         if let (Some(folder), false, Some(p)) = (self.shop_feeds.folder(), fill.is_empty(), p.as_object_mut()) {
             p.insert("feeds_folder".into(), json!(folder));
@@ -2926,6 +2985,11 @@ impl OperationForm {
         offered.get(self.compensation).copied().unwrap_or_default()
     }
 
+    /// The speed and feed boxes as they read.
+    fn speeds_shown(&self) -> [String; 3] {
+        [self.spindle_rpm.clone(), self.cutting_feed.clone(), self.plunge_feed.clone()]
+    }
+
     /// The command and parameters for the form's values: `cam.operation.create` for a new
     /// operation, else `cam.operation.update`.
     pub(crate) fn command(&self, doc: &Document) -> Result<(&'static str, Value), String> {
@@ -2983,6 +3047,18 @@ impl OperationForm {
         {
             o.insert("name".into(), json!(name));
         }
+        if let Some(saved) = &self.as_saved {
+            keep_saved(&saved.op, &mut p);
+            // Speeds and feeds are shown rounder than they are saved, so these go by the text.
+            for ((key, was), now) in ["spindle_rpm", "cutting_feed", "plunge_feed"].into_iter().zip(&saved.speeds).zip(self.speeds_shown()) {
+                if *was == now
+                    && !self.strategy.is_probe()
+                    && let (Some(v), Some(o)) = (saved.op.get(key), p.as_object_mut())
+                {
+                    o.insert(key.into(), v.clone());
+                }
+            }
+        }
         match &self.editing {
             Some(op) => {
                 if let Some(o) = p.as_object_mut() {
@@ -2998,6 +3074,61 @@ impl OperationForm {
             }
         }
     }
+}
+
+/// An operation as the form was opened on it, and what its speed and feed boxes read then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AsSaved {
+    op: Value,
+    speeds: [String; 3],
+}
+
+/// Half of the last decimal place a length box shows (a millionth of an inch), in mm, and a hair.
+const SHOWN_TO: f64 = 1.3e-5;
+
+/// Puts back each number of `now` that is the saved one but for the box's rounding. Without it,
+/// opening a finished toolpath and changing nothing makes it all over again (ShopPC-01,
+/// 2026-12-23).
+fn keep_saved(saved: &Value, now: &mut Value) {
+    match (saved, now) {
+        (Value::Object(saved), Value::Object(now)) => {
+            for (key, v) in now.iter_mut() {
+                if let Some(was) = saved.get(key) {
+                    keep_saved(was, v);
+                }
+            }
+        }
+        (Value::Array(saved), Value::Array(now)) if saved.len() == now.len() => {
+            for (was, v) in saved.iter().zip(now.iter_mut()) {
+                keep_saved(was, v);
+            }
+        }
+        (Value::Number(was), now) => {
+            if let (Some(a), Some(b)) = (was.as_f64(), now.as_f64())
+                && (a - b).abs() <= SHOWN_TO
+            {
+                *now = Value::Number(was.clone());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The height references saved with `[top, bottom, clearance, retract]`: which of the last two
+/// `follows` what stands highest, and the levels `base` was saved with where its number wasn't
+/// changed on the form. `None` when there is neither: plain heights.
+fn height_refs(base: &Passes, now: [f64; 4], follows: [bool; 2]) -> Option<Box<HeightRefs>> {
+    let was = [base.top, base.bottom, base.clearance_height, base.retract_height];
+    let refs = base.height_refs.as_deref();
+    let saved = refs.map_or([None; 4], |r| [Some(&r.top), Some(&r.bottom), Some(&r.clearance), Some(&r.retract)]);
+    let follows = [false, false, follows[0], follows[1]];
+    let one = |i: usize| match saved[i] {
+        Some(r) if r.from != HeightFrom::Absolute && !follows[i] && (now[i] - was[i]).abs() < 1e-3 => HeightRef { follows: false, ..r.clone() },
+        _ => HeightRef { from: HeightFrom::Absolute, offset: now[i], follows: follows[i] },
+    };
+    let made = HeightRefs { top: one(0), bottom: one(1), clearance: one(2), retract: one(3) };
+    let plain = [&made.top, &made.bottom, &made.clearance, &made.retract].iter().all(|r| r.from == HeightFrom::Absolute && !r.follows);
+    (!plain).then(|| Box::new(made))
 }
 
 /// Passes with nothing set, under the form's values for a new operation. Every field is named, so
@@ -3212,7 +3343,7 @@ pub(crate) fn flat_faces_from_selection(st: &solidcraft_engine::doc::ModelState,
     for item in selection {
         let named = match item {
             Sel::Face { body, index, .. } => st.body(body).and_then(|b| {
-                matches!(solidcraft_engine::kernel::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
+                matches!(solidcraft_engine::cmd::manufacture_true_shape::face_surface(&b.body, *index), Some(FaceSurface::Plane { .. }))
                     .then(|| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
                     .flatten()
             }),
@@ -3483,6 +3614,63 @@ pub(crate) fn read_shop_feeds(app: &SolveApp, ctx: Option<&egui::Context>, form:
     }
 }
 
+/// Ask what stands highest over the form's operation, and put its heights over it.
+pub(crate) fn read_clear(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    if !form.strategy.has_passes() || form.kept_kind.is_some() {
+        return;
+    }
+    let saved = form.editing.as_ref().and_then(|id| {
+        let m = &app.session.doc.manufacture;
+        let (si, oi) = m.find_operation(id)?;
+        m.setups.get(si)?.operations.get(oi)
+    });
+    let ask = solidcraft_engine::cmd::manufacture_clear_top::ClearAsk {
+        setup: form.setup.clone(),
+        before: form.editing.clone(),
+        work_plane: form.plane().copied(),
+        fixtures_ignored: saved.map(|o| o.fixtures_ignored.clone()).unwrap_or_default(),
+    };
+    if form.clear.read_once(app, ctx, ask) {
+        form.take_clear(&app.session.doc, true);
+    }
+}
+
+/// The clearance and retract boxes: the hover says what each stands over, and a height below it
+/// says so under the box.
+fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    use crate::manufacture_clear_heights::{below, hover, unread};
+    use solidcraft_engine::schema::manufacture_toolpath::{StandsHighest, StockRead};
+    let clear = form.clear.answer().cloned();
+    let over = |retract: bool| clear.as_ref().and_then(|c| if retract { c.retract.as_ref() } else { c.clearance.as_ref() });
+    let warn = |ui: &mut egui::Ui, form: &OperationForm, text: &str, retract: bool| {
+        // Raw stock the toolpaths before it may cut is no reason to warn yet.
+        let raw_for_now = |c: &solidcraft_engine::schema::manufacture_toolpath::ClearHeights| {
+            retract && c.stock == StockRead::RawForNow && c.retract.as_ref().is_some_and(|h| h.by == StandsHighest::Stock)
+        };
+        if clear.as_ref().is_some_and(raw_for_now) {
+            return;
+        }
+        if let (Ok(at), Some(over)) = (form.eval(doc, text, ValueKind::Length), over(retract))
+            && let Some(line) = below(doc, at, over)
+        {
+            ui_kit::status_line(ui, &line, ui_kit::StatusTone::Error);
+        }
+    };
+    my_defaults::row(doc, ui, form, Own::Clearance, |ui, form| {
+        tip(ui, &hover(tr!("ui.cam_op_tip_clearance"), over(false), None), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance))
+    });
+    warn(ui, form, &form.clearance, false);
+    my_defaults::row(doc, ui, form, Own::Retract, |ui, form| {
+        tip(ui, &hover(tr!("ui.cam_op_tip_retract"), over(true), clear.as_ref()), |ui| {
+            ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract)
+        })
+    });
+    warn(ui, form, &form.retract, true);
+    if let Some((line, why)) = clear.as_ref().and_then(unread) {
+        ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning).on_hover_text(why);
+    }
+}
+
 /// A library tool into the job at its library number, or the next free one, and into the form.
 /// Its id stays the library's, so adding it from the library again refreshes the same tool.
 pub(crate) fn take_library_tool(app: &mut SolveApp, program: &Value, form: &mut OperationForm, mut tool: Value) {
@@ -3608,12 +3796,15 @@ pub(crate) fn show(
     let typing = form.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)) && egui::TextEdit::load_state(ui.ctx(), id).is_some());
     form.follow_values(&app.session.doc, typing);
     read_shop_feeds(app, Some(ui.ctx()), form);
+    read_clear(app, Some(ui.ctx()), form);
     form.library.refresh(app, ui.ctx());
     holes_for_tool(app, form);
     refresh_shown(app, form);
     let alone_now = ui.input(|i| i.modifiers.alt);
     preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
+    refresh_tool_fit(app, Some(ui.ctx()), form);
+    refresh_finish_after(app, Some(ui.ctx()), form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
     if matches!(form.pick_into, PickInto::Height(_)) {
@@ -4312,6 +4503,250 @@ fn bore_passes_row(ui: &mut egui::Ui, form: &mut OperationForm) {
         let count = if few == many { few.to_string() } else { format!("{few}-{many}") };
         ui_kit::status_line(ui, &tr!("ui.cam_op_bore_passes_count", count = &count), ui_kit::StatusTone::Dim);
     }
+}
+
+/// Something read off the part for the form's values, and what it was read from.
+#[derive(Clone, Debug)]
+pub(crate) struct PartRead<T> {
+    pub(crate) read: Option<T>,
+    built_from: Option<ReadKey>,
+    /// Being read, for the values it was started on.
+    pub(crate) job: Option<Arc<ReadJob<T>>>,
+}
+
+impl<T> Default for PartRead<T> {
+    fn default() -> Self {
+        Self { read: None, built_from: None, job: None }
+    }
+}
+
+/// The session, its revision, the tool, and what of the operation a read goes by.
+type ReadKey = (u64, u64, String, Value);
+
+/// A read of the part on a worker thread; stopped when nobody waits for it any more.
+#[derive(Debug)]
+pub(crate) struct ReadJob<T> {
+    of: ReadKey,
+    stop: Arc<AtomicBool>,
+    pub(crate) answer: Arc<OnceLock<Option<T>>>,
+}
+
+impl<T> Drop for ReadJob<T> {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Starts `job` on a worker thread, which has the form drawn again when it is done.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_read<T, J>(ctx: &egui::Context, of: ReadKey, job: J) -> Option<ReadJob<T>>
+where
+    T: Send + Sync + 'static,
+    J: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+{
+    let (stop, answer) = (Arc::new(AtomicBool::new(false)), Arc::new(OnceLock::new()));
+    let (quit, put, ctx) = (Arc::clone(&stop), Arc::clone(&answer), ctx.clone());
+    std::thread::Builder::new()
+        .name("form's read of the part".into())
+        .spawn(move || {
+            // A panic leaves no answer rather than a form that waits for ever.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&quit))).unwrap_or(None);
+            let _ = put.set(read);
+            ctx.request_repaint();
+        })
+        .ok()?;
+    Some(ReadJob { of, stop, answer })
+}
+
+impl<T: Clone + Send + Sync + 'static> PartRead<T> {
+    /// Nothing to read: no answer, and the one being read is stopped.
+    fn clear(&mut self) {
+        self.read = None;
+        self.built_from = None;
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The answer for `key`, read again when that changed: on a worker thread with `ctx`, so a big
+    /// part never holds the form up, else at once. `begin` takes what is read off the design. No
+    /// answer while there is none for the values as they are now, never one of others (Verify
+    /// Vera, 2026-12-23).
+    fn follow<J>(&mut self, ctx: Option<&egui::Context>, key: ReadKey, begin: impl FnOnce() -> Option<J>)
+    where
+        J: FnOnce(&AtomicBool) -> Option<T> + Send + 'static,
+    {
+        if self.built_from.as_ref() == Some(&key) {
+            return;
+        }
+        self.read = None;
+        self.built_from = None;
+        if let Some(job) = &self.job {
+            let Some(answer) = job.answer.get().cloned() else {
+                // One read at a time: an older one is stopped, and the next starts when it has ended.
+                if job.of != key {
+                    job.stop.store(true, Ordering::Relaxed);
+                }
+                return;
+            };
+            let current = job.of == key && !job.stop.load(Ordering::Relaxed);
+            self.job = None;
+            if current {
+                self.read = answer;
+                self.built_from = Some(key);
+                return;
+            }
+        }
+        let Some(job) = begin() else {
+            self.built_from = Some(key);
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ctx) = ctx {
+            match start_read(ctx, key.clone(), job) {
+                Some(job) => self.job = Some(Arc::new(job)),
+                // No thread to be had: no line rather than a form held up.
+                None => self.built_from = Some(key),
+            }
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
+        self.read = job(&AtomicBool::new(false));
+        self.built_from = Some(key);
+    }
+}
+
+/// `kind` with only the values a read of the picks goes by, `passes` those of its passes.
+fn read_by(kind: &Value, passes: &[&str]) -> Value {
+    let mut by = kind.clone();
+    let strategy = if by.get("strategy").is_some_and(Value::is_object) { by.get_mut("strategy") } else { Some(&mut by) };
+    if let Some(at) = strategy.and_then(Value::as_object_mut) {
+        at.retain(|k, _| ["strategy", "faces", "edges", "side", "from_outside", "open_chain", "rest", "tabs", "passes"].contains(&k.as_str()));
+        if let Some(p) = at.get_mut("passes").and_then(Value::as_object_mut) {
+            p.retain(|k, _| passes.contains(&k.as_str()));
+        }
+    }
+    by
+}
+
+/// Read again how the tool goes with the picks when either changed ([`PartRead::follow`]).
+pub(crate) fn refresh_tool_fit(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    let reads = matches!(form.strategy, StrategyChoice::Pocket | StrategyChoice::Adaptive | StrategyChoice::Contour);
+    let kind = if reads && form.kept_kind.is_none() && !form.geometry.is_empty() { form.kind(&app.session.doc).ok() } else { None };
+    let Some(kind) = kind else { return form.tool_fit.clear() };
+    // Not the values the fit doesn't go by, so typing a feed or a height never reads the part again.
+    let by = read_by(&kind, &["bottom", "axial_stock_to_leave", "radial_stock_to_leave"]);
+    let key = (app.session.uid, app.session.revision, form.tool.clone(), by);
+    form.tool_fit.follow(ctx, key, || {
+        let kind = serde_json::from_value::<OperationKind>(kind).ok()?;
+        let job = begin_picks_fit(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &kind)?;
+        Some(move |stop: &AtomicBool| job.run(stop))
+    });
+}
+
+/// Read again what the toolpaths before and after this one do to the same walls and floors
+/// ([`PartRead::follow`]), and drop the ticks of [`leave_on_rows`] that no longer hold.
+pub(crate) fn refresh_finish_after(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    let reads = matches!(form.strategy, StrategyChoice::Pocket | StrategyChoice::Contour);
+    let kind = if reads && form.kept_kind.is_none() && !form.geometry.is_empty() { form.kind(&app.session.doc).ok() } else { None };
+    let Some(kind) = kind else {
+        // The ticks stay while a box is being typed in: Save has nothing to run then either.
+        if !reads {
+            form.leave_on.clear();
+        }
+        return form.finish_after.clear();
+    };
+    let by = read_by(&kind, &["top", "bottom", "height_refs", "axial_stock_to_leave", "radial_stock_to_leave"]);
+    let key = (app.session.uid, app.session.revision, form.tool.clone(), by);
+    form.finish_after.follow(ctx, key, || {
+        let kind = serde_json::from_value::<OperationKind>(kind).ok()?;
+        let job = begin_finish_after(&app.session, &form.setup, form.editing.as_deref(), &form.tool, &kind)?;
+        Some(move |stop: &AtomicBool| job.run(stop))
+    });
+    // Ticks wait for the answer while there is none; Save does too.
+    if form.finish_after.job.is_none() {
+        let before = form.finish_after.read.as_ref().map_or(&[][..], |r| &r.before);
+        form.leave_on.retain(|id| before.iter().any(|c| c.operation == *id));
+    }
+}
+
+/// The toolpaths before this one that cut to size what this one finishes, each with a tick to have
+/// it leave stock once this one is saved, so nothing is changed by a form that is cancelled.
+/// And under a stock box, whether anything after this one takes that stock off.
+fn leave_on_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    let Some(read) = form.finish_after.read.clone() else { return };
+    for c in &read.before {
+        let amount = length_input::shown(doc, c.leaves);
+        let mut on = form.leave_on.contains(&c.operation);
+        tip(ui, &tr!("ui.cam_op_tip_leave_on", name = &c.name, amount = &amount), |ui| {
+            light_cuts_row(ui, &tr!("ui.cam_op_leave_on", name = &c.name, amount = &amount), &mut on)
+        });
+        match (on, form.leave_on.contains(&c.operation)) {
+            (true, false) => form.leave_on.push(c.operation.clone()),
+            (false, true) => form.leave_on.retain(|id| *id != c.operation),
+            _ => {}
+        }
+    }
+    // Only of a saved one: what comes after a new one is usually made next.
+    let left = |text: &str| length_input::eval(doc, text, ValueKind::Length).is_ok_and(|v| v > 1e-9);
+    let (wall, floor) = (read.wall == After::Nothing && left(&form.radial_stock), read.floor == After::Nothing && left(&form.axial_stock));
+    if form.editing.is_some() && (wall || floor) {
+        ui_kit::status_line(ui, tr!("ui.cam_op_nothing_after"), ui_kit::StatusTone::Dim);
+        if ui_kit::action_row(ui, "cam_op_cut_to_size", tr!("ui.cam_op_cut_to_size")) {
+            let zero = length_input::shown(doc, 0.0);
+            if wall {
+                form.radial_stock.clone_from(&zero);
+            }
+            if floor {
+                form.axial_stock = zero;
+            }
+        }
+    }
+}
+
+/// `help` with the toolpaths that take the stock off, where they are known.
+fn left_for(help: &str, after: Option<&After>) -> String {
+    match after {
+        Some(After::Finished(names)) => format!("{help}\n{}", tr!("ui.cam_op_left_for", names = &names.join(", "))),
+        _ => help.to_string(),
+    }
+}
+
+/// What the form says of a tool too big for the picks: first where it doesn't go in, in orange,
+/// then the stock it leaves in corners, which is everyday roughing.
+pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(String, ui_kit::StatusTone)> {
+    let (Some(fit), Some(tool)) = (form.tool_fit.read, doc.manufacture.tool(&form.tool)) else { return Vec::new() };
+    let len = |mm: f64| length_input::shown(doc, mm);
+    // The widest place is measured to .001 mm: shown to that, or to a ten-thousandth of an inch.
+    let measured = |mm: f64| {
+        let inch = length_input::unit(doc) == "in";
+        let step = if inch { 0.00254 } else { 0.001 };
+        len((mm / step).round() * step)
+    };
+    let stock = length_input::eval(doc, &form.radial_stock, ValueKind::Length).unwrap_or(0.0).max(0.0);
+    let needs = len(tool.diameter + 2.0 * stock);
+    let mut out = Vec::new();
+    // Which pockets it is about, when there are several.
+    let of = |line: String, count: usize| {
+        if fit.pockets < 2 { line } else { tr!("ui.cam_op_fit_in_pockets", line = &line, count = &count.to_string(), all = &fit.pockets.to_string()) }
+    };
+    if let Some((count, width)) = fit.shut {
+        out.push((of(tr!("ui.cam_op_fit_shut", needs = &needs, width = &measured(width)), count), ui_kit::StatusTone::Warning));
+    }
+    if let Some((count, width)) = fit.necked {
+        out.push((of(tr!("ui.cam_op_fit_neck", needs = &needs, width = &measured(width)), count), ui_kit::StatusTone::Warning));
+    }
+    let corners = match (fit.tight, fit.sharp) {
+        (None, 0) => return out,
+        (None, sharp) => tr!("ui.cam_op_fit_sharp", count = &sharp.to_string()),
+        (Some((tight, radius)), 0) => tr!("ui.cam_op_fit_tight", count = &tight.to_string(), radius = &len(radius)),
+        (Some((tight, radius)), sharp) => {
+            tr!("ui.cam_op_fit_tight_and_sharp", count = &tight.to_string(), radius = &len(radius), sharp = &sharp.to_string())
+        }
+    };
+    out.push((of(corners, fit.cornered), ui_kit::StatusTone::Dim));
+    out
 }
 
 /// How many passes clear a bore's picked holes, and what it was read from.
@@ -5060,8 +5495,8 @@ pub(crate) fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::
     ui_kit::with_row_label_tooltip(ui, text, add)
 }
 
-/// The light cuts tick box: its line is long, so in a narrow panel it wraps and never ends in "…"
-/// before the feed (Verify Vera).
+/// A tick box with a long line (light cuts, stock left on another toolpath): in a narrow panel it wraps and never
+/// ends in "…" before the number (Verify Vera).
 pub(crate) fn light_cuts_row(ui: &mut egui::Ui, text: &str, on: &mut bool) -> egui::Response {
     ui.scope(|ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -5192,12 +5627,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             draw_probe_more(doc, ui, form);
         }
         if form.strategy.has_passes() {
-            my_defaults::row(doc, ui, form, Own::Clearance, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_clearance"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance))
-            });
-            my_defaults::row(doc, ui, form, Own::Retract, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_retract"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract))
-            });
+            clear_rows(doc, ui, form);
             my_defaults::row(doc, ui, form, Own::Ramp, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp))
             });
@@ -5354,6 +5784,9 @@ fn draw_geometry(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
             if ui_kit::action_row(ui, "cam_op_hole_range", tr!("ui.cam_op_hole_range")) {
                 press = Press::DiameterRange;
             }
+        }
+        for (line, tone) in tool_fit_lines(&app.session.doc, form) {
+            ui_kit::status_line(ui, &line, tone);
         }
         if let Some(note) = &form.note {
             ui_kit::status_line(ui, note, ui_kit::StatusTone::Warning);
@@ -5625,22 +6058,25 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
     }
     layout::pair(
         ui,
-        &mut (form, hot),
+        &mut (&mut *form, hot),
         |ui, (form, hot)| {
             layout::watch(ui, hot, CutDim::WallStock, |ui| {
                 my_defaults::row(doc, ui, form, Own::WallStock, |ui, form| {
-                    tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock))
+                    let help = left_for(tr!("ui.cam_op_tip_radial_stock"), form.finish_after.read.as_ref().map(|a| &a.wall));
+                    tip(ui, &help, |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock))
                 })
             });
         },
         |ui, (form, hot)| {
             layout::watch(ui, hot, CutDim::FloorStock, |ui| {
                 my_defaults::row(doc, ui, form, Own::FloorStock, |ui, form| {
-                    tip(ui, tr!("ui.cam_op_tip_axial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock))
+                    let help = left_for(tr!("ui.cam_op_tip_axial_stock"), form.finish_after.read.as_ref().map(|a| &a.floor));
+                    tip(ui, &help, |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock))
                 })
             });
         },
     );
+    leave_on_rows(doc, ui, form);
     press
 }
 
@@ -6323,10 +6759,14 @@ fn draw_probe_size(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm,
     }
     tip(ui, tr!("ui.cam_op_tip_probe_stock_left"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_probe_stock_left"), &mut form.probe_stock_left));
     if corrects {
-        tip(ui, tr!("ui.cam_op_tip_probe_limit"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_limit"), &mut form.probe_limit));
+        my_defaults::row(doc, ui, form, Own::CorrectionLimit, |ui, form| {
+            tip(ui, tr!("ui.cam_op_tip_probe_limit"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_limit"), &mut form.probe_limit))
+        });
     } else {
-        tip(ui, tr!("ui.cam_op_tip_probe_size_tolerance"), |ui| {
-            ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_size_tolerance"), &mut form.probe_size_tolerance)
+        my_defaults::row(doc, ui, form, Own::SizeTolerance, |ui, form| {
+            tip(ui, tr!("ui.cam_op_tip_probe_size_tolerance"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_size_tolerance"), &mut form.probe_size_tolerance)
+            })
         });
     }
 }

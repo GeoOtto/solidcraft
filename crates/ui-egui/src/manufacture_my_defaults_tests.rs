@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
+use solidcraft_engine::doc::manufacture::model::probe::{ProbeKind, ProbeUpdate};
 
 use super::*;
 use crate::scenario::Harness;
@@ -359,6 +360,32 @@ fn the_heights_are_kept_over_the_top() {
     let doc = &app.session.doc;
     follow(doc, &mut form, &low);
     assert!(mm(doc, &form.clearance) >= mm(doc, &form.retract) - 1e-9);
+
+    // Over a fixture that stands higher than the top, they are heights over the fixture: the
+    // boxes, the menu's value and the shop's all count from there.
+    let over = |top: f64| {
+        use solidcraft_engine::schema::manufacture_toolpath::{Highest, StandsHighest};
+        Some(Highest { top, by: StandsHighest::Fixture, fixture: None, fixture_name: None, at_least: None })
+    };
+    let mut form = new_form(&mut app, &setup, S::Pocket, "half");
+    let doc = &app.session.doc;
+    form.clear.set_answer(solidcraft_engine::schema::manufacture_toolpath::ClearHeights {
+        clearance: over(127.0),
+        retract: over(76.2),
+        stock: solidcraft_engine::schema::manufacture_toolpath::StockRead::RawForNow,
+        ignored: None,
+        unread: vec![],
+    });
+    follow(doc, &mut form, &mine);
+    assert!(form.take_clear(doc, false));
+    near(mm(doc, &form.clearance), 127.0 + 50.8);
+    near(mm(doc, &form.retract), 76.2 + 25.4);
+    let Some(Amount::Mm(kept)) = as_it_stands(doc, &mut form, F::Clearance) else { panic!("a length") };
+    near(kept, 50.8);
+    let shops = new_form(&mut app, &setup, S::Pocket, "half");
+    let doc = &app.session.doc;
+    let Held::Text(shop) = shop_held(doc, &form, F::Retract) else { panic!("a text box") };
+    near(mm(doc, &shop) - 76.2, mm(doc, &shops.retract) - mm(doc, &shops.top));
 }
 
 /// Make keeps the value and marks the box; Back drops it and puts the shop's in the box.
@@ -388,6 +415,28 @@ fn make_keeps_it_and_back_goes_to_the_shops() {
     form.mine.asked.push((F::WallStock, Ask::Make(Amount::Mm(-0.1))));
     act(doc, &mut form, &mut mine);
     assert!(mine.is_empty());
+}
+
+/// Probe Geometry's two limits: how far a size may be off, and the most the control corrects.
+#[test]
+fn probe_geometry_starts_with_the_persons_own_limits() {
+    let (mut app, setup) = job();
+    let own = saved(&[(F::SizeTolerance, S::ProbeGeometry, Amount::Mm(0.0508)), (F::CorrectionLimit, S::ProbeGeometry, Amount::Mm(0.127))]);
+    let mut form = new_form(&mut app, &setup, S::ProbeGeometry, "half");
+    let doc = &app.session.doc;
+    follow(doc, &mut form, &own);
+    near(mm(doc, &form.probe_size_tolerance), 0.0508);
+    near(mm(doc, &form.probe_limit), 0.127);
+    assert!(form.mine.holds(F::SizeTolerance) && form.mine.holds(F::CorrectionLimit));
+    // The most that is taken is one the toolpath takes too.
+    let most = ProbeUpdate::ToolOffset { tool: "half".into(), null_band: 0.0, limit: MAX_SIZE_ERROR };
+    assert_eq!(most.check(ProbeKind::Bore), Ok(()));
+    for field in [F::SizeTolerance, F::CorrectionLimit] {
+        assert!(typed(doc, field, "0.099").is_ok(), "{field:?}");
+        assert!(typed(doc, field, "0.1").is_err() && typed(doc, field, "0").is_err(), "{field:?}");
+    }
+    // A probe that sets a work offset has neither.
+    assert!(!F::SizeTolerance.applies(S::Probe) && !F::CorrectionLimit.applies(S::Probe));
 }
 
 #[test]
@@ -436,7 +485,7 @@ fn the_shops_value_is_said_as_the_shop_has_it() {
             assert!(!said.contains("NaN"), "{s:?} {field:?}: {said}");
         }
     }
-    assert!(shop_words(doc, Group::Every, F::Clearance, None).ends_with("over the top"));
+    assert!(shop_words(doc, Group::Every, F::Clearance, None).ends_with("above the highest point"));
 }
 
 /// The person's setup values go over the shop's; the rest of the shop's stay.

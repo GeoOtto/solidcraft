@@ -159,6 +159,17 @@ struct Batch {
 /// uncertainty (mm) as the file states it.
 type Units = solidcore_step::units::Context;
 
+/// "face 3, face 34, face 46, face 48 and 15 more": the first few of `faces`, by the number a
+/// face pick and a toolpath's note give them.
+fn face_names(faces: &[usize]) -> String {
+    const NAMED: usize = 4;
+    let named: Vec<String> = faces.iter().take(NAMED).map(|f| format!("face {f}")).collect();
+    match faces.len().saturating_sub(NAMED) {
+        0 => named.join(", "),
+        more => format!("{} and {more} more", named.join(", ")),
+    }
+}
+
 /// Units of a representation context, read by [`solidcore_step::units::context`] (millimetres
 /// and radians when the file names none).
 fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units>) -> Units {
@@ -1450,12 +1461,12 @@ impl Reader {
                     let name = if own.is_empty() { product.clone() } else { own };
                     let common_face_name = ex.common_face_name(&face_origin).map(str::to_owned);
                     // Faces the mesher gives up on (or that the budget cut short) are reported.
-                    if self.unmeshed_checked.insert(item) && missing > 0 {
+                    if self.unmeshed_checked.insert(item) && !missing.is_empty() {
                         self.note(
                             IssueKind::FacesNotShown,
                             Some(item),
-                            missing,
-                            format!("solid '{name}': {missing} face(s) could not be meshed and are not shown"),
+                            missing.len(),
+                            format!("solid '{name}': {} face(s) could not be meshed and are not shown: {}", missing.len(), face_names(&missing)),
                         );
                     }
                     if let Some(slot) = self.made.get_mut(i) {
