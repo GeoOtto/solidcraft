@@ -423,9 +423,6 @@ mod tests {
         panic!("the generate never finished");
     }
 
-    /// A `cam.operation.generate` sent over the control channel runs on a copy beside the window
-    /// (P-4142: one tilted rest roughing held the window 37 minutes and could not be cancelled);
-    /// what it made is the window's, and a Cancel stops it before anything more is made.
     /// The line says why it is slower, while it is.
     #[test]
     fn the_generating_line_says_when_it_is_slower_for_want_of_memory() {
@@ -434,6 +431,9 @@ mod tests {
         assert_eq!(with_memory("Generating: 9%".into(), true), "Generating: 9% · slower, this PC is low on memory");
     }
 
+    /// A `cam.operation.generate` sent over the control channel runs on a copy beside the window
+    /// (P-4142: one tilted rest roughing held the window 37 minutes and could not be cancelled);
+    /// what it made is the window's, and a Cancel stops it before anything more is made.
     #[test]
     fn a_control_generate_runs_beside_the_window_and_a_cancel_stops_it() {
         let mut h = Harness::new();
