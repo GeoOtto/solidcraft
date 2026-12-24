@@ -631,3 +631,40 @@ fn george_plate_timing() {
     }
     eprintln!("steep&shallow: {:.1} s, {} moves, findings {kinds:?}", t0.elapsed().as_secs_f64(), got.moves.len());
 }
+
+/// An open pass along a wall is cut to its ends where the tool, let down there, would come to rest
+/// on the edge of a step under the wall: the step is not what the pass cuts. The passes were taken
+/// for ones that only roll over that edge and left out, with nothing said (SurfCAM row 39,
+/// 2026-12-24).
+#[test]
+fn a_pass_beside_a_wall_keeps_its_ends_over_a_step_lower_down() {
+    let r = 5.0;
+    let step = ok(solidcraft_kernel::box_solid(Vec3::new(-33.0, -22.5, 0.0), Vec3::new(33.0, 22.5, 8.0)));
+    let block = ok(solidcraft_kernel::box_solid(Vec3::new(-30.0, -20.0, 0.0), Vec3::new(30.0, 20.0, 20.0)));
+    let body = ok(solidcraft_kernel::ops::boolean(&step, &block, solidcraft_kernel::BoolOp::Union)).expect("block on its step");
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    // The boundary cuts the block in two, so every pass is open, the wall across its end inside it.
+    let half = vec![vec![[22.0, -30.0], [40.0, -30.0], [40.0, 30.0], [22.0, 30.0]]];
+    for corner in [0.5, 1.5, r] {
+        let kind = if corner == r { ToolKind::BallEndMill } else { ToolKind::BullNoseEndMill };
+        let stack = Stack::of(&tool(kind, 2.0 * r, corner), 0.0).unwrap();
+        let s = SteepShallow { top: 20.0, floor: 9.0, stepdown: 4.0, stepover: 4.0, ..settings() };
+        let made = steep_shallow(&part, &stack, &half, &s, Stop::NEVER).unwrap();
+        let cuts: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, _)| a[2] < 20.0 - corner).collect();
+        let heights: std::collections::BTreeSet<i64> = cuts.iter().map(|(a, _)| (a[2] * 1e6).round() as i64).collect();
+        assert!(heights.len() >= 2, "corner {corner}: {heights:?}");
+        for z in heights {
+            for y in -19..=19 {
+                let (x, y) = (30.0 + r, f64::from(y));
+                let near = |(a, b): &([f64; 3], [f64; 3])| {
+                    (a[2] * 1e6).round() as i64 == z
+                        && (a[0] - x).abs() < 0.1
+                        && (b[0] - x).abs() < 0.1
+                        && a[1].min(b[1]) < y + 0.1
+                        && a[1].max(b[1]) > y - 0.1
+                };
+                assert!(cuts.iter().any(near), "corner {corner}, height {z}: uncut at X {x} Y {y}");
+            }
+        }
+    }
+}
