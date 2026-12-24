@@ -268,3 +268,20 @@ fn a_setup_cut_in_three_vises_plays_every_copy_in_the_posted_order() {
     // Higher than over the top, so longer.
     assert!(homed.duration() > by_part.duration(), "{} {}", homed.duration(), by_part.duration());
 }
+
+/// A copy whose vise could not be placed is cut by the post but not played: the visit after it
+/// gets no move drawn into it, since the program never goes straight past it (Verify Vera on
+/// #641); a Manual NC entry or a left-out slot between two cuts changes nothing.
+#[test]
+fn no_move_is_played_straight_past_a_copy_that_could_not_be_placed() {
+    use solidcraft_doc::manufacture::model::Visit;
+    let slots = [(Visit::Cuts, Some(0)), (Visit::Typed, None), (Visit::Cuts, Some(1))];
+    // By part over three runs, the middle one unplaced: 0 then (unplaced) then 2.
+    let visits = [(0, Some(0)), (1, Some(0)), (2, Some(0)), (0, None), (1, None), (2, None), (0, Some(1)), (1, Some(1)), (2, Some(1))];
+    let (order, gap) = super::played_order(&visits, &slots);
+    assert_eq!(order, [(0, 0), (1, 0), (0, 1), (1, 1)]);
+    assert_eq!(gap, [false, false, true, false]);
+    // Every copy placed: no gap anywhere.
+    let all = [(0, Some(0)), (2, Some(0)), (0, Some(1)), (2, Some(1))];
+    assert_eq!(super::played_order(&all, &slots).1, [false; 4]);
+}

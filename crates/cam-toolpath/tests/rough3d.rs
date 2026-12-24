@@ -83,15 +83,7 @@ fn square(h: f64) -> Region2 {
 }
 
 fn feeds() -> Feeds {
-    Feeds {
-        spindle_rpm: 8000.0,
-        cutting: 1000.0,
-        plunge: 300.0,
-        ramp: 500.0,
-        coolant: Coolant::Flood,
-        link: 3000.0,
-        link_gap: solidcraft_cam_toolpath::FREE_GAP,
-    }
+    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, link: 3000.0, link_gap: solidcraft_cam_toolpath::FREE_GAP }
 }
 
 fn settings() -> Rough3d {

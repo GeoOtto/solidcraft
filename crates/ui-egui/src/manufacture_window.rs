@@ -1358,9 +1358,7 @@ pub(crate) fn setup_warnings(app: &SolveApp, ctx: &egui::Context) -> std::sync::
         let mut lines = Vec::new();
         match zero {
             ZeroCheck::Holds => {}
-            ZeroCheck::Moved { by } => {
-                lines.push((tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")).to_string(), true))
-            }
+            ZeroCheck::Moved { by } => lines.push((tr!("ui.cam.setup_zero_off", by = &shown(by), button = tr!("ui.cam.zero_again")).to_string(), true)),
             ZeroCheck::Unresolved(why) => lines.push((tr!("ui.cam.zero_unread", why = &why).to_string(), true)),
         }
         match stock {

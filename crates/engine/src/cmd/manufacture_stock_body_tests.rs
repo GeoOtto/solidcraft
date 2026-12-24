@@ -178,8 +178,7 @@ fn a_rounded_casting_is_a_solid_body_that_holds_the_real_stock_and_little_more()
         run(&mut s, "solid.sphere", json!({"center": center, "radius": radius, "operation": "join", "targets": ["Casting"]}));
     }
     let stock = json!({"kind": "body", "body": "Casting"});
-    let setup =
-        run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
     // The coarser cell grows the stock past the 5 mm a body is measured exactly within.
     for cell in [1.5, 2.0] {
         let r = run(&mut s, "cam.stock.to_body", json!({"setup": setup, "cell": cell}));

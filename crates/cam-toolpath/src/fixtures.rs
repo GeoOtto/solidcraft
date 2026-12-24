@@ -34,9 +34,9 @@ use solidcraft_kernel_api::regions::Regions;
 
 use solidcraft_math::prelude::*;
 
+use crate::{Loop2, ToolpathError, Vec2};
 use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
 use crate::probe::Obstacle;
-use crate::{Loop2, ToolpathError, Vec2};
 
 /// How far the tool is kept from a fixture's material when nothing sets it (mm): the shop's
 /// default, .100" both ways ([`FixtureAvoid::DEFAULT`]; George, 2026-12-16: "Let's default to

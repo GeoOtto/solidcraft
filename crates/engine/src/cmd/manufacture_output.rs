@@ -407,7 +407,8 @@ fn post_what_can_be(
 /// left out by the program itself with a warning.
 fn nothing_posted(toolpaths: &[Toolpath], programs: &[cam_post::Program], refused: &[(String, String)]) -> bool {
     let left_out = |id: &str| {
-        refused.iter().any(|(r, _)| r == id) || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
+        refused.iter().any(|(r, _)| r == id)
+            || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
     };
     toolpaths.iter().all(|t| left_out(&t.operation))
 }

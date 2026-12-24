@@ -568,9 +568,10 @@ impl Copies {
             .collect();
         let kinds: Vec<Visit> = slots.iter().map(|(k, _)| *k).collect();
         // Over every run the post cuts (an unplaced copy still turns the snake), then only the
-        // copies placed: the tool is drawn on from the last one played (Verify Vera on #631).
-        let order: Vec<(usize, usize)> =
-            placed.visits(&kinds, setup.run_order).into_iter().filter_map(|(j, r)| Some((slots.get(j).and_then(|(_, i)| *i)?, r?))).collect();
+        // copies placed, each marked when the cutting visit before it was to an unplaced copy:
+        // no move is drawn into it then, since the program never goes straight past that copy
+        // (Verify Vera on #631 and #641).
+        let (order, after_gap) = played_order(&placed.visits(&kinds, setup.run_order), &slots);
         let tool = |op: usize| played.get(op).map(|p| p.tool.as_str());
         let mut visits: Vec<CopyVisit> = Vec::new();
         let mut at = 0.0;
@@ -587,7 +588,7 @@ impl Copies {
             let to = if last { playback.duration() } else { o.end };
             // Into another vise: up to the height Simulate's check went over at, across, down.
             let (path, link) = match visits.last() {
-                Some(prev) if prev.run != run => {
+                Some(prev) if prev.run != run && !after_gap.get(k).copied().unwrap_or(false) => {
                     let tip = |local: f64, r: usize| -> Option<[f64; 3]> {
                         let p = playback.pose_at(local)?.pose.tip;
                         Some(runs.get(r)?.wcs.point_out(wcs.point_in([p.x, p.y, p.z])))
@@ -758,6 +759,28 @@ fn link_path(wcs: &Frame, a: [f64; 3], b: [f64; 3], up: f64, down: f64) -> ([[f6
     let path = [a, wcs.point_out([aw[0], aw[1], ha]), wcs.point_out([bw[0], bw[1], hb]), b];
     let length = (ha - aw[2]) + (bw[0] - aw[0]).det_hypot(bw[1] - aw[1]).det_hypot(hb - ha) + (hb - bw[2]);
     (path, length / RAPID_RATE * 60.0)
+}
+
+/// The post's order of cutting visits (`visits`: slot, placed run or `None` for an unplaced
+/// copy) as (played operation, placed run), and for each whether the cutting visit before it
+/// was to an unplaced copy, so no move is drawn into it (Verify Vera on #641).
+fn played_order(
+    visits: &[(usize, Option<usize>)],
+    slots: &[(solidcraft_doc::manufacture::model::Visit, Option<usize>)],
+) -> (Vec<(usize, usize)>, Vec<bool>) {
+    let (mut order, mut after_gap, mut gap) = (Vec::new(), Vec::new(), false);
+    for &(j, r) in visits {
+        let Some(op) = slots.get(j).and_then(|(_, i)| *i) else { continue };
+        match r {
+            Some(r) => {
+                order.push((op, r));
+                after_gap.push(gap);
+                gap = false;
+            }
+            None => gap = true,
+        }
+    }
+    (order, after_gap)
 }
 
 /// Operation `op`'s tool, gauge line to tip (body and holder), mm; `None` when not known.

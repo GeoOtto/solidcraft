@@ -2105,8 +2105,7 @@ mod tests {
         };
         let plain = || FixtureConfig {
             name: String::new(),
-            jaw_set: None,
-            plain_jaws: false,
+            jaw_set: None, plain_jaws: false,
             gripper: false,
             opening: Opening::ToStock,
             grip: None,
@@ -2262,11 +2261,7 @@ mod tests {
             vec![FixtureUse { offset: Some(WorkOffset::Standard { number: 60 }), ..held(plain(), None).remove(0) }],
             vec![
                 FixtureUse { offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), None).remove(0) },
-                FixtureUse {
-                    id: "vise-2".into(),
-                    offset: Some(WorkOffset::Standard { number: 55 }),
-                    ..held(plain(), Some(Frame::IDENTITY)).remove(0)
-                },
+                FixtureUse { id: "vise-2".into(), offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), Some(Frame::IDENTITY)).remove(0) },
             ],
             vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None }; MAX_WORKHOLDING + 1],
             vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None }],

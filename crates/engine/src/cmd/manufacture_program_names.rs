@@ -132,11 +132,15 @@ pub(super) fn program_names(s: &Session, setup: &Setup, asked: Option<u32>) -> R
             Ok(_) => {}
         }
     }
-    let same = |x: &&Named<'_>| x.setup.id != setup.id && x.name.as_ref().is_some_and(|n| n.to_string().eq_ignore_ascii_case(&name.to_string()));
+    let same = |x: &&Named<'_>| {
+        x.setup.id != setup.id && x.name.as_ref().is_some_and(|n| n.to_string().eq_ignore_ascii_case(&name.to_string()))
+    };
     if let Some(other) = job.iter().find(same) {
         let op = &name.op;
-        out.alerts
-            .push(format!("{} posts under the same program name as {}, {name}: name the setups OP{op}-1 and OP{op}-2", other.setup.name, setup.name));
+        out.alerts.push(format!(
+            "{} posts under the same program name as {}, {name}: name the setups OP{op}-1 and OP{op}-2",
+            other.setup.name, setup.name
+        ));
     }
     out.name = (!name.part.is_empty()).then(|| name.clone());
     Ok(out)
