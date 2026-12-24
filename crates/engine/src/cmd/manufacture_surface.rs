@@ -1502,6 +1502,34 @@ impl<'a> StockLeft<'a> {
         Some(top.map(|t| if over_raw > 0.0 && self.blank.may_be(t, x, y, r + 2.0 * self.cell) { t + over_raw } else { t }))
     }
 
+    /// The deepest stock `moves`' cutting meets that no roughing took
+    /// ([`solidcraft_cam_surface::unroughed`]): deeper than the tool's radius, for longer than its
+    /// diameter. The stock is read under the middle of the tool: a square whose corners stay
+    /// [`DEEP_IN_FROM_EDGE`] and the reading's own error inside the edge.
+    ///
+    /// # Errors
+    /// The stock could not be read, or `stopped` answered yes, in words.
+    pub(crate) fn unroughed(
+        &self,
+        moves: &[Move],
+        radius: f64,
+        stopped: impl Fn() -> bool + Sync,
+    ) -> Result<Option<solidcraft_cam_surface::unroughed::Unroughed>, String> {
+        let from_edge = (2.0 * radius * DEEP_IN_FROM_EDGE.0).max(DEEP_IN_FROM_EDGE.1) + self.wall_skin() + self.cell;
+        // A small tool's middle is read alone; one no wider than the reading's error can't be told.
+        if radius <= self.wall_skin() + self.cell {
+            return Err("it is read too coarsely for a tool this small".into());
+        }
+        let half = std::f64::consts::FRAC_1_SQRT_2 * (radius - from_edge).max(0.0);
+        let skin = self.floor_skin();
+        solidcraft_cam_surface::unroughed::unroughed(moves, radius, radius, |x, y| {
+            if stopped() {
+                return Err("stopped".to_string());
+            }
+            Ok(self.top_near(x, y, half)?.map(|t| t - skin))
+        })
+    }
+
     /// No material within `r` of `(x, y)` is higher than this (the conservative stock grown by a
     /// cell), or `None` when there is none; an error when it can't be read.
     pub(crate) fn top_near(&self, x: f64, y: f64, r: f64) -> Result<Option<f64>, String> {
@@ -1703,6 +1731,11 @@ fn round_top(top: impl Fn(f64) -> Option<Option<f64>>, reach: Reach, corner: f64
     }
     Some(tip)
 }
+
+/// How far in from the tool's edge (of its diameter, and at least in mm: .030 in) stock must reach
+/// to count as deep stock ([`StockLeft::unroughed`]): what a roughed wall still has on it reaches
+/// the edge at any depth, and is not that (Verify Vera, 2026-12-23).
+const DEEP_IN_FROM_EDGE: (f64, f64) = (0.1, 0.762);
 
 /// How far along a pass (in tool radii) [`feed_into_stock`] starts looking for a column clear
 /// of a wall's leftover to come down in.

@@ -797,6 +797,9 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     length_in(*cut, units),
                     length_in(*flutes, units)
                 ),
+                FindingKind::StockNotRoughed { depth, length } => {
+                    format!("{op}: cuts stock no roughing operation took, {} deep, over {} of cut: rough there first", length_in(*depth, units), length_in(*length, units))
+                }
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::PartBlocked { body, length } => {
                     format!("{op}: part body {body} is in the way, {} of cutting left out", length_in(*length, units))

@@ -182,6 +182,11 @@ pub enum FindingKind {
     /// `flutes` (mm) of flute: the shank meets the material above them. It is cut as typed. `at`
     /// is where the operation starts cutting (George, 2026-12-23).
     DeeperThanFlutes { cut: f64, flutes: f64 },
+    /// A finishing operation cuts stock no roughing operation took, deep enough and long enough to
+    /// break the tool: at its deepest place (`at`) the stock stands `depth` over the tip, and the
+    /// tool stays in such stock for `length` without a break (mm). Named once an operation. The
+    /// cut is made all the same, so it is red.
+    StockNotRoughed { depth: f64, length: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -348,6 +353,7 @@ impl FindingKind {
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::HoleNotOpen { .. }
             | Self::DeeperThanFlutes { .. }
+            | Self::StockNotRoughed { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
             | Self::DeepFirstCut { .. }

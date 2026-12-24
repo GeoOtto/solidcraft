@@ -41,6 +41,7 @@ pub mod stack;
 pub mod stage_times;
 pub mod steep;
 pub mod trim;
+pub mod unroughed;
 pub mod verify;
 pub mod waterline;
 
