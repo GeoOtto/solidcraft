@@ -189,10 +189,11 @@ fn a_rounded_casting_is_a_solid_body_that_holds_the_real_stock_and_little_more()
         let (solid, lo, hi) = body(&s, r["body"].as_str().unwrap());
         let slack = r["oversize"].as_f64().unwrap() + 0.01;
         for (c, radius) in lumps {
-            for k in 0..64 {
-                let (u, v) = (f64::from(k) * 0.7, f64::from(k % 9) / 9.0);
-                let n = [u.cos() * (1.0 - v * v).sqrt(), u.sin() * (1.0 - v * v).sqrt(), v];
-                let p = [c[0] + n[0] * (radius - 1e-3), c[1] + n[1] * (radius - 1e-3), c[2] + n[2] * (radius - 1e-3)];
+            for k in 0..75 {
+                // Upper half: directions through a grid of points.
+                let n = [f64::from(k % 5) - 2.0, f64::from(k / 5 % 5) - 2.0, f64::from(k / 25) + 0.5];
+                let r = (radius - 1e-3) / (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                let p = [c[0] + n[0] * r, c[1] + n[1] * r, c[2] + n[2] * r];
                 assert!(inside(&solid, p), "cell {cell}: {p:?} on the casting is off the solid");
             }
         }
