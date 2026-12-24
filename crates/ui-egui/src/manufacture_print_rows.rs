@@ -47,6 +47,8 @@ const LEAVE_OFF: &str = "print.leave_off";
 const ZERO_MOVE: &str = "print.zero_move";
 const READ: &str = "print.read";
 const NOTE_FACE: &str = "print.note_face";
+const PLACES_SAID: &str = "print.places";
+const MEASURE_FACES: &str = "print.measure_faces";
 #[cfg(target_arch = "wasm32")]
 const TAGGED: &str = "print.tagged_copy";
 /// The largest print PDF read for a scan row's picture, bytes (as `print.read`).
@@ -66,6 +68,10 @@ struct Card {
     reply: Result<Value, String>,
     /// Typed ± per (plane, balloon), in the shop's unit.
     typed: HashMap<(u64, u64), String>,
+    /// Typed number of places per (plane, balloon), of a TYP with no number.
+    counts: HashMap<(u64, u64), String>,
+    /// The place of a 4X callout picked by its sub-number: (plane, balloon) and the sub-number.
+    place: Option<((u64, u64), u64)>,
     /// The print the list shows when there is more than one (its plane).
     print: Option<u64>,
     /// Which rows the list shows.
@@ -88,6 +94,8 @@ struct Card {
     pictures: HashMap<(u64, u64), Result<egui::TextureHandle, String>>,
     /// "Point at face" pressed for (plane, balloon): the next face clicked on the model is the one.
     pointing: Option<(u64, u64)>,
+    /// The faces being picked to measure a row between.
+    measuring: Option<Measuring>,
     /// The prints Read print found but could not settle on, and why: a person picks one.
     choices: Vec<String>,
     choices_why: String,
@@ -98,6 +106,13 @@ struct Card {
     linked: Option<(u64, u64)>,
     /// A row whose tag was clicked on the print: the list scrolls to it once.
     scroll_to: Option<(u64, u64)>,
+}
+
+/// A row being measured off faces a person picks: the faces so far, of `need`.
+struct Measuring {
+    key: (u64, u64),
+    need: usize,
+    faces: Vec<(String, usize)>,
 }
 
 /// What the worker looking for the approved print answers: the print to read, else the prints to
@@ -358,9 +373,9 @@ pub(crate) fn row_under_pointer(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.row.or(k.linked)))
 }
 
-/// Whether "Point at face" waits for a face of the model.
+/// Whether the list waits for a face of the model: a note to move, or a size to measure.
 pub(crate) fn pointing(app: &SolveApp) -> bool {
-    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && k.pointing.is_some()))
+    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && (k.pointing.is_some() || k.measuring.is_some())))
 }
 
 /// The (plane, balloon) whose line is open in the list.
@@ -452,6 +467,9 @@ pub fn start(app: &mut SolveApp, _id: &str) {
         pages: HashMap::new(),
         pictures: HashMap::new(),
         pointing: None,
+        measuring: None,
+        counts: HashMap::new(),
+        place: None,
         choices: Vec::new(),
         choices_why: String::new(),
         unsure: None,
@@ -538,17 +556,27 @@ fn refresh(app: &mut SolveApp, card: &mut Card) {
 
 /// Does the card light anything now?
 pub(crate) fn lights(app: &SolveApp) -> bool {
-    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && !(k.hovered.is_empty() && k.selected.is_empty())))
+    CARD.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|k| k.document == app.session.document_id && !(k.hovered.is_empty() && k.selected.is_empty() && k.measuring.is_none()))
+    })
 }
 
 /// The faces of the row under the pointer, else of the open one: it stays lit, so a person knows
 /// what to look for (George, 2026-12-24).
 pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     CARD.with(|c| {
-        c.borrow()
-            .as_ref()
-            .filter(|k| k.document == app.session.document_id && k.read == app.session.revision)
-            .map_or_else(Vec::new, |k| if k.hovered.is_empty() { k.selected.clone() } else { k.hovered.clone() })
+        c.borrow().as_ref().filter(|k| k.document == app.session.document_id && k.read == app.session.revision).map_or_else(Vec::new, |k| {
+            match &k.measuring {
+                // While faces are being picked, the ones picked so far and nothing else.
+                Some(m) => {
+                    m.faces.iter().map(|(body, index)| Sel::Face { body: body.clone(), index: *index, point: Vec3::new(0.0, 0.0, 0.0) }).collect()
+                }
+                None if k.hovered.is_empty() => k.selected.clone(),
+                None => k.hovered.clone(),
+            }
+        })
     })
 }
 
@@ -610,6 +638,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     if card.document != app.session.document_id {
         // Another design is open: a "Point at face" waiting here is dropped (Vera).
         card.pointing = None;
+        card.measuring = None;
         CARD.with(|c| *c.borrow_mut() = Some(card));
         return;
     }
@@ -645,6 +674,21 @@ enum Ask {
         plane: u64,
         number: u64,
     },
+    /// How many places a TYP with no number covers.
+    Places {
+        plane: u64,
+        number: u64,
+        count: u32,
+    },
+    /// Pick the faces a row is measured between (`need` of them).
+    Measure {
+        plane: u64,
+        number: u64,
+        need: usize,
+    },
+    /// The faces picked so far are all there are: a round one's own size.
+    MeasureNow,
+    MeasureCancel,
     /// "Point at face" given up (its button pressed again).
     PointCancel,
     ZeroMove {
@@ -696,6 +740,11 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
         card.pointing = None;
         app.set_localized_status(tr!("ui.print_rows.point_cancelled").to_string(), false);
     }
+    if card.measuring.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        card.measuring = None;
+        app.set_localized_status(tr!("ui.print_rows.measure_cancelled").to_string(), false);
+    }
+    take_picked(app, card);
     if let Some((plane, number)) = card.pointing
         && let Some(face) = selected_face(app)
     {
@@ -711,6 +760,8 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     if !std::mem::take(&mut card.drawn) {
         card.hovered.clear();
         card.selected.clear();
+        // Folded away, nothing says that a face is waited for.
+        card.measuring = None;
         card.row = None;
     }
     // The callouts on the part, linked both ways with the rows, then the print beside the list.
@@ -875,7 +926,26 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
             app.set_localized_status(tr!("ui.print_rows.point_cancelled").to_string(), false);
             return;
         }
+        Ask::Measure { plane, number, need } => {
+            card.pointing = None;
+            // Faces already picked are the ones when there are just enough; else the next clicked.
+            let picked = selected_faces(app);
+            app.session.selection.clear();
+            let ready = picked.len() == need;
+            card.measuring = Some(Measuring { key: (plane, number), need, faces: if ready { picked } else { Vec::new() } });
+            if ready {
+                measure_now(app, card);
+            }
+            return;
+        }
+        Ask::MeasureNow => return measure_now(app, card),
+        Ask::MeasureCancel => {
+            card.measuring = None;
+            app.set_localized_status(tr!("ui.print_rows.measure_cancelled").to_string(), false);
+            return;
+        }
         Ask::PointAt { plane, number } => {
+            card.measuring = None;
             // A face already picked is the one; else the next one clicked.
             match selected_face(app) {
                 Some(face) => point_at(app, card, plane, number, face),
@@ -889,6 +959,7 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
         Ask::Accept { plane, row } => app.run(ACCEPT, json!({"plane": plane, "rows": [row]})),
         Ask::AcceptAll { plane } => app.run(ACCEPT, json!({"plane": plane, "confirmed": true})),
         Ask::LeaveOff { plane, number } => app.run(LEAVE_OFF, json!({"plane": plane, "rows": [number]})),
+        Ask::Places { plane, number, count } => app.run(PLACES_SAID, json!({"plane": plane, "row": number, "count": count})),
         Ask::ZeroMove { plane } => app.run(ZERO_MOVE, json!({"plane": plane})),
     };
     match reply {
@@ -1018,10 +1089,64 @@ fn finish_tagged(app: &mut SolveApp, ctx: &egui::Context) {
 
 /// The face picked on the model, if one is.
 fn selected_face(app: &SolveApp) -> Option<(String, usize)> {
-    app.session.selection.iter().find_map(|s| match s {
+    selected_faces(app).into_iter().next()
+}
+
+fn selected_faces(app: &SolveApp) -> Vec<(String, usize)> {
+    let face = |s: &Sel| match s {
         Sel::Face { body, index, .. } => Some((body.clone(), *index)),
         _ => None,
-    })
+    };
+    app.session.selection.iter().filter_map(face).collect()
+}
+
+/// Takes the faces clicked while a row is being measured, one after the other (a plain click
+/// would let go of the one before), and measures once there are enough.
+fn take_picked(app: &mut SolveApp, card: &mut Card) {
+    let Some(measuring) = card.measuring.as_mut() else { return };
+    let picked = selected_faces(app);
+    if picked.is_empty() {
+        return;
+    }
+    app.session.selection.clear();
+    for face in picked {
+        if measuring.faces.len() < measuring.need && !measuring.faces.contains(&face) {
+            measuring.faces.push(face);
+        }
+    }
+    if measuring.faces.len() == measuring.need {
+        measure_now(app, card);
+    }
+}
+
+/// Measures the row between the faces picked and says what came of it. Faces that can't be
+/// measured are let go of with the reason, and the next ones clicked are tried.
+fn measure_now(app: &mut SolveApp, card: &mut Card) {
+    let Some(mut measuring) = card.measuring.take() else { return };
+    let (plane, number) = measuring.key;
+    let faces: Vec<Value> = measuring.faces.iter().map(|(body, index)| json!({"body": body, "index": index})).collect();
+    match app.run(MEASURE_FACES, json!({"plane": plane, "row": number, "faces": faces})) {
+        Ok(v) => {
+            let unit = crate::length_input::unit(&app.session.doc).to_string();
+            let size = v["model_mm"].as_f64().unwrap_or_default();
+            let size = if v["what"] == "angle" { format!("{size:.2}\u{00B0}") } else { format_length(size, &unit, PLACES) };
+            let number = number.to_string();
+            let outside = v["status"] == "outside";
+            let text = if outside {
+                tr!("ui.print_rows.measured_outside", number = &number, size = &size)
+            } else {
+                tr!("ui.print_rows.measured", number = &number, size = &size)
+            };
+            app.set_localized_status(text.to_string(), outside);
+        }
+        Err(e) => {
+            measuring.faces.clear();
+            card.measuring = Some(measuring);
+            app.set_status(e, true);
+        }
+    }
+    card.read = u64::MAX;
+    refresh(app, card);
 }
 
 /// Moves row `number`'s note onto `face` and says so in the status line.

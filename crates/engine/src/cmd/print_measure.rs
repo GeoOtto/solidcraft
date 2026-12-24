@@ -60,6 +60,9 @@ fn measure_faces(s: &mut Session, p: &Value) -> Result<Value> {
     if row.never_looked_for() {
         return Err(bad(CMD, "that row is a note, not a size"));
     }
+    if row.size.as_ref().is_some_and(|z| z.kind == "thread") || row.listed.as_ref().is_some_and(|f| f.kind == FeatureKind::Thread) {
+        return Err(bad(CMD, "a thread is checked with a gauge, not measured: keep it as its note"));
+    }
     let listed = row.listed.as_deref().ok_or_else(|| bad(CMD, "that row was put on by an older version: read the print again first"))?;
     let scale = if row.listed_units.unwrap_or(units) == PrintUnits::Inches { MM_PER_INCH } else { 1.0 };
     let mut size = PrintSize { count: row.count_said.unwrap_or(listed.count).max(1), ..asked_for(listed, scale) };

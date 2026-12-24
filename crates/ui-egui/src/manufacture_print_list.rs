@@ -158,6 +158,10 @@ pub(super) fn check_of(row: &Value, typed: bool, len: &dyn Fn(f64) -> String) ->
         Some("not_on_model") if no_sizes => return Check::No,
         _ => {}
     }
+    if row["asks_count"] == true {
+        // How many places it covers comes first.
+        return Check::Look;
+    }
     if row["scan"].as_bool() == Some(true) {
         // With no piece of the picture it can't be checked, so it can only be left off.
         return if row["crop"].is_null() { Check::No } else { Check::Look };
@@ -745,7 +749,10 @@ fn more(
     if state == "waiting" {
         says(ui, row, typed.is_some(), len);
     }
-    if check != Check::No {
+    places_picked(ui, card, row, key, out);
+    if row["asks_count"] == true {
+        ask_places(ui, card, row, key, out);
+    } else if check != Check::No {
         if needs_tolerance(row) {
             ui_kit::text(ui, tr!("ui.print_rows.typed_label"), ui_kit::Text::Note("print_rows_typed"));
             ui.allocate_ui(egui::vec2(96.0, ui_kit::row_height()), |ui| {
@@ -757,30 +764,131 @@ fn more(
             out.ask = Some(ask);
         }
     }
-    // A row's note can be pointed at the face it means ("HARDEN THIS FACE"), waiting or OK'd as a
-    // note; pressed again it gives up.
     if state == "waiting" || row["kept_as_note"].as_bool() == Some(true) {
-        if card.pointing == Some(key) {
-            ui_kit::text(ui, tr!("ui.print_rows.point_click"), ui_kit::Text::Note("print_rows_point"));
-            if ui_kit::icon_label_action(ui, tr!("ui.cancel"), Some("close"), true, false).clicked() {
-                out.ask = Some(Ask::PointCancel);
+        faces_buttons(ui, card, row, key, state, out);
+    }
+}
+
+/// The sub-numbers of a callout with several places, 24.1 to 24.4 (George's pick, 2026-12-24):
+/// under the pointer a place is lit on the part, and pressed it stays lit.
+fn places_picked(ui: &mut egui::Ui, card: &mut Card, row: &Value, key: (u64, u64), out: &mut Drawn) {
+    let Some(places) = row["places_listed"].as_array().filter(|p| !p.is_empty()) else { return };
+    ui.horizontal_wrapped(|ui| {
+        for place in places {
+            let (Some(sub), Some(label)) = (place["sub"].as_u64(), place["label"].as_str()) else { continue };
+            let picked = card.place == Some((key, sub));
+            let chip = tip(ui_kit::choice_chip(ui, &format!("print_rows_place:{label}"), label, picked), tr!("ui.print_rows.place_tip"));
+            if chip.hovered() {
+                out.hovered = faces(place);
             }
-        } else if row["looked"] == "found" {
-            // Matched: nothing has to be pointed at, so it is behind the dots and not beside Accept
-            // as if a face were still missing (George, 2026-12-24).
-            let more = tip(ui_kit::icon_action(ui, tr!("ui.print_rows.more"), "dots", true, false), tr!("ui.print_rows.more"));
-            let mut item = ui_kit::Item::action("ui.print_rows.point", tr!("ui.print_rows.point"), "point");
-            item.tip = Some(tr!("ui.print_rows.point_tip").to_owned());
-            if ui_kit::Menu::button_items(&more, &[item]).is_some() {
-                out.ask = Some(Ask::PointAt { plane, number });
+            if chip.clicked() {
+                card.place = if picked { None } else { Some((key, sub)) };
             }
-        } else {
-            let point = ui_kit::icon_label_action(ui, tr!("ui.print_rows.point"), Some("point"), true, false);
-            if tip(point, tr!("ui.print_rows.point_tip")).clicked() {
-                out.ask = Some(Ask::PointAt { plane, number });
+            if picked {
+                out.selected = faces(place);
             }
         }
+    });
+}
+
+/// "How many?" of a TYP with no number, starting at what the model has: it can't be accepted, nor
+/// its places numbered, until a person says.
+fn ask_places(ui: &mut egui::Ui, card: &mut Card, row: &Value, key: (u64, u64), out: &mut Drawn) {
+    ui_kit::text(ui, tr!("ui.print_rows.how_many"), ui_kit::Text::Note("print_rows_how_many"));
+    let on_model = row["places"].as_u64().map(|n| n.to_string()).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let typed = card.counts.entry(key).or_insert(on_model);
+        ui.allocate_ui(egui::vec2(64.0, ui_kit::row_height()), |ui| {
+            ui_kit::text_field_tip(ui, typed, "4", tr!("ui.print_rows.how_many_tip"));
+        });
+        let count = typed.trim().trim_end_matches(['x', 'X']).trim().parse::<u32>().ok().filter(|n| (1..=999).contains(n));
+        let set = ui_kit::icon_label_action(ui, tr!("ui.print_rows.how_many_set"), Some("finish"), count.is_some(), true);
+        if tip(set, tr!("ui.print_rows.how_many_tip")).clicked()
+            && let Some(count) = count
+        {
+            out.ask = Some(Ask::Places { plane: key.0, number: key.1, count });
+        }
+    });
+}
+
+/// How many faces measure a row of this kind, with the button's words and its hover; none for a
+/// row that isn't a size.
+fn measured_by(row: &Value) -> Option<(usize, &'static str, &'static str)> {
+    if !matches!(row["looked"].as_str(), Some("found" | "not_found")) {
+        return None;
     }
+    Some(match row["kind"].as_str()? {
+        "linear" => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_two_tip")),
+        "angle" => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_angle_tip")),
+        "diameter" | "radius" => (1, tr!("ui.print_rows.measure_round"), tr!("ui.print_rows.measure_round_tip")),
+        "chamfer" => (1, tr!("ui.print_rows.measure_chamfer"), tr!("ui.print_rows.measure_chamfer_tip")),
+        _ => return None,
+    })
+}
+
+/// Picking faces for a row: a size is measured off them, a note is moved onto one ("HARDEN THIS
+/// FACE"). A size already matched needs none, so there it is behind the dots and not beside Accept
+/// as if a face were still missing (George, 2026-12-24).
+fn faces_buttons(ui: &mut egui::Ui, card: &Card, row: &Value, key: (u64, u64), state: &str, out: &mut Drawn) {
+    let (plane, number) = key;
+    let cancel = |ui: &mut egui::Ui| ui_kit::icon_label_action(ui, tr!("ui.cancel"), Some("close"), true, false).clicked();
+    if let Some(m) = card.measuring.as_ref().filter(|m| m.key == key) {
+        let line = match (m.need, m.faces.len()) {
+            (1, _) => tr!("ui.print_rows.measure_click_one"),
+            (_, 0) => tr!("ui.print_rows.measure_click_first"),
+            _ => tr!("ui.print_rows.measure_click_second"),
+        };
+        ui_kit::text(ui, line, ui_kit::Text::Note("print_rows_measure"));
+        ui.horizontal_wrapped(|ui| {
+            // The size may be one round face's own, printed with no diameter sign.
+            if row["kind"] == "linear" && m.faces.len() == 1 {
+                let one = ui_kit::icon_label_action(ui, tr!("ui.print_rows.measure_just_one"), Some("measure"), true, false);
+                if tip(one, tr!("ui.print_rows.measure_just_one_tip")).clicked() {
+                    out.ask = Some(Ask::MeasureNow);
+                }
+            }
+            if cancel(ui) {
+                out.ask = Some(Ask::MeasureCancel);
+            }
+        });
+        return;
+    }
+    if card.pointing == Some(key) {
+        ui_kit::text(ui, tr!("ui.print_rows.point_click"), ui_kit::Text::Note("print_rows_point"));
+        if cancel(ui) {
+            out.ask = Some(Ask::PointCancel);
+        }
+        return;
+    }
+    let point = (tr!("ui.print_rows.point"), tr!("ui.print_rows.point_tip"));
+    let measured = measured_by(row).filter(|_| state == "waiting");
+    let Some((need, label, hover)) = measured else {
+        if tip(ui_kit::icon_label_action(ui, point.0, Some("point"), true, false), point.1).clicked() {
+            out.ask = Some(Ask::PointAt { plane, number });
+        }
+        return;
+    };
+    let missing = row["looked"] == "not_found" || row["status"] == "outside";
+    ui.horizontal_wrapped(|ui| {
+        if missing && tip(ui_kit::icon_label_action(ui, label, Some("measure"), true, false), hover).clicked() {
+            out.ask = Some(Ask::Measure { plane, number, need });
+        }
+        let more = tip(ui_kit::icon_action(ui, tr!("ui.print_rows.more"), "dots", true, false), tr!("ui.print_rows.more"));
+        let entry = |id: &str, label: &str, icon: &str, why: &str| {
+            let mut item = ui_kit::Item::action(id, label, icon);
+            item.tip = Some(why.to_owned());
+            item
+        };
+        let mut items = vec![entry("ui.print_rows.point", point.0, "point", point.1)];
+        if !missing {
+            items.insert(0, entry("ui.print_rows.measure", label, "measure", hover));
+        }
+        match ui_kit::Menu::button_items(&more, &items).map(|i| i.id) {
+            Some(id) if id == "ui.print_rows.measure" => out.ask = Some(Ask::Measure { plane, number, need }),
+            Some(_) => out.ask = Some(Ask::PointAt { plane, number }),
+            None => {}
+        }
+    });
 }
 
 /// What Accept makes of a row with one size or none: its button's words and the hover. A dimension
