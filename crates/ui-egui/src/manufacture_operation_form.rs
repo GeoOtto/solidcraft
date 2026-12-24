@@ -571,6 +571,8 @@ pub struct OperationForm {
     pub geometry: Vec<String>,
     pub top: String,
     pub bottom: String,
+    /// The picks' own bottoms, as last measured.
+    pub(crate) bottoms: Option<PickedBottoms>,
     pub stepdown: String,
     pub stepover: String,
     pub radial_stock: String,
@@ -879,6 +881,14 @@ pub struct Filled {
     pub teeth_per_step: Option<String>,
 }
 
+/// The bottoms of a form's picks.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PickedBottoms {
+    /// What the Bottom box shows for them: the depth, or that each hole goes to its own.
+    shown: String,
+    deepest: String,
+}
+
 /// Put `value` in `field` when the person has not typed over what the form put there last.
 fn refill(field: &mut String, last: &mut Option<String>, value: String) {
     if last.as_deref() == Some(field.as_str()) {
@@ -1062,6 +1072,7 @@ impl OperationForm {
             geometry: Vec::new(),
             top: len(top),
             bottom: len(bottom),
+            bottoms: None,
             stepdown: len(1.0),
             stepover: len(1.0),
             radial_stock: len(0.0),
@@ -1702,6 +1713,7 @@ impl OperationForm {
         let follows = |of: fn(&HeightRefs) -> &HeightRef| p.height_refs.as_deref().is_some_and(|r| of(r).follows);
         self.filled.clearance = follows(|r| &r.clearance).then(|| self.clearance.clone());
         self.filled.retract = follows(|r| &r.retract).then(|| self.retract.clone());
+        self.filled.bottom = follows(|r| &r.bottom).then(|| self.bottom.clone());
         self.ramp = p.ramp_angle.is_some();
         if let Some(a) = p.ramp_angle {
             self.ramp_angle = format!("{} deg", trim_number(a.to_degrees()));
@@ -2027,6 +2039,12 @@ impl OperationForm {
         if self.strategy == StrategyChoice::ThreadMill {
             self.follow_thread(doc, typing);
         }
+        // Cleared and left, a bore's bottom goes back to the holes' own.
+        if self.strategy == StrategyChoice::Bore
+            && let Some(b) = &self.bottoms
+        {
+            drive(&mut self.bottom, &mut self.filled.bottom, b.shown.clone(), typing);
+        }
         let Some(d) = diameter else { return };
         if self.strategy == StrategyChoice::Bore {
             drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE), typing);
@@ -2125,6 +2143,11 @@ impl OperationForm {
         for ((ours, field), last) in ours.iter_mut().zip(ShopField::ALL).zip(&self.shop_filled) {
             *ours = last.as_ref() == Some(self.shop_text(field));
         }
+        // The words a bore's Bottom box may hold are for holes: the height they stand for goes on.
+        if self.bottom_text() != self.bottom {
+            self.bottom = self.bottom_text().to_string();
+            self.filled.bottom = Some(self.bottom.clone());
+        }
         self.strategy = choice;
         self.shop_as_saved = false;
         self.note = None;
@@ -2221,7 +2244,12 @@ impl OperationForm {
             }
         }
         if let Some(b) = bottom {
-            refill(&mut self.bottom, &mut self.filled.bottom, len(b));
+            // Bored holes whose bottoms differ each stop at their own until one is typed.
+            let differ = self.strategy == StrategyChoice::Bore
+                && items.iter().filter_map(|i| i.get("z_min").and_then(Value::as_f64)).any(|z| len(z) != len(b));
+            let shown = if differ { tr!("ui.cam_op_hint_each_hole").to_string() } else { len(b) };
+            refill(&mut self.bottom, &mut self.filled.bottom, shown.clone());
+            self.bottoms = Some(PickedBottoms { shown, deepest: len(b) });
         }
     }
 
@@ -2247,6 +2275,15 @@ impl OperationForm {
         drive(&mut self.clearance, &mut self.filled.clearance, length_input::shown(doc, clearance), typing);
         drive(&mut self.retract, &mut self.filled.retract, length_input::shown(doc, retract), typing);
         true
+    }
+
+    /// What the Bottom box stands for as a height: its text, or the deepest pick's own bottom while
+    /// it says that each hole goes to its own.
+    pub(crate) fn bottom_text(&self) -> &str {
+        match &self.bottoms {
+            Some(b) if self.bottom.trim() == tr!("ui.cam_op_hint_each_hole") => &b.deepest,
+            _ => &self.bottom,
+        }
     }
 
     /// The operation's kind as the program takes it, or why it cannot be made.
@@ -2307,7 +2344,7 @@ impl OperationForm {
             };
             let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
             let top = len(&self.top, tr!("ui.cam_op_top").to_string())?;
-            let bottom = len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?;
+            let bottom = len(self.bottom_text(), tr!("ui.cam_op_bottom").to_string())?;
             // A contour's stepdown left alone is saved as 0: one pass at full depth (George,
             // 2026-12-07), or as few even ones as the tool's flutes reach (2026-12-23).
             let stepdown = match self.strategy {
@@ -2321,7 +2358,9 @@ impl OperationForm {
             let retract_height = len(&self.retract, tr!("ui.cam_op_retract").to_string())?;
             // Saved before the engine said what stands highest too: the next form opened fills it in.
             let ours = |text: &String, filled: &Option<String>| filled.as_ref() == Some(text);
-            let follows = [ours(&self.clearance, &self.filled.clearance), ours(&self.retract, &self.filled.retract)];
+            // A bore's holes each go to their own bottom, not all to the deepest, until one is typed.
+            let own_bottoms = self.strategy == StrategyChoice::Bore && ours(&self.bottom, &self.filled.bottom);
+            let follows = [own_bottoms, ours(&self.clearance, &self.filled.clearance), ours(&self.retract, &self.filled.retract)];
             Ok(Passes {
                 height_refs: height_refs(&base, [top, bottom, clearance_height, retract_height], follows),
                 top,
@@ -3216,14 +3255,15 @@ fn keep_saved(saved: &Value, now: &mut Value) {
     }
 }
 
-/// The height references saved with `[top, bottom, clearance, retract]`: which of the last two
-/// `follows` what stands highest, and the levels `base` was saved with where its number wasn't
-/// changed on the form. `None` when there is neither: plain heights.
-fn height_refs(base: &Passes, now: [f64; 4], follows: [bool; 2]) -> Option<Box<HeightRefs>> {
+/// The height references saved with `[top, bottom, clearance, retract]`: which of the last three
+/// `follows` (the bottom: each bored hole's own; the others: what stands highest), and the levels
+/// `base` was saved with where its number wasn't changed on the form. `None` when there is
+/// neither: plain heights.
+fn height_refs(base: &Passes, now: [f64; 4], follows: [bool; 3]) -> Option<Box<HeightRefs>> {
     let was = [base.top, base.bottom, base.clearance_height, base.retract_height];
     let refs = base.height_refs.as_deref();
     let saved = refs.map_or([None; 4], |r| [Some(&r.top), Some(&r.bottom), Some(&r.clearance), Some(&r.retract)]);
-    let follows = [false, false, follows[0], follows[1]];
+    let follows = [false, follows[0], follows[1], follows[2]];
     let one = |i: usize| match saved[i] {
         Some(r) if r.from != HeightFrom::Absolute && !follows[i] && (now[i] - was[i]).abs() < 1e-3 => HeightRef { follows: false, ..r.clone() },
         _ => HeightRef { from: HeightFrom::Absolute, offset: now[i], follows: follows[i] },
@@ -4282,7 +4322,7 @@ fn whole_faces(st: &solidcraft_engine::doc::ModelState, form: &OperationForm, it
 
 /// Every piece of the round face `index` is part of, itself first; a flat face is itself alone.
 fn whole_of(st: &solidcraft_engine::doc::ModelState, body: &str, index: usize) -> Vec<usize> {
-    st.body(body).map_or_else(|| vec![index], |b| solidcraft_engine::cmd::manufacture_plane::whole_round_faces(b, &[index]))
+    st.body(body).map_or_else(|| vec![index], |b| solidcraft_engine::cmd::manufacture_plane::whole_wall(b, index))
 }
 
 /// The list a pick goes into.
@@ -6245,6 +6285,7 @@ fn stepover_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot
 fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>, which: HeightPick) -> Option<Press> {
     let (dim, label, help) = match which {
         HeightPick::Top => (CutDim::Top, tr!("ui.cam_op_top"), tr!("ui.cam_op_tip_top")),
+        HeightPick::Bottom if form.strategy == StrategyChoice::Bore => (CutDim::Bottom, tr!("ui.cam_op_bottom"), tr!("ui.cam_op_tip_bore_bottom")),
         HeightPick::Bottom => (CutDim::Bottom, tr!("ui.cam_op_bottom"), tr!("ui.cam_op_tip_bottom")),
     };
     let picking = form.pick_into == PickInto::Height(which);
