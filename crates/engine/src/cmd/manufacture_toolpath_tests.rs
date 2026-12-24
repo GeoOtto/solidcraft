@@ -489,6 +489,13 @@ fn an_operation_nothing_can_be_made_for_gives_an_empty_toolpath_saying_why() {
     // Asking for no operation, or two things at once, is still a mistake in the call.
     assert!(refused(&mut s, "cam.operation.generate", json!({})).contains("exactly one"));
     assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face, "setup": setup})).contains("exactly one"));
+    // Several asked for together are made in the program's order, each once, whatever order they
+    // were picked in; a wrong id makes nothing.
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": face, "also": [bad, face]}));
+    let made: Vec<&str> = g["generated"].as_array().unwrap().iter().map(|g| g["operation"].as_str().unwrap()).collect();
+    assert_eq!(made, [&bad, &face]);
+    assert!(refused(&mut s, "cam.operation.generate", json!({"operation": face, "also": ["nope"]})).contains("nope"));
+    assert!(refused(&mut s, "cam.operation.generate", json!({"setup": setup, "also": [face]})).contains("not `setup`"));
     // The post and simulation get every toolpath, the empty one too, in order: its finding
     // warns there.
     let all = setup_toolpaths(&mut s, &setup).unwrap();
