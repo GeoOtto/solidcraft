@@ -1439,6 +1439,11 @@ fn a_shank_dipping_into_a_deep_pocket_wall_holds() {
     let plunge = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 2.0], 300.0)]);
     let found = stock_of(&s, &su, vec![plunge]);
     assert!(holding(&found).iter().any(|i| i.kind == "holder_hits_stock"), "{found:?}");
+    // The window is told at once, in red, before the part is checked, and never as the whole check.
+    let hits = worst_first(holding(&found).into_iter().cloned().collect());
+    let said = stock_found("cam.simulate", &su, &found, &hits, &[], DisplayUnits::Millimetres.into()).unwrap();
+    assert_eq!((&said["issues"][0]["kind"], &said["unchecked_whole"], &said["checked"]), (&json!("holder_hits_stock"), &json!(true), &json!(false)), "{said}");
+    assert!(said["alerts"][0].as_str().unwrap().contains("in deep") || said["alerts"][0].as_str().unwrap().contains("mm deep"), "{said}");
     // Only 8 mm deep, within the flutes: nothing holds.
     let shallow = path_of(&op, "em6", vec![mv(MoveKind::Rapid, [20.0, 15.0, 25.0], 0.0), mv(MoveKind::Linear, [20.0, 15.0, 12.0], 300.0)]);
     assert!(holding(&stock_of(&s, &su, vec![shallow])).is_empty());
