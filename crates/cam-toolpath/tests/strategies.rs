@@ -5622,7 +5622,8 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
     for (what, s, tool, geo) in [("bore", bore(true), tool(), &bores), ("thread", thread, mill, &threads)] {
         let run = |boxes: Vec<_>| {
             let tp = generate_with(&K, &setup(), &op(s.clone()), &tool, geo, None, Some(&Boxes(boxes, vec![])), Stop::NEVER).unwrap();
-            let bad: Vec<FindingKind> = tp.findings.iter().map(|f| f.kind.clone()).filter(|k| k.holds_post()).collect();
+            let bad: Vec<FindingKind> =
+                tp.findings.iter().map(|f| f.kind.clone()).filter(|k| k.holds_post() || matches!(k, FindingKind::FixtureBlocked { .. })).collect();
             (tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Arc { .. })).count(), bad)
         };
         let (open, none) = run(vec![]);
@@ -5637,7 +5638,7 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         );
         let (cut, found) = run(vec![clamp]);
         assert_eq!(cut, 0, "{what}");
-        assert!(matches!(found.as_slice(), [FindingKind::NotMade { why, .. }] if why == "Nothing cut: clamp is in the way"), "{what}: {found:?}");
+        assert!(matches!(found.as_slice(), [FindingKind::FixtureBlocked { fixture, .. }] if fixture == "clamp"), "{what}: {found:?}");
     }
     let boss = generate_with(&K, &setup(), &op(bore(false)), &tool(), &bores, None, Some(&Boxes(vec![jaw], vec![])), Stop::NEVER).unwrap();
     assert!(boss.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, .. } if fixture == "jaw")), "{:?}", boss.findings);
