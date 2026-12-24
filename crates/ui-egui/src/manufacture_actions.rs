@@ -1012,16 +1012,29 @@ pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>
     let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
-        let mut simulate_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.simulate"), "cam_simulate", has_operations, false)
-            .on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
-        crate::scenario::publish_target("cam:simulate", simulate_button.rect);
-        if let Some(why) = &pick_first {
-            simulate_button = simulate_button.on_disabled_hover_text(why.to_string());
-        }
-        if let Some(id) = setup
-            && simulate_button.clicked()
-        {
-            simulate(app, ui.ctx(), id);
+        // While a simulation is open the same button is the way out of it (George, 2026-12-24),
+        // whatever is picked by then. It is as wide either way, so Post beside it stays put.
+        let (simulate_words, exit_words) = (tr!("manufacture.output.simulate"), tr!("ui.cam.playback_close"));
+        let wide = |words: &str, icon: &str| ui_kit::icon_label_width(ui, words, Some(icon), false);
+        let width = wide(simulate_words, "cam_simulate").max(wide(exit_words, "close"));
+        if crate::manufacture_playback_view::active(ui.ctx()) {
+            let exit = ui_kit::icon_label_button_at_least(ui, exit_words, "close", true, width).on_hover_text(tr!("help.cam.playback_close"));
+            crate::scenario::publish_target("cam:simulate-exit", exit.rect);
+            if exit.clicked() {
+                crate::manufacture_playback_view::exit(ui.ctx());
+            }
+        } else {
+            let mut simulate_button = ui_kit::icon_label_button_at_least(ui, simulate_words, "cam_simulate", has_operations, width)
+                .on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
+            crate::scenario::publish_target("cam:simulate", simulate_button.rect);
+            if let Some(why) = &pick_first {
+                simulate_button = simulate_button.on_disabled_hover_text(why.to_string());
+            }
+            if let Some(id) = setup
+                && simulate_button.clicked()
+            {
+                simulate(app, ui.ctx(), id);
+            }
         }
         let mut post_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.post"), "cam_post", has_operations && !busy && !making, false);
         if let Some(why) = &pick_first {

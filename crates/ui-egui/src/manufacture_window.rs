@@ -1215,7 +1215,7 @@ fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufactur
     // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
     // setup and nothing picked, on that one. With several setups and none picked the buttons
     // still show, greyed with the reason.
-    if !setups.is_empty() || app.manufacture_actions.running.is_some() {
+    if !setups.is_empty() || app.manufacture_actions.running.is_some() || crate::manufacture_playback_view::active(ui.ctx()) {
         let target = target_setup(w, setups);
         crate::manufacture_actions::buttons(app, ui, target.as_deref());
         stock_box(ui);

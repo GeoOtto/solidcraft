@@ -380,6 +380,41 @@ fn with_several_setups_and_none_picked_the_buttons_stay_greyed_and_a_run_keeps_i
 }
 
 #[test]
+fn while_a_simulation_is_open_the_simulate_button_is_the_way_out_of_it() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let (simulate, exit) = (tr!("manufacture.output.simulate").to_string(), tr!("ui.cam.playback_close").to_string());
+    // One frame of the buttons, with `events`: the first two buttons' words and places.
+    let frame = |app: &mut SolveApp, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
+        ctx.enable_accesskit();
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), events, ..Default::default() };
+        let out = ctx.run_ui(input, |ui| super::buttons(app, ui, None));
+        let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+        let place = |r: egui::accesskit::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 as f32, r.y0 as f32), egui::pos2(r.x1 as f32, r.y1 as f32));
+        let buttons = nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button);
+        buttons.filter_map(|(_, n)| Some((n.label()?.to_string(), place(n.bounds()?)))).collect()
+    };
+    let shut = frame(&mut h.app, vec![]);
+    assert_eq!(shut[0].0, simulate, "{shut:?}");
+    crate::manufacture_playback_view::start(&ctx, "s", None);
+    // With no setup picked any more it still leads out.
+    let open = frame(&mut h.app, vec![]);
+    assert_eq!(open[0].0, exit, "{open:?}");
+    assert!(!open.iter().any(|(words, _)| *words == simulate), "{open:?}");
+    assert_eq!((open[0].1, &open[1]), (shut[0].1, &shut[1]), "nothing moves");
+    let at = open[0].1.center();
+    let press =
+        |pressed: bool| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&mut h.app, vec![egui::Event::PointerMoved(at)]);
+    frame(&mut h.app, vec![press(true)]);
+    frame(&mut h.app, vec![press(false)]);
+    assert!(!crate::manufacture_playback_view::active(&ctx));
+    assert_eq!(frame(&mut h.app, vec![]), shut);
+}
+
+#[test]
 fn simulate_issues_become_playback_marks_red_for_the_part_and_fixtures() {
     let v = json!({"issues": [
         {"operation": "op1", "kind": "gouge", "message": "Face, move 3: the tool cuts into the part", "move_index": 2},
