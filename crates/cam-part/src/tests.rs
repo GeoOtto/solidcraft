@@ -2704,7 +2704,7 @@ fn points_about_a_part_are_as_far_off_the_faces_beside_them_as_off_all_of_it() {
             let mut p = Vec3::new(dice.between(lo.x, hi.x), dice.between(lo.y, hi.y), dice.between(lo.z, hi.z));
             // On the hub's part, half of them about its corner radius.
             if name == "hub" && k % 2 == 0 {
-                let a = dice.between(0.0, 6.28);
+                let a = dice.between(0.0, std::f64::consts::TAU);
                 p = Vec3::new(a.cos(), a.sin(), 0.0) * dice.between(24.7, 25.6) + Vec3::Z * dice.between(21.7, 22.6);
             }
             let near = body.closest_to_point(&faces, &[], [p.x, p.y, p.z]).unwrap().unwrap().to;
@@ -2765,7 +2765,7 @@ fn a_face_the_file_turns_round_moves_no_point_to_the_other_side() {
         };
         let (mut said, asked) = (0, 600);
         for _ in 0..asked {
-            let a = dice.between(0.0, 6.28);
+            let a = dice.between(0.0, std::f64::consts::TAU);
             let p = Vec3::new(a.cos(), a.sin(), 0.0) * dice.between(24.5, 25.8) + Vec3::Z * dice.between(21.5, 22.8);
             let want = right.signed_distance(p).unwrap();
             if let Some(got) = facets.by_near_faces(p) {

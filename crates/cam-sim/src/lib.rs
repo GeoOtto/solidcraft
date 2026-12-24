@@ -48,8 +48,8 @@ pub mod time;
 mod tests;
 
 pub use cutter::{Cutter, Piece, SpindleRing, ToolPart};
-pub use head::{SpindleBox, SpindleLow, SpindleShape};
 pub use facet_columns::ClosedFacets;
+pub use head::{SpindleBox, SpindleLow, SpindleShape};
 pub use kinematics::{KinematicsError, MachineKinematics, RigidPose, ThreeAxis, TravelReport, check_travel};
 pub use motion::{MoveLeftOut, Pose, poses, spans_through};
 pub use obstacle::{BoxSolid, CylinderSolid, Difference, EdgeChamfer, HalfSpace, HoleCuts, Less, Obstacle, ObstacleError, Prism, RunTool, Union};
@@ -58,7 +58,7 @@ pub use playback::{Playback, PlaybackOptions, PlayedOp, PlayedPose};
 pub use process::{
     ConservativeSkin, Earlier, InProcessStock, OperationEnd, OperationRun, OperationStock, ProcessEnds, ProcessOptions, ProcessStock, SetupEnd,
     SetupNotRun, SetupRun, SetupStock, StockModel, StockView, SureHits, conservative_erosion, conservative_skin, run_ends, run_from, same_cut,
-    snapshot_growth, spindle_comes_below, sure_hits, sure_hits_closer,
+    snapshot_growth, spindle_comes_below, spindle_comes_down_to, sure_hits, sure_hits_closer,
 };
 pub use sim::{
     EventKind, PartCheckOptions, PartReport, SimEvent, SimOptions, SimReport, check_part, check_part_cancellable, check_part_on_cores,
