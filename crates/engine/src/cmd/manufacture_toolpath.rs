@@ -1765,7 +1765,8 @@ fn made_toolpath(
     let axis = tool_axis(&wcs, &toolpath);
     let findings = Arc::new(placed_findings(&wcs, &toolpath));
     let stats = stats_of(&toolpath);
-    let toolpath = Arc::new(toolpath);
+    // With no hand edits it is the strategy's own: held once, not twice.
+    let toolpath = if toolpath == *raw { raw.clone() } else { Arc::new(toolpath) };
     let bodies = match bodies_read {
         Some(b) => b,
         None => {
@@ -2273,6 +2274,7 @@ impl GenerateJob {
     /// set, and tells `progress` when each operation is done (its index in
     /// [`Self::operations`], and 1.0). `progress` is called from several threads at once.
     pub fn run(self, stop: &AtomicBool, progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
+        let _easy = super::manufacture_memory::watch();
         let made = make_all(&self.session, &self.state, &self.operations, Flags::All(stop), progress);
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
@@ -2282,6 +2284,7 @@ impl GenerateJob {
     /// deleted or changed while it is being made is stopped alone, the others go on. An index
     /// past `stops` is never stopped.
     pub fn run_each(self, stops: &[AtomicBool], progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
+        let _easy = super::manufacture_memory::watch();
         let made = make_all(&self.session, &self.state, &self.operations, Flags::Each(stops), progress);
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
@@ -2477,6 +2480,19 @@ pub fn adopt_draft(s: &Session, op_id: &str) -> bool {
     kept.retain(|o| !(o.session == s.uid && o.operation == op_id && o.key == key && o.edits == edits));
     kept.push(e);
     true
+}
+
+/// Lets go of what is kept only to be quicker next time: the toolpaths open forms tried and moved
+/// on from (each form's newest stays). Any of it is made again when it is wanted. For a computer
+/// nearly out of memory; `only`: that session's.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn let_go_of_kept(only: Option<u64>) {
+    let theirs = |session: u64| only.is_some_and(|o| o != session);
+    let mut kept = store();
+    let newest: Vec<bool> =
+        kept.iter().enumerate().map(|(i, e)| !kept.iter().skip(i + 1).any(|o| o.session == e.session && o.operation == e.operation)).collect();
+    let mut at = newest.into_iter();
+    kept.retain(|e| at.next().unwrap_or(true) || !e.draft || theirs(e.session));
 }
 
 /// The toolpath made for an open form's `draft` in `setup`, while it still matches the form and

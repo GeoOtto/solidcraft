@@ -121,12 +121,55 @@ pub(crate) fn spawn(
                 // drawing flat out the whole time a toolpath was made.
                 worker_ctx.request_repaint_after(PROGRESS_REPAINT);
             };
+            // Counted from now, a wait for memory too.
+            progress(0, 0.0);
+            let _turn = Turn::take(&worker_each);
             let done = job.run_each(&worker_each, &progress);
             let _ = tx.send(done);
             worker_ctx.request_repaint();
         })
         .ok()?;
     Some(Generating { params, operations, stop, each, started_as, looked_at: Some(app.session.doc_revision()), at, done: rx })
+}
+
+/// The workers making toolpaths now, each by its operations' stops.
+#[cfg(not(target_arch = "wasm32"))]
+static WORKING: Mutex<Vec<Arc<Vec<AtomicBool>>>> = Mutex::new(Vec::new());
+
+/// A worker's place among [`WORKING`], until dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct Turn(Arc<Vec<AtomicBool>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn all_stopped(flags: &[AtomicBool]) -> bool {
+    flags.iter().all(|f| f.load(Ordering::Relaxed))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Turn {
+    /// Joins the workers; with memory short, only once those stopped before it have let go of
+    /// theirs (a value changed in an open form, 2026-12-23: two 3D toolpaths' memory at once).
+    fn take(mine: &Arc<Vec<AtomicBool>>) -> Self {
+        while !all_stopped(mine)
+            && WORKING.lock().is_ok_and(|w| w.iter().any(|o| all_stopped(o)))
+            && solidcraft_engine::cmd::manufacture_memory::low()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if let Ok(mut w) = WORKING.lock() {
+            w.push(mine.clone());
+        }
+        Turn(mine.clone())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Ok(mut w) = WORKING.lock() {
+            w.retain(|o| !Arc::ptr_eq(o, &self.0));
+        }
+    }
 }
 
 /// Takes up a finished generate: what it was asked with, the command's answer, and the
@@ -319,6 +362,11 @@ pub(crate) fn progress_text(now: &Now<'_>, name: impl Fn(&str) -> String) -> Str
     }
 }
 
+/// `line`, saying so while the computer is low on memory and the work goes slower for it.
+pub(crate) fn with_memory(line: String, slowed: bool) -> String {
+    if slowed { format!("{line} · {}", tr!("ui.cam.generating_low_memory")) } else { line }
+}
+
 /// A fraction as a whole percentage, for the progress text.
 pub(crate) fn percent(f: f64) -> String {
     format!("{:.0}", (f.clamp(0.0, 1.0) * 100.0).floor())
@@ -378,6 +426,14 @@ mod tests {
     /// A `cam.operation.generate` sent over the control channel runs on a copy beside the window
     /// (P-4142: one tilted rest roughing held the window 37 minutes and could not be cancelled);
     /// what it made is the window's, and a Cancel stops it before anything more is made.
+    /// The line says why it is slower, while it is.
+    #[test]
+    fn the_generating_line_says_when_it_is_slower_for_want_of_memory() {
+        let _h = Harness::new();
+        assert_eq!(with_memory("Generating: 9%".into(), false), "Generating: 9%");
+        assert_eq!(with_memory("Generating: 9%".into(), true), "Generating: 9% · slower, this PC is low on memory");
+    }
+
     #[test]
     fn a_control_generate_runs_beside_the_window_and_a_cancel_stops_it() {
         let mut h = Harness::new();

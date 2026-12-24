@@ -39,7 +39,29 @@ thread_local! {
 /// How many threads a call made now, on this thread, would use at most.
 #[must_use]
 pub fn threads() -> usize {
-    LIMIT.with(Cell::get).map_or_else(machine, |n| n.max(1))
+    LIMIT.with(Cell::get).map_or_else(machine, |n| n.max(1)).min(at_most())
+}
+
+/// The most threads any call in this process may use now ([`hold_to`]).
+static AT_MOST: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+fn at_most() -> usize {
+    AT_MOST.load(Ordering::Relaxed).max(1)
+}
+
+/// Holds every call in this process, those already running too, to `n` threads (at least one)
+/// until told otherwise; `usize::MAX` lets them go. For a computer nearly out of memory: each
+/// piece in hand holds its own, so fewer at once hold less, and the answer is the same. A call
+/// already running lets a thread go once its piece is done; one of [`map_chunks_mut`] goes on as it
+/// started.
+pub fn hold_to(n: usize) {
+    AT_MOST.store(n, Ordering::Relaxed);
+}
+
+/// Whether one of the `running` threads of a call should end now, taking no more pieces
+/// ([`hold_to`]); it is counted out when so. The last one never is.
+fn lets_go(running: &AtomicUsize) -> bool {
+    running.try_update(Ordering::Relaxed, Ordering::Relaxed, |r| (r > at_most()).then(|| r - 1)).is_ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -130,9 +152,12 @@ pub fn try_map_watched<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R
         }
         done.push((i, r));
     };
+    let running = AtomicUsize::new(threads);
     let work = || {
         let mut done = Vec::new();
-        while let Some(i) = take() {
+        while !lets_go(&running)
+            && let Some(i) = take()
+        {
             one(i, &mut done);
         }
         done
@@ -187,9 +212,10 @@ pub fn try_map_polled<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R,
     }
     let next = AtomicUsize::new(0);
     let failed = AtomicUsize::new(usize::MAX);
+    let running = AtomicUsize::new(threads);
     let work = || {
         let mut done = Vec::new();
-        loop {
+        while !lets_go(&running) {
             let i = next.fetch_add(1, Ordering::Relaxed);
             if i >= n || i > failed.load(Ordering::Relaxed) {
                 break;
@@ -210,7 +236,14 @@ pub fn try_map_polled<R: Send, E: Send>(n: usize, f: impl Fn(usize) -> Result<R,
     }
     let mut out = Vec::with_capacity(n);
     for (i, s) in slots.into_iter().enumerate() {
-        out.push(s.unwrap_or_else(|| f(i))?);
+        out.push(match s {
+            Some(r) => r,
+            // No thread took it: fewer started than were asked for, and those were let go.
+            None => {
+                poll();
+                f(i)
+            }
+        }?);
     }
     Ok(out)
 }
@@ -329,6 +362,36 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
 
+    /// For the tests that hold every call in the process, and those that count its threads.
+    static HOLDING: Mutex<()> = Mutex::new(());
+
+    /// Held to one thread part way, a call gives the same answer and stops running pieces side
+    /// by side.
+    #[test]
+    fn a_call_held_to_fewer_threads_gives_the_same_answer() {
+        let _alone = HOLDING.lock().unwrap();
+        let (now, late) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let f = |i: usize| {
+            let beside = now.fetch_add(1, Ordering::SeqCst);
+            if i == 4 {
+                hold_to(1);
+            }
+            // Well past the pieces that were in hand when the hold came.
+            if i >= 40 {
+                late.fetch_max(beside, Ordering::SeqCst);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            now.fetch_sub(1, Ordering::SeqCst);
+            i * 3
+        };
+        let out = with_threads(4, || map(80, f));
+        let held = threads();
+        hold_to(usize::MAX);
+        assert_eq!(out, (0..80).map(|i| i * 3).collect::<Vec<_>>());
+        assert_eq!(held, 1);
+        assert_eq!(late.load(Ordering::SeqCst), 0, "one piece at a time");
+    }
+
     #[test]
     fn a_polled_map_gives_the_same_answer_and_its_poll_is_heard_while_an_item_runs() {
         let one = with_threads(1, || map(300, |i| i * 3));
@@ -441,6 +504,7 @@ mod tests {
 
     #[test]
     fn a_piece_that_calls_in_again_stays_on_its_thread() {
+        let _alone = HOLDING.lock().unwrap();
         let inner = with_threads(4, || map(4, |_| threads()));
         assert_eq!(inner, vec![1; 4]);
         // and the caller's limit is back afterwards

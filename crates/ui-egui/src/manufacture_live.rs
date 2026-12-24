@@ -50,7 +50,8 @@ impl Live {
     pub(crate) fn status(&self) -> Option<(String, bool)> {
         if let Some(job) = &self.job {
             let percent = crate::manufacture_generate::percent(job.work.now().fraction);
-            return Some((tr!("ui.cam.generating_draft", percent = &percent).to_string(), false));
+            let line = tr!("ui.cam.generating_draft", percent = &percent).to_string();
+            return Some((crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed()), false));
         }
         let (seen, why) = self.failed.as_ref()?;
         (self.seen.as_ref().map(|s| &s.0) == Some(seen)).then(|| (tr!("ui.cam.draft_not_generated", why = why).to_string(), true))
