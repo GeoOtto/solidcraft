@@ -151,12 +151,15 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
             .map(|z| {
                 z.candidates
                     .iter()
-                    .map(|c| PrintSizeListed {
-                        what: c.what.clone(),
-                        model_mm: c.size,
-                        how: model.as_ref().and_then(|st| super::print_measure::how(st, c)).map(str::to_owned),
-                        also: model.as_ref().and_then(|st| super::print_measure::also_fits(st, c, z)),
-                        faces: c.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
+                    .map(|c| {
+                        let (how, also) = model.as_ref().map(|st| super::print_measure::ways(st, c, z)).unwrap_or_default();
+                        PrintSizeListed {
+                            what: c.what.clone(),
+                            model_mm: c.size,
+                            how: how.map(str::to_owned),
+                            also,
+                            faces: c.faces.iter().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }).collect(),
+                        }
                     })
                     .collect()
             })
