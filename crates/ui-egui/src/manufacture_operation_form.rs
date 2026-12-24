@@ -3159,8 +3159,9 @@ fn keep_saved(saved: &Value, now: &mut Value) {
 }
 
 /// The height references saved with `[top, bottom, clearance, retract]`: which of the last three
-/// `follows`: the bottom each bored hole's own, the others what stands highest, and the levels `base` was saved with where its number wasn't
-/// changed on the form. `None` when there is neither: plain heights.
+/// `follows` (the bottom: each bored hole's own; the others: what stands highest), and the levels
+/// `base` was saved with where its number wasn't changed on the form. `None` when there is
+/// neither: plain heights.
 fn height_refs(base: &Passes, now: [f64; 4], follows: [bool; 3]) -> Option<Box<HeightRefs>> {
     let was = [base.top, base.bottom, base.clearance_height, base.retract_height];
     let refs = base.height_refs.as_deref();
