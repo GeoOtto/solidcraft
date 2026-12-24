@@ -209,8 +209,9 @@ impl SpeedLinks {
     }
 }
 
-fn number(text: &str) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+/// The number a speed box holds, worked out like any other box (`.002*2`).
+fn number(doc: &Document, text: &str) -> Option<f64> {
+    length_input::eval(doc, text, ValueKind::Unitless).ok().filter(|v| v.is_finite() && *v > 0.0)
 }
 
 fn linked(form: &OperationForm, doc: &Document, size: ToolSize) -> Linked {
@@ -235,9 +236,11 @@ pub(crate) fn link_speeds(doc: &Document, form: &mut OperationForm) {
     }
     if let Some(load) = form.links.held
         && form.links.chip_for.as_ref().is_some_and(|(rpm, ..)| *rpm != form.spindle_rpm)
-        && let Some(feed) = feed_for(load, form.typed_rpm(doc), size)
     {
-        form.put_feed(doc, feed);
+        // With no speed yet the typed chip load waits for one.
+        if let Some(feed) = feed_for(load, form.typed_rpm(doc), size) {
+            form.put_feed(doc, feed);
+        }
         form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
     }
     let v = linked(form, doc, size);
@@ -249,9 +252,16 @@ pub(crate) fn link_speeds(doc: &Document, form: &mut OperationForm) {
     let chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
     if form.links.chip_for != chip_for {
         let load = if size.per_rev { v.feed_per_rev } else { v.feed_per_tooth };
-        form.links.chip = load.map(|l| trim_number(((l / len) * 1e4).round() / 1e4)).unwrap_or_default();
+        form.links.chip = load.map(|l| shown_chip(l / len)).unwrap_or_default();
         form.links.chip_for = chip_for;
     }
+}
+
+/// A chip load as its box shows it: four places, five under a thousandth, where the fourth alone
+/// would be a tenth of it or more.
+fn shown_chip(load: f64) -> String {
+    let places = if load < 0.001 { 1e5 } else { 1e4 };
+    trim_number((load * places).round() / places)
 }
 
 /// The feed (mm/min) that takes `load` (mm a tooth, or a turn) at `rpm`.
@@ -264,7 +274,7 @@ fn feed_for(load: f64, rpm: Option<f64>, size: ToolSize) -> Option<f64> {
 /// The surface speed box was typed in: the speed follows it.
 fn take_surface(doc: &Document, form: &mut OperationForm, size: ToolSize) {
     let (_, surf) = SpeedLinks::scales(doc);
-    let Some(speed) = number(&form.links.surface) else { return };
+    let Some(speed) = number(doc, &form.links.surface) else { return };
     let v = relink(Linked { surface_speed: Some(speed * surf), ..Linked::default() }, Edited::SurfaceSpeed, size.diameter, size.flutes);
     if let Some(rpm) = v.rpm {
         form.put_speed(doc, SpeedBox::Rpm, rpm);
@@ -276,12 +286,12 @@ fn take_surface(doc: &Document, form: &mut OperationForm, size: ToolSize) {
 /// The chip load box was typed in: the feed follows it.
 fn take_chip(doc: &Document, form: &mut OperationForm, size: ToolSize) {
     let (len, _) = SpeedLinks::scales(doc);
-    let Some(load) = number(&form.links.chip).map(|v| v * len) else { return };
+    let Some(load) = number(doc, &form.links.chip).map(|v| v * len) else { return };
     if let Some(feed) = feed_for(load, form.typed_rpm(doc), size) {
         form.put_feed(doc, feed);
-        form.links.held = Some(load);
-        form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
     }
+    form.links.held = Some(load);
+    form.links.chip_for = Some((form.spindle_rpm.clone(), form.feed_text().to_string(), size));
 }
 
 /// The surface speed box: SFM, or m/min in a metric design.
@@ -360,16 +370,23 @@ pub(crate) fn follows(doc: &Document, form: &OperationForm) -> String {
 
 /// The closed More fold's line: the settings most often looked for in it, with their values.
 pub(crate) fn more_line(form: &OperationForm) -> String {
-    if !form.strategy.has_passes() {
-        return String::new();
+    let mut rows = Vec::new();
+    let compensations = compensation_names(form.strategy);
+    if compensations.len() > 1
+        && let Some(name) = compensations.get(form.compensation)
+    {
+        rows.push((tr!("ui.cam_op_compensation"), *name));
     }
-    let ramp = if form.ramp { form.ramp_angle.trim() } else { tr!("ui.cam_op_shop_off") };
-    page::more_line(&[
-        (tr!("ui.cam_op_lead_radius"), form.lead_radius.trim()),
-        (tr!("ui.cam_op_ramp"), ramp),
-        (tr!("ui.cam_op_retract"), form.retract.trim()),
-        (tr!("ui.cam_op_clearance"), form.clearance.trim()),
-    ])
+    if form.strategy.has_passes() {
+        let ramp = if form.ramp { form.ramp_angle.trim() } else { tr!("ui.cam_op_shop_off") };
+        rows.extend([
+            (tr!("ui.cam_op_lead_radius"), form.lead_radius.trim()),
+            (tr!("ui.cam_op_ramp"), ramp),
+            (tr!("ui.cam_op_retract"), form.retract.trim()),
+            (tr!("ui.cam_op_clearance"), form.clearance.trim()),
+        ]);
+    }
+    page::more_line(&rows)
 }
 
 #[cfg(test)]

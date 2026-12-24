@@ -84,6 +84,51 @@ fn surface_speed_and_chip_load_follow_the_speed_and_feed_and_set_them_when_typed
 }
 
 #[test]
+fn a_chip_load_is_worked_out_waits_for_its_speed_and_shows_small_ones_in_full() {
+    let (mut app, setup) = job();
+    let mut f = form(&mut app, &setup, StrategyChoice::Face, "em");
+    let doc = &app.session.doc;
+    let size = tool_size(doc, &f).expect("a sized tool");
+    f.spindle_rpm = "5000".into();
+    f.set_feed_text("60".into());
+    link_speeds(doc, &mut f);
+    f.links.chip = ".002*2".into();
+    take_chip(doc, &mut f, size);
+    near(f.feed_text(), 60.0, 0.01);
+    f.links.chip = ".001*2".into();
+    take_chip(doc, &mut f, size);
+    near(f.feed_text(), 30.0, 0.01);
+
+    // Typed before there is a speed: kept, and the feed comes with the speed.
+    f.spindle_rpm.clear();
+    link_speeds(doc, &mut f);
+    f.links.chip = ".003".into();
+    take_chip(doc, &mut f, size);
+    link_speeds(doc, &mut f);
+    assert_eq!(f.links.chip, ".003");
+    f.spindle_rpm = "4000".into();
+    link_speeds(doc, &mut f);
+    assert_eq!(f.links.chip, ".003");
+    near(f.feed_text(), 36.0, 0.01);
+
+    // .00045 a tooth is not .0005.
+    f.set_feed_text("5.4".into());
+    link_speeds(doc, &mut f);
+    near(&f.links.chip, 0.00045, 1e-9);
+}
+
+#[test]
+fn the_closed_folds_line_names_the_cutter_comp() {
+    let (mut app, setup) = job();
+    let mut f = form(&mut app, &setup, StrategyChoice::Contour, "em");
+    assert!(more_line(&f).starts_with(&format!("{} {}", tr!("ui.cam_op_compensation"), tr!("ui.cam_op_compensation_computer"))));
+    f.compensation = 1;
+    assert!(more_line(&f).contains(tr!("ui.cam_op_compensation_wear")));
+    let face = form(&mut app, &setup, StrategyChoice::Face, "em");
+    assert!(!more_line(&face).contains(tr!("ui.cam_op_compensation")));
+}
+
+#[test]
 fn a_drills_chip_load_is_a_turn_and_sets_the_feed_down_the_hole() {
     let (mut app, setup) = job();
     let mut f = form(&mut app, &setup, StrategyChoice::Drill, "dr");

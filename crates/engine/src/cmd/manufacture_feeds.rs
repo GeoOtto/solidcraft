@@ -374,6 +374,19 @@ fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1e-6)
 }
 
+/// `fresh`, or `was` where the two are one value shown and read back: the call's own number stays, so
+/// what is saved is, to the last digit, what the form's toolpath was made from. Another last digit
+/// would have that toolpath made all over again.
+fn settled(was: f64, fresh: f64) -> f64 {
+    if same(was, fresh) { was } else { fresh }
+}
+
+/// Whether two lengths are one value shown and read back: a box shows an inch to six places.
+fn same_length(a: f64, b: f64) -> bool {
+    const HALF_THE_LAST_PLACE: f64 = 0.51e-6 * 25.4;
+    (a - b).abs() <= HALF_THE_LAST_PLACE || same(a, b)
+}
+
 fn words(text: &str) -> String {
     text.chars().take(mfg::MAX_FEED_WORDS).collect()
 }
@@ -425,22 +438,22 @@ pub(super) fn fill(op: &mut Operation, fields: &[FeedField], keep_coolant: bool,
                 (FeedField::PlungeFeed, &mut op.plunge_feed, plunge * turns),
             ] {
                 if asked(field) {
-                    *at = v;
+                    *at = settled(*at, v);
                     put(&mut op.feeds_filled, field, FeedFrom::ToolPreset { name: p.name.clone() });
                 }
             }
         } else {
             if asked(FeedField::SpindleRpm) {
-                op.spindle_rpm = s.spindle_rpm.value;
+                op.spindle_rpm = settled(op.spindle_rpm, s.spindle_rpm.value);
                 put(&mut op.feeds_filled, FeedField::SpindleRpm, s.spindle_rpm.from.clone());
             }
             if asked(FeedField::CuttingFeed) {
-                op.cutting_feed = op.spindle_rpm * s.feed_per_rev;
+                op.cutting_feed = settled(op.cutting_feed, op.spindle_rpm * s.feed_per_rev);
                 put(&mut op.feeds_filled, FeedField::CuttingFeed, s.cutting_feed.from.clone());
             }
             if asked(FeedField::PlungeFeed) {
                 let share = if s.cutting_feed.value > 0.0 { s.plunge_feed.value / s.cutting_feed.value } else { 1.0 };
-                op.plunge_feed = op.cutting_feed * share;
+                op.plunge_feed = settled(op.plunge_feed, op.cutting_feed * share);
                 put(&mut op.feeds_filled, FeedField::PlungeFeed, s.plunge_feed.from.clone());
             }
         }
@@ -450,7 +463,9 @@ pub(super) fn fill(op: &mut Operation, fields: &[FeedField], keep_coolant: bool,
             continue;
         }
         op.feeds_filled.retain(|x| x.field != field);
-        if let Some(Given { from, .. }) = given.as_ref().filter(|g| set_step(&mut op.kind, field, g.value)) {
+        let was = step(&op.kind, field);
+        let there = |g: &Given| was.is_some_and(|was| same_length(was, g.value));
+        if let Some(Given { from, .. }) = given.as_ref().filter(|g| there(g) || set_step(&mut op.kind, field, g.value)) {
             put(&mut op.feeds_filled, field, from.clone());
         }
     }

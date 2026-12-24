@@ -2613,6 +2613,8 @@ impl OperationForm {
             .filter(|f| match f {
                 ShopField::CuttingFeed => rpm && cutting,
                 ShopField::PlungeFeed => rpm && cutting && ours(*f),
+                // A bore drops by its pitch and shows no stepdown: nothing was cut with the table's.
+                ShopField::Stepdown => self.strategy != StrategyChoice::Bore && ours(*f),
                 f => ours(*f),
             })
             .map(ShopField::key)
@@ -4671,7 +4673,7 @@ pub(crate) fn tip<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::
 
 /// The names of the compensations `strategy` offers, in the list's order; Computer alone (or
 /// none) where there is nothing to choose.
-fn compensation_names(strategy: StrategyChoice) -> Vec<&'static str> {
+pub(crate) fn compensation_names(strategy: StrategyChoice) -> Vec<&'static str> {
     let names = [
         tr!("ui.cam_op_compensation_computer"),
         tr!("ui.cam_op_compensation_wear"),
@@ -4823,17 +4825,11 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         ui.ctx().data_mut(|d| d.insert_persisted(id, true));
         form.more_opened = true;
     }
-    // Its row waits in the fold, so a choice other than Computer is said here.
+    // Its row waits in the fold, whose closed line names the choice.
     let compensations = compensation_names(form.strategy);
     if compensations.len() > 1 {
         form.compensation = form.compensation.min(compensations.len() - 1);
     }
-    if form.compensation > 0
-        && let Some(name) = compensations.get(form.compensation)
-    {
-        ui_kit::status_line(ui, &format!("{}: {name}", tr!("ui.cam_op_compensation")), ui_kit::StatusTone::Dim);
-    }
-
     let more = ui_kit::section(ui, "cam_op_more", tr!("ui.cam_op_more"), false, |ui| {
         if !orientation_here && let Some(p) = orientation_rows(ui, form) {
             press = p;
