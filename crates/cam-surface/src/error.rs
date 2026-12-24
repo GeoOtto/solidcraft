@@ -13,6 +13,11 @@ pub enum SurfaceError {
     /// order): the tool could not be kept out of it, so nothing is made.
     #[error("face {face} of the part can't be read or bounded for 3D milling")]
     Face { face: usize },
+    /// The last check on a finished toolpath found a move it could not prove: into a surface (an
+    /// avoided one included, with its clearance) or a cutting move outside the boundary. Nothing
+    /// is handed on; this is a fault in the strategy, never a toolpath to run.
+    #[error("the toolpath failed its last check at ({x:.3}, {y:.3}, {z:.3}): {why}")]
+    Unsafe { x: f64, y: f64, z: f64, why: &'static str },
     /// Stopped on request ([`crate::Stop`]).
     #[error("stopped")]
     Cancelled,
