@@ -516,11 +516,13 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
             for ((points, diameter), one) in sets.iter().zip(&gone) {
                 if sets.len() > 1 && scratch.execute("face.delete", &json!({"faces": points, "body": body})).is_ok() {
                     filled.push(*diameter);
-                } else if whole(one)
-                    && wider(&one.faces).iter().any(|w| scratch.execute("face.delete", &json!({"faces": at(w), "body": body})).is_ok())
+                } else if let Some(all) = whole(one)
+                    .then(|| wider(&one.faces).into_iter().find(|w| scratch.execute("face.delete", &json!({"faces": at(w), "body": body})).is_ok()))
+                    .flatten()
                 {
                     filled.push(*diameter);
-                    push_once(&mut left, "a hole or notch that opens into it was closed with it: look it over");
+                    let along = all.iter().filter(|f| !one.faces.contains(f)).filter_map(|f| hole_wall(&st, b, *f)).map(|(.., radius)| 2.0 * radius);
+                    push_once(&mut left, &closed_along(&units, along.collect()));
                 } else if (whole(one) || r.just_these)
                     && scratch.execute("face.delete", &json!({"faces": points, "body": body, "grow": true})).is_ok()
                 {
@@ -548,6 +550,18 @@ fn fill_holes(s: &mut Session, p: &Value) -> Result<Value> {
     let out = folder(&mut scratch, &before, &name, left, CMD)?;
     accept(s, scratch)?;
     reply(CMD, out)
+}
+
+/// Says what else went with a hole that could not be closed alone: the holes' sizes, largest first.
+fn closed_along(units: &str, mut holes: Vec<f64>) -> String {
+    holes.sort_by(|a, b| b.total_cmp(a));
+    holes.dedup_by(|a, b| (*a - *b).abs() <= 2.0 * SAME_SIZE);
+    let sizes: Vec<String> = holes.iter().map(|d| words(units, *d)).collect();
+    match sizes.as_slice() {
+        [] => "a notch that opens into it was closed with it: look it over".to_string(),
+        [one] => format!("a {one} hole that opens into it was closed with it: look it over"),
+        many => format!("what opens into it was closed with it, holes of {}: look it over", many.join(", ")),
+    }
 }
 
 fn fill_name(units: &str, filled: &[Option<f64>], plugged: &[f64]) -> String {

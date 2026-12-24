@@ -426,7 +426,7 @@ fn a_bore_closes_with_the_hole_that_opens_into_it() {
     let bore = face(&s, &copy, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 12.0).abs() < 1e-6));
     let done = run(&mut s, "cam.stock.fill_holes", json!({"faces": [bore]}));
     assert!((volume(&s, &copy) * IN * IN * IN - 80.0 * 60.0 * 40.0).abs() < 1e-3, "{} {done}", volume(&s, &copy));
-    assert!(done["notes"][0].as_str().unwrap().contains("closed with it"), "{done}");
+    assert!(done["notes"][0].as_str().unwrap().starts_with("a 6 mm hole that opens into it was closed with it"), "{done}");
 }
 
 /// A pocket with many small pockets in its floor is one feature; a casting's ribs, whose rounds link
