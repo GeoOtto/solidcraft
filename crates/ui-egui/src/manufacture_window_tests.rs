@@ -1000,6 +1000,62 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
     assert!(seen > 3, "the change was made and checked again: {seen}");
 }
 
+/// A toolpath's own warnings are counted in its row, so a Generate that ends with some moves
+/// nothing (Vera, 2026-12-24); why a toolpath cuts nothing is said under its row, and keeps its
+/// place while it is made again.
+#[test]
+fn a_generate_that_ends_with_warnings_moves_no_row() {
+    let mut h = two_faces();
+    let operations = &h.app.session.doc.manufacture.setups[0].operations;
+    let (first, second) = (operations[0].id.clone(), operations[1].id.clone());
+    let at = |h: &mut Harness, id: String| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        crate::scenario::handle_at(&id).map(|p| p.y)
+    };
+    let row = at(&mut h, format!("cam:{second}")).unwrap();
+    let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
+    let quiet = |h: &Harness| all_made(h) && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none());
+    // Its bottom on a face the part does not have: made at the height it had, and said.
+    let setups = &mut std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups;
+    let kind = &mut setups[0].operations[0].kind;
+    let mut edited = serde_json::to_value(&*kind).unwrap();
+    let at_height = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    edited["passes"]["height_refs"] = json!({"top": at_height(21.0), "bottom": {"from": {"kind": "face", "face": "Part::gone"}, "offset": 0.0},
+        "clearance": at_height(35.0), "retract": at_height(25.0)});
+    *kind = serde_json::from_value(edited).unwrap();
+    wait_for(&mut h, "the toolpaths", &quiet);
+    let count = at(&mut h, format!("cam:warnings:{first}")).expect("its warnings are counted");
+    let own = at(&mut h, format!("cam:{first}")).unwrap();
+    assert!((count - own).abs() < 1.0, "in the toolpath's own row: {count}, {own}");
+    assert_eq!(at(&mut h, format!("cam:{second}")), Some(row), "nothing moved");
+
+    // One that cuts nothing says why under its row, also while it is made again: its stepover is
+    // wider than the tool.
+    let to = |h: &mut Harness, stepover: f64| {
+        let passes = json!({"top": 21.0, "bottom": 20.5, "stepdown": 0.5, "stepover": stepover, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+        h.app.run("cam.operation.update", json!({"operation": first, "kind": kind})).unwrap();
+    };
+    to(&mut h, 15.0);
+    wait_for(&mut h, "the empty toolpath", &quiet);
+    let under = at(&mut h, format!("cam:{second}")).unwrap();
+    assert!(under > row, "why it cuts nothing is under it: {under}, {row}");
+    to(&mut h, 16.0);
+    assert!(!all_made(&h));
+    for _ in 0..200 {
+        assert_eq!(at(&mut h, format!("cam:{second}")), Some(under));
+        if quiet(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    to(&mut h, 7.0);
+    wait_for(&mut h, "the toolpath again", &quiet);
+    assert_eq!(at(&mut h, format!("cam:{second}")), Some(row), "it cuts again, and the line is gone");
+}
+
 /// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
 #[test]
 fn the_offset_on_the_machine_row_sends_mm_only_when_changed_and_blank_clears_it() {
