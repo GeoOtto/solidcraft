@@ -359,6 +359,10 @@ struct LevelOut {
     missed: Option<[f64; 3]>,
     /// Where the shank or holder would meet stock the levels above left, so this one went less far.
     held_off: Option<HeldOff>,
+    /// Where the tool's center really went, for the stock it leaves standing: `area` less what the
+    /// fixtures keep the passes off (the step-up levels must not take that for uncut). `None`: not
+    /// known, so all of it stands.
+    went: Option<Vec<Region2>>,
 }
 
 /// Stock left at a level because the shank or holder would meet stock standing above it.
@@ -368,11 +372,21 @@ struct HeldOff {
     at: [f64; 3],
     /// How long the tool must be below its holder to cut it (mm).
     needs: f64,
+    /// Which part of the tool is in the way.
+    part: solidcraft_cam_surface::Part,
 }
 
 /// The red line where the holder would meet stock still standing.
 pub const HOLDER_STOCK_LEFT: &str =
     "The holder would hit stock still standing, so some stock is left from height {} down. At least {} of tool below the holder clears that stock";
+
+/// The same where the shank, wider than the cutter, meets it first: more tool below the holder does
+/// not help there.
+pub const SHANK_STOCK_LEFT: &str = "The shank, wider than the cutter, would hit stock still standing, so some stock is left from height {} down. A neck no wider than the cutter for at least {} clears that stock";
+
+/// Said once where the holder is kept off standing stock and the passes leave ridges on the floor.
+pub const HOLDER_OVER_RIDGES_NOTE: &str =
+    "The holder is kept clear of the stock left standing, but not of the ridges up to {} high the passes leave on a floor";
 
 /// Said where what the holder meets could not be worked out.
 pub const HOLDER_NOT_CHECKED: &str = "The holder could not be checked against the stock still standing from height {} down: watch for it in Simulate";
@@ -388,6 +402,15 @@ struct Standing {
     /// What a band and the ones above it keep a wide part off, by band, part and the height its low
     /// end is at where the cutter's rounded corner matters there.
     grown: std::sync::Mutex<std::collections::HashMap<(usize, usize, Option<u64>), std::sync::Arc<Vec<Region2>>>>,
+}
+
+/// Where one wide part of the tool keeps the tool's center off, at a height.
+enum PartOff {
+    /// It stays over all that stands.
+    Clear,
+    Off(std::sync::Arc<Vec<Region2>>),
+    /// Could not be worked out.
+    Unknown,
 }
 
 /// The heights one level cut, and what stands in them and above.
@@ -501,6 +524,14 @@ pub struct Outside<'a> {
     /// side only where the region itself reaches the air.
     pub past_boundary: bool,
 }
+
+/// How far beside what a rest level cuts the open air is joined to it, in cutter radii: room to
+/// come down and to end a pass in. (At 2 the passes over a round blank's corners ended short and left
+/// strips for a second lap.)
+const AIR_BESIDE: f64 = 2.5;
+
+/// Why the fixtures are named as not checked at a level.
+const FIXTURES_NOT_KEPT_OFF: &str = "the tool could not be kept out of the fixtures at this height: watch for it in Simulate";
 
 /// The name the red warning gives when no fixture was checked.
 pub const NO_WORKHOLDING: &str = "workholding";
@@ -644,8 +675,8 @@ fn rough_with<K: Regions + Sync>(
         standing: &standing,
     };
     let wide = job.wide();
-    job.stands_over_top()?;
     let lowest = zs.iter().copied().fold(f64::INFINITY, f64::min);
+    job.stands_over_top(zs.first().copied().unwrap_or(s.top))?;
     let mut held_off: Vec<HeldOff> = Vec::new();
     // Rest roughing worked out at once: whether each level has anything to cut, read with its
     // band up to the level above (as it is when every level above is done), so the guess about
@@ -761,7 +792,7 @@ fn rough_with<K: Regions + Sync>(
         // Where the holder reaches down past stock a level not kept yet is to cut, what stands there
         // is not known: those levels wait for it.
         let known_from = k0.checked_sub(1).and_then(|i| zs.get(i)).copied().unwrap_or(s.top);
-        let ready = |z: f64| wide.first().is_none_or(|(lift, _)| known_from <= z + lift);
+        let ready = |z: f64| wide.first().is_none_or(|(lift, ..)| known_from <= z + lift);
         let end = (k0 + 1..zs.len()).find(|&j| zs.get(j).is_none_or(|&z| !ready(z))).unwrap_or(zs.len());
         let real = (from, done_at);
         // With each rest level's answer known ahead, the guess walks down them from what is
@@ -878,10 +909,18 @@ fn rough_with<K: Regions + Sync>(
     if fine.is_some() || !flats.is_empty() {
         job.step_up(&zs, &areas, &floors, fine.unwrap_or(f64::INFINITY), &flats, &mut out, &mut held_off, surface_stop, spread)?;
     }
-    if let Some(first) = held_off.iter().copied().max_by(|a, b| a.at[2].total_cmp(&b.at[2])) {
-        let needs = held_off.iter().map(|h| h.needs).fold(0.0, f64::max);
-        let kind = FindingKind::LeftUncut { why: HOLDER_STOCK_LEFT.to_string(), lengths: vec![first.at[2], needs] };
-        out.findings.push(Finding { at: first.at, kind });
+    for (part, why) in [(solidcraft_cam_surface::Part::Holder, HOLDER_STOCK_LEFT), (solidcraft_cam_surface::Part::Shank, SHANK_STOCK_LEFT)] {
+        let of_it = || held_off.iter().filter(|h| h.part == part);
+        if let Some(first) = of_it().max_by(|a, b| a.at[2].total_cmp(&b.at[2])) {
+            let needs = of_it().map(|h| h.needs).fold(0.0, f64::max);
+            let kind = FindingKind::LeftUncut { why: why.to_string(), lengths: vec![first.at[2], needs] };
+            out.findings.push(Finding { at: first.at, kind });
+        }
+    }
+    let ridge = crate::adaptive::floor_ridge(cutter.radius, cutter.corner, s.ae);
+    if ridge >= crate::adaptive::FLOOR_RIDGE_LEAST && standing.bands.lock().is_ok_and(|b| !b.is_empty()) {
+        let at = out.moves.first().map_or([0.0; 3], |m| m.to);
+        out.findings.push(Finding { at, kind: FindingKind::note(HOLDER_OVER_RIDGES_NOTE, &[ridge]) });
     }
     // Said once, from the highest level down.
     let mut said = false;
@@ -1213,14 +1252,14 @@ struct Job<'a, K: Regions + Sync> {
 
 impl<K: Regions + Sync> Job<'_, K> {
     /// The heights above the tip where the shank or holder is wider than the cutter and than
-    /// everything below it, with how wide (radius), from the bottom up. What is no wider goes only
+    /// everything below it, with how wide (radius) and which it is, from the bottom up. What is no wider goes only
     /// where the cutter has been.
-    fn wide(&self) -> Vec<(f64, f64)> {
-        let mut parts: Vec<(f64, f64)> =
-            self.stack.pieces.iter().filter(|p| p.part != solidcraft_cam_surface::Part::Flutes).map(|p| (p.lift, p.radius)).collect();
+    fn wide(&self) -> Vec<(f64, f64, solidcraft_cam_surface::Part)> {
+        let mut parts: Vec<_> =
+            self.stack.pieces.iter().filter(|p| p.part != solidcraft_cam_surface::Part::Flutes).map(|p| (p.lift, p.radius, p.part)).collect();
         parts.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)));
         let mut widest = self.cutter.radius + TOL_LINK;
-        parts.retain(|&(_, r)| {
+        parts.retain(|&(_, r, _)| {
             let wider = r > widest;
             widest = widest.max(r);
             wider
@@ -1233,19 +1272,28 @@ impl<K: Regions + Sync> Job<'_, K> {
         self.remaining.or(self.outside.map(|o| o.stock))
     }
 
-    /// The stock over the toolpath's top, which no level cuts.
-    fn stands_over_top(&self) -> Result<(), Rough3dError> {
+    /// The stock over the toolpath's top. The first level, at `first`, cuts through a layer of it
+    /// (what a facing left out of the setup's plain stock, too) where nothing wider than the cutter
+    /// comes down that far; more than that, no level cuts.
+    fn stands_over_top(&self, first: f64) -> Result<(), Rough3dError> {
         let top = self.stock().and_then(Remaining::top).unwrap_or(f64::NEG_INFINITY);
-        if top > self.s.top + self.s.tolerance { self.stands(self.s.top, top, &[]) } else { Ok(()) }
+        if top > self.s.top + self.s.tolerance && !self.cuts_from_over(first, top) { self.stands(self.s.top, top, &[]) } else { Ok(()) }
+    }
+
+    /// Whether a level at `z` cuts the stock over the toolpath's top, up to `top`, with it.
+    fn cuts_from_over(&self, z: f64, top: f64) -> bool {
+        self.wide().first().is_none_or(|(lift, ..)| top <= z + lift)
     }
 
     /// After the level at `z` is kept: what it left standing between it and `high`, the level above,
     /// where the holder comes down that far on the way to `lowest`.
     fn stands_after(&self, o: &LevelOut, z: f64, high: f64, lowest: f64) -> Result<(), Rough3dError> {
-        if self.wide().first().is_none_or(|(lift, _)| lowest + lift >= high) {
+        let over = self.stock().and_then(Remaining::top).filter(|&top| high >= self.s.top && top > high && self.cuts_from_over(z, top));
+        let high = over.unwrap_or(high);
+        if self.wide().first().is_none_or(|(lift, ..)| lowest + lift >= high) {
             return Ok(());
         }
-        self.stands(z, high, if o.cut { o.area.as_deref().unwrap_or_default() } else { &[] })
+        self.stands(z, high, if o.cut { o.went.as_deref().unwrap_or_default() } else { &[] })
     }
 
     /// Adds the stock standing from `low` to `high` once the tool's center has been all over `area`.
@@ -1299,37 +1347,40 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// 2026-12-24: "it should only check for a holder if the tool goes below the stick out of the
     /// holder from the stock top"); `None` where it could not be worked out.
     fn hold_off(&self, z: f64) -> Result<Option<Vec<Region2>>, ToolpathError> {
-        let bands = self.standing.bands.lock().map(|b| b.clone()).unwrap_or_default();
         let mut off: Vec<Region2> = Vec::new();
-        if bands.is_empty() {
-            return Ok(Some(off));
-        }
-        for (i, (lift, radius)) in self.wide().into_iter().enumerate() {
-            let low = z + lift;
-            let Some((k, band)) = bands.iter().enumerate().rev().find(|(_, b)| b.high > low + TOL_LINK) else { continue };
-            let Some(stands) = &band.stands else { return Ok(None) };
-            // Low enough to meet what the cutter's rounded corner left at the foot of the band.
-            let foot = Some(low).filter(|&low| low < band.low + self.cutter.corner);
-            let key = (k, i, foot.map(f64::to_bits));
-            let kept = self.standing.grown.lock().ok().and_then(|g| g.get(&key).cloned());
-            let grown = match kept {
-                Some(g) => g,
-                None => {
-                    let mut stands = stands.to_vec();
-                    if let (Some(low), Some(stock)) = (foot, self.stock()) {
-                        stands = self.joined(stands, self.not_swept(stock, (band.low, band.high), &band.area, low - band.low)?)?;
-                    }
-                    let g = crate::remaining::grown(self.kernel, &stands, radius + HOLDER_CLEARANCE + 2.0 * SMOOTH_SAG)?;
-                    let g = std::sync::Arc::new(smoothed(g, self.s.tolerance));
-                    if let Ok(mut all) = self.standing.grown.lock() {
-                        all.insert(key, g.clone());
-                    }
-                    g
-                }
-            };
-            off = self.joined(off, grown.to_vec())?;
+        for i in 0..self.wide().len() {
+            match self.part_off(z, i)? {
+                PartOff::Clear => {}
+                PartOff::Off(grown) => off = self.joined(off, grown.to_vec())?,
+                PartOff::Unknown => return Ok(None),
+            }
         }
         Ok(Some(off))
+    }
+
+    /// [`Job::hold_off`] for the `i`th wide part alone.
+    fn part_off(&self, z: f64, i: usize) -> Result<PartOff, ToolpathError> {
+        let Some(&(lift, radius, _)) = self.wide().get(i) else { return Ok(PartOff::Clear) };
+        let bands = self.standing.bands.lock().map(|b| b.clone()).unwrap_or_default();
+        let low = z + lift;
+        let Some((k, band)) = bands.iter().enumerate().rev().find(|(_, b)| b.high > low + TOL_LINK) else { return Ok(PartOff::Clear) };
+        let Some(stands) = &band.stands else { return Ok(PartOff::Unknown) };
+        // Low enough to meet what the cutter's rounded corner left at the foot of the band.
+        let foot = Some(low).filter(|&low| low < band.low + self.cutter.corner);
+        let key = (k, i, foot.map(f64::to_bits));
+        if let Some(g) = self.standing.grown.lock().ok().and_then(|g| g.get(&key).cloned()) {
+            return Ok(PartOff::Off(g));
+        }
+        let mut stands = stands.to_vec();
+        if let (Some(low), Some(stock)) = (foot, self.stock()) {
+            stands = self.joined(stands, self.not_swept(stock, (band.low, band.high), &band.area, low - band.low)?)?;
+        }
+        let g = crate::remaining::grown(self.kernel, &stands, radius + HOLDER_CLEARANCE + 2.0 * SMOOTH_SAG)?;
+        let g = std::sync::Arc::new(smoothed(g, self.s.tolerance));
+        if let Ok(mut all) = self.standing.grown.lock() {
+            all.insert(key, g.clone());
+        }
+        Ok(PartOff::Off(g))
     }
 
     /// What the level at `z` leaves for the holder's sake: `lost`, the part of its area not gone
@@ -1351,20 +1402,28 @@ impl<K: Regions + Sync> Job<'_, K> {
             return Ok(None);
         }
         let Some(p) = most.outer.segs.first().map(Seg2::start) else { return Ok(None) };
-        // The highest stock in the way: the tool must be that long below the holder.
-        let bands = self.standing.bands.lock().map(|b| b.clone()).unwrap_or_default();
-        let radius = self.wide().last().map_or(0.0, |w| w.1);
-        for b in &bands {
-            let Some(stands) = &b.stands else { break };
-            if stands.is_empty() {
-                continue;
-            }
-            let near = crate::remaining::grown(kernel, lost, radius + HOLDER_CLEARANCE)?;
-            if !crate::remaining::meet(kernel, stands, &near)?.is_empty() {
-                return Ok(Some(HeldOff { at: [p.x, p.y, z], needs: b.high - z + HOLDER_CLEARANCE }));
+        // Which part is in the way: the lowest one that is, since what is above it may be too.
+        let (mut part, mut radius) = (solidcraft_cam_surface::Part::Holder, 0.0);
+        for (i, (_, r, of)) in self.wide().into_iter().enumerate() {
+            if let PartOff::Off(off) = self.part_off(z, i)?
+                && !crate::remaining::meet(kernel, &off, lost)?.is_empty()
+            {
+                (part, radius) = (of, r);
+                break;
             }
         }
-        Ok(None)
+        // The highest stock there: the tool must be that long below the holder.
+        let bands = self.standing.bands.lock().map(|b| b.clone()).unwrap_or_default();
+        let near = crate::remaining::grown(kernel, lost, radius + HOLDER_CLEARANCE)?;
+        let mut top = stock.top().unwrap_or(from);
+        for b in &bands {
+            let Some(stands) = &b.stands else { break };
+            if !stands.is_empty() && !crate::remaining::meet(kernel, stands, &near)?.is_empty() {
+                top = b.high;
+                break;
+            }
+        }
+        Ok(Some(HeldOff { at: [p.x, p.y, z], needs: top - z + HOLDER_CLEARANCE, part }))
     }
 
     /// The room beside a level's area for the tool to come down outside the stock.
@@ -1586,6 +1645,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             left_at = Some(first);
             let here = regions_of(&level.loops, slack, STEPS * cell);
             let Ok(area) = crate::remaining::meet(kernel, &here, bounds) else { continue };
+            let before = skinned.is_some().then(|| area.clone());
             let area = if hold_off.is_empty() || area.is_empty() {
                 area
             } else {
@@ -1597,7 +1657,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                         // How much is left can't be worked out: said, with what clears all the stock.
                         Err(_) => {
                             let top = self.stock().and_then(Remaining::top).unwrap_or(from);
-                            Some(HeldOff { at: [first[0], first[1], z], needs: top - z + HOLDER_CLEARANCE })
+                            Some(HeldOff {
+                                at: [first[0], first[1], z],
+                                needs: top - z + HOLDER_CLEARANCE,
+                                part: solidcraft_cam_surface::Part::Holder,
+                            })
                         }
                     };
                 }
@@ -1607,13 +1671,15 @@ impl<K: Regions + Sync> Job<'_, K> {
             // the whole radius would have had the tool cut: a place of the whole reach's area
             // farther than the skin from what is cleared here.
             if let Some((wall, whole)) = skinned.take() {
+                // What the holder kept off is said in its own line.
+                let area = before.as_ref().unwrap_or(&area);
                 let left_out = match whole.map(|w| crate::remaining::meet(kernel, &here, &w)) {
                     Some(Ok(all)) if area.is_empty() => area_of(&all) > WALL_SKIN_NOTE_AREA,
-                    Some(Ok(all)) => match crate::remaining::grown_quick(&area, wall + WALL_SKIN_NOTE_EDGE)
+                    Some(Ok(all)) => match crate::remaining::grown_quick(area, wall + WALL_SKIN_NOTE_EDGE)
                         .map(|near| crate::remaining::combine(kernel, &all, &near, BoolOp::Cut))
                     {
                         Some(Ok(left)) => area_of(&left) > WALL_SKIN_NOTE_AREA,
-                        _ => area_of(&all) - area_of(&area) > WALL_SKIN_NOTE_AREA,
+                        _ => area_of(&all) - area_of(area) > WALL_SKIN_NOTE_AREA,
                     },
                     _ => true,
                 };
@@ -1634,6 +1700,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             // From outside: the air beside the stock (and any fixture), joined to the area where it
             // touches it. Anything the kernel refuses here leaves the helix entry, as before.
             let full = area.clone();
+            let mut fixtures_off = false;
             let mut standing = Vec::new();
             let (area, air, material_here) = match (seed, outside) {
                 (Some(seed), _) => match self.step_left(&area, seed, material.as_deref()) {
@@ -1658,11 +1725,36 @@ impl<K: Regions + Sync> Job<'_, K> {
                     .as_ref()
                     .map(|b| self.air(o, b, &area, &here, z, stop, &mut out.findings))
                 {
-                    Some(Ok(Some((joined, air)))) => (joined, Some(air), material.clone()),
-                    _ => (area, None, material.clone()),
+                    Some(Ok(Some((joined, air)))) => {
+                        fixtures_off = o.fixtures.is_some();
+                        (joined, Some(air), material.clone())
+                    }
+                    // No air to come in from (or not worked out): the tool goes down in the stock,
+                    // and keeps off the fixtures all the same.
+                    got => {
+                        let refused = !matches!(got, Some(Ok(None)));
+                        let cover = beside.as_ref().and_then(Option::as_ref).map_or(&[][..], |b| b.fixture_cover.as_slice());
+                        let clear = if cover.is_empty() { Ok(area.clone()) } else { crate::remaining::combine(kernel, &area, cover, BoolOp::Cut) };
+                        if o.fixtures.is_some_and(|f| !f.names().is_empty()) && (clear.is_err() || (refused && cover.is_empty())) {
+                            out.findings.push(Finding {
+                                at: [first[0], first[1], z],
+                                kind: FindingKind::FixtureUnchecked {
+                                    fixture: NO_WORKHOLDING.to_string(),
+                                    reason: FIXTURES_NOT_KEPT_OFF.to_string(),
+                                },
+                            });
+                        }
+                        fixtures_off = !cover.is_empty() && clear.is_ok();
+                        (clear.unwrap_or(area), None, material.clone())
+                    }
                 },
                 (None, None) => (area, None, material.clone()),
             };
+            // All of it under a fixture.
+            if area.is_empty() {
+                out.done = true;
+                break;
+            }
             sums.lap(&mut t, if seed.is_some() { "step-up band" } else { "air beside the stock" });
             // A coarser outline tried after a failed one starts the clearing's share over; the
             // share shown holds still until it passes where the first got to.
@@ -1710,6 +1802,10 @@ impl<K: Regions + Sync> Job<'_, K> {
                     // straight down .107 into the solid block over one (George's part 9,
                     // 2026-12-24). Refused, none of the level counts as cut.
                     out.area = if uncut.is_empty() { Some(full) } else { crate::remaining::combine(kernel, &full, &uncut, BoolOp::Cut).ok() };
+                    out.went = match &out.area {
+                        Some(cleared) if fixtures_off => crate::remaining::meet(kernel, cleared, &area).ok(),
+                        cleared => cleared.clone(),
+                    };
                     out.uncut = uncut;
                     break;
                 }
@@ -1826,12 +1922,7 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// not beside what is cut (an opening a hair wider than the tool, that the level below could not
     /// get into either): stock stands there; `None` when nothing is left. Few booleans, none on grown outlines, which the kernel refuses most.
     #[allow(clippy::type_complexity)]
-    fn step_left(
-        &self,
-        area: &[Region2],
-        seed: &[Region2],
-        material: Option<&[Region2]>,
-    ) -> Result<Option<StepLeft>, ToolpathError> {
+    fn step_left(&self, area: &[Region2], seed: &[Region2], material: Option<&[Region2]>) -> Result<Option<StepLeft>, ToolpathError> {
         let kernel = self.kernel;
         let r = self.cutter.radius;
         let w = STEP_SLIVER * self.s.tolerance;
@@ -2054,6 +2145,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                         quiet: None,
                         missed: None,
                         held_off: None,
+                        went: None,
                     }));
                 };
                 let o = self.gap(space, None, quiet, &reached);
@@ -2121,11 +2213,30 @@ impl<K: Regions + Sync> Job<'_, K> {
 
     /// The area joined to the air beside it, and that air: [`Job::air`], the same at any height.
     #[allow(clippy::type_complexity)]
-    fn joined_air(&self, beside: &Beside, area: &[Region2], here: &[Region2], stop: Stop<'_>) -> Result<Option<(Vec<Region2>, Vec<Region2>)>, ToolpathError> {
+    fn joined_air(
+        &self,
+        beside: &Beside,
+        area: &[Region2],
+        here: &[Region2],
+        stop: Stop<'_>,
+    ) -> Result<Option<(Vec<Region2>, Vec<Region2>)>, ToolpathError> {
         let kernel = self.kernel;
         let Beside { cover, fixture_cover, near, .. } = beside;
         // The air within reach of the boundary, clear of the part at this height.
-        let near = crate::remaining::meet(kernel, near, here)?;
+        let mut near = crate::remaining::meet(kernel, near, here)?;
+        // Rest roughing joins the air beside what is cut, with room to come down there, not all of
+        // it: round a blank close to the part, the passes went all the way round it for a little
+        // stock in one place (George, 2026-12-24).
+        let gaps = self.remaining.map(|r| {
+            let flutes = self.stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
+            let (own, spread) = (r.wall_skin(), r.section_spread(self.s.tolerance));
+            let allowed = wall_skin_allowed(own, spread);
+            (allowed + (flutes - self.cutter.radius).max(0.0) + TOL_LINK + self.s.tolerance + ENTRY_JOIN, own + spread, allowed)
+        });
+        if let Some((gap, skin, _)) = gaps {
+            let by = (gap + skin + self.cutter.radius).max(AIR_BESIDE * self.cutter.radius);
+            near = crate::remaining::meet(kernel, &near, &crate::remaining::grown(kernel, area, by)?)?;
+        }
         let air = if cover.is_empty() { near.clone() } else { crate::remaining::combine(kernel, &near, cover, BoolOp::Cut)? };
         if air.is_empty() {
             return Ok(None);
@@ -2136,7 +2247,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         // so the whole reach joins the area, less any fixture. Rest roughing keeps to the air
         // beside its area: elsewhere the band was cut by the earlier roughing, and the conservative
         // stock's skin there (a superset) would only be cut over again.
-        let open = if let Some(r) = self.remaining {
+        let open = if let Some((gap, skin, allowed)) = gaps {
             // The rest area ends the wall skin short of the stock's reach, the air starts a link's
             // tolerance outside it: the strip between them, along the area alone, joins the two.
             // Without it no rest level was ever entered from the side, and a thin ring of stock
@@ -2145,10 +2256,6 @@ impl<K: Regions + Sync> Job<'_, K> {
             // tool alone: without that much more a plate faced first was never entered from the side
             // once it had .02 in to leave, and was cleared in short arcs from a helix in one corner
             // (George's part 6, 2026-12-23: 1,309 in for 232).
-            let flutes = self.stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
-            let (own, spread) = (r.wall_skin(), r.section_spread(self.s.tolerance));
-            let allowed = wall_skin_allowed(own, spread);
-            let gap = allowed + (flutes - self.cutter.radius).max(0.0) + TOL_LINK + self.s.tolerance + ENTRY_JOIN;
             let mut strip = crate::remaining::meet(kernel, &crate::remaining::grown(kernel, area, gap)?, &near)?;
             stop.check()?;
             // Past the boundary the area ends there, not a skin short of the stock's reach, and the
@@ -2156,8 +2263,8 @@ impl<K: Regions + Sync> Job<'_, K> {
             // was left between strip and air there, an island as long as the wall, and the stock inside
             // it was cut as a slot, in little circles with a lift for each (an 8 x 5 in plate in a
             // blank with rounded corners, 2026-12-24: 2,083 fast moves for 17).
-            if allowed < own + spread {
-                let wide = crate::remaining::meet(kernel, &crate::remaining::grown(kernel, area, gap + own + spread)?, &near)?;
+            if allowed < skin {
+                let wide = crate::remaining::meet(kernel, &crate::remaining::grown(kernel, area, gap + skin)?, &near)?;
                 let past = crate::remaining::combine(kernel, &wide, self.boundary, BoolOp::Cut)?;
                 strip = crate::remaining::combine(kernel, &strip, &past, BoolOp::Union)?;
                 stop.check()?;
@@ -2245,11 +2352,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             if grown.is_empty() {
                 return Ok(());
             }
-            *cover = if cover.is_empty() {
-                grown
-            } else {
-                crate::remaining::combine(kernel, cover, &grown, BoolOp::Union)?
-            };
+            *cover = if cover.is_empty() { grown } else { crate::remaining::combine(kernel, cover, &grown, BoolOp::Union)? };
             Ok(())
         };
         let mut parts: Vec<(Vec<Region2>, f64)> = Vec::new();
@@ -2484,8 +2587,16 @@ mod tests {
         let part = solidcraft_cam_surface::Part3d::read(&[body.record()], &solidcraft_cam_surface::Frame::IDENTITY).unwrap();
         let tool = flat_tool(10.0);
         let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
-        let feeds =
-            Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5, both_ways: false };
+        let feeds = Feeds {
+            spindle_rpm: 8000.0,
+            cutting: 1000.0,
+            plunge: 300.0,
+            ramp: 500.0,
+            coolant: Coolant::Flood,
+            feed_plane: None,
+            light_cuts: 1.5,
+            both_ways: false,
+        };
         let s = Rough3d {
             top: 20.0,
             bottom: 8.0,
