@@ -5857,13 +5857,48 @@ fn open_floor(floor: Region2, walls: Vec<Region2>) -> (Setup, Geometry) {
     (setup, Geometry { regions: vec![floor], floors: vec![solidcraft_cam_toolpath::FloorSides::Open], obstacles, ..Default::default() })
 }
 
+/// Whether a tool of radius `r` at `at` stands clear of `stock` (its corners) but where `before`
+/// has cut to `floor`: every place of its disc in the stock is within `r` of where the center went
+/// at that depth.
+fn clear_by_then(before: &[Move], at: [f64; 3], r: f64, floor: f64, stock: [[f64; 2]; 2]) -> bool {
+    let mut been: Vec<[f64; 2]> = Vec::new();
+    for w in before.windows(2) {
+        let (a, m) = (w[0].to, &w[1]);
+        if m.kind.is_marker() || m.kind == MoveKind::Rapid || a[2] > floor + 1e-6 || m.to[2] > floor + 1e-6 {
+            continue;
+        }
+        let (from, to) = (Vec2::new(a[0], a[1]), Vec2::new(m.to[0], m.to[1]));
+        let seg = match &m.kind {
+            MoveKind::Arc { center, ccw, .. } => {
+                let c = Vec2::new(center[0], center[1]);
+                let start = (from - c).angle();
+                let mut sweep = (to - c).angle() - start;
+                match ccw {
+                    true if sweep <= 1e-9 => sweep += TAU,
+                    false if sweep >= -1e-9 => sweep -= TAU,
+                    _ => {}
+                }
+                Seg2::Arc { center: c, radius: from.dist(c), start, sweep }
+            }
+            _ => Seg2::Line { a: from, b: to },
+        };
+        let n = (seg.length() / 0.1).ceil().max(1.0) as usize;
+        been.extend((0..=n).map(|k| seg.point_at(k as f64 / n as f64)).map(|p| [p.x, p.y]));
+    }
+    let disc = (0..=10).flat_map(|k| (0..72).map(move |j| (r * f64::from(k) / 10.0, TAU * f64::from(j) / 72.0)));
+    disc.map(|(q, a)| [at[0] + q * a.det_cos(), at[1] + q * a.det_sin()])
+        .filter(|p| (0..2).all(|k| p[k] > stock[0][k] + 0.02 && p[k] < stock[1][k] - 0.02))
+        .all(|p| been.iter().any(|b| (p[0] - b[0]).det_hypot(p[1] - b[1]) <= r + 0.02))
+}
+
 #[test]
 fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
     // George's SurfCAM bar (2026-12-22). Three floors 5 mm down: a slot right across the part, a
     // ledge narrower than the tool along one wall (2D Pocket said the tool doesn't fit), and a
     // corner floor against an L of walls, the part's own corner rounded. Pocket and Adaptive cut
     // each whole, the tool never nearer a wall than its radius, and Adaptive comes down only
-    // beside the stock, whether From outside is on or not.
+    // beside the stock or where it has cut to the floor already (its way back to a pass lifts and
+    // drops there, #754), whether From outside is on or not.
     let r = tool().diameter / 2.0;
     let across =
         (region(rect(30.0, 0.0, 60.0, 50.0), vec![]), vec![region(rect(0.0, 0.0, 30.0, 50.0), vec![]), region(rect(60.0, 0.0, 100.0, 50.0), vec![])]);
@@ -5901,11 +5936,11 @@ fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
                 assert!(near >= r - 0.02, "{name}: {near} from {w:?}");
             }
             let mut at = [0.0, 0.0, 50.0];
-            for m in &tp.moves {
+            for (i, m) in tp.moves.iter().enumerate() {
                 let down = at[2] > m.to[2] + 1e-6 && m.to[2] < -0.01;
                 if is_adaptive && down {
-                    let beside = m.to[0] < -3.0 - r || m.to[0] > 103.0 + r || m.to[1] < -3.0 - r || m.to[1] > 53.0 + r;
-                    assert!(beside, "{name}: comes down in the stock, {m:?}");
+                    let stock = [[-3.0, -3.0], [103.0, 53.0]];
+                    assert!(clear_by_then(&tp.moves[..i], m.to, r, -5.0, stock), "{name}: comes down in the stock, {m:?}");
                 }
                 at = m.to;
             }
