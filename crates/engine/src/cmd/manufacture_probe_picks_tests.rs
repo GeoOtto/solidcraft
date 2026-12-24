@@ -292,3 +292,21 @@ fn a_soft_jaw_cut_to_the_part_is_kept_clear_of_as_cut_and_cannot_be_picked() {
         assert!(why.contains("soft jaw cut to the part"), "{why}");
     }
 }
+
+#[test]
+fn the_views_look_goes_to_another_thread_and_a_stopped_one_reads_no_fixture() {
+    let dir = folder();
+    let s = job(blank(), Some(plain()), dir.path());
+    let jaw = clicked(&s, ProbeOn::Fixture, [30.0, 25.0, 5.0], [0.0, 1.0, 0.0]);
+    let look = begin_probe_look(&s, setup(&s), true).unwrap();
+    let here = pick_outlines(&s, setup(&s), std::slice::from_ref(&jaw));
+    assert!(here[0].as_ref().is_ok_and(|l| !l.is_empty()));
+    let (there, stopped) = std::thread::spawn(move || {
+        let picks = [jaw];
+        (look.outlines(&picks, &|| false), look.outlines(&picks, &|| true))
+    })
+    .join()
+    .unwrap();
+    assert_eq!(there, here);
+    assert!(stopped[0].is_err());
+}

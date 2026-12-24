@@ -801,6 +801,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
             floor: false,
             full: true,
             cone: None,
+            bottom: None,
         }],
         ..Default::default()
     };
@@ -1932,6 +1933,44 @@ fn an_open_face_at_a_fine_load_is_cut_all_the_way_in() {
     assert!(left.is_empty(), "{} points of the face left uncut, e.g. {:?}", left.len(), left.first());
 }
 
+/// Two sides of a face closing in on its middle, each farther than the tool's radius: the middle
+/// is cut too, not left as a rib with no pass over it (George's step part, 2026-12-24: a 2 in face
+/// mill at a 1.5 in load left one the length of the part).
+#[test]
+fn a_face_at_a_load_past_the_radius_leaves_no_rib_down_its_middle() {
+    let (r, w) = (5.0, 80.0);
+    for load in [1.2, 1.5, 1.6] {
+        for h in [12.0, 14.0, 17.0, 20.0, 24.0, 30.0] {
+            let tc = vec![region(rect(-2.0 * r, -2.0 * r, w + 2.0 * r, h + 2.0 * r), vec![])];
+            let air = vec![region(rect(-2.0 * r, -2.0 * r, w + 2.0 * r, h + 2.0 * r), vec![rect(-r - 0.01, -r - 0.01, w + r + 0.01, h + r + 0.01)])];
+            let entry =
+                adaptive::Entry { from: 0.0, ramp_angle: None, helix_diameter: None, retract_height: 5.0, clearance_height: 15.0, radial_stock: 0.0 };
+            let (moves, found) = adaptive::clear_level_air(
+                &K,
+                adaptive::Area::ToolCentre(&tc),
+                Some(&[region(rect(0.0, 0.0, w, h), vec![])]),
+                Cutter { radius: r, centre_cutting: None, corner: 0.0 },
+                -1.0,
+                load * r,
+                &feeds(),
+                &entry,
+                adaptive::FrontStyle::Sharp,
+                Stop::NEVER,
+                &|_| {},
+                None,
+                Some(&air),
+            )
+            .unwrap();
+            let cuts = cut_points_at(&moves, -1.0, 0.25);
+            let left: Vec<Vec2> = (0..=w as usize)
+                .flat_map(|i| (0..=(2.0 * h) as usize).map(move |j| v(i as f64, j as f64 / 2.0)))
+                .filter(|q| !cuts.iter().any(|c| c.dist(*q) <= r + 0.05))
+                .collect();
+            assert!(left.is_empty(), "{h} wide at {load} of the radius: {} spots left, e.g. {:?}; {found:?}", left.len(), left[0]);
+        }
+    }
+}
+
 /// Both ways (George, 2026-12-23: "sometimes i will run them both ways"): the open passes of a step
 /// are cut climb and conventional in turn, so the tool goes back less; the same passes are cut, a
 /// pass along the wall still climbs, and a pass cut back is left and entered on its own cut floor.
@@ -2176,8 +2215,76 @@ fn adaptive_levels_that_share_their_passes_cut_as_each_does_alone() {
         let alone = cut(w, from, z, &adaptive::Kept::default());
         let shared = cut(w, from, z, &kept);
         assert_eq!(shared, alone, "{w} wide at {z}");
-        assert!(shared.0.iter().filter(|m| m.kind != MoveKind::Rapid).any(|m| m.to[2] == z) && !shared.0.iter().any(|m| m.to[2] < z));
+        assert!(shared.moves.iter().filter(|m| m.kind != MoveKind::Rapid).any(|m| m.to[2] == z) && !shared.moves.iter().any(|m| m.to[2] < z));
     }
+}
+
+/// George's part 9 (2026-12-24, a look-alike): its .6 hole roughed from one drilled .5 with a 3/8
+/// end mill at 2 degrees. The passes leave a crumb .005 in long in a corner, a hair off the floor
+/// beside it, and the straight way there clips the wall's corner by less than that. It was ramped
+/// into from the top, to and fro over the crumb: 5 of the level's 6 minutes.
+#[test]
+fn a_crumb_beside_cut_floor_is_stepped_into_not_ramped_down_to() {
+    let v = Vec2::new;
+    let arc = |center: Vec2, radius: f64, start: f64, sweep: f64| Seg2::Arc { center, radius, start, sweep };
+    let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+    let piece = Region2 {
+        outer: Loop2 {
+            segs: vec![
+                line(v(18.8649, 14.0516), v(18.9665, 14.0516)),
+                arc(v(21.430779245283016, 14.313267924528326), 2.4781328256289235, -3.0358046917286563, 2.8051791098756054),
+                line(v(23.8433, 13.7468), v(23.6401, 15.3724)),
+                arc(v(21.17630000000029, 14.000800000000094), 2.819857620518867, 0.5079733948078051, 0.7610127542247958),
+                line(v(22.0145, 16.6932), v(20.3889, 16.49)),
+                arc(v(21.775014285714256, 13.928228571428562), 2.912728216862341, 2.066762667634472, 1.0324613412235015),
+            ],
+        },
+        holes: vec![],
+    };
+    let (middle, z, r) = (v(21.4376, 14.2875), -19.05, 4.7625);
+    let material = vec![region(rect(-1.27, -4.8, 44.15, 33.3), vec![circle(middle, 6.35)])];
+    let air = vec![region(circle(middle, 1.5755), vec![])];
+    let entry = adaptive::Entry {
+        from: 0.0,
+        ramp_angle: Some(2f64.to_radians()),
+        helix_diameter: None,
+        retract_height: 5.0,
+        clearance_height: 15.0,
+        radial_stock: 0.0,
+    };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(std::slice::from_ref(&piece)),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None, corner: 0.0 },
+        z,
+        0.889,
+        &feeds(),
+        &entry,
+        adaptive::FrontStyle::Sharp,
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    // No pass is ramped into, and each way down ends in the air or on floor the tool crossed at
+    // this depth before.
+    assert!(moves.iter().all(|m| m.role != solidcraft_cam_model::MoveRole::Ramp), "ramped in");
+    let mut been: Vec<Vec2> = Vec::new();
+    let mut crumb = f64::INFINITY;
+    for w in moves.windows(2) {
+        let to = v(w[1].to[0], w[1].to[1]);
+        if w[1].to[2] == z && w[0].to[2] > z {
+            let cut_before = been.iter().any(|p| p.dist(to) < 0.1);
+            assert!(cut_before || to.dist(middle) <= 1.5755 + 1e-6, "down into stock at {to:?}");
+        }
+        been.extend(cut_points_at(w, z, 0.05));
+        if w[1].to[2] == z {
+            crumb = crumb.min(to.dist(v(18.8914, 14.1544)));
+        }
+    }
+    assert!(crumb < 0.05, "the crumb is left: {crumb}");
 }
 
 /// Verify Vera (2026-12-22, links at link feed): a link (round an island along its wall, or
@@ -2351,6 +2458,58 @@ fn on_own_threads(n: usize, job: &(dyn Fn(usize) + Sync)) {
     });
 }
 
+/// `moves` at the depth `z` swept in order over the stock 0 to 100 along and `low` to `high` across, in
+/// cells: no fast link, rapid or straight way down to that depth meets stock. Gives the cells of
+/// `floor` left standing that a tool of radius `r`, its centre on `tc`, reaches.
+#[allow(clippy::too_many_arguments)]
+fn left_over_stock(name: &str, moves: &[Move], z: f64, r: f64, cutting: f64, (low, high): (f64, f64), floor: &Region2, tc: &[Region2]) -> Vec<Vec2> {
+    // The stock in cells .5 across, by their middles.
+    let (nx, ny) = (200usize, (2.0 * (high - low)) as usize);
+    let mid = |i: usize, j: usize| v(0.25 + 0.5 * i as f64, low + 0.25 + 0.5 * j as f64);
+    let mut stands = vec![true; nx * ny];
+    let take = |stands: &mut Vec<bool>, p: Vec2, size: f64, cut: bool| {
+        let mut met = 0;
+        let span = |a: f64, n: usize| (((a - size) * 2.0).floor().max(0.0) as usize, (((a + size) * 2.0).ceil().max(0.0) as usize).min(n));
+        let ((i0, i1), (j0, j1)) = (span(p.x, nx), span(p.y - low, ny));
+        for i in i0..i1 {
+            for j in j0..j1 {
+                if stands[i * ny + j] && mid(i, j).dist(p) <= size {
+                    met += 1;
+                    stands[i * ny + j] = !cut;
+                }
+            }
+        }
+        met
+    };
+    for w in moves.windows(2) {
+        let (from, m) = (w[0].to, &w[1]);
+        let down = m.to[2] <= z + 1e-9 && from[2] > z + 1e-9 && (from[0] - m.to[0]).hypot(from[1] - m.to[1]) < 1e-9;
+        let fast = m.kind == MoveKind::Rapid || (m.role != solidcraft_cam_model::MoveRole::Cut && m.feed > cutting);
+        let points = if down { vec![v(m.to[0], m.to[1])] } else { cut_points_at(w, z, 0.25) };
+        for p in points {
+            if fast || down {
+                assert_eq!(take(&mut stands, p, r - 0.3, false), 0, "{name}: {m:?} from {from:?} meets stock at {p:?}");
+            }
+            take(&mut stands, p, r + 1e-6, true);
+        }
+    }
+    // The tool reaches a cell where its centre, off the walls, comes within its radius.
+    let reached = |q: Vec2| {
+        (0..36).any(|k| {
+            (0..=6).any(|d| {
+                let p = q + Vec2::from_angle(f64::from(k) * 10f64.to_radians()) * (f64::from(d) * (r - 0.1) / 6.0);
+                tc.iter().any(|t| K.region_place(t, p).unwrap() == RegionPlace::Inside)
+            })
+        })
+    };
+    (0..nx)
+        .flat_map(|i| (0..ny).map(move |j| (i, j)))
+        .filter(|&(i, j)| stands[i * ny + j])
+        .map(|(i, j)| mid(i, j))
+        .filter(|&q| K.region_place(floor, q).unwrap() == RegionPlace::Inside && reached(q))
+        .collect()
+}
+
 /// Verify Vera (2026-12-23): corridors that bend, end at a wall, stand side by side in the stock
 /// round the part, or are met by the air at one small spot. Swept in order over a grid of the
 /// stock: no fast link, rapid or straight way down meets stock, all the floor the tool reaches is
@@ -2407,52 +2566,39 @@ fn corridors_of_every_shape_are_cut_clean_and_never_entered_over_stock() {
         };
         let circles = moves.iter().filter(lane_circle).count() as f64;
         assert!(if lanes == 0 { circles < 10.0 } else { circles >= 0.8 * lanes as f64 * 100.0 / ae }, "{name}: {circles} circles");
-        // The stock in cells .5 across, by their middles.
-        let (nx, ny) = (200usize, (2.0 * (high - low)) as usize);
-        let mid = |i: usize, j: usize| v(0.25 + 0.5 * i as f64, low + 0.25 + 0.5 * j as f64);
-        let mut stands = vec![true; nx * ny];
-        let take = |stands: &mut Vec<bool>, p: Vec2, size: f64, cut: bool| {
-            let mut met = 0;
-            let span = |a: f64, n: usize| (((a - size) * 2.0).floor().max(0.0) as usize, (((a + size) * 2.0).ceil().max(0.0) as usize).min(n));
-            let ((i0, i1), (j0, j1)) = (span(p.x, nx), span(p.y - low, ny));
-            for i in i0..i1 {
-                for j in j0..j1 {
-                    if stands[i * ny + j] && mid(i, j).dist(p) <= size {
-                        met += 1;
-                        stands[i * ny + j] = !cut;
-                    }
-                }
-            }
-            met
-        };
-        for w in moves.windows(2) {
-            let (from, m) = (w[0].to, &w[1]);
-            let down = m.to[2] <= z + 1e-9 && from[2] > z + 1e-9 && (from[0] - m.to[0]).hypot(from[1] - m.to[1]) < 1e-9;
-            let fast = m.kind == MoveKind::Rapid || (m.role != solidcraft_cam_model::MoveRole::Cut && m.feed > feeds.cutting);
-            let points = if down { vec![v(m.to[0], m.to[1])] } else { cut_points_at(w, z, 0.25) };
-            for p in points {
-                if fast || down {
-                    assert_eq!(take(&mut stands, p, r - 0.3, false), 0, "{name}: {m:?} from {from:?} meets stock at {p:?}");
-                }
-                take(&mut stands, p, r + 1e-6, true);
-            }
-        }
-        // The tool reaches a cell where its centre, off the walls, comes within its radius.
-        let reached = |q: Vec2| {
-            (0..36).any(|k| {
-                (0..=6).any(|d| {
-                    let p = q + Vec2::from_angle(f64::from(k) * 10f64.to_radians()) * (f64::from(d) * (r - 0.1) / 6.0);
-                    tc.iter().any(|t| K.region_place(t, p).unwrap() == RegionPlace::Inside)
-                })
-            })
-        };
-        let left: Vec<Vec2> = (0..nx)
-            .flat_map(|i| (0..ny).map(move |j| (i, j)))
-            .filter(|&(i, j)| stands[i * ny + j])
-            .map(|(i, j)| mid(i, j))
-            .filter(|&q| K.region_place(&floor, q).unwrap() == RegionPlace::Inside && reached(q))
-            .collect();
+        let left = left_over_stock(name, &moves, z, r, feeds.cutting, (low, high), &floor, &tc);
         assert!(left.is_empty(), "{name}: {} cells left, first {:?}", left.len(), left.first());
+    }
+}
+
+/// The same three blocks side by side, cut at two depths by one toolpath: at each, no fast link,
+/// rapid or straight way down meets the stock that depth has left, and all it reaches is cut
+/// (Verify Vera, 2026-12-24).
+#[test]
+fn corridors_side_by_side_are_cut_clean_at_two_depths() {
+    let t = Tool { diameter: 6.0, shaft_diameter: 6.0, ..tool() };
+    let mut s = setup();
+    s.stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 80.0, 0.0], tenon: None };
+    let blocks = vec![rect(1.0, 0.0, 99.0, 12.0), rect(1.0, 32.0, 99.0, 44.0), rect(1.0, 68.0, 99.0, 80.0)];
+    let mut o = outside_op(passes(0.0, -4.0, 2.0, 1.2));
+    if let solidcraft_cam_model::OperationKind::ThreeAxis(Strategy::Adaptive2d { optimal_load, .. }) = &mut o.kind {
+        *optimal_load = 1.2;
+    }
+    let picked: Vec<Region2> = blocks.iter().map(|b| region(b.clone(), vec![])).collect();
+    let tp = generate(&K, &s, &o, &t, &Geometry { regions: picked, ..Default::default() }).unwrap();
+    let missed = |k: &FindingKind| matches!(k, FindingKind::Unreached | FindingKind::NoEntry { .. } | FindingKind::NotMade { .. });
+    assert!(!tp.findings.iter().any(|f| missed(&f.kind)), "{:?}", tp.findings);
+    let floor = region(rect(-9.0, -9.0, 109.0, 89.0), blocks);
+    let tc = offset_regions(&K, std::slice::from_ref(&floor), -3.0).unwrap();
+    let circles = tp
+        .moves
+        .iter()
+        .filter(|m| matches!(m.kind, MoveKind::Arc { center, .. } if ((m.to[0] - center[0]).hypot(m.to[1] - center[1]) - 2.25).abs() < 1e-6))
+        .count();
+    assert!(circles as f64 >= 0.8 * 4.0 * 100.0 / 1.2, "two lanes a depth: {circles} circles");
+    for z in [-2.0, -4.0] {
+        let left = left_over_stock("two depths", &tp.moves, z, 3.0, o.cutting_feed, (0.0, 80.0), &floor, &tc);
+        assert!(left.is_empty(), "{z}: {} cells left, first {:?}", left.len(), left.first());
     }
 }
 
@@ -3945,7 +4091,7 @@ fn findings_named_again_on_each_level_are_listed_once() {
     use solidcraft_cam_model::Finding;
     let at = |x: f64, z: f64| [x, 0.0, z];
     let corner = |a: f64| FindingKind::CornerEngagement { angle: a.to_radians(), area: 1.0, bound_area: 1.0 };
-    let over = |l: f64, mean: f64| FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: l, mean: Some(mean) };
+    let over = |l: f64, mean: f64| FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: l, mean: Some(mean), load: Some(1.0) };
     let levels = vec![
         Finding { at: at(10.0, -2.0), kind: corner(60.0) },
         Finding { at: at(30.0, -2.0), kind: corner(45.0) },
@@ -5962,9 +6108,9 @@ fn a_contour_goes_round_and_down_between_depths_and_lifts_where_it_cannot() {
 
 #[test]
 fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
-    // A lead of 2 mm right where the side leaves the keep-out would start inside it (its start is
-    // 2 back and 2 out): it slides a lead's width (4 mm) up the side, and that much more is left
-    // out by the jaw before it (each side's kept stretch starts where it leaves a jaw).
+    // A lead of 2 mm right where the side leaves the keep-out would start inside it from behind (its
+    // start is 2 back and 2 out): it comes in from ahead, so only what the jaw is in the way of is
+    // left out, and the lead starts 2 mm further up the side.
     let mut p = passes(0.0, -5.0, 5.0, 1.0);
     p.lead_radius = 2.0;
     let tp = contour_in_vise(p);
@@ -5988,7 +6134,7 @@ fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
         .collect();
     let plain = 40.0 + 5.0 * std::f64::consts::PI + 2.0 * (3.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE);
     assert_eq!(lens.len(), 2);
-    assert!(lens.iter().all(|l| (l - plain - 4.0).abs() < 0.15), "{lens:?}");
+    assert!(lens.iter().all(|l| (l - plain).abs() < 0.15), "{lens:?}");
 }
 
 #[test]
@@ -6214,6 +6360,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
             floor: false,
             full: true,
             cone: None,
+            bottom: None,
         }],
         ..Default::default()
     };
@@ -6500,6 +6647,7 @@ fn a_bore_rapids_down_to_the_feed_height_and_feeds_only_from_there() {
         floor: true,
         full: true,
         cone: None,
+        bottom: None,
     };
     let round = Geometry { bores: vec![hole, solidcraft_cam_toolpath::bore::BoreHole { at: Vec2::new(60.0, 20.0), ..hole }], ..Default::default() };
     let slot = Geometry { wall_loops: vec![region(rect(0.0, 0.0, 40.0, 24.0), vec![])], ..Default::default() };
@@ -7087,7 +7235,7 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         direction: CutDirection::Climb,
     };
     let bores = Geometry {
-        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None }],
+        bores: vec![BoreHole { at, diameter: IN, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None }],
         ..Default::default()
     };
     let thread = Strategy::ThreadMill {
@@ -7154,6 +7302,7 @@ fn a_bore_that_goes_into_a_clamp_is_cut_and_named_in_red() {
         floor: false,
         full: true,
         cone: None,
+        bottom: None,
     };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
@@ -7617,7 +7766,17 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
     let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
-    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true, cone: None };
+    let bore = |x: f64| BoreHole {
+        at: v(x, 25.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+        cone: None,
+        bottom: None,
+    };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [
@@ -9860,4 +10019,88 @@ fn adaptive_links_round_a_boss_run_over_cut_floor() {
         println!("boss, load {load}: {:.1} of {:.1} mm of links cut, {:.1} at once, {lifts} lifts", got.cutting, got.links, got.longest);
         assert!(got.longest <= 2.0 * r && got.cutting <= 0.1 * got.links.max(20.0 * r), "load {load}: {:.1} of {:.1} mm, {:.1} at once", got.cutting, got.links, got.longest);
     }
+}
+
+/// George's comparison part 8 (2026-12-23): beside the part standing at a floor's end, a contour
+/// slid its lead along the wall and left what it slid past, a lead's width (.250 with a .500 tool),
+/// uncut. It comes in from the open side there, and only what the part is in the way of is left.
+#[test]
+fn a_contour_cuts_its_wall_right_up_to_the_part_standing_beside_it() {
+    const IN: f64 = 25.4;
+    let r = 0.25 * IN;
+    let mill = Tool { diameter: 2.0 * r, shaft_diameter: 2.0 * r, flute_length: 1.25 * IN, ..tool() };
+    // A 1 x 1 floor .2 down, the part standing from x 1 on, set in .15 from both its sides.
+    let (a, b) = ([IN, 0.15 * IN, -0.2 * IN], [2.0 * IN, 0.85 * IN, 0.0]);
+    let own = OwnSection { name: "Part".into(), regions: vec![region(rect(a[0], a[1], b[0], b[1]), vec![])], bottom: a[2], top: b[2], over: None };
+    let g = Geometry { regions: vec![region(rect(0.0, 0.0, IN, IN), vec![])], own_part: vec![own], ..Default::default() };
+    // Below the part's side at y .15 the centre may come to y .15 - r, on the arc round the floor's
+    // corner (1, 0): left out are the end and that much of the arcs at both its corners.
+    let meet = v(IN + (r * r - (0.1 * IN).powi(2)).sqrt(), -0.1 * IN);
+    let through = IN + 2.0 * r * (0.1 * IN / r).asin();
+    for lead in [0.0, 0.05, 0.125] {
+        let mut p = passes(0.0, a[2], 0.2 * IN, 4.0);
+        p.lead_radius = lead * IN;
+        let tp = generate(&K, &setup(), &op(contour_outside(p)), &mill, &g).unwrap();
+        let near = nearest_below(&tp, a, b);
+        assert!((r - 0.02..r + 0.02).contains(&near), "lead {lead}: {} from the part", near / IN);
+        let left = blocked_by_part(&tp);
+        assert!(left.len() == 1 && (left[0] - through).abs() < 0.002 * IN, "lead {lead}: {left:?}, not {through}");
+        // Both ends of what is cut reach the part.
+        for q in [meet, v(meet.x, IN - meet.y)] {
+            let short = cut_points_at(&tp.moves, a[2], 0.05).iter().map(|c| c.dist(q)).fold(f64::INFINITY, f64::min);
+            assert!(short < 0.004 * IN, "lead {lead}: the cut ends {} short of the part", short / IN);
+        }
+    }
+}
+
+/// How long each stretch of `tp` left out for the part standing in the way is.
+fn blocked_by_part(tp: &Toolpath) -> Vec<f64> {
+    let of = |f: &Finding| if let FindingKind::PartBlocked { length, .. } = f.kind { Some(length) } else { None };
+    tp.findings.iter().filter_map(of).collect()
+}
+
+/// The lead from ahead runs at depth beside the first of the wall, so
+/// it is not taken where a tab begins there; nor is one from behind over a tab just slid past.
+#[test]
+fn a_lead_beside_the_part_cuts_into_no_tab() {
+    const IN: f64 = 25.4;
+    let r = 0.25 * IN;
+    let mill = Tool { diameter: 2.0 * r, shaft_diameter: 2.0 * r, flute_length: 1.25 * IN, ..tool() };
+    // A 3 x 1 floor .2 down, the part standing right across its end from x 3 on.
+    let own = OwnSection {
+        name: "Part".into(),
+        regions: vec![region(rect(3.0 * IN, -IN, 4.0 * IN, 2.0 * IN), vec![])],
+        bottom: -0.2 * IN,
+        top: 0.0,
+        over: None,
+    };
+    let g = Geometry { regions: vec![region(rect(0.0, 0.0, 3.0 * IN, IN), vec![])], own_part: vec![own], ..Default::default() };
+    let (width, height, bottom) = (0.1 * IN, 0.05 * IN, -0.2 * IN);
+    let mut whole = 0;
+    for i in 0..60 {
+        // A tab with its middle here on both long sides, from beside the part to well clear of it.
+        let x = (2.95 - 0.02 * f64::from(i)) * IN;
+        let mut p = passes(0.0, bottom, 0.2 * IN, 4.0);
+        p.lead_radius = 0.125 * IN;
+        let mut s = contour_outside(p);
+        if let Strategy::Contour2d { tabs, .. } = &mut s {
+            *tabs = Some(Tabs { placement: TabPlacement::At { points: vec![[x, 0.0, bottom], [x, IN, bottom]] }, width, height, ramp: false });
+        }
+        let tp = generate(&K, &setup(), &op(s), &mill, &g).unwrap();
+        // The tab crosses the slot the tool cuts, 2 r wide: whole when every cut at the bottom
+        // stays the tool's radius off it.
+        let left_out = tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Tab left out")));
+        if left_out {
+            continue;
+        }
+        whole += 1;
+        for (y, a, b) in [(0.0, -2.0 * r, 0.0), (IN, IN, IN + 2.0 * r)] {
+            let near = cut_points_at(&tp.moves, bottom, 0.02)
+                .iter()
+                .map(|c| c.dist(v(c.x.clamp(x - width / 2.0, x + width / 2.0), c.y.clamp(a, b))))
+                .fold(f64::INFINITY, f64::min);
+            assert!(near >= r - 0.001 * IN, "tab at {:.2}, y {}: a cut {:.4} in from it", x / IN, y / IN, near / IN);
+        }
+    }
+    assert!(whole > 30, "{whole}");
 }

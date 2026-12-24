@@ -2135,6 +2135,9 @@ mod tests {
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
         assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }], &stock).is_ok());
+        // A grip deeper than the jaws are high is held as deep as they go and said in red
+        // (`SetupFinding::GripTooDeep`), not refused (George, 2026-12-23).
+        assert!(check_workholding(&held(FixtureConfig { grip: Some(41.0), ..plain() }, None), &stock).is_ok());
         // Three vises, one per work offset (a VF-2SS table).
         let three: Vec<FixtureUse> = [(54, None), (55, Some([200.0, 0.0, 0.0])), (56, Some([400.0, 0.0, 0.0]))]
             .into_iter()
@@ -2159,7 +2162,6 @@ mod tests {
         let far_at = Frame { origin: [f64::NAN, 0.0, 0.0], ..Frame::IDENTITY };
         for bad in [
             held(FixtureConfig { grip: Some(-1.0), ..plain() }, None),
-            held(FixtureConfig { grip: Some(41.0), ..plain() }, None),
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),

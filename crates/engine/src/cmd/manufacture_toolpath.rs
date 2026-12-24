@@ -3034,29 +3034,42 @@ fn geometry(
             }
         }
         Strategy::Bore { holes, internal, passes, .. } => {
-            let bottom = passes.bottom + passes.axial_stock_to_leave;
+            // The form filled the bottom in and nobody typed one: each wall is bored to its own
+            // foot, so a counterbore picked with the through holes keeps its floor.
+            let own = passes.height_refs.as_deref().is_some_and(|r| r.bottom.follows);
+            let foot = |b: &ModelBody, face: usize| -> Option<f64> {
+                own.then(|| {
+                    let wall = super::manufacture_plane::whole_round_faces(b, &[face]);
+                    span(wall.into_iter().flat_map(|f| face_edge_points(b, f)).map(|p| frame.height(p))).map(|(lo, _)| lo)
+                })
+                .flatten()
+            };
+            // Two picks of one wall go as deep as the lower.
+            let lower = |a: Option<f64>, b: Option<f64>| a.zip(b).map(|(a, b)| a.min(b));
             // Walls on the part's outside, by the outline they are on: an open slot's.
-            let mut outside: Vec<(Loop2, String, Vec<(String, Vec<Vec2>)>)> = Vec::new();
+            let mut outside: Vec<(Loop2, String, Vec<OutsidePick>)> = Vec::new();
             for reference in holes {
                 let found = locate(st, bodies, reference, RefKind::Face).and_then(|(b, i)| {
+                    let ends = foot(b, i);
+                    let bottom = ends.unwrap_or(passes.bottom) + passes.axial_stock_to_leave;
                     // A whole round hole is bored as before; inside, any other wall (a slot's
                     // side or round end, a pocket's) is bored round the loop of walls it is on.
                     match bore_hole(frame, b, i, reference, *internal, bottom) {
-                        Ok(h) if h.full || !*internal => Ok((Some(h), None, b.name.clone())),
+                        Ok(h) if h.full || !*internal => Ok((Some(BoreHole { bottom: ends, ..h }), None, ends, b.name.clone())),
                         Ok(h) if h.cone.is_some() => Err(format!("`{reference}`: the cone does not go all the way round, so it can't be bored")),
                         Ok(h) => {
                             let w = wall_loop(frame, b, i, reference)?;
                             // A hole whose wall is in free-form halves is one whole hole.
                             Ok(match round_loop(&w) {
-                                Some((at, diameter)) => (Some(BoreHole { at, diameter, full: true, ..h }), None, b.name.clone()),
-                                None => (None, Some(w), b.name.clone()),
+                                Some((at, diameter)) => (Some(BoreHole { at, diameter, full: true, bottom: ends, ..h }), None, ends, b.name.clone()),
+                                None => (None, Some(w), ends, b.name.clone()),
                             })
                         }
                         Err(why) if *internal => match wall_loop(frame, b, i, reference) {
                             // A round wall bowing out into the cut (a boss) is never an open
                             // slot's side: it keeps the bore's own reason.
                             Ok(Walls::Outside(..)) if !super::manufacture_plane::flat_wall(&b.body, i, frame.z) => Err(why),
-                            Ok(w) => Ok((None, Some(w), b.name.clone())),
+                            Ok(w) => Ok((None, Some(w), ends, b.name.clone())),
                             // A round face keeps the bore's own reason (a boss to bore outside).
                             Err(other) => Err(if super::manufacture_plane::flat_wall(&b.body, i, frame.z) { other } else { why }),
                         },
@@ -3064,25 +3077,40 @@ fn geometry(
                     }
                 });
                 match found {
-                    Ok((h, w, body)) => {
+                    Ok((h, w, ends, body)) => {
                         // Both halves of one wall named: bored once.
-                        if let Some(h) = h
-                            && !g.bores.iter().any(|o| o.full == h.full && same_cone(o, &h) && same_round((o.at, [o.diameter]), (h.at, [h.diameter])))
-                        {
-                            g.bores.push(h);
+                        if let Some(h) = h {
+                            let same =
+                                |o: &&mut BoreHole| o.full == h.full && same_cone(o, &h) && same_round((o.at, [o.diameter]), (h.at, [h.diameter]));
+                            match g.bores.iter_mut().find(same) {
+                                Some(o) => {
+                                    // The lower one's floor is what is under them both.
+                                    if h.bottom.zip(o.bottom).is_some_and(|(new, old)| new < old) {
+                                        o.floor = h.floor;
+                                    }
+                                    o.bottom = lower(o.bottom, h.bottom);
+                                }
+                                None => g.bores.push(h),
+                            }
                         }
                         match w {
                             // Two walls of one loop bore it once.
-                            Some(Walls::Closed(w)) => {
-                                if !g.wall_loops.iter().any(|o| same_loop(o, &w)) {
-                                    g.wall_loops.push(w);
+                            Some(Walls::Closed(w)) => match g.wall_loops.iter().position(|o| same_loop(o, &w)) {
+                                Some(k) => {
+                                    if let Some(z) = g.wall_bottoms.get_mut(k) {
+                                        *z = lower(*z, ends);
+                                    }
                                 }
-                            }
+                                None => {
+                                    g.wall_loops.push(w);
+                                    g.wall_bottoms.push(ends);
+                                }
+                            },
                             Some(Walls::Outside(outline, on)) => {
                                 let at = outside.iter().position(|(o, b, _)| *b == body && same_outline(o, &outline));
                                 match at {
-                                    Some(k) => outside[k].2.push((reference.clone(), on)),
-                                    None => outside.push((outline, body.clone(), vec![(reference.clone(), on)])),
+                                    Some(k) => outside[k].2.push((reference.clone(), on, ends)),
+                                    None => outside.push((outline, body.clone(), vec![(reference.clone(), on, ends)])),
                                 }
                             }
                             None => {}
@@ -3278,6 +3306,10 @@ fn same_outline(a: &Loop2, b: &Loop2) -> bool {
     same_loop(&Region2 { outer: a.clone(), holes: Vec::new() }, &Region2 { outer: b.clone(), holes: Vec::new() })
 }
 
+/// A picked wall on the part's outside: its reference, its points on the outline, and where it ends
+/// when each wall is bored to its own foot.
+type OutsidePick = (String, Vec<Vec2>, Option<f64>);
+
 /// The least area (mm²) a run of picked outside walls and its mouth close round for the run to
 /// be an open slot.
 const NOTCH_AREA: f64 = 1e-6;
@@ -3287,20 +3319,20 @@ const NOTCH_AREA: f64 = 1e-6;
 /// last end back to its first, the way out square to the mouth away from the slot. A pick on no
 /// run, or walls all the way round the outline (no mouth), is left out with why; so is a
 /// run that is no notch into the metal (a boss's sides: "bore it outside").
-fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft_cam_toolpath::bore::OpenSlot>, Vec<(String, String)>) {
+fn open_slots(outline: &Loop2, picks: &[OutsidePick]) -> (Vec<solidcraft_cam_toolpath::bore::OpenSlot>, Vec<(String, String)>) {
     use solidcraft_math::prelude::*;
     let near = |p: Vec2, on: &[Vec2]| on.iter().any(|q| q.dist(p) <= 1e-6);
     let segs = &outline.segs;
     let n = segs.len();
-    let by: Vec<Option<usize>> = segs.iter().map(|sg| picks.iter().position(|(_, on)| near(sg.start(), on) && near(sg.end(), on))).collect();
+    let by: Vec<Option<usize>> = segs.iter().map(|sg| picks.iter().position(|(_, on, _)| near(sg.start(), on) && near(sg.end(), on))).collect();
     let mut unread: Vec<(String, String)> = Vec::new();
-    for (k, (reference, _)) in picks.iter().enumerate() {
+    for (k, (reference, ..)) in picks.iter().enumerate() {
         if !by.contains(&Some(k)) {
             unread.push((reference.clone(), format!("`{reference}`: its sides on the part's outline could not be read")));
         }
     }
     if n == 0 || by.iter().all(|b| b.is_some()) {
-        for (reference, _) in picks {
+        for (reference, ..) in picks {
             if !unread.iter().any(|(r, _)| r == reference) {
                 unread.push((
                     reference.clone(),
@@ -3337,11 +3369,13 @@ fn open_slots(outline: &Loop2, picks: &[(String, Vec<Vec2>)]) -> (Vec<solidcraft
             // Metal on the run's left: the slot is on its right, the way out on the mouth's left.
             match Vec2::new(-m.y, m.x).normalized().map(|out| out * turn) {
                 Some(out) if notch < -NOTCH_AREA => {
-                    slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0 })
+                    // As deep as the deepest of its picked walls.
+                    let bottom = whose.iter().filter_map(|p| picks.get(*p)?.2).reduce(f64::min);
+                    slots.push(solidcraft_cam_toolpath::bore::OpenSlot { walls: std::mem::take(&mut run), out, beyond: 0.0, bottom })
                 }
                 _ => {
                     for p in &whose {
-                        if let Some((reference, _)) = picks.get(*p) {
+                        if let Some((reference, ..)) = picks.get(*p) {
                             unread.push((reference.clone(), format!("`{reference}` is a boss: bore it outside")));
                         }
                     }
@@ -3387,7 +3421,7 @@ fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, interna
     let floor = internal
         && (bottom > foot + UNDER_FLOOR
             || matches!(b.body.classify_point(Vec3 { x: under[0], y: under[1], z: under[2] }), Ok(solidcraft_kernel::PointClass::Inside)));
-    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full, cone })
+    Ok(BoreHole { at: h.at, diameter, start_diameter: None, start_bottom: None, start_top: None, floor, full, cone, bottom: None })
 }
 
 /// Whether the round wall `face` about `at` is a hole's (its metal outside it), and whether it
@@ -3516,7 +3550,7 @@ fn cone_reaches(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, 
             true
         };
         // To the cone's own top: stock over it may raise the operation's (`start_over_stock`).
-        let (low, high) = (cone.bottom.max(passes.bottom), cone.top);
+        let (low, high) = (cone.bottom.max(hole.bottom.unwrap_or(passes.bottom)), cone.top);
         if high <= low {
             continue;
         }
@@ -3799,9 +3833,10 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             });
         }
     }
-    let (top, bottom) = (passes.top, passes.bottom + passes.axial_stock_to_leave);
-    let through = |m: &HoleMade| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
+    let top = passes.top;
+    let through = |m: &HoleMade, bottom: f64| m.top.is_none_or(|z| z >= top - 1e-9) && m.bottom.is_none_or(|z| z <= bottom + 1e-9);
     for b in &mut g.bores {
+        let bottom = b.down_to(passes);
         let there = made
             .iter()
             .filter(|m| {
@@ -3812,7 +3847,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             })
             // The widest that goes from the bore's top to its bottom, else the widest there is
             // (Verify Vera on #689): a wide blind hole never hides a narrower one right through.
-            .max_by(|x, y| through(x).cmp(&through(y)).then(x.diameter.total_cmp(&y.diameter)));
+            .max_by(|x, y| through(x, bottom).cmp(&through(y, bottom)).then(x.diameter.total_cmp(&y.diameter)));
         if let Some(m) = there {
             // A drill the bore's own size (Bench Ben, #441) is trusted too: only the finishing
             // ring is left to cut.
@@ -3822,21 +3857,30 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
         }
     }
     if make && radial_passes.is_some() {
-        loosen_cores(s, st, setup, oi, frame, bottom, g, stop);
+        loosen_cores(s, st, setup, oi, frame, passes, g, stop);
     }
     true
 }
 
-/// A bore of operation `oi` that stops short of its hole's foot, down at `bottom`, leaves its core
+/// A bore of operation `oi` that stops short of its hole's foot (at [`BoreHole::down_to`]) leaves its core
 /// on the metal below only when nothing before it cut up into that bottom: bored from both sides,
 /// the two meet and the core drops loose (Verify Vera on #694). Takes [`BoreHole::floor`] off where
 /// an operation before it, in this setup or one its stock comes from, gets there on that centre, or
 /// where that can't be told. The part's own floor under a bore is left as it is.
 #[allow(clippy::too_many_arguments)]
-fn loosen_cores(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, bottom: f64, g: &mut Geometry, stop: Stop<'_>) {
+fn loosen_cores(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    frame: &Frame,
+    passes: &solidcraft_doc::manufacture::model::Passes,
+    g: &mut Geometry,
+    stop: Stop<'_>,
+) {
     let program = &s.doc.manufacture;
     let on_part = |b: &BoreHole| {
-        let p = frame.point_out([b.at.x, b.at.y, bottom - UNDER_FLOOR]);
+        let p = frame.point_out([b.at.x, b.at.y, b.down_to(passes) - UNDER_FLOOR]);
         setup
             .part_bodies
             .iter()
@@ -3864,7 +3908,7 @@ fn loosen_cores(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &
         let cutter = program.tool(&earlier.tool).map_or(0.0, |t| t.diameter.max(t.shaft_diameter) / 2.0);
         held.retain_mut(|b| {
             b.floor = read.as_ref().is_some_and(|(f, (toolpath, _, _))| {
-                let at = f.point_in(frame.point_out([b.at.x, b.at.y, bottom]));
+                let at = f.point_in(frame.point_out([b.at.x, b.at.y, b.down_to(passes)]));
                 // Seen from a tool that comes in at a slant, the bore's bottom also stands this
                 // much higher at its rim.
                 let slant = len(cross(f.z, frame.z)) * b.diameter / 2.0;
@@ -5688,8 +5732,12 @@ fn strategy_toolpath(
                         unfed = Some(Arc::new((made.0.clone(), made.1.clone(), asked)));
                     }
                     let t = std::time::Instant::now();
-                    feed_finishing(setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut made.0);
+                    feed_finishing(setup, op, tool, work_plane, left.as_ref(), unread.take(), &mut made.0, stop);
                     solidcraft_cam_surface::stage_times::print("3D toolpath: feed plunges over the stock left", t.elapsed().as_secs_f64());
+                    // Stopped, its stock was only partly looked at: never kept as finished.
+                    if stopped(stop) {
+                        return Err(STOPPED.into());
+                    }
                 }
                 made
             }
@@ -6059,6 +6107,7 @@ fn feed_finishing(
     left: Option<&super::manufacture_surface::StockLeft<'_>>,
     unread: Option<String>,
     toolpath: &mut Toolpath,
+    stop: Stop<'_>,
 ) {
     use super::manufacture_surface::{FINISH_FROM, PLUNGE_FROM, StockTops, feed_into_stock};
     use solidcraft_doc::manufacture::model::ToolKind;
@@ -6091,6 +6140,26 @@ fn feed_finishing(
     let fed = feed_into_stock(&mut toolpath.moves, &tops, radius, clearance, feeds.cutting, feeds.plunge);
     if let Some(text) = note {
         toolpath.findings.push(Finding { at: first, kind: FindingKind::note(text, &[]) });
+    }
+    // Said at the top, and in place of the note below, which says less.
+    if let Some(left) = readable {
+        let t = std::time::Instant::now();
+        let flag = stop.flag();
+        let deep = left.unroughed(&toolpath.moves, radius, || flag.is_some_and(|f| f.load(Ordering::Relaxed)));
+        solidcraft_cam_surface::stage_times::print("3D toolpath: stock no roughing took looked for", t.elapsed().as_secs_f64());
+        match deep {
+            Ok(Some(u)) => {
+                toolpath.findings.insert(0, Finding { at: u.at, kind: FindingKind::StockNotRoughed { depth: u.depth, length: u.length } });
+                return;
+            }
+            Ok(None) => {}
+            // A stopped toolpath is thrown away.
+            Err(_) if stopped(stop) => return,
+            Err(why) => toolpath.findings.push(Finding {
+                at: first,
+                kind: FindingKind::note(format!("Not checked for stock no roughing took: the stock left could not be read all the way ({why})"), &[]),
+            }),
+        }
     }
     // Verify Vera (2026-12-10): a link planned through stock means the finishing tool cuts stock
     // no roughing took (roughing missing, or after it in the program). Said at the top.

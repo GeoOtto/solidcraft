@@ -243,6 +243,27 @@ struct PartIssues {
 /// and the fixture bodies (`cam_toolpath::probe`) and names each library fixture in red.
 const PROBE_CHECKED: &str = "checked against the part and modelled fixtures when generated, not against the stock left or a library fixture";
 
+/// `out` as a command answers it: its lines are read on the screen, so their lengths are in the
+/// design's unit alone (George: the shop works in inches only). The setup sheet's, written from the
+/// same lines, keep both.
+fn on_screen(cmd: &str, out: impl serde::Serialize, units: SheetUnits) -> Result<Value> {
+    fn alone(v: &mut Value, units: SheetUnits, said: bool) {
+        match v {
+            Value::String(line) if said => *line = units.first_alone(line),
+            Value::Array(all) => all.iter_mut().for_each(|v| alone(v, units, said)),
+            Value::Object(all) => {
+                for (key, v) in all.iter_mut() {
+                    alone(v, units, matches!(key.as_str(), "alerts" | "unchecked" | "warnings" | "message" | "why"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(out).map_err(|e| bad(cmd, e.to_string()))?;
+    alone(&mut value, units, false);
+    Ok(value)
+}
+
 /// The one line that says what a setup's probe operations were not checked against; none when it
 /// has none.
 fn probe_note(probes: &[&Operation]) -> Option<String> {
@@ -361,6 +382,9 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             unchecked.push(line);
         }
     }
+    if !check.on_exact_faces.is_empty() {
+        warnings.push(slow_check_line(&check.on_exact_faces));
+    }
     if check.cancelled {
         unchecked.push("the part check was stopped before every toolpath was checked".into());
     }
@@ -381,6 +405,15 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         ));
     }
     PartIssues { hits: issues, notes: warnings, unchecked, operations, whole }
+}
+
+/// What is said of `bodies` whose model would not make facets
+/// ([`super::manufacture_part_check::PartCheck::on_exact_faces`]).
+fn slow_check_line(bodies: &[String]) -> String {
+    format!(
+        "the model of {} is too faulty or too big for the quick check, so its check takes longer; near a faulty face a red line can be wrong or missing",
+        bodies.join(", ")
+    )
 }
 
 /// The programs for `setup`, posted with its machine's own post (`crates/cam-post`): one, or
@@ -810,6 +843,12 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     length_in(*cut, units),
                     length_in(*flutes, units)
                 ),
+                FindingKind::StockNotRoughed { depth, length } => {
+                    format!("{op}: cuts stock no roughing operation took, {} deep, over {} of cut: rough there first", length_in(*depth, units), length_in(*length, units))
+                }
+                FindingKind::StraightIntoStock { depth } => {
+                    format!("{op}: comes straight down into stock, {} deep: drill there first, don't run it as it is", length_in(*depth, units))
+                }
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::DrillsIntoFixture { fixture, depth } => {
                     format!("{op}: the tool goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))
@@ -830,8 +869,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
 /// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
 /// With them, what placing the workholding finds (jaws wanted but missing, a typed opening that
-/// does not hold the stock), each fixture by its own name. On the screen lengths are in the
-/// design's unit alone; the sheet has both. Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
+/// does not hold the stock), each fixture by its own name. Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
 /// stock is a plain sheet line, never red on every post.
 pub(crate) fn setup_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
     let units = units.into();
@@ -1065,7 +1103,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
     unchecked.extend(finding_holds(&setup, &shared, units));
-    let setup_own = setup_lines(&setup, units.first);
+    let setup_own = setup_lines(&setup, units);
     // Which operations a line leaves unchecked, for their marks; a line of no one operation's
     // leaves none of them clear (Verify Vera on #575).
     let holds = finding_holds_of(&setup, &shared, units);
@@ -1092,7 +1130,7 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.issues.extend(other);
     out.warnings.extend(notes);
     clock.lap("report");
-    let value = serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
+    let value = on_screen(CMD, out, units);
     clock.lap("answer written");
     clock.report();
     value
@@ -1336,7 +1374,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     };
     unchecked.extend(on_machine.unchecked);
     unchecked.extend(finding_holds(&setup, &shared, units));
-    unchecked.extend(setup_lines(&setup, units.first));
+    unchecked.extend(setup_lines(&setup, units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture
     // changed after it was made.
     if let Some(line) = super::manufacture_zero::finding(s, &setup).and_then(|f| zero_line(&f.kind, units))
@@ -1372,7 +1410,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
             warnings,
             ..PostResult::default()
         };
-        return serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()));
+        return on_screen(CMD, out, units);
     }
     // The first program is the file asked for; a hand-loaded tool's own program goes beside it,
     // named with its program number.
@@ -1463,7 +1501,7 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
         unchecked,
         alerts,
     };
-    serde_json::to_value(out).map_err(|e| bad(CMD, e.to_string()))
+    on_screen(CMD, out, units)
 }
 
 /// ProShop's stock sizes for a part, as the shop's tools leave them on the shop's drive.

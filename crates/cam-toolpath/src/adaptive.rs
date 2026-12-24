@@ -850,7 +850,10 @@ fn piece_plan<K: Regions>(
     }
     let mut planned = match planned {
         Some(p) => p,
-        None => piece_plan_whole(kernel, piece, r, ae, radii, style, stop, reached, air)?,
+        None => {
+            let p = piece_plan_whole(kernel, piece, r, ae, radii, style, stop, reached, air)?;
+            if style == FrontStyle::Sharp { from_one_side(kernel, p, r, ae, radii, stop)? } else { p }
+        }
     };
     if style == FrontStyle::Sharp {
         let walls = boundary_segs(std::slice::from_ref(&planned.region));
@@ -862,6 +865,54 @@ fn piece_plan<K: Regions>(
         }
     }
     Ok(planned)
+}
+
+/// The passes from one patch of air are taken only at this share of the length of those from all of
+/// them, or less: about as long, the ones from all have shorter ways between.
+const ONE_SIDE_LEAST: f64 = 0.9;
+
+/// Passes no longer than this many times the shortest there could be (the stock's area over the
+/// side load) are not worth planning again from one patch of air: those from one came out at 1.0 to
+/// 1.2 of it, and those they were better than at 1.7 to 2.1 (2026-12-24).
+const ONE_SIDE_WORTH: f64 = 1.3;
+
+/// `planned`, whose passes grow from several patches of air at once, or the passes that grow from the
+/// largest of them alone where those are shorter. Growing from all, every pass is as narrow as the
+/// one that must be narrowest (round a small hole, each circle wider than the last), and the
+/// tool goes to and fro between them: a block faced off over a part with a hole cut before it
+/// took 167 in and 9 starts for 47 in of stock (George's part 9, 2026-12-24).
+fn from_one_side<K: Regions>(kernel: &K, planned: Piece, r: f64, ae: f64, radii: &[f64], stop: Stop) -> Result<Piece, ToolpathError> {
+    let Some(seed) = planned.seed.as_deref().filter(|s| s.len() > 1) else { return Ok(planned) };
+    let stock = area_of(&planned.region) - seed.iter().map(area_of).sum::<f64>();
+    let length = way_length(&planned, r, ae);
+    if length <= ONE_SIDE_WORTH * stock / ae {
+        return Ok(planned);
+    }
+    let Some(widest) = seed.iter().max_by(|a, b| area_of(a).total_cmp(&area_of(b))) else { return Ok(planned) };
+    let sound = |p: &Piece| p.unreached.is_none() && p.fronts.iter().all(|f| f.post.is_none());
+    let one =
+        match piece_plan_whole(kernel, planned.region.clone(), r, ae, radii, FrontStyle::Sharp, stop, &|_| {}, Some(std::slice::from_ref(widest))) {
+            Ok(p) if p.seed.is_some() && (sound(&p) || !sound(&planned)) => p,
+            Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(planned),
+            Err(e) => return Err(e),
+        };
+    Ok(if way_length(&one, r, ae) < ONE_SIDE_LEAST * length { one } else { planned })
+}
+
+/// The length of `p`'s passes (mm), each start away from where the last pass ended as long as it
+/// takes ([`RING_STRETCH`]).
+fn way_length(p: &Piece, r: f64, ae: f64) -> f64 {
+    let mut at = p.centre;
+    let mut sum = 0.0;
+    for c in p.fronts.iter().flat_map(|f| &f.chains).chain(&p.ring) {
+        let (Some(a), Some(b)) = (c.segs.first(), c.segs.last()) else { continue };
+        if a.start().dist(at) > BESIDE_STEPOVERS * ae {
+            sum += RING_STRETCH * 2.0 * r;
+        }
+        sum += c.segs.iter().map(|s| s.length()).sum::<f64>();
+        at = b.end();
+    }
+    sum
 }
 
 /// `segs` with each sharp turn towards the cleared floor (to the left: a front's region lies on
@@ -2175,6 +2226,21 @@ fn piece_plan_rounding<K: Regions>(
                 (rounder, met) = (was_rounder, was_met);
                 continue;
             }
+        }
+        // Two sides of a front closing in by more than the tool's radius each meet with a rib
+        // standing between them the tool never cut (a 2 in face mill at a 1.5 in load left one
+        // .3 in wide the length of George's step part, 2026-12-24): again, no wider than the
+        // radius, where whatever the front closes over is within the tool's reach of the last.
+        if let Some(((next, chains), w, _)) = &built
+            && chains.is_empty()
+            && *w > r + TOL
+            && widest > r
+            && next.iter().map(area_of).sum::<f64>() > prev.iter().map(area_of).sum::<f64>() + POST_LEAST
+            && matches!(reached_the_wall(kernel, &piece, &prev, r, stop), Ok((Some(_), _)))
+        {
+            widest = r;
+            (rounder, met) = (was_rounder, was_met);
+            continue;
         }
         widest = f64::INFINITY;
         // The kernel refusing every try ends the fronts here: what they left is reported as
@@ -4535,6 +4601,8 @@ fn cut_worked<K: Regions>(
                 // which says only where its links may run.
                 let mut standing: Option<(usize, crate::bite::Standing<'_, K>)> = None;
                 let mut written: Vec<Seg2> = Vec::new();
+                // The passes run so far, for a way down onto one ([`pass_beside`]).
+                let mut ran: Vec<Seg2> = Vec::new();
                 for step in steps {
                     let (k, c) = (step.k, step.c);
                     let (Some(front), Some(cleared), Some(before)) = (piece.fronts.get(k), areas.get(step.area), areas.get(step.before)) else {
@@ -4750,6 +4818,19 @@ fn cut_worked<K: Regions>(
                             path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.segs_at_slowed(&way, z, &bites));
                         }
                         path.segs_at_slowed(&chain.segs, z, slowed);
+                    } else if let Some(floor) = pass_beside(
+                        kernel,
+                        &ran,
+                        std::slice::from_ref(&piece.region),
+                        chain.segs.first().map_or(q, |s| s.start()),
+                        BESIDE_STEPOVERS * ae,
+                    )? {
+                        let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
+                        path.retract_and_land(floor, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        let way = [Seg2::Line { a: floor, b: q }];
+                        let bites = bite.slowed(&way)?;
+                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.segs_at_slowed(&way, z, &bites));
+                        path.segs_at_slowed(&chain.segs, z, slowed);
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         enter_above(&mut path, q, z_above, i > 0, passes, &link_feeds);
@@ -4761,6 +4842,7 @@ fn cut_worked<K: Regions>(
                     if piece.blended {
                         written.extend_from_slice(segs);
                     }
+                    ran.extend_from_slice(segs);
                 }
             }
             // The finish ring lies on the piece's wall offset, all of whose floor the fronts have
@@ -4809,7 +4891,7 @@ fn cut_worked<K: Regions>(
     if !over.is_empty() {
         found.extend(over.iter().map(|o| Finding {
             at: [o.at.x, o.at.y, bottom],
-            kind: FindingKind::EngagementOverLimit { angle: o.angle, limit, length: o.length, mean: Some(o.mean) },
+            kind: FindingKind::EngagementOverLimit { angle: o.angle, limit, length: o.length, mean: Some(o.mean), load: Some(ae) },
         }));
         found = grouped(found);
     }
@@ -4940,6 +5022,7 @@ pub fn clear_level_air<K: Regions>(
     air: Option<&[Region2]>,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     clear_level_kept(kernel, area, material, cutter, z, ae, feeds, entry, style, stop, progress, spread, air, &Kept::default())
+        .map(|c| (c.moves, c.findings))
 }
 
 /// The passes worked out for the levels of one operation: on a part with upright walls one level
@@ -5056,7 +5139,7 @@ pub fn clear_level_kept<K: Regions>(
     spread: Option<Spread<'_>>,
     air: Option<&[Region2]>,
     kept: &Kept,
-) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
+) -> Result<Cleared, ToolpathError> {
     let r = cutter.radius;
     if !(r.is_finite() && r > 0.0) {
         return Err(ToolpathError::Parameter { name: "tool radius", value: r });
@@ -5141,9 +5224,46 @@ pub fn clear_level_kept<K: Regions>(
         Area::Floor(_) => std::sync::Arc::new(work()?),
     };
     progress(PLAN_SHARE);
-    let made = cut_worked(kernel, &worked, cutter, &passes, &[z], ae, feeds, stop)?;
+    let (moves, findings) = cut_worked(kernel, &worked, cutter, &passes, &[z], ae, feeds, stop)?;
+    let uncut = match area {
+        Area::ToolCentre(t) => left_uncut(kernel, t, &worked.plan, r),
+        Area::Floor(_) => Vec::new(),
+    };
     progress(1.0);
-    Ok(made)
+    Ok(Cleared { moves, findings, uncut })
+}
+
+/// One level cleared ([`clear_level_kept`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cleared {
+    pub moves: Vec<Move>,
+    pub findings: Vec<Finding>,
+    /// The places of the area given (the tool's centre) where stock is left standing at this level
+    /// all the same: nothing may come down there from above as if it were cut ([`left_uncut`]).
+    pub uncut: Vec<Region2>,
+}
+
+/// Where in `area` (the tool's centre) `plan` leaves stock standing: the pieces with no way in,
+/// the floor the fronts did not reach, and the tool's width round a post. Every such place is in
+/// the findings too; this is for the levels above, which count what a level cut as open air. The
+/// ridge a bull nose or a ball leaves where the fronts close in is not taken off: it is lower than
+/// the tool's corner radius.
+fn left_uncut<K: Regions>(kernel: &K, area: &[Region2], plan: &Plan, r: f64) -> Vec<Region2> {
+    let mut left: Vec<Region2> =
+        plan.no_entry.iter().filter_map(|n| crate::rough3d::piece_at(area, n.at)).filter_map(|k| area.get(k).cloned()).collect();
+    for piece in &plan.pieces {
+        if piece.unreached.is_some() {
+            let whole = std::slice::from_ref(&piece.region);
+            let swept = piece.fronts.last().filter(|_| !piece.blended).map(|f| crate::remaining::combine(kernel, whole, &f.region, BoolOp::Cut));
+            match swept {
+                Some(Ok(rest)) => left.extend(rest),
+                // No fronts, or not known what they swept: none of it counts as cut.
+                _ => left.push(piece.region.clone()),
+            }
+        }
+        left.extend(piece.fronts.iter().filter_map(|f| f.post).map(|(Post::Standing(p) | Post::Unmeasured(p))| disk(p, r)));
+    }
+    left
 }
 
 /// Up and down over `p` to `z_above`, the floor of the level above: fast where the level before was
@@ -5182,6 +5302,32 @@ fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[Region2], q: 
         Some(p) if p.dist(q) <= reach && on(p)? && link_inside(kernel, within, p, q)? => Ok(Some(p)),
         _ => Ok(None),
     }
+}
+
+/// Where the tool may come straight down on a pass it has `ran` at this depth, for one that starts at
+/// `q` where [`floor_beside`] finds nothing: the nearest place from which the straight way to `q`
+/// stays inside `within` and is no longer than `reach`. A crumb the passes leave in a corner is an
+/// island of its own front, a hair off the floor beside it, and was ramped into from the top, to
+/// and fro over .005 in (George's part 9 from a hole drilled small, 2026-12-24).
+fn pass_beside<K: Regions>(kernel: &K, ran: &[Seg2], within: &[Region2], q: Vec2, reach: f64) -> Result<Option<Vec2>, ToolpathError> {
+    // The straight way from the nearest place can clip a corner of the wall by a hair where the one
+    // from a little farther along does not.
+    let mut near: Vec<(f64, Vec2)> = ran
+        .iter()
+        .flat_map(|s| {
+            let t = s.closest_param(q);
+            [t, 0.0, 0.25, 0.5, 0.75, 1.0].map(|t| s.point_at(t))
+        })
+        .map(|p| (p.dist(q), p))
+        .filter(|(d, _)| *d <= reach)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, p) in near {
+        if link_inside(kernel, within, p, q)? {
+            return Ok(Some(p));
+        }
+    }
+    Ok(None)
 }
 
 fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
@@ -5633,7 +5779,7 @@ fn findings_of<K: Regions>(
                 let length = last.along - first.along + spacing.min(last.along);
                 out.push(Finding {
                     at: at3(worst.at),
-                    kind: FindingKind::EngagementOverLimit { angle: worst.angle, limit, length, mean: Some(sum / count.max(1) as f64) },
+                    kind: FindingKind::EngagementOverLimit { angle: worst.angle, limit, length, mean: Some(sum / count.max(1) as f64), load: Some(ae) },
                 });
             }
         };
@@ -6064,6 +6210,25 @@ mod tests {
         assert!(!hug_swept(&solidcraft_kernel::backend::Solidcore, &swept(2.0), &way).unwrap());
         assert!(!hug_swept(&solidcraft_kernel::backend::Solidcore, &swept(0.6), &way).unwrap());
         assert!(hug_swept(&solidcraft_kernel::backend::Solidcore, &swept(0.0), &way).unwrap());
+    }
+
+    /// Beside a pass that starts in a corner: down on a pass already run, never through the wall.
+    #[test]
+    fn a_crumb_in_a_corner_is_entered_from_a_pass_already_run() {
+        let k = solidcraft_kernel::backend::Solidcore;
+        // An L: its inside corner at 10, 10. The pass ran up to it along the bottom leg.
+        let l = Region2 {
+            outer: Loop2::polygon(&[(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0), (10.0, 20.0), (0.0, 20.0)].map(|(x, y)| Vec2::new(x, y))),
+            holes: vec![],
+        };
+        let q = Vec2::new(9.0, 11.0);
+        let run = |x0: f64, x1: f64, y: f64| Seg2::Line { a: Vec2::new(x0, y), b: Vec2::new(x1, y) };
+        let from = |ran: &[Seg2], reach: f64| pass_beside(&k, ran, std::slice::from_ref(&l), q, reach).unwrap();
+        // Nearest is 10.5, 9.9, whose way to the crumb clips the corner; the pass's end does not.
+        assert_eq!(from(&[run(10.5, 14.0, 9.9), run(5.0, 9.0, 9.0)], 5.0), Some(Vec2::new(9.0, 9.0)));
+        assert_eq!(from(&[run(10.5, 14.0, 9.9)], 5.0), None);
+        assert_eq!(from(&[run(5.0, 9.0, 9.0)], 1.5), None);
+        assert_eq!(from(&[], 5.0), None);
     }
 
     /// The way down beside a pass: on the pass's start where that is over cut floor, else on the cut

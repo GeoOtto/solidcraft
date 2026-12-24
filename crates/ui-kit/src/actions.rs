@@ -1175,8 +1175,13 @@ fn icon_label_presentation(
         pointer_on_hover(ui, &response);
         response
     };
-    // A scope cannot reserve its natural width in the parent's wrapping row.
-    let response = if super::settings_page_active(ui) { ui.add_enabled(enabled, paint) } else { ui.add_enabled_ui(enabled, paint).inner };
+    // A scope cannot reserve its natural width in the parent's wrapping row: drawn in one, a button
+    // that doesn't fit runs past the row's end instead of starting the next line.
+    let response = if ui.layout().main_wrap() || super::settings_page_active(ui) {
+        ui.add_enabled(enabled, paint)
+    } else {
+        ui.add_enabled_ui(enabled, paint).inner
+    };
     let key = format!("dialog:button:{}:{label}", super::layout::label(ui));
     solidcraft_ui_registry::publish_handle(&key, response.rect.center());
     solidcraft_ui_registry::publish_rect(&key, response.rect);

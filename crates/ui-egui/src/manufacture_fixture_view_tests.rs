@@ -182,3 +182,33 @@ fn only_a_drive_that_never_was_there_says_this_is_not_a_shop_computer() {
     d.answered(now, false);
     assert!(d.is_shop() && !d.ask());
 }
+
+/// A second setup, cut from what the first one left, draws its vise once it is saved (Bill's
+/// hands-on, 2026-12-24: "Workholding not drawn: the stock is a body or an earlier setup's
+/// result"). A body as the stock does too.
+#[test]
+fn a_saved_later_setup_draws_its_vise() {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-fixture-later-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let def = library_with_a_vise(&root);
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let first = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
+    crate::manufacture_window::open(&mut h.app);
+    for stock in [json!({"kind": "from_setup", "setup": first}), json!({"kind": "body", "body": "Part"})] {
+        let made = h.app.run("cam.setup.create", json!({"stock": stock, "workholding": [{"def": def, "config": {}}]})).unwrap();
+        let id = made["setup"].as_str().unwrap().to_string();
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.pick = Some(Pick::Setup(id.clone()));
+        }
+        let (setup, stock_box) = shown_setup(&h.app).unwrap();
+        assert_eq!(setup.id, id);
+        assert!(stock_box.is_some(), "{stock}");
+        let drawn = shown_with_part(&setup, &Default::default(), Some(root.as_path()), stock_box, &|| false).unwrap();
+        assert!(drawn.unchecked.is_empty() && !drawn.meshes.is_empty(), "{stock}: {:?}", drawn.unchecked);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

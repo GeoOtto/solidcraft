@@ -1606,6 +1606,8 @@ fn a_part_with_a_face_left_bare_measures_as_with_all_its_facets() {
         for face in 0..body.face_count() {
             let part = crate::FacetSolid::with_bare_faces(solid(), chord, gate, &[face]).unwrap_or_else(|e| panic!("{name} face {face}: {e}"));
             assert_eq!(part.bare_faces(), 1);
+            // Only a body with a bare face has the kernel's word on a side held against another.
+            assert!(part.exact().members.iter().all(|m| m.doubtful) && !whole.exact().members.iter().any(|m| m.doubtful));
             let (mut asked, mut told) = (0, 0);
             for k in 0..600 {
                 // Anywhere round the part, and hard against its surface.
@@ -2395,6 +2397,17 @@ fn a_plunge_through_a_floor_reads_how_far_it_went_in() {
         assert!(e.went_in && (e.depth - 15.0 * (1.0 + 0.095_f64 * 0.095).sqrt()).abs() < 0.012, "{e:?}");
     }
     assert!(slant(2.1).iter().all(|e| !e.went_in && e.depth < 12.51));
+}
+
+/// A plunge a hair too deep is said no deeper than it is: the facets put the floor a little higher
+/// than it stands, and that much was counted too (.0109 mm said as .0159, a 13.5 in flange).
+#[test]
+fn a_plunge_a_hair_too_deep_is_not_said_deeper() {
+    for into in [0.0109, 0.013, 0.05] {
+        for e in gouges_going([20.0, 20.0, 30.0], [20.0, 20.0, 25.0 - into]) {
+            assert!((e.depth - into).abs() < 2e-4, "{into}: {e:?}");
+        }
+    }
 }
 
 /// A plunge whose side scrapes a wall is as deep as the scrape, however far down it goes; its

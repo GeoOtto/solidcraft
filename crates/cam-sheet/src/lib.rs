@@ -81,6 +81,35 @@ impl SheetUnits {
         };
         format!("{first} [{}]", one(other))
     }
+
+    /// `text` with the first unit's lengths alone, each length [`SheetUnits::write`] put after one
+    /// in brackets left out: the screen's lines, where the sheet's have both. Any other bracket
+    /// (a name's) stays.
+    #[must_use]
+    pub fn first_alone(self, text: &str) -> String {
+        if !self.dual {
+            return text.to_string();
+        }
+        let other: &[&str] = match self.first {
+            DisplayUnits::Inches => &["mm", "cm³", "mm³"],
+            DisplayUnits::Millimetres => &["\"", "in", "in³"],
+        };
+        let is_other = |inner: &str| other.iter().any(|u| inner.strip_suffix(u).is_some_and(|n| n.trim_end().parse::<f64>().is_ok()));
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some((before, after)) = rest.split_once(" [") {
+            out.push_str(before);
+            rest = match after.split_once(']') {
+                Some((inner, tail)) if is_other(inner) => tail,
+                _ => {
+                    out.push_str(" [");
+                    after
+                }
+            };
+        }
+        out.push_str(rest);
+        out
+    }
 }
 
 fn dual_by_default() -> bool {
@@ -968,13 +997,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
     let deg = |a: f64| if a.is_finite() { format!("{:.0}°", a.to_degrees()) } else { "?°".to_string() };
     let (kind, text) = match &f.kind {
         FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
-        FindingKind::EngagementOverLimit { angle, limit, length: run, mean: Some(mean) } if *limit > 0.0 => {
-            let wider = |a: f64| match 100.0 * ((1.0 - a.det_cos()) / (1.0 - limit.det_cos()) - 1.0) {
-                more if more.is_finite() => format!("{:.0}%", more.max(0.0)),
-                _ => "?%".to_string(),
-            };
-            let run = length(*run, units, true);
-            ("engagement_over_limit", format!("Cut {} wider than the load set along {run}, {} at the worst, {place}", wider(*mean), wider(*angle)))
+        FindingKind::EngagementOverLimit { angle, limit, length: run, mean: Some(mean), load: Some(load) } if *limit > 0.0 => {
+            let wide = |a: f64| length(load * (1.0 - a.det_cos()) / (1.0 - limit.det_cos()), units, true);
+            let (mean, worst, load) = (wide(*mean), wide(*angle), length(*load, units, true));
+            ("engagement_over_limit", format!("Cut {mean} wide along {}, {worst} at the worst, {load} set, {place}", length(*run, units, true)))
         }
         FindingKind::EngagementOverLimit { angle, limit, length: run, .. } => {
             ("engagement_over_limit", format!("Heavier bite for {} {place} ({}, limit {})", length(*run, units, true), deg(*angle), deg(*limit)))
@@ -1059,6 +1085,18 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
                 length(*cut, units, true),
                 length(*flutes, units, true)
             ),
+        ),
+        FindingKind::StockNotRoughed { depth, length: run } => (
+            "stock_not_roughed",
+            format!(
+                "Cuts stock no roughing operation took {place}: {} deep, over {} of cut. Rough here first",
+                length(*depth, units, true),
+                length(*run, units, true)
+            ),
+        ),
+        FindingKind::StraightIntoStock { depth } => (
+            "straight_into_stock",
+            format!("Comes straight down into stock {place}, {} deep: drill there first, don't run it as it is", length(*depth, units, true)),
         ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
         FindingKind::DrillsIntoFixture { fixture, depth } => (

@@ -1024,6 +1024,47 @@ fn a_steady_rows_box_keeps_the_cursor_when_a_line_above_it_comes_and_goes() {
     assert_eq!(&typed[..2], ["a", "b"]);
 }
 
+/// Measured rows moved from under a form's picture to beside it, and back, keep the cursor in the
+/// box being typed in.
+#[test]
+fn measured_rows_keep_the_cursor_when_the_picture_moves() {
+    let ctx = crate::test_support::context();
+    let mut typed = [String::from("a"), String::from("b")];
+    let mut frame = |beside: bool, events: Vec<egui::Event>| {
+        crate::test_support::raw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+            with_steady_rows(ui, |ui| {
+                let key = ui.scope_id().with("rows");
+                let mut rows = |ui: &mut egui::Ui| {
+                    with_rows_measured(ui, key, |ui| {
+                        for (label, value) in ["Passes", "Pitch"].into_iter().zip(typed.iter_mut()) {
+                            row(ui, label, |ui| field(ui, value));
+                        }
+                    })
+                };
+                if beside {
+                    let area = ui.available_rect_before_wrap().with_min_x(120.0);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(area), rows);
+                } else {
+                    ui.allocate_exact_size(egui::vec2(120.0, 80.0), egui::Sense::hover());
+                    rows(ui);
+                }
+            });
+        });
+        typed.clone()
+    };
+    let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    frame(true, vec![]);
+    frame(true, vec![tab(true), tab(false)]);
+    frame(true, vec![]);
+    let at = ctx.memory(|m| m.focused()).expect("a box has the cursor");
+    for beside in [false, true, true, false] {
+        frame(beside, vec![egui::Event::Text("5".into())]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(at), "picture beside the rows: {beside}");
+    }
+    let typed = frame(true, vec![]);
+    assert_eq!(typed.concat().matches('5').count(), 4, "{typed:?}");
+}
+
 /// A mark that arrives beside a box while it is typed in leaves the cursor in the box.
 #[test]
 fn a_box_keeps_the_cursor_when_its_mark_arrives() {

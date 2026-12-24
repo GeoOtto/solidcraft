@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use cad_values::{Loop2, Vec2, Vec3};
 use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
+use solidcraft_engine::SectionPlane;
 use solidcraft_engine::doc::manufacture_print::{PrintAnnotation, PrintRecord};
 use solidcraft_engine::geom::Vec3Geom as _;
 use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
@@ -55,6 +56,8 @@ struct OnView {
     upright: bool,
     /// Its lines of text.
     lines: f32,
+    /// On a section of the print, which lies on the cut and is drawn whole.
+    on_section: bool,
 }
 
 struct Dim {
@@ -69,6 +72,15 @@ struct Dim {
     /// The note standing for it, while it waits or once it is accepted as a note.
     note: Option<u64>,
     annotation: Option<PrintAnnotation>,
+}
+
+impl OnView {
+    /// Whether the section on show takes the middle of it away, and its picture with it.
+    fn cut_away(&self, by: Vec3, cuts: &[SectionPlane]) -> bool {
+        let [from, _, to, _] = self.corners.map(Vec3::from);
+        let middle = from + (to - from) * 0.5 + by;
+        !self.on_section && cuts.iter().any(|c| !c.keeps(middle, 1e-6))
+    }
 }
 
 impl Dim {
@@ -199,7 +211,8 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
             let annotation = kept.annotation.clone().filter(|a| stands(app, a));
             let on_view = views.remove(&number).map(|(canvas, corners)| {
                 let (upright, lines) = set_of(&kept.text, corners);
-                OnView { canvas, corners, upright, lines }
+                let on_section = print.laid.iter().any(|l| l.canvas == canvas && solidcraft_engine::cmd::print_view_is_section(l));
+                OnView { canvas, corners, upright, lines, on_section }
             });
             known.notes.extend(note);
             if on_view.is_some() {
@@ -301,11 +314,12 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         return;
     }
     let ink = print_look::ink(&app.preferences);
+    let cuts = crate::viewport::section_planes(app);
     let mut drawn: Vec<(usize, [Pos2; 4])> = Vec::new();
     with_known(app, |k| {
         for (i, dim) in k.dims.iter().enumerate() {
             let own = match (&dim.on_view, &dim.annotation) {
-                (Some(v), _) => on_view(app, painter, proj, dim, v, ink),
+                (Some(v), _) => on_view(app, painter, proj, dim, v, &cuts, ink),
                 (None, Some(PrintAnnotation::Dimension { plane, constraint })) => {
                     values.iter().find(|(_, p, id, _)| p == plane && id == constraint).map(|(.., q)| *q)
                 }
@@ -376,13 +390,16 @@ pub(crate) fn click(app: &SolveApp, p: Pos2, held: egui::Modifiers) -> bool {
     true
 }
 
-/// A callout a laid view draws: its place on screen when it faces us and is big enough to read,
-/// its size in the other unit written under it.
-fn on_view(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, v: &OnView, ink: Color32) -> Option<[Pos2; 4]> {
+/// A callout a laid view draws: its place on screen when it faces us, is not cut away and is big
+/// enough to read, its size in the other unit written under it.
+fn on_view(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, v: &OnView, cuts: &[SectionPlane], ink: Color32) -> Option<[Pos2; 4]> {
     #[cfg(not(target_arch = "wasm32"))]
     let by = crate::manufacture_print_on_part::slid_by(app, v.canvas);
     #[cfg(target_arch = "wasm32")]
     let by = Vec3::ZERO;
+    if v.cut_away(by, cuts) {
+        return None;
+    }
     let at = |c: [f64; 3]| proj.to_screen(Vec3::from(c) + by);
     let [bl, br, tr, tl] = [at(v.corners[0])?, at(v.corners[1])?, at(v.corners[2])?, at(v.corners[3])?];
     // A view seen from behind (through the part, or mirrored) points at nothing.

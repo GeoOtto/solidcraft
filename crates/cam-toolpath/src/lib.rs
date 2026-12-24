@@ -142,6 +142,9 @@ pub struct Geometry {
     /// outline; George 2026-12-16 "ramp around it like Bore's helix"): each the area inside the
     /// walls, metal outside, in the frame's XY plane (the engine fills them from picked walls).
     pub wall_loops: Vec<Region2>,
+    /// Where the walls of each of `wall_loops` end (absolute Z), index for index; `None` or
+    /// missing: bored to the operation's bottom, as [`bore::BoreHole::bottom`].
+    pub wall_bottoms: Vec<Option<f64>>,
     /// Slots whose walls open onto the stock's edge: bored round the walls and out through the
     /// mouth, entered from beside the stock ([`bore::OpenSlot`]).
     pub open_slots: Vec<bore::OpenSlot>,
@@ -1647,10 +1650,12 @@ fn made<K: Regions>(
             // Loops of walls (a slot, a pocket's outline), and slots open to the stock's edge
             // carried out past it, each kept only clear of the fixtures.
             let r = tool.diameter / 2.0;
-            let mut walls: Vec<(Region2, Option<cad_values::Vec2>)> = geometry.wall_loops.iter().map(|w| (w.clone(), None)).collect();
+            type Wall = (Region2, Option<cad_values::Vec2>);
+            let mut walls: Vec<(Wall, Option<f64>)> =
+                geometry.wall_loops.iter().enumerate().map(|(i, w)| ((w.clone(), None), geometry.wall_bottoms.get(i).copied().flatten())).collect();
             for slot in &geometry.open_slots {
                 match slot.opened(r) {
-                    Some(w) => walls.push((w, Some(slot.out))),
+                    Some(w) => walls.push(((w, Some(slot.out)), slot.bottom)),
                     None => {
                         use solidcraft_math::prelude::*;
                         let at = slot.walls.first().map(|s| s.start()).unwrap_or_default();
@@ -1671,30 +1676,53 @@ fn made<K: Regions>(
                 // stands behind the wall (Verify Vera, 2026-12-22). No room for a centre at all is
                 // the strategy's to name.
                 let inset = r + passes.radial_stock_to_leave;
-                for (w, out) in walls {
+                for ((w, out), bottom) in walls {
+                    let low = bottom.unwrap_or(passes.bottom);
                     let centres = offset::offset_regions_until(kernel, std::slice::from_ref(&w), -inset, stop)?;
-                    match keep.blocking(kernel, &centres, passes.bottom)? {
+                    match keep.blocking(kernel, &centres, low)? {
                         Some(fixture) => {
                             let at = w.outer.segs.first().map(|s| s.start()).unwrap_or_default();
-                            findings.push(Finding { at: [at.x, at.y, passes.bottom], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
+                            findings.push(Finding { at: [at.x, at.y, low], kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
                         }
-                        None => kept.push((w, out)),
+                        None => kept.push(((w, out), bottom)),
                     }
                 }
                 walls = kept;
             }
-            let (closed, open): (Vec<_>, Vec<_>) = walls.into_iter().partition(|(_, out)| out.is_none());
-            let closed: Vec<Region2> = closed.into_iter().map(|(w, _)| w).collect();
-            let open: Vec<(Region2, cad_values::Vec2)> = open.into_iter().filter_map(|(w, out)| out.map(|o| (w, o))).collect();
-            if !closed.is_empty() {
-                let (more, found) = bore::wall_loops(kernel, &closed, &spec, passes, tool, &feeds, stop)?;
-                findings.extend(found);
-                moves.extend(more);
+            // Those that go to one depth together, in the order their depths come up.
+            let mut depths: Vec<(Option<f64>, Vec<Wall>)> = Vec::new();
+            for (wall, bottom) in walls {
+                match depths.iter_mut().find(|(b, _)| *b == bottom) {
+                    Some((_, same)) => same.push(wall),
+                    None => depths.push((bottom, vec![wall])),
+                }
             }
-            if !open.is_empty() {
-                let (more, found) = bore::open_slots(kernel, &open, &spec, passes, tool, &feeds, stop)?;
-                findings.extend(found);
-                moves.extend(more);
+            for (bottom, walls) in depths {
+                if let (Some(z), Some((w, _))) = (bottom, walls.first())
+                    && z + passes.axial_stock_to_leave >= passes.top
+                {
+                    use solidcraft_math::prelude::*;
+                    let at = w.outer.segs.first().map(|s| s.start()).unwrap_or_default();
+                    findings.push(Finding {
+                        at: [at.x, at.y, passes.top],
+                        kind: FindingKind::note("The heights leave none of this slot or pocket to cut", &[]),
+                    });
+                    continue;
+                }
+                let to = solidcraft_cam_model::Passes { bottom: bottom.unwrap_or(passes.bottom), ..passes.clone() };
+                let (closed, open): (Vec<_>, Vec<_>) = walls.into_iter().partition(|(_, out)| out.is_none());
+                let closed: Vec<Region2> = closed.into_iter().map(|(w, _)| w).collect();
+                let open: Vec<(Region2, cad_values::Vec2)> = open.into_iter().filter_map(|(w, out)| out.map(|o| (w, o))).collect();
+                if !closed.is_empty() {
+                    let (more, found) = bore::wall_loops(kernel, &closed, &spec, &to, tool, &feeds, stop)?;
+                    findings.extend(found);
+                    moves.extend(more);
+                }
+                if !open.is_empty() {
+                    let (more, found) = bore::open_slots(kernel, &open, &spec, &to, tool, &feeds, stop)?;
+                    findings.extend(found);
+                    moves.extend(more);
+                }
             }
             moves
         }

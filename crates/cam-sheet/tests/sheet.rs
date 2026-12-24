@@ -941,7 +941,7 @@ fn findings_are_listed_in_shop_words() {
     let deg = |d: f64| d.to_radians();
     paths[1].findings = vec![
         Finding { at: [12.7, 3.175, -6.35], kind: FindingKind::CornerEngagement { angle: deg(94.0), area: 2.0, bound_area: 2.5 } },
-        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None } },
+        Finding { at: [0.0, 0.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 1.2, limit: 0.6, length: 4.0, mean: None, load: None } },
         Finding { at: [5.0, 6.0, -3.0], kind: FindingKind::NoEntry { helix_diameter: 12.0 } },
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
         Finding { at: [f64::NAN, 0.0, 0.0], kind: FindingKind::Unreached },
@@ -1174,6 +1174,20 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
     // No workholding: the field is left out.
     let bare = solidcraft_cam_sheet::to_json(&build_with(&setups, &BTreeMap::new())).unwrap();
     assert!(!bare.contains("workholding"), "{bare}");
+}
+
+#[test]
+fn the_other_units_lengths_are_left_out_of_a_line_and_other_brackets_stay() {
+    use solidcraft_cam_sheet::{DisplayUnits, SheetUnits};
+    let units = |first, dual| SheetUnits { first, dual };
+    let line = "Vise [6 in] A: moved 0.4724\" [12.000 mm] of 1.0000 in [25.400 mm], see [note 2 mm] and [open";
+    let inches = "Vise [6 in] A: moved 0.4724\" of 1.0000 in, see [note 2 mm] and [open";
+    assert_eq!(units(DisplayUnits::Inches, true).first_alone(line), inches);
+    assert_eq!(units(DisplayUnits::Inches, false).first_alone(line), line);
+    assert_eq!(
+        units(DisplayUnits::Millimetres, true).first_alone("12.000 mm [0.4724\"] and 1.000 mm [0.0394 in] deep"),
+        "12.000 mm and 1.000 mm deep"
+    );
 }
 
 /// Dual dimensions (George: always on the setup sheet): the design's unit first, the other in

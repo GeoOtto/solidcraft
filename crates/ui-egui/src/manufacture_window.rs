@@ -94,8 +94,8 @@ pub struct ManufactureWindow {
     pub(crate) generating: Option<crate::manufacture_generate::Generating>,
     /// Whether `form` was opened since it was last drawn: it then starts at its top.
     opened: bool,
-    /// How many operations the last Generate's Stop left unmade.
-    pub(crate) stopped: usize,
+    /// The operations the last Generate's Stop left unmade.
+    pub(crate) stopped: Vec<String>,
     /// The design and its revision when Stop was last pressed on a toolpath being made: nothing is
     /// made by itself until the design changes or a Generate is asked for (a toolpath started
     /// again 26 s after George's Stop, 2026-12-23).
@@ -196,7 +196,7 @@ pub fn open(app: &mut SolveApp) {
         sweep: None,
         generating: None,
         opened: false,
-        stopped: 0,
+        stopped: Vec::new(),
         stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: app.preferences.cam_live_toolpaths,
@@ -916,7 +916,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
         // A live update stopped by a newer edit is started again; nothing to report.
         if std::mem::take(&mut w.live_generating) {
-            w.stopped = if pressed { stopped.len() } else { 0 };
+            w.stopped = if pressed { stopped.clone() } else { Vec::new() };
             // The toolpath a saved form was making: its own now, before a Generate waiting for it
             // is run. Whatever else the save made out of date is looked for next, unless this was
             // stopped: then nothing starts again until the next change.
@@ -927,7 +927,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
                 }
             }
         } else {
-            w.stopped = stopped.len();
+            w.stopped = stopped;
             w.error = result.err();
         }
     }
@@ -1304,7 +1304,7 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         if w.generating.is_some() {
             return;
         }
-        w.stopped = 0;
+        w.stopped.clear();
         w.stop_held = None;
         match crate::manufacture_generate::start(app, ctx, params.clone(), picked_id(w).as_deref()) {
             crate::manufacture_generate::Started::Working(job) => {
@@ -1363,8 +1363,9 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
     };
     let end_space = solidcraft_theme::Tokens::get().space_10;
     // The label stops before the eye, cut short with an ellipsis, never running under it.
-    // Room too for the background check's mark just before the eye ([`check_mark`]).
-    let eye_width = if eye.is_some() { ui_kit::row_height() * 1.8 + end_space } else { 0.0 };
+    // Room too for the two counts just before the eye ([`found_mark`], [`warnings_mark`]), kept
+    // with none to show, so a name is never cut anew.
+    let eye_width = if eye.is_some() { ui_kit::row_height() * (1.0 + 2.0 * COUNT_ROOM) + end_space } else { 0.0 };
     let response = ui.horizontal(|ui| {
         ui.add_space(indent);
         // Each row starts with its picture, so a setup and each kind of operation read at a
@@ -1436,6 +1437,11 @@ fn waiting_text(app: &SolveApp, w: &ManufactureWindow, program: &Value, op: &str
     }
 }
 
+/// How many of the operations a Stop left unmade are still in the design's `program`.
+pub(crate) fn left_unmade(stopped: &[String], program: &Value) -> usize {
+    stopped.iter().filter(|id| operations(program).any(|(_, o)| o["id"] == id.as_str())).count()
+}
+
 /// The lines about Generate: the one being made (which operation, how far, and Stop beside it),
 /// or how many the last Stop left; then how long the `picked` operation's toolpath took.
 fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow, picked: Option<&str>) {
@@ -1460,8 +1466,8 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
                 ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
             }
         });
-    } else if w.stopped > 0 {
-        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    } else if let count @ 1.. = left_unmade(&w.stopped, program) {
+        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &count.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
     }
     if crate::manufacture_stopping::any() {
         if let Some(s) = crate::manufacture_stopping::still() {
@@ -1481,29 +1487,75 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
 }
 
 /// The background check's mark at the end of an operation's row (George, 2026-12-08): a filled
-/// dot once checked as it is now (clear, or problems), a ring while it is checked or until it is;
-/// what it means on hover.
-fn check_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_actions::OpCheck, key: &str) {
+/// dot once checked as it is now and clear, how many problems it found in red, a ring while it is
+/// checked or until it is; what it means on hover. `found` is how many problems it has as it is
+/// now; while it is checked again the count `before` that stays, faded. The count is in the row, not
+/// on a line under it, which pushed every row below down as the check finished (Wren, 2026-12-24).
+/// True when a count of now was clicked: its list is asked for.
+fn found_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_actions::OpCheck, (found, before): (usize, usize), key: &str) -> bool {
     use crate::manufacture_actions::OpCheck;
     const R: f32 = 3.5;
     let t = solidcraft_theme::Tokens::get();
     let at = egui::pos2(row.rect.right() - 3.0 * R, row.rect.center().y);
-    let (colour, filled, words) = match check {
+    let (colour, filled, words) = match &check {
         OpCheck::Clear => (t.form_success, true, tr!("ui.cam.check_clear").to_string()),
         OpCheck::Problems(n) => (t.error, true, tr!("manufacture.output.operation_problems", count = &n.to_string()).to_string()),
         OpCheck::Checking => (t.accent, false, tr!("ui.cam.check_running").to_string()),
-        OpCheck::Unchecked(why) => (t.warning, false, tr!("ui.cam.check_left", why = &why).to_string()),
+        OpCheck::Unchecked(why) => (t.warning, false, tr!("ui.cam.check_left", why = why).to_string()),
         OpCheck::NotChecked => (t.text_dim, false, tr!("ui.cam.check_not_yet").to_string()),
     };
-    if filled {
-        ui.painter().circle_filled(at, R, colour);
+    let now = found > 0;
+    let count = if now { found } else { before };
+    let spot = if count > 0 {
+        row_count(ui, row.rect, row.rect.right() - R, count, if now { t.error } else { t.error.gamma_multiply(FADED) })
     } else {
-        ui.painter().circle_stroke(at, R, egui::Stroke::new(1.0, colour));
-    }
-    let spot = egui::Rect::from_center_size(at, egui::vec2(4.0 * R, 4.0 * R));
+        if filled {
+            ui.painter().circle_filled(at, R, colour);
+        } else {
+            ui.painter().circle_stroke(at, R, egui::Stroke::new(1.0, colour));
+        }
+        egui::Rect::from_center_size(at, egui::vec2(4.0 * R, 4.0 * R))
+    };
     crate::scenario::publish_target(&format!("cam:check-mark:{key}"), spot);
-    ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), egui::Sense::hover()).on_hover_text(words);
+    if count > 0 {
+        crate::scenario::publish_target(&format!("cam:problems:{key}"), spot);
+    }
+    // The list holds only what is found now: a faded count has nothing to open yet.
+    let sense = if now { egui::Sense::click() } else { egui::Sense::hover() };
+    let mark = ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), sense).on_hover_text(words);
+    now && mark.on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked()
 }
+
+/// How many warnings a toolpath's own making gave, before the check's mark ([`found_mark`]) in its
+/// row: yellow, or red where some of the work was not done or not checked, the words on hover. As
+/// a line under the row it moved every row below as a Generate finished, which live updates do
+/// while a person is picking (Vera, 2026-12-24). True when clicked: its list is asked for.
+fn warnings_mark(ui: &egui::Ui, row: &egui::Response, counts: crate::manufacture_warnings::Counts, key: &str) -> bool {
+    let Some((words, red)) = crate::manufacture_warnings::summary(counts) else { return false };
+    let t = solidcraft_theme::Tokens::get();
+    let ink = if red { t.error } else { t.warning };
+    let spot = row_count(ui, row.rect, row.rect.right() - ui_kit::row_height() * COUNT_ROOM, counts.red + counts.other, ink);
+    crate::scenario::publish_target(&format!("cam:warnings:{key}"), spot);
+    let mark = ui.interact(spot, ui.scope_id().with(("cam_warnings_mark", key)), egui::Sense::click());
+    mark.on_hover_text(words).on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked()
+}
+
+/// Paints `count` in `ink` in a toolpath's row `row`, its right end at `right`; the place it takes.
+fn row_count(ui: &egui::Ui, row: egui::Rect, right: f32, count: usize, ink: egui::Color32) -> egui::Rect {
+    let font = ui_kit::type_face::semibold(solidcraft_theme::Tokens::get().font_label);
+    let words = if count > MOST_COUNTED { format!("{MOST_COUNTED}+") } else { count.to_string() };
+    let galley = ui.painter().layout_no_wrap(words, font, ink);
+    let left = right - galley.size().x;
+    ui.painter().galley(egui::pos2(left, row.center().y - galley.size().y / 2.0), galley, ink);
+    egui::Rect::from_x_y_ranges(left - 3.0..=right + 3.0, row.y_range())
+}
+
+/// The most problems or warnings a toolpath's row counts out: more reads "99+", and the list has
+/// them all.
+const MOST_COUNTED: usize = 99;
+
+/// The room a row keeps for each of its two counts, in row heights: "99+" fits.
+const COUNT_ROOM: f32 = 1.1;
 
 /// Where a dragged operation lands: before the first operation at or after `slot` in the setup's
 /// list `ops` that is not itself being moved, else at the end of the setup.
@@ -1718,7 +1770,7 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
 }
 
 /// How strongly a line is drawn that tells of the check before the last change.
-const FADED: f32 = 0.45;
+pub(crate) const FADED: f32 = 0.45;
 
 /// Sizes in the design's unit, as the shop writes them: `4.5 in x 2.25 in x 1 in`.
 fn sizes_shown(app: &SolveApp, mm: impl Iterator<Item = f64>) -> String {
@@ -1929,7 +1981,16 @@ fn program_view(
             let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
             // No mark on one that cuts nothing: a green check would read as done.
             if !suppressed && !made.cuts_nothing(&oid) {
-                check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
+                let found = crate::manufacture_actions::operation_problems(app, &oid);
+                let counts = (found, crate::manufacture_actions::problems_before(app, &oid));
+                if found_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), counts, &oid) {
+                    w.pick = Some(Pick::Operation(oid.clone()));
+                    crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
+                }
+            }
+            if warnings_mark(ui, &row, made.warnings(&oid), &oid) {
+                w.pick = Some(Pick::Operation(oid.clone()));
+                crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Operation(oid.clone()));
             }
             let row = match made.generated_in(&[oid.as_str()]) {
                 Some(took) if state.is_none() => row.on_hover_text(took),
@@ -1995,34 +2056,12 @@ fn program_view(
             } else if let Some(a) = row_menu(&row, operation_menu(&oid, &id, suppressed, &ops)) {
                 asked = Some(a);
             }
-            // What the background check found in it, counted under the operation.
-            let now = crate::manufacture_actions::operation_problems(app, &oid);
-            // While it is checked again the last count keeps the line's place, faded.
-            let before = if now > 0 || suppressed { 0 } else { crate::manufacture_actions::problems_before(app, &oid) };
-            let problems = now.max(before);
-            if problems > 0 {
-                ui.horizontal(|ui| {
-                    ui.add_space(indent * 2.0);
-                    if before > 0 {
-                        ui.multiply_opacity(FADED);
-                    }
-                    let words = tr!("manufacture.output.operation_problems", count = &problems.to_string());
-                    let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
-                    crate::scenario::publish_target(&format!("cam:problems:{oid}"), r.rect);
-                    if before > 0 {
-                        // The list holds only what is found now, so there is nothing to open yet.
-                        r.on_hover_text(tr!("ui.cam.check_not_yet"));
-                    } else if r.interact(egui::Sense::click()).clicked() {
-                        w.pick = Some(Pick::Operation(oid.clone()));
-                        crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
-                    }
-                });
-            }
-            // A toolpath's findings show as a badge under its operation, also while it is made again.
-            if crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
+            // Why there is no toolpath is said under its row, also while it is made again.
+            let none = crate::manufacture_toolpath_view::no_toolpath(app, ui.ctx(), &made, &oid).filter(|_| !suppressed);
+            if let Some(why) = none {
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 3.0);
-                    if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
+                    if crate::manufacture_toolpath_view::no_toolpath_line(app, ui, &oid, &why) {
                         w.pick = Some(Pick::Operation(oid.clone()));
                     }
                 });

@@ -66,3 +66,47 @@ fn a_jaw_lying_at_an_angle_is_one_box() {
     let m = [[1.0, 0.0, 0.0, 0.0], [0.0, c, n, 0.0], [0.0, -n, c, 0.0], [0.0, 0.0, 0.0, 1.0]];
     assert_eq!(of(&solidcraft_kernel::transform_matrix(&stepped(), m).unwrap()).len(), 1);
 }
+
+#[test]
+fn a_jaw_split_before_is_not_split_again() {
+    let jaw = with(BoolOp::Cut, &block([0.0; 3], [141.0, 43.0, 53.0]), &block([-1.0, 25.0, 30.0], [142.0, 44.0, 54.0]));
+    let whole = ([0.0; 3], [141.0, 43.0, 53.0]);
+    // Stopped: the whole jaw, and that is not kept.
+    assert_eq!(boxes(&jaw, whole, &|| true), vec![whole]);
+    assert!(kept(&jaw, whole).is_none());
+    let found = boxes(&jaw, whole, &|| false);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(kept(&jaw, whole), Some(found));
+    // Another jaw in the same box, its step deeper, is another jaw.
+    let deeper = with(BoolOp::Cut, &block([0.0; 3], [141.0, 43.0, 53.0]), &block([-1.0, 20.0, 30.0], [142.0, 44.0, 54.0]));
+    assert!(kept(&deeper, whole).is_none());
+}
+
+/// `body` slid by `by`, as the setup puts a jaw where it stands.
+fn slid(body: &Body, by: [f64; 3]) -> Body {
+    let m = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [by[0], by[1], by[2], 1.0]];
+    solidcraft_kernel::transform_matrix(body, m).unwrap()
+}
+
+#[test]
+fn a_jaw_with_bolt_holes_is_known_again_too() {
+    let mut jaw = stepped();
+    for x in [20.0, 55.0, 95.0, 130.0] {
+        let hole = |at: [f64; 3], along: [f64; 3], r: f64| solidcraft_kernel::cylinder(Vec3::from(at), Vec3::from(along), r, 60.0).unwrap();
+        jaw = with(BoolOp::Cut, &jaw, &hole([x, 10.0, -1.0], [0.0, 0.0, 1.0], 5.0));
+        jaw = with(BoolOp::Cut, &jaw, &hole([x, 10.0, 40.0], [0.0, 0.0, 1.0], 8.0));
+        jaw = with(BoolOp::Cut, &jaw, &hole([x, -1.0, 15.0], [0.0, 1.0, 0.0], 3.0));
+    }
+    let at = |by: [f64; 3]| (by, [150.0 + by[0], 40.0 + by[1], 50.0 + by[2]]);
+    let (here, there) = ([3.7, -2.9, 0.1], [11.0, -4.0, 0.1]);
+    for (name, body, by, known) in
+        [("placed", slid(&jaw, here), here, false), ("placed again", slid(&jaw, here), here, true), ("moved", slid(&jaw, there), there, false)]
+    {
+        let whole = at(by);
+        assert_eq!(kept(&body, whole).is_some(), known, "{name}");
+        let start = std::time::Instant::now();
+        let n = boxes(&body, whole, &|| false).len();
+        println!("{name}: {n} boxes in {:?}, {} faces", start.elapsed(), body.face_count());
+        assert_eq!(n, 2, "{name}");
+    }
+}

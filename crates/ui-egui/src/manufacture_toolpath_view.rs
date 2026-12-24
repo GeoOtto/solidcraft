@@ -605,11 +605,6 @@ fn findings_of(app: &SolveApp, operation: &str) -> Vec<ShownFinding> {
     shown_toolpaths(&app.session).into_iter().find(|tp| tp.operation == operation).map(|tp| tp.findings.to_vec()).unwrap_or_default()
 }
 
-/// How many findings `operation`'s current toolpath has: the count shown beside it in the tree.
-pub(crate) fn findings_count(app: &SolveApp, operation: &str) -> usize {
-    findings_of(app, operation).len()
-}
-
 /// Degrees, rounded, from radians, for the words of a finding.
 fn degrees(radians: f64) -> String {
     format!("{:.0}", radians * (180.0 / std::f64::consts::PI))
@@ -638,10 +633,11 @@ pub(crate) fn finding_text(kind: &FindingKind) -> String {
 pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> String) -> String {
     match kind {
         FindingKind::CornerEngagement { angle, .. } => tr!("ui.cam.finding.corner_engagement", angle = &degrees(*angle)).to_string(),
-        // How much wider than the typed load, not angles: 136° for 120° says nothing in the shop.
-        FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean) } if *limit > 0.0 => {
-            let wider = |a: f64| format!("{:.0}", 100.0 * ((1.0 - a.det_cos()) / (1.0 - limit.det_cos()) - 1.0).max(0.0));
-            tr!("ui.cam.finding.engagement_wider_along", wider = &wider(*mean), length = &write(*length), worst = &wider(*angle)).to_string()
+        // How wide, beside the load typed, not angles: 136° for 120° says nothing in the shop, and
+        // "630% wider" left it open whether that was 6 or 7 times the load (2026-12-23).
+        FindingKind::EngagementOverLimit { angle, limit, length, mean: Some(mean), load: Some(load) } if *limit > 0.0 => {
+            let wide = |a: f64| write(load * (1.0 - a.det_cos()) / (1.0 - limit.det_cos()));
+            tr!("ui.cam.finding.engagement_wide_along", wide = &wide(*mean), length = &write(*length), worst = &wide(*angle), load = &write(*load)).to_string()
         }
         FindingKind::EngagementOverLimit { angle, limit, length, .. } => {
             tr!("ui.cam.finding.engagement_over_limit", angle = &degrees(*angle), limit = &degrees(*limit), length = &write(*length)).to_string()
@@ -672,6 +668,10 @@ pub(crate) fn finding_text_with(kind: &FindingKind, write: &dyn Fn(f64) -> Strin
         FindingKind::DeeperThanFlutes { cut, flutes } => {
             tr!("ui.cam.finding.deeper_than_flutes", cut = &write(*cut), flutes = &write(*flutes)).to_string()
         }
+        FindingKind::StockNotRoughed { depth, length } => {
+            tr!("ui.cam.finding.stock_not_roughed", depth = &write(*depth), length = &write(*length)).to_string()
+        }
+        FindingKind::StraightIntoStock { depth } => tr!("ui.cam.finding.straight_into_stock", depth = &write(*depth)).to_string(),
         FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
         FindingKind::DrillsIntoFixture { fixture, depth } => {
             tr!("ui.cam.finding.drills_into_fixture", fixture = fixture, depth = &write(*depth)).to_string()
@@ -740,28 +740,62 @@ fn skip_reason_text(why: SkipReason) -> String {
 /// pass its answer to [`note_generate`] so failures show on the operations' rows.
 pub(crate) const GENERATE_COMMAND: &str = "cam.operation.generate";
 
-/// Whether [`operation_badge`] has anything to draw for `operation` (so a tree can leave the
-/// line out rather than draw an empty one).
-pub(crate) fn has_badge(app: &SolveApp, ctx: &egui::Context, operation: &str) -> bool {
-    failure(ctx, operation).is_some() || findings_count(app, operation) > 0
+/// Why an operation has no toolpath, for the line under its row in a tree.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum NoToolpath {
+    /// The last Generate could not make it.
+    Failed(String),
+    /// It was made with nothing in it.
+    Empty(String),
+    /// It was last made with nothing in it, and is not made again yet: the line keeps its place,
+    /// so the rows under it stay where they are on every try.
+    EmptyBefore(String),
 }
 
-/// An operation's toolpath status for its row in a tree, drawn in `ui` as one line: why the last
-/// Generate could not make it or why it cuts nothing, else how many warnings its toolpath has, else nothing. True when
-/// the line was clicked (pick the operation then); a click on the warnings also opens their list.
-pub(crate) fn operation_badge(app: &SolveApp, ui: &mut egui::Ui, operation: &str) -> bool {
-    if let Some(error) = failure(ui.ctx(), operation) {
-        let error = shop_words(app, operation, &error);
-        let r =
-            crate::ui_kit::text(ui, &tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error)), crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
-        return r.interact(egui::Sense::click()).clicked();
+fn empty_before_id() -> egui::Id {
+    egui::Id::unique("manufacture_toolpath_view.empty_before")
+}
+
+/// Why `operation` has no toolpath, `made` the current ones; `None` where it has one, or nothing
+/// is known of it.
+pub(crate) fn no_toolpath(app: &SolveApp, ctx: &egui::Context, made: &Made, operation: &str) -> Option<NoToolpath> {
+    if let Some(error) = failure(ctx, operation) {
+        return Some(NoToolpath::Failed(error));
     }
+    type Reasons = HashMap<String, String>;
+    let before = ctx.data(|d| d.get_temp::<Reasons>(empty_before_id())).unwrap_or_default();
+    let was = before.get(operation).cloned();
+    let Some(findings) = made.findings(operation) else { return was.map(NoToolpath::EmptyBefore) };
+    let why = crate::manufacture_warnings::why_empty(findings, crate::length_input::unit(&app.session.doc));
+    if why != was {
+        ctx.data_mut(|d| {
+            let kept = d.get_temp_mut_or_default::<Reasons>(empty_before_id());
+            match &why {
+                Some(why) => kept.insert(operation.to_string(), why.clone()),
+                None => kept.remove(operation),
+            }
+        });
+    }
+    why.map(NoToolpath::Empty)
+}
+
+/// Draws the line of [`no_toolpath`] in `ui`. True when it was clicked (pick the operation then);
+/// where the toolpath cuts nothing, a click also opens its list.
+pub(crate) fn no_toolpath_line(app: &SolveApp, ui: &mut egui::Ui, operation: &str, why: &NoToolpath) -> bool {
     let of = crate::manufacture_warnings::Of::Operation(operation.to_string());
-    let findings = findings_of(app, operation);
-    if let Some(why) = crate::manufacture_warnings::why_empty(&findings, crate::length_input::unit(&app.session.doc)) {
-        return crate::manufacture_warnings::summary_words(app, ui, of, &why, true);
+    match why {
+        NoToolpath::Failed(error) => {
+            let words = tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&shop_words(app, operation, error)));
+            let r = crate::ui_kit::text(ui, &words, crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
+            r.interact(egui::Sense::click()).clicked()
+        }
+        NoToolpath::Empty(why) => crate::manufacture_warnings::summary_words(app, ui, of, why, true),
+        NoToolpath::EmptyBefore(why) => {
+            ui.multiply_opacity(crate::manufacture_window::FADED);
+            crate::ui_kit::status_line(ui, why, crate::ui_kit::StatusTone::Error);
+            false
+        }
     }
-    crate::manufacture_warnings::summary_line(app, ui, of, crate::manufacture_warnings::finding_counts(&findings))
 }
 
 /// The findings of `operation`'s current toolpath as the lines of their list, in the design's
@@ -791,27 +825,38 @@ pub(crate) fn time_text(seconds: f64) -> String {
 
 /// What a tree's rows say of the current toolpaths, read once for all of them: how long each took
 /// to make, or that it cuts nothing.
-pub(crate) struct Made(HashMap<String, Option<f64>>);
+pub(crate) struct Made(HashMap<String, (Option<f64>, std::sync::Arc<Vec<ShownFinding>>)>);
 
 impl Made {
     pub(crate) fn of(app: &SolveApp) -> Self {
         let made = shown_toolpaths(&app.session).into_iter().map(|tp| {
             let empty = tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
-            (tp.operation, (!empty).then_some(tp.generate_time_s))
+            (tp.operation, ((!empty).then_some(tp.generate_time_s), tp.findings))
         });
         Self(made.collect())
     }
 
     /// Whether `operation`'s current toolpath was made with nothing in it.
     pub(crate) fn cuts_nothing(&self, operation: &str) -> bool {
-        self.0.get(operation) == Some(&None)
+        self.0.get(operation).is_some_and(|(time, _)| time.is_none())
+    }
+
+    /// What `operation`'s current toolpath reported; `None` without one.
+    fn findings(&self, operation: &str) -> Option<&[ShownFinding]> {
+        self.0.get(operation).map(|(_, findings)| &findings[..])
+    }
+
+    /// How many warnings `operation`'s current toolpath has, for its row; none where it cuts
+    /// nothing, whose line under the row says why ([`no_toolpath`]).
+    pub(crate) fn warnings(&self, operation: &str) -> crate::manufacture_warnings::Counts {
+        self.findings(operation).filter(|_| !self.cuts_nothing(operation)).map(crate::manufacture_warnings::finding_counts).unwrap_or_default()
     }
 
     /// "Generated in 4.2 s" for the operations of `ops` that have a current toolpath: one
     /// operation's time, or a setup's total. None while none of them is generated, and for one
     /// that cuts nothing: its row says why instead.
     pub(crate) fn generated_in(&self, ops: &[&str]) -> Option<String> {
-        let times: Vec<f64> = ops.iter().filter_map(|o| self.0.get(*o).copied().flatten()).collect();
+        let times: Vec<f64> = ops.iter().filter_map(|o| self.0.get(*o).and_then(|(time, _)| *time)).collect();
         (!times.is_empty()).then(|| tr!("ui.cam.generated_in", time = &time_text(times.iter().sum())).to_string())
     }
 }

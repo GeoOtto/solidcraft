@@ -3,6 +3,8 @@
 //! away over the part. The jaw is read level by level instead, one box per piece of it between
 //! two flat steps. Each box is around the metal there, so together they still hold all of it.
 
+use std::sync::Mutex;
+
 use solidcraft_kernel::Body;
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_math::{Vec3, Vec3Geom};
@@ -21,10 +23,42 @@ const VOLUME_TOL: f64 = 1e-6;
 /// Two sides this close are the same side, mm.
 const SAME: f64 = 1e-6;
 
+/// How many jaws' boxes are kept: a few setups of several vises, two jaws each.
+const KEPT: usize = 32;
+/// Jaws split already, the oldest first: a toolpath is made again after each typed value, with
+/// its jaws where they were.
+static SPLIT: Mutex<Vec<Split>> = Mutex::new(Vec::new());
+
+/// A jaw as it was split, with the boxes found.
+struct Split {
+    body: Body,
+    whole: Corners,
+    boxes: Vec<Corners>,
+}
+
 /// The boxes of `body`, whose box is `whole`: one per level and piece of a stepped body, `whole`
 /// alone for a plain block, for one that can't be split, and once stopped.
 pub(super) fn boxes(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> Vec<Corners> {
-    split(body, whole, cancel).filter(|b| b.len() > 1).unwrap_or_else(|| vec![whole])
+    if let Some(boxes) = kept(body, whole) {
+        return boxes;
+    }
+    let boxes = split(body, whole, cancel).filter(|b| b.len() > 1).unwrap_or_else(|| vec![whole]);
+    // A stopped split is no answer to keep.
+    if !cancel()
+        && let Ok(mut all) = SPLIT.lock()
+    {
+        all.push(Split { body: body.clone(), whole, boxes: boxes.clone() });
+        if all.len() > KEPT {
+            all.remove(0);
+        }
+    }
+    boxes
+}
+
+/// The boxes found before for the same jaw in the same place.
+fn kept(body: &Body, whole: Corners) -> Option<Vec<Corners>> {
+    let all = SPLIT.lock().ok()?;
+    all.iter().rev().find(|was| was.whole == whole && body.same_content(&was.body)).map(|was| was.boxes.clone())
 }
 
 fn split(body: &Body, whole: Corners, cancel: &dyn Fn() -> bool) -> Option<Vec<Corners>> {

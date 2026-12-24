@@ -462,7 +462,7 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         sweep: None,
         generating: None,
         opened: false,
-        stopped: 0,
+        stopped: Vec::new(),
         stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
@@ -610,7 +610,7 @@ fn a_drag_beside_the_names_picks_operations_and_their_menu_acts_on_all_of_them()
     drag(&mut h, second, last, none, true);
     let now = at(&mut h, format!("cam:{}:beside", ops[1]));
     let w = h.app.manufacture.as_ref().unwrap();
-    let state = (&w.error, &w.note, w.generating.is_some(), w.stopped, w.drag.is_some());
+    let state = (&w.error, &w.note, w.generating.is_some(), &w.stopped, w.drag.is_some());
     assert_eq!(picks(&h), ops[1..], "from {second:?} to {last:?}, the first one is at {now:?} after it, {state:?}");
     h.app.run("cam.operation.delete", json!({"operation": ops[1]})).unwrap();
     h.frames(2);
@@ -947,11 +947,12 @@ fn simulate_post_and_the_stock_box_stay_in_sight_above_a_long_list() {
     assert!(row.y > still[1].y, "the toolpaths are under them");
 }
 
-/// A toolpath's red problem line keeps its place, faded, from a change until the new check is in:
-/// it went away for a second on every Save and the rows under it jumped up and back down (Bill's
-/// check of the Preview, 2026-12-23).
+/// A toolpath's red count of problems is in its own row, so the rows under it don't move when the
+/// check finishes (Wren, 2026-12-24), and it stays, faded, from a change until the new check is
+/// in: as a line under the row it went away for a second on every Save (Bill's check of the
+/// Preview, 2026-12-23).
 #[test]
-fn a_problem_line_keeps_its_place_while_its_toolpath_is_made_and_checked_again() {
+fn a_toolpaths_problems_never_move_the_rows_under_it() {
     use crate::manufacture_actions as actions;
     let mut h = two_faces();
     let setup = h.app.session.doc.manufacture.setups[0].clone();
@@ -964,6 +965,7 @@ fn a_problem_line_keeps_its_place_while_its_toolpath_is_made_and_checked_again()
         let at = |id: &str| crate::scenario::handle_at(id).map(|p| p.y);
         (at(&format!("cam:problems:{first}")), at(&format!("cam:{second}")))
     };
+    let before = place(&mut h);
     // A check that found one problem in the first toolpath as it is now.
     let done = actions::Checked {
         setup: setup.id.clone(),
@@ -981,6 +983,9 @@ fn a_problem_line_keeps_its_place_while_its_toolpath_is_made_and_checked_again()
     (check.running, check.done) = (None, Some(done));
     let still = place(&mut h);
     assert!(still.0.is_some() && still.1.is_some(), "{still:?}");
+    assert_eq!(still.1, before.1, "the check finished and nothing moved");
+    let row = crate::scenario::handle_at(&format!("cam:{first}")).unwrap();
+    assert!((still.0.unwrap() - row.y).abs() < 1.0, "the count is in the toolpath's own row");
     h.app.run("cam.operation.update", json!({"operation": first, "cutting_feed": 1500.0})).unwrap();
     let mut seen = 0;
     for _ in 0..1200 {
@@ -993,6 +998,62 @@ fn a_problem_line_keeps_its_place_while_its_toolpath_is_made_and_checked_again()
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(seen > 3, "the change was made and checked again: {seen}");
+}
+
+/// A toolpath's own warnings are counted in its row, so a Generate that ends with some moves
+/// nothing (Vera, 2026-12-24); why a toolpath cuts nothing is said under its row, and keeps its
+/// place while it is made again.
+#[test]
+fn a_generate_that_ends_with_warnings_moves_no_row() {
+    let mut h = two_faces();
+    let operations = &h.app.session.doc.manufacture.setups[0].operations;
+    let (first, second) = (operations[0].id.clone(), operations[1].id.clone());
+    let at = |h: &mut Harness, id: String| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        crate::scenario::handle_at(&id).map(|p| p.y)
+    };
+    let row = at(&mut h, format!("cam:{second}")).unwrap();
+    let all_made = |h: &Harness| solidcraft_engine::cmd::manufacture_toolpath::operations_without_toolpath(&h.app.session).is_empty();
+    let quiet = |h: &Harness| all_made(h) && h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none());
+    // Its bottom on a face the part does not have: made at the height it had, and said.
+    let setups = &mut std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).setups;
+    let kind = &mut setups[0].operations[0].kind;
+    let mut edited = serde_json::to_value(&*kind).unwrap();
+    let at_height = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+    edited["passes"]["height_refs"] = json!({"top": at_height(21.0), "bottom": {"from": {"kind": "face", "face": "Part::gone"}, "offset": 0.0},
+        "clearance": at_height(35.0), "retract": at_height(25.0)});
+    *kind = serde_json::from_value(edited).unwrap();
+    wait_for(&mut h, "the toolpaths", &quiet);
+    let count = at(&mut h, format!("cam:warnings:{first}")).expect("its warnings are counted");
+    let own = at(&mut h, format!("cam:{first}")).unwrap();
+    assert!((count - own).abs() < 1.0, "in the toolpath's own row: {count}, {own}");
+    assert_eq!(at(&mut h, format!("cam:{second}")), Some(row), "nothing moved");
+
+    // One that cuts nothing says why under its row, also while it is made again: its stepover is
+    // wider than the tool.
+    let to = |h: &mut Harness, stepover: f64| {
+        let passes = json!({"top": 21.0, "bottom": 20.5, "stepdown": 0.5, "stepover": stepover, "radial_stock_to_leave": 0.0,
+            "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+        let kind = json!({"kind": "three_axis", "strategy": "face", "passes": passes});
+        h.app.run("cam.operation.update", json!({"operation": first, "kind": kind})).unwrap();
+    };
+    to(&mut h, 15.0);
+    wait_for(&mut h, "the empty toolpath", &quiet);
+    let under = at(&mut h, format!("cam:{second}")).unwrap();
+    assert!(under > row, "why it cuts nothing is under it: {under}, {row}");
+    to(&mut h, 16.0);
+    assert!(!all_made(&h));
+    for _ in 0..200 {
+        assert_eq!(at(&mut h, format!("cam:{second}")), Some(under));
+        if quiet(&h) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    to(&mut h, 7.0);
+    wait_for(&mut h, "the toolpath again", &quiet);
+    assert_eq!(at(&mut h, format!("cam:{second}")), Some(row), "it cuts again, and the line is gone");
 }
 
 /// The Offset on the machine row (#433): sent only when changed, in mm, blank clears it.
@@ -1907,4 +1968,44 @@ fn a_setup_whose_stock_is_off_has_a_mark_that_opens_the_list() {
     // The part back inside its stock takes the mark away.
     h.app.run("edit.undo", json!({})).unwrap();
     assert_eq!(drawn(&mut h).0, None);
+}
+
+/// New Setup stays inside its panel on a small screen, with a setup already there and whatever
+/// stock and kind of fixture piece is picked (Bill's hands-on, 2026-12-24, at 1366x768: "Clamp or
+/// other" and the Name box ran off the right edge). 234 points is what the panel gets there.
+#[test]
+fn a_new_setup_form_stays_inside_a_narrow_panel() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.cam_fixture_library = solidcraft_engine::io::vfs::temp_dir().to_string_lossy().into_owned();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.run("cam.setup.create", json!({"name": "OP50 first side in the big vise"})).unwrap();
+    let prog = program(&mut h.app);
+    let mut wide = Vec::new();
+    for panel in [234.0_f32, 280.0, 380.0] {
+        for (stock, (what, _)) in crate::manufacture_stock::STOCK_TYPES.iter().enumerate() {
+            for kind in 0..=5 {
+                let mut f = new_setup_form(&h.app, &prog, 1);
+                f.stock.kind = stock;
+                f.workholding.build.kind = kind;
+                let ctx = egui::Context::default();
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(panel, 4000.0));
+                let mut right = 0.0;
+                for _ in 0..3 {
+                    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        side_room(ui, |ui| {
+                            setup_form(&mut h.app, ui, &mut f, &mut None, &mut None);
+                        });
+                        right = ui.min_rect().right();
+                    });
+                    out.textures_delta.clear();
+                }
+                if right > panel + 0.5 {
+                    wide.push(format!("panel {panel}, {what:?}, piece {kind}: {right}"));
+                }
+            }
+        }
+    }
+    assert!(wide.is_empty(), "{}", wide.join("\n"));
 }

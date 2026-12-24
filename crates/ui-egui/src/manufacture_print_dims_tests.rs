@@ -142,3 +142,34 @@ fn a_click_anywhere_on_a_line_opens_it() {
     manufacture_print_rows::close(&mut h.app);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn a_callout_goes_with_its_picture_where_a_section_cuts_it_away() {
+    let _one = one_at_a_time();
+    let (mut h, plane, folder) = plate_with_print("cut");
+    ask(Ask::Lay { plane });
+    settle(&mut h);
+    h.frames(2);
+    let gone = |app: &SolveApp| -> Vec<bool> {
+        let cuts = crate::viewport::section_planes(app);
+        known(app, |k| k.dims.iter().map(|d| d.on_view.as_ref().unwrap().cut_away(Vec3::ZERO, &cuts)).collect())
+    };
+    assert_eq!(gone(&h.app), [false; 2]);
+    // The front view stands before the part: a cut through its middle takes that half or the other.
+    let mut seen = Vec::new();
+    for flip in [false, true] {
+        h.app.run("inspect.section", json!({"plane": "XZ", "at": "25 mm", "flip": flip})).unwrap();
+        let front_goes = crate::viewport::section_planes(&h.app)[0].normal.y < 0.0;
+        assert_eq!(gone(&h.app), [front_goes; 2], "flip {flip}");
+        seen.push(front_goes);
+        if front_goes {
+            let whole =
+                |on: bool| KNOWN.with(|k| k.borrow_mut().as_mut().unwrap().dims.iter_mut().for_each(|d| d.on_view.as_mut().unwrap().on_section = on));
+            whole(true);
+            assert_eq!(gone(&h.app), [false; 2], "a section's own picture is drawn whole");
+            whole(false);
+        }
+    }
+    assert!(seen.contains(&true) && seen.contains(&false), "{seen:?}");
+    let _ = std::fs::remove_dir_all(folder);
+}

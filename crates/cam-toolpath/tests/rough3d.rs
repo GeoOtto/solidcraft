@@ -2146,3 +2146,80 @@ fn a_heavy_side_load_clears_every_level_like_a_light_one() {
         }
     });
 }
+
+/// A 3/8 cutter facing the top off a block over a boss with a hole of diameter `hole` (in) through it, the levels
+/// beside the boss cut first; and the length cut at the level that takes the top off.
+fn faced_over_a_hole(hole: f64) -> (solidcraft_cam_toolpath::rough3d::Roughed, f64) {
+    let i = 25.4;
+    let b = |a: [f64; 3], c: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(a[0] * i, a[1] * i, a[2] * i), Vec3::new(c[0] * i, c[1] * i, c[2] * i)));
+    let drill = ok(solidcraft_kernel::cylinder(Vec3::new(0.844 * i, 0.5625 * i, -2.0 * i), Vec3::new(0.0, 0.0, 1.0), 0.5 * hole * i, 3.0 * i));
+    let drilled = |body| ok(solidcraft_kernel::boolean(&body, &drill, solidcraft_kernel::BoolOp::Cut)).expect("a body");
+    let (plate, boss) = (drilled(b([0.0, 0.0, -1.5], [1.688, 1.125, -0.6])), drilled(b([0.055, 0.0, -0.7], [1.633, 1.125, -0.125])));
+    let facets = facets_of(&[&plate, &boss], 0.01);
+    let tool = Tool { flute_length: i, ..flat_tool(0.375 * i) };
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let square = |g: f64| {
+        let c = [[-0.05 - g, -0.1875 - g], [1.738 + g, -0.1875 - g], [1.738 + g, 1.3125 + g], [-0.05 - g, 1.3125 + g]].map(|q| Vec2::new(q[0] * i, q[1] * i));
+        Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: Vec::new() }
+    };
+    struct Block(Region2);
+    impl Remaining for Block {
+        fn section(&self, _low: f64, _high: f64, _tol: f64) -> Result<Vec<Region2>, String> {
+            Ok(vec![self.0.clone()])
+        }
+        fn top(&self) -> Option<f64> {
+            Some(0.0)
+        }
+    }
+    let stock = Block(square(0.0));
+    let s = Rough3d {
+        top: 0.0,
+        bottom: -0.98 * i,
+        stepdown: 0.75 * i,
+        ae: 0.035 * i,
+        tolerance: 0.1,
+        fine_stepdown: Some(0.75 * i),
+        flats: vec![-0.125 * i, -0.6 * i],
+        ramp_angle: Some(2f64.to_radians()),
+        retract_height: 5.0,
+        clearance_height: 15.0,
+        style: FrontStyle::Sharp,
+        ..settings()
+    };
+    let outside = Outside { stock: &stock, fixtures: None, past_boundary: true };
+    let got = rough_outside(&K, &facets, &stack, Cutter::of(&tool).unwrap(), &[square(0.19)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+    // The most at one height there: a helix into the hole goes by it too.
+    let cut = |z: f64| -> f64 {
+        got.moves
+            .windows(2)
+            .filter(|w| w[1].kind != MoveKind::Rapid && w[0].to[2] == z && w[1].to[2] == z)
+            .map(|w| (w[1].to[0] - w[0].to[0]).hypot(w[1].to[1] - w[0].to[1]))
+            .sum()
+    };
+    let cut = got.moves.iter().map(|m| m.to[2]).filter(|z| (z + 0.12 * i).abs() < 0.5).map(cut).fold(0.0, f64::max);
+    (got, cut / i)
+}
+
+/// A block to face off over a boss with a hole the tool fits in with no room to ramp down: the hole is
+/// left at the levels beside the boss, so the level that takes the top off, cut after them on the way
+/// back up, may not come down over it as into cut floor. It went straight down .100 into solid
+/// block there (George's part 9, 2026-12-24).
+#[test]
+fn a_pocket_left_uncut_is_not_a_way_down_for_the_levels_above() {
+    let (got, cut) = faced_over_a_hole(0.5);
+    let has = |f: fn(&FindingKind) -> bool| got.findings.iter().any(|x| f(&x.kind));
+    assert!(has(|k| matches!(k, FindingKind::NoEntry { .. })), "the hole is left, and named: {:?}", got.findings);
+    assert!(!has(|k| matches!(k, FindingKind::StraightIntoStock { .. })), "{:?}", got.findings);
+    // The top is faced off all the same: at least the boss's own area over the width of cut.
+    assert!(cut > 1.578 * 1.125 / 0.035, "{cut}");
+}
+
+/// A block faced off over a hole cut before it is cut from the outside in, not from the outside and
+/// from the hole at once: that took 167 in at the top where no hole took 84 (George's part 9 took
+/// 174 where Fusion's took 53, 2026-12-24).
+#[test]
+fn a_block_over_an_open_hole_is_faced_from_one_side() {
+    let ((whole, none), (_, open)) = (faced_over_a_hole(0.45), faced_over_a_hole(0.6));
+    assert!(whole.findings.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. })), "a hole too small to get into: {:?}", whole.findings);
+    assert!(open > 1.578 * 1.125 / 0.035 - 0.6 * 0.6 / 0.035 && open < 1.1 * none, "{open} in over an open hole, {none} over none");
+}

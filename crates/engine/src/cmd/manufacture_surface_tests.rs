@@ -1666,6 +1666,66 @@ fn a_cone_named_by_one_half_face_is_cut_all_the_way_round() {
     assert!(hi - lo > 1.0, "{lo} to {hi}: cut on one side only");
 }
 
+/// A finishing pass through stock no roughing took is named with its depth and length, straight
+/// down and looked at from the side; what a roughed wall still has on it is not, whichever way the
+/// wall runs, nor is the corner a bigger roughing tool could not reach (Verify Vera, 2026-12-23).
+#[test]
+fn a_finishing_pass_through_stock_no_roughing_took_is_named_and_a_roughed_wall_is_not() {
+    use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, run};
+    use solidcraft_doc::manufacture::model::MoveRole;
+    // A .25 ball after the 10 mm roughing tool, .010 and .020 left on.
+    const R: f64 = 0.125 * 25.4;
+    const FLOOR: f64 = 5.0;
+    let (mut s, setup_id) = boss();
+    let first = add_op(&mut s, &setup_id, adaptive(json!([])));
+    let (made, _) = made(&s, &first).unwrap().expect("a 3D strategy");
+    let mfg = &s.doc.manufacture;
+    let (si, oi) = mfg.find_operation(&first).unwrap();
+    let setup = &mfg.setups[si];
+    let tool = mfg.tool(&setup.operations[oi].tool).unwrap();
+    let line =
+        |kind: MoveKind, role: MoveRole, to: [f64; 3]| Move { kind, role, to, ..Move::arc([0.0; 3], [0.0; 3], [0.0, 0.0, 1.0], true, 500.0, role) };
+    let pass = |from: [f64; 3], to: [f64; 3]| [line(MoveKind::Rapid, MoveRole::Link, from), line(MoveKind::Linear, MoveRole::Cut, to)];
+    let deepest = |left: &StockLeft<'_>, moves: &[Move]| left.unroughed(moves, R, || false).unwrap();
+    // The two walls of the roughed corner: x = 30 and y = 30, or both turned 45 degrees about (0, 0).
+    for (turned, leave) in [(false, 0.254), (false, 0.508), (true, 0.254), (true, 0.508)] {
+        let place = |p: [f64; 2], z: f64| {
+            let k = std::f64::consts::FRAC_1_SQRT_2;
+            if turned { [k * (p[0] - p[1]) + 20.0, k * (p[0] + p[1]) - 20.0, z] } else { [p[0], p[1], z] }
+        };
+        let edge = 30.0 - leave - 5.0;
+        let mut moves = Vec::new();
+        let mut y = edge;
+        while y > -40.0 {
+            moves.extend(pass(place([-40.0, y], FLOOR), place([edge, y], FLOOR)));
+            y -= 4.0;
+        }
+        let roughing = Toolpath { moves, findings: Vec::new(), ..made.clone() };
+        let options = ProcessOptions { cell: None, model: StockModel::Conservative, ..ProcessOptions::default() };
+        let runs = [SetupRun { setup, operations: vec![OperationRun { toolpath: &roughing, tool }] }];
+        let stock = run(&runs, &[], &options, &|| false).unwrap();
+        let start = StockLeft::new(stock.start(&setup_id).unwrap(), setup, None).unwrap();
+        let left = StockLeft::new(stock.after(&setup_id, &first).unwrap(), setup, None).unwrap();
+        // Along one wall into the corner and out along the other, touching both.
+        let near = 30.0 - R;
+        let mut moves = pass(place([5.0, near], FLOOR), place([near, near], FLOOR)).to_vec();
+        moves.push(line(MoveKind::Linear, MoveRole::Cut, place([near, 5.0], FLOOR)));
+        assert_eq!(deepest(&left, &moves), None, "turned {turned}, {leave} left on");
+        let found = deepest(&start, &moves).expect("solid stock, 21 high");
+        assert!((found.depth - 16.0).abs() < 0.3 && found.length > 40.0, "{found:?}");
+        // The same from the side: 8 mm in from the blank's front, clear of the roughed floor, then
+        // under it.
+        let side = Some(([0.0; 3], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]));
+        let left = StockLeft::new(stock.after(&setup_id, &first).unwrap(), setup, side).unwrap();
+        if !turned {
+            assert_eq!(deepest(&left, &pass([0.0, 12.0, -6.0], [22.0, 12.0, -6.0])), None);
+        }
+        let found = deepest(&left, &pass([0.0, 0.5, -6.0], [22.0, 0.5, -6.0])).expect("under the roughed floor");
+        assert!((found.depth - 8.0).abs() < 0.5 && found.length > 20.0 - R, "{found:?}");
+        assert!(left.unroughed(&moves, R, || true).is_err(), "stopped, it says nothing is known");
+    }
+}
+
 /// A 3 x 2 in dome of a 12 in ball and a casting .1 in over it all round, with a Flow finish as the
 /// shop runs one: a .375 ball, .0002 in scallops, .0004 in tolerance.
 fn casting_dome(x: f64, y: f64) -> (Session, String) {
