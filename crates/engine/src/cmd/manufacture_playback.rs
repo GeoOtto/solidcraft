@@ -240,6 +240,7 @@ fn skipped(all: &[solidcraft_doc::manufacture::model::Operation], played: &[Play
 fn name_in(note: &str, mfg: &solidcraft_doc::manufacture::Manufacture) -> String {
     let Some((id, rest)) = note.split_once(": ") else { return note.to_string() };
     match mfg.find_operation(id).and_then(|(a, b)| mfg.setups.get(a)?.operations.get(b)) {
+        Some(op) if super::manufacture_toolpath::is_probing(op) => format!("'{}': the probe's moves are not shown, and they cut nothing", op.name),
         Some(op) => format!("'{}': {rest}", op.name),
         None => note.to_string(),
     }

@@ -22,7 +22,7 @@ use solidcraft_cam_sheet::tries::{self, Control, PostAs, Tried};
 use solidcraft_cam_sheet::{self as sheet, DisplayUnits, JobContext, SetupSheet, SheetInput, filing, naming};
 use solidcraft_doc::manufacture::{Manufacture, check_short_part, model};
 
-use model::{FindingKind, Setup, Toolpath};
+use model::{FindingKind, Operation, Setup, Toolpath};
 use solidcraft_cam_kinematics as cam_kinematics;
 use solidcraft_cam_post as cam_post;
 use solidcraft_cam_sim as cam_sim;
@@ -201,12 +201,30 @@ struct PartIssues {
     unchecked: Vec<String>,
 }
 
+/// The one line that says what a setup's probe operations were and were not checked against:
+/// Generate looks at the part and the fixture bodies (`cam_toolpath::probe`) and names each
+/// library fixture in red. None when the setup has no probe operation.
+fn probe_note(probes: &[&Operation]) -> Option<String> {
+    let names: Vec<&str> = probes.iter().map(|o| o.name.as_str()).collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Probing ({}): checked against the part and modelled fixtures when generated, not against the stock left or a library fixture. Watch them the first time through",
+            names.join(", ")
+        )
+    })
+}
+
 /// `setup`'s toolpaths checked against the part and its fixture bodies (cam-sim's exact check,
 /// `manufacture_part_check`). A hit is data, never a refusal (George, 2026-12-06).
 fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool) -> PartIssues {
-    let mut warnings = Vec::new();
+    // A probe cuts nothing: its operations are left out of the check and said in one plain line.
+    let probing = |op: &str| setup.operations.iter().find(|o| o.id == op && super::manufacture_toolpath::is_probing(o));
+    let probes: Vec<&Operation> = toolpaths.iter().filter_map(|(op, _)| probing(op)).collect();
+    let mut warnings: Vec<String> = probe_note(&probes).into_iter().collect();
+    let toolpaths: Vec<(String, Arc<Toolpath>)> = toolpaths.iter().filter(|(op, _)| probing(op).is_none()).cloned().collect();
+    let toolpaths = toolpaths.as_slice();
     if toolpaths.is_empty() {
-        return PartIssues::default();
+        return PartIssues { notes: warnings, ..PartIssues::default() };
     }
     // Each operation's check said as it starts (the check of one operation can be long).
     let started = |k: usize| {
@@ -220,7 +238,8 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let check = match super::manufacture_part_check::part_gouges_watched(s, &setup.id, toolpaths, w.cancel, &started, every) {
         Ok(c) => c,
         Err(e) => {
-            return PartIssues { unchecked: vec![format!("the part and fixtures could not be checked: {e}")], ..PartIssues::default() };
+            let unchecked = vec![format!("the part and fixtures could not be checked: {e}")];
+            return PartIssues { unchecked, notes: warnings, ..PartIssues::default() };
         }
     };
     let wcs = super::manufacture_toolpath::Frame::of_wcs(&setup.wcs).ok();

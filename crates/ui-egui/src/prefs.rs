@@ -12211,8 +12211,10 @@ mod tests {
                     "{theme} {width}: highlight={} track={track:?} input_range={input_range:?}",
                     h.app.preferences.print_face_highlight
                 );
-                super::reveal_preference(&mut h, "prefs:check_now");
-                assert!(body.contains_rect(crate::scenario::rect_of("prefs:check_now").unwrap()));
+                if !crate::update::STORE_BUILD {
+                    super::reveal_preference(&mut h, "prefs:check_now");
+                    assert!(body.contains_rect(crate::scenario::rect_of("prefs:check_now").unwrap()));
+                }
                 assert!(h.app.prefs_window.shell.open);
                 h.step(&json!({"click":{"handle":"prefs:cancel"}})).unwrap();
                 assert_eq!((h.app.preferences.max_step_file_mb, h.app.preferences.max_design_file_mb), (DEFAULT_STEP_MB, DEFAULT_DESIGN_MB));
@@ -17013,6 +17015,9 @@ mod settings_search_tests {
                 let bounds = node.bounds().unwrap();
                 assert!(field.contains(egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32)));
             }
+        }
+        if crate::update::STORE_BUILD {
+            return; // no Updates section to search
         }
         // An unavailable control is still a real result. Invisible search probes are also
         // disabled, so require the live navigation hit and painted label as well as metadata.

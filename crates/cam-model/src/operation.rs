@@ -16,6 +16,12 @@ pub struct Operation {
     pub spindle_rpm: f64,
     pub cutting_feed: f64,
     pub plunge_feed: f64,
+    /// The feed when not cutting, mm/min: a 2D adaptive's moves between cuts while the whole
+    /// tool is clear of the stock (George 2026-12-22, beside Fusion). `None`: worked out from the
+    /// cutting feed ([`worked_out_free_feed`]), so it follows a change of that feed. A typed one
+    /// is used as typed, slower than the cut too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_feed: Option<f64>,
     pub coolant: crate::Coolant,
     /// Where cutter radius compensation is done; most strategies use `Computer`.
     #[serde(default)]
@@ -1001,6 +1007,16 @@ pub enum HeavyBite {
     SlowFeed,
     EvenBite,
 }
+
+/// The free feed a cutting feed works out to when the operation types none
+/// ([`Operation::free_feed`]): three times as fast, at most 200 in/min, never slower than the cut.
+pub fn worked_out_free_feed(cutting: f64) -> f64 {
+    let fast = cutting * 3.0;
+    if fast.is_finite() { fast.min(MOST_FREE_FEED).max(cutting) } else { cutting }
+}
+
+/// The fastest a free feed is worked out to, mm/min (200 in/min); a typed one may be faster.
+pub const MOST_FREE_FEED: f64 = 5080.0;
 
 /// Cutter radius compensation, as CAM programmers name the choices. `Computer`: the path is
 /// already offset and no G41/G42 is posted. `Control`: the path is the part edge and the control

@@ -22,7 +22,7 @@ use solidcraft_engine::Sel;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind as ValueKind;
 use solidcraft_engine::doc::manufacture::Manufacture;
-use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance};
+use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance, worked_out_free_feed};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent,
@@ -490,6 +490,10 @@ pub struct OperationForm {
     pub optimal_load: String,
     pub heavy_bite: usize,
     pub from_outside: bool,
+    /// 2D adaptive's feed when not cutting, in the design's unit per minute.
+    pub free_feed: String,
+    /// Whether `free_feed` was typed (or is the shop's default); else it follows the cutting feed.
+    pub free_feed_typed: bool,
     /// Thread milling: a hole's thread (else a shaft's), the series the size list shows, the
     /// thread's designation (empty: the numbers below are typed), and the numbers. An empty
     /// optional box is left to the thread or the hole.
@@ -786,6 +790,8 @@ impl OperationForm {
             optimal_load: len(1.0),
             heavy_bite: 0,
             from_outside: false,
+            free_feed: String::new(),
+            free_feed_typed: false,
             internal: true,
             thread_series: 0,
             thread: String::new(),
@@ -873,6 +879,10 @@ impl OperationForm {
         self.dwell = trim_number(d.drill_dwell);
         self.rigid = d.rigid_tap;
         self.heavy_bite = usize::from(d.heavy_bite.min(1));
+        self.free_feed_typed = d.free_feed > 0.0;
+        if self.free_feed_typed {
+            self.free_feed = mm_per_min(doc, d.free_feed);
+        }
         self.bore_finish = d.bore_finish_turns.to_string();
         self.spring_pass = d.spring_pass;
         self.slope = deg(d.steep_angle);
@@ -913,6 +923,8 @@ impl OperationForm {
         form.spindle_rpm = shown_rpm(o.spindle_rpm);
         form.cutting_feed = mm_per_min(doc, o.cutting_feed);
         form.plunge_feed = mm_per_min(doc, o.plunge_feed);
+        form.free_feed_typed = o.free_feed.is_some();
+        form.free_feed = o.free_feed.map(|f| mm_per_min(doc, f)).unwrap_or_default();
         form.coolant = COOLANTS.iter().position(|c| *c == o.coolant).unwrap_or(0);
         form.compensation = COMPENSATIONS.iter().position(|c| *c == o.compensation).unwrap_or(0);
         let strategy = match &o.kind {
@@ -1331,6 +1343,15 @@ impl OperationForm {
         }
         if let Some(b) = bottom {
             refill(&mut self.bottom, &mut self.filled.bottom, len(b));
+        }
+    }
+
+    /// Show the feed when not cutting the cutting feed works out to, unless one was typed.
+    fn follow_cutting_feed(&mut self, doc: &Document) {
+        if !self.free_feed_typed
+            && let Ok(cutting) = eval_feed(doc, &self.cutting_feed)
+        {
+            self.free_feed = mm_per_min(doc, worked_out_free_feed(cutting));
         }
     }
 
@@ -1825,11 +1846,17 @@ impl OperationForm {
             (rpm, cutting, plunge, COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off))
         };
         let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
+        // 0: worked out from the cutting feed, so it follows it.
+        let free = match self.strategy == StrategyChoice::Adaptive && self.free_feed_typed && self.kept_kind.is_none() {
+            true => feed(&self.free_feed, tr!("ui.cam_op_free_feed").to_string())?,
+            false => 0.0,
+        };
         let mut p = json!({
             "tool": self.tool,
             "spindle_rpm": rpm,
             "cutting_feed": cutting,
             "plunge_feed": plunge,
+            "free_feed": free,
             "coolant": coolant,
             "kind": kind,
         });
@@ -2691,6 +2718,7 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
             let keep: Vec<&Sel> = of.iter().filter(|(c, _)| *c == colour).flat_map(|(_, faces)| faces).collect();
             items.retain(|i| !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)));
         }
+        let items = whole_faces(&st, form, &items, picking_into(form));
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane, walls: form.strategy == StrategyChoice::Bore };
         let mut picked = refs_from_selection(&at, &items, want);
         if rims {
@@ -2714,6 +2742,62 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
         form.hole_chamfer_by = 0;
         form.hole_chamfer_size = length_input::shown(&app.session.doc, size.width);
         form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.hole_chamfer_size).to_string());
+    }
+}
+
+/// The faces among `items` as the round faces they stand for, in the order picked. A hole, cone
+/// or boss often comes in as two half faces, and one click means the whole of it: a list of faces
+/// to cut gets every piece; a list of holes, or of what a probe measures, gets one piece for the
+/// whole wall. Where `listed` holds some of its pieces already (an older job may name one half,
+/// or both), it is those, so a click anywhere on it takes it out whole.
+fn whole_faces(st: &solidcraft_engine::doc::ModelState, form: &OperationForm, items: &[Sel], listed: &[String]) -> Vec<Sel> {
+    use solidcraft_engine::doc::naming;
+    let into_geometry = form.pick_into == PickInto::Geometry;
+    let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let one = want == Geometry::Holes || (into_geometry && form.strategy == StrategyChoice::Probe);
+    if !one && want != Geometry::Surfaces {
+        return items.to_vec();
+    }
+    let mut out: Vec<Sel> = Vec::new();
+    // The faces each kept piece stands for, by body.
+    let mut covered: Vec<(&str, usize)> = Vec::new();
+    for item in items {
+        let Sel::Face { body, index, point } = item else {
+            out.push(item.clone());
+            continue;
+        };
+        if covered.contains(&(body.as_str(), *index)) {
+            continue;
+        }
+        let pieces = whole_of(st, body, *index);
+        covered.extend(pieces.iter().map(|p| (body.as_str(), *p)));
+        let face = |index: usize| Sel::Face { body: body.clone(), index, point: *point };
+        let in_list: Vec<usize> = st.body(body).map_or_else(Vec::new, |b| {
+            let names = naming::face_names(b);
+            pieces.iter().copied().filter(|p| names.get(*p).is_some_and(|n| listed.contains(&format_geometry_ref(body, n)))).collect()
+        });
+        if !in_list.is_empty() {
+            out.extend(in_list.into_iter().map(face));
+        } else if one {
+            out.push(face(*index));
+        } else {
+            out.extend(pieces.into_iter().map(face));
+        }
+    }
+    out
+}
+
+/// Every piece of the round face `index` is part of, itself first; a flat face is itself alone.
+fn whole_of(st: &solidcraft_engine::doc::ModelState, body: &str, index: usize) -> Vec<usize> {
+    st.body(body).map_or_else(|| vec![index], |b| solidcraft_engine::cmd::manufacture_plane::whole_round_faces(b, &[index]))
+}
+
+/// The list a pick goes into.
+fn picking_into(form: &OperationForm) -> &[String] {
+    match form.pick_into {
+        PickInto::Boundary => &form.boundary_faces,
+        PickInto::Group(i) => form.groups.get(i).map_or(&[], |g| &g.faces),
+        _ => &form.geometry,
     }
 }
 
@@ -2753,6 +2837,7 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
     let want = if form.pick_into == PickInto::Geometry { form.strategy.geometry() } else { Geometry::Surfaces };
     let faces: Vec<Sel> = colours_of(app, form).iter().filter(|(c, _)| *c == colour).flat_map(|(_, f)| f.iter().cloned()).collect();
     let picked = {
+        let faces = whole_faces(&st, form, &faces, picking_into(form));
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
         refs_from_selection(&at, &faces, want)
     };
@@ -2896,6 +2981,14 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             continue;
         };
         let mut members = vec![i];
+        // The pieces of one round face are one row, and light together.
+        let pieces = if *is_edge || form.strategy.geometry() == Geometry::Floors { Vec::new() } else { whole_of(st, body, *index) };
+        if pieces.len() > 1 {
+            members = (0..resolved.len())
+                .filter(|&j| !used[j] || j == i)
+                .filter(|&j| resolved[j].as_ref().is_some_and(|(b, f, edge)| !edge && b == body && pieces.contains(f)))
+                .collect();
+        }
         if edges {
             let lp = edge_loop(st, &app.session, &form.setup, form.plane(), body, *index);
             let found: Vec<usize> =
@@ -2907,7 +3000,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         for &j in &members {
             used[j] = true;
         }
-        let label = if members.len() > 1 {
+        let label = if edges && members.len() > 1 {
             loops += 1;
             tr!("ui.cam_op_row_loop", n = &loops.to_string(), count = &members.len().to_string()).to_string()
         } else {
@@ -2922,7 +3015,11 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
             }
         };
         let label = if several { format!("{body}: {label}") } else { label };
-        let sels = members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect();
+        let sels = if pieces.len() > 1 {
+            pieces.iter().map(|&f| sel(body, f, false)).collect()
+        } else {
+            members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect()
+        };
         rows.push(PickRow { label, refs: members, sels });
     }
     rows
@@ -3073,7 +3170,14 @@ pub(crate) fn all_holes(app: &mut SolveApp, form: &OperationForm) -> Vec<(String
         .collect();
     let refs = {
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: false };
-        refs_from_selection(&at, &faces, Geometry::Holes).refs
+        let walls: Vec<Sel> = faces
+            .into_iter()
+            .filter(|f| {
+                matches!(f, Sel::Face { body, index, .. } if face_level(&st, &app.session, &form.setup, form.plane(), body, *index) == FaceLevel::Along)
+            })
+            .collect();
+        // A wall in two halves is one hole.
+        refs_from_selection(&at, &whole_faces(&st, form, &walls, &form.geometry), Geometry::Holes).refs
     };
     if refs.is_empty() || solidcraft_engine::find_command("cam.geometry.measure").is_none() {
         return Vec::new();
@@ -3429,7 +3533,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
     // Geometry.
     let geometry = form.strategy.geometry();
     if geometry != Geometry::None {
-        let count = form.geometry.len().to_string();
+        // A round face in two halves is one row, and counts once.
+        let whole = geometry != Geometry::Edges && !form.shown.rows.is_empty();
+        let count = if whole { form.shown.rows.len() } else { form.geometry.len() }.to_string();
         let what = match geometry {
             Geometry::Edges => tr!("ui.cam_op_edges_picked", count = &count),
             Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
@@ -3766,6 +3872,17 @@ fn draw_feeds(app: &SolveApp, ui: &mut egui::Ui, form: &mut OperationForm) {
     tip(ui, tr!("ui.cam_op_tip_spindle"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_spindle"), &mut form.spindle_rpm));
     tip(ui, tr!("ui.cam_op_tip_cutting_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_cutting_feed_unit", unit = &unit), &mut form.cutting_feed));
     tip(ui, tr!("ui.cam_op_tip_plunge_feed"), |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_plunge_feed_unit", unit = &unit), &mut form.plunge_feed));
+    if form.strategy == StrategyChoice::Adaptive {
+        // Always a number: a typed one stays, else it follows the cutting feed (Verify Vera).
+        form.follow_cutting_feed(&app.session.doc);
+        let help = match form.free_feed_typed {
+            true => tr!("ui.cam_op_tip_free_feed_typed"),
+            false => tr!("ui.cam_op_tip_free_feed"),
+        };
+        if tip(ui, help, |ui| ui_kit::expr_row(ui, &tr!("ui.cam_op_free_feed_unit", unit = &unit), &mut form.free_feed)) {
+            form.free_feed_typed = !form.free_feed.trim().is_empty();
+        }
+    }
     let coolants = [
         tr!("ui.cam_op_coolant_off"),
         tr!("ui.cam_op_coolant_flood"),
