@@ -134,6 +134,33 @@ fn named_and_fixture_setups_are_left_alone() {
 
 /// A setup already set for an OP number keeps its name, whatever it is called, and its op is
 /// never given to another setup (plan #201).
+/// OP50.a can't name a setup, and must not hand its setup to OP60 (Verify Vera, #775).
+#[test]
+fn an_op_with_a_letter_never_shifts_the_names_after_it() {
+    use solidcraft_cam_sheet::job_file::{from_json, merge_into};
+    let read = |ops: &str| {
+        let mut j = JobContext::default();
+        let file = format!(r#"{{"format": "solidcraft-job", "version": 1, "part": {{"number": "P"}}, "ops": [{ops}]}}"#);
+        merge_into(&mut j, from_json(&file).unwrap(), None).unwrap();
+        j
+    };
+    let cut = |op: &str| format!(r#"{{"op": "{op}", "machining": true, "resource": "VF-2SS"}}"#);
+    let names = |j: &JobContext, s: &[SetupNow]| propose_setup_names(j, s).renames.into_iter().map(|r| r.to).collect::<Vec<_>>();
+    let three = setups(&["Setup1", "Setup2", "Setup3"]);
+    let j = read(&[cut("50"), cut("50.a"), cut("60")].join(","));
+    assert_eq!(names(&j, &three), ["P_OP50-1A"]);
+    let left = propose_setup_names(&j, &three).left_alone;
+    assert!(left.len() == 2 && left.iter().all(|(_, why)| why.contains("OP50.a comes next")), "{left:?}");
+    // The person named the OP50.a setup by hand: the next one is OP60 again.
+    assert_eq!(names(&j, &setups(&["Setup1", "P_OP50.A-1A", "Setup3"])), ["P_OP50-1A", "P_OP60-1A"]);
+    // With no plain OP50 before it, nothing is offered; as the last op it still holds back.
+    assert!(names(&read(&[cut("50.a"), cut("60")].join(",")), &three).is_empty());
+    assert_eq!(names(&read(&[cut("50"), cut("50.a")].join(",")), &three), ["P_OP50-1A"]);
+    // One that is not cut on a machine changes nothing.
+    let deburr = r#"{"op": "60.a", "machining": false, "resource": "BENCH"}"#.to_string();
+    assert_eq!(names(&read(&[cut("50"), deburr, cut("70")].join(",")), &three), ["P_OP50-1A", "P_OP70-1A"]);
+}
+
 #[test]
 fn a_setup_set_for_an_op_is_left_alone() {
     let j = job(Some("P"), &[50, 60], &[]);

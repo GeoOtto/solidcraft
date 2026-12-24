@@ -1657,6 +1657,10 @@ pub struct Session {
     /// setups' library fixtures to keep the tool clear of them. `None`: library fixtures are not
     /// read and are named as unchecked. Not saved; kept when another design is opened.
     pub cam_fixture_folder: Option<String>,
+    /// Whether a window reads the fixture library's files beside itself after each change
+    /// (`cmd::manufacture_fixture_files::begin_read`), so what only draws never reads them. Off in
+    /// a copy of the session: work off the window's thread reads them itself.
+    pub cam_fixture_files_beside: bool,
     /// Host preferences; never saved in a design.
     pub disabled_plugins: std::collections::BTreeSet<String>,
     /// User resource ceilings; never loaded from or saved in a design.
@@ -2783,6 +2787,7 @@ impl Session {
             project_construction: false,
             cam_job: Default::default(),
             cam_fixture_folder: None,
+            cam_fixture_files_beside: false,
             disabled_plugins: Default::default(),
             plugin_limits: plugin::default_host_limits(),
             plugin_state: plugin::AppState::for_process(),
@@ -6572,6 +6577,7 @@ impl Session {
             project_construction: self.project_construction,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_fixture_files_beside: false,
             disabled_plugins: self.disabled_plugins.clone(),
             plugin_limits: self.plugin_limits,
             plugin_state: {
@@ -6767,6 +6773,7 @@ impl Session {
             deferred_dirty: false,
             cam_job: self.cam_job.clone(),
             cam_fixture_folder: self.cam_fixture_folder.clone(),
+            cam_fixture_files_beside: false,
             doc: Arc::clone(&self.doc),
             model: Model::default(),
             undo: Vec::new(),

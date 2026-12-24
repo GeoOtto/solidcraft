@@ -443,6 +443,11 @@ pub fn origin_words(f: &Placement, st: Option<&solidcraft_engine::doc::ModelStat
     }
 }
 
+/// Whether an open setup form has a stock of its own to draw ([`paint`]).
+pub(crate) fn draws_stock(app: &crate::SolveApp) -> bool {
+    matches!(app.manufacture.as_ref().and_then(|w| w.form.as_ref()), Some(crate::manufacture_window::Form::Setup(f)) if matches!(&f.preview, Some((_, Some(_)))))
+}
+
 /// The setup the open form would make, drawn in the view: the stock as a see-through box (or
 /// round bar) and zero as an X/Y/Z triad, updated as the form is typed in or a pick is hovered
 /// (George, 2026-12-07). Display only; the engine works every point out.
