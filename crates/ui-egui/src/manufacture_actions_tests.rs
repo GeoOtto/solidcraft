@@ -450,14 +450,15 @@ fn simulate_issues_become_playback_marks_red_for_the_part_and_fixtures() {
         {"operation": "op2", "kind": "gouge", "message": "odd", "move_index": -1},
     ]});
     let marks = marks_of(&v);
-    let seen: Vec<(&str, usize, bool)> = marks.iter().map(|m| (m.operation.as_str(), m.move_index, m.red)).collect();
-    assert_eq!(seen, vec![("op1", 2, true), ("op1", 4, false), ("op2", 0, true)], "no move, no mark");
+    let seen: Vec<(&str, Option<usize>, bool)> = marks.iter().map(|m| (m.operation.as_str(), m.move_index, m.red)).collect();
+    let all = [("op1", Some(2), true), ("op1", Some(4), false), ("op2", Some(0), true), ("op3", None, false), ("op2", None, true)];
+    assert_eq!(seen, all, "one with no move is kept too");
     assert_eq!(marks[0].text, "Face, move 3: the tool cuts into the part");
     assert_eq!(problems_of(&v), vec![("op1".to_string(), 2), ("op2".to_string(), 2), ("op3".to_string(), 1)]);
     // A folded line (the stock check's "may touch" lines, one per operation) marks every move.
     let v = json!({"issues": [{"operation": "op1", "kind": "holder_hits_stock", "message": "S&S: may touch", "move_index": 9, "also_at": [12, 40]}]});
-    let seen: Vec<usize> = marks_of(&v).iter().map(|m| m.move_index).collect();
-    assert_eq!(seen, vec![9, 12, 40]);
+    let seen: Vec<(Option<usize>, bool)> = marks_of(&v).iter().map(|m| (m.move_index, m.again)).collect();
+    assert_eq!(seen, vec![(Some(9), false), (Some(12), true), (Some(40), true)]);
     assert_eq!(problems_of(&v), vec![("op1".to_string(), 1)], "one line, one problem");
     // Hostile answers never panic.
     for v in [
@@ -543,8 +544,9 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
 fn marks_hold_only_while_their_operations_toolpath_is_the_one_checked() {
     let (a, b) = (path(), path());
     let checked: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), b.clone())];
-    let mark = |op: &str| PlayMark { operation: op.into(), move_index: 3, red: true, text: "m".into() };
+    let mark = |op: &str| PlayMark { operation: op.into(), move_index: Some(3), again: false, red: true, text: "m".into() };
     let marks = vec![mark("op1"), mark("op2"), mark("gone")];
+    assert_eq!(marks_holding(&[mark("")], &checked, &Vec::new()).len(), 1, "of the whole setup");
     assert_eq!(marks_holding(&marks, &checked, &checked).len(), 2, "an operation never checked has no marks");
     // op2 made again: its marks go, op1's stay.
     let now: Toolpaths = vec![("op1".into(), a.clone()), ("op2".into(), path())];

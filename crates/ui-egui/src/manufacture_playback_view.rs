@@ -45,14 +45,17 @@ type Key = (u64, u64, String);
 /// The most marks listed under the controls; the rest are only on the bar.
 const MARKS_LISTED: usize = 20;
 
-/// One thing Simulate found, at a move of an operation: drawn on the operations bar at that
-/// move's moment and listed under the controls. `red` for a gouge or a collision, else a warning.
+/// One thing Simulate found: drawn on the operations bar at its move's moment and listed under the
+/// controls. `red` for a gouge or a collision, else a warning.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlayMark {
     /// The operation's id.
     pub operation: String,
-    /// The move's index in the operation's toolpath.
-    pub move_index: usize,
+    /// The move's index in the operation's toolpath; none for what is said of the whole operation
+    /// or setup, which has no place on the bar.
+    pub move_index: Option<usize>,
+    /// Whether this is another place of the problem before it, so not counted again.
+    pub again: bool,
     pub red: bool,
     /// What was found, in shop words.
     pub text: String,
@@ -64,6 +67,8 @@ struct Marks {
     setup: String,
     revision: (u64, u64),
     list: Vec<PlayMark>,
+    /// Why some of it was not checked, each reason once: never read as clear.
+    left: Vec<String>,
 }
 
 struct Building {
@@ -167,23 +172,38 @@ fn close(st: &mut State) {
     *st = State { speed: st.speed, marks: st.marks.take(), hide_machine: st.hide_machine, ..State::default() };
 }
 
-/// Hands the playback what Simulate found in `setup`, replacing what it had. An empty list says
-/// Simulate looked and found nothing. The marks hold until the design changes or new ones come.
-pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Vec<PlayMark>) {
+/// Hands the playback what Simulate found in `setup`, and why any of it was `left` unchecked,
+/// replacing what it had. With nothing left, an empty list says Simulate looked and found nothing.
+/// The marks hold until the design changes or new ones come.
+pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Vec<PlayMark>, left: Vec<String>) {
     let revision = (app.session.uid, app.session.doc_revision());
     if let Ok(mut st) = state(ctx).lock() {
-        st.marks = Some(Marks { setup: setup.to_string(), revision, list: marks });
+        st.marks = Some(Marks { setup: setup.to_string(), revision, list: marks, left });
     }
     ctx.request_repaint();
 }
 
 /// The marks that hold for the playback of `setup` on the design at `revision`; marks found on
 /// another revision are dropped.
-fn marks_for<'a>(st: &'a mut State, setup: &str, revision: (u64, u64)) -> Option<&'a [PlayMark]> {
+fn marks_for<'a>(st: &'a mut State, setup: &str, revision: (u64, u64)) -> Option<&'a Marks> {
     if st.marks.as_ref().is_some_and(|m| m.revision != revision) {
         st.marks = None;
     }
-    st.marks.as_ref().filter(|m| m.setup == setup).map(|m| m.list.as_slice())
+    st.marks.as_ref().filter(|m| m.setup == setup)
+}
+
+/// What the playback says Simulate found, and whether each line is red. `on_bar`: any of `marks` has a
+/// moment on the bar.
+fn found_lines(marks: &[PlayMark], left: &[String], on_bar: bool) -> Vec<(String, bool)> {
+    // Counted as the toolpath's row and its list count them: a problem met at many moves is one.
+    let count = marks.iter().filter(|m| !m.again).count().to_string();
+    let found = match (marks, left) {
+        ([], []) => Some((tr!("ui.cam.playback_found_none").to_string(), false)),
+        ([], _) => None,
+        _ if on_bar => Some((tr!("ui.cam.playback_found", count = &count).to_string(), marks.iter().any(|m| m.red))),
+        _ => Some((tr!("ui.cam.warnings.problems", count = &count).to_string(), marks.iter().any(|m| m.red))),
+    };
+    found.into_iter().chain(left.iter().map(|why| (tr!("ui.cam.check_left", why = why).to_string(), true))).collect()
 }
 
 /// Opens the playback of `setup` and starts reading it.
@@ -498,8 +518,8 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
     if let Some(why) = st.failed.clone() {
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((key, player)) = st.player.clone() {
-        let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(<[PlayMark]>::to_vec);
-        controls(ui, &mut st, &player, marks.as_deref());
+        let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(|m| (m.list.clone(), m.left.clone()));
+        controls(ui, &mut st, &player, marks.as_ref().map(|(list, left)| (list.as_slice(), left.as_slice())));
         machine_lines(app, ui, &mut st, &key.2);
     } else {
         // Until it plays, the time since Simulate was pressed counts up, so a long first read
@@ -517,7 +537,7 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
     }
 }
 
-fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[PlayMark]>) {
+fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, found_by_it: Option<(&[PlayMark], &[String])>) {
     let duration = player.duration();
     // The same five controls as History, so they read the same: to the start, back one move,
     // play or pause, on one move, to the end.
@@ -540,8 +560,9 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
         // A drag takes the playback over: it waits where it is let go.
         st.playing = false;
     }
-    let found: Vec<Option<f64>> = marks.unwrap_or_default().iter().map(|m| player.time_of(&m.operation, m.move_index)).collect();
-    if let Some(start) = strip(ui, above, player, st.at, marks.unwrap_or_default(), &found) {
+    let marks = found_by_it.map_or(&[][..], |(marks, _)| marks);
+    let found: Vec<Option<f64>> = marks.iter().map(|m| player.time_of(&m.operation, m.move_index?)).collect();
+    if let Some(start) = strip(ui, above, player, st.at, marks, &found) {
         st.at = start;
         st.playing = false;
     }
@@ -552,18 +573,22 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     ui_kit::choice_row(ui, tr!("ui.cam.playback_speed"), "cam_playback_speed", &mut st.speed, &names).on_hover_text(tr!("help.cam.playback_speed"));
     // Nothing here looks for trouble: until Simulate has, the panel says so where it is read.
-    match marks {
+    match found_by_it {
         None => {
             ui_kit::text(ui, tr!("ui.cam.playback_not_checked"), ui_kit::Text::Note("cam_playback_not_checked"));
         }
-        Some([]) => {
-            ui_kit::text(ui, tr!("ui.cam.playback_found_none"), ui_kit::Text::Note("cam_playback_found_none"));
-        }
-        Some(marks) => {
-            let count = marks.len().to_string();
-            ui_kit::text(ui, &tr!("ui.cam.playback_found", count = &count), ui_kit::Text::Report("cam_playback_found", marks.iter().any(|m| m.red)));
+        Some((marks, left)) => {
+            for (k, (line, red)) in found_lines(marks, left, found.iter().any(Option::is_some)).into_iter().enumerate() {
+                let key = format!("cam_playback_found_{k}");
+                let quiet = marks.is_empty() && !red;
+                ui_kit::text(ui, &line, if quiet { ui_kit::Text::Note(&key) } else { ui_kit::Text::Report(&key, red) });
+            }
             for (k, (mark, at)) in marks.iter().zip(&found).take(MARKS_LISTED).enumerate() {
                 let key = format!("cam_playback_mark_{k}");
+                if mark.move_index.is_none() {
+                    ui_kit::text(ui, &mark.text, ui_kit::Text::Report(&key, mark.red));
+                    continue;
+                }
                 let Some(at) = *at else {
                     ui_kit::text(ui, &tr!("ui.cam.playback_mark_missing", text = &mark.text), ui_kit::Text::Report(&key, mark.red));
                     continue;

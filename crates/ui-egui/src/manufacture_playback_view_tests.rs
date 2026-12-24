@@ -88,29 +88,52 @@ fn simulates_marks_lie_at_their_moments_and_unplayed_moves_have_no_place() {
     assert_eq!(mark_places(0.0, &[Some(3.0), None]), vec![Some(0.0), None]);
 }
 
+/// Bill's plate on small-16: the row said "Problems: 1" and the playback "found no problems", for a
+/// problem that is no one move's.
+#[test]
+fn the_playback_never_says_no_problems_when_there_is_one_or_when_some_was_not_checked() {
+    let none = tr!("ui.cam.playback_found_none").to_string();
+    let mark = |move_index, again, red| PlayMark { operation: "op1".into(), move_index, again, red, text: "m".into() };
+    assert_eq!(found_lines(&[], &[], false), vec![(none.clone(), false)]);
+    let entry = found_lines(&[mark(None, false, false)], &[], false);
+    assert_eq!(entry, vec![(tr!("ui.cam.warnings.problems", count = "1").to_string(), false)]);
+    // One problem at three moves is one, as in the toolpath's row.
+    let at_moves = [mark(Some(1), false, true), mark(Some(5), true, true), mark(Some(9), true, true)];
+    assert_eq!(found_lines(&at_moves, &[], true), vec![(tr!("ui.cam.playback_found", count = "1").to_string(), true)]);
+    let left = found_lines(&[], &["stopped".to_string()], false);
+    assert_eq!(left, vec![(tr!("ui.cam.check_left", why = "stopped").to_string(), true)]);
+    assert_eq!(found_lines(&at_moves, &["stopped".to_string()], true).len(), 2);
+}
+
+fn listed(st: &mut State, setup: &str, revision: (u64, u64)) -> Option<Vec<PlayMark>> {
+    marks_for(st, setup, revision).map(|m| m.list.clone())
+}
+
 #[test]
 fn marks_hold_for_their_setup_until_the_design_changes() {
-    let mark = PlayMark { operation: "op1".into(), move_index: 4, red: true, text: "Gouge".into() };
-    let mut st = State { marks: Some(Marks { setup: "s1".into(), revision: (1, 7), list: vec![mark.clone()] }), ..State::default() };
+    let mark = PlayMark { operation: "op1".into(), move_index: Some(4), again: false, red: true, text: "Gouge".into() };
+    let marks = Marks { setup: "s1".into(), revision: (1, 7), list: vec![mark.clone()], left: Vec::new() };
+    let mut st = State { marks: Some(marks), ..State::default() };
     // Held for the design Simulate looked at, and only for their own setup.
-    assert_eq!(marks_for(&mut st, "s1", (1, 7)), Some(&[mark.clone()][..]));
-    assert_eq!(marks_for(&mut st, "s2", (1, 7)), None);
+    assert_eq!(listed(&mut st, "s1", (1, 7)), Some(vec![mark.clone()]));
+    assert_eq!(listed(&mut st, "s2", (1, 7)), None);
     assert!(st.marks.is_some());
     // Closing the playback keeps them; an edit to the design drops them as out of date.
     close(&mut st);
-    assert_eq!(marks_for(&mut st, "s1", (1, 7)), Some(&[mark][..]));
-    assert_eq!(marks_for(&mut st, "s1", (1, 8)), None);
+    assert_eq!(listed(&mut st, "s1", (1, 7)), Some(vec![mark]));
+    assert_eq!(listed(&mut st, "s1", (1, 8)), None);
     assert!(st.marks.is_none());
     // An empty list is "looked and found nothing", not "not looked".
-    st.marks = Some(Marks { setup: "s1".into(), revision: (1, 8), list: Vec::new() });
-    assert_eq!(marks_for(&mut st, "s1", (1, 8)), Some(&[][..]));
+    st.marks = Some(Marks { setup: "s1".into(), revision: (1, 8), list: Vec::new(), left: Vec::new() });
+    assert_eq!(listed(&mut st, "s1", (1, 8)), Some(Vec::new()));
     // Marks found before an edit are out of date the moment the playback looks, even the first time.
     st.marks = Some(Marks {
         setup: "s1".into(),
         revision: (1, 8),
-        list: vec![PlayMark { operation: "op1".into(), move_index: 0, red: false, text: "Old".into() }],
+        list: vec![PlayMark { operation: "op1".into(), move_index: Some(0), again: false, red: false, text: "Old".into() }],
+        left: Vec::new(),
     });
-    assert_eq!(marks_for(&mut st, "s1", (1, 9)), None);
+    assert_eq!(listed(&mut st, "s1", (1, 9)), None);
 }
 
 #[test]

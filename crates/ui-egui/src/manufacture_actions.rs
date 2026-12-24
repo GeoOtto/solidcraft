@@ -139,6 +139,19 @@ pub(crate) struct LeftUnchecked {
     pub(crate) all: Option<String>,
 }
 
+impl LeftUnchecked {
+    /// Why anything was left, each reason once.
+    fn reasons(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for why in self.all.iter().chain(self.operations.iter().map(|(_, why)| why)) {
+            if !out.contains(why) {
+                out.push(why.clone());
+            }
+        }
+        out
+    }
+}
+
 /// What `cam.simulate`'s answer (or its failure) left unchecked.
 pub(crate) fn left_unchecked(answer: &Result<Value, String>) -> LeftUnchecked {
     let v = match answer {
@@ -608,8 +621,8 @@ pub(crate) fn tick(state: &mut State) {
     }
 }
 
-/// The playback marks for `cam.simulate`'s answer: each issue at a move, red for a gouge or a
-/// collision with the part or a fixture, else a warning.
+/// The playback marks for `cam.simulate`'s answer: each issue at its moves, or once with no move
+/// when it names none; red for a gouge or a collision with the part or a fixture, else a warning.
 pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
     let Some(list) = v.get("issues").and_then(Value::as_array) else {
         return Vec::new();
@@ -620,9 +633,15 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
         .flat_map(|i| {
             let red = matches!(i.get("kind").and_then(Value::as_str), Some("gouge" | "part_collision" | "fixture"));
             let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
-            i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok()).map(move |move_index| PlayMark {
+            let moves = i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok());
+            let mut places: Vec<Option<usize>> = moves.map(Some).collect();
+            if places.is_empty() {
+                places.push(None);
+            }
+            places.into_iter().enumerate().map(move |(k, move_index)| PlayMark {
                 operation: text(i, "operation"),
                 move_index,
+                again: k > 0,
                 red,
                 text: text(i, "message"),
             })
@@ -680,9 +699,10 @@ pub(crate) fn checked_toolpaths(start: &Toolpaths, end: &Toolpaths) -> Toolpaths
     end.iter().filter(|(o, p)| path_of(start, o).is_none_or(|q| Arc::ptr_eq(p, q))).cloned().collect()
 }
 
-/// The marks that still hold: those of operations whose toolpath is still the one checked.
+/// The marks that still hold: those of operations whose toolpath is still the one checked, and
+/// what was found of the whole setup, no one operation's, until the next check.
 pub(crate) fn marks_holding(marks: &[PlayMark], checked: &Toolpaths, now: &Toolpaths) -> Vec<PlayMark> {
-    marks.iter().filter(|m| same_toolpath(checked, now, &m.operation)).cloned().collect()
+    marks.iter().filter(|m| m.operation.is_empty() || same_toolpath(checked, now, &m.operation)).cloned().collect()
 }
 
 /// Whether `done` is a check of `setup` as it is now: the same design and the same toolpaths.
@@ -750,19 +770,20 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
     let (marks, problems) = match &answer {
         Ok(v) => {
             let holds = |op: &str| path_of(&toolpaths, op).is_some();
-            let marks: Vec<PlayMark> = marks_of(v).into_iter().filter(|m| holds(&m.operation)).collect();
+            let marks: Vec<PlayMark> = marks_of(v).into_iter().filter(|m| m.operation.is_empty() || holds(&m.operation)).collect();
             (marks, problems_of(v).into_iter().filter(|(op, _)| holds(op)).collect())
         }
         Err(_) => (Vec::new(), Vec::new()),
     };
     let left = left_unchecked(&answer);
+    let reasons = left.reasons();
     let outcome = outcome_of(setup, "cam.simulate", answer);
     let marked_on = fingerprint(&end);
     app.manufacture_actions.check.done =
         Some(Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks: marks.clone(), marked_on, left, every, finished: ok });
     // A check that failed found nothing either way: the playback keeps saying "Not checked".
     if ok {
-        crate::manufacture_playback_view::set_marks(app, ctx, setup, marks);
+        crate::manufacture_playback_view::set_marks(app, ctx, setup, marks, reasons);
     }
 }
 
@@ -839,10 +860,14 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         && d.marked_on != shown
     {
         d.marked_on = shown;
-        remark = Some((d.setup.clone(), marks_holding(&d.marks, &d.toolpaths, &c.now)));
+        let mut left = d.left.reasons();
+        if !same_toolpaths(&d.toolpaths, &c.now) && left.is_empty() {
+            left.push(tr!("ui.cam.check_not_yet").to_string());
+        }
+        remark = Some((d.setup.clone(), marks_holding(&d.marks, &d.toolpaths, &c.now), left));
     }
-    if let Some((id, marks)) = remark {
-        crate::manufacture_playback_view::set_marks(app, ctx, &id, marks);
+    if let Some((id, marks, left)) = remark {
+        crate::manufacture_playback_view::set_marks(app, ctx, &id, marks, left);
     }
     // The check Simulate asked for: once the playback is read, unless the setup is no longer
     // the one shown.
