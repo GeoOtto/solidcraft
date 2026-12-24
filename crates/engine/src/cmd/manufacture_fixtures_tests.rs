@@ -47,6 +47,7 @@ fn vise() -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 
@@ -106,7 +107,7 @@ fn a_named_vise_setup_is_saved_and_replaced_by_name() {
 }
 
 /// A setup keeps the vise as it took it, so a seat corrected in the library later is said; a new
-/// name or a saved vise setup is no other vise.
+/// name, a nickname or a saved vise setup is no other vise.
 #[test]
 fn a_vise_corrected_in_the_library_is_said_until_the_setup_takes_it() {
     let dir = folder();
@@ -125,6 +126,7 @@ fn a_vise_corrected_in_the_library_is_said_until_the_setup_takes_it() {
     let mut def = vise_json();
     (def["name"], def["source"]) = (json!("Kurt 6 in"), json!("measured"));
     def["configs"] = json!([{"name": "Turned", "turn": "r90"}]);
+    def["nickname"] = json!("The old Kurt");
     add(&def);
     assert_eq!(said(&s, &setup), []);
     def["seat"]["frame"]["origin"] = json!([0, 25, 50]);

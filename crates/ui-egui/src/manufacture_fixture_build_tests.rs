@@ -29,6 +29,7 @@ fn def(id: &str, kind: FixtureKind, seat: bool, joints: u32) -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 
@@ -337,4 +338,19 @@ fn a_new_plate_goes_to_the_library_only_when_it_is_saved_there() {
     assert_eq!(f.build.said, Some(Ok("Two plates".into())));
     assert!(!only_in_design(&f.uses[1].def) && f.library.len() == 2);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A fixture is found by its nickname or its part number, and one named after the setup was made
+/// goes by it there too (George, 2026-12-24).
+#[test]
+fn a_nickname_is_shown_first_and_either_name_finds_it() {
+    let mut f = built(&[def("kurt", FixtureKind::Vise, true, 1)]);
+    let part = f.uses[0].def.name.clone();
+    assert_eq!(f.called(&f.uses[0]), part);
+    let mut named = f.uses[0].def.clone();
+    named.nickname = Some("Big blue".into());
+    assert!(found_by(&named, "BLUE") && found_by(&named, &part) && found_by(&named, " ") && !found_by(&named, "green"));
+    f.library = vec![named];
+    assert_eq!(f.called(&f.uses[0]), "Big blue");
+    assert_eq!(parents(&f, "none"), [("kurt".to_string(), "Big blue".to_string())]);
 }

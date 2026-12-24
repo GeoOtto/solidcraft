@@ -21,6 +21,7 @@ pub(crate) fn plate() -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 
@@ -49,6 +50,7 @@ pub(crate) fn vise() -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 
