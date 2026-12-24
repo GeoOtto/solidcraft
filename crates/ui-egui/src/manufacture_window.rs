@@ -1353,8 +1353,19 @@ pub(crate) fn kept_feeds(doc: &solidcraft_engine::doc::Document, answer: &Value)
 
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
 /// `eye` (Some(shown)) puts a show/hide eye at the row's end, outside the label, as the
-/// Browser's rows have; a click on it flips `shown`.
-fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool, dim: bool, indent: f32, eye: Option<&mut bool>) -> egui::Response {
+/// Browser's rows have; a click on it flips `shown`. The room its marks take before the eye is `marks`
+/// ([`Marks::room`]).
+fn tree_row(
+    ui: &mut egui::Ui,
+    key: &str,
+    icon: &str,
+    label: &str,
+    picked: bool,
+    dim: bool,
+    indent: f32,
+    marks: f32,
+    eye: Option<&mut bool>,
+) -> egui::Response {
     let style = if picked {
         ui_kit::Text::SelectedNameCell
     } else if dim {
@@ -1364,9 +1375,7 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
     };
     let end_space = solidcraft_theme::Tokens::get().space_10;
     // The label stops before the eye, cut short with an ellipsis, never running under it.
-    // Room too for the two counts just before the eye ([`found_mark`], [`warnings_mark`]), kept
-    // with none to show, so a name is never cut anew.
-    let eye_width = if eye.is_some() { ui_kit::row_height() * (1.0 + 2.0 * COUNT_ROOM) + end_space } else { 0.0 };
+    let eye_width = if eye.is_some() { ui_kit::row_height() + marks + end_space } else { 0.0 };
     let response = ui.horizontal(|ui| {
         ui.add_space(indent);
         // Each row starts with its picture, so a setup and each kind of operation read at a
@@ -1487,65 +1496,133 @@ fn generate_lines(app: &SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufa
     }
 }
 
-/// The background check's mark at the end of an operation's row (George, 2026-12-08): a filled
-/// dot once checked as it is now and clear, how many problems it found in red, a ring while it is
-/// checked or until it is; what it means on hover. `found` is how many problems it has as it is
-/// now; while it is checked again the count `before` that stays, faded. The count is in the row, not
-/// on a line under it, which pushed every row below down as the check finished (Wren, 2026-12-24).
-/// True when a count of now was clicked: its list is asked for.
-fn found_mark(ui: &egui::Ui, row: &egui::Response, check: crate::manufacture_actions::OpCheck, (found, before): (usize, usize), key: &str) -> bool {
-    use crate::manufacture_actions::OpCheck;
-    const R: f32 = 3.5;
-    let t = solidcraft_theme::Tokens::get();
-    let at = egui::pos2(row.rect.right() - 3.0 * R, row.rect.center().y);
-    let (colour, filled, words) = match &check {
-        OpCheck::Clear => (t.form_success, true, tr!("ui.cam.check_clear").to_string()),
-        OpCheck::Problems(n) => (t.error, true, tr!("manufacture.output.operation_problems", count = &n.to_string()).to_string()),
-        OpCheck::Checking => (t.accent, false, tr!("ui.cam.check_running").to_string()),
-        OpCheck::Unchecked(why) => (t.warning, false, tr!("ui.cam.check_left", why = why).to_string()),
-        OpCheck::NotChecked => (t.text_dim, false, tr!("ui.cam.check_not_yet").to_string()),
-    };
-    let now = found > 0;
-    let count = if now { found } else { before };
-    let spot = if count > 0 {
-        row_count(ui, row.rect, row.rect.right() - R, count, if now { t.error } else { t.error.gamma_multiply(FADED) })
-    } else {
-        if filled {
-            ui.painter().circle_filled(at, R, colour);
-        } else {
-            ui.painter().circle_stroke(at, R, egui::Stroke::new(1.0, colour));
-        }
-        egui::Rect::from_center_size(at, egui::vec2(4.0 * R, 4.0 * R))
-    };
-    crate::scenario::publish_target(&format!("cam:check-mark:{key}"), spot);
-    if count > 0 {
-        crate::scenario::publish_target(&format!("cam:problems:{key}"), spot);
-    }
-    // The list holds only what is found now: a faded count has nothing to open yet.
-    let sense = if now { egui::Sense::click() } else { egui::Sense::hover() };
-    let mark = ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), sense).on_hover_text(words);
-    now && mark.on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked()
+/// Which list a click on a row's count asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowList {
+    /// What Simulate and Post found in the setup.
+    Found,
+    /// What the toolpath's own making gave.
+    Own,
 }
 
-/// How many warnings a toolpath's own making gave, before the check's mark ([`found_mark`]) in its
-/// row: yellow, or red where some of the work was not done or not checked, the words on hover. As
-/// a line under the row it moved every row below as a Generate finished, which live updates do
-/// while a person is picking (Vera, 2026-12-24). True when clicked: its list is asked for.
-fn warnings_mark(ui: &egui::Ui, row: &egui::Response, counts: crate::manufacture_warnings::Counts, key: &str) -> bool {
-    let Some((words, red)) = crate::manufacture_warnings::summary(counts) else { return false };
-    let t = solidcraft_theme::Tokens::get();
-    let ink = if red { t.error } else { t.warning };
-    let spot = row_count(ui, row.rect, row.rect.right() - ui_kit::row_height() * COUNT_ROOM, counts.red + counts.other, ink);
-    crate::scenario::publish_target(&format!("cam:warnings:{key}"), spot);
-    let mark = ui.interact(spot, ui.scope_id().with(("cam_warnings_mark", key)), egui::Sense::click());
-    mark.on_hover_text(words).on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked()
+/// What stands before the eye in a toolpath's row: how many problems it has in red, and how many
+/// warnings in yellow, each only when there are some. A Generate or a check that ends changes the
+/// numbers and never moves a row, which a line under it did (Wren and Vera, 2026-12-24).
+struct Marks {
+    /// The background check's state; none for one it has no word on (suppressed, or cuts nothing).
+    check: Option<crate::manufacture_actions::OpCheck>,
+    /// How many problems the check found in it as it is now.
+    found: usize,
+    /// While it is checked again, how many it had before: that stays, faded.
+    before: usize,
+    /// What its own making gave: red where some of the work was not done or not checked.
+    own: crate::manufacture_warnings::Counts,
+}
+
+impl Marks {
+    /// The radius of the dot of a toolpath with no problems.
+    const DOT: f32 = 3.5;
+    /// Clear between the marks, and between them and the name.
+    const GAP: f32 = 6.0;
+
+    /// How many problems it has now. The two kinds are never the same problem twice: what the
+    /// making left undone is not among what the check counts.
+    fn red(&self) -> usize {
+        self.found + self.own.red
+    }
+
+    /// The count in red, and whether it is of now.
+    fn problems(&self) -> Option<(usize, bool)> {
+        match (self.red(), self.before) {
+            (0, 0) => None,
+            (0, before) => Some((before, false)),
+            (now, _) => Some((now, true)),
+        }
+    }
+
+    fn width(ui: &egui::Ui, count: usize) -> f32 {
+        count_galley(ui, count, egui::Color32::PLACEHOLDER).size().x + Self::GAP
+    }
+
+    /// The room they take, points: a name gets the rest of the row.
+    fn room(&self, ui: &egui::Ui) -> f32 {
+        let red = match self.problems() {
+            Some((n, _)) => Self::width(ui, n),
+            None if self.check.is_some() => 4.0 * Self::DOT,
+            None => 0.0,
+        };
+        red + if self.own.other > 0 { Self::width(ui, self.own.other) } else { 0.0 }
+    }
+
+    /// Draws them at the end of `row`; the list a click asked for. With no problems the check's
+    /// state is a dot (George, 2026-12-08): filled once checked as it is now and clear, a ring
+    /// while it is checked or until it is. What each means is on hover.
+    fn show(&self, ui: &egui::Ui, row: egui::Rect, key: &str) -> Option<RowList> {
+        use crate::manufacture_actions::OpCheck;
+        let t = solidcraft_theme::Tokens::get();
+        let mut asked = None;
+        let mut right = row.right() - Self::DOT;
+        let state = self.check.as_ref().map(|check| match check {
+            OpCheck::Clear => (t.form_success, true, tr!("ui.cam.check_clear").to_string()),
+            OpCheck::Problems(n) => (t.error, true, tr!("manufacture.output.operation_problems", count = &n.to_string()).to_string()),
+            OpCheck::Checking => (t.accent, false, tr!("ui.cam.check_running").to_string()),
+            OpCheck::Unchecked(why) => (t.warning, false, tr!("ui.cam.check_left", why = why).to_string()),
+            OpCheck::NotChecked => (t.text_dim, false, tr!("ui.cam.check_not_yet").to_string()),
+        });
+        let spot = if let Some((count, now)) = self.problems() {
+            let spot = row_count(ui, row, right, count, if now { t.error } else { t.error.gamma_multiply(FADED) });
+            crate::scenario::publish_target(&format!("cam:problems:{key}"), spot);
+            // The list holds only what is found now: a faded count has nothing to open yet.
+            let sense = if now { egui::Sense::click() } else { egui::Sense::hover() };
+            let mut mark = ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), sense);
+            // "Checked and clear" has no place on a red number.
+            if let Some((_, _, words)) = state.as_ref().filter(|_| self.check != Some(OpCheck::Clear)) {
+                mark = mark.on_hover_text(words);
+            }
+            if now && mark.on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked() {
+                asked = Some(if self.found > 0 { RowList::Found } else { RowList::Own });
+            }
+            Some(spot)
+        } else if let Some((colour, filled, words)) = state {
+            let at = egui::pos2(row.right() - 3.0 * Self::DOT, row.center().y);
+            if filled {
+                ui.painter().circle_filled(at, Self::DOT, colour);
+            } else {
+                ui.painter().circle_stroke(at, Self::DOT, egui::Stroke::new(1.0, colour));
+            }
+            let spot = egui::Rect::from_center_size(at, egui::Vec2::splat(4.0 * Self::DOT));
+            ui.interact(spot, ui.scope_id().with(("cam_check_mark", key)), egui::Sense::hover()).on_hover_text(words);
+            Some(spot)
+        } else {
+            None
+        };
+        if let Some(spot) = spot {
+            crate::scenario::publish_target(&format!("cam:check-mark:{key}"), spot);
+            right = spot.left().min(right) - 0.5 * Self::GAP;
+        }
+        if self.own.other > 0 {
+            let spot = row_count(ui, row, right, self.own.other, t.warning);
+            crate::scenario::publish_target(&format!("cam:warnings:{key}"), spot);
+            let mark = ui.interact(spot, ui.scope_id().with(("cam_warnings_mark", key)), egui::Sense::click());
+            let words = tr!("ui.cam.findings_count", count = &self.own.other.to_string());
+            if mark.on_hover_text(words).on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked() {
+                asked = Some(RowList::Own);
+            }
+        }
+        asked
+    }
+}
+
+/// A row's count as it is drawn, in `ink`.
+fn count_galley(ui: &egui::Ui, count: usize, ink: egui::Color32) -> std::sync::Arc<egui::Galley> {
+    let font = ui_kit::type_face::semibold(solidcraft_theme::Tokens::get().font_label);
+    let words = if count > MOST_COUNTED { format!("{MOST_COUNTED}+") } else { count.to_string() };
+    ui.painter().layout_no_wrap(words, font, ink)
 }
 
 /// Paints `count` in `ink` in a toolpath's row `row`, its right end at `right`; the place it takes.
 fn row_count(ui: &egui::Ui, row: egui::Rect, right: f32, count: usize, ink: egui::Color32) -> egui::Rect {
-    let font = ui_kit::type_face::semibold(solidcraft_theme::Tokens::get().font_label);
-    let words = if count > MOST_COUNTED { format!("{MOST_COUNTED}+") } else { count.to_string() };
-    let galley = ui.painter().layout_no_wrap(words, font, ink);
+    let galley = count_galley(ui, count, ink);
     let left = right - galley.size().x;
     ui.painter().galley(egui::pos2(left, row.center().y - galley.size().y / 2.0), galley, ink);
     egui::Rect::from_x_y_ranges(left - 3.0..=right + 3.0, row.y_range())
@@ -1554,9 +1631,6 @@ fn row_count(ui: &egui::Ui, row: egui::Rect, right: f32, count: usize, ink: egui
 /// The most problems or warnings a toolpath's row counts out: more reads "99+", and the list has
 /// them all.
 const MOST_COUNTED: usize = 99;
-
-/// The room a row keeps for each of its two counts, in row heights: "99+" fits.
-const COUNT_ROOM: f32 = 1.1;
 
 /// Where a dragged operation lands: before the first operation at or after `slot` in the setup's
 /// list `ops` that is not itself being moved, else at the end of the setup.
@@ -1907,7 +1981,7 @@ fn program_view(
         let ops: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter_map(|o| o["id"].as_str()).collect();
         let was = crate::manufacture_toolpath_view::setup_shown(ui.ctx(), &ops);
         let mut eye = was;
-        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, Some(&mut eye));
+        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, 0.0, Some(&mut eye));
         // Hovering a row says how long its toolpaths took to generate (a setup: all of its).
         let row = match made.generated_in(&ops) {
             Some(took) => row.on_hover_text(took),
@@ -1979,19 +2053,21 @@ fn program_view(
                 let seconds = w.generating.as_ref().and_then(|job| job.seconds(&oid));
                 label = format!("{} {label}", crate::manufacture_generate::with_seconds(ui.ctx(), &at, seconds));
             }
-            let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
-            // No mark on one that cuts nothing: a green check would read as done.
-            if !suppressed && !made.cuts_nothing(&oid) {
-                let found = crate::manufacture_actions::operation_problems(app, &oid);
-                let counts = (found, crate::manufacture_actions::problems_before(app, &oid));
-                if found_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), counts, &oid) {
-                    w.pick = Some(Pick::Operation(oid.clone()));
-                    crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Output(id.clone()));
-                }
-            }
-            if warnings_mark(ui, &row, made.warnings(&oid), &oid) {
+            // No mark of the check on one that cuts nothing: a green one would read as done.
+            let checked = !suppressed && !made.cuts_nothing(&oid);
+            let marks = Marks {
+                check: checked.then(|| crate::manufacture_actions::operation_check(app, &oid)),
+                found: if checked { crate::manufacture_actions::operation_problems(app, &oid) } else { 0 },
+                before: if checked { crate::manufacture_actions::problems_before(app, &oid) } else { 0 },
+                own: made.warnings(&oid),
+            };
+            let room = marks.room(ui);
+            let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, room, Some(&mut eye));
+            if let Some(list) = marks.show(ui, row.rect, &oid) {
+                use crate::manufacture_warnings::Of;
                 w.pick = Some(Pick::Operation(oid.clone()));
-                crate::manufacture_warnings::open(app, ui.ctx(), crate::manufacture_warnings::Of::Operation(oid.clone()));
+                let of = if list == RowList::Found { Of::Output(id.clone()) } else { Of::Operation(oid.clone()) };
+                crate::manufacture_warnings::open(app, ui.ctx(), of);
             }
             let row = match made.generated_in(&[oid.as_str()]) {
                 Some(took) if state.is_none() => row.on_hover_text(took),
