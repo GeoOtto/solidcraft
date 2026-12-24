@@ -8647,6 +8647,67 @@ mod open_chains {
         }
     }
 
+    /// One wall of a 14 mm slot with a 10 mm tool (Verify Vera, 2026-12-23): a roughing pass 3 mm
+    /// farther off has no room and is left out with a note, and the pass on the wall is still cut at
+    /// every depth. With a finish the wall keeps its last pass alone at the bottom. A tool too big for
+    /// the slot leaves the wall out in red.
+    #[test]
+    fn a_pass_with_no_room_beside_an_open_edge_is_left_out_and_the_rest_is_cut() {
+        let slot = |width: f64| {
+            let area = region(rect(0.0, 0.0, 100.0, width), vec![]);
+            OpenChain { chain: vec![Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(100.0, 0.0) }], area, outside_area: false, on: false }
+        };
+        let made = |width: f64, stepovers: u32, finish: u32, by: f64| {
+            let mut p = passes(0.0, -10.0, 5.0, 3.0);
+            p.lead_radius = 0.0;
+            let run = RunOut { stock: stock_box(), part: &[], floor: -10.0 };
+            open_chain_passes(
+                &K,
+                &[slot(width)],
+                Cutter { radius: 5.0, centre_cutting: None },
+                &p,
+                stepovers,
+                finish,
+                by,
+                None,
+                &run,
+                None,
+                &feeds(),
+                Stop::NEVER,
+            )
+            .unwrap()
+        };
+        // Where the passes run along the wall, off it, at depth `z`.
+        let offs = |moves: &[Move], z: f64| {
+            let mut ys: Vec<f64> =
+                cuts(moves, z).iter().filter(|(a, b, _)| (a[0] - b[0]).abs() > 50.0).map(|(a, _, _)| (a[1] * 1e6).round() / 1e6).collect();
+            ys.dedup();
+            ys
+        };
+        let noted = |f: &[solidcraft_cam_model::Finding]| {
+            note_texts(f).iter().filter(|t| *t == solidcraft_cam_toolpath::open_chain::PASS_LEFT_OUT_NOTE).count()
+        };
+        let red = |f: &[solidcraft_cam_model::Finding]| f.iter().filter(|f| matches!(f.kind, FindingKind::PickLeftOut { .. })).count();
+
+        let (moves, found) = made(30.0, 2, 0, 0.0);
+        assert_eq!((offs(&moves, -5.0), offs(&moves, -10.0)), (vec![8.0, 5.0], vec![8.0, 5.0]));
+        assert_eq!((noted(&found), red(&found)), (0, 0), "{found:?}");
+
+        let (moves, found) = made(14.0, 2, 0, 0.0);
+        assert_eq!((offs(&moves, -5.0), offs(&moves, -10.0)), (vec![5.0], vec![5.0]));
+        assert_eq!((noted(&found), red(&found)), (1, 0), "{found:?}");
+
+        // Only the finish fits: it goes down every depth, then once more at the bottom.
+        let (moves, found) = made(14.0, 1, 1, 2.5);
+        assert_eq!(offs(&moves, -5.0), vec![5.0]);
+        assert_eq!(offs(&moves, -10.0), vec![5.0]);
+        assert_eq!((noted(&found), red(&found)), (1, 0), "{found:?}");
+
+        let (moves, found) = made(9.0, 2, 0, 0.0);
+        assert!(moves.is_empty());
+        assert_eq!((noted(&found), red(&found)), (0, 1), "{found:?}");
+    }
+
     /// A whole outline picked beside a run, with tabs on (Verify Vera on #695): the outline keeps
     /// its tabs, and the run, which can't carry any, is named in red. A picked spot belongs to the
     /// nearer of the two, and so does a picked start.
@@ -9106,4 +9167,35 @@ fn a_tool_too_big_for_a_corner_or_a_pocket_is_found() {
     assert_eq!(fit(&[ell], Side::Outside, 5.0, 0.0, &[]), sharp(1));
     // A round hole has no corner, whatever the tool.
     assert_eq!(inside(&region(circle(v(0.0, 0.0), 10.0), vec![]), 9.0, 0.0), one);
+}
+
+#[test]
+fn an_open_contour_runs_out_past_pieces_that_overlap() {
+    // The run-outs are held off the part's prisms, whose pieces may overlap (a face's box over the
+    // section beside it): the booleans refuse those, and the whole open contour was lost with them
+    // (George's bar, 2026-12-23). One body stands in the way of the right end, in two pieces.
+    use solidcraft_cam_toolpath::open_chain::OpenChain;
+    let block = region(rect(0.0, 0.0, 100.0, 50.0), vec![]);
+    let chain = vec![Seg2::Line { a: v(0.0, 0.0), b: v(100.0, 0.0) }];
+    let mut post = other_part("Post", [104.0, -30.0, -20.0], [130.0, 20.0, 0.0]);
+    post.regions = vec![region(rect(104.0, -30.0, 120.0, 20.0), vec![]), region(rect(110.0, -30.0, 130.0, 20.0), vec![])];
+    let make = |obstacles: Vec<Obstacle>| {
+        let geo = Geometry {
+            open_chains: vec![OpenChain { area: block.clone(), chain: chain.clone(), outside_area: true, on: false }],
+            obstacles,
+            ..Default::default()
+        };
+        let mut s = contour_outside(passes(0.0, -5.0, 5.0, 4.0));
+        if let Strategy::Contour2d { open_chain, .. } = &mut s {
+            *open_chain = true;
+        }
+        generate(&no_booleans(), &setup(), &op(s), &tool(), &geo).unwrap()
+    };
+    let r = tool().diameter / 2.0;
+    let cuts =
+        |t: &Toolpath| t.moves.iter().filter(|m| m.kind != MoveKind::Rapid && m.to[2] < -4.9).map(|m| m.to[0]).fold(f64::NEG_INFINITY, f64::max);
+    assert!(cuts(&make(Vec::new())) > 100.0 + r, "nothing in the way");
+    let held = make(vec![post]);
+    let near = nearest_below(&held, [104.0, -30.0, -20.0], [130.0, 20.0, 0.0]);
+    assert!(near.is_finite() && near >= 4.0 - 0.02, "{near} from the post");
 }
