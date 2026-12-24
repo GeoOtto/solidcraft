@@ -89,6 +89,96 @@ pub(crate) fn only_picked(
     Ok(made)
 }
 
+/// Where the bottom height held the tool up off the picked faces: the place it stands highest over
+/// where it would touch, and the tip's height there touching.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HeldUp {
+    pub(crate) at: [f64; 3],
+    pub(crate) lowest: f64,
+}
+
+/// [`only_picked`] for passes that ride along `floor` where the part is lower. A ball or corner
+/// radius touches a sloped face above its tip, so a floor that lies below the face can still hold
+/// the tool off it: the stretches where it does, by no more than that radius, are cut as low as the
+/// floor lets them, sooner than not at all (SurfCAM row 236, 2026-12-24: two bevels came out empty).
+/// With them the worst such place (`across` is from one pass to the next), when the picked faces all
+/// lie above the floor: a floor through them is one set to stop there. Its height is the lowest the
+/// tool goes on the faces, up to the few degrees over their edge [`crate::steep::Roll`] allows, so a
+/// bottom set there finishes them.
+#[expect(clippy::type_complexity, reason = "the stretches of each pass, as only_picked gives them")]
+pub(crate) fn only_picked_over(
+    part: &dyn Surface,
+    stack: &Stack,
+    passes: Vec<Vec<[f64; 3]>>,
+    across: [f64; 2],
+    floor: f64,
+    tolerance: f64,
+    stop: Stop,
+) -> Result<(Vec<Vec<Vec<[f64; 3]>>>, Option<HeldUp>), SurfaceError> {
+    let corner = stack.pieces.iter().filter(|p| p.part == crate::Part::Flutes).map(|p| p.corner).fold(0.0, f64::max);
+    let (Some(faces), true) = (part.picked(), corner > 0.0) else {
+        return Ok((only_picked(part, stack, passes, tolerance, stop)?, None));
+    };
+    let roll = crate::steep::Roll::of(stack, tolerance);
+    let near = grown(stack, tolerance);
+    let radius = stack.pieces.iter().filter(|p| p.part == crate::Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
+    // The tip's height at `at` resting on a picked face, where that is under the floor. Rolling
+    // over the face's sharp edge finishes nothing of it.
+    let rests = |at: [f64; 2], stop: Stop| -> Result<Option<f64>, SurfaceError> {
+        let Some(z) = part.drop(stack, at[0], at[1], 0.5 * tolerance, stop)?.z.filter(|z| *z <= floor - tolerance) else { return Ok(None) };
+        let down = [at[0], at[1], z];
+        let off = !meets(faces, &near, down, tolerance, stop)? || roll.map_or(Ok(false), |r| r.rolls(part, stack, down, stop))?;
+        Ok(if off { None } else { Some(z) })
+    };
+    let flag = stop.flag();
+    let made = solidcraft_cam_par::try_map(passes.len(), |k| {
+        let stop = Stop::quiet(flag);
+        let Some(pass) = passes.get(k) else { return Ok((Vec::new(), None)) };
+        let worst: std::cell::Cell<Option<HeldUp>> = std::cell::Cell::new(None);
+        let touches = |p: [f64; 3]| -> Result<bool, SurfaceError> {
+            if meets(faces, &near, p, tolerance, stop)? {
+                return Ok(true);
+            }
+            if p[2] > floor + tolerance {
+                return Ok(false);
+            }
+            let Some(z) = rests([p[0], p[1]], stop)?.filter(|z| *z >= floor - corner - tolerance) else { return Ok(false) };
+            if worst.get().is_none_or(|w| z < w.lowest) {
+                worst.set(Some(HeldUp { at: p, lowest: z }));
+            }
+            Ok(true)
+        };
+        let runs = stretches(pass, (0.25 * radius).max(tolerance), radius, tolerance, &touches)?;
+        Ok((runs, worst.get()))
+    })?;
+    stop.check()?;
+    let mut held: Option<HeldUp> = None;
+    let mut out = Vec::with_capacity(made.len());
+    for (runs, worst) in made {
+        if let Some(w) = worst.filter(|w| !runs.is_empty() && held.is_none_or(|h| w.lowest < h.lowest)) {
+            held = Some(w);
+        }
+        out.push(runs);
+    }
+    if !faces.bounds().is_some_and(|b| b.min[2] >= floor - tolerance) {
+        return Ok((out, None));
+    }
+    // The face's end lies between that pass and the next: how low it goes there.
+    if let Some(h) = &mut held {
+        for way in [1.0, -1.0] {
+            let (mut on, mut off) = (0.0, 1.0);
+            for _ in 0..12 {
+                let t = 0.5 * (on + off);
+                match rests([h.at[0] + way * t * across[0], h.at[1] + way * t * across[1]], stop)? {
+                    Some(z) => (on, h.lowest) = (t, h.lowest.min(z)),
+                    None => off = t,
+                }
+            }
+        }
+    }
+    Ok((out, held))
+}
+
 /// The stretches of `pass` whose points `touch`, looked at every `step` along it, their ends found
 /// within `tolerance`; one apart from the next by no more than `bridge` goes on over it.
 fn stretches<E>(
