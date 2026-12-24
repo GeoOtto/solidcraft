@@ -1176,7 +1176,13 @@ impl OperationForm {
         let d = doc.manufacture.tool(&self.tool)?.diameter;
         let ends = self.saved_face_ends(doc).unwrap_or_else(|| FaceEnds::for_tool(d));
         let shown = |mm: f64| length_input::shown(doc, mm);
-        Some(tr!("ui.cam_op_face_ends_value", run = &shown(ends.extension - 0.5 * d), arc = &shown(ends.arc_radius)).to_string())
+        let (run, arc) = (ends.extension - 0.5 * d, shown(ends.arc_radius));
+        // Saved with less than half the cutter: its edge never gets past the stock.
+        Some(if run < 0.0 {
+            tr!("ui.cam_op_face_ends_short", run = &shown(-run), arc = &arc).to_string()
+        } else {
+            tr!("ui.cam_op_face_ends_value", run = &shown(run), arc = &arc).to_string()
+        })
     }
 
     /// A new lead's radius as a share of the tool's diameter: the shop's, else a quarter.
