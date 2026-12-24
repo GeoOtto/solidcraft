@@ -2,11 +2,11 @@
 //! shape (rectangles, circles, islands), never taken from another CAM product.
 
 use cad_geom::det::DetMath;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, SQRT_2, TAU};
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, HeavyBite, HoleChamfer, Move, MoveKind, Operation,
-    OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Compensation, Coolant, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, Finding, FindingKind, HeavyBite, HoleChamfer,
+    Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
@@ -1826,6 +1826,277 @@ fn a_chamfer_runs_round_the_outside_and_inside_every_hole() {
     assert!(chamfer::chamfer(&K, &r, &tool(), 1.0, 0.5, heights, &feeds(), Stop::NEVER).is_err());
 }
 
+// ---- stepped chamfer and edge radius (ball, bull, flat end mill) ---------------------------
+
+/// The ridge left above the ideal face at each of `samples` points of it (its distance along the
+/// face's normal to the nearest tool), for steps cut by a tool of radius `radius` and corner
+/// `rc`, in the edge's cross-section (part at x <= 0, z <= 0). Negative is a gouge.
+fn edge_ridges(profile: EdgeProfile, w: f64, rc: f64, radius: f64, steps: &[chamfer::EdgeStep], samples: usize) -> Vec<f64> {
+    (0..=samples)
+        .map(|i| {
+            let t = i as f64 / samples as f64;
+            let (q, n) = match profile {
+                EdgeProfile::Chamfer => ((-w * (1.0 - t), -w * t), (FRAC_1_SQRT_2, FRAC_1_SQRT_2)),
+                EdgeProfile::Radius => {
+                    let a = FRAC_PI_2 * (1.0 - t);
+                    ((-w + w * a.det_cos(), -w + w * a.det_sin()), (a.det_cos(), a.det_sin()))
+                }
+            };
+            steps
+                .iter()
+                .map(|s| {
+                    // The corner circle's centre (x, z) for this step.
+                    let c = (s.offset - (radius - rc), -s.depth + rc);
+                    if rc > 0.0 {
+                        // Along the normal from q to the corner circle (and the flat bottom /
+                        // the side beyond it, which only matter when the normal points past it).
+                        let (dx, dz) = (q.0 - c.0, q.1 - c.1);
+                        let b = dx * n.0 + dz * n.1;
+                        let cc = dx * dx + dz * dz - rc * rc;
+                        let disc = b * b - cc;
+                        if disc < 0.0 { f64::INFINITY } else { -b - disc.sqrt() }
+                    } else {
+                        // A sharp corner: the tool takes the quadrant x >= c.0, z >= c.1.
+                        let tx = if n.0 > 1e-12 {
+                            (c.0 - q.0) / n.0
+                        } else if q.0 >= c.0 {
+                            f64::NEG_INFINITY
+                        } else {
+                            f64::INFINITY
+                        };
+                        let tz = if n.1 > 1e-12 {
+                            (c.1 - q.1) / n.1
+                        } else if q.1 >= c.1 {
+                            f64::NEG_INFINITY
+                        } else {
+                            f64::INFINITY
+                        };
+                        tx.max(tz)
+                    }
+                })
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect()
+}
+
+fn check_edge_steps(profile: EdgeProfile, w: f64, cusp: f64, radius: f64, rc: f64) -> usize {
+    let (steps, left) = chamfer::edge_steps(profile, w, cusp, radius, rc).unwrap();
+    assert!(left <= cusp + 1e-12, "{profile:?} w {w} rc {rc}: ridge {left} over cusp {cusp}");
+    let ridges = edge_ridges(profile, w, rc, radius, &steps, 20_000);
+    let (lo, hi) = ridges.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), r| (a.min(*r), b.max(*r)));
+    assert!(lo >= -1e-9, "{profile:?} w {w} rc {rc}: gouges the face by {}", -lo);
+    assert!(hi <= cusp + 1e-6, "{profile:?} w {w} rc {rc}: leaves {hi} over the cusp {cusp}");
+    // The legs come out at the size: the first and last steps touch the face at its ends.
+    assert!(ridges[0].abs() < 1e-9 && ridges[ridges.len() - 1].abs() < 1e-9, "{profile:?}: legs {} {}", ridges[0], ridges[ridges.len() - 1]);
+    steps.len()
+}
+
+#[test]
+fn a_ball_chamfer_comes_out_the_size_asked_within_the_cusp_and_never_gouges() {
+    // 1/4 in ball, 0.040 in chamfer, 0.001 in cusp (George's default).
+    let n = check_edge_steps(EdgeProfile::Chamfer, 1.016, 0.0254, 3.175, 3.175);
+    assert!((3..=20).contains(&n), "{n} steps");
+    // Finer cusp, more steps.
+    assert!(check_edge_steps(EdgeProfile::Chamfer, 1.016, 0.005, 3.175, 3.175) > n);
+}
+
+#[test]
+fn an_edge_radius_is_cut_round_within_the_cusp_by_a_ball_a_bull_and_a_flat_end_mill() {
+    // 0.060 in radius: a ball bigger than it, a ball smaller, a bull (rc < R), a flat end mill.
+    check_edge_steps(EdgeProfile::Radius, 1.524, 0.0254, 3.175, 3.175);
+    check_edge_steps(EdgeProfile::Radius, 1.524, 0.0254, 0.5, 0.5);
+    check_edge_steps(EdgeProfile::Radius, 1.524, 0.0254, 6.35, 0.762);
+    let flat = check_edge_steps(EdgeProfile::Radius, 1.524, 0.0254, 6.35, 0.0);
+    assert!(flat <= chamfer::MAX_EDGE_STEPS, "{flat}");
+}
+
+#[test]
+fn a_flat_end_mill_steps_a_chamfer_in_stairs_no_higher_than_the_cusp() {
+    // Verify Vera: stairs on 45° leave half the step, so the steps are two cusps apart.
+    let n = check_edge_steps(EdgeProfile::Chamfer, 1.016, 0.0254, 6.35, 0.0);
+    let expected = (1.016 * SQRT_2 / (2.0 * 0.0254)).ceil() as usize + 1;
+    assert_eq!(n, expected);
+}
+
+#[test]
+fn a_chamfer_too_fine_for_the_step_cap_is_spread_evenly_and_says_the_ridge_left() {
+    let (steps, left) = chamfer::edge_steps(EdgeProfile::Chamfer, 20.0, 1e-4, 6.35, 0.0).unwrap();
+    assert_eq!(steps.len(), chamfer::MAX_EDGE_STEPS + 1);
+    assert!(left > 1e-4);
+    let mut t = tool();
+    let plate = [region(rect(0.0, 0.0, 60.0, 40.0), vec![])];
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    t.diameter = 6.35;
+    let (_, found) = chamfer::chamfer_stepped(&K, &plate, &[], &t, EdgeProfile::Chamfer, 2.0, 1e-4, heights, None, &feeds(), Stop::NEVER).unwrap();
+    assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("the most allowed"))), "{found:?}");
+}
+
+#[test]
+fn a_bad_cusp_is_refused_and_a_pointed_tool_cannot_round_an_edge() {
+    for cusp in [0.0, -1.0, 2.0, f64::NAN] {
+        assert!(chamfer::edge_steps(EdgeProfile::Chamfer, 1.0, cusp, 3.0, 3.0).is_err(), "{cusp}");
+    }
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], top: Some(0.0), ..Default::default() };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 1.0,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Radius,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
+    assert!(not_made(generate(&K, &setup(), &op(s), &t, &geo)).contains("pointed tool"));
+}
+
+/// Whether `(x, y, z)` is inside an ideally chamfered (45°, `w`) L-shaped plate whose top is at
+/// 0, by more than `tol`: inside its outline, below its top, and past the chamfer.
+fn in_l_plate(l: &[Vec2], x: f64, y: f64, z: f64, w: f64, tol: f64) -> bool {
+    let p = v(x, y);
+    let n = l.len();
+    let mut inside = false;
+    let mut e = f64::INFINITY;
+    for i in 0..n {
+        let (a, b) = (l[i], l[(i + 1) % n]);
+        if (a.y > y) != (b.y > y) && x < a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y) {
+            inside = !inside;
+        }
+        let ab = b - a;
+        let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
+        e = e.min(p.dist(a + ab * t));
+    }
+    inside && e > tol && -z > tol && e - z > w + tol
+}
+
+#[test]
+fn a_ball_chamfer_round_an_inside_corner_never_cuts_into_the_part() {
+    // Verify Vera: an L-shaped plate (one inside corner), 1 mm chamfer with a 6 mm ball. Every
+    // point of the ball, at every 0.25 mm of its path, stays out of the chamfered plate.
+    let l = [v(0.0, 0.0), v(40.0, 0.0), v(40.0, 15.0), v(15.0, 15.0), v(15.0, 30.0), v(0.0, 30.0)];
+    let outline = Loop2 { segs: (0..6).map(|i| Seg2::Line { a: l[i], b: l[(i + 1) % 6] }).collect() };
+    let mut t = tool();
+    t.kind = ToolKind::BallEndMill;
+    t.diameter = 6.0;
+    t.corner_radius = 3.0;
+    let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
+    let (moves, found) =
+        chamfer::chamfer_stepped(&K, &[region(outline, vec![])], &[], &t, EdgeProfile::Chamfer, 1.0, 0.0254, heights, None, &feeds(), Stop::NEVER)
+            .unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let mut at: Option<[f64; 3]> = None;
+    let mut checked = 0;
+    for m in &moves {
+        if let (Some(a), MoveKind::Linear | MoveKind::Arc { .. }) = (at, &m.kind) {
+            // Points along the move: on the arc itself for an arc.
+            let point_at = |s: f64| -> [f64; 3] {
+                let z = a[2] + (m.to[2] - a[2]) * s;
+                match m.kind {
+                    MoveKind::Arc { center, normal, ccw } => {
+                        let a0 = (a[1] - center[1]).det_atan2(a[0] - center[0]);
+                        let a1 = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
+                        let turn = if ccw == (normal[2] > 0.0) { 1.0 } else { -1.0 };
+                        let mut sweep = (turn * (a1 - a0)).rem_euclid(TAU);
+                        if sweep < 1e-9 {
+                            sweep = TAU;
+                        }
+                        let r = (a[0] - center[0]).det_hypot(a[1] - center[1]);
+                        let an = a0 + turn * sweep * s;
+                        [center[0] + r * an.det_cos(), center[1] + r * an.det_sin(), z]
+                    }
+                    _ => [a[0] + (m.to[0] - a[0]) * s, a[1] + (m.to[1] - a[1]) * s, z],
+                }
+            };
+            let len = ((m.to[0] - a[0]).det_hypot(m.to[1] - a[1])).max((m.to[2] - a[2]).abs())
+                + if matches!(m.kind, MoveKind::Arc { .. }) { 10.0 } else { 0.0 };
+            let k = (len / 0.25).ceil().max(1.0) as usize;
+            for i in 0..=k {
+                let tip = point_at(i as f64 / k as f64);
+                let c = [tip[0], tip[1], tip[2] + 3.0];
+                for p in 0..12 {
+                    for q in 0..24 {
+                        let (pol, az) = (FRAC_PI_2 + FRAC_PI_2 * p as f64 / 11.0, TAU * q as f64 / 24.0);
+                        let (x, y, z) = (c[0] + 3.0 * pol.det_sin() * az.det_cos(), c[1] + 3.0 * pol.det_sin() * az.det_sin(), c[2] + 3.0 * pol.det_cos());
+                        assert!(!in_l_plate(&l, x, y, z, 1.0, 2e-3), "the ball at {tip:?} cuts the part at ({x}, {y}, {z})");
+                    }
+                }
+                checked += 1;
+            }
+        }
+        at = Some(m.to);
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+#[test]
+fn a_ball_chamfer_steps_down_round_the_loop_without_lifting_between_steps() {
+    let mut t = tool();
+    t.kind = ToolKind::BallEndMill;
+    t.diameter = 6.35;
+    t.corner_radius = 3.175;
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])], top: Some(0.0), ..Default::default() };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 1.016,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: 0.0254,
+    };
+    let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+    let (steps, _) = chamfer::edge_steps(EdgeProfile::Chamfer, 1.016, 0.0254, 3.175, 3.175).unwrap();
+    // The deepest tip: the last step, at the wall leg.
+    let deepest = tp.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!((deepest + steps[steps.len() - 1].depth).abs() < 1e-9, "{deepest}");
+    let low_rapids = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid) && m.to[2] < 0.0).count();
+    assert_eq!(low_rapids, 0);
+    let downs = tp.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && w[1].to[2] > w[0].to[2] + 1.0).count();
+    assert!(downs <= 1, "{downs} lifts for {} steps", steps.len());
+}
+
+/// Verify Vera (on the modelled-chamfer picks): a chamfer mill on a modelled chamfer of another
+/// angle cuts a different chamfer; the finding names both angles, and a matching one says nothing.
+#[test]
+fn a_chamfer_mill_on_a_modelled_chamfer_of_another_angle_names_both() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(90f64.to_radians());
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 1.0,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
+    let notes = |angle_deg: f64| {
+        let geo = Geometry {
+            regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])],
+            top: Some(0.0),
+            modelled_chamfers: vec![([0.0, 0.0, 0.0], angle_deg.to_radians())],
+            ..Default::default()
+        };
+        let tp = generate(&K, &setup(), &op(s.clone()), &t, &geo).unwrap();
+        assert!(!tp.moves.is_empty());
+        tp.findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, .. } if text.contains("chamfer in the model") => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let off = notes(30.0);
+    assert_eq!(off.len(), 1, "{off:?}");
+    assert!(off[0].contains("30.0° from vertical") && off[0].contains("90° chamfer mill cuts 45.0°"), "{off:?}");
+    assert!(notes(45.0).is_empty());
+    assert!(notes(45.4).is_empty(), "within half a degree");
+}
+
 // ---- engagement ----------------------------------------------------------------------------
 
 #[test]
@@ -3522,7 +3793,15 @@ fn a_hole_picked_on_its_own_is_chamfered_from_inside() {
     assert!(moves.iter().all(|m| v(m.to[0], m.to[1]).dist(v(-27.0, 0.0)) > 5.0 || m.to[2] > z + 1e-9));
     // Through generate: the opening rides in Geometry.openings.
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
-    let op = op(Strategy::Chamfer2d { edges: vec![], width: 0.254, tip_offset: 1.016, leads: None });
+    let op = op(Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 0.254,
+        tip_offset: 1.016,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    });
     let tp = generate(&K, &setup(), &op, &t, &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
@@ -3790,7 +4069,15 @@ fn a_chamfer_by_a_clamp_leaves_out_the_edge_under_it_and_lifts_over_it() {
     let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
     let clamp = ("clamp", [-20.0, 44.0, -50.0], [60.0, 60.0, 0.5]);
     let fx = Boxes(vec![clamp], vec![]);
-    let s = Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 1.0, leads: None };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 0.5,
+        tip_offset: 1.0,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
     let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
     let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 0.0).collect();
@@ -4152,6 +4439,195 @@ fn generate_traces_picked_curves() {
 }
 
 #[test]
+fn a_chamfer_picked_at_two_heights_cuts_each_at_its_own() {
+    // George (2026-12-07): a plate's top edge and a hole in it at Z 0, and a boss's top edge at
+    // Z 10, in one 2D chamfer. Each loop is chamfered at its own height, the boss first, and
+    // the move between the levels goes over the boss.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = region(rect(-20.0, -20.0, 20.0, 20.0), vec![]);
+    let boss = region(circle(v(0.0, 0.0), 5.0), vec![]);
+    let hole = region(circle(v(12.0, 12.0), 3.0), vec![]);
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 0.5,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
+    let one = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
+    let flat = generate(&K, &setup(), &op(s.clone()), &t, &one).unwrap();
+    let depth =
+        -flat.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    assert!(depth > 0.0 && depth < 2.0, "{depth}");
+    let geo = Geometry {
+        regions: vec![plate, boss],
+        region_tops: vec![0.0, 10.0],
+        openings: vec![hole],
+        opening_tops: vec![0.0],
+        top: Some(0.0),
+        ..Default::default()
+    };
+    let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    let at = |z: f64| cuts.iter().filter(|m| (m.to[2] - z).abs() < 1e-9).count();
+    assert!(at(10.0 - depth) > 0, "the boss is chamfered at its own top");
+    assert!(at(-depth) > 0, "the plate and the hole at theirs");
+    // Every cut is at one of the two levels (or going down to one), and the boss comes first.
+    let first = cuts.iter().find(|m| (m.to[2] - (10.0 - depth)).abs() < 1e-9 || (m.to[2] + depth).abs() < 1e-9).unwrap();
+    assert!((first.to[2] - (10.0 - depth)).abs() < 1e-9, "{:?}", first.to);
+    // The plate's loop round the boss: its tool centre stays at the plate's radius, never on the boss.
+    let on_boss_at_plate = cuts.iter().any(|m| (m.to[2] + depth).abs() < 1e-9 && m.to[0].hypot(m.to[1]) < 6.0);
+    assert!(!on_boss_at_plate, "the boss loop cut at the plate's height");
+    // Every rapid above the boss's top.
+    for m in tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)) {
+        assert!(m.to[2] > 10.0, "{:?}", m.to);
+    }
+}
+
+#[test]
+fn a_chamfer_on_a_modelled_chamfer_cuts_its_width_past_the_model() {
+    // George (2026-12-22, like Fusion): on an edge already chamfered in the model, the width is
+    // cut past the modelled chamfer; width 0 cuts it as modelled. A 0.5 mm modelled chamfer with
+    // width 0.25 is the same cut as a 0.75 mm chamfer on the sharp edge, and a sharp edge beside
+    // it in the same operation keeps the plain 0.25.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = region(rect(-20.0, -20.0, 20.0, 20.0), vec![]);
+    let chamfer = |width: f64| Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
+    let sharp = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
+    let modelled = Geometry { regions: vec![plate.clone()], region_chamfers: vec![0.5], top: Some(0.0), ..Default::default() };
+    let whole = generate(&K, &setup(), &op(chamfer(0.75)), &t, &sharp).unwrap();
+    let past = generate(&K, &setup(), &op(chamfer(0.25)), &t, &modelled).unwrap();
+    assert_eq!(whole.moves, past.moves);
+    // Said on the modelled one, with the width past it and the whole chamfer; not on the sharp one.
+    let said = |tp: &Toolpath| {
+        tp.findings
+            .iter()
+            .filter_map(|f| {
+                if let FindingKind::Note { text, lengths } = &f.kind {
+                    (text == solidcraft_cam_toolpath::PAST_MODELLED_NOTE).then(|| lengths.clone())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(said(&past), vec![vec![0.25, 0.75]]);
+    assert!(said(&whole).is_empty());
+    // Width 0 on it cuts exactly the modelled 0.5.
+    let as_modelled = generate(&K, &setup(), &op(chamfer(0.0)), &t, &modelled).unwrap();
+    assert_eq!(generate(&K, &setup(), &op(chamfer(0.5)), &t, &sharp).unwrap().moves, as_modelled.moves);
+    // A sharp hole beside the modelled outline: its own depth, the plain width's.
+    let hole = region(circle(v(0.0, 0.0), 5.0), vec![]);
+    let both = Geometry { regions: vec![plate], region_chamfers: vec![0.5], openings: vec![hole], top: Some(0.0), ..Default::default() };
+    let tp = generate(&K, &setup(), &op(chamfer(0.25)), &t, &both).unwrap();
+    let depths: Vec<f64> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).map(|m| m.to[2]).collect();
+    let deep = depths.iter().copied().fold(f64::INFINITY, f64::min);
+    let shallow = depths.iter().copied().filter(|z| *z < -1e-9).fold(f64::NEG_INFINITY, f64::max);
+    // A 90° mill: depth = width + tip offset.
+    assert!((deep + 1.25).abs() < 1e-9 && (shallow + 0.75).abs() < 1e-9, "{deep} {shallow}");
+}
+
+#[test]
+fn a_chamfer_saved_before_width_meant_past_the_model_is_cut_as_before_and_shown_red() {
+    // An operation saved before George's 2026-12-22 card ("extra like Fusion") carries the
+    // modelled chamfer's own width in `width`, which the old form filled in. Read as extra it
+    // would cut the chamfer twice as wide: it is cut as it was, `width` from the sharp edge, and
+    // a red finding asks for the operation to be checked and saved. A sharp edge says nothing.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let plate = region(rect(-20.0, -20.0, 20.0, 20.0), vec![]);
+    let chamfer = |width: f64, past_model: bool| Strategy::Chamfer2d {
+        past_model,
+        edges: vec![],
+        width,
+        tip_offset: 0.5,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
+    let sharp = Geometry { regions: vec![plate.clone()], top: Some(0.0), ..Default::default() };
+    let modelled = Geometry { regions: vec![plate], region_chamfers: vec![0.5], top: Some(0.0), ..Default::default() };
+    let old = generate(&K, &setup(), &op(chamfer(0.5, false)), &t, &modelled).unwrap();
+    let plain = generate(&K, &setup(), &op(chamfer(0.5, true)), &t, &sharp).unwrap();
+    assert_eq!(old.moves, plain.moves, "cut as before: 0.5 from the sharp edge, not 1.0");
+    let red: Vec<_> = old.findings.iter().filter(|f| matches!(f.kind, FindingKind::ChamferWidthUnconfirmed { .. })).collect();
+    assert_eq!(red.len(), 1, "{:?}", old.findings);
+    assert!(matches!(red[0].kind, FindingKind::ChamferWidthUnconfirmed { width, modelled } if width == 0.5 && modelled == 0.5));
+    assert!(red[0].kind.holds_post(), "shown red");
+    assert!(red[0].at.iter().all(|c| c.is_finite()));
+    // The same old operation on a sharp edge: nothing to confirm.
+    let old_sharp = generate(&K, &setup(), &op(chamfer(0.5, false)), &t, &sharp).unwrap();
+    assert_eq!(old_sharp.moves, plain.moves);
+    assert!(!old_sharp.findings.iter().any(|f| matches!(f.kind, FindingKind::ChamferWidthUnconfirmed { .. })));
+    // The shared rule the part check reads too.
+    assert_eq!(solidcraft_cam_model::chamfer_whole_width(0.25, 0.5, true), 0.75);
+    assert_eq!(solidcraft_cam_model::chamfer_whole_width(0.5, 0.5, false), 0.5);
+}
+
+#[test]
+fn a_chamfer_at_two_heights_keeps_clear_of_a_clamp_at_each_levels_own_height() {
+    // Vera's condition on the chamfer levels: the fixture keep-out is read at every level's own
+    // cutting height. A block 10 high and a plate at 0 stand side by side, both against a low
+    // clamp past their +Y edges (top 0.5). The block's edge is cut whole, high above the clamp;
+    // the plate's edge by the clamp is left out and named.
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    let block = region(rect(0.0, 0.0, 40.0, 40.0), vec![]);
+    let plate = region(rect(60.0, 0.0, 100.0, 40.0), vec![]);
+    let geo = Geometry { regions: vec![block, plate], region_tops: vec![10.0, 0.0], top: Some(0.0), ..Default::default() };
+    let clamp = ("clamp", [-20.0, 44.0, -50.0], [120.0, 60.0, 0.5]);
+    let fx = Boxes(vec![clamp], vec![]);
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 0.5,
+        tip_offset: 1.0,
+        leads: None,
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+    };
+    let tp = generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap();
+    let clear = solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE;
+    let cuts: Vec<&Move> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
+    let high: Vec<&&Move> = cuts.iter().filter(|m| m.to[2] > 5.0 && m.to[2] < 10.0).collect();
+    let low: Vec<&&Move> = cuts.iter().filter(|m| m.to[2] < 0.0).collect();
+    assert!(!high.is_empty() && !low.is_empty());
+    // The block's +Y edge is cut although it stands over the clamp's keep-out at the plate's height.
+    assert!(high.iter().any(|m| m.to[1] > 40.0 && m.to[0] < 45.0), "the block's edge by the clamp left out");
+    for m in &low {
+        assert!(m.to[0] > 50.0, "the block cut at the plate's height at {:?}", m.to);
+        assert!(outside_box(m.to, clamp.1, clamp.2) >= clear - 0.01, "a cut at {:?}", m.to);
+        assert!(m.to[1] < 40.0 + 5.0, "a cut along the clamped edge at {:?}", m.to);
+    }
+    let blocked: Vec<_> = tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })).collect();
+    assert!(matches!(blocked.as_slice(), [f] if f.at[0] > 50.0), "{blocked:?}");
+    for m in &tp.moves {
+        if outside_box(m.to, clamp.1, clamp.2) < 1e-9 {
+            assert!(m.to[2] >= clamp.2[2] + clear - 1e-9, "over the clamp at {:?}", m.to);
+        }
+    }
+}
+
+#[test]
 fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     // The Generate thread's plate: a 6 mm hole picked as an opening, chamfered 0.5 wide with a
     // 90° chamfer mill and tip offset 0. The tool centre runs on the rim itself (radius 3), the
@@ -4168,7 +4644,22 @@ fn a_hole_rim_chamfered_with_no_tip_offset_runs_on_the_rim() {
     let low: Vec<&Move> = moves.iter().filter(|m| (m.to[2] + 0.5).abs() < 1e-9).collect();
     assert!(low.iter().any(|m| (v(m.to[0], m.to[1]).dist(v(0.0, 0.0)) - 3.0).abs() < 1e-6), "no pass on the rim");
     let geo = Geometry { regions: plate.to_vec(), openings: hole.to_vec(), top: Some(0.0), ..Default::default() };
-    let tp = generate(&K, &setup(), &op(Strategy::Chamfer2d { edges: vec![], width: 0.5, tip_offset: 0.0, leads: None }), &t, &geo).unwrap();
+    let tp = generate(
+        &K,
+        &setup(),
+        &op(Strategy::Chamfer2d {
+            past_model: true,
+            edges: vec![],
+            width: 0.5,
+            tip_offset: 0.0,
+            leads: None,
+            profile: EdgeProfile::Chamfer,
+            cusp: DEFAULT_CHAMFER_CUSP,
+        }),
+        &t,
+        &geo,
+    )
+    .unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
 }
 

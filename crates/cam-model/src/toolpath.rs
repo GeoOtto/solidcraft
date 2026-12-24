@@ -137,6 +137,11 @@ pub enum FindingKind {
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
     /// origin. Red: nothing else would catch it (Verify Vera on #539).
     PartNotKept { body: String, why: String },
+    /// A 2D chamfer saved before its Width meant the extra cut past a chamfer already modelled
+    /// in the part (George, 2026-12-22): it is cut as it was, `width` (mm) from the sharp edge,
+    /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
+    /// opened, its Width changed and saved; it still posts.
+    ChamferWidthUnconfirmed { width: f64, modelled: f64 },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
     /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
     /// like fixtures is told from the others). `length` is the path left
@@ -281,6 +286,7 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
