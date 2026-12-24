@@ -49,7 +49,7 @@ pub enum ToolpathError {
     #[error("tool {number} ({tool}) has a {degrees}° profile; the default thread depth is for 60°: give the depth")]
     ProfileAngle { tool: String, number: u32, degrees: f64 },
     /// More depth levels, rings or rows than [`crate::MAX_LEVELS`].
-    #[error("the operation would make too many passes")]
+    #[error("the toolpath would make too many passes")]
     TooManyPasses,
     /// Stopped on request ([`crate::Stop`]).
     #[error("stopped")]
@@ -62,7 +62,7 @@ pub enum ToolpathError {
     #[error("probing: {0}")]
     Probe(String),
     /// The material left by the operations before could not be read ([`crate::remaining`]).
-    #[error("the material left by the operations before could not be read: {0}")]
+    #[error("the material left by the toolpaths before could not be read: {0}")]
     Remaining(String),
     /// The setup's fixtures could not be read ([`crate::fixtures`]).
     #[error("the setup's fixtures could not be read: {0}")]
