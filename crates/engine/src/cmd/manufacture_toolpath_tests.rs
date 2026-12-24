@@ -2024,7 +2024,7 @@ fn a_hole_in_two_half_faces_is_one_whole_hole() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let read = |kind: Value| {
         let strategy: Strategy = serde_json::from_value(kind).unwrap();
-        let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
+        let (g, _, left) = geometry(&st, su, &frame, &strategy, None).unwrap();
         assert!(left.is_empty(), "{left:?}");
         g
     };
@@ -2072,7 +2072,7 @@ fn a_slot_end_in_two_pieces_is_not_a_whole_bore() {
     for named in [&quarters[..1], &quarters[..]] {
         let strategy: Strategy =
             serde_json::from_value(json!({"strategy": "bore", "holes": named, "internal": true, "passes": passes(12.7, 0.0)})).unwrap();
-        let (g, _, left) = geometry(&st, su, &frame, &strategy).unwrap();
+        let (g, _, left) = geometry(&st, su, &frame, &strategy, None).unwrap();
         assert!(left.is_empty(), "{left:?}");
         assert_eq!((g.bores.len(), g.wall_loops.len()), (0, 1), "{named:?}: {:?}", g.bores);
     }
@@ -2172,6 +2172,6 @@ fn time_drilling_a_plate_of_split_holes() {
     for (what, holes) in [("one half of each", &one), ("both halves of each", &halves)] {
         let strategy: Strategy =
             serde_json::from_value(json!({"strategy": "drill", "holes": holes, "cycle": {"cycle": "drill", "dwell_s": 0.0}})).unwrap();
-        timed(&format!("Drill's holes, {what} named"), &|| geometry(&st, su, &frame, &strategy).unwrap().0.holes.len());
+        timed(&format!("Drill's holes, {what} named"), &|| geometry(&st, su, &frame, &strategy, None).unwrap().0.holes.len());
     }
 }
