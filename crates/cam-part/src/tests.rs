@@ -659,3 +659,25 @@ fn a_body_over_a_metre_takes_the_coarser_chord_the_mesher_keeps_to_into_its_slac
         }
     }
 }
+
+#[test]
+fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_not() {
+    // A 45 degree countersink, 15.875 down to 12.7 across, in the top of a plate at 19.05, and a
+    // 4.7625 ball touching its wall halfway down, its middle over the plate's top.
+    use solidcraft_kernel::{BoolOp, boolean, build::revolve};
+    use solidcraft_math::{Loop2, Plane, Region2};
+    let (top, r) = (19.05, 2.38125);
+    let v = Vec2::new;
+    let outer = Loop2::polygon(&[v(0.0, -1.0), v(6.35, -1.0), v(6.35, 17.4625), v(8.9375, 20.05), v(0.0, 20.05)]);
+    let plane = Plane { origin: Vec3::new(20.0, 20.0, 0.0), x: Vec3::X, y: Vec3::Z };
+    let tool = revolve(&plane, &[Region2 { outer, holes: vec![] }], v(0.0, 0.0), v(0.0, 1.0), std::f64::consts::TAU).unwrap();
+    let plate = box_solid(Vec3::ZERO, Vec3::new(40.0, 40.0, top)).unwrap();
+    let plate = boolean(&plate, &tool[0], BoolOp::Cut).unwrap().unwrap();
+    let facets = crate::FacetSolid::from_part(PartSolid::new(vec![plate]).unwrap(), 0.00125, 1e-4).unwrap();
+    let off = r * std::f64::consts::FRAC_1_SQRT_2;
+    let middle = Vec3::new(20.0 + 6.35 + 0.79375 - off, 20.0, 17.4625 + 0.79375 + off);
+    let d = facets.signed_distance(middle).unwrap();
+    assert!(d <= r + 1e-9 && d >= r - facets.under(), "{d}");
+    // The kernel's own bound measures to the whole plane of the top, which runs on over the hole.
+    assert!(facets.exact().signed_distance(middle).unwrap() < r / 2.0);
+}
