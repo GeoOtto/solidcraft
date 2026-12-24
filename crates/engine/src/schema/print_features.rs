@@ -491,6 +491,8 @@ pub struct PrintFound {
     pub choices: Vec<String>,
     /// Why none was found, or why the job's revision was not taken.
     pub why: Option<String>,
+    /// The folders that didn't answer: a print in one of them would not have been seen.
+    pub unread: Vec<String>,
 }
 
 /// `print.features.save`: the print's feature list written as a file for ProShop.
