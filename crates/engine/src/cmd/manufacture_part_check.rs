@@ -415,7 +415,7 @@ fn check_inner(
                     t.sides
                 );
                 log::info!(
-                    "part check: {} on facets, {} triangles ({} at loose corners or edges, {} of them by over .1 mm), {} face(s) without any (the exact part near them), slack {:.5} mm, {:.5} at the loosest corner (check tolerance {} mm)",
+                    "part check: {} on facets, {} triangles ({} at loose corners or edges, {} of them by over .1 mm), {} face(s) without any (the exact part near them), slack {:.5} mm, {:.5} at the loosest corner (check tolerance {} mm), mesh mark {:016x}",
                     names.join(", "),
                     f.triangles(),
                     f.loose_facets(),
@@ -423,7 +423,8 @@ fn check_inner(
                     f.bare_faces(),
                     f.slack_elsewhere(),
                     f.slack(),
-                    base.tolerance
+                    base.tolerance,
+                    t.mark
                 );
                 Box::new(f)
             }

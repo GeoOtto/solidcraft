@@ -562,6 +562,20 @@ fn plate_with_a_boss() -> PartSolid {
     PartSolid::new(vec![plate, boss]).unwrap()
 }
 
+/// The mark in the log tells one mesh from another, so two PCs' runs can be compared: the same
+/// for the same part made again, another for a part only 1e-9 mm longer.
+#[test]
+fn a_meshs_mark_is_the_same_only_for_the_same_mesh() {
+    let mark = |long: f64| {
+        let plate = box_solid(Vec3::ZERO, Vec3::new(long, 113.0, 18.0)).unwrap();
+        let hole = cylinder(Vec3::new(57.0, 56.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 20.0).unwrap();
+        let cut = solidcraft_kernel::boolean(&plate, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+        crate::FacetSolid::from_part(PartSolid::new(vec![cut]).unwrap(), 0.00125, 0.01).unwrap().took().mark
+    };
+    assert_eq!(mark(114.0), mark(114.0));
+    assert_ne!(mark(114.0), mark(114.0 + 1e-9));
+}
+
 #[test]
 fn the_facets_sign_as_the_exact_part_and_never_measure_above_the_true_distance() {
     let chord = 0.00125;

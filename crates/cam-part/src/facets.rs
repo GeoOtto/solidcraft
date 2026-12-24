@@ -186,6 +186,19 @@ pub struct Took {
     pub sides: f64,
     /// How many times they were put together: once more for every lot of faces left bare.
     pub rounds: usize,
+    /// A number that is the same whenever the kernel's mesh is, to the last bit.
+    pub mark: u64,
+}
+
+/// `h` with `v` put into it (FNV-1a, a word at a time).
+fn mixed(h: u64, v: u64) -> u64 {
+    (h ^ v).wrapping_mul(0x0100_0000_01b3).rotate_left(29)
+}
+
+/// A mesh's mark: of its points' and triangles' every bit, in their order.
+fn mesh_mark(points: &[Vec3], triangles: &[[u32; 3]]) -> u64 {
+    let h = points.iter().flat_map(|p| [p.x, p.y, p.z]).fold(0xcbf2_9ce4_8422_2325, |h, v| mixed(h, v.to_bits()));
+    triangles.iter().flatten().fold(h, |h, &i| mixed(h, u64::from(i)))
 }
 
 /// What the facets say of one point: the true signed distance is from `low` to `high`, and the
@@ -406,6 +419,7 @@ impl FacetSolid {
             join: a.join + b.took.join,
             sides: a.sides + b.took.sides,
             rounds: a.rounds + b.took.rounds,
+            mark: mixed(a.mark, b.took.mark),
         })
     }
 
@@ -610,6 +624,7 @@ impl Facets {
         }
         let mut f = Facets::of_faces(m, &points, &mesh.triangles, &mesh.tri_face, slack, left_out)?;
         f.took.mesh = meshed;
+        f.took.mark = mesh_mark(&points, &mesh.triangles);
         Ok(f)
     }
 
