@@ -424,6 +424,7 @@ pub fn bore(
                         limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
                         length: 2.0 * PI * rc * (turns + 1) as f64,
                         mean: None,
+                        load: None,
                     },
                 });
             }
@@ -748,6 +749,7 @@ fn loops_cut<K: solidcraft_kernel_api::regions::Regions>(
                     limit: (1.0 - ae_limit / r).clamp(-1.0, 1.0).acos(),
                     length: 0.0,
                     mean: None,
+                    load: None,
                 },
             });
         }

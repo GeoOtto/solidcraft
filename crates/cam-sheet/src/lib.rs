@@ -997,13 +997,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
     let deg = |a: f64| if a.is_finite() { format!("{:.0}°", a.to_degrees()) } else { "?°".to_string() };
     let (kind, text) = match &f.kind {
         FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
-        FindingKind::EngagementOverLimit { angle, limit, length: run, mean: Some(mean) } if *limit > 0.0 => {
-            let wider = |a: f64| match 100.0 * ((1.0 - a.det_cos()) / (1.0 - limit.det_cos()) - 1.0) {
-                more if more.is_finite() => format!("{:.0}%", more.max(0.0)),
-                _ => "?%".to_string(),
-            };
-            let run = length(*run, units, true);
-            ("engagement_over_limit", format!("Cut {} wider than the load set along {run}, {} at the worst, {place}", wider(*mean), wider(*angle)))
+        FindingKind::EngagementOverLimit { angle, limit, length: run, mean: Some(mean), load: Some(load) } if *limit > 0.0 => {
+            let wide = |a: f64| length(load * (1.0 - a.det_cos()) / (1.0 - limit.det_cos()), units, true);
+            let (mean, worst, load) = (wide(*mean), wide(*angle), length(*load, units, true));
+            ("engagement_over_limit", format!("Cut {mean} wide along {}, {worst} at the worst, {load} set, {place}", length(*run, units, true)))
         }
         FindingKind::EngagementOverLimit { angle, limit, length: run, .. } => {
             ("engagement_over_limit", format!("Heavier bite for {} {place} ({}, limit {})", length(*run, units, true), deg(*angle), deg(*limit)))

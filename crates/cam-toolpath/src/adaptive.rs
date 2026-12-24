@@ -890,11 +890,12 @@ fn from_one_side<K: Regions>(kernel: &K, planned: Piece, r: f64, ae: f64, radii:
     }
     let Some(widest) = seed.iter().max_by(|a, b| area_of(a).total_cmp(&area_of(b))) else { return Ok(planned) };
     let sound = |p: &Piece| p.unreached.is_none() && p.fronts.iter().all(|f| f.post.is_none());
-    let one = match piece_plan_whole(kernel, planned.region.clone(), r, ae, radii, FrontStyle::Sharp, stop, &|_| {}, Some(std::slice::from_ref(widest))) {
-        Ok(p) if p.seed.is_some() && (sound(&p) || !sound(&planned)) => p,
-        Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(planned),
-        Err(e) => return Err(e),
-    };
+    let one =
+        match piece_plan_whole(kernel, planned.region.clone(), r, ae, radii, FrontStyle::Sharp, stop, &|_| {}, Some(std::slice::from_ref(widest))) {
+            Ok(p) if p.seed.is_some() && (sound(&p) || !sound(&planned)) => p,
+            Ok(_) | Err(ToolpathError::Kernel(_)) => return Ok(planned),
+            Err(e) => return Err(e),
+        };
     Ok(if way_length(&one, r, ae) < ONE_SIDE_LEAST * length { one } else { planned })
 }
 
@@ -4874,7 +4875,7 @@ fn cut_worked<K: Regions>(
     if !over.is_empty() {
         found.extend(over.iter().map(|o| Finding {
             at: [o.at.x, o.at.y, bottom],
-            kind: FindingKind::EngagementOverLimit { angle: o.angle, limit, length: o.length, mean: Some(o.mean) },
+            kind: FindingKind::EngagementOverLimit { angle: o.angle, limit, length: o.length, mean: Some(o.mean), load: Some(ae) },
         }));
         found = grouped(found);
     }
@@ -5736,7 +5737,7 @@ fn findings_of<K: Regions>(
                 let length = last.along - first.along + spacing.min(last.along);
                 out.push(Finding {
                     at: at3(worst.at),
-                    kind: FindingKind::EngagementOverLimit { angle: worst.angle, limit, length, mean: Some(sum / count.max(1) as f64) },
+                    kind: FindingKind::EngagementOverLimit { angle: worst.angle, limit, length, mean: Some(sum / count.max(1) as f64), load: Some(ae) },
                 });
             }
         };
