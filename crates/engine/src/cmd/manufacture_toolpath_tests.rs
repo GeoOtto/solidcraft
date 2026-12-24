@@ -5119,15 +5119,16 @@ fn a_typed_bottom_past_a_slots_pockets_or_bosses_floor_is_said_too() {
     let side = |s: &Session, nx: f64, at: f64| {
         face_named(s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x * nx > 0.99 && (point.x - at).abs() < 1e-9))
     };
-    let (slot, pocket) = ([side(&s, 1.0, 44.0), side(&s, -1.0, 58.0)], side(&s, 1.0, 10.0));
+    let end = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.y < -0.99 && (point.y - 12.0).abs() < 1e-9));
+    let (slot, pocket) = ([side(&s, 1.0, 44.0), end, side(&s, -1.0, 58.0)], side(&s, 1.0, 10.0));
     let says = |s: &mut Session, holes: Value, internal: bool, [top, bottom]: [f64; 2]| {
         let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "internal": internal, "passes": passes(top, bottom)});
         let op = add_op_with(s, &setup, "T1", kind);
         goes_deeper(s, &op)
     };
-    assert_eq!(says(&mut s, json!(slot), true, [20.0, 12.0]), [3.0], "one slot, two of its walls picked");
+    assert_eq!(says(&mut s, json!(slot), true, [20.0, 12.0]), [3.0], "one slot, one line");
     assert_eq!(says(&mut s, json!([pocket]), true, [20.0, 12.0]), [3.0]);
-    assert_eq!(says(&mut s, json!([slot[0], pocket]), true, [20.0, 15.0]), [0.0; 0]);
+    assert_eq!(says(&mut s, json!([slot[0], slot[1], slot[2], pocket]), true, [20.0, 15.0]), [0.0; 0]);
     // A boss 6 high standing on the plate's top at 20.
     run(
         &mut s,
@@ -5151,9 +5152,19 @@ fn a_typed_bottom_past_one_of_two_slots_is_said_whichever_is_picked_first() {
             json!({"length": 14, "width": 13, "height": 21 - floor, "corner": [x, y, floor], "operation": "cut", "targets": ["Part"]}),
         );
     }
-    let side = |x: f64| face_named(&s, move |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - x).abs() < 1e-9));
-    let (deep, shallow) = (side(44.0), side(32.0));
-    let mut says = |holes: [&String; 2], bottom: f64| {
+    // The slot from `x` on, 14 wide, ending at `y`: its two sides and its end.
+    let walls = |x: f64, y: f64| {
+        [[x, y, 1.0], [x + 14.0, y, -1.0], [x, y, 0.0]].map(|[x, y, side]| {
+            face_named(&s, move |f| match f {
+                FaceSurface::Plane { normal, point } if side == 0.0 => normal.y.abs() > 0.99 && (point.y - y).abs() < 1e-9,
+                FaceSurface::Plane { normal, point } => normal.x * side > 0.99 && (point.x - x).abs() < 1e-9,
+                _ => false,
+            })
+        })
+    };
+    let (deep, shallow) = (walls(44.0, 12.0), walls(32.0, 28.0));
+    let mut says = |holes: [&[String; 3]; 2], bottom: f64| {
+        let holes: Vec<&String> = holes.into_iter().flatten().collect();
         let kind = json!({"kind": "three_axis", "strategy": "bore", "holes": holes, "internal": true, "passes": passes(20.0, bottom)});
         let op = add_op_with(&mut s, &setup, "T1", kind);
         let mut deep = goes_deeper(&s, &op);
@@ -5194,7 +5205,8 @@ fn time_a_typed_bottom_on_200_holes() {
         let walls: Vec<usize> =
             (0..b.body.face_count()).filter(|f| matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Cylinder { .. }))).collect();
         let t = std::time::Instant::now();
-        let said = walls.iter().filter(|f| bored_into_the_part(&frame, b, **f, 6.0, &tool).is_some()).count();
+        let picks: Vec<_> = walls.iter().map(|f| Some((b, *f))).collect();
+        let said = bored_into_the_part(&frame, &picks, 6.0, &tool).into_iter().flatten().count();
         println!("hollow {hollow}: {} walls, {said} said, {:.1} ms", walls.len(), t.elapsed().as_secs_f64() * 1e3);
     }
 }
