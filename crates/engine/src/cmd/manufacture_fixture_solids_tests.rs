@@ -296,6 +296,47 @@ fn kept_models_are_capped_by_count_and_by_size() {
     assert!(huge.is_empty(), "a model past the cap is not kept");
 }
 
+/// George, 2026-12-24: his vises had come in plain gray. Each body, and each face with a color of
+/// its own, is drawn as its model file has it; the light gray of the view is for the rest.
+#[test]
+fn a_vise_is_drawn_in_its_models_colors() {
+    let dir = folder();
+    let mut s = Session::default();
+    for (name, corner, size) in
+        [("Body", [-60, -40, 0], [120, 130, 50]), ("Fixed", [-60, -20, 50], [120, 20, 40]), ("Moving", [-60, 50, 50], [120, 20, 40])]
+    {
+        let block = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+        run(&mut s, "solid.box", block);
+    }
+    run(&mut s, "appearance.assign", json!({"bodies": ["Fixed", "Moving"], "color": "#c02020"}));
+    let faces = run(&mut s, "model.faces", json!({"body": "Moving"}));
+    let top = faces["faces"].as_array().unwrap().iter().find(|f| f["point"][2] == 90.0).unwrap()["name"].clone();
+    run(&mut s, "appearance.assign", json!({"body": "Moving", "faces": [top], "color": "#2040c0"}));
+    let path = dir.path().join("vise.step");
+    run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
+    let hash = sha256_hex(&std::fs::read(&path).unwrap());
+    let st = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None }, vise(&hash), plain());
+    let shown = shown_fixtures(&st, Some(dir.path()), None, &|| false).unwrap();
+    assert_eq!(shown.looks.len(), shown.meshes.len(), "one look for each mesh");
+    // The colors on the triangles whose corners all lie at `y`..`y + 20`, by whether they are on top.
+    let on = |y: f64, top: bool| {
+        let mut out = std::collections::BTreeSet::new();
+        for ((_, m), look) in shown.meshes.iter().zip(&shown.looks) {
+            for (t, face) in m.triangle_indices().iter().zip(&m.tri_face) {
+                let at: Vec<Vec3> = t.iter().map(|k| m.positions[*k as usize]).collect();
+                let inside = at.iter().all(|p| p.z >= -30.0 - 1e-6 && p.y >= y - 1e-6 && p.y <= y + 20.0 + 1e-6);
+                if inside && at.iter().all(|p| (p.z - 10.0).abs() < 1e-6) == top {
+                    out.insert(look.at(*face));
+                }
+            }
+        }
+        out
+    };
+    let (red, blue) = (Some([0xc0, 0x20, 0x20]), Some([0x20, 0x40, 0xc0]));
+    assert_eq!((on(-20.0, true), on(-20.0, false)), ([red].into(), [red].into()), "the fixed jaw is all red");
+    assert_eq!((on(50.0, true), on(50.0, false)), ([blue].into(), [red].into()), "the moving jaw's top is blue");
+}
+
 #[test]
 fn shown_fixtures_are_the_placed_meshes_back_in_design_coordinates() {
     let dir = folder();
