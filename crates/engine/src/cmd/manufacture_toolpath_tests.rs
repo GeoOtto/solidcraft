@@ -2038,6 +2038,31 @@ fn a_first_3d_adaptive_from_a_cored_casting_reads_its_real_outline() {
     assert!(deepest < 1.0, "{deepest}");
 }
 
+/// A stock body that can't be read (a mesh with a triangle of its top missing) is roughed as the box
+/// around it, rest on or off, and a note says so where its shape was asked for.
+#[test]
+fn a_first_3d_adaptive_from_a_stock_body_that_can_t_be_read_roughs_its_box() {
+    let (lo, hi) = ([-2.0, -2.0, 0.0], [62.0, 62.0, 21.0]);
+    let at = |x: usize, y: usize, z: usize| Vec3::new([lo[0], hi[0]][x], [lo[1], hi[1]][y], [lo[2], hi[2]][z]);
+    let corners: Vec<_> = (0..8).map(|k| at(k & 1, k >> 1 & 1, k >> 2)).collect();
+    let closed = [[0, 2, 1], [1, 2, 3], [0, 1, 4], [1, 5, 4], [1, 3, 5], [3, 7, 5], [3, 2, 7], [2, 6, 7], [2, 0, 6], [0, 4, 6], [4, 5, 6], [5, 7, 6]];
+    let open = solidcraft_kernel::mesh_body(&corners, &closed[..11]).unwrap();
+    let (mut s, setup) = bored_from(Some(&[]));
+    let last = s.model.results.last_mut().unwrap();
+    let mut state = (*last.state).clone();
+    let blank = state.bodies.iter_mut().find(|b| b.name == "Blank").unwrap();
+    *blank = solidcraft_doc::ModelBody::new("Blank".into(), open, last.id);
+    last.state = Arc::new(state);
+    let (mut boxed, boxed_setup) = bored_from(None);
+    for rest in [true, false] {
+        let (got, ..) = roughed(&mut s, &setup, rest);
+        let (plain, ..) = roughed(&mut boxed, &boxed_setup, rest);
+        assert!(same_moves(&got, &plain), "rest {rest}: {} moves against {}", got.moves.len(), plain.moves.len());
+        let said = got.findings.iter().any(|f| format!("{:?}", f.kind).contains("The box around the stock body was roughed"));
+        assert_eq!(said, rest, "rest {rest}: {:?}", got.findings);
+    }
+}
+
 /// A stock body that is a plain box is roughed as that box, rest on or off, move for move.
 #[test]
 fn a_first_3d_adaptive_from_a_plain_box_body_is_the_one_from_box_stock() {
