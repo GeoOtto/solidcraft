@@ -875,8 +875,8 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
     let what = "the tool cuts into the part";
     let read: Value = serde_json::from_str(&sheet).unwrap();
     let (shown, printed) = (line(&posted["alerts"], what), line(&read["warnings"], what));
-    assert!(shown.ends_with("mm deep") && !shown.contains('['), "{shown}");
-    assert!(printed.ends_with(" in] deep"), "{printed}");
+    assert!(shown.contains(" mm deep") && !shown.contains('['), "{shown}");
+    assert!(printed.contains(" mm [") && printed.contains(" in] deep"), "{printed}");
     assert!(!posted["part_hits"][0]["message"].as_str().unwrap().contains('['), "{posted}");
     let _ = std::fs::remove_dir_all(&dir);
 }
