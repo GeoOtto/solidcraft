@@ -239,7 +239,7 @@ fn the_numbered_feature_list_has_one_row_a_drawing_callout() {
         // its arrow's letter, a stacked tolerance's leftover piece.
         {"number": 10, "page": 1, "kind": "note", "lines": ["A+ B+"]},
         {"number": 11, "page": 1, "kind": "note", "lines": ["12/04/23"]},
-        {"number": 12, "page": 1, "kind": "note", "lines": ["SECTION A-A"]},
+        {"number": 12, "page": 1, "kind": "note", "lines": ["SECTION A-A", "SCALE 1 : 1"]},
         {"number": 13, "page": 1, "kind": "note", "lines": ["A"]},
         {"number": 14, "page": 1, "kind": "note", "lines": ["-.000"]},
         // A model drawn to the lower limit is within: 20 mm against .7874016 +.001/-.000.
