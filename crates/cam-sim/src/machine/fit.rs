@@ -707,7 +707,7 @@ mod tests {
             mv(4, dwo, -150.0, 80.0, 60.0, Some((-30.0, 0.0))),
             mv(5, dwo, 150.0, -80.0, -30.0, Some((-30.0, 0.0))),
         ];
-        let program = NcReadBack { motions: motions.clone(), findings: Vec::new() };
+        let program = NcReadBack { motions: motions.clone(), findings: Vec::new(), resolution: 0.0 };
         let f = run(&m, motions);
         assert!(f.not_checked.is_empty(), "{:?}", f.not_checked);
         assert!(f.windows.iter().all(OffsetWindow::fits), "{:?}", f.windows);
@@ -788,7 +788,7 @@ mod tests {
             mv(3, dwo, 150.0, 60.0, 40.0, Some((90.0, 0.0))),
             mv(4, dwo, 150.0, -60.0, -20.0, Some((90.0, 0.0))),
         ];
-        let program = NcReadBack { motions: motions.clone(), findings: Vec::new() };
+        let program = NcReadBack { motions: motions.clone(), findings: Vec::new(), resolution: 0.0 };
         let flat = run(&m, vec![motions[0].clone()]);
         let f = run(&m, motions);
         assert!(f.not_checked.is_empty(), "{:?}", f.not_checked);
