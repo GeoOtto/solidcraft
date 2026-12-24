@@ -739,6 +739,8 @@ pub struct PlaneNow {
     pub sketch: solidcraft_sketch::Sketch,
     /// The ids of the dimensions whose links' names find nothing now.
     pub lost: Vec<String>,
+    /// The ids of the dimensions whose size is outside the limits they carry.
+    pub outside: Vec<String>,
 }
 
 impl PlaneNow {
@@ -747,6 +749,9 @@ impl PlaneNow {
         self.lost.iter().any(|c| c == constraint)
     }
 }
+
+/// How far past a limit still counts as on it, mm (radians for an angle).
+const LIMIT_SLACK: f64 = 1e-5;
 
 /// [`PlaneNow`] for `plane`.
 pub fn plane_now(s: &Session, plane: &AnnotationPlane) -> PlaneNow {
@@ -774,7 +779,36 @@ pub fn plane_now(s: &Session, plane: &AnnotationPlane) -> PlaneNow {
         .filter(|c| c.kind.is_dimension() && dimension_links(&sketch, c).iter().any(|l| lost_links.contains(&l.id.as_str())))
         .map(|c| c.id.clone())
         .collect();
-    PlaneNow { sketch, lost }
+    let outside = outside_limits(s, plane.id, &sketch);
+    PlaneNow { sketch, lost, outside }
+}
+
+/// The dimensions of `sketch` (plane `plane`'s, as the model is now) whose size is outside the
+/// limits they carry. Limits are read as they stand; a plus and minus is about the nominal the
+/// print gives, which only a dimension accepted off a print has.
+fn outside_limits(s: &Session, plane: u64, sketch: &solidcraft_sketch::Sketch) -> Vec<String> {
+    use solidcraft_doc::manufacture_print::PrintAnnotation;
+    use solidcraft_sketch::DimensionTolerance;
+    let rows = || s.doc.manufacture.prints.iter().flat_map(|p| &p.rows);
+    let nominal = |id: &str| {
+        rows()
+            .find(|r| matches!(&r.annotation, Some(PrintAnnotation::Dimension { plane: on, constraint }) if *on == plane && constraint == id))
+            .and_then(|r| r.size.as_ref()?.nominal)
+    };
+    let out = |c: &solidcraft_sketch::Constraint| -> Option<bool> {
+        let value = c.kind.value()?;
+        let (lower, upper) = match c.tolerance.as_ref()? {
+            DimensionTolerance::Limits { upper, lower } => (*lower, *upper),
+            DimensionTolerance::PlusMinus { plus, minus } => {
+                let n = nominal(&c.id)?;
+                let n = if c.kind.is_angle() { n.to_radians() } else { n };
+                (n - minus, n + plus)
+            }
+            DimensionTolerance::Fit { .. } => return None,
+        };
+        Some(value < lower - LIMIT_SLACK || value > upper + LIMIT_SLACK)
+    };
+    sketch.constraints.iter().filter(|c| c.kind.is_dimension() && out(c) == Some(true)).map(|c| c.id.clone()).collect()
 }
 
 /// The links (projected model geometry) dimension `c` of `sketch` measures.

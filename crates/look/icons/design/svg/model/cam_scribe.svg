@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Scribe lines</title>
+  <path d="M4 29.58L32 45.75L32 59.6L4 43.44Z" fill="#b8c3cf"/>
+  <path d="M60 29.58L32 45.75L32 59.6L60 43.44Z" fill="#8e9faf"/>
+  <path d="M32 13.42L60 29.58L32 45.75L4 29.58Z" fill="#e2e8ef"/>
+  <path d="M32 13.42L60 29.58L60 43.44L32 59.6L4 43.44L4 29.58Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M4 29.58L32 45.75L60 29.58" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 45.75L32 59.6" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M24 21.5L23.94 22.17L23.88 22.84L23.84 23.5L23.82 24.14L23.82 24.78L23.85 25.4L23.92 25.99L24.03 26.56L24.18 27.11L24.38 27.63L24.64 28.11L24.95 28.57L25.33 28.99L25.76 29.37L26.25 29.72L26.81 30.04L27.43 30.31L28.11 30.56L28.85 30.76L29.65 30.94L30.51 31.08L31.42 31.19L32.37 31.27L33.38 31.33L34.42 31.36L35.49 31.38L36.6 31.37L37.73 31.36L38.87 31.33L40.03 31.3L41.19 31.26L42.35 31.23L43.5 31.2L44.64 31.17L45.76 31.16L46.85 31.17L47.91 31.19L48.94 31.23L49.92 31.3L50.85 31.4" fill="none" stroke="#236ead" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M50.85 31.4L45.85 18.4L55.85 18.4Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M48.35 4.4L53.35 4.4A1.5 1.5 0 0 1 54.85 5.9L54.85 16.9A1.5 1.5 0 0 1 53.35 18.4L48.35 18.4A1.5 1.5 0 0 1 46.85 16.9L46.85 5.9A1.5 1.5 0 0 1 48.35 4.4Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

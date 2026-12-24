@@ -61,6 +61,17 @@ pub enum ProbeKind {
     CornerInternal,
 }
 
+impl ProbeKind {
+    /// Whether the setup's stock alone says what is touched when the stock is measured
+    /// ([`Probe::from_stock`]): its top, its width in X or Y, its four sides, or a round blank's
+    /// outside. The other types need a pick that says which side of the stock is meant.
+    #[must_use]
+    pub fn found_on_stock(self) -> bool {
+        use ProbeKind as K;
+        matches!(self, K::SurfaceZ | K::WebX | K::WebY | K::RectBoss | K::Boss)
+    }
+}
+
 /// The shop's default angle tolerance, degrees: past it the control alarms instead of cutting a
 /// part that badly turned (angle plan, until the shop gives its own number).
 pub const DEFAULT_ANGLE_TOLERANCE: f64 = 0.5;
@@ -197,6 +208,7 @@ pub struct Probe {
     #[serde(default = "default_clearance")]
     pub clearance: f64,
     /// Measure the setup's stock box instead of the model (10 of 317 operations in the survey).
+    /// Nothing needs picking for a type the stock answers alone ([`ProbeKind::found_on_stock`]).
     #[serde(default)]
     pub from_stock: bool,
     /// What the measurement updates: the setup's work offset (default) or a tool's offset. Left
@@ -210,6 +222,33 @@ pub struct Probe {
     /// older files read and write unchanged.
     #[serde(default, skip_serializing_if = "AngleSettings::is_default")]
     pub angle: AngleSettings,
+    /// Print the result after each measuring cycle (the manual's W, p. 3-3, "Print data"). The
+    /// shop's bore checks that correct a tool end `T4. V0. W2.` (Bill's read-only search of the
+    /// shop's programs, 2026-12-20). Left out of the file when off, so older files read and
+    /// write unchanged.
+    #[serde(default, skip_serializing_if = "ProbePrint::is_off")]
+    pub print: ProbePrint,
+}
+
+/// Whether a probing operation prints its results, and how it numbers them (the manual's W,
+/// H-2000-6222 p. 3-3 and each cycle's page, e.g. p. 7-15).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbePrint {
+    /// No W: nothing printed.
+    #[default]
+    Off,
+    /// `W1.`: print, the feature number goes up by 1 ("Feature no. +1").
+    NextFeature,
+    /// `W2.`: print, the component number goes up by 1 and the feature number starts at 1
+    /// ("Component no. +1 feature no. 1").
+    NextComponent,
+}
+
+impl ProbePrint {
+    pub(crate) fn is_off(&self) -> bool {
+        *self == ProbePrint::Off
+    }
 }
 
 fn default_overtravel() -> f64 {
@@ -290,7 +329,7 @@ pub enum ProbeLeftOut {
     WallTooShort,
     /// The expanded cycle meets something other than its target (a vise jaw, the part's far side).
     Collision,
-    /// The feature is too narrow for the stylus and twice the overtravel.
+    /// The feature is too narrow for the stylus.
     TooNarrow,
     /// A cycle no post emits yet. No toolpath makes it now (the angle cycles are planned, and the
     /// post leaves them out until P9843 is cited); kept so findings saved earlier still read.

@@ -34,6 +34,7 @@ fn feature(number: u32) -> Feature {
         source: FeatureSource::Text,
         accepted_by_person: true,
         operation: Some(FeatureOp { setup_id: "s1".into(), op_number: Some(50) }),
+        final_inspection: false,
         picture: Some("ACME-1234_REVB F1.png".into()),
     }
 }
@@ -287,4 +288,27 @@ fn an_angle_tolerance_is_both_sides_on_a_chamfer() {
     ] {
         assert!(w.contains(words), "{words} in {w}");
     }
+}
+
+#[test]
+fn final_inspection_is_a_row_with_no_op() {
+    let mut f = feature(3);
+    f.operation = None;
+    f.final_inspection = true;
+    let text = to_json(list(vec![feature(1), f])).expect("written");
+    assert_eq!(text.matches("\"final_inspection\": true").count(), 1, "written only when true");
+    assert!(!text.contains("\"final_inspection\": false"));
+    let back = from_json(&text).expect("read");
+    assert!(!back.features[0].final_inspection && back.features[1].final_inspection);
+    assert!(back.features[1].operation.is_none());
+    // A file from before the field reads as no final inspection.
+    let older = to_json(list(vec![feature(1)])).expect("written");
+    assert!(!from_json(&older).expect("read").features[0].final_inspection);
+    // Both an op and final inspection: the op stays, final inspection is left out with a warning.
+    let mut both = feature(4);
+    both.final_inspection = true;
+    let l = checked(list(vec![both]));
+    assert!(!l.features[0].final_inspection);
+    assert_eq!(l.features[0].operation.as_ref().map(|o| o.op_number), Some(Some(50)));
+    assert!(l.warnings.iter().any(|w| w.starts_with("F4: both a machining op and final inspection")), "{:?}", l.warnings);
 }

@@ -129,11 +129,22 @@ pub(crate) fn manufacture_after_surface(tabs: &mut Vec<&'static str>) {
     }
 }
 
+/// Whether Measure's Dual units box starts ticked (George, 2026-12-23: "can we have the dual units
+/// check box on by default in inspect?"). Unticking it is kept on that PC
+/// (`Prefs::measure_dual_units`). Off in a plain build, so upstream's Measure tests run unchanged.
+pub(crate) const MEASURE_DUAL_UNITS: bool = SHOP_BUILD;
+
 /// The units every opened or imported design is shown in. George (2026-12-06): "I'd like all files
 /// to automatically open in inches"; the shop works in inches only. The geometry never changes:
 /// `document.units` keeps every length, writing old bare numbers out in their own unit. The design
-/// is not marked changed by it, and it is saved in inches the next time it is saved.
+/// is not marked changed by it, and it is saved in inches the next time it is saved. New designs
+/// start in them too until Preferences says otherwise (`default_units`), which is also the unit the
+/// Manufacture panels read and show. Preferences saved before this get them once
+/// (`prefs::migrate`); another unit chosen from then on stays.
 pub(crate) const OPEN_IN_UNITS: Option<&str> = if SHOP_BUILD { Some("in") } else { None };
+
+/// The unit masses are shown in on a new install; the shop weighs in pounds.
+pub(crate) const MASS_UNIT: Option<&str> = if SHOP_BUILD { Some("lb") } else { None };
 
 /// Show a design just opened in `units`, as if it had been saved so: nothing to undo, and still
 /// saved when it was. A design that can't take them is left as it is.
@@ -142,8 +153,13 @@ pub(crate) fn show_in_units(session: &mut solidcraft_engine::Session, units: &st
         return;
     }
     let saved = !session.is_dirty();
+    let import = session.unchanged_import();
     if session.execute("document.units", &serde_json::json!({ "units": units })).is_ok() {
         session.undo.pop();
+        if import {
+            // Still the file as it was read: closing it asks nothing.
+            session.opened_from_import();
+        }
         if saved {
             session.mark_saved();
         }
@@ -197,6 +213,63 @@ mod tests {
         assert!((before[0] - 25.4).abs() < 1e-9, "{before:?}");
     }
 
+    /// George (2026-12-22): STEP files open in inches "no matter what". A file opened from the blank
+    /// starting design takes that design's tab instead of a new one, and used to stay in millimetres.
+    #[test]
+    fn a_step_file_shows_in_this_builds_units_however_it_comes_in() {
+        use crate::file_load::{Kind, Request};
+        let dir = std::env::temp_dir().join(format!("solidcraft-step-inches-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shown = super::OPEN_IN_UNITS.unwrap_or("mm");
+        let size = |s: &solidcraft_engine::Session| {
+            let world = s.world_state().unwrap();
+            assert_eq!(world.bodies.len(), 1);
+            let body = &world.bodies[0].body;
+            (0..8).filter_map(|v| body.vertex_point(v)).fold([0.0f64; 3], |far, p| [far[0].max(p.x), far[1].max(p.y), far[2].max(p.z)])
+        };
+        let check = |app: &crate::SolveApp, how: &str| {
+            assert_eq!(app.session.doc.units, shown, "{how}");
+            let far = size(&app.session);
+            assert!(far.iter().zip([50.8, 25.4, 12.7]).all(|(a, b)| (a - b).abs() < 1e-6), "{how}: {far:?}");
+        };
+        for (written_in, box_size) in [("mm", [50.8, 25.4, 12.7]), ("in", [2.0, 1.0, 0.5])] {
+            let path = dir.join(format!("part-{written_in}.step")).to_string_lossy().into_owned();
+            let mut part = solidcraft_engine_app::session();
+            part.execute("document.units", &serde_json::json!({"units": written_in})).unwrap();
+            part.execute("solid.box", &serde_json::json!({"length": box_size[0], "width": box_size[1], "height": box_size[2]})).unwrap();
+            part.execute("file.export", &serde_json::json!({"path": path})).unwrap();
+
+            // File > Open and Insert STEP, each from the blank design a launch shows.
+            for kind in [Kind::Open, Kind::Insert] {
+                let how = format!("{kind:?} of a file in {written_in}");
+                let ctx = crate::fonts::test_context();
+                let mut app = crate::SolveApp::new(solidcraft_engine_app::session(), Default::default());
+                crate::file_load::begin_request(&mut app, Request::new(&path, kind.clone())).unwrap();
+                let start = std::time::Instant::now();
+                while app.file_load.busy() && start.elapsed().as_secs() < 60 {
+                    crate::file_load::tick(&mut app, &ctx);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                check(&app, &how);
+                assert_eq!(app.session.unchanged_import(), kind == Kind::Open, "{how}: only looked at, it closes without asking");
+            }
+
+            // The commands a script or the Assistant runs.
+            for command in ["doc.open", "file.insert_step"] {
+                let mut app = crate::SolveApp::new(solidcraft_engine_app::session(), Default::default());
+                app.run(command, serde_json::json!({"path": path})).unwrap();
+                check(&app, &format!("{command} of a file in {written_in}"));
+            }
+
+            // Undoing an insert takes the part out again, in one step.
+            let mut app = crate::SolveApp::new(solidcraft_engine_app::session(), Default::default());
+            app.run("file.insert_step", serde_json::json!({"path": path})).unwrap();
+            app.run("edit.undo", serde_json::json!({})).unwrap();
+            assert!(app.session.world_state().unwrap().bodies.is_empty(), "one undo removes the inserted part");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn hides_only_the_render_entries_when_off() {
         // The names below are the ids the switcher and the "+" menu use, checked so a rename
@@ -204,7 +277,8 @@ mod tests {
         assert_eq!(super::hides("ui.workspace.render"), super::SHOP_BUILD);
         let ws = crate::context_menu::act("ui.workspace.render", "Render", "ws_render");
         assert_eq!(ws.id, "ui.workspace.render");
-        assert!(crate::design_view_ui::plus_menu(false).iter().any(|item| item.id == "plus.render"));
+        let in_menu = crate::design_view_ui::plus_menu(false).iter().any(|item| item.id == "plus.render");
+        assert_eq!(in_menu, super::RENDER_WORKSPACE);
     }
 
     #[test]

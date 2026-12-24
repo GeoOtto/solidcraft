@@ -81,7 +81,6 @@ pub use solidcraft_kernel_api::import::FileMaterial;
 /// A curve the file gives on its own (kernel-api's, as an import holds it).
 pub use solidcraft_kernel_api::import::ImportedCurve;
 
-
 /// Most curves on their own in one import.
 pub const MAX_CURVES: usize = 100_000;
 

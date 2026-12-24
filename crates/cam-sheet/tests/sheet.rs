@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use solidcraft_cam_model::{
-    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, Move, MoveKind, Operation, OperationKind, Passes,
-    SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
+    Compensation, Coolant, DrillCycle, Engrave, EngraveContent, Finding, FindingKind, Machine, ManualAction, ManualNc, Move, MoveKind, Operation,
+    OperationKind, Passes, SawCut, Setup, SetupFinding, Stock, Strategy, Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_sheet::{
     BoxWcs, DisplayUnits, FixtureGeometry, Flat, JobContext, PartGeometry, Program, Round, SHEET_FORMAT, SHEET_VERSION, SetupExtras, SheetInput,
@@ -25,7 +25,16 @@ fn mv(kind: MoveKind, to: [f64; 3], feed: f64) -> Move {
 }
 
 fn path(op: &str, tool: &str, moves: Vec<Move>) -> Toolpath {
-    Toolpath { operation: op.into(), tool: tool.into(), spindle_rpm: 8000.0, coolant: Coolant::Flood, work_plane: None, moves, findings: vec![] }
+    Toolpath {
+        operation: op.into(),
+        tool: tool.into(),
+        spindle_rpm: 8000.0,
+        coolant: Coolant::Flood,
+        work_plane: None,
+        moves,
+        findings: vec![],
+        control_profile: None,
+    }
 }
 
 fn passes() -> Passes {
@@ -50,6 +59,7 @@ fn passes() -> Passes {
 fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
     Operation {
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
         id: id.into(),
         name: name.into(),
@@ -365,6 +375,7 @@ fn machine() -> Machine {
         home_centre: None,
         proshop_resources: Vec::new(),
         tool_library: None,
+        table: None,
     }
 }
 
@@ -388,7 +399,7 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 entry: None,
             },
         ),
-        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None }),
+        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0 }),
     ];
     let line = |z: f64| {
         vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, z], 600.0), mv(MoveKind::Linear, [60.0, 0.0, z], 600.0)]
@@ -408,10 +419,10 @@ fn a_setup_sheet_from_a_document() {
         revision: Some("B".into()),
         op_number: None,
         sheet_folder: None,
-        machines: Vec::new(),
+        ..JobContext::default()
     };
     let program =
-        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()) };
+        Program { number: Some(1001), file: Some("O1001.nc".into()), post: Some("haas-ngc".into()), comment: Some("ACME-1234 OP50".into()), try_mark: None };
     let extras = BTreeMap::from([(
         "s1".to_string(),
         SetupExtras { picture: Some("OP50.png".into()), plan_picture: Some("OP50 plan.png".into()), ..SetupExtras::default() },
@@ -512,6 +523,39 @@ fn an_engraving_is_named_on_the_sheet() {
     assert_eq!(sheet.setups[0].operations.last().map(|o| o.strategy.as_str()), Some("Engrave"));
 }
 
+/// A Manual NC entry has no tool: the sheet doesn't warn that its tool is missing, and the tool
+/// that cuts on both sides of it is not changed.
+#[test]
+fn a_manual_nc_entry_is_no_missing_tool_and_no_tool_change() {
+    let (mut setups, tools, mut paths, _) = sample();
+    let sheet = |setups: &[Setup], paths: &[Toolpath]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Millimetres,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: paths,
+            machines: &[],
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let before = sheet(&setups, &paths);
+    let stop = ManualNc { action: ManualAction::Stop { text: "flip part".into() } };
+    setups[0].operations.insert(2, op("stop", "Flip", "", Strategy::ManualNc(stop)));
+    paths.push(path("stop", "", Vec::new()));
+    let with = sheet(&setups, &paths);
+    assert_eq!(with.warnings, before.warnings);
+    assert_eq!((with.setups[0].tool_changes, before.setups[0].tool_changes), (1, 1));
+    assert_eq!(with.setups[0].tools, before.setups[0].tools);
+    assert_eq!(with.setups[0].operations[2].tool_number, None);
+}
+
 #[test]
 fn suppressed_operations_and_unknown_machines() {
     let (mut setups, tools, paths, _) = sample();
@@ -584,6 +628,10 @@ fn setup_findings_reach_the_sheet() {
     assert_eq!(from_json(&to_json(&sheet).unwrap()).unwrap(), sheet);
     let grip = setup_finding(&SetupFinding::GripTooShallow { fixture: "v".into(), grip: 2.54, min: 5.08 }, DisplayUnits::Inches);
     assert!(grip.text.contains("0.1000\"") && grip.text.contains("0.2000\""), "{}", grip.text);
+    // A zero that followed another setup's, in the design's units (George, 2026-12-21).
+    let followed = setup_finding(&SetupFinding::ZeroFollowed { from: "OP 50".into(), by: 0.254 }, DisplayUnits::Inches);
+    assert_eq!(followed.kind, "zero_followed");
+    assert!(followed.text.contains("Zero followed OP 50's") && followed.text.contains("0.0100\""), "{}", followed.text);
 }
 
 /// A cylinder's box is worked out (its coordinates are WCS); a body stock takes the caller's box;
@@ -866,6 +914,8 @@ fn findings_are_listed_in_shop_words() {
         Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::TooNarrow { needs: 0.4 } },
         Finding { at: [f64::NAN, 0.0, 0.0], kind: FindingKind::Unreached },
         Finding { at: [1.0, 2.0, -3.0], kind: FindingKind::EngagementOverLimit { angle: 2.0, limit: 0.6, length: 9.0, spots: 4, longest: 3.0 } },
+        Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::CoreLeft { diameter: 1.4757, loose: true } },
+        Finding { at: [5.0, 7.0, 0.0], kind: FindingKind::CoreLeft { diameter: 25.4, loose: false } },
     ];
     // A kind from a newer build, on a 3+2 toolpath whose plane at Z 10 has its Z along -Y (so
     // its Y is +Z): the plane point (0, 3, -4) is WCS (0, 4, 13).
@@ -890,7 +940,7 @@ fn findings_are_listed_in_shop_words() {
     };
     let sheet = build_in(DisplayUnits::Millimetres);
     let ops = &sheet.setups[0].operations;
-    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 6, 1, 0));
+    assert_eq!((ops[0].finding_count, ops[1].finding_count, ops[2].finding_count, ops[3].finding_count), (0, 8, 1, 0));
     let texts: Vec<&str> = ops[1].findings.iter().map(|f| f.text.as_str()).collect();
     assert_eq!(
         texts,
@@ -901,6 +951,8 @@ fn findings_are_listed_in_shop_words() {
             "Not cut: too narrow for the tool at X5.000 Y7.000 Z0.000 (needs 0.400 mm)",
             "Not cut: the tool could not reach this floor (place not known)",
             "Heavier bite at 4 short spots, feed slowed there (longest 3.000 mm, 9.000 mm in all; worst at X1.000 Y2.000 Z-3.000, 115°, limit 34°)",
+            "A core 1.476 mm (0.0581\") across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000: it can come loose",
+            "A core 25.400 mm (1.0000\") across is left standing in the middle of the bore at X5.000 Y7.000 Z0.000",
         ]
     );
     assert_eq!(ops[1].findings[4].at, None);
