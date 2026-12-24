@@ -5163,7 +5163,9 @@ pub struct Cleared {
 
 /// Where in `area` (the tool's centre) `plan` leaves stock standing: the pieces with no way in,
 /// the floor the fronts did not reach, and the tool's width round a post. Every such place is in
-/// the findings too; this is for the levels above, which count what a level cut as open air.
+/// the findings too; this is for the levels above, which count what a level cut as open air. The
+/// ridge a bull nose or a ball leaves where the fronts close in is not taken off: it is lower than
+/// the tool's corner radius.
 fn left_uncut<K: Regions>(kernel: &K, area: &[Region2], plan: &Plan, r: f64) -> Vec<Region2> {
     let mut left: Vec<Region2> =
         plan.no_entry.iter().filter_map(|n| crate::rough3d::piece_at(area, n.at)).filter_map(|k| area.get(k).cloned()).collect();

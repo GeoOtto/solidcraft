@@ -430,7 +430,8 @@ pub fn rough_outside<K: Regions + Sync>(
         let known = remaining.or(outside.map(|o| o.stock));
         let top = known.and_then(Remaining::top).unwrap_or(s.top);
         let standing = |z: f64| known.and_then(|r| section_of(r, z.min(top), top, s.tolerance).ok());
-        if let Some(hit) = crate::landing::into_stock(&got.moves, cutter.radius, top, &standing, stop)? {
+        let skin = known.map_or(0.0, Remaining::floor_skin);
+        if let Some(hit) = crate::landing::into_stock(&got.moves, cutter.radius, top, skin, &standing, stop)? {
             got.findings.insert(0, Finding { at: hit.at, kind: FindingKind::StraightIntoStock { depth: hit.depth } });
         }
     }
