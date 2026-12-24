@@ -4601,6 +4601,8 @@ fn cut_worked<K: Regions>(
                 // which says only where its links may run.
                 let mut standing: Option<(usize, crate::bite::Standing<'_, K>)> = None;
                 let mut written: Vec<Seg2> = Vec::new();
+                // The passes run so far, for a way down onto one ([`pass_beside`]).
+                let mut ran: Vec<Seg2> = Vec::new();
                 for step in steps {
                     let (k, c) = (step.k, step.c);
                     let (Some(front), Some(cleared), Some(before)) = (piece.fronts.get(k), areas.get(step.area), areas.get(step.before)) else {
@@ -4820,6 +4822,19 @@ fn cut_worked<K: Regions>(
                             path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.segs_at_slowed(&way, z, &bites));
                         }
                         path.segs_at_slowed(&chain.segs, z, slowed);
+                    } else if let Some(floor) = pass_beside(
+                        kernel,
+                        &ran,
+                        std::slice::from_ref(&piece.region),
+                        chain.segs.first().map_or(q, |s| s.start()),
+                        BESIDE_STEPOVERS * ae,
+                    )? {
+                        let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
+                        path.retract_and_land(floor, z, passes.retract_height, passes.clearance_height, link_feeds.cutting);
+                        let way = [Seg2::Line { a: floor, b: q }];
+                        let bites = bite.slowed(&way)?;
+                        path.tagged(solidcraft_cam_model::MoveRole::Link, |p| p.segs_at_slowed(&way, z, &bites));
+                        path.segs_at_slowed(&chain.segs, z, slowed);
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         enter_above(&mut path, q, z_above, i > 0, passes, &link_feeds);
@@ -4831,6 +4846,7 @@ fn cut_worked<K: Regions>(
                     if piece.blended {
                         written.extend_from_slice(segs);
                     }
+                    ran.extend_from_slice(segs);
                 }
             }
             // The finish ring lies on the piece's wall offset, all of whose floor the fronts have
@@ -5309,6 +5325,32 @@ fn floor_beside<K: Regions>(kernel: &K, cut: &[Region2], within: &[&[Region2]], 
             if link_inside(kernel, area, p, q)? {
                 return Ok(Some(p));
             }
+        }
+    }
+    Ok(None)
+}
+
+/// Where the tool may come straight down on a pass it has `ran` at this depth, for one that starts at
+/// `q` where [`floor_beside`] finds nothing: the nearest place from which the straight way to `q`
+/// stays inside `within` and is no longer than `reach`. A crumb the passes leave in a corner is an
+/// island of its own front, a hair off the floor beside it, and was ramped into from the top, to
+/// and fro over .005 in (George's part 9 from a hole drilled small, 2026-12-24).
+fn pass_beside<K: Regions>(kernel: &K, ran: &[Seg2], within: &[Region2], q: Vec2, reach: f64) -> Result<Option<Vec2>, ToolpathError> {
+    // The straight way from the nearest place can clip a corner of the wall by a hair where the one
+    // from a little farther along does not.
+    let mut near: Vec<(f64, Vec2)> = ran
+        .iter()
+        .flat_map(|s| {
+            let t = s.closest_param(q);
+            [t, 0.0, 0.25, 0.5, 0.75, 1.0].map(|t| s.point_at(t))
+        })
+        .map(|p| (p.dist(q), p))
+        .filter(|(d, _)| *d <= reach)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, p) in near {
+        if link_inside(kernel, within, p, q)? {
+            return Ok(Some(p));
         }
     }
     Ok(None)
@@ -6194,6 +6236,25 @@ mod tests {
         assert!(!hug_swept(&solidcraft_kernel::backend::Solidcore, &swept(2.0), &way).unwrap());
         assert!(!hug_swept(&solidcraft_kernel::backend::Solidcore, &swept(0.6), &way).unwrap());
         assert!(hug_swept(&solidcraft_kernel::backend::Solidcore, &swept(0.0), &way).unwrap());
+    }
+
+    /// Beside a pass that starts in a corner: down on a pass already run, never through the wall.
+    #[test]
+    fn a_crumb_in_a_corner_is_entered_from_a_pass_already_run() {
+        let k = solidcraft_kernel::backend::Solidcore;
+        // An L: its inside corner at 10, 10. The pass ran up to it along the bottom leg.
+        let l = Region2 {
+            outer: Loop2::polygon(&[(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0), (10.0, 20.0), (0.0, 20.0)].map(|(x, y)| Vec2::new(x, y))),
+            holes: vec![],
+        };
+        let q = Vec2::new(9.0, 11.0);
+        let run = |x0: f64, x1: f64, y: f64| Seg2::Line { a: Vec2::new(x0, y), b: Vec2::new(x1, y) };
+        let from = |ran: &[Seg2], reach: f64| pass_beside(&k, ran, std::slice::from_ref(&l), q, reach).unwrap();
+        // Nearest is 10.5, 9.9, whose way to the crumb clips the corner; the pass's end does not.
+        assert_eq!(from(&[run(10.5, 14.0, 9.9), run(5.0, 9.0, 9.0)], 5.0), Some(Vec2::new(9.0, 9.0)));
+        assert_eq!(from(&[run(10.5, 14.0, 9.9)], 5.0), None);
+        assert_eq!(from(&[run(5.0, 9.0, 9.0)], 1.5), None);
+        assert_eq!(from(&[], 5.0), None);
     }
 
     /// The way down beside a pass: on the pass's start where that is over cut floor, else on the cut
