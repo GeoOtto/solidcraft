@@ -3150,7 +3150,7 @@ fn a_contour_round_one_part_body_keeps_out_of_another_in_the_setup() {
     for m in moves_of(&mut s, &op) {
         if matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 19.9 {
             let (dx, dy) = ((50.0 - m.to[0]).max(m.to[0] - 70.0).max(0.0), (-12.0 - m.to[1]).max(m.to[1]).max(0.0));
-            assert!(dx.hypot(dy) >= 5.0 - 0.02, "a cut at {:?}", m.to);
+            assert!(dx.det_hypot(dy) >= 5.0 - 0.02, "a cut at {:?}", m.to);
         }
     }
 }
@@ -3224,7 +3224,7 @@ fn into_steps(cuts: &[Move], solids: &[(f64, f64, f64)]) -> f64 {
         for (from, to, top) in solids {
             if z < top - 1e-3 {
                 let (dx, dy) = ((from - x).max(x - to).max(0.0), (-y).max(y - 2.0).max(0.0));
-                deepest = deepest.max(0.1875 - dx.hypot(dy));
+                deepest = deepest.max(0.1875 - dx.det_hypot(dy));
             }
         }
     }
@@ -3338,7 +3338,7 @@ fn a_contour_round_the_top_of_a_drafted_boss_and_a_lower_edge_leaves_the_boss_wh
     let edges = [step_edge(&s, None, 0.25, 2.0), top];
     let (found, cuts) = contour_steps(&mut s, &setup, &edges, "outside", 0.25, 0.0);
     assert!(steps_blocked(&found), "{found:?}");
-    let near = cuts.iter().filter(|m| m.to[2] < 0.26 * IN).map(|m| (m.to[0] / IN - 2.0).hypot(m.to[1] / IN - 1.0)).fold(f64::INFINITY, f64::min);
+    let near = cuts.iter().filter(|m| m.to[2] < 0.26 * IN).map(|m| (m.to[0] / IN - 2.0).det_hypot(m.to[1] / IN - 1.0)).fold(f64::INFINITY, f64::min);
     assert!(near >= 0.5 + 0.1875 - 0.02, "a cut {near} from the cone's axis");
     assert!(cuts.iter().any(|m| (m.to[1] / IN + 0.1875).abs() < 1e-3 && m.to[2] < 0.26 * IN), "the block's front is cut");
 }
@@ -3405,7 +3405,7 @@ fn a_contour_round_a_floor_keeps_out_of_the_part_standing_beside_it() {
         moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 19.9).collect();
     for m in &cuts {
         let (dx, dy) = ((60.0 - m.to[0]).max(m.to[0] - 80.0).max(0.0), (100.0 - m.to[1]).max(m.to[1] - 140.0).max(0.0));
-        assert!(dx.hypot(dy) >= 5.0 - 0.02, "a cut into the part at {:?}", m.to);
+        assert!(dx.det_hypot(dy) >= 5.0 - 0.02, "a cut into the part at {:?}", m.to);
     }
     // The other three sides are still cut.
     assert!(cuts.iter().any(|m| (m.to[0] + 5.0).abs() < 1e-6), "the far side is cut");
@@ -3430,7 +3430,7 @@ fn a_contour_round_a_floor_keeps_out_of_the_part_standing_beside_it() {
     assert!(low.iter().any(|m| m.to[1] < 100.0 && m.to[0] > 30.0), "the picked edge is chamfered");
     for m in &low {
         let (dx, dy) = ((60.0 - m.to[0]).max(0.0), (100.0 - m.to[1]).max(m.to[1] - 140.0).max(0.0));
-        assert!(dx.hypot(dy) >= r - 0.02, "a chamfer cut into the part at {:?}", m.to);
+        assert!(dx.det_hypot(dy) >= r - 0.02, "a chamfer cut into the part at {:?}", m.to);
     }
 }
 
@@ -3528,7 +3528,7 @@ fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
         let st = s.world_state().unwrap();
         let part = &st.bodies[0];
         let names = solidcraft_doc::naming::edge_names(part);
-        let on = |p: &Vec3| p.x > 0.0 && (p.z - floor).abs() < 1e-3 && (p.x.hypot(p.y) - 0.5 * IN).abs() < 1e-3;
+        let on = |p: &Vec3| p.x > 0.0 && (p.z - floor).abs() < 1e-3 && (p.x.det_hypot(p.y) - 0.5 * IN).abs() < 1e-3;
         let i = part.body.edge_faces_and_points().iter().position(|(_, pts)| pts.len() >= 2 && pts.iter().all(on)).expect("the floor's outside edge");
         (part.name.clone(), format_geometry_ref(&part.name, &names[i]))
     };
@@ -3571,12 +3571,12 @@ fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
             let [x, y] = match &m.kind {
                 MoveKind::Arc { center, normal, ccw } => {
                     let (dx, dy) = (from[0] - center[0], from[1] - center[1]);
-                    let start = dy.atan2(dx);
-                    let end = (m.to[1] - center[1]).atan2(m.to[0] - center[0]);
+                    let start = dy.det_atan2(dx);
+                    let end = (m.to[1] - center[1]).det_atan2(m.to[0] - center[0]);
                     let left = *ccw == (normal[2] > 0.0);
                     let turn = if left { (end - start).rem_euclid(std::f64::consts::TAU) } else { -(start - end).rem_euclid(std::f64::consts::TAU) };
                     let a = start + turn * t;
-                    [center[0] + dx.hypot(dy) * a.cos(), center[1] + dx.hypot(dy) * a.sin()]
+                    [center[0] + dx.det_hypot(dy) * a.det_cos(), center[1] + dx.det_hypot(dy) * a.det_sin()]
                 }
                 _ => [from[0] + (m.to[0] - from[0]) * t, from[1] + (m.to[1] - from[1]) * t],
             };
@@ -3585,11 +3585,11 @@ fn a_contour_stops_clear_of_a_fillet_cut_by_side_walls() {
                 let cutter = r - corner + (corner * corner - (corner - h) * (corner - h)).sqrt();
                 // The boss there: a disc of the fillet's reach between the walls.
                 let reach = ring_reach(h);
-                let off = if y.abs() <= wall * x.hypot(y) / reach || reach <= wall {
-                    x.hypot(y) - reach
+                let off = if y.abs() <= wall * x.det_hypot(y) / reach || reach <= wall {
+                    x.det_hypot(y) - reach
                 } else {
                     let half = (reach * reach - wall * wall).sqrt();
-                    (x.abs() - half).max(0.0).hypot(y.abs() - wall)
+                    (x.abs() - half).max(0.0).det_hypot(y.abs() - wall)
                 };
                 if cutter - off > deepest {
                     deepest = cutter - off;

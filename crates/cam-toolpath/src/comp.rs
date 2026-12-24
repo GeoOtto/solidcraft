@@ -143,7 +143,7 @@ fn shape(p: Vec2, free: Vec2, rho: f64, comp: &Comp) -> Leads {
     let c = p + free * rho;
     let at_p = (-free).angle();
     let arc_in = Seg2::Arc { center: c, radius: rho, start: at_p - comp.sweep, sweep: comp.sweep };
-    let tangent = |angle: f64| Vec2::new(angle.cos(), angle.sin()).perp();
+    let tangent = |angle: f64| Vec2::new(angle.det_cos(), angle.det_sin()).perp();
     let start = arc_in.start() - tangent(at_p - comp.sweep) * len;
     let (arc_out, end) = if comp.lead_out_arc {
         let arc = Seg2::Arc { center: c, radius: rho, start: at_p, sweep: comp.sweep };
@@ -257,7 +257,7 @@ fn zigzag_down(path: &mut Path, q: Vec2, p: Vec2, z_from: f64, z_to: f64, angle:
         path.line([q.x, q.y, z_to], path.feeds().plunge);
         return Ok(());
     }
-    let legs = drop / (q.dist(p) * angle.tan());
+    let legs = drop / (q.dist(p) * angle.det_tan());
     if !(legs.is_finite() && legs <= MAX_ZIGZAG_LEGS as f64) {
         return Err(ToolpathError::Parameter { name: "ramp angle (too shallow to zigzag down the compensation lead)", value: angle });
     }

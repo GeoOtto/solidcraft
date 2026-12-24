@@ -537,7 +537,7 @@ fn a_lead_arc_no_bigger_than_the_tool_is_dropped_but_the_straight_is_not() {
     let edge = |q: Vec2| {
         let dx = (0.0 - q.x).max(q.x - 40.0).max(0.0);
         let dy = (0.0 - q.y).max(q.y - 40.0).max(0.0);
-        dx.hypot(dy)
+        dx.det_hypot(dy)
     };
     assert!((edge(b) - 5.0).abs() < 1e-9 && (edge(a) - 7.54).abs() < 1e-9, "{a:?} {b:?}");
     assert!(!tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { center, .. } if (b.dist(v(center[0], center[1])) - 3.0).abs() < 1e-6)));
@@ -557,7 +557,7 @@ fn control_comp_posts_the_parts_edge_beside_the_tool_centre() {
     let s = spans[0];
     // Control's straight is the tool radius longer.
     let before = tp.moves[..s.lead_in].iter().rev().find(|m| !m.kind.is_marker()).unwrap().to;
-    assert!(((before[0] - tp.moves[s.lead_in].to[0]).hypot(before[1] - tp.moves[s.lead_in].to[1]) - 7.54).abs() < 1e-9);
+    assert!(((before[0] - tp.moves[s.lead_in].to[0]).det_hypot(before[1] - tp.moves[s.lead_in].to[1]) - 7.54).abs() < 1e-9);
     let on_square = |q: [f64; 3]| {
         let (x, y) = (q[0], q[1]);
         let inside = (-1e-9..=40.0 + 1e-9).contains(&x) && (-1e-9..=40.0 + 1e-9).contains(&y);
@@ -1726,7 +1726,7 @@ fn adaptive_refuses_a_bad_width_and_a_piece_with_no_room_for_the_helix() {
     let (moves, found) = adaptive::adaptive(&K, &strip, Cutter { radius: 5.0, centre_cutting: None }, &p, 1.0, &feeds(), Stop::NEVER).unwrap();
     assert!(!found.iter().any(|f| matches!(f.kind, FindingKind::NoEntry { .. })), "{found:?}");
     let ring = moves.iter().find_map(|m| match m.kind {
-        MoveKind::Arc { center, .. } if m.to[2] == -3.0 => Some(((m.to[0] - center[0]).hypot(m.to[1] - center[1]), center)),
+        MoveKind::Arc { center, .. } if m.to[2] == -3.0 => Some(((m.to[0] - center[0]).det_hypot(m.to[1] - center[1]), center)),
         _ => None,
     });
     let (radius, center) = ring.expect("the entry ring");
