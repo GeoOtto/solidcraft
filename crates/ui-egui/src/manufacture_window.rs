@@ -1937,9 +1937,11 @@ fn follow_stock_sizes(app: &SolveApp, f: &mut SetupForm) {
     // The part on its own, for which way ProShop's block sits and whether the stock covers it;
     // the extra around it doesn't change that.
     let none = crate::length_input::shown(&app.session.doc, 0.0);
-    for extra in [&mut probe.stock.side, &mut probe.stock.top, &mut probe.stock.bottom, &mut probe.stock.round_to] {
+    for extra in [&mut probe.stock.side, &mut probe.stock.top, &mut probe.stock.bottom] {
         extra.clone_from(&none);
     }
+    // Blank is no rounding; 0 is refused.
+    probe.stock.round_to.clear();
     let part_from = params_without_picks(&app.session.doc, &probe).map(|p| json!([app.session.doc_revision(), p]));
     if part_from.is_none() || f.stock.filled.part_from != part_from {
         f.stock.filled.part = part_from.as_ref().and_then(|p| read(&p[1])).as_ref().and_then(crate::manufacture_stock::part_size);
