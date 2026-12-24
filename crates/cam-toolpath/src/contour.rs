@@ -544,8 +544,8 @@ fn pass_round<K: Regions>(
                 Some((segs, leads)) => {
                     let fenced = match fence.filter(|f| !f.is_empty()) {
                         Some(f) => {
-                            let runs = clip::runs(kernel, &segs, true, f)?;
-                            runs.iter().any(|r| r.dropped.is_some()) || !clip::clear_of(kernel, &comp::pieces(&segs, &leads), f)?
+                            let runs = clip::runs(kernel, &segs, true, f, stop)?;
+                            runs.iter().any(|r| r.dropped.is_some()) || !clip::clear_of(kernel, &comp::pieces(&segs, &leads), f, stop)?
                         }
                         None => false,
                     };
@@ -564,14 +564,14 @@ fn pass_round<K: Regions>(
         let p = segs.first().map(|s| s.start()).unwrap_or(Vec2::new(0.0, 0.0));
         first.get_or_insert(p);
         if let Some(f) = fence.filter(|f| !f.is_empty()) {
-            let runs = clip::runs(kernel, &segs, true, f)?;
+            let runs = clip::runs(kernel, &segs, true, f, stop)?;
             if runs.iter().any(|r| r.dropped.is_some()) {
                 let centres = tabs.as_mut().map(|(t, dropped)| (*t, t.centres(&paths.loops, k, &segs, dropped)));
                 cut_runs(kernel, path, paths, passes, round, &segs, &runs, centres, f, log)?;
                 continue;
             }
             if let Some((a, b)) = lead
-                && !clip::clear_of(kernel, &[a, b], f)?
+                && !clip::clear_of(kernel, &[a, b], f, stop)?
             {
                 lead = None;
                 if passes.ramp_angle.is_none() {
@@ -753,7 +753,7 @@ fn lead_on_run<K: Regions>(
         }
         let rest = clip::from_distance(run, d);
         if let Some((arc, _)) = lead_at(kernel, &rest, keep, *place, radius)?
-            && clip::clear_of(kernel, &[arc], fence)?
+            && clip::clear_of(kernel, &[arc], fence, Stop::NEVER)?
         {
             return Ok(Some((d, arc)));
         }

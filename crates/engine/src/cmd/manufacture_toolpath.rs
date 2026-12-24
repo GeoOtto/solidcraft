@@ -2272,7 +2272,17 @@ fn setups_before<'a>(m: &'a solidcraft_doc::manufacture::Manufacture, setup: &Se
 /// stock's outline in the frame (`None` for stock given as a body or carried from a setup).
 /// `false` when a toolpath it needs is not made and `make` is off: what is there is not known.
 #[allow(clippy::too_many_arguments)]
-fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &Frame, strategy: &Strategy, make: bool, g: &mut Geometry) -> bool {
+fn bore_starts(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    frame: &Frame,
+    strategy: &Strategy,
+    make: bool,
+    g: &mut Geometry,
+    stop: Option<&AtomicBool>,
+) -> bool {
     let op = &setup.operations[oi];
     let Strategy::Bore { internal, passes, radial_passes, .. } = strategy else { return true };
     let plane = match &op.kind {
@@ -2319,7 +2329,7 @@ fn bore_starts(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: &F
             continue;
         }
         let toolpath = if make {
-            let Ok((toolpath, _, _)) = toolpath_of(s, st, &earlier.id) else { continue };
+            let Ok((toolpath, _, _)) = toolpath_with(s, st, &earlier.id, stop) else { continue };
             toolpath
         } else {
             let Some((toolpath, _)) = cached(s, st, &earlier.id) else { return false };
@@ -3257,6 +3267,50 @@ pub(super) fn stopped(stop: Option<&AtomicBool>) -> bool {
     stop.is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
+/// How often the kernel is told of a stop ([`kernel_hears`]).
+#[cfg(not(target_arch = "wasm32"))]
+const KERNEL_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// `f` with the kernel stopping on `stop` too: one offset or boolean over a whole plate can run
+/// for many seconds and looks only at the kernel's own stop. What the kernel answers once
+/// stopped may be cut short, so the caller asks [`stopped`] afterwards and keeps nothing (the
+/// flag is always set before the kernel hears).
+#[cfg(not(target_arch = "wasm32"))]
+fn kernel_hears<R>(stop: Option<&AtomicBool>, f: impl FnOnce() -> R) -> R {
+    let Some(flag) = stop else { return f() };
+    let kernel = solidcraft_kernel::Stop::new();
+    let ended = AtomicBool::new(false);
+    /// Lets the watching thread go whichever way `f` ends, a panic included.
+    struct End<'a>(&'a AtomicBool, Option<std::thread::Thread>);
+    impl Drop for End<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+            if let Some(t) = &self.1 {
+                t.unpark();
+            }
+        }
+    }
+    std::thread::scope(|scope| {
+        let watch = std::thread::Builder::new().name("cam-stop".into()).spawn_scoped(scope, || {
+            while !ended.load(Ordering::Acquire) {
+                if flag.load(Ordering::Relaxed) {
+                    kernel.stop();
+                    return;
+                }
+                std::thread::park_timeout(KERNEL_LOOK);
+            }
+        });
+        let _end = End(&ended, watch.ok().map(|w| w.thread().clone()));
+        kernel.within(f)
+    })
+}
+
+/// The browser has no second thread to watch with: only the strategies' own looks stop it.
+#[cfg(target_arch = "wasm32")]
+fn kernel_hears<R>(_: Option<&AtomicBool>, f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 /// [`toolpath_of`], stopping ([`STOPPED`]) once `stop` is set.
 pub(super) fn toolpath_with(
     s: &Session,
@@ -3358,6 +3412,17 @@ fn made_toolpath(
     if stopped(stop) {
         return Err(STOPPED.into());
     }
+    kernel_hears(stop, || make_and_keep(s, st, op_id, stop))
+}
+
+/// [`made_toolpath`] once nothing kept will do: made, and kept unless `stop` was set before it
+/// was done.
+fn make_and_keep(
+    s: &Session,
+    st: &ModelState,
+    op_id: &str,
+    stop: Option<&AtomicBool>,
+) -> std::result::Result<(Arc<Toolpath>, ToolpathStats, bool), String> {
     let mfg = &s.doc.manufacture;
     let (si, oi) = mfg.find_operation(op_id).ok_or_else(|| format!("no operation {op_id:?}"))?;
     let setup = &mfg.setups[si];
@@ -3423,6 +3488,10 @@ fn made_toolpath(
             used.into_iter().filter_map(|n| st.body(&n).map(|b| (n, b.body.clone()))).collect()
         }
     };
+    // Again after the hand edits: the kernel work in them hears the stop too.
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
     if let (Some((key, setup_id)), Some(edits)) = (key_of(s, op_id), edits_of(s, op_id)) {
         let mut kept = store();
         kept.retain(|e| !(e.session == s.uid && e.operation == op_id && e.key == key && e.edits == edits));
@@ -3510,7 +3579,7 @@ fn strategy_toolpath(
             // A pick that can't be read is left out and named; the rest is cut.
             let (mut geometry, mut used, left) = geometry(st, setup, frame, strategy, tool)?;
             if let Some(oi) = setup.operations.iter().position(|o| o.id == op.id) {
-                bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry);
+                bore_starts(s, st, setup, oi, frame, strategy, true, &mut geometry, stop);
                 // The bodies the earlier toolpaths it reads were made from: one of them changing
                 // changes what is there before it (Verify Vera on #694).
                 if reads_earlier(setup, oi) {
@@ -3552,18 +3621,22 @@ fn strategy_toolpath(
                 Strategy::DovetailFlanks { .. } => not_generated(op, "dovetail flanks are not made yet".into()),
                 // So has scribing: imported curves followed on the part's exact faces.
                 // It never refuses: what it can't scribe is named in its findings.
-                Strategy::Scribe { .. } => match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, frame) {
-                    Some((toolpath, read)) => {
-                        used.extend(read);
-                        toolpath
+                Strategy::Scribe { .. } => {
+                    let stop = stop.map_or(solidcraft_cam_surface::Stop::NEVER, solidcraft_cam_surface::Stop::on);
+                    match super::manufacture_scribe::toolpath(s, st, setup, op, need_tool()?, frame, stop) {
+                        Some((toolpath, read)) => {
+                            used.extend(read);
+                            toolpath
+                        }
+                        None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
                     }
-                    None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
-                },
+                }
                 // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
                 // operation's avoid distances; a fixture it ignores is a note instead.
                 _ => {
+                    let fixtures = fixtures_of(s, st, setup, op, stop);
                     let stop = stop.map_or(solidcraft_cam_toolpath::Stop::NEVER, solidcraft_cam_toolpath::Stop::on);
-                    match fixtures_of(s, st, setup, op) {
+                    match fixtures {
                         Some((fixtures, notes, bodies)) => {
                             used.extend(bodies);
                             let mut t =
@@ -4013,12 +4086,14 @@ fn surface_toolpath(
 /// The setup's fixtures as `op`'s strategy keeps out of them, the notes for the fixtures it
 /// ignores, and the design's fixture bodies read (so a change to one makes the toolpath out of
 /// date). `None` when the setup models no fixture at all: nothing is kept out, and nothing is
-/// claimed clear (the fixture findings say only what was checked).
+/// claimed clear (the fixture findings say only what was checked). Stopped part way, the fixtures
+/// are only partly read: the caller throws the toolpath away.
 fn fixtures_of(
     s: &Session,
     st: &ModelState,
     setup: &Setup,
     op: &Operation,
+    stop: Option<&AtomicBool>,
 ) -> Option<(super::manufacture_fixture_keepout::FixtureKeepout, Vec<Finding>, Vec<String>)> {
     use super::manufacture_fixture_keepout::{fixture_keepout, wcs_to_operation};
     if setup.workholding.is_empty() && setup.fixture_bodies.is_empty() {
@@ -4028,7 +4103,7 @@ fn fixtures_of(
     let design: Vec<(String, Body)> = setup.fixture_bodies.iter().filter_map(|n| st.body(n).map(|b| (n.clone(), b.body.clone()))).collect();
     let stock_box = fixture_stock_box(s, setup);
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
-    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| false);
+    let keepout = fixture_keepout(setup, &design, folder, stock_box, &to_frame, &|| stopped(stop));
     let (keepout, notes) = keepout.for_operation(setup, op);
     Some((keepout, notes, design.into_iter().map(|(n, _)| n).collect()))
 }
