@@ -562,6 +562,20 @@ fn plate_with_a_boss() -> PartSolid {
     PartSolid::new(vec![plate, boss]).unwrap()
 }
 
+/// The mark in the log tells one mesh from another, so two PCs' runs can be compared: the same
+/// for the same part made again, another for a part only 1e-9 mm longer.
+#[test]
+fn a_meshs_mark_is_the_same_only_for_the_same_mesh() {
+    let mark = |long: f64| {
+        let plate = box_solid(Vec3::ZERO, Vec3::new(long, 113.0, 18.0)).unwrap();
+        let hole = cylinder(Vec3::new(57.0, 56.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 20.0).unwrap();
+        let cut = solidcraft_kernel::boolean(&plate, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+        crate::FacetSolid::from_part(PartSolid::new(vec![cut]).unwrap(), 0.00125, 0.01).unwrap().took().mark
+    };
+    assert_eq!(mark(114.0), mark(114.0));
+    assert_ne!(mark(114.0), mark(114.0 + 1e-9));
+}
+
 #[test]
 fn the_facets_sign_as_the_exact_part_and_never_measure_above_the_true_distance() {
     let chord = 0.00125;
@@ -765,7 +779,7 @@ fn an_edge_is_held_to_how_far_it_really_stands_off_its_two_faces() {
     let over = |by: f64, h0: f64| {
         let part = PartSolid::new(vec![box_with_an_edge_off(by)]).unwrap();
         let c = crate::whole::Cylinder::new(Vec3::new(50.0, 1.0, 18.0), Vec3::new(0.0, 0.0, 1.0), h0, 10.0, 3.0);
-        part.member_misses_cylinder(0, &c).is_some()
+        part.member_misses_cylinder(0, &c).is_ok()
     };
     // Faces that meet exactly: to the walk alone.
     let walk = crate::whole::EDGE_CHORD;
@@ -2045,6 +2059,20 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     let below = part.signed_distance(Vec3::new(20.0, 15.0, -1.0)).unwrap();
     assert!((1.0 - 0.003..=1.0).contains(&below), "{below}");
 
+    // One far looser (.87 mm, SurfCAM row 39) in a corner of the same faces' long facets: right by
+    // it, and a part's length away the faces that run to it are measured closely again.
+    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+        let v = r.vertices.iter_mut().find(|v| v.point == [40.0, 30.0, 20.0]).unwrap();
+        v.point = [39.6, 29.6, 19.6];
+        v.tolerance = 0.87;
+    });
+    never_above(&block, &[], to_box, &[hi, Vec3::new(30.0, 30.0, 20.0), Vec3::new(20.0, 15.0, 20.0)], 0.1);
+    never_above(&block, &[5], to_box, &[hi], 0.2);
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block]).unwrap(), 0.00125, 0.01).unwrap();
+    let above = part.signed_distance(Vec3::new(1.0, 1.0, 20.5)).unwrap();
+    assert!((0.4..=0.5).contains(&above), "{above}");
+    assert!(matches!(part.misses_cylinder(Vec3::new(4.0, 4.0, 20.5), Vec3::Z, 0.0, 30.0, 3.0), Some(Ok(true))), "a tool half a mm over it, far from the corner");
+
     // A round's rim .1 mm loose and .05 in all round.
     let round = with_record(&cylinder(Vec3::ZERO, Vec3::Z, 10.0, 20.0).unwrap(), |r| {
         use solidcraft_kernel::api::record::brep::Curve;
@@ -2329,23 +2357,58 @@ fn a_flats_bound_holds(body: &solidcraft_kernel::Body, facets: &crate::FacetSoli
     assert!(close > 40, "only {close} large boxes bounded by the floor");
 }
 
-/// A plunge three quarters of the way through a plate reads as deep as the nearest face, not as far
-/// as it went in: 19 mm down through a 25 mm plate is never more than half of it from one. So the
-/// words say "at least" (SurfCAM row 215: .750 in below a floor, said as .250 in deep).
-#[test]
-fn a_plunge_through_a_floor_reads_the_nearest_face_and_never_more_than_it_went_in() {
+/// The gouge on move 1 of a toolpath from `from` to `to`, by facets and by the exact part of
+/// the plate 40 x 40 x 25, each on one piece and on many.
+fn gouges_going(from: [f64; 3], to: [f64; 3]) -> Vec<solidcraft_cam_sim::SimEvent> {
     let plate = || PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(40.0, 40.0, 25.0)).unwrap()]).unwrap();
     let mut t = wall_pass(0.0);
-    let m = |kind, z: f64, feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [20.0, 20.0, z], axis: [0.0, 0.0, 1.0], feed };
-    t.moves = vec![m(MoveKind::Rapid, 30.0, 0.0), m(MoveKind::Linear, 6.0, 500.0)];
+    let m = |kind, to, feed| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
+    t.moves = vec![m(MoveKind::Rapid, from, 0.0), m(MoveKind::Linear, to, 500.0)];
     let base = PartCheckOptions::default();
     let options = PartCheckOptions { clearance_limit: base.tolerance, ..base };
     let facets = crate::FacetSolid::from_part(plate(), 0.00125, 0.01).unwrap();
     let exact = plate();
+    let mut out = Vec::new();
     for part in [&facets as &(dyn Obstacle + Sync), &exact] {
-        let r = solidcraft_cam_sim::check_part_on_cores(&t, &flat(6.35), Some(part), None, &options, &|| false).unwrap();
-        let gouge = r.events.iter().find(|e| e.move_index == 1).unwrap();
-        assert!(gouge.depth > 12.4 && gouge.depth < 12.51, "{gouge:?}");
+        let on_cores = solidcraft_cam_sim::check_part_on_cores(&t, &flat(6.35), Some(part), None, &options, &|| false).unwrap();
+        let on_one = check_part(&t, &flat(6.35), Some(part as &dyn Obstacle), None, &options).unwrap();
+        for r in [on_cores, on_one] {
+            out.push(*r.events.iter().find(|e| e.move_index == 1 && e.kind == solidcraft_cam_sim::EventKind::Gouge).unwrap());
+        }
+    }
+    out
+}
+
+/// A plunge .750 in through a plate stands .236 in from its nearest face, the one below; the depth
+/// said is the .750 it went in (SurfCAM row 215: .750 in below a floor, said as .250 in deep).
+#[test]
+fn a_plunge_through_a_floor_reads_how_far_it_went_in() {
+    for e in gouges_going([20.0, 20.0, 30.0], [20.0, 20.0, 25.0 - 19.05]) {
+        assert!(e.went_in && (e.depth - 19.05).abs() < 0.012, "{e:?}");
+    }
+    // Sideways a tenth of the way down is still down, along the slant; more is not.
+    let slant = |aside: f64| gouges_going([20.0, 20.0, 30.0], [20.0 + aside, 20.0, 10.0]);
+    for e in slant(1.9) {
+        assert!(e.went_in && (e.depth - 15.0 * (1.0 + 0.095_f64 * 0.095).sqrt()).abs() < 0.012, "{e:?}");
+    }
+    assert!(slant(2.1).iter().all(|e| !e.went_in && e.depth < 12.51));
+}
+
+/// A plunge whose side scrapes a wall is as deep as the scrape, however far down it goes; its
+/// center is beside the part.
+#[test]
+fn a_plunge_that_scrapes_a_wall_reads_the_scrape() {
+    for e in gouges_going([0.254 - 3.175, 20.0, 30.0], [0.254 - 3.175, 20.0, 5.0]) {
+        // As deep as the search's resolution (.05 mm) lets it say, never more.
+        assert!(!e.went_in && e.depth > 0.254 - 0.05 && e.depth < 0.255, "{e:?}");
+    }
+}
+
+/// A move across the part's top .010 in too deep is that deep, not as long as the move.
+#[test]
+fn a_move_across_a_floor_too_deep_reads_the_depth_not_the_length() {
+    for e in gouges_going([-10.0, 20.0, 25.0 - 0.254], [50.0, 20.0, 25.0 - 0.254]) {
+        assert!(!e.went_in && (e.depth - 0.254).abs() < 0.011, "{e:?}");
     }
 }
 
@@ -2354,11 +2417,26 @@ fn a_plunge_through_a_floor_reads_the_nearest_face_and_never_more_than_it_went_i
 #[test]
 fn a_stop_ends_the_reading_of_a_stock_body() {
     let ball = solidcraft_kernel::build::sphere(Vec3::ZERO, 20.0).unwrap();
-    let read = || crate::FacetSolid::for_stock(PartSolid::for_stock(vec![ball.clone()]).unwrap(), 0.01).map(|f| f.triangles());
+    let solid = || PartSolid::for_stock(vec![ball.clone()]).unwrap();
+    let read = |solid: PartSolid| crate::FacetSolid::for_stock(solid, 0.01).map(|f| f.triangles()).map_err(|(_, why)| why);
     let stop = solidcraft_kernel::Stop::new();
-    let whole = stop.within(read).map_err(|(_, why)| why).unwrap();
+    let whole = stop.within(|| read(solid())).unwrap();
     stop.stop();
     // Its mesh is kept from the first read, so this one is stopped where its facets are joined.
-    assert!(stop.within(read).is_err());
-    assert_eq!(read().map_err(|(_, why)| why).unwrap(), whole);
+    let kept = solid();
+    assert!(stop.within(|| read(kept)).is_err());
+    assert_eq!(read(solid()).unwrap(), whole);
+}
+
+/// What keeps a whole tool from being cleared is said by its kind and size, for the log.
+#[test]
+fn a_tool_not_cleared_whole_says_what_it_is_beside() {
+    let part = PartSolid::new(vec![box_solid(Vec3::ZERO, Vec3::new(40.0, 40.0, 25.0)).unwrap()]).unwrap();
+    let tool = |x: f64| crate::whole::Cylinder::new(Vec3::new(x, 20.0, 0.0), Vec3::Z, 20.0, 60.0, 3.0);
+    let why = |x: f64| part.member_misses_cylinder(0, &tool(x)).map_err(|why| part.unsaid_words(0, why));
+    assert!(why(-3.1).is_ok(), "beside the wall");
+    let words = why(-2.9).unwrap_err();
+    assert!(words.starts_with("beside an edge 40.000 mm long, up to 0.0004 mm off its faces"), "{words}");
+    let faces: Vec<String> = (0..6).map(|f| part.face_words(0, f)).collect();
+    assert_eq!(faces.iter().filter(|w| *w == "a plane 40.000 x 40.000 x 0.000 mm").count(), 2, "{faces:?}");
 }

@@ -63,7 +63,7 @@ impl Work {
     /// Says whether it waits for work stopped before it to end.
     pub(crate) fn hold(&self, held: bool) {
         if self.held.swap(held, Ordering::Relaxed) != held {
-            log::info!("{} {}", if held { "waiting for stopped work to end:" } else { "stopped work ended, starting" }, self.what);
+            log::info!("{} {}", if held { "waiting for stopped work to end:" } else { "done waiting for stopped work:" }, self.what);
         }
     }
 

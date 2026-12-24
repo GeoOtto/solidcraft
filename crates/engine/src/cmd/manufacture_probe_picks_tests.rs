@@ -89,7 +89,7 @@ fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
     let su = setup(s);
     let of = |id: &str| id == op.as_str().unwrap();
     let (op, tool) = (su.operations.iter().find(|o| of(&o.id)).unwrap(), &s.doc.manufacture.tools[0]);
-    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, &t).unwrap();
+    let (hits, _, unread) = super::super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, &t, &|| false).unwrap();
     assert!(hits.is_empty() && unread.is_empty(), "{hits:?} {unread:?}");
     t
 }
