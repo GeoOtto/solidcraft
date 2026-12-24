@@ -992,7 +992,8 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
 }
 
 /// One row of the tree: a click picks it, a double-click edits it, a right-click opens its menu.
-fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool, dim: bool, indent: f32) -> egui::Response {
+/// `mark` is the room its label leaves at the row's end for a mark ([`setup_mark`]), 0 for none.
+fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool, dim: bool, indent: f32, mark: f32) -> egui::Response {
     let style = if picked {
         ui_kit::Text::SelectedNameCell
     } else if dim {
@@ -1008,7 +1009,9 @@ fn tree_row(ui: &mut egui::Ui, key: &str, icon: &str, label: &str, picked: bool,
         let (at, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         let alpha = if dim { 0.45 } else { 1.0 };
         crate::icons::paint_icon(ui.painter(), at, icon, alpha);
-        ui_kit::text(ui, label, style)
+        // The label is cut short with an ellipsis before a mark, never running under it.
+        let width = (ui.available_width() - mark).max(0.0);
+        ui.allocate_ui(egui::vec2(width, ui_kit::row_height()), |ui| ui_kit::text(ui, label, style)).inner
     });
     let rect = response.response.rect.with_max_x(ui.max_rect().right());
     let name = name_part(ui, label, rect, indent);
@@ -1324,8 +1327,10 @@ fn program_view(
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
         let picked = w.pick == Some(Pick::Setup(id.clone()));
-        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent);
-        setup_mark(ui, &row, warned.get(si).map_or(&[], Vec::as_slice), &id);
+        let lines = warned.get(si).map_or(&[][..], Vec::as_slice);
+        let mark = if lines.is_empty() { 0.0 } else { ui_kit::row_height() };
+        let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, mark);
+        setup_mark(ui, &row, lines, &id);
         // The arrow before a setup folds its operations away and back.
         let open = !w.folded.contains(&id);
         let at = egui::Rect::from_min_size(row.rect.left_top(), egui::vec2(indent, row.rect.height()));
@@ -1379,7 +1384,7 @@ fn program_view(
             let label = operation_line(program, op);
             let picked = w.pick == Some(Pick::Operation(oid.clone())) || w.also.contains(&oid);
             let suppressed = op["suppressed"] == true;
-            let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0);
+            let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, 0.0);
             // One of several picked: its menu is for all of them.
             let together = picked_operations(w);
             let several = together.len() > 1 && together.contains(&oid);
