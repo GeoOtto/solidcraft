@@ -815,11 +815,9 @@ fn measured_by(row: &Value) -> Option<(usize, &'static str, &'static str)> {
     if !matches!(row["looked"].as_str(), Some("found" | "not_found")) {
         return None;
     }
-    // A size printed with no diameter sign may have come nearest a hole: it is still a distance.
-    let text = row["text"].as_str().unwrap_or_default().to_uppercase();
-    let signed = text.contains(['\u{00D8}', '\u{2300}', '\u{2205}']) || text.contains("DIA");
     Some(match row["kind"].as_str()? {
-        "diameter" if !signed => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_two_tip")),
+        // A size printed with no diameter sign may have come nearest a hole: it is still a distance.
+        "diameter" if row["no_sign"] == true => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_two_tip")),
         "linear" => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_two_tip")),
         "angle" => (2, tr!("ui.print_rows.measure_two"), tr!("ui.print_rows.measure_angle_tip")),
         "diameter" | "radius" => (1, tr!("ui.print_rows.measure_round"), tr!("ui.print_rows.measure_round_tip")),
@@ -934,7 +932,30 @@ fn says(ui: &mut egui::Ui, row: &Value, typed: bool, len: &dyn Fn(f64) -> String
     };
     let style = if missing { ui_kit::Text::Report("print_rows_says", true) } else { ui_kit::Text::Note("print_rows_says") };
     tip(ui_kit::text(ui, &line, style), hover);
+    if let Some((how, also)) = row["sizes"].get(0).map(|size| ways(size, len)) {
+        if let Some(how) = how {
+            ui_kit::text(ui, &how, ui_kit::Text::Note("print_rows_how"));
+        }
+        if let Some(also) = also {
+            ui_kit::text(ui, &also, ui_kit::Text::Report("print_rows_also", true));
+        }
+    }
     places_line(ui, row);
+}
+
+/// Which way the faces of a size were measured, and another way that is inside the print's limits
+/// too, as a row's lines or the status line says them.
+pub(super) fn ways(size: &Value, len: &dyn Fn(f64) -> String) -> (Option<String>, Option<String>) {
+    let how = size["how"].as_str().map(|how| match how {
+        "straight" => tr!("ui.print_rows.how_straight").to_string(),
+        axis => tr!("ui.print_rows.how_along", axis = &axis.to_uppercase()).to_string(),
+    });
+    let also = size["also"]["model_mm"].as_f64().map(len).map(|size_text| match size["also"]["how"].as_str().unwrap_or_default() {
+        "straight" => tr!("ui.print_rows.also_straight", size = &size_text).to_string(),
+        "leg" => tr!("ui.print_rows.also_leg", size = &size_text).to_string(),
+        axis => tr!("ui.print_rows.also_along", axis = &axis.to_uppercase(), size = &size_text).to_string(),
+    });
+    (how, also)
 }
 
 /// How many places the print calls out against how many the model has, when either is over one.
