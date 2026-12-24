@@ -102,17 +102,24 @@ impl Cut {
         if let Some(u) = &mut self.untouched {
             u.cut_spans(&op.cutter, spans, &never);
         }
+        // The stock less only what the flutes took, copied once and only where another part of the
+        // tool comes down to the stock: what takes nothing out leaves it as it was.
+        let mut before: Option<DexelStock> = None;
+        let mut hit = |stock: &mut DexelStock, take: &dyn Fn(&mut DexelStock) -> f64| {
+            if self.untouched.is_none() && before.is_none() {
+                before = Some(stock.clone());
+            }
+            if take(stock) > STRUCK && self.untouched.is_none() {
+                self.untouched = before.take();
+            }
+        };
         let top = self.stock.top();
         if let Some(head) = &op.head
             && let Some(stands) = self.stock.bounds()
         {
             let spans: Vec<Span> = spans.iter().filter(|s| head.reaches(s, stands)).map(|s| Span { rapid: false, ..*s }).collect();
-            // (Looked at first: a copy of the whole stock for each batch would slow the slider.)
-            if !spans.is_empty() && self.stock.may_meet_head(head, &spans) {
-                let before = self.untouched.is_none().then(|| self.stock.clone());
-                if self.stock.cut_by_head(head, &spans) > STRUCK && before.is_some() {
-                    self.untouched = before;
-                }
+            if !spans.is_empty() {
+                hit(&mut self.stock, &|stock| stock.cut_by_head(head, &spans));
             }
         }
         for (struck, rapid) in op.struck.iter().zip([false, true]) {
@@ -122,12 +129,8 @@ impl Cut {
                 !s.fixed_axis() || [s.from, s.to].into_iter().filter_map(|tip| struck.lowest_z(tip, s.axis_from, |_| true)).any(|z| z < top)
             };
             let spans: Vec<Span> = spans.iter().filter(|s| s.rapid == rapid).filter(low).map(|s| Span { rapid: false, ..*s }).collect();
-            if spans.is_empty() || !self.stock.may_meet(struck, &spans) {
-                continue;
-            }
-            let before = self.untouched.is_none().then(|| self.stock.clone());
-            if self.stock.cut_spans(struck, &spans, &never) > STRUCK && before.is_some() {
-                self.untouched = before;
+            if !spans.is_empty() {
+                hit(&mut self.stock, &|stock| stock.cut_spans(struck, &spans, &never));
             }
         }
     }
