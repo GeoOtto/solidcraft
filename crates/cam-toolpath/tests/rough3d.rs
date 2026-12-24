@@ -2261,7 +2261,7 @@ fn turned_slot(wide: f64, half: f64, ledge: f64) -> solidcraft_kernel::Body {
         let flat = ok(solidcraft_kernel::box_solid(Vec3::new(at.x - half * i, at.y - 0.5 * d * i, bottom * i), Vec3::new(at.x + half * i, at.y + 0.5 * d * i, top * i)));
         let mut slot = ok(solidcraft_kernel::ops::transform(&flat, Vec3::new(0.0, 0.0, 0.0), at, up, along));
         for end in [-half, half] {
-            let c = Vec3::new(at.x + end * i * along.cos(), at.y + end * i * along.sin(), bottom * i);
+            let c = Vec3::new(at.x + end * i * along.det_cos(), at.y + end * i * along.det_sin(), bottom * i);
             slot = join(&slot, &ok(solidcraft_kernel::cylinder(c, up, 0.5 * d * i, (top - bottom) * i)));
         }
         slot

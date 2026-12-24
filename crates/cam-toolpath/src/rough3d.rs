@@ -14,7 +14,7 @@ use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind};
 use solidcraft_cam_surface::{Stack, SurfaceError, search::Surface, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
-use solidcraft_math::{Loop2Geom, Seg2Geom};
+use solidcraft_math::prelude::*;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1099,7 +1099,7 @@ fn smoothed(regions: Vec<Region2>, take_in: f64) -> Vec<Region2> {
         for seg in &lp.segs {
             let n = match seg {
                 Seg2::Arc { radius, sweep, .. } if *radius > SMOOTH_SAG => {
-                    let step = 2.0 * (1.0 - SMOOTH_SAG / radius).acos();
+                    let step = 2.0 * (1.0 - SMOOTH_SAG / radius).det_acos();
                     (sweep.abs() / step).ceil().clamp(1.0, 4096.0) as usize
                 }
                 _ => 1,
