@@ -588,6 +588,38 @@ fn a_jaw_version_from_its_own_file_stands_in_for_the_vises_jaws() {
     assert!(solids.solids.iter().any(|s| s.body == "Fixed"));
 }
 
+/// A vise's own jaw nut that reaches a little into the soft jaw's slot doesn't leave the whole vise
+/// unchecked: both are checked.
+#[test]
+fn a_jaw_nut_that_reaches_into_a_soft_jaw_leaves_the_vise_checked() {
+    let dir = folder();
+    let jaws = write_jaws(dir.path());
+    let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [60.0, 50.0, 0.0], tenon: None };
+    let with_nut = |height: i32| {
+        let mut s = Session::default();
+        for (name, corner, size) in [
+            ("Body", [-60, -40, 0], [120, 130, 40]),
+            ("Fixed", [-60, -20, 50], [120, 20, 40]),
+            ("Moving", [-60, 50, 50], [120, 20, 40]),
+            // Its top 1 mm is in the fixed jaw.
+            ("Nut", [-10, -15, 51 - height], [20, 10, height]),
+        ] {
+            let block = json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "new_body", "body_name": name});
+            run(&mut s, "solid.box", block);
+        }
+        let path = dir.path().join("vise.step");
+        run(&mut s, "file.export", json!({"path": path.to_string_lossy()}));
+        let mut def = vise_with_soft_jaws(&sha256_hex(&std::fs::read(&path).unwrap()), &jaws, 50.0, &["Fixed", "Moving"]);
+        def.parts[0].bodies.push("Nut".into());
+        fixture_solids(&setup(stock.clone(), def, soft()), Some(dir.path()), None, &|| false).unwrap()
+    };
+    let deep = with_nut(10);
+    assert!(deep.solids.is_empty() && deep.unchecked[0].reason.contains("sits inside fixture body \"Nut\""), "{:?}", deep.unchecked);
+    let checked = with_nut(40);
+    assert!(checked.unchecked.is_empty(), "{:?}", checked.unchecked);
+    assert!(checked.solids.iter().any(|b| b.body == "Nut") && checked.solids.iter().any(|b| b.body == "Soft fixed"));
+}
+
 #[test]
 fn a_jaw_version_in_its_own_file_is_never_read_from_the_vises_model_by_a_shared_name() {
     let dir = folder();

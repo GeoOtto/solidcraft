@@ -468,10 +468,16 @@ pub const JAW_VERSION_GAP: f64 = 0.5;
 /// mm³ (Verify Vera).
 pub const JAW_VERSION_OVERLAP: f64 = 0.1;
 
+/// How much of the smaller of the two a jaw version's plate and a fixture body may have in common
+/// and the plate still be in its place: a jaw nut that reaches into the plate's slot. Both are then
+/// checked, so nothing of the vise is left out.
+pub const JAW_VERSION_NUT: f64 = 0.05;
+
 /// A jaw version from its own file sits where the plates it replaces sit: in the fixture model's
 /// frame, at its model opening, its bodies' box touches the replaced bodies' box (within
 /// [`JAW_VERSION_GAP`]) and none of its bodies has more than [`JAW_VERSION_OVERLAP`] in common
-/// with a fixture body it does not replace. A wrong `frame` would put the jaws, and every check
+/// with a fixture body it does not replace, beyond what a jaw nut in its slot has
+/// ([`JAW_VERSION_NUT`]). A wrong `frame` would put the jaws, and every check
 /// read from them, in the wrong place.
 ///
 /// # Errors
@@ -532,7 +538,11 @@ pub(crate) fn jaw_version_fits(
             let common = solidcraft_kernel::boolean(plate, &other.body, BoolOp::Intersect).map_err(|e| format!("its {name} jaws: {e}"))?;
             let Some(common) = common else { continue };
             let v = common.volume_at(0.0).ok_or_else(|| format!("its {name} jaws: a common volume can't be measured"))?;
-            if v > JAW_VERSION_OVERLAP {
+            if v <= JAW_VERSION_OVERLAP {
+                continue;
+            }
+            let smaller = plate.volume_at(0.0).zip(other.body.volume_at(0.0)).map(|(a, b)| a.min(b));
+            if smaller.is_none_or(|all| v > JAW_VERSION_NUT * all) {
                 return Err(format!(
                     "its {name} jaws' body {b:?} sits inside fixture body {:?} ({v:.1} mm³ in common): name it in the set's `replaces`, or check the set's place",
                     other.name

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use solidcraft_engine::cmd::manufacture_fixture_piece::{PieceNow, piece_bodies, piece_now};
+use solidcraft_engine::cmd::manufacture_fixture_piece::{PieceNow, piece_bodies, piece_elsewhere, piece_now};
 use solidcraft_engine::cmd::manufacture_fixture_solids::StockBox;
 use solidcraft_engine::cmd::manufacture_fixture_view::{ShownFixtures, shown_with_part};
 use solidcraft_engine::cmd::manufacture_soft_jaws;
@@ -370,10 +370,11 @@ fn not_drawn(app: &SolveApp) -> NotDrawn {
     out
 }
 
-/// What `piece`'s component is now against what it was made as, and its bodies' names, kept till
-/// the design changes: the cards and the view ask on every frame.
-pub(crate) fn piece_state(app: &SolveApp, piece: &DesignPiece) -> (PieceNow, Vec<String>) {
-    type Kept = ((String, u64, Weak<Document>), Vec<(DesignPiece, (PieceNow, Vec<String>))>);
+/// What `piece`'s component is now against what it was made as, its bodies' names, and whether it
+/// was moved from where the setup has it, kept till the design changes: the cards and the view ask
+/// on every frame.
+pub(crate) fn piece_state(app: &SolveApp, piece: &DesignPiece) -> (PieceNow, Vec<String>, bool) {
+    type Kept = ((String, u64, Weak<Document>), Vec<(DesignPiece, (PieceNow, Vec<String>, bool))>);
     static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
     // The document itself too: undo puts another one in without a new revision.
     let design = (app.session.document_id.to_string(), app.session.doc_revision(), Arc::downgrade(&app.session.doc));
@@ -385,7 +386,7 @@ pub(crate) fn piece_state(app: &SolveApp, piece: &DesignPiece) -> (PieceNow, Vec
     {
         return now.clone();
     }
-    let now = (piece_now(&app.session, piece), piece_bodies(&app.session, piece));
+    let now = (piece_now(&app.session, piece), piece_bodies(&app.session, piece), piece_elsewhere(&app.session, piece));
     if let Some(kept) = kept.as_deref_mut() {
         if kept.as_ref().is_none_or(|(of, _)| !same(of)) {
             *kept = Some((design, Vec::new()));

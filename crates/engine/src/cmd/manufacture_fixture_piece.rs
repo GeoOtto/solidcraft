@@ -405,6 +405,16 @@ pub(crate) fn with_elsewhere(s: &Session, mut setup: Setup) -> Setup {
     setup
 }
 
+/// Whether `piece`'s component stands somewhere else in the design than the saved setup it is a
+/// fixture of has it.
+pub fn piece_elsewhere(s: &Session, piece: &DesignPiece) -> bool {
+    let its = |u: &FixtureUse| pieces_of(u).any(|p| p.component == piece.component);
+    let Some(setup) = s.doc.manufacture.setups.iter().find(|x| x.workholding.iter().any(its)) else { return false };
+    let now = with_elsewhere(s, super::manufacture_stock_joint::follow(s, setup).into_owned());
+    let stray = |f: &SetupFinding| matches!(f, SetupFinding::PieceElsewhere { fixture } if setup.workholding.iter().any(|u| u.use_id() == fixture && its(u)));
+    now.findings.iter().any(stray)
+}
+
 /// The one place `component` has in the design; `None` when it has none or several.
 fn only_place(s: &Session, component: u64) -> Option<&solidcraft_doc::Occurrence> {
     let mut all = s.doc.occurrences.iter().filter(|o| o.component == component);
