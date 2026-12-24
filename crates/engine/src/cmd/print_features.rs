@@ -108,7 +108,7 @@ fn only_tags(lines: &[String]) -> bool {
 /// or scale ("SECTION A-A", "SCALE 1 : 1") or the letter of a section arrow named in one, or a stacked tolerance's
 /// leftover piece ("-.000").
 fn sheet_text(lines: &[String], view_letters: &[String]) -> bool {
-    if lines.iter().all(|l| solidcraft_io::print_callouts::is_view_title(l)) {
+    if lines.iter().all(|l| solidcraft_io::print_titles::is_view_title(l)) {
         return true;
     }
     let text = lines.join(" ");
