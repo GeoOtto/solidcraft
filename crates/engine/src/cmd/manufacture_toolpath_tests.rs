@@ -332,11 +332,16 @@ fn from_outside_each_picked_floor_is_judged_by_its_own_height() {
         let op = add_op(&mut s, &setup, kind);
         let found = findings_of(&mut s, &op);
         assert!(!found.iter().any(|(k, _)| ["pick_left_out", "left_uncut", "not_made"].contains(&k.as_str())), "{found:?}");
-        let cuts: Vec<Move> = moves_of(&mut s, &op).into_iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })).collect();
-        let within = |x: (f64, f64), y: (f64, f64)| {
-            cuts.iter().filter(|m| m.to[2] < 20.0 && m.to[0] > x.0 && m.to[0] < x.1 && m.to[1] > y.0 && m.to[1] < y.1).count()
-        };
-        assert!(within((53.0, 60.0), (5.0, 35.0)) > 0, "the step is cut");
+        // Along each straight cut, every tenth of it.
+        let moves = moves_of(&mut s, &op);
+        let points: Vec<[f64; 3]> = moves
+            .windows(2)
+            .filter(|w| w[1].kind == MoveKind::Linear)
+            .flat_map(|w| (0..=10).map(|k| [0, 1, 2].map(|a| w[0].to[a] + 0.1 * f64::from(k) * (w[1].to[a] - w[0].to[a]))))
+            .collect();
+        let within =
+            |x: (f64, f64), y: (f64, f64)| points.iter().filter(|p| p[2] < 20.0 && p[0] > x.0 && p[0] < x.1 && p[1] > y.0 && p[1] < y.1).count();
+        assert!(within((53.0, 60.0), (5.0, 35.0)) > 0, "the step is cleared");
         assert_eq!(within((1.0, 49.0), (1.0, 39.0)), 0, "nothing over the part");
     }
 }
