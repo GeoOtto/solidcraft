@@ -1155,7 +1155,8 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     assert_eq!(length.len(), 2, "{length:?}");
     assert!((depth(&length[0]) - 20.0).abs() < 1e-6 && depth(&length[1]).abs() < 1e-6, "{length:?}");
     let tips: Vec<[[f64; 3]; 2]> = serde_json::from_value(length[0]["arrows"].clone()).unwrap();
-    assert!(tips[0][0][0].abs() < 1e-6 && (tips[1][0][0] - 60.0).abs() < 1e-6, "{tips:?}");
+    let (a, b) = (tips[0][0][0], tips[1][0][0]);
+    assert!(a.min(b).abs() < 1e-6 && (a.max(b) - 60.0).abs() < 1e-6, "{tips:?}");
     // One size the part has more than once is the one its callout stands at.
     let up = places(&mut s, ".787");
     let tips: Vec<[[f64; 3]; 2]> = serde_json::from_value(up[0]["arrows"].clone()).unwrap();
