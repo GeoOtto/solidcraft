@@ -26,8 +26,8 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent,
-    HeavyBite, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole,
-    ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock,
+    Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -319,6 +319,10 @@ const DIRECTIONS: [ThreadDirection; 2] = [ThreadDirection::Climb, ThreadDirectio
 /// 2D adaptive's radial load as a share of the tool's diameter, where the tool's preset gives no
 /// stepover (the integrator's pick, 2026-12-05).
 const ADAPTIVE_LOAD: f64 = 0.1;
+
+/// A bore's pitch when none is typed: 10% of the tool's diameter a turn, the bore strategy's own
+/// default (cam-toolpath `bore::default_pitch`).
+const BORE_PITCH_SHARE: f64 = 0.1;
 /// The contour sides, in the Side list's order.
 const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::On];
 
@@ -433,6 +437,11 @@ pub struct OperationForm {
     pub(crate) shown: Shown,
     /// The pick list row the pointer is on: only its picks are lit then.
     pub(crate) hover_row: Option<usize>,
+    /// What a click on the model under the pointer would add, lit before the click (George,
+    /// 2026-12-19: picking must be clear), and what it was worked out for.
+    pub(crate) hover_pick: (String, Vec<Sel>),
+    /// What the pointer is over is picked already: a click takes it out, so it shows unlit.
+    pub(crate) hover_out: bool,
     /// Where the form and the hole size boxes were last drawn: Enter acts only on the form's own
     /// fields (Bench Ben), and in a hole size box it picks the holes rather than saving.
     pub(crate) area: Option<egui::Rect>,
@@ -464,6 +473,8 @@ pub struct OperationForm {
     pub geometry: Vec<String>,
     pub top: String,
     pub bottom: String,
+    /// The picks' own bottoms, as last measured.
+    pub(crate) bottoms: Option<PickedBottoms>,
     pub stepdown: String,
     pub stepover: String,
     pub radial_stock: String,
@@ -530,6 +541,16 @@ pub struct OperationForm {
     /// A contour's picked start (design coordinates, mm), carried as the operation has it until
     /// the form has its pick button.
     pub contour_entry: Option<[f64; 3]>,
+    /// Contour and chamfer: cut only the picked edges as open chains (Theo's `open_chain`, Verify Vera's
+    /// ruling 2026-12-20): ticked by itself while the picks don't close into loops, until it is
+    /// ticked or unticked by hand or read from a saved operation ([`OperationForm::open_chain_set`]).
+    pub contour_open_chain: bool,
+    /// Whether the Open chain box was set by hand or came with a saved operation, so the picks no
+    /// longer tick it.
+    pub open_chain_set: bool,
+    /// The closed-chain side (outside, inside, on) the person had before the box was ticked, put
+    /// back when it is unticked (Verify Vera on #586).
+    pub closed_side: Option<usize>,
     /// Rest machining on a pocket: kept as the operation has it (no control for it yet).
     pub rest: bool,
     /// Engrave a serial number the control counts (else the text).
@@ -650,6 +671,19 @@ pub struct Filled {
     /// Wall and floor stock, of a new operation only.
     pub radial_stock: Option<String>,
     pub axial_stock: Option<String>,
+    /// The boxes [`OperationForm::drive_defaults`] keeps filled, as it last filled them.
+    pub stepdown: Option<String>,
+    pub bore_pitch: Option<String>,
+    pub hole_from: Option<String>,
+    pub hole_to: Option<String>,
+}
+
+/// The bottoms of a form's picks.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PickedBottoms {
+    /// What the Bottom box shows for them: the depth, or that each hole goes to its own.
+    shown: String,
+    deepest: String,
 }
 
 /// Put `value` in `field` when the person has not typed over what the form put there last.
@@ -679,6 +713,15 @@ pub(crate) fn rough_leaves(diameter: f64) -> f64 {
         return ROUGH_LEAVES_MOST;
     }
     ((ROUGH_LEAVES_OF_DIAMETER * diameter / STEP).round() * STEP).clamp(ROUGH_LEAVES_LEAST, ROUGH_LEAVES_MOST)
+}
+
+/// Put `value` in `field` when the field is blank or still holds what the form put there last
+/// (George, 2026-12-17: "Nothing should default to be blank"); a typed value stays.
+fn drive(field: &mut String, last: &mut Option<String>, value: String) {
+    if field.trim().is_empty() || last.as_deref() == Some(field.as_str()) {
+        field.clone_from(&value);
+        *last = Some(value);
+    }
 }
 
 /// The setup's stock box, `(min z, max z)`, when it is a box or a cylinder.
@@ -810,6 +853,8 @@ impl OperationForm {
             colour_cache: ColourCache::default(),
             shown: Shown::default(),
             hover_row: None,
+            hover_pick: (String::new(), Vec::new()),
+            hover_out: false,
             area: None,
             hole_boxes: None,
             auto_holes_for: None,
@@ -828,6 +873,7 @@ impl OperationForm {
             geometry: Vec::new(),
             top: len(top),
             bottom: len(bottom),
+            bottoms: None,
             stepdown: len(1.0),
             stepover: len(1.0),
             radial_stock: len(0.0),
@@ -863,6 +909,9 @@ impl OperationForm {
             hole_chamfer_size: len(0.5),
             contour_tabs: None,
             contour_entry: None,
+            contour_open_chain: false,
+            open_chain_set: false,
+            closed_side: None,
             tip_through: false,
             break_through: 0.0,
             chamfer_width: len(0.5),
@@ -940,6 +989,7 @@ impl OperationForm {
             // The form's own zeros, so a roughing type's amount takes their place.
             radial_stock: Some(form.radial_stock.clone()),
             axial_stock: Some(form.axial_stock.clone()),
+            ..Filled::default()
         };
         let (suited, others) = tools_for(&p, strategy);
         if let Some(tool) = suited.first().or(others.first()) {
@@ -1059,8 +1109,10 @@ impl OperationForm {
         let len = |mm: f64| length_input::shown(doc, mm);
         match s {
             Strategy::Face { passes } => self.read_passes(doc, passes),
-            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry } => {
+            Strategy::Contour2d { edges, passes, side, stepovers, finish_passes, finish_stepover, tabs, entry, open_chain } => {
                 self.geometry = edges.clone();
+                self.contour_open_chain = *open_chain;
+                self.open_chain_set = true;
                 self.rough_passes = stepovers.to_string();
                 self.finish_passes = finish_passes.to_string();
                 // A contour saved with no finishing passes stores stepover 0; show the default so
@@ -1147,8 +1199,10 @@ impl OperationForm {
                 self.geometry = edges.clone();
                 self.read_passes(doc, passes);
             }
-            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, .. } => {
+            Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, open_chain, .. } => {
                 self.geometry = edges.clone();
+                self.contour_open_chain = *open_chain;
+                self.open_chain_set = true;
                 self.chamfer_width = len(*width);
                 self.chamfer_width_saved_old = (!*past_model).then_some(*width);
                 self.tip_offset = len(*tip_offset);
@@ -1289,6 +1343,8 @@ impl OperationForm {
         self.axial_stock = len(p.axial_stock_to_leave);
         self.clearance = len(p.clearance_height);
         self.retract = len(p.retract_height);
+        // A bottom nobody typed is still each bored hole's own.
+        self.filled.bottom = p.height_refs.as_deref().is_some_and(|r| r.bottom.follows).then(|| self.bottom.clone());
         self.ramp = p.ramp_angle.is_some();
         if let Some(a) = p.ramp_angle {
             self.ramp_angle = format!("{} deg", trim_number(a.to_degrees()));
@@ -1372,6 +1428,41 @@ impl OperationForm {
         self.auto_name = name;
     }
 
+    /// Fill the boxes that would otherwise open blank from what drives them, every frame (George,
+    /// 2026-12-17): a contour's stepdown is the full depth (one pass) unless the tool gives one, a
+    /// bore's pitch 10% of the tool, and the hole size range the tool's diameter. A box the
+    /// person typed in stays; one still holding the driven value follows its source.
+    pub(crate) fn drive_defaults(&mut self, doc: &Document) {
+        let diameter = doc.manufacture.tool(&self.tool).map(|t| t.diameter).filter(|d| *d > 0.0);
+        let shown = |mm: f64| length_input::shown(doc, mm);
+        if self.strategy == StrategyChoice::Contour {
+            let top = self.eval(doc, &self.top, ValueKind::Length);
+            let bottom = self.eval(doc, &self.bottom, ValueKind::Length);
+            if let (Ok(t), Ok(b)) = (top, bottom) {
+                drive(&mut self.stepdown, &mut self.filled.stepdown, shown((t - b).max(0.0)));
+            }
+        }
+        let Some(d) = diameter else { return };
+        if self.strategy == StrategyChoice::Bore {
+            drive(&mut self.bore_pitch, &mut self.filled.bore_pitch, shown(d * BORE_PITCH_SHARE));
+        }
+        if self.strategy.geometry() == Geometry::Holes {
+            drive(&mut self.hole_from, &mut self.filled.hole_from, shown(d));
+            drive(&mut self.hole_to, &mut self.filled.hole_to, shown(d));
+        }
+    }
+
+    /// Cleared and left, a bore's Bottom box goes back to the holes' own bottoms.
+    pub(crate) fn own_bottoms_back(&mut self) {
+        if self.strategy == StrategyChoice::Bore
+            && self.bottom.trim().is_empty()
+            && let Some(b) = &self.bottoms
+        {
+            self.bottom.clone_from(&b.shown);
+            self.filled.bottom = Some(b.shown.clone());
+        }
+    }
+
     /// Whether the operation leaves stock to take off later: a radial or axial stock to leave
     /// above zero (a box that doesn't read counts as none).
     fn leaves_stock(&self, doc: &Document) -> bool {
@@ -1387,6 +1478,11 @@ impl OperationForm {
             return;
         }
         let was = self.strategy;
+        // The words a bore's Bottom box may hold are for holes: the height they stand for goes on.
+        if self.bottom_text() != self.bottom {
+            self.bottom = self.bottom_text().to_string();
+            self.filled.bottom = Some(self.bottom.clone());
+        }
         self.strategy = choice;
         self.note = None;
         self.leave_stock(doc, tool);
@@ -1472,7 +1568,12 @@ impl OperationForm {
             refill(&mut self.retract, &mut self.filled.retract, len(t + retract));
         }
         if let Some(b) = bottom {
-            refill(&mut self.bottom, &mut self.filled.bottom, len(b));
+            // Bored holes whose bottoms differ each stop at their own until one is typed.
+            let differ = self.strategy == StrategyChoice::Bore
+                && items.iter().filter_map(|i| i.get("z_min").and_then(Value::as_f64)).any(|z| len(z) != len(b));
+            let shown = if differ { tr!("ui.cam_op_hint_each_hole").to_string() } else { len(b) };
+            refill(&mut self.bottom, &mut self.filled.bottom, shown.clone());
+            self.bottoms = Some(PickedBottoms { shown, deepest: len(b) });
         }
     }
 
@@ -1482,6 +1583,15 @@ impl OperationForm {
             && let Ok(cutting) = eval_feed(doc, &self.cutting_feed)
         {
             self.free_feed = mm_per_min(doc, worked_out_free_feed(cutting));
+        }
+    }
+
+    /// What the Bottom box stands for as a height: its text, or the deepest pick's own bottom while
+    /// it says that each hole goes to its own.
+    pub(crate) fn bottom_text(&self) -> &str {
+        match &self.bottoms {
+            Some(b) if self.bottom.trim() == tr!("ui.cam_op_hint_each_hole") => &b.deepest,
+            _ => &self.bottom,
         }
     }
 
@@ -1536,7 +1646,7 @@ impl OperationForm {
             };
             let base = self.saved_passes.clone().unwrap_or_else(blank_passes);
             let top = len(&self.top, tr!("ui.cam_op_top").to_string())?;
-            let bottom = len(&self.bottom, tr!("ui.cam_op_bottom").to_string())?;
+            let bottom = len(self.bottom_text(), tr!("ui.cam_op_bottom").to_string())?;
             // A contour's blank or 0 stepdown is one pass at full depth (George, 2026-12-07).
             let stepdown = match self.strategy {
                 StrategyChoice::Contour if self.stepdown.trim().is_empty() => (top - bottom).max(0.0),
@@ -1548,15 +1658,20 @@ impl OperationForm {
                 StrategyChoice::Bore => base.stepdown,
                 _ => len(&self.stepdown, tr!("ui.cam_op_stepdown").to_string())?,
             };
+            let clearance_height = len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?;
+            let retract_height = len(&self.retract, tr!("ui.cam_op_retract").to_string())?;
+            // A bore's holes each go to their own bottom, not all to the deepest, until one is typed.
+            let own_bottoms = self.strategy == StrategyChoice::Bore && self.filled.bottom.as_ref() == Some(&self.bottom);
             Ok(Passes {
+                height_refs: height_refs(&base, [top, bottom, clearance_height, retract_height], own_bottoms),
                 top,
                 bottom,
                 stepdown,
                 stepover: len(&self.stepover, tr!("ui.cam_op_stepover").to_string())?,
                 radial_stock_to_leave: len(&self.radial_stock, tr!("ui.cam_op_radial_stock").to_string())?,
                 axial_stock_to_leave: len(&self.axial_stock, tr!("ui.cam_op_axial_stock").to_string())?,
-                clearance_height: len(&self.clearance, tr!("ui.cam_op_clearance").to_string())?,
-                retract_height: len(&self.retract, tr!("ui.cam_op_retract").to_string())?,
+                clearance_height,
+                retract_height,
                 ramp_angle,
                 lead_radius: len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?,
                 ..base
@@ -1581,6 +1696,7 @@ impl OperationForm {
                     finish_stepover,
                     tabs: self.contour_tabs.clone(),
                     entry: self.contour_entry,
+                    open_chain: self.contour_open_chain,
                 }
             }
             StrategyChoice::Pocket => Strategy::Pocket2d { faces: geometry, passes: passes()?, rest: self.rest },
@@ -1601,8 +1717,13 @@ impl OperationForm {
                     .ok()
                     .filter(|n| *n > 0)
                     .ok_or_else(|| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_bore_finish"), reason = self.bore_finish.trim()))?;
-                let pitch =
-                    if self.bore_pitch.trim().is_empty() { None } else { Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?) };
+                // The driven 10% of the tool is saved as no pitch, so it keeps following the tool.
+                let driven = self.filled.bore_pitch.as_deref() == Some(self.bore_pitch.as_str());
+                let pitch = if driven || self.bore_pitch.trim().is_empty() {
+                    None
+                } else {
+                    Some(len(&self.bore_pitch, tr!("ui.cam_op_bore_pitch").to_string())?)
+                };
                 Strategy::Bore {
                     holes: geometry,
                     internal: self.internal,
@@ -1683,6 +1804,7 @@ impl OperationForm {
                     leads: None,
                     profile: self.chamfer_profile,
                     cusp: self.chamfer_cusp,
+                    open_chain: self.contour_open_chain,
                 }
             }
             StrategyChoice::Engrave => Strategy::Engrave(self.engrave(doc)?),
@@ -2098,6 +2220,23 @@ fn keep_saved(saved: &Value, now: &mut Value) {
     }
 }
 
+/// The height references saved with `[top, bottom, clearance, retract]`: whether each bored hole
+/// goes to its own bottom, and what `base` was saved with where its number wasn't changed on the
+/// form. `None` when there is neither: plain heights.
+fn height_refs(base: &Passes, now: [f64; 4], own_bottoms: bool) -> Option<Box<HeightRefs>> {
+    let was = [base.top, base.bottom, base.clearance_height, base.retract_height];
+    let refs = base.height_refs.as_deref();
+    let saved = refs.map_or([None; 4], |r| [Some(&r.top), Some(&r.bottom), Some(&r.clearance), Some(&r.retract)]);
+    let one = |i: usize| match saved[i] {
+        _ if i == 1 && own_bottoms => HeightRef { from: HeightFrom::Absolute, offset: now[i], follows: true },
+        Some(r) if (now[i] - was[i]).abs() < 1e-3 => HeightRef { follows: r.follows && i != 1, ..r.clone() },
+        _ => HeightRef { from: HeightFrom::Absolute, offset: now[i], follows: false },
+    };
+    let made = HeightRefs { top: one(0), bottom: one(1), clearance: one(2), retract: one(3) };
+    let plain = [&made.top, &made.bottom, &made.clearance, &made.retract].iter().all(|r| r.from == HeightFrom::Absolute && !r.follows);
+    (!plain).then(|| Box::new(made))
+}
+
 /// Passes with nothing set, under the form's values for a new operation. Every field is named, so
 /// a field added to the model is a compile error here, never a value silently dropped.
 fn blank_passes() -> Passes {
@@ -2132,6 +2271,8 @@ fn trim_number(v: f64) -> String {
 pub(crate) struct Picked {
     pub refs: Vec<String>,
     pub skipped: usize,
+    /// Why the first item left out was left out, in shop words, when that can be said.
+    pub why: Option<String>,
 }
 
 /// Where picks are judged: the session, its model, the setup and the tool orientation's work
@@ -2156,11 +2297,20 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
     let mut out = Picked::default();
     for item in selection {
         let named = match (item, want) {
-            (Sel::Edge { body, index, .. }, Geometry::Edges) => st
-                .body(body)
-                .filter(|_| edge_is_level(st, at.session, at.setup, at.plane, body, *index))
-                .and_then(|b| naming::edge_names(b).get(*index).cloned())
-                .map(|n| format_geometry_ref(body, &n)),
+            (Sel::Edge { body, index, .. }, Geometry::Edges) => {
+                let level = edge_is_level(st, at.session, at.setup, at.plane, body, *index);
+                if !level && out.why.is_none() {
+                    out.why = Some(tr!("ui.cam_op_why_edge_not_level").to_string());
+                }
+                st.body(body).filter(|_| level).and_then(|b| naming::edge_names(b).get(*index).cloned()).map(|n| format_geometry_ref(body, &n))
+            }
+            (Sel::Face { body, index, .. }, Geometry::Edges) => {
+                if out.why.is_none() {
+                    let floor = face_level(st, at.session, at.setup, at.plane, body, *index) == FaceLevel::Facing;
+                    out.why = Some(if floor { tr!("ui.cam_op_why_floor_for_walls") } else { tr!("ui.cam_op_why_face_for_walls") }.to_string());
+                }
+                None
+            }
             (Sel::Face { body, index, .. }, Geometry::Surfaces) => {
                 st.body(body).and_then(|b| naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)))
             }
@@ -2170,6 +2320,15 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
                     Geometry::Floors | Geometry::Surface => level == FaceLevel::Facing,
                     _ => level == FaceLevel::Along || (at.walls && is_flat_wall(st, at.session, at.setup, at.plane, body, *index)),
                 };
+                if !fits && out.why.is_none() {
+                    // Floors and an engraving's face say how the face sits; a hole op clicked on
+                    // a floor says to click a wall (Verify Vera on #501).
+                    out.why = match want {
+                        Geometry::Floors | Geometry::Surface => Some(floor_why(at, body, *index)),
+                        _ if level == FaceLevel::Facing => Some(tr!("ui.cam_op_why_floor_for_walls").to_string()),
+                        _ => None,
+                    };
+                }
                 if fits { naming::face_names(b).get(*index).map(|n| format_geometry_ref(body, n)) } else { None }
             }),
             _ => None,
@@ -2183,6 +2342,22 @@ pub(crate) fn refs_from_selection(at: &Level, selection: &[Sel], want: Geometry)
         }
     }
     out
+}
+
+/// Why a clicked face is not a floor the tool looks straight down on: not flat, underneath, or
+/// how many degrees it is turned from the tool axis (George, 2026-12-10: a click that was not
+/// taken said nothing about why).
+fn floor_why(at: &Level, body: &str, face: usize) -> String {
+    use solidcraft_engine::cmd::manufacture_plane::face_tilt;
+    match face_tilt(at.state, at.session, at.setup, at.plane, body, face) {
+        None => tr!("ui.cam_op_why_not_flat").to_string(),
+        Some(t) if t > std::f64::consts::PI - 1e-6 => tr!("ui.cam_op_why_underneath").to_string(),
+        Some(t) => {
+            let deg = (t.to_degrees() * 100.0).round() / 100.0;
+            // A face a hair off square still says so, rather than "0°".
+            if deg == 0.0 { tr!("ui.cam_op_why_tilted_tiny").to_string() } else { tr!("ui.cam_op_why_tilted", angle = &trim_number(deg)).to_string() }
+        }
+    }
 }
 
 /// The selected edges that are a hole's rim: level to the tool orientation and along a round
@@ -2607,9 +2782,12 @@ pub(crate) fn show(
         pick_plane(app, form, PlaneChange::Check);
     }
     form.name_by_default(&app.session.doc, program);
+    form.drive_defaults(&app.session.doc);
     read_library(app, form);
     holes_for_tool(app, form);
     refresh_shown(app, form);
+    let alone_now = ui.input(|i| i.modifiers.alt);
+    preview_hover(app, form, alone_now);
     refresh_bore_count(app, form);
     let alone = ui.input(|i| i.modifiers.alt);
     live_pick(app, form, alone);
@@ -2759,6 +2937,11 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             let change = if form.pick_into == PickInto::PlaneFace { PlaneChange::Face } else { PlaneChange::Edge };
             form.pick_into = PickInto::Geometry;
             pick_plane(app, form, change);
+            // Say where the next click goes (George, 2026-12-10: with nothing said, the form looked
+            // stuck picking the tool orientation).
+            if form.plane_note.is_none() && form.strategy.geometry() != Geometry::None {
+                form.note = Some(tr!("ui.cam_op_plane_now_geometry").to_string());
+            }
         }
         PickInto::Height(which) => {
             form.pick_into = PickInto::Geometry;
@@ -2828,14 +3011,11 @@ fn need_note(want: Geometry) -> String {
 
 /// Add the clicked items to the geometry, or take them out when all of them are in already.
 fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
-    use solidcraft_engine::cmd::manufacture_plane::{ChamferFace, chamfer_edges, chamfer_of_edge, edge_loop, hole_countersink};
+    use solidcraft_engine::cmd::manufacture_plane::{ChamferFace, hole_countersink};
     let Ok(st) = app.session.world_state() else { return };
     let into_geometry = form.pick_into == PickInto::Geometry;
     let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
     let only = if form.colour_only { form.colour.map(|c| (c, colours_of(app, form))) } else { None };
-    // A chamfer already modelled (George, 2026-12-07): a click on its face or its wall-side edge
-    // picks the edges along its wall side, the sharp edge it replaced, and gives its size.
-    let chamfering = into_geometry && form.strategy == StrategyChoice::Chamfer;
     // A drilling also takes a click on a hole's round top edge, chamfering or not: the engine
     // drills the round wall that meets it (Generate thread, 2026-12-07).
     let rims = into_geometry && form.strategy == StrategyChoice::Drill;
@@ -2843,10 +3023,23 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
     // A hole picked for drilling with a countersink modelled at its top: the hole chamfer's
     // width comes from it (Vera, 2026-12-07).
     let mut countersink: Option<ChamferFace> = None;
+    // Why a wall clicked stands for no loop, said in place of the general note.
+    let mut wall_why: Option<String> = None;
     let picked = {
         let plane = form.plane();
+        // Clicks keep to the chosen colour first, before a wall stands for its loop.
+        let keep: Vec<Sel> = match &only {
+            Some((colour, of)) => of.iter().filter(|(c, _)| c == colour).flat_map(|(_, faces)| faces.iter().cloned()).collect(),
+            None => Vec::new(),
+        };
+        let clicked: Vec<&Sel> = app
+            .session
+            .selection
+            .iter()
+            .filter(|i| only.is_none() || !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)))
+            .collect();
         let mut items = Vec::new();
-        for item in &app.session.selection {
+        for item in clicked {
             if rims && countersink.is_none() {
                 countersink = match item {
                     Sel::Face { body, index, .. } => hole_countersink(&st, &app.session, &form.setup, plane, body, Some(*index), None),
@@ -2854,29 +3047,14 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
                     _ => None,
                 };
             }
-            let chain = match item {
-                Sel::Face { body, index, .. } if chamfering => chamfer_edges(&st, &app.session, &form.setup, plane, body, *index),
-                Sel::Edge { body, index, .. } if chamfering => chamfer_of_edge(&st, &app.session, &form.setup, plane, body, *index),
-                _ => None,
-            };
-            if let (Some((edges, size)), Sel::Face { body, point, .. } | Sel::Edge { body, point, .. }) = (chain, item) {
-                items.extend(edges.into_iter().map(|e| Sel::Edge { body: body.clone(), index: e, point: *point }));
+            let (more, size, why) = expand_click(&st, &app.session, form, item, alone);
+            items.extend(more);
+            if why.is_some() && wall_why.is_none() {
+                wall_why = why;
+            }
+            if let Some(size) = size {
                 modelled.get_or_insert(size);
-                continue;
             }
-            match item {
-                Sel::Edge { body, index, point } if want == Geometry::Edges && !alone => {
-                    for e in edge_loop(&st, &app.session, &form.setup, plane, body, *index) {
-                        items.push(Sel::Edge { body: body.clone(), index: e, point: *point });
-                    }
-                }
-                other => items.push(other.clone()),
-            }
-        }
-        if let Some((colour, of)) = &only {
-            let colour = *colour;
-            let keep: Vec<&Sel> = of.iter().filter(|(c, _)| *c == colour).flat_map(|(_, faces)| faces).collect();
-            items.retain(|i| !matches!(i, Sel::Face { .. }) || keep.iter().any(|k| same_face(k, i)));
         }
         let items = whole_faces(&st, form, &items, picking_into(form));
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane, walls: form.strategy == StrategyChoice::Bore };
@@ -2890,6 +3068,9 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
                 }
             }
         }
+        if wall_why.is_some() {
+            picked.why = wall_why;
+        }
         picked
     };
     let before = form.geometry.len();
@@ -2902,6 +3083,60 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
         form.hole_chamfer_by = 0;
         form.hole_chamfer_size = length_input::shown(&app.session.doc, size.width);
         form.note = Some(tr!("ui.cam_op_chamfer_from_model", width = &form.hole_chamfer_size).to_string());
+    }
+}
+
+/// What one click on `item` stands for in the list being picked, with a modelled chamfer's size
+/// when it picked one:
+/// - a 2D chamfer's click on a chamfer already modelled (George, 2026-12-07) gives the edges along
+///   its wall side, the sharp edge it replaced;
+/// - an edge gives its whole level loop, unless `alone` (Alt, or Single edges);
+/// - a wall (George, 2026-12-19: one wall gives the whole loop) gives the level loop on its
+///   floor side for a contour, on its top for a 2D chamfer;
+/// - anything else stands for itself, for [`refs_from_selection`] to take or leave.
+fn expand_click(
+    st: &solidcraft_engine::doc::ModelState,
+    session: &solidcraft_engine::Session,
+    form: &OperationForm,
+    item: &Sel,
+    alone: bool,
+) -> (Vec<Sel>, Option<solidcraft_engine::cmd::manufacture_plane::ChamferFace>, Option<String>) {
+    use solidcraft_engine::cmd::manufacture_plane::{NotAWall, chamfer_edges, chamfer_of_edge, edge_chain, wall_click};
+    let into_geometry = form.pick_into == PickInto::Geometry;
+    let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let chamfering = into_geometry && form.strategy == StrategyChoice::Chamfer;
+    let walls = into_geometry && matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
+    let plane = form.plane();
+    let setup = form.setup.as_str();
+    let edges_of = |body: &str, list: Vec<usize>, point| list.into_iter().map(|e| Sel::Edge { body: body.to_string(), index: e, point }).collect();
+    let chain = match item {
+        Sel::Face { body, index, .. } if chamfering => chamfer_edges(st, session, setup, plane, body, *index),
+        Sel::Edge { body, index, .. } if chamfering => chamfer_of_edge(st, session, setup, plane, body, *index),
+        _ => None,
+    };
+    if let (Some((edges, size)), Sel::Face { body, point, .. } | Sel::Edge { body, point, .. }) = (chain, item) {
+        return (edges_of(body, edges, *point), Some(size), None);
+    }
+    match item {
+        Sel::Edge { body, index, point } if want == Geometry::Edges && !alone => {
+            // A trace may climb; every other edge operation cuts at one height.
+            let level = form.strategy != StrategyChoice::Trace;
+            (edges_of(body, edge_chain(st, session, setup, plane, body, *index, level).edges, *point), None, None)
+        }
+        Sel::Face { body, index, point } if walls => match wall_click(st, session, setup, plane, body, *index, chamfering) {
+            Ok(edges) => (edges_of(body, edges, *point), None, None),
+            Err(why) => {
+                let why = match why {
+                    NotAWall::Floor => tr!("ui.cam_op_why_floor_for_walls"),
+                    NotAWall::Underside => tr!("ui.cam_op_why_underside_for_walls"),
+                    NotAWall::Slope => tr!("ui.cam_op_why_slope_for_walls"),
+                    NotAWall::EdgeNotLevel => tr!("ui.cam_op_why_wall_edge_not_level"),
+                    NotAWall::TwoLoops => tr!("ui.cam_op_why_wall_two_loops"),
+                };
+                (vec![item.clone()], None, Some(why.to_string()))
+            }
+        },
+        other => (vec![other.clone()], None, None),
     }
 }
 
@@ -2997,12 +3232,37 @@ pub(crate) fn pick_colour(app: &mut SolveApp, form: &mut OperationForm, colour: 
     let want = if form.pick_into == PickInto::Geometry { form.strategy.geometry() } else { Geometry::Surfaces };
     let faces: Vec<Sel> = colours_of(app, form).iter().filter(|(c, _)| *c == colour).flat_map(|(_, f)| f.iter().cloned()).collect();
     let picked = {
-        let faces = whole_faces(&st, form, &faces, picking_into(form));
+        // Each face of the colour stands for what a click on it would (selection plan, step 2):
+        // a wall for its loop on a contour or chamfer, a floor for itself on a pocket, a hole's
+        // wall for its hole. Faces the operation can't use are left out and counted.
+        let mut items: Vec<Sel> = Vec::new();
+        let mut wall_why: Option<String> = None;
+        for face in &faces {
+            let (more, _, why) = expand_click(&st, &app.session, form, face, false);
+            for m in more {
+                if !items.contains(&m) {
+                    items.push(m);
+                }
+            }
+            if wall_why.is_none() {
+                wall_why = why;
+            }
+        }
+        let items = whole_faces(&st, form, &items, picking_into(form));
         let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
-        refs_from_selection(&at, &faces, want)
+        let mut picked = refs_from_selection(&at, &items, want);
+        if wall_why.is_some() {
+            picked.why = wall_why;
+        }
+        picked
     };
     take_picked(app, form, picked, want);
     form.auto_holes = false;
+}
+
+/// Whether two picks are the same face or the same edge.
+fn same_pick(a: &Sel, b: &Sel) -> bool {
+    same_face(a, b) || matches!((a, b), (Sel::Edge { body: x, index: i, .. }, Sel::Edge { body: y, index: j, .. }) if x == y && i == j)
 }
 
 /// Whether two picks are the same face.
@@ -3056,7 +3316,41 @@ pub(crate) struct PickRow {
     pub(crate) label: String,
     pub(crate) refs: Vec<usize>,
     pub(crate) sels: Vec<Sel>,
+    /// What the row is, for the count line over the list.
+    pub(crate) kind: RowKind,
 }
+
+/// The count line over an edge list: loops, chains and single edges, each when there are any
+/// ("Loops: 2, Edges: 1").
+fn edge_counts(rows: &[PickRow]) -> String {
+    let n = |k: RowKind| rows.iter().filter(|r| r.kind == k).count().to_string();
+    let (loops, chains, edges) = (n(RowKind::Loop), n(RowKind::Chain), n(RowKind::Edge));
+    let mut parts = Vec::new();
+    if loops != "0" {
+        parts.push(tr!("ui.cam_op_count_loops", count = &loops).to_string());
+    }
+    if chains != "0" {
+        parts.push(tr!("ui.cam_op_count_chains", count = &chains).to_string());
+    }
+    if edges != "0" {
+        parts.push(tr!("ui.cam_op_edges_picked", count = &edges).to_string());
+    }
+    if parts.is_empty() { tr!("ui.cam_op_edges_picked", count = "0").to_string() } else { parts.join(", ") }
+}
+
+/// What one pick row stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowKind {
+    Loop,
+    Chain,
+    Edge,
+    Hole,
+    Face,
+    Missing,
+}
+
+/// Edges whose heights differ by no more than this (mm) are at one Z in the pick list's words.
+const Z_SAME: f64 = 1e-6;
 
 /// Build the pick rows again when the model or the picks changed.
 pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
@@ -3070,6 +3364,44 @@ pub(crate) fn refresh_shown(app: &SolveApp, form: &mut OperationForm) {
     if !fresh {
         form.shown = Shown { rows: pick_rows(app, &st, form, edges), built_from: Some((st, form.geometry.clone(), form.diameters.clone(), edges)) };
         form.hover_row = None;
+        if matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer) && edges && !form.open_chain_set {
+            let open = open_picks(&form.shown.rows);
+            set_open_chain(form, open);
+        }
+    }
+}
+
+/// Whether a contour's picks leave open ends: a chain of edges that doesn't close, or an edge
+/// picked alone. One click takes a whole loop or chain, so a lone edge was picked as one on
+/// purpose and only it is cut (Fusion comparison part 7, 2026-12-22: one edge at each end of a
+/// block; it used to mean its whole loop).
+pub(crate) fn open_picks(rows: &[PickRow]) -> bool {
+    rows.iter().any(|r| matches!(r.kind, RowKind::Chain | RowKind::Edge))
+}
+
+/// Ticks or unticks Open chain, keeping the closed-chain side the person had and putting it back
+/// when the box is unticked.
+pub(crate) fn set_open_chain(form: &mut OperationForm, open: bool) {
+    if open == form.contour_open_chain {
+        return;
+    }
+    if open {
+        form.closed_side = Some(form.side);
+        // An open chain is cut on its air side or on the edge, never the metal side.
+        form.side = if form.side == 2 { 2 } else { 0 };
+    } else if let Some(side) = form.closed_side.take() {
+        form.side = side;
+    }
+    form.contour_open_chain = open;
+}
+
+/// The Open chain box of a contour or a chamfer; a tick by hand stays.
+fn open_chain_row(ui: &mut egui::Ui, form: &mut OperationForm) {
+    let mut open = form.contour_open_chain;
+    tip(ui, tr!("ui.cam_op_tip_open_chain"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_open_chain"), &mut open));
+    if open != form.contour_open_chain {
+        set_open_chain(form, open);
+        form.open_chain_set = true;
     }
 }
 
@@ -3120,9 +3452,10 @@ pub(crate) fn refresh_bore_count(app: &SolveApp, form: &mut OperationForm) {
 /// The picks as rows: a whole loop of picked edges is one "Loop n (k edges)" row, a hole says its
 /// diameter, and no row shows a persistent name.
 fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &OperationForm, edges: bool) -> Vec<PickRow> {
-    use solidcraft_engine::cmd::manufacture_plane::edge_loop;
+    use solidcraft_engine::cmd::manufacture_plane::{edge_chain, edge_height, edge_loop, face_height};
     use solidcraft_engine::doc::naming;
     let doc = &app.session.doc;
+    let floors = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Floors;
     let bodies: Vec<String> = doc.manufacture.setup(&form.setup).map(|s| s.part_bodies.clone()).unwrap_or_default();
     let holes = form.pick_into == PickInto::Geometry && form.strategy.geometry() == Geometry::Holes;
     // Each body's names: its faces' (or edges') and, for holes, its edges' too (a drill's
@@ -3173,7 +3506,7 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
     };
     let mut used = vec![false; resolved.len()];
     let mut rows = Vec::new();
-    let (mut loops, mut singles) = (0, 0);
+    let (mut loops, mut chains, mut singles) = (0, 0, 0);
     for i in 0..resolved.len() {
         if used[i] {
             continue;
@@ -3181,10 +3514,17 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         used[i] = true;
         let Some((body, index, is_edge)) = &resolved[i] else {
             let name = parse_geometry_ref(&form.geometry[i]).1;
-            rows.push(PickRow { label: tr!("ui.cam_op_row_missing", name = name).to_string(), refs: vec![i], sels: Vec::new() });
+            rows.push(PickRow {
+                label: tr!("ui.cam_op_row_missing", name = name).to_string(),
+                refs: vec![i],
+                sels: Vec::new(),
+                kind: RowKind::Missing,
+            });
             continue;
         };
         let mut members = vec![i];
+        let mut chain = false;
+        let mut capped = false;
         // The pieces of one round face are one row, and light together.
         let pieces = if *is_edge || form.strategy.geometry() == Geometry::Floors { Vec::new() } else { whole_of(st, body, *index) };
         if pieces.len() > 1 {
@@ -3194,29 +3534,84 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
                 .collect();
         }
         if edges {
+            let found = |lp: &[usize]| -> Vec<usize> {
+                (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e, _)| b == body && lp.contains(e))).collect()
+            };
             let lp = edge_loop(st, &app.session, &form.setup, form.plane(), body, *index);
-            let found: Vec<usize> =
-                (0..resolved.len()).filter(|&j| resolved[j].as_ref().is_some_and(|(b, e, _)| b == body && lp.contains(e))).collect();
-            if lp.len() > 1 && found.len() == lp.len() {
-                members = found;
+            let in_loop = found(&lp);
+            if lp.len() > 1 && in_loop.len() == lp.len() {
+                members = in_loop;
+            } else {
+                let level = form.strategy != StrategyChoice::Trace;
+                let ch = edge_chain(st, &app.session, &form.setup, form.plane(), body, *index, level);
+                let in_chain = found(&ch.edges);
+                if ch.edges.len() > 1 && in_chain.len() == ch.edges.len() {
+                    members = in_chain;
+                    // A smooth chain that closes keeps the loop meaning and reads as a loop.
+                    chain = !ch.closed;
+                    capped = ch.capped;
+                }
             }
         }
         for &j in &members {
             used[j] = true;
         }
-        let label = if edges && members.len() > 1 {
+        // Where a level row is (selection plan, step 3): one height along the tool axis, read
+        // exactly, shown as Z in the operation's frame.
+        let z = if edges {
+            let heights: Vec<Option<[f64; 2]>> = members
+                .iter()
+                .filter_map(|&j| resolved[j].as_ref())
+                .map(|(b, e, _)| edge_height(st, &app.session, &form.setup, form.plane(), b, *e))
+                .collect();
+            match heights.first() {
+                Some(Some([lo, _])) if heights.iter().all(|h| h.is_some_and(|[a, b]| b - a <= Z_SAME && (a - lo).abs() <= Z_SAME)) => {
+                    Some(length_input::shown(doc, *lo))
+                }
+                _ => None,
+            }
+        } else if floors {
+            face_height(st, &app.session, &form.setup, form.plane(), body, *index).map(|h| length_input::shown(doc, h))
+        } else {
+            None
+        };
+        let count = members.len().to_string();
+        let (label, kind) = if chain {
+            chains += 1;
+            let n = chains.to_string();
+            let label = match &z {
+                Some(z) => tr!("ui.cam_op_row_chain_z", n = &n, count = &count, z = z).to_string(),
+                None => tr!("ui.cam_op_row_chain", n = &n, count = &count).to_string(),
+            };
+            (label, RowKind::Chain)
+        } else if edges && members.len() > 1 {
             loops += 1;
-            tr!("ui.cam_op_row_loop", n = &loops.to_string(), count = &members.len().to_string()).to_string()
+            let n = loops.to_string();
+            let label = match &z {
+                Some(z) => tr!("ui.cam_op_row_loop_z", n = &n, count = &count, z = z).to_string(),
+                None => tr!("ui.cam_op_row_loop", n = &n, count = &count).to_string(),
+            };
+            (label, RowKind::Loop)
         } else {
             singles += 1;
             let n = singles.to_string();
-            match form.diameters.iter().find(|(r, _)| *r == form.geometry[i]) {
-                _ if holes && *is_edge => tr!("ui.cam_op_row_hole_top", n = &n).to_string(),
-                Some((_, d)) if holes => tr!("ui.cam_op_row_hole_d", n = &n, diameter = &length_input::shown(doc, *d)).to_string(),
-                _ if holes => tr!("ui.cam_op_row_hole", n = &n).to_string(),
-                _ if edges => tr!("ui.cam_op_row_edge", n = &n).to_string(),
-                _ => tr!("ui.cam_op_row_face", n = &n).to_string(),
+            match (form.diameters.iter().find(|(r, _)| *r == form.geometry[i]), &z) {
+                _ if holes && *is_edge => (tr!("ui.cam_op_row_hole_top", n = &n).to_string(), RowKind::Hole),
+                (Some((_, d)), _) if holes => {
+                    (tr!("ui.cam_op_row_hole_d", n = &n, diameter = &length_input::shown(doc, *d)).to_string(), RowKind::Hole)
+                }
+                _ if holes => (tr!("ui.cam_op_row_hole", n = &n).to_string(), RowKind::Hole),
+                (_, Some(z)) if edges => (tr!("ui.cam_op_row_edge_z", n = &n, z = z).to_string(), RowKind::Edge),
+                _ if edges => (tr!("ui.cam_op_row_edge", n = &n).to_string(), RowKind::Edge),
+                (_, Some(z)) => (tr!("ui.cam_op_row_floor_z", n = &n, z = z).to_string(), RowKind::Face),
+                _ => (tr!("ui.cam_op_row_face", n = &n).to_string(), RowKind::Face),
             }
+        };
+        let label = if capped {
+            // A walk that hit the limit says so, so a cut-short chain is never taken for a whole one.
+            format!("{label} {}", tr!("ui.cam_op_row_capped", count = &solidcraft_engine::cmd::manufacture_plane::CHAIN_CAP.to_string()))
+        } else {
+            label
         };
         let label = if several { format!("{body}: {label}") } else { label };
         let sels = if pieces.len() > 1 {
@@ -3224,9 +3619,75 @@ fn pick_rows(app: &SolveApp, st: &solidcraft_engine::doc::ModelState, form: &Ope
         } else {
             members.iter().filter_map(|&j| resolved[j].as_ref().map(|(b, e, edge)| sel(b, *e, *edge))).collect()
         };
-        rows.push(PickRow { label, refs: members, sels });
+        rows.push(PickRow { label, refs: members, sels, kind });
     }
     rows
+}
+
+/// Work out what a click on the face or edge under the pointer would add ([`expand_click`]), once
+/// per hovered item, and keep it for [`highlighted`]: the whole loop a wall or an edge stands for
+/// is lit before the click. Nothing is lit for an item the list would not take.
+fn preview_hover(app: &SolveApp, form: &mut OperationForm, alone: bool) {
+    let item = match app.viewport.hover.as_ref() {
+        Some(crate::viewport::Hit::Face { body, index, point, .. }) => Some(Sel::Face { body: body.clone(), index: *index, point: *point }),
+        Some(crate::viewport::Hit::Edge { body, index, point, .. }) => Some(Sel::Edge { body: body.clone(), index: *index, point: *point }),
+        _ => None,
+    };
+    let picking = matches!(form.pick_into, PickInto::Geometry | PickInto::Boundary | PickInto::Group(_));
+    let (Some(item), Ok(st)) = (item.filter(|_| picking && form.kept_kind.is_none()), app.session.world_state()) else {
+        form.hover_pick = (String::new(), Vec::new());
+        form.hover_out = false;
+        return;
+    };
+    let (body, index, edge) = match &item {
+        Sel::Face { body, index, .. } => (body, *index, false),
+        Sel::Edge { body, index, .. } => (body, *index, true),
+        _ => return,
+    };
+    // The preview is what a click would pick: keyed on everything that click reads, the
+    // design's revision included (Verify Vera on the picking plan).
+    let key = format!(
+        "{:p}|{}|{}|{body}|{index}|{edge}|{:?}|{:?}|{:?}|{alone}|{}|{:?}|{:?}",
+        std::sync::Arc::as_ptr(&st),
+        app.session.revision,
+        form.setup,
+        form.strategy,
+        form.pick_into,
+        form.plane(),
+        form.single_edges,
+        form.geometry,
+        form.boundary_faces
+    );
+    if form.hover_pick.0 == key {
+        return;
+    }
+    let into_geometry = form.pick_into == PickInto::Geometry;
+    let want = if into_geometry { form.strategy.geometry() } else { Geometry::Surfaces };
+    let (sels, out) = if want == Geometry::None {
+        (Vec::new(), false)
+    } else {
+        let (items, _, _) = expand_click(&st, &app.session, form, &item, alone || form.single_edges);
+        let items = whole_faces(&st, form, &items, picking_into(form));
+        let at = Level { session: &app.session, state: &st, setup: &form.setup, plane: form.plane(), walls: form.strategy == StrategyChoice::Bore };
+        let refs = refs_from_selection(&at, &items, want).refs;
+        // A click on what is all picked already takes it out (take_picked): shown so.
+        let list = match form.pick_into {
+            PickInto::Boundary => Some(&form.boundary_faces),
+            PickInto::Group(i) => form.groups.get(i).map(|g| &g.faces),
+            _ => Some(&form.geometry),
+        };
+        let out = want != Geometry::Surface && !refs.is_empty() && list.is_some_and(|l| refs.iter().all(|r| l.contains(r)));
+        // Every piece of a round face lights, also where one piece stands for the whole of it.
+        let lit = items.into_iter().flat_map(|i| match i {
+            Sel::Face { body, index, point } if want != Geometry::Floors => {
+                whole_of(&st, &body, index).into_iter().map(|index| Sel::Face { body: body.clone(), index, point }).collect()
+            }
+            other => vec![other],
+        });
+        if refs.is_empty() { (Vec::new(), false) } else { (lit.collect(), out) }
+    };
+    form.hover_pick = (key, sels);
+    form.hover_out = out;
 }
 
 /// What an open operation form lights on the model: its picks, or only the row the pointer is on.
@@ -3236,7 +3697,11 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     };
     match f.hover_row.and_then(|r| f.shown.rows.get(r)) {
         Some(row) => row.sels.clone(),
-        None => f.shown.rows.iter().flat_map(|r| r.sels.iter().cloned()).collect(),
+        // Over something picked already, it goes unlit: the click would take it out.
+        None if f.hover_out => {
+            f.shown.rows.iter().flat_map(|r| r.sels.iter().cloned()).filter(|s| !f.hover_pick.1.iter().any(|h| same_pick(h, s))).collect()
+        }
+        None => f.shown.rows.iter().flat_map(|r| r.sels.iter().cloned()).chain(f.hover_pick.1.iter().cloned()).collect(),
     }
 }
 
@@ -3271,10 +3736,13 @@ pub(crate) fn face_colours(app: &SolveApp, setup: &str) -> Vec<([u8; 3], Vec<Sel
 fn take_picked(app: &mut SolveApp, form: &mut OperationForm, picked: Picked, want: Geometry) {
     let into_geometry = form.pick_into == PickInto::Geometry;
     if picked.refs.is_empty() {
-        form.note = Some(need_note(want));
+        form.note = Some(picked.why.unwrap_or_else(|| need_note(want)));
         return;
     }
-    form.note = (picked.skipped > 0).then(|| tr!("ui.cam_op_skipped", count = &picked.skipped.to_string()));
+    form.note = (picked.skipped > 0).then(|| match &picked.why {
+        Some(why) => format!("{} {why}", tr!("ui.cam_op_skipped", count = &picked.skipped.to_string())),
+        None => tr!("ui.cam_op_skipped", count = &picked.skipped.to_string()).to_string(),
+    });
     let list = match form.pick_into {
         PickInto::Boundary => &mut form.boundary_faces,
         PickInto::Group(i) => match form.groups.get_mut(i) {
@@ -3741,6 +4209,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         let whole = geometry != Geometry::Edges && !form.shown.rows.is_empty();
         let count = if whole { form.shown.rows.len() } else { form.geometry.len() }.to_string();
         let what = match geometry {
+            Geometry::Edges if !form.shown.rows.is_empty() => edge_counts(&form.shown.rows),
             Geometry::Edges => tr!("ui.cam_op_edges_picked", count = &count),
             Geometry::Floors => tr!("ui.cam_op_floors_picked", count = &count),
             Geometry::Surface if form.geometry.is_empty() => tr!("ui.cam_op_no_face").to_string(),
@@ -3767,7 +4236,10 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             tip(ui, tr!("ui.cam_op_tip_single_edges"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_single_edges"), &mut form.single_edges));
         }
         // Faces by colour (pick by colour, George 2026-12-07): for every face list.
-        let takes_faces = form.pick_into != PickInto::Geometry || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
+        // A contour's or 2D chamfer's colour takes the loops of its walls (selection plan, step 2).
+        let walls = geometry == Geometry::Edges && matches!(form.strategy, StrategyChoice::Contour | StrategyChoice::Chamfer);
+        let takes_faces =
+            form.pick_into != PickInto::Geometry || walls || matches!(geometry, Geometry::Floors | Geometry::Holes | Geometry::Surfaces);
         if takes_faces && !matches!(form.pick_into, PickInto::PlaneFace | PickInto::PlaneEdge | PickInto::Height(_)) {
             let colours = colours_of(app, form);
             if !colours.is_empty() {
@@ -3821,8 +4293,18 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
 
     match form.strategy {
         StrategyChoice::Contour => {
-            let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
-            tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            open_chain_row(ui, form);
+            if form.contour_open_chain {
+                // An open chain is cut on its air side or on the edge; the metal side would put the
+                // tool in the part (Verify Vera on #577), so it isn't offered.
+                let sides = [tr!("ui.cam_op_side_air"), tr!("ui.cam_op_side_on_edge")];
+                let mut at = usize::from(form.side == 2);
+                tip(ui, tr!("ui.cam_op_tip_side_open"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side_open", &mut at, &sides));
+                form.side = if at == 1 { 2 } else { 0 };
+            } else {
+                let sides = [tr!("ui.cam_op_side_outside"), tr!("ui.cam_op_side_inside"), tr!("ui.cam_op_side_on")];
+                tip(ui, tr!("ui.cam_op_tip_side"), |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_side"), "cam_op_side", &mut form.side, &sides));
+            }
             // Roughing and finishing passes (the shop's own habits survey, MD995101S match).
             tip(ui, tr!("ui.cam_op_tip_rough_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_rough_passes"), &mut form.rough_passes, ""));
             tip(ui, tr!("ui.cam_op_tip_finish_passes"), |ui| ui_kit::text_row(ui, tr!("ui.cam_op_finish_passes"), &mut form.finish_passes, ""));
@@ -3833,6 +4315,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             }
         }
         StrategyChoice::Chamfer => {
+            open_chain_row(ui, form);
             tip(ui, tr!("ui.cam_op_tip_chamfer_width"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_chamfer_width"), &mut form.chamfer_width));
             if let Some(off) = chamfer_angle_off(&app.session.doc, form) {
                 ui_kit::status_line(ui, &off, ui_kit::StatusTone::Warning);
@@ -3919,7 +4402,12 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Top) {
             press = p;
         }
-        tip(ui, tr!("ui.cam_op_tip_bottom"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
+        let help = if form.strategy == StrategyChoice::Bore { tr!("ui.cam_op_tip_bore_bottom") } else { tr!("ui.cam_op_tip_bottom") };
+        tip(ui, help, |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_bottom"), &mut form.bottom));
+        // Not while it may be the box being typed in.
+        if ui.memory(|m| m.focused().is_none()) {
+            form.own_bottoms_back();
+        }
         if let Some(p) = height_pick_row(ui, form.pick_into, HeightPick::Bottom) {
             press = p;
         }
