@@ -511,7 +511,7 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         OperationKind::MultiAxis(_) => return None,
     };
     match strategy {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
@@ -582,9 +582,20 @@ fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
     }
 }
 
+/// The most a facing pass may run past the stock, and the largest arc at its ends (mm).
+const MAX_FACE_END: f64 = 1000.0;
+
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
-        Strategy::Face { passes } => check_passes(passes),
+        Strategy::Face { passes, ends } => {
+            check_passes(passes)?;
+            if let Some(e) = ends
+                && ![e.extension, e.arc_radius].iter().all(|v| v.is_finite() && (0.0..=MAX_FACE_END).contains(v))
+            {
+                return Err(format!("`ends` must be 0 to {MAX_FACE_END} mm"));
+            }
+            Ok(())
+        }
         Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
             refs("edges", edges)?;
             check_passes(passes)?;
@@ -1524,7 +1535,7 @@ mod tests {
         let probing = op(probe(10.16, 1016.0, 5.08, "part::top"));
         assert!(check_operation_tool(&probing, &tool("probe")).is_ok());
         assert!(check_operation_tool(&probing, &tool("flat_end_mill")).is_err());
-        let facing = op(Strategy::Face { passes: passes() });
+        let facing = op(Strategy::Face { passes: passes(), ends: None });
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
     }

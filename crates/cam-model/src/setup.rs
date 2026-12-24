@@ -529,7 +529,7 @@ fn shift_strategy(strategy: &mut crate::Strategy, d: [f64; 3]) {
         }
     };
     match strategy {
-        S::Face { passes: p }
+        S::Face { passes: p, .. }
         | S::Contour2d { passes: p, .. }
         | S::Pocket2d { passes: p, .. }
         | S::Adaptive2d { passes: p, .. }

@@ -1813,7 +1813,7 @@ fn operation(id: &str, compensation: Compensation) -> Operation {
         plunge_feed: 250.0,
         coolant: Coolant::Flood,
         compensation,
-        kind: OperationKind::ThreeAxis(Strategy::Face { passes }),
+        kind: OperationKind::ThreeAxis(Strategy::Face { passes, ends: None }),
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),

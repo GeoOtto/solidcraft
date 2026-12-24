@@ -500,3 +500,35 @@ fn a_dovetail_flanks_strategy_round_trips_and_reads_its_defaults() {
     };
     assert_eq!((radial_stock, axial_stock, radial_passes, stepover, direction), (0.0, 0.0, 1, 0.0, CutDirection::Climb));
 }
+
+/// The cutter's diameter sets both ends of a facing pass (George, 2026-12-23): a 2 in face mill's
+/// edge runs .2 in past the stock on a .2 in arc.
+#[test]
+fn a_faces_ends_are_shares_of_the_cutter() {
+    use solidcraft_cam_model::FaceEnds;
+    const IN: f64 = 25.4;
+    for (d, extension, arc) in [(2.0, 1.2, 0.2), (0.75, 0.45, 0.075)] {
+        let ends = FaceEnds::for_tool(d * IN);
+        assert!((ends.extension - extension * IN).abs() < 1e-9 && (ends.arc_radius - arc * IN).abs() < 1e-9, "{ends:?}");
+    }
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(FaceEnds::for_tool(bad), FaceEnds { extension: 0.0, arc_radius: 0.0 });
+    }
+}
+
+/// Another tool on a facing with ends of its own keeps their shares of the diameter (Verify Vera).
+#[test]
+fn a_faces_own_ends_follow_the_diameter_when_the_tool_changes() {
+    use solidcraft_cam_model::FaceEnds;
+    const IN: f64 = 25.4;
+    let saved = FaceEnds { extension: 2.1 * IN, arc_radius: 0.6 * IN };
+    let bigger = saved.for_another_tool(3.0 * IN, 4.0 * IN);
+    assert!((bigger.extension - 2.8 * IN).abs() < 1e-9 && (bigger.arc_radius - 0.8 * IN).abs() < 1e-9, "{bigger:?}");
+    let back = bigger.for_another_tool(4.0 * IN, 3.0 * IN);
+    assert!((back.extension - saved.extension).abs() < 1e-9 && (back.arc_radius - saved.arc_radius).abs() < 1e-9, "{back:?}");
+    let (three, four) = (FaceEnds::for_tool(3.0 * IN).for_another_tool(3.0 * IN, 4.0 * IN), FaceEnds::for_tool(4.0 * IN));
+    assert!((three.extension - four.extension).abs() < 1e-9 && (three.arc_radius - four.arc_radius).abs() < 1e-9);
+    for (old, new) in [(0.0, 10.0), (10.0, f64::NAN), (f64::INFINITY, 10.0), (10.0, 10.0)] {
+        assert_eq!(saved.for_another_tool(old, new), saved, "{old} {new}");
+    }
+}

@@ -94,6 +94,8 @@ fn op(kind: OperationKind) -> Operation {
         compensation: Compensation::Computer,
         kind,
         suppressed: false,
+        fixture_avoid: None,
+        fixtures_ignored: Vec::new(),
         edits: Vec::new(),
         feeds_source: Default::default(),
         imported: None,
@@ -307,7 +309,10 @@ fn what_cannot_be_scribed_is_refused_by_name() {
     let part = plate();
     let curve = [line(1, [2.0, 10.0, 5.0], [18.0, 10.0, 5.0])];
     let run = |tool: &Tool, op: &Operation, curves: &[ScribeCurve]| generate(&K, &part, tool, op, curves, 5.0, Stop::NEVER).unwrap_err();
-    assert_eq!(run(&point(), &op(OperationKind::ThreeAxis(Strategy::Face { passes: passes() })), &curve), ScribeError::NotScribe("op1".into()));
+    assert_eq!(
+        run(&point(), &op(OperationKind::ThreeAxis(Strategy::Face { passes: passes(), ends: None })), &curve),
+        ScribeError::NotScribe("op1".into())
+    );
     assert!(matches!(run(&tool(ToolKind::SpotDrill, 6.0, None), &scribe(DEPTH), &curve), ScribeError::Tool { .. }));
     assert!(matches!(run(&tool(ToolKind::Tap, 6.0, None), &scribe(DEPTH), &curve), ScribeError::Tool { .. }));
     // A tip flat or pilot the record does not give: refused, never taken as a sharp point.
