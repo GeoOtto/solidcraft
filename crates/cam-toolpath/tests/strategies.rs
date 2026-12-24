@@ -5297,7 +5297,7 @@ fn a_set_feed_height_cuts_nothing_and_says_why_until_the_strategies_are_built_fo
     let mut p = passes(0.0, -5.0, 5.0, 4.0);
     p.feed_height = Some(2.54);
     let s = Strategy::Pocket2d { faces: vec![], passes: p, rest: false };
-    assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).ends_with("is not built yet"));
+    assert!(not_made(generate(&K, &setup(), &op(s), &tool(), &geo)).starts_with("Nothing cut: this can't be made yet: a set feed height"));
 }
 
 #[test]
