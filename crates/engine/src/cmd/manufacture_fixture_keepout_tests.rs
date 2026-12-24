@@ -258,11 +258,13 @@ fn a_fixture_drawn_under_the_stock_as_a_guess_is_kept_clear_of_and_said() {
     let mut st = setup(stock(), bare, plain());
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
     assert_eq!(k.boxes.len(), 3, "still kept clear of");
-    assert_eq!(k.unchecked, [("vise".to_string(), PLACE_GUESSED.to_string())]);
+    assert_eq!(k.doubted, [("vise".to_string(), PLACE_GUESSED.to_string())]);
+    assert!(k.unchecked.is_empty(), "it was read: {:?}", k.unchecked);
+    assert_eq!(solidcraft_cam_toolpath::fixtures::Fixtures::unchecked(&k), k.doubted, "and the toolpath says it");
     // A typed place is no guess.
     st.workholding[0].at = Some(Frame { origin: [0.0, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
     let k = fixture_keepout(&st, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
-    assert!(k.unchecked.is_empty() && k.boxes.len() == 3, "{:?}", k.unchecked);
+    assert!(k.unchecked.is_empty() && k.doubted.is_empty() && k.boxes.len() == 3, "{k:?}");
 }
 
 /// The library numbers George's self-centering vises had until 2026-12-24: the seat on one jaw's
@@ -274,9 +276,9 @@ fn stock_standing_inside_a_jaw_is_said_and_the_vise_still_kept_clear_of() {
     let mut def = vise(&hash);
     def.slide = def.slide.map(|s| solidcraft_doc::manufacture::model::Slide { centering: true, ..s });
     let said = |def: &solidcraft_doc::manufacture::model::FixtureDef| {
-        let k = fixture_keepout(&setup(stock(), def.clone(), plain()), &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
-        assert_eq!(k.boxes.len(), 3);
-        k.unchecked
+        let k = fixture_keepout_doubting(&setup(stock(), def.clone(), plain()), &[], &[], (Some(dir.path()), None), &SAME_FRAME, &|| false);
+        assert!(k.boxes.len() == 3 && k.unchecked.is_empty(), "{k:?}");
+        k.doubted
     };
     // The seat is still at Y 0, the fixed jaw's face; the jaws are 50 apart in the model.
     let wrong = said(&def);
@@ -285,4 +287,42 @@ fn stock_standing_inside_a_jaw_is_said_and_the_vise_still_kept_clear_of() {
         seat.frame.origin[1] = 25.0;
     }
     assert!(said(&def).is_empty());
+}
+
+/// The same vise on a body drawn as the stock, on what an earlier setup leaves, and on a bar.
+#[test]
+fn a_jaw_in_a_stock_body_is_said_and_what_cant_be_told_is_not_claimed() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let mut wrong = vise(&hash);
+    wrong.slide = wrong.slide.map(|s| solidcraft_doc::manufacture::model::Slide { centering: true, ..s });
+    let mut right = wrong.clone();
+    if let Some(seat) = right.seat.as_mut() {
+        seat.frame.origin[1] = 25.0;
+    }
+    let around = ([0.0, 0.0, -30.0], [60.0, 50.0, 0.0]);
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let casting = [("Casting".to_string(), solidcraft_kernel::box_solid(v(around.0), v(around.1)).unwrap())];
+    let said = |stock: Stock, def: &solidcraft_doc::manufacture::model::FixtureDef, bodies: &[(String, Body)]| {
+        let st = setup(stock, def.clone(), plain());
+        let k = fixture_keepout_doubting(&st, &[], bodies, (Some(dir.path()), Some(around)), &SAME_FRAME, &|| false);
+        assert!(k.boxes.len() == 3 && k.unchecked.is_empty(), "{k:?}");
+        k.doubted.into_iter().map(|(_, why)| why).collect::<Vec<_>>()
+    };
+    let body = || Stock::Body { body: "Casting".into(), also: Vec::new() };
+    let sure = said(body(), &wrong, &casting);
+    assert!(matches!(&sure[..], [why] if why.starts_with("the stock stands inside its ")), "{sure:?}");
+    assert!(said(body(), &right, &casting).is_empty());
+    let unsure = |why: &[String]| matches!(why, [w] if w.starts_with("could not check whether the stock stands inside its "));
+    // The body can't be read, or only the box around the stock is known.
+    let earlier: Stock = serde_json::from_value(serde_json::json!({"kind": "from_setup", "setup": "S0"})).unwrap();
+    let bar = || Stock::Cylinder { center: [30.0, 25.0, 0.0], radius: 25.0, z_min: -30.0, z_max: 0.0 };
+    for stock in [body(), earlier.clone(), bar()] {
+        let why = said(stock, &wrong, &[]);
+        assert!(unsure(&why), "{why:?}");
+    }
+    for stock in [body(), earlier, bar()] {
+        let why = said(stock, &right, &[]);
+        assert!(why.is_empty(), "clear of the box is clear: {why:?}");
+    }
 }

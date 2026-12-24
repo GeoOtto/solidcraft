@@ -711,39 +711,76 @@ pub fn part_in_workholding(
 /// the faces of a real vise and a dovetail are off where they touch.
 const STOCK_IN_FIXTURE_DEPTH: f64 = 0.25;
 
-/// What [`stock_inside`] found: each fixture with the body its stock stands in.
-type Inside = Arc<Vec<(String, String)>>;
-/// The answers of [`stock_inside`] kept, by the setup's workholding and stock. Newest last.
-static INSIDE: Mutex<Vec<(String, Inside)>> = Mutex::new(Vec::new());
+/// What [`stock_inside`] found about one fixture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StockIn {
+    /// The stock stands in this body of it.
+    Body(String),
+    /// It could not be found out for this body, so nothing is claimed.
+    Unknown(String),
+}
 
-/// The fixtures whose metal the box stock stands in, each with the first such body: a vise whose
-/// numbers in the library are wrong (a self-centering one with its seat on a jaw, 2026-12-24), or
-/// one placed there. Soft jaws cut to the part are left out, as their blanks are in it. An exact
-/// boolean, asked once per setup as it stands. A body the kernel can't compare says nothing: what
-/// keeps clear of the fixture is not decided here.
-pub(crate) fn stock_inside(setup: &Setup, solids: &FixtureSolids, cancel: &dyn Fn() -> bool) -> Inside {
+/// Each fixture the stock stands in, or may.
+type Inside = Arc<Vec<(String, StockIn)>>;
+/// One answer of [`stock_inside`] kept, with what it was found from.
+struct KeptInside {
+    key: String,
+    stock: Vec<Body>,
+    found: Inside,
+}
+/// The answers kept, newest last.
+static INSIDE: Mutex<Vec<KeptInside>> = Mutex::new(Vec::new());
+
+/// The fixtures whose metal the stock stands in, each with the first such body: a vise whose
+/// numbers in the library are wrong (a self-centering one with its seat on a jaw, 2026-12-24), one
+/// placed there, or one joined into a casting. Soft jaws cut to the part are left out, as their
+/// blanks are in it. `bodies` are the design's bodies the stock is made of ([`Stock::Body`]), in
+/// the design's frame.
+///
+/// An exact boolean, only for a fixture body whose box reaches into the stock's, and kept until the
+/// workholding, the stock or a model changes. Bar, tube and what an earlier setup leaves are known
+/// by the box around them (`stock_box`) alone: clear of that is clear, else it is
+/// [`StockIn::Unknown`], as is a body the kernel can't compare.
+pub(crate) fn stock_inside(
+    setup: &Setup,
+    solids: &FixtureSolids,
+    bodies: &[(String, Body)],
+    stock_box: Option<StockBox>,
+    cancel: &dyn Fn() -> bool,
+) -> Inside {
     let checked = solids.solids.iter().map(|s| (&s.fixture, &s.body)).collect::<Vec<_>>();
-    let key = sha256_hex(&serde_json::to_vec(&(&setup.workholding, &setup.stock, checked)).unwrap_or_default());
-    if let Some(kept) = INSIDE.lock().ok().and_then(|k| k.iter().find(|(at, _)| *at == key).map(|(_, found)| found.clone())) {
+    let key = sha256_hex(&serde_json::to_vec(&(&setup.workholding, &setup.stock, &setup.wcs, checked, stock_box)).unwrap_or_default());
+    let same = |k: &KeptInside| k.key == key && k.stock.len() == bodies.len() && k.stock.iter().zip(bodies).all(|(a, (_, b))| a.same_shape(b));
+    if let Some(kept) = INSIDE.lock().ok().and_then(|k| k.iter().find(|k| same(k)).map(|k| k.found.clone())) {
         return kept;
     }
-    let Ok(Some(stock)) = box_stock_solid(&setup.stock) else { return Inside::default() };
+    let (stock, exact) = stock_metal(setup, bodies, stock_box);
     let cut = |id: &str| setup.workholding.iter().any(|u| u.use_id() == id && u.config.cut.is_some());
-    let mut found: Vec<(String, String)> = Vec::new();
+    let mut found: Vec<(String, StockIn)> = Vec::new();
     for s in &solids.solids {
         if cancel() {
             return Inside::default();
         }
-        if cut(&s.fixture) || found.iter().any(|(f, _)| *f == s.fixture) {
+        let known = found.iter().position(|(f, _)| *f == s.fixture);
+        if cut(&s.fixture) || known.is_some_and(|i| matches!(found[i].1, StockIn::Body(_))) {
             continue;
         }
-        if metal_in(&stock, &s.solid).is_some_and(|deep| deep > STOCK_IN_FIXTURE_DEPTH) {
-            found.push((s.fixture.clone(), s.body.clone()));
+        let deep = stock.iter().map(|b| metal_in(b, &s.solid, exact)).try_fold(0.0_f64, |most, d| d.map(|d| most.max(d)));
+        let what = match deep {
+            Some(d) if d <= STOCK_IN_FIXTURE_DEPTH => continue,
+            Some(_) if exact => StockIn::Body(s.body.clone()),
+            _ => StockIn::Unknown(s.body.clone()),
+        };
+        // What is sure takes the place of what is not.
+        match known {
+            Some(i) if matches!(what, StockIn::Body(_)) => found[i].1 = what,
+            Some(_) => {}
+            None => found.push((s.fixture.clone(), what)),
         }
     }
     let found = Inside::new(found);
     if let Ok(mut kept) = INSIDE.lock() {
-        kept.push((key, found.clone()));
+        kept.push(KeptInside { key, stock: bodies.iter().map(|(_, b)| b.clone()).collect(), found: found.clone() });
         if kept.len() > MODELS_KEPT {
             kept.remove(0);
         }
@@ -751,20 +788,54 @@ pub(crate) fn stock_inside(setup: &Setup, solids: &FixtureSolids, cancel: &dyn F
     found
 }
 
-/// How deep `metal` stands in `stock` on average, mm: what they have in common over the two longest
-/// sides of its box. `None` when they have nothing in common, or can't be compared.
-fn metal_in(stock: &Body, metal: &Body) -> Option<f64> {
-    let (a, b) = (stock.exact_bounds().ok()?, metal.exact_bounds().ok()?);
-    let apart = |lo: f64, hi: f64, lo2: f64, hi2: f64| hi.min(hi2) - lo.max(lo2) <= STOCK_IN_FIXTURE_DEPTH;
-    if apart(a.min.x, a.max.x, b.min.x, b.max.x) || apart(a.min.y, a.max.y, b.min.y, b.max.y) || apart(a.min.z, a.max.z, b.min.z, b.max.z) {
-        return None;
+/// The stock as solids in the setup's WCS, and whether they are the stock itself; else one box
+/// that holds all of it. Empty when nothing is known of it, which the setup says elsewhere.
+fn stock_metal(setup: &Setup, bodies: &[(String, Body)], stock_box: Option<StockBox>) -> (Vec<Body>, bool) {
+    if let Ok(Some(stock)) = box_stock_solid(&setup.stock) {
+        return (vec![stock], true);
     }
-    let common = solidcraft_kernel::boolean(stock, metal, BoolOp::Intersect).ok()??;
+    if matches!(setup.stock, Stock::Body { .. }) {
+        let to_wcs = design_to_wcs(&setup.wcs);
+        let mine: Option<Vec<Body>> = setup
+            .stock
+            .bodies()
+            .iter()
+            .map(|name| bodies.iter().find(|(n, _)| n == name).and_then(|(_, b)| solidcraft_kernel::transform_matrix(b, to_wcs).ok()))
+            .collect();
+        if let Some(mine) = mine.filter(|m| !m.is_empty()) {
+            return (mine, true);
+        }
+    }
+    let around = match &setup.stock {
+        Stock::Cylinder { center, radius: r, z_min, z_max } | Stock::Tube { center, outer_radius: r, z_min, z_max, .. } => {
+            Some(([center[0] - r, center[1] - r, *z_min], [center[0] + r, center[1] + r, *z_max]))
+        }
+        _ => stock_box,
+    };
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    (around.and_then(|(min, max)| solidcraft_kernel::box_solid(v(min), v(max)).ok()).into_iter().collect(), false)
+}
+
+/// How deep `metal` stands in `stock` on average, mm: what they have in common over the two longest
+/// sides of its box, or, when `stock` is only the box around the stock, how far their boxes reach
+/// into each other. `None` when they can't be compared.
+fn metal_in(stock: &Body, metal: &Body, exact: bool) -> Option<f64> {
+    let (a, b) = (stock.exact_bounds().ok()?, metal.exact_bounds().ok()?);
+    let reach = |lo: f64, hi: f64, lo2: f64, hi2: f64| hi.min(hi2) - lo.max(lo2);
+    let deep = reach(a.min.x, a.max.x, b.min.x, b.max.x)
+        .min(reach(a.min.y, a.max.y, b.min.y, b.max.y))
+        .min(reach(a.min.z, a.max.z, b.min.z, b.max.z));
+    if deep <= STOCK_IN_FIXTURE_DEPTH {
+        return Some(0.0);
+    }
+    let Some(common) = solidcraft_kernel::boolean(stock, metal, BoolOp::Intersect).ok()? else { return Some(0.0) };
+    if !exact {
+        return Some(deep);
+    }
     let c = common.exact_bounds().ok()?;
     let mut sides = [c.max.x - c.min.x, c.max.y - c.min.y, c.max.z - c.min.z];
     sides.sort_by(f64::total_cmp);
-    let volume = common.volume_at(0.0)?;
-    (sides[1] > 0.0).then(|| volume / (sides[1] * sides[2]))
+    (sides[1] > 0.0).then_some(common.volume_at(0.0)? / (sides[1] * sides[2]))
 }
 
 /// A box stock as an exact solid in the WCS. A dovetail blank's bottom `height` narrows to the

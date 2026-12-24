@@ -29,7 +29,7 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_files::{Stamps, model_paths};
-use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex, stock_inside};
+use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex, stock_inside, StockIn};
 use super::manufacture_soft_jaws::{Held, pockets};
 
 /// Why a fixture kept clear of is still named on every toolpath: where it stands is a guess.
@@ -37,7 +37,11 @@ pub(crate) const PLACE_GUESSED: &str = "nothing on it holds the stock yet, so wh
 
 /// Why a fixture kept clear of is still named: the stock stands in its body `body`, so where one of
 /// them stands is wrong.
-fn stock_in(body: &str) -> String {
+fn stock_in(how: &StockIn) -> String {
+    let body = match how {
+        StockIn::Body(body) => body,
+        StockIn::Unknown(body) => return format!("could not check whether the stock stands inside its {body}"),
+    };
     format!("the stock stands inside its {body}, so where it is drawn is wrong: check its place in the setup and its numbers in the fixture library")
 }
 
@@ -55,6 +59,8 @@ pub struct FixtureKeepout {
     pub boxes: Vec<KeepoutBox>,
     /// Fixtures not read, each with why.
     pub unchecked: Vec<(String, String)>,
+    /// Fixtures kept clear of like any other, but maybe not where they are drawn, each with why.
+    pub doubted: Vec<(String, String)>,
     /// Whether the setup models any fixture at all (library workholding or design fixture
     /// bodies). `false` is "nothing modelled", never "clear": the real vise is not drawn, so a
     /// strategy must not take the room beside the stock as free (Verify Vera).
@@ -110,7 +116,7 @@ impl JawPocket {
 
 impl Default for FixtureKeepout {
     fn default() -> Self {
-        Self { boxes: Vec::new(), unchecked: Vec::new(), modelled: false, avoid: FixtureAvoid::DEFAULT, ignored: None, pockets: Vec::new() }
+        Self { boxes: Vec::new(), unchecked: Vec::new(), doubted: Vec::new(), modelled: false, avoid: FixtureAvoid::DEFAULT, ignored: None, pockets: Vec::new() }
     }
 }
 
@@ -171,7 +177,21 @@ pub fn fixture_keepout(
     wcs_to_frame: &[[f64; 4]; 4],
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
-    fixture_keepout_as_cut(setup, design, folder, stock_box, wcs_to_frame, None, cancel)
+    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, None, None, cancel)
+}
+
+/// [`fixture_keepout`] for making a toolpath: also says in [`FixtureKeepout::doubted`] where the
+/// stock stands inside a fixture. `stock` are the design's bodies the stock is made of, in design
+/// coordinates (none for a box, bar or earlier setup's stock).
+pub(crate) fn fixture_keepout_doubting(
+    setup: &Setup,
+    design: &[(String, Body)],
+    stock: &[(String, Body)],
+    (folder, stock_box): (Option<&Path>, Option<StockBox>),
+    wcs_to_frame: &[[f64; 4]; 4],
+    cancel: &dyn Fn() -> bool,
+) -> FixtureKeepout {
+    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, None, Some(stock), cancel)
 }
 
 /// [`fixture_keepout`] with the soft jaws as they are cut to `held` (what the setup's jaws hold),
@@ -186,15 +206,30 @@ pub fn fixture_keepout_as_cut(
     held: Option<&Held>,
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
+    keepout_of(setup, design, (folder, stock_box), wcs_to_frame, held, None, cancel)
+}
+
+fn keepout_of(
+    setup: &Setup,
+    design: &[(String, Body)],
+    (folder, stock_box): (Option<&Path>, Option<StockBox>),
+    wcs_to_frame: &[[f64; 4]; 4],
+    held: Option<&Held>,
+    stock: Option<&[(String, Body)]>,
+    cancel: &dyn Fn() -> bool,
+) -> FixtureKeepout {
     let mut out = FixtureKeepout { modelled: !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty(), ..FixtureKeepout::default() };
     match fixture_solids(setup, folder, stock_box, cancel) {
         Ok(solids) => {
             out.unchecked.extend(solids.unchecked.iter().map(|u| (u.fixture.clone(), u.reason.clone())));
-            out.unchecked.extend(solids.findings.iter().filter_map(|f| match f {
+            out.doubted.extend(solids.findings.iter().filter_map(|f| match f {
                 SetupFinding::PlaceGuessed { fixture } => Some((fixture.clone(), PLACE_GUESSED.to_string())),
                 _ => None,
             }));
-            out.unchecked.extend(stock_inside(setup, &solids, cancel).iter().map(|(fixture, body)| (fixture.clone(), stock_in(body))));
+            if let Some(bodies) = stock {
+                let inside = stock_inside(setup, &solids, bodies, stock_box, cancel);
+                out.doubted.extend(inside.iter().map(|(fixture, how)| (fixture.clone(), stock_in(how))));
+            }
             let mut failed: Vec<String> = Vec::new();
             let upright = wcs_to_frame[2][0].abs() < 1e-9 && wcs_to_frame[2][1].abs() < 1e-9 && wcs_to_frame[2][2] > 0.0;
             let pockets = held.filter(|_| upright).map(|h| pockets(&solids, setup, h, cancel)).unwrap_or_default();
@@ -298,6 +333,7 @@ impl FixtureKeepout {
             let out = self.ignored.get_or_insert_with(|| Box::new(FixtureKeepout { modelled: true, avoid, ..FixtureKeepout::default() }));
             out.boxes.extend(self.boxes.extract_if(.., |b| &b.fixture == name));
             out.unchecked.extend(self.unchecked.extract_if(.., |(n, _)| n == name));
+            out.doubted.extend(self.doubted.extract_if(.., |(n, _)| n == name));
         }
         (self, notes)
     }
@@ -350,7 +386,7 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
     }
 
     fn unchecked(&self) -> Vec<(String, String)> {
-        self.unchecked.clone()
+        self.unchecked.iter().chain(&self.doubted).cloned().collect()
     }
 
     fn names(&self) -> Vec<String> {
