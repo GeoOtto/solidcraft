@@ -2014,7 +2014,7 @@ fn a_retract_straight_up_out_of_its_own_cut_checks_only_the_column_above_the_too
     // 60 tall): the column 40..60 is in it, 20 deep. The tool has no holder, so it is its shank.
     let r = cut_then(vec![rapid([50.0, 20.0, 80.0])], 60.0);
     let e = r.first(|k| matches!(k, EventKind::RapidIntoStock { .. })).unwrap();
-    assert_eq!((e.move_index, e.kind.clone(), e.within_erosion), (3, EventKind::RapidIntoStock { part: ToolPart::Shank }, false));
+    assert_eq!((e.move_index, e.kind, e.within_erosion), (3, EventKind::RapidIntoStock { part: ToolPart::Shank }, false));
     assert!(near(e.depth, 20.0, 1e-9), "{}", e.depth);
     // 3. A retract after a rapid is checked whole: the first climb (out of the cut) is clear, the
     // second (after a rapid) meets the skin.
