@@ -4257,7 +4257,15 @@ fn a_hit_within_the_erosion_is_a_cuts_skin_only_where_a_cut_has_been() {
     let erode = crate::sim::Erosion::round(0.6);
     let run = |moves: Vec<Move>, origin: Option<&DexelStock>| {
         let mut stock = first.clone();
-        crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, origin.map(|stock| crate::stock::First { stock, padded: 0.0 })).unwrap()
+        crate::sim::simulate_eroded_from(
+            &path(moves),
+            &flat(10.0),
+            &mut stock,
+            &SimOptions::default(),
+            erode,
+            origin.map(|stock| crate::stock::First { stock, padded: 0.0 }),
+        )
+        .unwrap()
     };
     let rapid_hits = |r: &SimReport| -> Vec<(usize, bool, bool)> {
         r.events
@@ -5274,7 +5282,15 @@ fn a_faced_top_is_no_cut_skin_ten_millimetres_down() {
     // Back down onto the faced top is no hit but the skin at most.
     moves.push(rapid([50.0, 20.0, 19.0]));
     let mut stock = first.clone();
-    let r = crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(crate::stock::First { stock: &first, padded: 0.0 })).unwrap();
+    let r = crate::sim::simulate_eroded_from(
+        &path(moves),
+        &flat(10.0),
+        &mut stock,
+        &SimOptions::default(),
+        erode,
+        Some(crate::stock::First { stock: &first, padded: 0.0 }),
+    )
+    .unwrap();
     let hit = r.events.iter().find(|e| e.move_index == down).unwrap_or_else(|| panic!("{:?}", r.events));
     assert!(hit.within_erosion && !hit.in_cut_skin, "{hit:?}");
     assert!(r.events.iter().filter(|e| e.move_index == down + 2).all(|e| e.in_cut_skin), "{:?}", r.events);
@@ -5296,7 +5312,17 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
     let run = |cores: usize| {
         let mut stock = first.clone();
         let erode = crate::sim::Erosion::round(0.7072);
-        with_threads(cores, || crate::sim::simulate_eroded_from(&t, &flat(10.0), &mut stock, &SimOptions::default(), erode, Some(crate::stock::First { stock: &first, padded: 0.0 }))).unwrap()
+        with_threads(cores, || {
+            crate::sim::simulate_eroded_from(
+                &t,
+                &flat(10.0),
+                &mut stock,
+                &SimOptions::default(),
+                erode,
+                Some(crate::stock::First { stock: &first, padded: 0.0 }),
+            )
+        })
+        .unwrap()
     };
     let one = run(1);
     assert!(one.truncated && one.events.len() == 1000, "{} events", one.events.len());
