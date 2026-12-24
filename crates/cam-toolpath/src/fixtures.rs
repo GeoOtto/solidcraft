@@ -324,7 +324,7 @@ fn clear_height(fixtures: &dyn Fixtures) -> Option<f64> {
 
 /// The avoid distances of `fixtures`, each finite and at least zero (a bad value reads as the
 /// shop's default, never as no clearance).
-fn avoid_of(fixtures: &dyn Fixtures) -> FixtureAvoid {
+pub(crate) fn avoid_of(fixtures: &dyn Fixtures) -> FixtureAvoid {
     let a = fixtures.avoid();
     if a.is_valid() { a } else { FixtureAvoid::DEFAULT }
 }

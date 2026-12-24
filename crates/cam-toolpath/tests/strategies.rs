@@ -802,7 +802,15 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
     use solidcraft_cam_model::{CutDirection, ShownMove};
     use solidcraft_cam_toolpath::bore::BoreHole;
     let geo = Geometry {
-        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        bores: vec![BoreHole {
+            at: Vec2::new(30.0, 20.0),
+            diameter: 20.0,
+            start_diameter: None,
+            start_bottom: None,
+            start_top: None,
+            floor: false,
+            full: true,
+        }],
         ..Default::default()
     };
     let s = Strategy::Bore {
@@ -810,6 +818,7 @@ fn a_bore_s_leads_are_shown_as_leads_and_its_helix_as_cutting() {
         internal: true,
         passes: passes(0.0, -10.0, 10.0, 2.0),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
@@ -2702,11 +2711,123 @@ fn engagement_of_a_slot_a_corner_and_air() {
 // ---- drill ---------------------------------------------------------------------------------
 
 #[test]
+fn a_drill_goes_its_point_length_and_the_break_through_deeper() {
+    // A 10 mm 135° drill: its point is 5 / tan(67.5°) = 2.0711 long. A 5 mm deep hole with tip
+    // through and 0.5 break through is drilled 7.5711 deep; a tap ignores the tip (its depth is
+    // the thread's) but still takes the break through; a drill with no tip angle makes nothing
+    // and says why (go-through: never refused).
+    let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth: 5.0, diameter: None, open_depth: 0.0, standing: None }], ..Default::default() };
+    let mut t = tool();
+    t.kind = ToolKind::Drill;
+    t.diameter = 10.0;
+    t.tip_angle = Some(135f64.to_radians());
+    let depth = |cycle: DrillCycle, tip_through: bool, break_through: f64, t: &Tool| {
+        let s = Strategy::Drill { holes: vec![], cycle, chamfer: None, tip_through, break_through };
+        let made = generate(&K, &setup(), &op(s), t, &geo);
+        let cycle = made.as_ref().ok().and_then(|tp| {
+            tp.moves.iter().find_map(|m| match m.kind {
+                MoveKind::Cycle { depth, .. } => Some(depth),
+                _ => None,
+            })
+        });
+        cycle.ok_or_else(|| not_made(made))
+    };
+    let point = 5.0 / 67.5f64.to_radians().det_tan();
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    assert!((depth(drill, false, 0.0, &t).unwrap() - 5.0).abs() < 1e-9);
+    assert!((depth(drill, true, 0.5, &t).unwrap() - (5.0 + point + 0.5)).abs() < 1e-9);
+    assert!((depth(DrillCycle::Peck { peck: 2.0 }, true, 0.0, &t).unwrap() - (5.0 + point)).abs() < 1e-9);
+    assert!((depth(DrillCycle::Tap { rigid: true }, true, 0.5, &t).unwrap() - 5.5).abs() < 1e-9);
+    t.tip_angle = None;
+    assert!(depth(drill, true, 0.0, &t).unwrap_err().contains("tip angle"));
+    assert!((depth(drill, false, 0.5, &t).unwrap() - 5.5).abs() < 1e-9);
+    assert!(depth(drill, false, -0.5, &t).unwrap_err().contains("break through"));
+}
+
+#[test]
+fn drilling_deeper_names_a_blind_hole_and_a_cycle_through_into_nothing_modelled() {
+    // Stock bottom at -20. A 10 mm 135° drill.
+    let mut t = tool();
+    t.kind = ToolKind::Drill;
+    t.diameter = 10.0;
+    t.tip_angle = Some(135f64.to_radians());
+    let point = 5.0 / 67.5f64.to_radians().det_tan();
+    let run = |s: &Setup, cycle: DrillCycle, depth: f64, tip_through: bool, break_through: f64| {
+        let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth, diameter: None, open_depth: 0.0, standing: None }], ..Default::default() };
+        let st = Strategy::Drill { holes: vec![], cycle, chamfer: None, tip_through, break_through };
+        generate(&K, s, &op(st), &t, &geo).unwrap()
+    };
+    let drill = DrillCycle::Drill { dwell_s: 0.0 };
+    let note = |f: &Finding, words: &str| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains(words));
+    // Blind hole (floor -5 above the stock bottom), tip through: a note at the hole's floor, and
+    // the cycle still goes the point deeper.
+    let tp = run(&setup(), drill, 5.0, true, 0.0);
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "blind hole") && f.at == [10.0, 10.0, -5.0]), "{:?}", tp.findings);
+    assert!(tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { depth, .. } if (depth - (5.0 + point)).abs() < 1e-9)));
+    // A break through alone on a blind hole goes deeper too: named the same (Ben).
+    let tp = run(&setup(), drill, 5.0, false, 0.5);
+    assert!(
+        matches!(tp.findings.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, lengths } if text.contains("past the floor of a blind hole") && lengths.len() == 1 && (lengths[0] - 0.5).abs() < 1e-9)),
+        "{:?}",
+        tp.findings
+    );
+    // A tap ignores tip through but takes the break through: named (Ben).
+    let tp = run(&setup(), DrillCycle::Tap { rigid: true }, 5.0, true, 0.5);
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "blind hole")), "{:?}", tp.findings);
+    // A tap with tip through only goes no deeper: nothing to say.
+    assert!(run(&setup(), DrillCycle::Tap { rigid: true }, 5.0, true, 0.0).findings.is_empty());
+    // Through hole, nothing under the stock modelled: a note at the cycle's bottom.
+    let tp = run(&setup(), drill, 20.0, true, 0.5);
+    let bottom = -20.0 - point - 0.5;
+    assert!(matches!(tp.findings.as_slice(), [f] if note(f, "nothing under the part") && (f.at[2] - bottom).abs() < 1e-9), "{:?}", tp.findings);
+    // The same with a fixture body in the setup: what is under the part is modelled.
+    let mut s = setup();
+    s.fixture_bodies = vec!["vise".into()];
+    assert!(run(&s, drill, 20.0, true, 0.5).findings.is_empty());
+    // Nothing deeper: no findings.
+    assert!(run(&setup(), drill, 20.0, false, 0.0).findings.is_empty());
+    // A flat-bottom (180°) drill has no point: tip through adds nothing and is allowed (Ben).
+    t.tip_angle = Some(PI);
+    let geo = Geometry { holes: vec![Hole { at: v(10.0, 10.0), top: 0.0, depth: 5.0, diameter: None, open_depth: 0.0, standing: None }], ..Default::default() };
+    let st = Strategy::Drill { holes: vec![], cycle: drill, chamfer: None, tip_through: true, break_through: 0.0 };
+    let tp = generate(&K, &setup(), &op(st), &t, &geo).unwrap();
+    assert!(tp.findings.is_empty() && tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { depth, .. } if (depth - 5.0).abs() < 1e-9)));
+}
+
+/// A hole that runs on into air below (a countersink or counterbore from the other side) is
+/// drilled past its floor without the blind-hole note while the extra depth stays in that air;
+/// deeper than the air, the note says how deep the opening is (Verify Vera, 2026-12-21, after
+/// Paul's 2-10865 check). The numbers ride in `lengths`, filled where the note is read.
+#[test]
+fn a_deeper_cycle_into_an_opening_below_is_noted_only_past_the_opening() {
+    let hole = |open_depth: f64| Hole { at: v(0.0, 0.0), top: 0.0, depth: 10.0, diameter: Some(6.0), open_depth, standing: None };
+    let inch = |mm: f64| format!("{:.4}\"", mm / 25.4);
+    // Blind: noted.
+    let found = drill::through_findings(&[hole(0.0)], 1.8, -20.0, true);
+    let [Finding { at, kind: FindingKind::Note { text, lengths } }] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!(*at, [0.0, 0.0, -10.0]);
+    assert_eq!(solidcraft_cam_model::note_text(text, lengths, inch), "Drilled 0.0709\" past the floor of a blind hole");
+    // A countersink from below 3 deep: the 1.8 extra stays in air, nothing said.
+    assert!(drill::through_findings(&[hole(3.0)], 1.8, -20.0, true).is_empty());
+    // Only 1 of air: the extra runs 0.8 into the part beyond it.
+    let found = drill::through_findings(&[hole(1.0)], 1.8, -20.0, true);
+    let [Finding { kind: FindingKind::Note { text, lengths }, .. }] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!(
+        solidcraft_cam_model::note_text(text, lengths, inch),
+        "Drilled 0.0709\" past the floor; the opening below is only 0.0394\" deep"
+    );
+    // Open below and drilled out through the stock's bottom with nothing modelled under it: still said.
+    let low = Hole { top: -15.0, depth: 4.0, ..hole(10.0) };
+    let found = drill::through_findings(&[low], 3.0, -20.0, false);
+    assert!(matches!(found.as_slice(), [f] if matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("through the bottom of the stock"))), "{found:?}");
+}
+
+#[test]
 fn holes_are_drilled_nearest_first_with_one_cycle_each() {
     let holes = [
-        Hole { at: v(0.0, 0.0), top: 0.0, depth: 10.0, diameter: None },
-        Hole { at: v(100.0, 0.0), top: 0.0, depth: 10.0, diameter: None },
-        Hole { at: v(10.0, 0.0), top: -5.0, depth: 8.0, diameter: None },
+        Hole { at: v(0.0, 0.0), top: 0.0, depth: 10.0, diameter: None, open_depth: 0.0, standing: None },
+        Hole { at: v(100.0, 0.0), top: 0.0, depth: 10.0, diameter: None, open_depth: 0.0, standing: None },
+        Hole { at: v(10.0, 0.0), top: -5.0, depth: 8.0, diameter: None, open_depth: 0.0, standing: None },
     ];
     let moves = drill::drill(&holes, DrillCycle::Peck { peck: 2.0 }, 15.0, 2.5, 300.0).unwrap();
     let cycles: Vec<&Move> = moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).collect();
@@ -2723,15 +2844,15 @@ fn drilling_rapids_clear_the_stock_top_not_just_the_holes() {
     let geo = Geometry {
         regions: vec![],
         holes: vec![
-            Hole { at: v(10.0, 10.0), top: -30.0, depth: 5.0, diameter: None },
-            Hole { at: v(70.0, 10.0), top: -30.0, depth: 5.0, diameter: None },
+            Hole { at: v(10.0, 10.0), top: -30.0, depth: 5.0, diameter: None, open_depth: 0.0, standing: None },
+            Hole { at: v(70.0, 10.0), top: -30.0, depth: 5.0, diameter: None, open_depth: 0.0, standing: None },
         ],
         ..Default::default()
     };
     let mut s = setup();
     s.stock = Stock::Box { min: [0.0, 0.0, -40.0], max: [100.0, 50.0, 0.0], tenon: None };
     let tp =
-        generate(&K, &s, &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None }), &tool(), &geo).unwrap();
+        generate(&K, &s, &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 0.0 }), &tool(), &geo).unwrap();
     for m in tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid) {
         assert!(m.to[2] >= 0.0 + drill::DEFAULT_CLEARANCE_ABOVE - 1e-9, "{:?}", m.to);
     }
@@ -2801,9 +2922,9 @@ fn a_3_plus_2_operation_takes_its_stock_defaults_in_the_tilted_plane() {
     // Rows run along X past 0..50 and lie between Y 0 and 40 (a WCS outline would give 0..50 by 0..100).
     assert!(rows.iter().all(|m| (0.0..=40.0 + 5.0).contains(&m.to[1])), "{rows:?}");
     assert!(rows.iter().any(|m| m.to[0] > 50.0) && rows.iter().all(|m| m.to[0] < 50.0 + 5.0 + face::RUN_OUT + 1e-9));
-    let geo = Geometry { holes: vec![Hole { at: v(25.0, 20.0), top: 0.0, depth: 5.0, diameter: None }], ..Default::default() };
+    let geo = Geometry { holes: vec![Hole { at: v(25.0, 20.0), top: 0.0, depth: 5.0, diameter: None, open_depth: 0.0, standing: None }], ..Default::default() };
     let tp =
-        generate(&K, &s, &positional(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None }), &tool(), &geo)
+        generate(&K, &s, &positional(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 0.0 }), &tool(), &geo)
             .unwrap();
     let rapid_z: Vec<f64> = tp.moves.iter().filter(|m| m.kind == MoveKind::Rapid).map(|m| m.to[2]).collect();
     assert!(
@@ -2857,7 +2978,7 @@ fn hostile_params_never_panic() {
         let _ = chamfer::chamfer_geometry(x, x, x, x);
         let _ = adaptive::adaptive(&K, &r, c, &passes(0.0, -1.0, 1.0, 1.0), x, &feeds(), Stop::NEVER);
         let _ = adaptive::adaptive(&K, &r, Cutter { radius: x, centre_cutting: None }, &passes(0.0, -1.0, 1.0, 1.0), 0.3, &feeds(), Stop::NEVER);
-        let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x, diameter: None }], DrillCycle::Peck { peck: x }, x, x, x);
+        let _ = drill::drill(&[Hole { at: v(x, 0.0), top: x, depth: x, diameter: None, open_depth: 0.0, standing: None }], DrillCycle::Peck { peck: x }, x, x, x);
         let path = [Seg2::Line { a: v(x, 0.0), b: v(1.0, x) }];
         let _ = engagement::engagement_after(&K, &r, &[], &path, v(x, 1.0), x, v(x, 0.0));
         let _ = engagement::engagement_after(&K, &r, &r, &path, v(5.0, 5.0), 1.0, v(1.0, x));
@@ -5188,7 +5309,15 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
     use solidcraft_cam_model::CutDirection;
     use solidcraft_cam_toolpath::bore::BoreHole;
     let geo = Geometry {
-        bores: vec![BoreHole { at: Vec2::new(30.0, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true }],
+        bores: vec![BoreHole {
+            at: Vec2::new(30.0, 20.0),
+            diameter: 20.0,
+            start_diameter: None,
+            start_bottom: None,
+            start_top: None,
+            floor: false,
+            full: true,
+        }],
         ..Default::default()
     };
     let bore = |direction| Strategy::Bore {
@@ -5196,6 +5325,7 @@ fn generate_bores_a_picked_hole_and_cuts_nothing_both_ways_saying_why() {
         internal: true,
         passes: passes(0.0, -10.0, 10.0, 2.0),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction,
@@ -5484,13 +5614,13 @@ fn a_set_feed_height_cuts_nothing_and_says_why_until_the_strategies_are_built_fo
 fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
     let geo = Geometry {
         holes: vec![
-            Hole { at: v(20.0, 20.0), top: 0.0, depth: 10.0, diameter: None },
-            Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0, diameter: None },
+            Hole { at: v(20.0, 20.0), top: 0.0, depth: 10.0, diameter: None, open_depth: 0.0, standing: None },
+            Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0, diameter: None, open_depth: 0.0, standing: None },
         ],
         ..Default::default()
     };
     let fx = Boxes(vec![("strap clamp", [55.0, 15.0, 0.0], [65.0, 25.0, 30.0])], vec![]);
-    let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None };
+    let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 0.0 };
     let tp = generate_with(&K, &setup(), &op(s), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
     let cycles: Vec<[f64; 3]> = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).map(|m| m.to).collect();
     assert_eq!(cycles.len(), 1, "{cycles:?}");
@@ -5508,8 +5638,8 @@ fn a_hole_under_a_clamp_is_skipped_whole_and_the_others_are_drilled() {
     assert!(tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Rapid)).all(|m| m.to[2] >= top - 1e-9));
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
     // With every hole under it, the operation is still made: no moves, each hole named.
-    let geo_all = Geometry { holes: vec![Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0, diameter: None }], ..Default::default() };
-    let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None };
+    let geo_all = Geometry { holes: vec![Hole { at: v(60.0, 20.0), top: 0.0, depth: 10.0, diameter: None, open_depth: 0.0, standing: None }], ..Default::default() };
+    let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 0.0 };
     let none = generate_with(&K, &setup(), &op(s), &tool(), &geo_all, None, Some(&fx), Stop::NEVER).unwrap();
     assert!(!none.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. })));
     assert_eq!(none.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureBlocked { .. })).count(), 1);
@@ -5525,9 +5655,9 @@ fn a_thread_mill_orbit_is_checked_against_a_clamp_not_only_the_hole_axis() {
     let drilled = generate_with(
         &K,
         &setup(),
-        &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None }),
+        &op(Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 0.0 }),
         &tool(),
-        &Geometry { holes: vec![Hole { at: v(30.0, 30.0), top: 0.0, depth: 10.0, diameter: None }], ..Default::default() },
+        &Geometry { holes: vec![Hole { at: v(30.0, 30.0), top: 0.0, depth: 10.0, diameter: None, open_depth: 0.0, standing: None }], ..Default::default() },
         None,
         Some(&fx),
         Stop::NEVER,
@@ -5577,9 +5707,9 @@ fn a_drill_op_with_a_chamfer_plunges_each_hole_as_deep_as_the_chamfer_needs() {
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
-    let geo = Geometry { holes: vec![Hole { at: v(20.0, 20.0), top: 0.0, depth: 12.0, diameter: Some(6.0) }], ..Default::default() };
+    let geo = Geometry { holes: vec![Hole { at: v(20.0, 20.0), top: 0.0, depth: 12.0, diameter: Some(6.0), open_depth: 0.0, standing: None }], ..Default::default() };
     let run = |t: &Tool, c: HoleChamfer| {
-        let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c) };
+        let s = Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.2 }, chamfer: Some(c), tip_through: false, break_through: 0.0 };
         generate(&K, &setup(), &op(s), t, &geo).unwrap()
     };
     let depth = |tp: &Toolpath| {
@@ -5605,9 +5735,9 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     let mut t = tool();
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
-    let hole = |d: Option<f64>| Hole { at: v(20.0, 20.0), top: 0.0, depth: 12.0, diameter: d };
+    let hole = |d: Option<f64>| Hole { at: v(20.0, 20.0), top: 0.0, depth: 12.0, diameter: d, open_depth: 0.0, standing: None };
     let run = |holes: Vec<Hole>, c: HoleChamfer, cycle: DrillCycle| {
-        let s = Strategy::Drill { holes: vec![], cycle, chamfer: Some(c) };
+        let s = Strategy::Drill { holes: vec![], cycle, chamfer: Some(c), tip_through: false, break_through: 0.0 };
         generate(&K, &setup(), &op(s), &t, &Geometry { holes, ..Default::default() })
     };
     let dwell = DrillCycle::Drill { dwell_s: 0.0 };
@@ -5633,12 +5763,12 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     // A top no wider than the tool's flat: left out, named.
     let mut flat = t.clone();
     flat.tip_diameter = Some(8.0);
-    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::TopDiameter { diameter: 7.0 }) };
+    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::TopDiameter { diameter: 7.0 }), tip_through: false, break_through: 0.0 };
     let tp = generate(&K, &setup(), &op(s), &flat, &Geometry { holes: vec![hole(Some(6.0))], ..Default::default() }).unwrap();
     assert_eq!((cycles(&tp), notes(&tp)), (0, 1));
     // A flat wider than the hole (8 over a 6 mm hole) would cut a ledge in the top face round
     // it at any depth: that hole is left out and named, a wider hole beside it chamfered.
-    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::TopDiameter { diameter: 9.5 }) };
+    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::TopDiameter { diameter: 9.5 }), tip_through: false, break_through: 0.0 };
     let holes = vec![hole(Some(6.0)), Hole { at: v(40.0, 20.0), ..hole(Some(9.0)) }];
     let tp = generate(&K, &setup(), &op(s), &flat, &Geometry { holes, ..Default::default() }).unwrap();
     assert_eq!((cycles(&tp), notes(&tp)), (1, 1));
@@ -5647,7 +5777,7 @@ fn a_hole_chamfer_the_tool_cant_make_is_named_never_refused() {
     let mut mill = t.clone();
     mill.kind = ToolKind::FlatEndMill;
     mill.tip_angle = None;
-    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::Width { width: 0.5 }) };
+    let s = Strategy::Drill { holes: vec![], cycle: dwell, chamfer: Some(HoleChamfer::Width { width: 0.5 }), tip_through: false, break_through: 0.0 };
     let tp = generate(&K, &setup(), &op(s), &mill, &Geometry { holes: vec![hole(Some(6.0)), hole(Some(8.0))], ..Default::default() }).unwrap();
     assert_eq!((cycles(&tp), notes(&tp)), (0, 1));
 }
@@ -5659,7 +5789,15 @@ fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
     // within the tool's radius plus the clearance of the clamp: it is skipped whole and named.
     use solidcraft_cam_model::CutDirection;
     use solidcraft_cam_toolpath::bore::BoreHole;
-    let hole = |x: f64| BoreHole { at: Vec2::new(x, 20.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true };
+    let hole = |x: f64| BoreHole {
+        at: Vec2::new(x, 20.0),
+        diameter: 20.0,
+        start_diameter: None,
+        start_bottom: None,
+        start_top: None,
+        floor: false,
+        full: true,
+    };
     let geo = Geometry { bores: vec![hole(30.0), hole(80.0)], ..Default::default() };
     let clamp = ("clamp", [86.0, 0.0, -50.0], [100.0, 40.0, -2.0]);
     let fx = Boxes(vec![clamp], vec![]);
@@ -5668,6 +5806,7 @@ fn a_bore_by_a_clamp_is_left_out_and_named_and_the_other_hole_is_bored() {
         internal: true,
         passes: passes(0.0, -10.0, 10.0, 2.0),
         pitch: None,
+        radial_passes: None,
         finishing_passes: 1,
         spring_pass: false,
         direction: CutDirection::Climb,
@@ -5954,6 +6093,32 @@ fn adaptive_from_outside_keeps_a_wide_shank_off_the_stock_wall_when_deep() {
     assert!(off(*shallow) >= 5.0, "{shallow:?}");
 }
 
+/// The R plane sits over material still standing on the hole; the depth stays the hole's own.
+/// Inches, as millimetres: a hole 0.296 down in a counterbore not cut yet.
+#[test]
+fn a_drills_r_plane_clears_the_material_standing_over_the_hole() {
+    const IN: f64 = 25.4;
+    let hole =
+        |standing: Option<drill::Standing>| Hole { at: v(0.0, 0.0), top: -0.296 * IN, depth: 0.704 * IN, diameter: Some(0.266 * IN), open_depth: 0.0, standing };
+    let stands = |top: f64| Some(drill::Standing { top: top * IN, skin: 0.01 * IN });
+    let cycle = DrillCycle::Peck { peck: 2.0 };
+    let start = |h: Hole| {
+        let moves = drill::drill(&[h], cycle, 2.0 * IN, 0.1 * IN, 100.0).unwrap();
+        moves
+            .iter()
+            .find_map(|m| if let MoveKind::Cycle { depth, retract, .. } = &m.kind { Some((m.to[2] / IN, depth / IN, retract / IN)) } else { None })
+            .unwrap()
+    };
+    let near = |a: (f64, f64, f64), b: (f64, f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9 && (a.2 - b.2).abs() < 1e-9;
+    assert!(near(start(hole(stands(0.0))), (-0.296, 0.704, 0.1)), "not cut");
+    assert!(near(start(hole(stands(-0.29))), (-0.296, 0.704, -0.196)), "cut: only the reader's skin shows");
+    assert!(near(start(hole(None)), (-0.296, 0.704, -0.196)), "nothing read");
+    // A feed height thinner than the skin still never lands inside what may be there.
+    assert!((hole(stands(-0.29)).r_plane(0.001 * IN) / IN + 0.29).abs() < 1e-9);
+    assert_eq!(drill::standing_findings(&[hole(None), hole(stands(-0.29))]).len(), 0);
+    assert_eq!(drill::standing_findings(&[hole(stands(0.0)), hole(stands(0.0))]).len(), 1);
+}
+
 /// Another part body of the setup as one box prism, `a..b`.
 fn other_part(name: &str, a: [f64; 3], b: [f64; 3]) -> solidcraft_cam_toolpath::probe::Obstacle {
     solidcraft_cam_toolpath::probe::Obstacle {
@@ -6017,8 +6182,8 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     let plate = || region(rect(0.0, 0.0, 100.0, 50.0), vec![]);
     let line = || vec![vec![Seg2::Line { a: v(0.0, 25.0), b: v(100.0, 25.0) }]];
     let (corner, middle) = (([80.0, 40.0, -20.0], [115.0, 65.0, 0.0]), ([45.0, 20.0, -20.0], [55.0, 30.0, 0.0]));
-    let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0) };
-    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, full: true };
+    let hole = |x: f64| Hole { at: v(x, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: 0.0, standing: None };
+    let bore = |x: f64| BoreHole { at: v(x, 25.0), diameter: 20.0, start_diameter: None, start_bottom: None, start_top: None, floor: false, full: true };
     let regions = || Geometry { regions: vec![plate()], ..Default::default() };
     let p = passes(0.0, -5.0, 5.0, 4.0);
     let cases = [
@@ -6047,7 +6212,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
         ),
         (
             "drill",
-            Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None },
+            Strategy::Drill { holes: vec![], cycle: DrillCycle::Drill { dwell_s: 0.0 }, chamfer: None, tip_through: false, break_through: 0.0 },
             Geometry { holes: vec![hole(20.0), hole(50.0)], ..Default::default() },
             middle,
         ),
@@ -6059,6 +6224,7 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
                 passes: p.clone(),
                 pitch: None,
                 finishing_passes: 1,
+                radial_passes: None,
                 spring_pass: false,
                 direction: CutDirection::Climb,
             },
@@ -6101,6 +6267,7 @@ fn a_bored_wall_loop_is_cut_with_another_part_body_behind_the_wall() {
         passes: passes(0.0, -5.0, 5.0, 4.0),
         pitch: Some(2.0),
         finishing_passes: 1,
+        radial_passes: None,
         spring_pass: false,
         direction: solidcraft_cam_model::CutDirection::Climb,
     };

@@ -59,6 +59,23 @@ impl Piece {
         Piece { lift, flat: lower, corner: 0.0, slope, radius: upper.max(lower), part }
     }
 
+    /// A piece that contains this one grown by `radial` across the axis and `axial` along it (every
+    /// point within the ellipsoid of those half-axes; mm, not negative). With a corner or a flat
+    /// bottom it is exact when the two are equal (a ball of radius `m = min` swept over the piece
+    /// is the corner grown by `m`), and otherwise that, widened by `radial - m` and lowered by
+    /// `axial - m`, which holds the ellipsoid. A cone is widened by `radial` and lowered by
+    /// `axial`, which holds it too.
+    pub fn grown(&self, radial: f64, axial: f64) -> Piece {
+        if self.slope == 0.0 {
+            let m = radial.min(axial);
+            let corner = self.corner + m;
+            let radius = self.radius + radial;
+            Piece { lift: self.lift - axial, flat: radius - corner, corner, slope: 0.0, radius, part: self.part }
+        } else {
+            Piece { lift: self.lift - axial, flat: self.flat + radial, radius: self.radius + radial, ..*self }
+        }
+    }
+
     /// The profile's height above the tip at distance `d` from the axis, or `None` beyond the
     /// piece's radius.
     pub fn height(&self, d: f64) -> Option<f64> {
@@ -92,10 +109,39 @@ impl Piece {
     }
 }
 
-/// The whole tool for 3D milling: its pieces, the flutes first.
+/// The whole tool for 3D milling: its pieces, the flutes first, as they meet faces of group 0 (the
+/// part as `faces` and `passes` say), and as they meet each other group's faces.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stack {
     pub pieces: Vec<Piece>,
+    /// The pieces for faces of group `g`, at `groups[g - 1]` (a surface group: its own stock to
+    /// leave, clearance or offset). A group with no entry meets the tool as group 0 does.
+    pub groups: Vec<Vec<Piece>>,
+}
+
+/// How far the tool keeps off one group's faces (mm, not negative): the flutes by `radial` across
+/// the axis and `axial` along it, the shank and holder by `holder` every way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Offset {
+    pub radial: f64,
+    pub axial: f64,
+    pub holder: f64,
+}
+
+impl Offset {
+    /// The same stock every way on the flutes, none on the holder.
+    pub fn stock(stock: f64) -> Offset {
+        Offset { radial: stock, axial: stock, holder: 0.0 }
+    }
+
+    fn check(&self) -> Result<(), SurfaceError> {
+        for (name, v) in [("radial stock to leave", self.radial), ("axial stock to leave", self.axial), ("holder clearance", self.holder)] {
+            if !(v.is_finite() && v >= 0.0) {
+                return Err(SurfaceError::Parameter { name, value: v });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Tools that cut with a flat, ball or bull-nose end and can be lowered onto a surface.
@@ -113,6 +159,48 @@ impl Stack {
     /// bull-nose end mill are refused by name (`cam-plan/INTERFACES.md`: a crate that does not
     /// model a taper refuses it). The neck is taken as the full cutting diameter (only larger).
     pub fn of(tool: &Tool, stock: f64) -> Result<Stack, SurfaceError> {
+        if !(stock.is_finite() && stock >= 0.0) {
+            return Err(SurfaceError::Parameter { name: "stock to leave", value: stock });
+        }
+        Stack::grouped(tool, Offset::stock(stock), &[])
+    }
+
+    /// The stack for `tool` meeting group 0's faces with `base` and group `g`'s with `groups[g - 1]`
+    /// (surface groups, George 2026-12-06).
+    pub fn grouped(tool: &Tool, base: Offset, groups: &[Offset]) -> Result<Stack, SurfaceError> {
+        let bare = Stack::bare(tool)?;
+        let at = |o: &Offset| -> Result<Vec<Piece>, SurfaceError> {
+            o.check()?;
+            Ok(bare.iter().map(|p| if p.part == Part::Flutes { p.grown(o.radial, o.axial) } else { p.grown(o.holder, o.holder) }).collect())
+        };
+        Ok(Stack { pieces: at(&base)?, groups: groups.iter().map(at).collect::<Result<_, _>>()? })
+    }
+
+    /// Every piece widened by `d` across the axis. Dropped `d` lower, this tool holds the tool
+    /// grown by a ball of radius `d` (every piece is open upward), so a place it fits leaves the
+    /// tool at least `d` off every face.
+    pub fn widened(&self, d: f64) -> Stack {
+        crate::path::widened(self, d)
+    }
+
+    /// The pieces for faces of group `g`.
+    pub fn group(&self, g: usize) -> &[Piece] {
+        if g == 0 { &self.pieces } else { self.groups.get(g - 1).map_or(&self.pieces, Vec::as_slice) }
+    }
+
+    /// Every group's pieces changed alike.
+    pub fn map(&self, f: impl Fn(&Piece) -> Piece) -> Stack {
+        Stack { pieces: self.pieces.iter().map(&f).collect(), groups: self.groups.iter().map(|g| g.iter().map(&f).collect()).collect() }
+    }
+
+    /// Only the pieces of one part of the tool, in every group.
+    pub fn only(&self, part: Part) -> Stack {
+        let keep = |v: &Vec<Piece>| v.iter().filter(|p| p.part == part).copied().collect();
+        Stack { pieces: keep(&self.pieces), groups: self.groups.iter().map(keep).collect() }
+    }
+
+    /// The tool's pieces as they are, with no stock.
+    fn bare(tool: &Tool) -> Result<Vec<Piece>, SurfaceError> {
         let refuse = |why| SurfaceError::Tool { tool: tool.id.clone(), number: tool.number, why };
         if !kind_ok(tool.kind) {
             return Err(refuse("only flat, ball and bull-nose end mills are lowered onto surfaces"));
@@ -121,9 +209,6 @@ impl Stack {
             && a != 0.0
         {
             return Err(refuse("tapered tools are not modelled for 3D milling yet"));
-        }
-        if !(stock.is_finite() && stock >= 0.0) {
-            return Err(SurfaceError::Parameter { name: "stock to leave", value: stock });
         }
         let r = finite_pos("tool diameter", tool.diameter)? / 2.0;
         let corner = match tool.kind {
@@ -135,9 +220,9 @@ impl Stack {
             return Err(SurfaceError::Parameter { name: "corner radius", value: tool.corner_radius });
         }
         let corner = corner.min(r);
-        // The cutter widened by `stock`: a ball of radius `stock` swept over the cutter is the
-        // bull (r + stock, corner + stock) whose tip is `stock` lower.
-        let mut pieces = vec![Piece::cutter(r + stock, corner + stock, -stock, Part::Flutes)];
+        // The stock to leave is added by `grouped` ([`Piece::grown`]): a ball of radius `s` swept
+        // over the cutter is the bull (r + s, corner + s) whose tip is `s` lower.
+        let mut pieces = vec![Piece::cutter(r, corner, 0.0, Part::Flutes)];
         // The shank, where it is wider than the flutes, from the lowest height it could start.
         let shank = tool.shaft_diameter / 2.0;
         if shank.is_finite() && shank > r {
@@ -167,11 +252,17 @@ impl Stack {
                 z += seg.height;
             }
         }
-        Ok(Stack { pieces })
+        Ok(pieces)
     }
 
-    /// The largest radius of any piece.
+    /// How far below the tip any piece reaches, in any group (0 or more): a stock or clearance
+    /// lowers the grown flutes' bottom below the tip.
+    pub fn below_tip(&self) -> f64 {
+        self.pieces.iter().chain(self.groups.iter().flatten()).map(|p| -p.lift).fold(0.0, f64::max)
+    }
+
+    /// The largest radius of any piece, in any group.
     pub fn reach(&self) -> f64 {
-        self.pieces.iter().map(|p| p.radius).fold(0.0, f64::max)
+        self.pieces.iter().chain(self.groups.iter().flatten()).map(|p| p.radius).fold(0.0, f64::max)
     }
 }
