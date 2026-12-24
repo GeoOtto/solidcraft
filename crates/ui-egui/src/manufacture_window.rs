@@ -1706,9 +1706,27 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
     // selected.
     // Picking the part takes a body picked anywhere, the browser too.
     let part = f.place.pick == Some(crate::manufacture_setup::PickFor::Part);
+    // Zero also takes a corner, construction geometry and a sketch's points and circles (George,
+    // 2026-12-22).
+    let zero = f.place.pick.is_some_and(|p| {
+        use crate::manufacture_setup::PickFor;
+        matches!(p, PickFor::Origin | PickFor::Zero | PickFor::Spot)
+    });
     let model = |item: &solidcraft_engine::Sel| {
-        matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. })
-            || (part && matches!(item, solidcraft_engine::Sel::Body { .. } | solidcraft_engine::Sel::Vertex { .. }))
+        use solidcraft_engine::Sel;
+        match item {
+            Sel::Face { .. } | Sel::Edge { .. } => true,
+            Sel::Vertex { .. } => part || zero,
+            Sel::Body { .. } => part,
+            Sel::ConstructionPoint { .. }
+            | Sel::Axis { .. }
+            | Sel::Plane { .. }
+            | Sel::SketchPoint { .. }
+            | Sel::SketchCurve { .. }
+            | Sel::ExternalSketchPoint { .. }
+            | Sel::ExternalSketchCurve { .. } => zero,
+            _ => false,
+        }
     };
     if f.place.pick.is_none() || !app.session.selection.first().is_some_and(model) {
         return;
@@ -1721,14 +1739,32 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
         {
             solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point }
         }
+        // A sketch curve or point is selected by its id alone, which repeats from sketch to
+        // sketch; the pointer still on it says which sketch it is of.
+        (
+            solidcraft_engine::Sel::SketchCurve { id, sketch: None } | solidcraft_engine::Sel::SketchPoint { id },
+            Some(hit @ (crate::viewport::Hit::SketchCurve { id: over, .. } | crate::viewport::Hit::SketchPoint { id: over, .. })),
+        ) if id == over => sketch_sel(hit).unwrap_or(item),
+        (solidcraft_engine::Sel::SketchCurve { id, sketch: Some(sketch) }, _) => {
+            solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() }
+        }
         _ => item,
     });
-    if let (Ok(st), Some(item)) = (app.session.world_state(), item)
-        && let Err(e) = f.place.take_click(&st, &item)
+    if let Some(item) = item
+        && let Err(e) = f.place.take_pick(&app.session, &item)
     {
         *error = Some(e);
     }
     let _ = app.run("select.set", json!({"items": []}));
+}
+
+/// A sketch point or curve under the pointer, naming its sketch.
+fn sketch_sel(hit: &crate::viewport::Hit) -> Option<solidcraft_engine::Sel> {
+    match hit {
+        crate::viewport::Hit::SketchPoint { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchPoint { sketch: *sketch, id: id.clone() }),
+        crate::viewport::Hit::SketchCurve { sketch, id, .. } => Some(solidcraft_engine::Sel::ExternalSketchCurve { sketch: *sketch, id: id.clone() }),
+        _ => None,
+    }
 }
 
 /// The form's placement as it would be if the face or edge under the pointer were clicked now,
@@ -1741,6 +1777,11 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
     let item = match app.viewport.hover.as_ref()? {
         crate::viewport::Hit::Face { body, index, point, .. } => solidcraft_engine::Sel::Face { body: body.clone(), index: *index, point: *point },
         crate::viewport::Hit::Edge { body, index, point, .. } => solidcraft_engine::Sel::Edge { body: body.clone(), index: *index, point: *point },
+        hit @ (crate::viewport::Hit::SketchPoint { .. } | crate::viewport::Hit::SketchCurve { .. }) => sketch_sel(hit)?,
+        hit @ (crate::viewport::Hit::Vertex { .. }
+        | crate::viewport::Hit::ConstructionPoint { .. }
+        | crate::viewport::Hit::Axis { .. }
+        | crate::viewport::Hit::Plane { .. }) => crate::viewport::hit_sel(hit)?,
         _ => return None,
     };
     let st = app.session.world_state().ok()?;
@@ -1991,6 +2032,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     let read = f.zero_read.as_ref().and_then(|(_, _, read)| read.clone());
     let moved = zero_moved_words(app, &mut *f);
     setup_part(ui, "cam_setup_origin", tr!("ui.cam.section_origin"), words.as_deref().unwrap_or_default(), |ui| {
+        f.place.no_stock_box = f.stock.stock_type() == crate::manufacture_stock::StockType::FromSetup;
         crate::manufacture_setup::show_origin(ui, &mut f.place, editing, &fixtures, read.as_ref(), moved.as_deref());
         crate::manufacture_setup::show_origin_words(ui, words.as_deref());
     });

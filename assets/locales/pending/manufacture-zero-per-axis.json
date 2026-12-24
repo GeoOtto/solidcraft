@@ -15,7 +15,9 @@
     "ui.cam.spot_no_axes": "Tick the axes the spot sets first.",
     "ui.cam.spot_on_face": "{body}: a spot on a face",
     "ui.cam.spot_point": "{body}: corner or center of a round edge",
-    "ui.cam.zero_followed": "Zero followed {from}'s (moved {by})"
+    "ui.cam.zero_followed": "Zero followed {from}'s (moved {by})",
+    "ui.cam.zero_from_axes_saved": "Zero was set axis by axis.",
+    "ui.cam.zero_from_one_pick_saved": "Zero was set from one pick."
   },
   "de": {
     "ui.cam.axis_on_part": "Teil: {side}",
@@ -33,7 +35,9 @@
     "ui.cam.spot_no_axes": "Haken Sie zuerst die Achsen an, die die Stelle setzt.",
     "ui.cam.spot_on_face": "{body}: eine Stelle auf einer Fläche",
     "ui.cam.spot_point": "{body}: Ecke oder Mitte einer runden Kante",
-    "ui.cam.zero_followed": "Nullpunkt folgte dem von {from} (um {by} verschoben)"
+    "ui.cam.zero_followed": "Nullpunkt folgte dem von {from} (um {by} verschoben)",
+    "ui.cam.zero_from_axes_saved": "Der Nullpunkt wurde Achse für Achse gesetzt.",
+    "ui.cam.zero_from_one_pick_saved": "Der Nullpunkt wurde aus einer Auswahl gesetzt."
   },
   "ja": {
     "ui.cam.axis_on_part": "部品: {side}",
@@ -51,7 +55,9 @@
     "ui.cam.spot_no_axes": "先にその位置で決める軸にチェックを入れてください。",
     "ui.cam.spot_on_face": "{body}: 面上の位置",
     "ui.cam.spot_point": "{body}: 角または丸いエッジの中心",
-    "ui.cam.zero_followed": "原点は {from} の原点に追従しました（{by} 移動）"
+    "ui.cam.zero_followed": "原点は {from} の原点に追従しました（{by} 移動）",
+    "ui.cam.zero_from_axes_saved": "原点は軸ごとに設定されました。",
+    "ui.cam.zero_from_one_pick_saved": "原点は1つの選択から設定されました。"
   },
   "zh": {
     "ui.cam.axis_on_part": "零件：{side}",
@@ -69,7 +75,9 @@
     "ui.cam.spot_no_axes": "请先勾选该位置要设定的轴。",
     "ui.cam.spot_on_face": "{body}：面上的一点",
     "ui.cam.spot_point": "{body}：角点或圆边中心",
-    "ui.cam.zero_followed": "零点已跟随 {from} 的零点（移动了 {by}）"
+    "ui.cam.zero_followed": "零点已跟随 {from} 的零点（移动了 {by}）",
+    "ui.cam.zero_from_axes_saved": "零点是逐轴设置的。",
+    "ui.cam.zero_from_one_pick_saved": "零点是根据一个选取设置的。"
   },
   "ko": {
     "ui.cam.axis_on_part": "부품: {side}",
@@ -87,7 +95,9 @@
     "ui.cam.spot_no_axes": "먼저 이 위치로 정할 축을 체크하세요.",
     "ui.cam.spot_on_face": "{body}: 면 위의 한 점",
     "ui.cam.spot_point": "{body}: 모서리 또는 둥근 에지의 중심",
-    "ui.cam.zero_followed": "원점이 {from}의 원점을 따라갔습니다 ({by} 이동)"
+    "ui.cam.zero_followed": "원점이 {from}의 원점을 따라갔습니다 ({by} 이동)",
+    "ui.cam.zero_from_axes_saved": "원점을 축별로 설정했습니다.",
+    "ui.cam.zero_from_one_pick_saved": "원점을 선택 한 개로 설정했습니다."
   },
   "vi": {
     "ui.cam.axis_on_part": "Chi tiết: {side}",
@@ -105,7 +115,9 @@
     "ui.cam.spot_no_axes": "Hãy đánh dấu các trục mà điểm này đặt trước.",
     "ui.cam.spot_on_face": "{body}: một điểm trên mặt",
     "ui.cam.spot_point": "{body}: góc hoặc tâm của cạnh tròn",
-    "ui.cam.zero_followed": "Gốc đã đi theo gốc của {from} (dời {by})"
+    "ui.cam.zero_followed": "Gốc đã đi theo gốc của {from} (dời {by})",
+    "ui.cam.zero_from_axes_saved": "Điểm gốc đã được đặt theo từng trục.",
+    "ui.cam.zero_from_one_pick_saved": "Điểm gốc đã được đặt từ một lựa chọn."
   },
   "ar": {
     "ui.cam.axis_on_part": "القطعة: {side}",
@@ -123,7 +135,9 @@
     "ui.cam.spot_no_axes": "حدد أولًا المحاور التي تضبطها النقطة.",
     "ui.cam.spot_on_face": "{body}: نقطة على وجه",
     "ui.cam.spot_point": "{body}: زاوية أو مركز حافة دائرية",
-    "ui.cam.zero_followed": "تبع الصفر صفر {from} (تحرك {by})"
+    "ui.cam.zero_followed": "تبع الصفر صفر {from} (تحرك {by})",
+    "ui.cam.zero_from_axes_saved": "تم تعيين نقطة الصفر محورًا محورًا.",
+    "ui.cam.zero_from_one_pick_saved": "تم تعيين نقطة الصفر من تحديد واحد."
   },
   "he": {
     "ui.cam.axis_on_part": "חלק: {side}",
@@ -141,6 +155,8 @@
     "ui.cam.spot_no_axes": "סמנו קודם את הצירים שהנקודה קובעת.",
     "ui.cam.spot_on_face": "{body}: נקודה על פאה",
     "ui.cam.spot_point": "{body}: פינה או מרכז של קצה עגול",
-    "ui.cam.zero_followed": "האפס עקב אחרי האפס של {from} (זז {by})"
+    "ui.cam.zero_followed": "האפס עקב אחרי האפס של {from} (זז {by})",
+    "ui.cam.zero_from_axes_saved": "נקודת האפס נקבעה ציר אחר ציר.",
+    "ui.cam.zero_from_one_pick_saved": "נקודת האפס נקבעה מבחירה אחת."
   }
 }
