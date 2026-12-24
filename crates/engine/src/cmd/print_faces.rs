@@ -539,7 +539,9 @@ fn between(sheet: &Sheet, along: Vec3, a: &End, b: &End) -> Option<PrintFacePlac
 
 #[cfg(test)]
 mod tests {
-    use super::sides_of;
+    use cad_values::Vec3;
+
+    use super::{End, Sheet, Span, best_span, sides_of};
 
     #[test]
     fn a_callout_says_which_side_it_is_for() {
@@ -548,5 +550,27 @@ mod tests {
         assert_eq!(sides_of("Ø.500 NEAR SIDE"), (true, false));
         assert_eq!(sides_of("2X .250 NEARSIDE & FARSIDE"), (true, true));
         assert_eq!(sides_of("Ø.500 THRU"), (true, true));
+    }
+
+    /// A size read across a sheet seen from above, its number at `x`, measured between two points.
+    fn callout(x: f64, y: f64) -> Sheet {
+        Sheet { right: Vec3::X, up: Vec3::Y, middle: Vec3::new(x, y, 0.0), wide: 8.0, high: 3.0 }
+    }
+
+    fn span(from: f64, to: f64, y: f64) -> Span {
+        let end = |x: f64| End { from: vec![Vec3::new(x, y, 0.0)], seen: Vec::new() };
+        Span { along: Vec3::X, a: end(from), b: end(to) }
+    }
+
+    #[test]
+    fn one_of_two_equal_sizes_is_the_one_the_number_stands_at_or_neither() {
+        let two = [span(0.0, 40.0, 0.0), span(60.0, 100.0, 0.0)];
+        let at = |x: f64, y: f64| best_span(&callout(x, y), &two).map(|s| s.a.from[0].x);
+        assert_eq!(at(20.0, -15.0), Some(0.0), "between the first one's ends");
+        assert_eq!(at(80.0, -15.0), Some(60.0), "between the second one's");
+        assert_eq!(at(50.0, -15.0), None, "halfway between them: the print's own picture shows it");
+        // The same ends told the other way round are one place, not two.
+        let back = Span { along: -Vec3::X, ..span(40.0, 0.0, 0.0) };
+        assert!(best_span(&callout(20.0, -15.0), &[span(0.0, 40.0, 0.0), back]).is_some());
     }
 }

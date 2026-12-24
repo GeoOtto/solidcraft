@@ -111,6 +111,8 @@ fn only_strips(image: &mut image::RgbaImage, strips: &[[f64; 5]]) {
     let (w, h) = image.dimensions();
     let (wide, high) = (f64::from(w), f64::from(h));
     let mut kept = vec![false; w as usize * h as usize];
+    // A print's texts look at each of its pixels a few times over; a made-up file could ask for far more.
+    let mut left = kept.len() as u64 * 32;
     for [x0, y0, x1, y1, reach] in strips {
         let (a, b, reach) = (Vec3::new(x0 * wide, y0 * high, 0.0), Vec3::new(x1 * wide, y1 * high, 0.0), reach * wide);
         if !(a.is_finite() && b.is_finite() && reach.is_finite()) {
@@ -120,9 +122,11 @@ fn only_strips(image: &mut image::RgbaImage, strips: &[[f64; 5]]) {
             let most = f64::from(most);
             ((p.min(q) - reach).clamp(0.0, most) as u32, (p.max(q) + reach + 1.0).clamp(0.0, most) as u32)
         };
-        let ((left, right), (top, bottom)) = (span(a.x, b.x, w), span(a.y, b.y, h));
+        let ((from, across), (top, bottom)) = (span(a.x, b.x, w), span(a.y, b.y, h));
+        let Some(after) = left.checked_sub(u64::from(across.saturating_sub(from)) * u64::from(bottom.saturating_sub(top))) else { break };
+        left = after;
         for y in top..bottom {
-            for x in left..right {
+            for x in from..across {
                 if Vec3::new(f64::from(x) + 0.5, f64::from(y) + 0.5, 0.0).dist_to_segment(a, b) <= reach
                     && let Some(k) = kept.get_mut(y as usize * w as usize + x as usize)
                 {
@@ -555,14 +559,14 @@ mod codec_tests {
         h.app.run("canvas.insert", json!({"path": crate::scenario::image_file(&red), "plane": "XY"})).unwrap();
         let first = super::gpu_images(&h.app).remove(0);
         assert_eq!(&first.rgba[..4], &[255, 0, 0, 255]);
-        let first_texture = super::texture(&h.ctx, &h.app.session.doc.canvases[0]).unwrap();
+        let first_texture = super::texture(&h.app, &h.ctx, &h.app.session.doc.canvases[0]).unwrap();
 
         crate::documents::open_tab(&mut h.app, solidcraft_engine::Session::default()).unwrap();
         h.app.run("canvas.insert", json!({"path": crate::scenario::image_file(&blue), "plane": "XY"})).unwrap();
         let second = super::gpu_images(&h.app).remove(0);
         assert_eq!(first.id, second.id, "each design starts with the same canvas id");
         assert_eq!(&second.rgba[..4], &[0, 0, 255, 255], "the second tab must show its blue picture");
-        let second_texture = super::texture(&h.ctx, &h.app.session.doc.canvases[0]).unwrap();
+        let second_texture = super::texture(&h.app, &h.ctx, &h.app.session.doc.canvases[0]).unwrap();
         assert_ne!(first.version, second.version);
         assert_ne!(first_texture, second_texture);
 
@@ -570,7 +574,7 @@ mod codec_tests {
         let restored = super::gpu_images(&h.app).remove(0);
         assert_eq!(&restored.rgba[..4], &[255, 0, 0, 255], "returning to the first tab must restore its red picture");
         assert_ne!(second.version, restored.version);
-        assert_ne!(second_texture, super::texture(&h.ctx, &h.app.session.doc.canvases[0]).unwrap());
+        assert_ne!(second_texture, super::texture(&h.app, &h.ctx, &h.app.session.doc.canvases[0]).unwrap());
     }
 
     #[test]
@@ -584,13 +588,13 @@ mod codec_tests {
         let valid = h.app.session.doc.canvases[0].clone();
         let mut invalid = valid.clone();
         invalid.data = vec![0; valid.data.len()].into();
-        assert!(super::pixels(&invalid).is_none());
-        assert!(super::pixels(&invalid.clone()).is_none());
+        assert!(super::pixels(&h.app, &invalid).is_none());
+        assert!(super::pixels(&h.app, &invalid.clone()).is_none());
 
-        let (version, size, rgba) = super::pixels(&valid).expect("different data must be decoded after a failure");
+        let (version, size, rgba) = super::pixels(&h.app, &valid).expect("different data must be decoded after a failure");
         assert_eq!(size, [2, 2]);
         assert_eq!(&rgba[..4], &[0, 0, 255, 255]);
-        let (reused_version, _, reused_rgba) = super::pixels(&valid.clone()).unwrap();
+        let (reused_version, _, reused_rgba) = super::pixels(&h.app, &valid.clone()).unwrap();
         assert_eq!(version, reused_version, "document clones share the immutable image data");
         assert!(std::sync::Arc::ptr_eq(&rgba, &reused_rgba));
     }

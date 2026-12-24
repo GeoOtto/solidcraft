@@ -302,24 +302,49 @@ pub(crate) fn brush_face(
     Some(hit.map(|hit| crate::viewport::Hit::Face { body: hit.body, index: hit.face, point: o + d * hit.t }))
 }
 
-/// Whether nothing of the model shown stands between the reader and point `p`, by the meshes on
-/// display. True while a body's mesh has no index yet: a big one is not searched every frame.
-pub(crate) fn in_sight(app: &SolveApp, proj: &crate::viewport::Proj, p: Vec3, section: &[SectionPlane]) -> bool {
-    let Some((o, d)) = proj.to_screen(p).map(|q| proj.ray(q)) else { return false };
-    let far = (p - o).dot(d) - 1e-3;
+/// A body that can stand in front of a point: its mesh, where it is placed and its index, none
+/// while a big one is being made.
+pub(crate) struct InTheWay {
+    mesh: std::sync::Arc<Mesh>,
+    place: solidcraft_engine::doc::Mat,
+    index: Option<std::sync::Arc<crate::pick_index::MeshIndex>>,
+}
+
+/// The same bodies in the same places, both searched or not.
+impl PartialEq for InTheWay {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.mesh, &other.mesh) && self.place == other.place && self.index.is_some() == other.index.is_some()
+    }
+}
+
+/// The bodies the view shows solid, for [`in_sight`].
+pub(crate) fn in_the_way(app: &SolveApp) -> Vec<InTheWay> {
     let state = app.session.model.state();
     let bodies = if app.session.doc.occurrences.is_empty() { Some(state) } else { app.session.world_state().ok() };
-    bodies.iter().flat_map(|st| &st.bodies).filter(|b| crate::viewport::body_shown(app, &b.name) && !crate::viewport::wire_ghost(app, b)).all(|b| {
-        let (mesh, place) = b.mesh_in_place();
-        let index = app.viewport.pick_index.of(&mesh);
-        if index.is_none() {
-            return true;
-        }
+    let solid = |b: &&solidcraft_engine::doc::ModelBody| crate::viewport::body_shown(app, &b.name) && !crate::viewport::wire_ghost(app, b);
+    bodies
+        .iter()
+        .flat_map(|st| &st.bodies)
+        .filter(solid)
+        .map(|b| {
+            let (mesh, place) = b.mesh_in_place();
+            let index = app.viewport.pick_index.of(&mesh);
+            InTheWay { mesh, place, index }
+        })
+        .collect()
+}
+
+/// Whether nothing of `bodies` stands between the reader and point `p`, by the meshes on display.
+/// One without its index yet hides nothing: a big mesh is not searched without it.
+pub(crate) fn in_sight(bodies: &[InTheWay], proj: &crate::viewport::Proj, p: Vec3, section: &[SectionPlane]) -> bool {
+    let Some((o, d)) = proj.to_screen(p).map(|q| proj.ray(q)) else { return false };
+    let far = (p - o).dot(d) - 1e-3;
+    bodies.iter().filter(|b| b.index.is_some()).all(|b| {
         // On past what the section takes away.
         let mut from = 0.0;
         for _ in 0..16 {
-            let Some((lo, ld)) = crate::viewport::local_ray(&place, o + d * from, d) else { return true };
-            let Some((t, _)) = crate::pick_index::raycast(index.as_deref(), &mesh, lo, ld) else { return true };
+            let Some((lo, ld)) = crate::viewport::local_ray(&b.place, o + d * from, d) else { return true };
+            let Some((t, _)) = crate::pick_index::raycast(b.index.as_deref(), &b.mesh, lo, ld) else { return true };
             from += t;
             if from >= far {
                 return true;

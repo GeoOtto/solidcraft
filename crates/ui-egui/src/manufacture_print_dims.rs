@@ -39,6 +39,7 @@ use solidcraft_engine::geom::Vec3Geom as _;
 use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
 use solidcraft_theme::Tokens;
 
+use crate::view_pick::InTheWay;
 use crate::viewport::Proj;
 use crate::{SolveApp, manufacture_print_rows, print_look};
 
@@ -54,6 +55,8 @@ const LEAST_TEXT: f32 = 4.5;
 const WRAP: f32 = 220.0;
 /// Room between two callouts beside their points, points.
 const APART: f32 = 5.0;
+/// Most view tiles whose sight is kept.
+const MAX_TILES: usize = 8;
 /// The kinds of callout that are a length, to give in the other unit as well.
 const LENGTHS: [&str; 4] = ["linear", "diameter", "radius", "chamfer"];
 
@@ -220,6 +223,7 @@ thread_local! {
     static DRAWN: RefCell<Vec<Drawn>> = const { RefCell::new(Vec::new()) };
     /// The callout under the pointer over the part.
     static HOVERED: RefCell<Option<Key>> = const { RefCell::new(None) };
+    static SIGHT: RefCell<Vec<Sight>> = const { RefCell::new(Vec::new()) };
     /// A callout clicked on the part, until the list has jumped to it.
     static CLICKED: RefCell<Option<Key>> = const { RefCell::new(None) };
 }
@@ -430,12 +434,16 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     let ink = print_look::ink(&app.preferences);
     let cuts = crate::viewport::section_planes(app);
     let axis = only_along(app);
+    let mut sight = Sight::of(app, proj, tile, &cuts);
     let mut drawn: Vec<(usize, [Pos2; 4])> = Vec::new();
     with_known(app, |k| {
         for (i, dim) in k.dims.iter().enumerate() {
             if !dim.on_faces.is_empty() {
-                let shown = dim.on_faces.iter().filter(|p| axis.is_none_or(|a| p.in_line(a)));
-                drawn.extend(shown.filter_map(|p| on_face(app, painter, proj, dim, p, &cuts, ink)).map(|q| (i, q)));
+                for (at, p) in dim.on_faces.iter().enumerate() {
+                    if axis.is_none_or(|a| p.in_line(a)) {
+                        drawn.extend(on_face(app, painter, proj, dim, at, &mut sight, ink).map(|q| (i, q)));
+                    }
+                }
                 continue;
             }
             let own = match (&dim.on_view, &dim.annotation) {
@@ -554,8 +562,8 @@ fn on_view(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, v: &
 
 /// A callout drawn on the face it is for: its text, lines and arrows, and its corners on screen as
 /// [`on_view`] gives them. None from behind, too small to read, or with what it measures out of sight.
-fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, p: &Place, cuts: &[SectionPlane], ink: Color32) -> Option<[Pos2; 4]> {
-    let view = dim.on_view.as_ref()?;
+fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, at_place: usize, sight: &mut Sight, ink: Color32) -> Option<[Pos2; 4]> {
+    let (view, p) = (dim.on_view.as_ref()?, dim.on_faces.get(at_place)?);
     let toward = Vec3::from(p.right).cross(Vec3::from(p.up));
     #[cfg(not(target_arch = "wasm32"))]
     let by = {
@@ -582,7 +590,7 @@ fn on_face(app: &SolveApp, painter: &egui::Painter, proj: &Proj, dim: &Dim, p: &
         return None;
     }
     let line_high = (below - start).length() / view.lines;
-    if line_high.min((end - start).length()) < LEAST_TEXT || !in_sight(app, proj, p, cuts) {
+    if line_high.min((end - start).length()) < LEAST_TEXT || !sight.shows(proj, dim.key, at_place, p) {
         return None;
     }
     // Its words, filling the box they had on the print, its size in the other unit under them.
@@ -634,12 +642,80 @@ fn corner_of(at: impl Fn(Vec3) -> Option<Pos2>, middle: Vec3, right: Vec3, up: V
     at(middle + right * (p.wide * 0.5 * a) + up * (p.high * 0.5 * b))
 }
 
-/// Whether each thing a place is for shows a point of itself: not cut away, and nothing of the model
-/// in front of it.
-fn in_sight(app: &SolveApp, proj: &Proj, p: &Place, cuts: &[SectionPlane]) -> bool {
-    p.seen.iter().all(|points| {
-        points.iter().map(|c| Vec3::from(*c)).any(|c| cuts.iter().all(|s| s.keeps(c, 1e-6)) && crate::view_pick::in_sight(app, proj, c, cuts))
-    })
+/// What can be seen in one view tile, kept until something that decides it changes: a mouse moving
+/// over a still view asks nothing again.
+struct Sight {
+    tile: Rect,
+    document: String,
+    revision: u64,
+    vp: [[f64; 4]; 4],
+    cuts: Vec<SectionPlane>,
+    bodies: Vec<InTheWay>,
+    /// Whether a callout's place shows what it measures.
+    answers: HashMap<(Key, usize), bool>,
+    /// The point each thing was last seen by, asked first while the view turns.
+    last: HashMap<(Key, usize, usize), usize>,
+}
+
+impl Sight {
+    /// The view's as kept, its answers forgotten when it does not look the same.
+    fn of(app: &SolveApp, proj: &Proj, tile: Rect, cuts: &[SectionPlane]) -> Self {
+        let now = Self {
+            tile,
+            document: app.session.document_id.clone(),
+            revision: app.session.revision,
+            vp: proj.vp.0,
+            cuts: cuts.to_vec(),
+            bodies: crate::view_pick::in_the_way(app),
+            answers: HashMap::new(),
+            last: HashMap::new(),
+        };
+        let kept = SIGHT.with(|s| {
+            let mut s = s.borrow_mut();
+            let at = s.iter().position(|k| k.tile == tile)?;
+            Some(s.swap_remove(at))
+        });
+        let Some(kept) = kept.filter(|k| k.document == now.document && k.revision == now.revision) else { return now };
+        let same = kept.vp == now.vp && kept.cuts == now.cuts && kept.bodies == now.bodies;
+        Self { answers: if same { kept.answers } else { HashMap::new() }, last: kept.last, ..now }
+    }
+
+    fn keep(self) {
+        SIGHT.with(|s| {
+            let mut s = s.borrow_mut();
+            // A view that is gone, or was another size.
+            s.retain(|k| !k.tile.intersects(self.tile));
+            s.truncate(MAX_TILES);
+            s.push(self);
+        });
+    }
+
+    /// Whether each thing a place is for shows a point of itself: not cut away, and nothing of the
+    /// model in front of it.
+    fn shows(&mut self, proj: &Proj, key: Key, at: usize, p: &Place) -> bool {
+        if let Some(known) = self.answers.get(&(key, at)) {
+            return *known;
+        }
+        let Self { cuts, bodies, last, .. } = self;
+        let (cuts, bodies) = (&*cuts, &*bodies);
+        let seen = |c: &[f64; 3]| {
+            let c = Vec3::from(*c);
+            cuts.iter().all(|s| s.keeps(c, 1e-6)) && crate::view_pick::in_sight(bodies, proj, c, cuts)
+        };
+        let shows = p.seen.iter().enumerate().all(|(thing, points)| {
+            let before = last.get(&(key, at, thing)).copied();
+            if before.and_then(|b| points.get(b)).is_some_and(&seen) {
+                return true;
+            }
+            let found = points.iter().enumerate().find(|(i, c)| Some(*i) != before && seen(c)).map(|(i, _)| i);
+            if let Some(i) = found {
+                last.insert((key, at, thing), i);
+            }
+            found.is_some()
+        });
+        self.answers.insert((key, at), shows);
+        shows
+    }
 }
 
 /// A font size near `high` points, of a few, so zooming does not lay the letters out anew at every step.
