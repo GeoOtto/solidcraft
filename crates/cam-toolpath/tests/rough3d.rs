@@ -1630,6 +1630,40 @@ fn an_open_level_keeps_the_avoid_distance_off_the_vise_jaws() {
     );
 }
 
+/// Stock a level left standing beside a vise is still there for the steps above it: a flat just over
+/// the jaws' reach cuts it, and nothing comes straight down into it (Vera, 2026-12-24).
+#[test]
+fn stock_left_beside_low_jaws_is_cut_by_the_flat_above_them() {
+    let part = boss_on_plate(10.0);
+    let jaws = Jaws(vec![([-45.0, -40.0, -20.0], [45.0, -25.0, 7.0]), ([-45.0, 25.0, -20.0], [45.0, 40.0, 7.0])]);
+    let stock = BoxStock { half: 25.0, top: 16.0 };
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let outside = Outside { stock: &stock, standing: None, fixtures: Some(&jaws), past_boundary: true };
+    let s = Rough3d { flats: vec![10.0], ..settings() };
+    let got = rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
+    let step = 0.5;
+    let n = (50.0 / step) as usize;
+    let mid = |k: usize| (k as f64 + 0.5) * step - 25.0;
+    let mut left = vec![16.0f64; n * n];
+    let mut at = got.moves[0].to;
+    for m in &got.moves {
+        let straight = (m.to[0] - at[0]).hypot(m.to[1] - at[1]) < 1e-6 && m.to[2] < at[2];
+        for p in samples(at, m, step) {
+            for (k, h) in left.iter_mut().enumerate() {
+                let d = (mid(k % n) - p[0]).hypot(mid(k / n) - p[1]);
+                if d < 4.9 && *h > p[2] {
+                    assert!(!straight || *h < p[2] + 0.6, "straight down {:.2} into stock at {p:?}", *h - p[2]);
+                    *h = p[2];
+                }
+            }
+        }
+        at = m.to;
+    }
+    let over_jaws = (0..n * n).filter(|k| mid(k / n).abs() > 23.0).map(|k| left[k]).fold(0.0, f64::max);
+    assert!(over_jaws < 10.3, "stock up to {over_jaws} left beside the jaws: {:?}", got.findings);
+}
+
 /// A toe clamp on a ledge between two levels: the ledge's own level and the finer steps up to it keep
 /// off it as the levels do (Vera, 2026-12-24).
 #[test]

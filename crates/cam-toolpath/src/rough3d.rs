@@ -352,9 +352,6 @@ struct LevelOut {
     done: bool,
     /// Rest roughing with no material left at all: nothing changes.
     nothing: bool,
-    /// The tool-centre region the level cleared (or found nothing to cut in): air from above
-    /// down to the level's height, where a step-up level above it comes down and starts from.
-    area: Option<Vec<Region2>>,
     /// Where it left stock standing within its reach ([`Cleared::uncut`]).
     uncut: Vec<Region2>,
     /// Why the level cut nothing, when it did not and nothing went wrong.
@@ -363,9 +360,9 @@ struct LevelOut {
     missed: Option<[f64; 3]>,
     /// Where the shank or holder would meet stock the levels above left, so this one went less far.
     held_off: Option<HeldOff>,
-    /// Where the tool's center really went, for the stock it leaves standing: `area` less what the
-    /// fixtures keep the passes off (the step-up levels must not take that for uncut). `None`: not
-    /// known, so all of it stands.
+    /// Where the tool's center really went, less what the fixtures keep the passes off: air from
+    /// above down to the level's height, which a step-up level above it comes down into. What is not
+    /// in it stands. `None`: not known.
     went: Option<Vec<Region2>>,
 }
 
@@ -759,8 +756,9 @@ fn rough_with<K: Regions + Sync>(
                 floors: &mut Vec<Floor>,
                 quiet: &mut Vec<Quiet>| {
         quiet.extend(o.quiet);
+        // What it really cut: a step above counts the stock it kept off beside a fixture as standing.
         if o.cut
-            && let Some(a) = o.area
+            && let Some(a) = o.went
         {
             areas.push((z, a));
         }
@@ -1850,10 +1848,10 @@ impl<K: Regions + Sync> Job<'_, K> {
                     // step-up levels above may not come down as into cut floor: a 3/8 cutter went
                     // straight down .107 into the solid block over one (George's part 9,
                     // 2026-12-24). Refused, none of the level counts as cut.
-                    out.area = if uncut.is_empty() { Some(full) } else { crate::remaining::combine(kernel, &full, &uncut, BoolOp::Cut).ok() };
-                    out.went = match &out.area {
-                        Some(cleared) if fixtures_off => crate::remaining::meet(kernel, cleared, &area).ok(),
-                        cleared => cleared.clone(),
+                    let cleared = if uncut.is_empty() { Some(full) } else { crate::remaining::combine(kernel, &full, &uncut, BoolOp::Cut).ok() };
+                    out.went = match cleared {
+                        Some(cleared) if fixtures_off => crate::remaining::meet(kernel, &cleared, &area).ok(),
+                        cleared => cleared,
                     };
                     out.uncut = uncut;
                     break;
@@ -2080,7 +2078,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 at = Some(o.moves.last().map(|m| m.to));
             }
             if o.done
-                && let Some(a) = o.area
+                && let Some(a) = o.went
             {
                 seed = Some(a);
             }
@@ -2189,7 +2187,6 @@ impl<K: Regions + Sync> Job<'_, K> {
                         cut: false,
                         done: true,
                         nothing: false,
-                        area: None,
                         uncut: Vec::new(),
                         quiet: None,
                         missed: None,
