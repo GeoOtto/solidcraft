@@ -4572,13 +4572,15 @@ fn a_group_set_to_cut_leaves_what_the_toolpath_leaves() {
 #[test]
 fn a_cut_groups_stock_follows_the_type_and_the_tool() {
     let (mut app, setup) = job();
+    let [half, quarter] = [("half", 9, 12.7), ("quarter", 10, 6.35)].map(|(id, number, d)| {
+        let mut tool = end_mill();
+        (tool["id"], tool["number"], tool["diameter"], tool["shaft_diameter"]) = (json!(id), json!(number), json!(d), json!(d));
+        run(&mut app, "cam.tools.add", json!({"tools": [tool]}));
+        app.session.doc.manufacture.tool(id).unwrap().clone()
+    });
     let p = program(&mut app);
     let doc = &app.session.doc;
     let shown = |mm: f64| crate::length_input::shown(doc, mm);
-    let mut half = doc.manufacture.tools[0].clone();
-    half.diameter = 12.7;
-    let mut quarter = half.clone();
-    quarter.diameter = 6.35;
     let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive3d);
     let boxes = |form: &OperationForm| (form.groups[0].first.clone(), form.groups[0].second.clone());
     let both = |text: String| (text.clone(), text);

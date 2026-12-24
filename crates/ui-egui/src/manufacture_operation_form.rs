@@ -1182,7 +1182,7 @@ impl OperationForm {
             closed_side: None,
             chamfer_width: len(small_chamfer(doc)),
             chamfer_width_saved_old: None,
-            tip_offset: len(small_chamfer(doc)),
+            tip_offset: len(0.5),
             chamfer_profile: EdgeProfile::Chamfer,
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
             serial: false,
