@@ -404,25 +404,36 @@ fn a_retract_that_could_come_down_does_not_make_a_good_toolpath_again() {
 #[test]
 fn the_saved_toolpaths_wait_while_the_open_forms_is_being_made() {
     use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
-    use crate::manufacture_window::{Form, tests::wait_for};
+    use crate::manufacture_window::Form;
     use solidcraft_engine::cmd::manufacture_toolpath as mt;
+    let wait_for = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
+        for _ in 0..3000 {
+            h.frame();
+            if done(h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never: {what}");
+    };
     let mut h = Harness::new();
     let (setup, saved) = faced(&mut h);
     crate::manufacture_window::open(&mut h.app);
     let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
     let mut form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
-    form.cutting_feed = "1234".into();
-    let revision = h.app.session.doc_revision();
+    // Typed heights: nothing in the form changes by itself.
+    (form.cutting_feed, form.retract, form.clearance) = ("1234".into(), "30".into(), "40".into());
     let w = h.app.manufacture.as_mut().unwrap();
-    // The saved ones count as tried, until the form's is being made.
-    (w.live_on, w.form, w.live_saved) = (true, Some(Form::Operation(Box::new(form))), Saved::made_for(revision, 0.0));
+    (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
     wait_for(&mut h, "the form's toolpath", &|h| h.app.manufacture.as_ref().is_some_and(|w| w.live.shown().is_some_and(|(_, current)| current)));
     let made = |h: &Harness| mt::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == saved.id);
+    // An edit makes the saved one out of date, and both are due after the pause.
+    h.app.run("cam.operation.update", json!({"operation": saved.id, "cutting_feed": 900.0})).unwrap();
+    h.frame();
     assert!(!made(&h));
     let (tx, work) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
     let w = h.app.manufacture.as_mut().unwrap();
     w.live.job = Some(DraftJob { for_seen: w.live.seen.as_ref().unwrap().0.clone(), work });
-    w.live_saved = Saved::default();
     h.frames_at_rest(4.0 * PAUSE_S, 0.05);
     let w = h.app.manufacture.as_ref().unwrap();
     assert!(w.live.generating() && w.generating.is_none(), "one at a time");
