@@ -39,7 +39,7 @@ use serde_json::json;
 use solidcraft_engine::SectionPlane;
 use solidcraft_engine::doc::manufacture_print::{PrintAnnotation, PrintRecord, PrintRow};
 use solidcraft_engine::geom::Vec3Geom as _;
-use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
+use solidcraft_kernel::affine::{loop_distance, loop_holds, loop_signed_area};
 use solidcraft_theme::Tokens;
 
 use crate::view_pick::InTheWay;
@@ -915,7 +915,14 @@ fn place_tags<'a>(
     drawn: &[(usize, [Pos2; 4])],
     tags: &[(Pos2, f32)],
 ) -> Vec<SubTag<'a>> {
-    let words: Vec<Rect> = drawn.iter().map(|(_, q)| Rect::from_points(q)).collect();
+    // At a slant the words lean, so a tag keeps off their own box, not the upright one round it.
+    let words: Vec<(Rect, Loop2)> = drawn.iter().map(|(_, q)| (Rect::from_points(q), outline(q))).collect();
+    let on_words = |r: &Rect| {
+        let tag = outline(&corners_of(*r));
+        let mid = Vec2::new(f64::from(r.center().x), -f64::from(r.center().y));
+        let mut near = words.iter().filter(|(round, _)| round.intersects(*r));
+        near.any(|(_, w)| loop_holds(w, mid) != Some(false) || loop_distance(&tag, w, 0.5).is_none_or(|d| d <= 0.5))
+    };
     let mut taken: Vec<Rect> = tags.iter().map(|(at, r)| Rect::from_center_size(*at, vec2(*r, *r) * 2.0)).collect();
     let mut out: Vec<SubTag> = Vec::new();
     let (first, rest): (Vec<_>, Vec<_>) = k.dims.iter().enumerate().partition(|(_, d)| Some(d.key) == open);
@@ -933,7 +940,7 @@ fn place_tags<'a>(
                     .into_iter()
                     .filter(|r| proj.rect.intersects(*r) && !taken.iter().any(|t| t.intersects(*r)))
                     .collect();
-                let clear = free.iter().find(|r| !words.iter().any(|w| w.intersects(**r)));
+                let clear = free.iter().find(|r| !on_words(r));
                 let Some(rect) = clear.or(free.first()).copied() else { continue };
                 if sight.shows_place(proj, (d.key, n.sub, far), at, way) {
                     taken.push(rect);

@@ -287,6 +287,13 @@ fn each_place_of_a_callout_with_several_has_its_own_tag() {
     let first = place_tags(&proj, &known, None, &mut sight, None, &[], &[])[0].rect;
     let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, corners_of(first))], &[])[0].rect;
     assert!(!moved.intersects(first), "{first:?} {moved:?}");
+    // Words at a slant are kept off by their own box: beside them there is room, though the upright
+    // box round them reaches over every corner.
+    let (a, b) = (first.center(), first.center() + vec2(80.0, 80.0));
+    let slanted = [a + vec2(-3.0, 3.0), b + vec2(-3.0, 3.0), b + vec2(3.0, -3.0), a + vec2(3.0, -3.0)];
+    let wide = |q: [Pos2; 4]| q.map(|p| p - vec2(50.0, 50.0));
+    let moved = place_tags(&proj, &known, None, &mut sight, None, &[(0, wide(slanted))], &[])[0].rect;
+    assert!(!moved.intersects(first) && Rect::from_points(&wide(slanted)).intersects(moved), "{first:?} {moved:?}");
     // Along the tool: only what the tool looks at.
     assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::new(1.0, 0.0, 0.0)), None), named([0, 1], &[]));
     assert_eq!(tags(&mut h.app, 1.2, Some(Vec3::from(up)), None).len(), 4);
