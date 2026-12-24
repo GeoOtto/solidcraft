@@ -1895,40 +1895,36 @@ const FLAT_PASSES: usize = 256;
 fn without_flat(tris: &mut Vec<[u32; 3]>, faces: &mut Vec<u32>, nodes_at: &[Vec3], gaps: bool) -> Result<(), Broken> {
     let at = |i: u32| nodes_at.get(i as usize).copied().unwrap_or_default();
     let is_flat = |t: &[u32; 3]| (at(t[1]) - at(t[0])).cross(at(t[2]) - at(t[0])).normalized().is_none();
+    let mut flat: Vec<usize> = tris.iter().enumerate().filter(|(_, t)| is_flat(t)).map(|(n, _)| n).collect();
+    if flat.is_empty() {
+        return Ok(());
+    }
+    // A pass looks only at the flat ones and at what the pass before changed: 256 passes over the
+    // 583,000 facets of a plate with a cross hole through its drilled ones took 39 s.
+    let mut corners = AtCorners::of(tris, nodes_at.len());
+    // Taken out in a pass before this one.
+    let mut gone = vec![false; tris.len()];
     for _ in 0..FLAT_PASSES {
-        let flat: Vec<usize> = tris.iter().enumerate().filter(|(_, t)| is_flat(t)).map(|(n, _)| n).collect();
-        if flat.is_empty() {
-            return Ok(());
-        }
-        let mut edges: HashMap<(u32, u32), usize> = HashMap::with_capacity(tris.len() * 3);
-        for (n, t) in tris.iter().enumerate() {
-            for k in 0..3 {
-                edges.insert((t[k], t[(k + 1) % 3]), n);
-            }
-        }
-        // Each facet is changed once a pass: `edges` no longer names a changed one's.
-        let mut changed = vec![false; tris.len()];
-        let mut gone = vec![false; tris.len()];
-        for n in flat {
+        // Each facet is changed once a pass, and looked up as it was when the pass began: what
+        // every changed one was, and is now (`None`: gone).
+        let mut changed: BTreeMap<usize, ([u32; 3], Option<[u32; 3]>)> = BTreeMap::new();
+        for &n in &flat {
             let Some(&t) = tris.get(n) else { continue };
             // Its longest edge, from `p` to `q`, and the corner between them.
             let long = |k: usize| at(t[k]).dist(at(t[(k + 1) % 3]));
             let k = (0..3).fold(0, |best, k| if long(k) > long(best) { k } else { best });
             let (p, q, mid) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
-            let free = |x: usize| changed.get(x) == Some(&false);
-            if !free(n) {
+            if changed.contains_key(&n) {
                 continue;
             }
-            let Some(&m) = edges.get(&(q, p)) else {
+            let Some(m) = corners.with_edge(q, p, tris, &gone) else {
                 if !gaps {
                     return Err(Broken::on(A_GAP, faces.get(n).copied()));
                 }
-                if let (Some(c), Some(g)) = (changed.get_mut(n), gone.get_mut(n)) {
-                    (*c, *g) = (true, true);
-                }
+                changed.insert(n, (t, None));
                 continue;
             };
-            if m == n || !free(m) {
+            if m == n || changed.contains_key(&m) {
                 continue;
             }
             let Some(&beside) = tris.get(m) else { continue };
@@ -1940,17 +1936,11 @@ fn without_flat(tris: &mut Vec<[u32; 3]>, faces: &mut Vec<u32>, nodes_at: &[Vec3
             }
             if far == mid {
                 // The same three corners turned the other way: nothing between them.
-                for x in [n, m] {
-                    if let Some(g) = gone.get_mut(x) {
-                        *g = true;
-                    }
-                }
+                changed.insert(n, (t, None));
+                changed.insert(m, (beside, None));
             } else {
-                for (x, new) in [(n, [q, mid, far]), (m, [mid, p, far])] {
-                    if let Some(old) = tris.get_mut(x) {
-                        *old = new;
-                    }
-                }
+                changed.insert(n, (t, Some([q, mid, far])));
+                changed.insert(m, (beside, Some([mid, p, far])));
                 // Both halves are the neighbour's.
                 if let Some(face) = faces.get(m).copied()
                     && let Some(f) = faces.get_mut(n)
@@ -1958,19 +1948,87 @@ fn without_flat(tris: &mut Vec<[u32; 3]>, faces: &mut Vec<u32>, nodes_at: &[Vec3
                     *f = face;
                 }
             }
-            for x in [n, m] {
-                if let Some(c) = changed.get_mut(x) {
-                    *c = true;
-                }
+        }
+        // In order, as a look over every facet would find them.
+        flat.retain(|n| !changed.contains_key(n));
+        for (&n, &(was, now)) in &changed {
+            if let Some(g) = gone.get_mut(n) {
+                *g = now.is_none();
+            }
+            let (Some(now), Some(t)) = (now, tris.get_mut(n)) else { continue };
+            *t = now;
+            corners.add(n, now.into_iter().filter(|c| !was.contains(c)));
+            if is_flat(&now) {
+                flat.push(n);
             }
         }
-        let mut kept = gone.iter().map(|g| !g);
-        tris.retain(|_| kept.next().unwrap_or(true));
-        let mut kept = gone.iter().map(|g| !g);
-        faces.retain(|_| kept.next().unwrap_or(true));
+        flat.sort_unstable();
+        if flat.is_empty() {
+            break;
+        }
     }
-    let flat: Vec<usize> = tris.iter().enumerate().filter(|(_, t)| is_flat(t)).map(|(n, _)| n).collect();
-    if flat.is_empty() { Ok(()) } else { Err(Broken::on("a facet has no area", flat.into_iter().filter_map(|n| faces.get(n).copied()))) }
+    if !flat.is_empty() {
+        return Err(Broken::on("a facet has no area", flat.into_iter().filter_map(|n| faces.get(n).copied())));
+    }
+    let mut kept = gone.iter().map(|g| !g);
+    tris.retain(|_| kept.next().unwrap_or(true));
+    let mut kept = gone.iter().map(|g| !g);
+    faces.retain(|_| kept.next().unwrap_or(true));
+    Ok(())
+}
+
+/// The facets that may have a corner at each node: every one that does, and some that no longer do.
+struct AtCorners {
+    /// Where each node's own begin in `listed`, and one more at the end.
+    from: Vec<usize>,
+    listed: Vec<usize>,
+    /// Those that came to a node since.
+    more: HashMap<u32, Vec<usize>>,
+}
+
+impl AtCorners {
+    fn of(tris: &[[u32; 3]], nodes: usize) -> AtCorners {
+        let mut from = vec![0usize; nodes + 1];
+        for c in tris.iter().flatten() {
+            if let Some(n) = from.get_mut(*c as usize + 1) {
+                *n += 1;
+            }
+        }
+        let mut sum = 0;
+        for n in &mut from {
+            sum += *n;
+            *n = sum;
+        }
+        let mut next = from.clone();
+        let mut listed = vec![0usize; sum];
+        for (n, t) in tris.iter().enumerate() {
+            for c in t {
+                let Some(slot) = next.get_mut(*c as usize) else { continue };
+                if let Some(l) = listed.get_mut(*slot) {
+                    *l = n;
+                }
+                *slot += 1;
+            }
+        }
+        AtCorners { from, listed, more: HashMap::new() }
+    }
+
+    fn add(&mut self, n: usize, corners: impl Iterator<Item = u32>) {
+        for c in corners {
+            self.more.entry(c).or_default().push(n);
+        }
+    }
+
+    /// The last of `tris`, less those `gone`, with an edge from `a` to `b`.
+    fn with_edge(&self, a: u32, b: u32, tris: &[[u32; 3]], gone: &[bool]) -> Option<usize> {
+        let i = a as usize;
+        let first = match (self.from.get(i), self.from.get(i + 1)) {
+            (Some(&f), Some(&t)) => self.listed.get(f..t).unwrap_or(&[]),
+            _ => &[],
+        };
+        let has = |n: &usize| gone.get(*n) == Some(&false) && tris.get(*n).is_some_and(|t| (0..3).any(|k| t[k] == a && t[(k + 1) % 3] == b));
+        first.iter().chain(self.more.get(&a).into_iter().flatten()).copied().filter(has).max()
+    }
 }
 
 /// Two unit vectors square to unit `axis` and to each other.
@@ -2407,7 +2465,9 @@ mod facet_tests {
             tris.push([last, 2, far]);
             (pts, tris)
         };
-        for ys in [vec![4.0], vec![2.5, 5.0, 7.5], vec![1e-9], vec![5.0, 5.0 + 1e-9], vec![1e-6, 9.9]] {
+        // (The last a long row of them, which takes a pass each.)
+        let row: Vec<f64> = (1..100).map(|k| 0.1 * f64::from(k)).collect();
+        for ys in [vec![4.0], vec![2.5, 5.0, 7.5], vec![1e-9], vec![5.0, 5.0 + 1e-9], vec![1e-6, 9.9], row] {
             let (pts, tris) = on_the_edge(&ys);
             let f = Facets::closed(&pts, &tris, 0.0).unwrap();
             for k in 0..1000_u32 {
