@@ -26,7 +26,7 @@ use solidcraft_math::prelude::*;
 use crate::adaptive::{self, Area, Entry, FrontStyle};
 use crate::fixtures::{Column, KeepOut};
 use crate::link::TOL_LINK;
-use crate::offset::{BOOLEAN_TOLERANCE, offset_regions};
+use crate::offset::{BOOLEAN_TOLERANCE, offset_regions_until};
 use crate::pocket;
 use crate::remaining::{Remaining, section_of, to_clear};
 use crate::{Cutter, Feeds, Stop, ToolpathError, check_passes, depth_levels};
@@ -91,7 +91,7 @@ pub(crate) fn adaptive_levels<K: Regions>(
         },
         None => passes.top,
     };
-    let centres = offset_regions(kernel, floor, -(r + passes.radial_stock_to_leave))?;
+    let centres = offset_regions_until(kernel, floor, -(r + passes.radial_stock_to_leave), stop)?;
     if centres.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
@@ -134,7 +134,7 @@ pub(crate) fn adaptive_levels<K: Regions>(
                 let clear = match beside.iter().find(|(r, _)| *r == reach) {
                     Some((_, b)) => b.clone(),
                     None => {
-                        let b = offset_regions(kernel, st.outline, reach + TOL_LINK)?;
+                        let b = offset_regions_until(kernel, st.outline, reach + TOL_LINK, stop)?;
                         beside.push((reach, b.clone()));
                         b
                     }
@@ -248,7 +248,7 @@ pub(crate) fn pocket_levels<K: Regions>(
         },
         None => passes.top,
     };
-    let centres = offset_regions(kernel, floor, -d)?;
+    let centres = offset_regions_until(kernel, floor, -d, stop)?;
     if centres.is_empty() {
         return Err(ToolpathError::ToolDoesNotFit);
     }
@@ -270,7 +270,7 @@ pub(crate) fn pocket_levels<K: Regions>(
         if area.is_empty() {
             continue;
         }
-        let grown = offset_regions(kernel, &area, d)?;
+        let grown = offset_regions_until(kernel, &area, d, stop)?;
         let level = Passes { top: from, bottom: z, stepdown: (from - z).max(crate::geom2::TOL), ..passes.clone() };
         match pocket::pocket(kernel, &grown, cutter, &level, feeds, stop) {
             Ok(level) => {
