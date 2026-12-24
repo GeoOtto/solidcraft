@@ -5262,6 +5262,7 @@ fn opened_from_step(s: &Session) -> (Session, String) {
 #[test]
 fn a_short_or_bowed_free_form_wall_is_no_hole_and_gives_no_direction() {
     use crate::cmd::{manufacture_pick as pick, manufacture_true_shape as true_shape, manufacture_zero as zero};
+    use solidcraft_doc::manufacture::model::zero::{ZeroGeometry, ZeroPick};
     use solidcraft_math::prelude::*;
     let i = 25.4;
     let mut s = Session::default();
@@ -5309,10 +5310,28 @@ fn a_short_or_bowed_free_form_wall_is_no_hole_and_gives_no_direction() {
     assert!(!matches!(held(bowed), Some(FaceSurface::Plane { .. })) && held(strip).is_none(), "{:?} {:?}", held(bowed), held(strip));
     assert!(flat_to_a_cut(bowed) && flat_to_a_cut(flat));
 
+    // The same face or edge as a pick for the setup's zero.
+    let su = s.doc.manufacture.setup(&setup).unwrap().clone();
+    let context = zero::ZeroContext {
+        wcs: &su.wcs,
+        stock: &su.stock,
+        stock_box: None,
+        part_bodies: &su.part_bodies,
+        fixture_bodies: &su.fixture_bodies,
+        workholding: &su.workholding,
+    };
+    let (face_names, edge_names) = (solidcraft_doc::naming::face_names(&b), solidcraft_doc::naming::edge_names(&b));
+    let zero_on = |face: usize, edge: usize, clicked: pick::Clicked| {
+        let geometry = match clicked {
+            pick::Clicked::Face { .. } => ZeroGeometry::Face { name: face_names[face].clone() },
+            pick::Clicked::Edge { .. } => ZeroGeometry::Edge { name: edge_names[edge].clone() },
+        };
+        zero::rule(&st, &context, &ZeroPick::Part { body: "Part".into(), geometry })
+    };
     let near = [0.0; 3];
     for (face, edge, ok) in [(bowed, bowed_edge, false), (flat, flat_edge, true)] {
         for clicked in [pick::Clicked::Face { body: "Part", index: face }, pick::Clicked::Edge { body: "Part", index: edge, near }] {
-            let (direction, zero) = (pick::direction(&st, clicked), zero::clicked(&st, clicked));
+            let (direction, zero) = (pick::direction(&st, clicked), zero_on(face, edge, clicked));
             if ok {
                 let d = direction.unwrap();
                 assert!(d[2].abs() < 1e-9 && (d[0].abs() - 1.0).abs().min((d[1].abs() - 1.0).abs()) < 1e-9, "{d:?}");
