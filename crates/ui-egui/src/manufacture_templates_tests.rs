@@ -116,6 +116,30 @@ fn save_as_template_writes_the_setups_choices() {
     assert!(save_params(&h.app, &f).is_err());
 }
 
+/// A template keeps the library's fixture, so a plate changed in the design is named before saving.
+#[test]
+fn save_as_template_names_a_plate_that_was_changed_in_the_design() {
+    let root = folder("changed-plate");
+    let mut h = harness(&root);
+    let made = h
+        .app
+        .run("cam.fixtures.new_plate", json!({"folder": root.to_string_lossy(), "name": "Ring plate", "length": 200, "width": 150, "thickness": 40}))
+        .unwrap();
+    let at = json!({"origin": [0, 0, -100], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]});
+    let plate = json!({"id": "plate", "def": made["fixture"], "config": {"name": ""}, "at": at});
+    let setup = h.app.run("cam.setup.create", json!({"workholding": [plate]})).unwrap()["setup"].as_str().unwrap().to_string();
+    assert!(changed_in_design(&h.app, &setup).is_empty());
+    let piece = h.app.session.doc.manufacture.setup(&setup).unwrap().workholding[0].piece.clone().unwrap();
+    let body = piece_state(&h.app, &piece).1.remove(0);
+    let low = h.app.session.world_state().unwrap().body(&body).unwrap().body.exact_bounds().unwrap().min;
+    h.app.run("component.activate", json!({"component": piece.component})).unwrap();
+    let corner = json!({"length": 20, "width": 20, "height": 20, "corner": [low.x, low.y, low.z], "operation": "cut", "targets": [body]});
+    h.app.run("solid.box", corner).unwrap();
+    assert_eq!(changed_in_design(&h.app, &setup), ["Ring plate"]);
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert!(changed_in_design(&h.app, &setup).is_empty(), "undone, it is the library's again");
+}
+
 /// George (2026-12-07): each VF-2SS vise has its own work offset and its zero is the fixed jaw
 /// face, the vise bed and the center. A template that holds that fills the form's zero picks.
 #[test]

@@ -13,11 +13,12 @@
 //! in the design" ticks pick those bodies (`fixture_bodies`), which are then never part of the part.
 
 use serde_json::{Value, json};
+use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
 use solidcraft_engine::cmd::manufacture_pick::{JawsAbove, JawsOver};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 use solidcraft_engine::doc::manufacture::model::{
-    FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat,
+    DesignPiece, FixtureConfig, FixtureDef, FixtureGroup, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, Mount, Opening, Parallels, QuarterTurn, Seat,
     WorkOffset,
 };
 use solidcraft_theme::Tokens;
@@ -45,6 +46,10 @@ pub struct UseFields {
     pub at: Option<Frame>,
     /// Where it is joined to the part or stock, when it is; else it is placed by itself.
     pub joined: Option<Joined>,
+    /// The component of the design it is, kept as it was made.
+    pub piece: Option<DesignPiece>,
+    /// The component of the design its soft jaws are, kept as it was made.
+    pub jaws: Option<DesignPiece>,
     /// 0: as set here; `i`: the fixture's saved setup `i - 1`, as it was picked.
     pub config: usize,
     /// 0: the jaws the model shows (picked by themselves where the fixture has gripper or
@@ -198,6 +203,8 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
         id: String::new(),
         at,
         joined: None,
+        piece: None,
+        jaws: None,
         config: saved,
         jaw_set,
         gripper: config.gripper,
@@ -241,7 +248,7 @@ pub(crate) fn use_fields(doc: &Document, def: FixtureDef, config: &FixtureConfig
 /// The fields showing use `u` as a setup holds it.
 pub(crate) fn fields_of(doc: &Document, u: FixtureUse) -> UseFields {
     let joined = u.joined.map(|j| Joined::of(doc, j));
-    UseFields { id: u.id, offset: offset_shown(u.offset), idle: u.idle, group: u.group, joined, ..use_fields(doc, u.def, &u.config, u.at) }
+    UseFields { id: u.id, offset: offset_shown(u.offset), idle: u.idle, group: u.group, joined, piece: u.piece, jaws: u.jaws, ..use_fields(doc, u.def, &u.config, u.at) }
 }
 
 /// Whether a fixture holds stock in jaws or on a seat (else it stands on the table, or on
@@ -620,7 +627,7 @@ pub(crate) fn uses_of(doc: &Document, f: &WorkholdingFields) -> Result<Vec<Fixtu
         // holds something else.
         let shares = joined.is_some() && holder.as_deref() != Some(u.use_id());
         let offset = if shares { None } else { typed_offset(u).map_err(|e| format!("{}: {e}", u.def.name))? };
-        out.push(FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone(), joined });
+        out.push(FixtureUse { id: u.id.clone(), def: u.def.clone(), config, at, offset, idle: u.idle && !u.table, group: u.group.clone(), joined, piece: u.piece.clone(), jaws: u.jaws.clone() });
     }
     Ok(out)
 }
@@ -966,6 +973,9 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
     let mut hidden = f.uses.get(i).is_some_and(|u| f.hidden.iter().any(|h| h == u.use_id()));
     let was_hidden = hidden;
     let on_table = crate::manufacture_on_machine::on_the_table(doc, f, i);
+    // What a person did to a piece that is a component of the design.
+    let changed = f.uses.get(i).and_then(|u| u.piece.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
+    let jaws_changed = f.uses.get(i).and_then(|u| u.jaws.as_ref()).map(|p| crate::manufacture_fixture_view::piece_state(app, p).0).filter(|now| *now != PieceNow::AsInLibrary);
     let Some(u) = f.uses.get_mut(i) else { return false };
     follow_jaws(doc, u, stock_height);
     let remove = card_head(ui, u, on_name.as_deref(), &mut hidden);
@@ -973,10 +983,26 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
         ui_kit::text(ui, &tr!("ui.cam.fix_from_saved", name = g.name.as_str()), ui_kit::Text::Note("cam_fix_from_saved"));
     }
     if let Some(lib) = &library_def
-        && without_configs(lib) != without_configs(&u.def)
+        && (changed.is_some() || without_configs(lib) != without_configs(&u.def))
     {
-        ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
-        if ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false).clicked() {
+        match &changed {
+            Some(PieceNow::Lost(why)) => {
+                ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Note("cam_fix_piece_lost"));
+            }
+            Some(_) => {
+                ui_kit::text(ui, tr!("ui.cam.fix_piece_edited"), ui_kit::Text::Note("cam_fix_piece_edited"));
+            }
+            None => {
+                ui_kit::text(ui, tr!("ui.cam.fix_changed"), ui_kit::Text::Note("cam_fix_changed"));
+            }
+        }
+        let mut library = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_use_library"), "library", true, false);
+        if matches!(changed, Some(PieceNow::Edited)) {
+            library = library.on_hover_text(tr!("ui.cam.fix_piece_fresh_tip"));
+        }
+        if library.clicked() {
+            // A new component comes in when the setup is saved; one changed in Design stays there.
+            u.piece = None;
             let configs = std::mem::take(&mut u.def.configs);
             joints_were = Some(std::mem::take(&mut u.def.stations));
             u.def = FixtureDef { configs, ..lib.clone() };
@@ -999,6 +1025,8 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
             id: u.id.clone(),
             at: u.at,
             joined: u.joined.clone(),
+            piece: u.piece.clone(),
+            jaws: u.jaws.clone(),
             on: u.on.clone(),
             station: u.station,
             on_turn: u.on_turn,
@@ -1034,6 +1062,17 @@ fn use_rows(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut WorkholdingFields, i:
                 (u.cut_into, u.cut_clearance) = (length_input::shown(doc, CUT_INTO), length_input::shown(doc, 0.0));
                 // Jaws cut to the part carry it on their own floor.
                 u.parallels = false;
+            }
+        }
+        if let Some(now) = jaws_changed.filter(|_| u.cut && u.jaws.is_some()) {
+            match &now {
+                PieceNow::Lost(why) => ui_kit::text(ui, &tr!("ui.cam.fix_piece_lost", why = why.as_str()), ui_kit::Text::Note("cam_fix_jaws_lost")),
+                _ => ui_kit::text(ui, tr!("ui.cam.fix_jaws_edited"), ui_kit::Text::Note("cam_fix_jaws_edited")),
+            };
+            let again = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_jaws_again"), "cam_fixture", true, false);
+            if again.on_hover_text(tr!("ui.cam.fix_jaws_again_tip")).clicked() {
+                // New ones are cut when the setup is saved; the changed ones stay in the design.
+                u.jaws = None;
             }
         }
         if u.cut {
@@ -1353,6 +1392,8 @@ pub fn settle_places(app: &SolveApp, f: &mut WorkholdingFields, params: &Value) 
             idle: u.idle,
             group: None,
             joined: None,
+            piece: None,
+            jaws: None,
         });
         let found = solidcraft_engine::cmd::manufacture_fixture_solids::table_place(&app.session, params, &beside, new.as_ref(), folder.as_deref());
         let len = |mm: f64| length_input::shown(&app.session.doc, mm);

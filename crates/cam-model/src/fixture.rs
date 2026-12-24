@@ -342,6 +342,9 @@ pub enum SoftJawNote {
     NotStraightDown { why: String },
     /// The part is not the one these jaws were saved with.
     PartChanged,
+    /// A person changed these jaws in the design: they are taken as they are there, and not cut
+    /// again.
+    ChangedInDesign,
     /// The fixture holds no stock in this setup, so its jaws are left as they are drawn.
     HoldsNothing,
     /// Only `left` of `jaw` is behind the pocket.
@@ -466,6 +469,47 @@ pub struct FixtureUse {
     /// Only for a fixture that holds the stock. Several may be joined to one stock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined: Option<StockJoint>,
+    /// The component of the design it is, for a fixture made while setting up (George, 2026-12-24:
+    /// "i want the pieces I make in the setup to be components, not bodies"). `None`: drawn from
+    /// the library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<DesignPiece>,
+    /// The component of the design its soft jaws are, as cut to the part ([`FixtureConfig::cut`]).
+    /// Cut again from the blank ones whenever the setup is saved, until a person changes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jaws: Option<DesignPiece>,
+}
+
+/// A fixture kept in the design as a component: the library's until a person changes it there, and
+/// from then on as it is in the design (George, 2026-12-21).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DesignPiece {
+    /// The component's id in the design.
+    pub component: u64,
+    /// What its bodies were when they came from the library, as a digest of their shapes. Other
+    /// shapes now: a person changed it.
+    pub made: String,
+    /// How far the vise was open when its soft jaws were cut, mm: changed ones fit no other
+    /// opening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<f64>,
+    /// The component as it is now. Never stored: whoever checks or draws the fixture reads it, and
+    /// a fixture whose component was not read is not checked.
+    #[serde(skip)]
+    pub read: Option<PieceRead>,
+}
+
+/// What reading a [`DesignPiece`]'s component gave.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PieceRead {
+    /// Its bodies stand in the use's definition for the library's, whose `model` and `parts` are
+    /// kept here. `edited`: they are not what came from the library.
+    Read { edited: bool, model: ModelRef, parts: Vec<FixturePart> },
+    /// A vise's soft jaws. `edited`: they are not as they were cut, and `model` holds them as they
+    /// are.
+    Jaws { edited: bool, model: ModelRef },
+    /// It can't be read, in words.
+    Lost { why: String },
 }
 
 /// Where a fixture holding the stock is joined to it: `point` of the jaws lines up with `to`, along
@@ -645,6 +689,15 @@ pub enum SetupFinding {
     JointMisses { fixture: String, miss: JointMiss },
     /// What `fixture` is joined to can't be read (`why`): it stays where it last was.
     JointLost { fixture: String, why: String },
+    /// `fixture` is a component of the design that a person changed: it is taken as it is there,
+    /// not as the library has it.
+    PieceEdited { fixture: String },
+    /// The component of `fixture` stands somewhere else in the design than the setup has it: the
+    /// setup's place is the one used.
+    PieceElsewhere { fixture: String },
+    /// `fixture` was changed in the design, and no flat face is left on it at joint point `point`
+    /// (from 1; `None`: the face it stands on), which the setup uses.
+    PieceFaceGone { fixture: String, point: Option<u32> },
     /// `fixture` is joined to the part `by` mm off the spot it stands on on `on`, which another
     /// fixture places.
     JointOffStation { fixture: String, on: String, by: f64 },
@@ -730,7 +783,7 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PieceEdited { .. } | SetupFinding::PieceElsewhere { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::StockCaughtUp { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
@@ -751,6 +804,7 @@ impl SetupFinding {
             | SetupFinding::OperationsNotFollowed { .. }
             | SetupFinding::JointMisses { .. }
             | SetupFinding::JointLost { .. }
+            | SetupFinding::PieceFaceGone { .. }
             | SetupFinding::JointOffStation { .. }
             | SetupFinding::JawsAboveStock { .. }
             | SetupFinding::JawsAbovePart { .. }

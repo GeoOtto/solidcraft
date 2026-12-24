@@ -1210,3 +1210,17 @@ fn agree(a: &Rigid3, b: &Rigid3) -> bool {
 pub(crate) fn inch(mm: f64) -> String {
     format!("{:.4}\"", mm / 25.4)
 }
+
+/// How far a flat face may lie from a joint point and still be the one it is on, mm.
+const ON_FACE: f64 = 0.01;
+
+/// Whether one of `faces` (a point on each and the way it faces) is flat across `at`: square to its
+/// Z and through its origin. How far the face reaches is not looked at.
+#[must_use]
+pub fn on_a_flat_face(at: &Frame, faces: &[([f64; 3], [f64; 3])]) -> bool {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    faces.iter().any(|(point, normal)| {
+        let to = [point[0] - at.origin[0], point[1] - at.origin[1], point[2] - at.origin[2]];
+        dot(*normal, at.z_axis).abs() > 1.0 - 1e-9 && dot(to, at.z_axis).abs() < ON_FACE
+    })
+}

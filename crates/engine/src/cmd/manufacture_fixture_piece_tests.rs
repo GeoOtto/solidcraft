@@ -1,0 +1,305 @@
+//! A plate made while setting up is a component of the design: the library's until a person
+//! changes it there.
+
+use serde_json::Value;
+use solidcraft_derive::json;
+use solidcraft_doc::manufacture::model::{FixtureConfig, Mount};
+
+use super::super::manufacture_fixture_solids::{FixtureSolids, fixture_solids};
+use super::super::manufacture_stock_joint;
+use super::*;
+
+const IN: f64 = 25.4;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, &params).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// A library folder with one new plate, 8 x 6 x 1.5 in, a design with a part and a setup, and the
+/// plate as a use standing at `x` on the table.
+fn job() -> (tempfile::TempDir, Session, FixtureDef) {
+    let dir = tempfile::Builder::new().prefix("solidcraft-piece-").tempdir_in(solidcraft_io::vfs::temp_dir()).unwrap();
+    let folder = dir.path().to_string_lossy().into_owned();
+    let mut s = Session { cam_fixture_folder: Some(folder.clone()), ..Session::default() };
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    let made = run(
+        &mut s,
+        "cam.fixtures.new_plate",
+        json!({"folder": folder, "name": "Ring plate", "length": 8.0 * IN, "width": 6.0 * IN, "thickness": 1.5 * IN}),
+    );
+    let def = serde_json::from_value(made["fixture"].clone()).unwrap();
+    (dir, s, def)
+}
+
+fn at(x: f64) -> Frame {
+    Frame { origin: [x, 0.0, -100.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }
+}
+
+fn plate(id: &str, def: &FixtureDef, x: f64) -> FixtureUse {
+    let config: FixtureConfig = serde_json::from_value(json!({"name": ""})).unwrap();
+    FixtureUse {
+        id: id.into(),
+        def: def.clone(),
+        config,
+        at: Some(at(x)),
+        offset: None,
+        idle: false,
+        group: None,
+        joined: None,
+        piece: None,
+        jaws: None,
+    }
+}
+
+fn create(s: &mut Session, uses: &[FixtureUse]) -> String {
+    run(s, "cam.setup.create", json!({"part_bodies": ["Part"], "workholding": uses}))["setup"].as_str().unwrap().to_string()
+}
+
+fn uses(s: &Session, setup: &str) -> Vec<FixtureUse> {
+    s.doc.manufacture.setup(setup).unwrap().workholding.clone()
+}
+
+fn component(s: &Session, setup: &str) -> u64 {
+    uses(s, setup)[0].piece.as_ref().unwrap().component
+}
+
+/// What the checks see of the setup's fixtures, and the setup as they read it.
+fn checked(s: &Session, setup: &str, folder: Option<&Path>) -> (FixtureSolids, Setup) {
+    let now = manufacture_stock_joint::follow(s, s.doc.manufacture.setup(setup).unwrap()).into_owned();
+    (fixture_solids(&now, folder, None, &|| false).unwrap(), now)
+}
+
+/// `at`, in the axes of `component`, where commands take it: in the design's.
+fn there(s: &Session, component: u64, at: [f64; 3]) -> Value {
+    let to = only_place(s, component).unwrap().transform[3];
+    json!([at[0] + to[0], at[1] + to[1], at[2] + to[2]])
+}
+
+/// Cuts 1 x 1 x 1 in out of a corner of the plate's top, in its component.
+fn cut_a_corner(s: &mut Session, component: u64) {
+    run(s, "component.activate", json!({"component": component}));
+    let body = bodies_named(s, component).remove(0);
+    let corner = there(s, component, [3.0 * IN, 2.0 * IN, 0.5 * IN]);
+    run(s, "solid.box", json!({"length": IN, "width": IN, "height": IN, "corner": corner, "operation": "cut", "targets": [body]}));
+    run(s, "component.activate", json!({"component": 0}));
+}
+
+fn bodies_named(s: &Session, component: u64) -> Vec<String> {
+    let st = s.model.state();
+    let owners = s.doc.model_body_components(&st);
+    st.bodies.iter().zip(owners).filter(|(_, o)| *o == component).map(|(b, _)| b.name.clone()).collect()
+}
+
+fn volume(solids: &FixtureSolids) -> f64 {
+    solids.solids.iter().map(|x| x.solid.volume_at(0.0).unwrap()).sum()
+}
+
+#[test]
+fn a_new_plate_in_a_setup_is_a_hidden_component_and_one_undo_takes_both_back() {
+    let (dir, mut s, def) = job();
+    let before = s.doc.clone();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let id = component(&s, &setup);
+    let c = s.doc.components.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(c.name, "Ring plate");
+    let names = bodies_named(&s, id);
+    assert!(names.len() == 1 && !s.body_visible(&names[0]), "{names:?}: the setup draws it");
+    assert_eq!(s.active_component, 0, "what is made next goes where it did");
+    // It stands in the design where the setup has it.
+    let wcs = &s.doc.manufacture.setup(&setup).unwrap().wcs;
+    let want = [wcs.origin[0] + 300.0, wcs.origin[1], wcs.origin[2] - 100.0];
+    let there = only_place(&s, id).unwrap().transform[3];
+    assert!((0..3).all(|k| (there[k] - want[k]).abs() < 1e-9), "{there:?} against {want:?}");
+    // Checked as the library's, read from the design: with the folder away too.
+    let (solids, now) = checked(&s, &setup, Some(dir.path()));
+    assert!(solids.unchecked.is_empty() && solids.solids.len() == 1, "{:?}", solids.unchecked);
+    assert!(!now.findings.iter().any(|f| matches!(f, SetupFinding::PieceEdited { .. })));
+    let full = volume(&solids);
+    let (away, _) = checked(&s, &setup, None);
+    assert!(away.unchecked.is_empty() && (volume(&away) - full).abs() < 1e-6, "{:?}", away.unchecked);
+    // One that was not read is not checked, whatever the library has.
+    let raw = fixture_solids(s.doc.manufacture.setup(&setup).unwrap(), Some(dir.path()), None, &|| false).unwrap();
+    assert!(raw.solids.is_empty() && raw.unchecked.len() == 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((s.doc.components.len(), s.doc.manufacture.setups.len()), (before.components.len(), before.manufacture.setups.len()));
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(component(&s, &setup), id);
+    assert!(checked(&s, &setup, Some(dir.path())).0.unchecked.is_empty());
+}
+
+#[test]
+fn a_plate_changed_in_design_is_used_as_it_is_there() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let id = component(&s, &setup);
+    let full = volume(&checked(&s, &setup, Some(dir.path())).0);
+    cut_a_corner(&mut s, id);
+    let (solids, now) = checked(&s, &setup, Some(dir.path()));
+    assert!(solids.unchecked.is_empty(), "{:?}", solids.unchecked);
+    assert!((full - volume(&solids) - IN * IN * IN).abs() < 1e-3, "the corner is gone from what is checked");
+    assert!(now.findings.contains(&SetupFinding::PieceEdited { fixture: "p".into() }), "{:?}", now.findings);
+    assert!(!now.findings.iter().any(|f| matches!(f, SetupFinding::PieceFaceGone { .. })), "its bottom is still there: {:?}", now.findings);
+    // Nothing of what was read is saved.
+    assert!(!is_in_design(&s.doc.manufacture.setup(&setup).unwrap().workholding[0].def.model));
+    // A clamp added in its component is fixture metal too.
+    run(&mut s, "component.activate", json!({"component": id}));
+    let clamp =
+        json!({"length": 10, "width": 10, "height": 10, "corner": there(&s, id, [0.0, 0.0, 1.5 * IN]), "operation": "new", "body_name": "Clamp"});
+    run(&mut s, "solid.box", clamp);
+    run(&mut s, "component.activate", json!({"component": 0}));
+    let (with, _) = checked(&s, &setup, Some(dir.path()));
+    assert_eq!(with.solids.len(), 2);
+    assert!((volume(&with) - volume(&solids) - 1000.0).abs() < 1e-6);
+    // Never the part or the stock of a setup by itself.
+    let pieces = fixture_piece_bodies(&s);
+    assert!(pieces.contains("Clamp") && !pieces.contains("Part") && pieces.len() == 2, "{pieces:?}");
+    // The setup dropped: a person's own work stays in the design.
+    run(&mut s, "cam.setup.delete", json!({"setup": setup}));
+    assert!(s.doc.components.iter().any(|c| c.id == id));
+}
+
+#[test]
+fn a_face_something_stands_on_that_was_cut_away_is_said() {
+    let (_dir, mut s, mut def) = job();
+    def.stations = vec![Frame { origin: [0.0, 0.0, 1.5 * IN], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }];
+    let mut on = plate("q", &def, 0.0);
+    (on.at, on.config.on) =
+        (None, Some(Mount { fixture: "p".into(), station: 1, ..serde_json::from_value(json!({"fixture": "p", "station": 1})).unwrap() }));
+    let setup = create(&mut s, &[plate("p", &def, 300.0), on]);
+    let id = component(&s, &setup);
+    let gone = |s: &Session| {
+        let now = manufacture_stock_joint::follow(s, s.doc.manufacture.setup(&setup).unwrap()).into_owned();
+        now.findings.into_iter().filter(|f| matches!(f, SetupFinding::PieceFaceGone { .. })).collect::<Vec<_>>()
+    };
+    cut_a_corner(&mut s, id);
+    assert!(gone(&s).is_empty(), "most of its top is there");
+    run(&mut s, "component.activate", json!({"component": id}));
+    let body = bodies_named(&s, id).remove(0);
+    let slab = json!({"length": 10.0 * IN, "width": 10.0 * IN, "height": IN, "corner": there(&s, id, [-5.0 * IN, -5.0 * IN, 1.25 * IN]), "operation": "cut", "targets": [body]});
+    run(&mut s, "solid.box", slab);
+    run(&mut s, "component.activate", json!({"component": 0}));
+    let said = gone(&s);
+    assert_eq!(said, [SetupFinding::PieceFaceGone { fixture: "p".into(), point: Some(1) }]);
+    assert!(said[0].is_red());
+}
+
+#[test]
+fn a_plate_whose_component_is_gone_is_not_checked() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let id = component(&s, &setup);
+    run(&mut s, "component.delete", json!({"component": id}));
+    let (solids, _) = checked(&s, &setup, Some(dir.path()));
+    assert!(solids.solids.is_empty());
+    assert!(solids.unchecked[0].reason.contains("no longer in the design"), "{:?}", solids.unchecked);
+}
+
+#[test]
+fn the_component_goes_where_the_setup_has_it_and_goes_out_with_it() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let id = component(&s, &setup);
+    let digest = |s: &Session| checked(s, &setup, Some(dir.path())).1.workholding[0].def.model.sha256.clone();
+    let (first, x) = (digest(&s), only_place(&s, id).unwrap().transform[3][0]);
+    let mut moved = uses(&s, &setup);
+    moved[0].at = Some(at(200.0));
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": moved}));
+    assert_eq!(component(&s, &setup), id, "the same component");
+    assert!((only_place(&s, id).unwrap().transform[3][0] - (x - 100.0)).abs() < 1e-9);
+    assert_eq!(digest(&s), first, "moving it is no change of its shape");
+    // Moved by hand in the design: the setup's place is still the one used, and that is said.
+    let i = s.doc.occurrences.iter().position(|o| o.component == id).unwrap();
+    s.doc_mut().occurrences[i].transform[3][1] += 5.0;
+    let now = with_elsewhere(&s, manufacture_stock_joint::follow(&s, s.doc.manufacture.setup(&setup).unwrap()).into_owned());
+    assert!(now.findings.contains(&SetupFinding::PieceElsewhere { fixture: "p".into() }), "{:?}", now.findings);
+    // A second setup with the same use gets a component of its own.
+    let copied = uses(&s, &setup);
+    let other = create(&mut s, &copied);
+    assert_ne!(component(&s, &other), id);
+    // Taken out of its setup, one nobody changed goes; the other setup's stays.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "workholding": []}));
+    let has = |s: &Session, id: u64| s.doc.components.iter().any(|c| c.id == id);
+    let second = component(&s, &other);
+    assert!(!has(&s, id) && has(&s, second));
+    run(&mut s, "cam.setup.delete", json!({"setup": other}));
+    assert!(!has(&s, second));
+}
+
+#[test]
+fn a_saved_design_still_knows_nobody_changed_the_plate() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let path = dir.path().join("job.sc");
+    run(&mut s, "file.save_as", json!({"path": path}));
+    let mut again = Session { cam_fixture_folder: Some(dir.path().to_string_lossy().into_owned()), ..Session::default() };
+    run(&mut again, "doc.open", json!({"path": path}));
+    let piece = uses(&again, &setup).remove(0).piece.unwrap();
+    // Read afresh, not from what this program kept.
+    PIECES.lock().unwrap().clear();
+    assert_eq!(piece_now(&again, &piece), PieceNow::AsInLibrary);
+    assert!(checked(&again, &setup, Some(dir.path())).0.unchecked.is_empty());
+}
+
+#[test]
+fn a_fixture_from_the_library_stays_drawn_from_it() {
+    let (_dir, mut s, mut def) = job();
+    def.source = "Fusion".into();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    assert!(uses(&s, &setup)[0].piece.is_none());
+}
+
+#[test]
+fn each_setup_has_its_own_plate_and_a_change_to_one_is_not_the_others() {
+    let (dir, mut s, def) = job();
+    let first = create(&mut s, &[plate("p", &def, 300.0)]);
+    let second = create(&mut s, &[plate("p", &def, 300.0)]);
+    let full = volume(&checked(&s, &first, Some(dir.path())).0);
+    let id = component(&s, &first);
+    assert_ne!(component(&s, &second), id);
+    cut_a_corner(&mut s, id);
+    assert!((full - volume(&checked(&s, &first, Some(dir.path())).0) - IN * IN * IN).abs() < 1e-3);
+    let (other, now) = checked(&s, &second, Some(dir.path()));
+    assert!((volume(&other) - full).abs() < 1e-6);
+    assert!(!now.findings.iter().any(|f| matches!(f, SetupFinding::PieceEdited { .. })), "{:?}", now.findings);
+}
+
+#[test]
+fn a_plate_in_a_rolled_back_timeline_is_not_checked_until_it_is_rolled_on() {
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    s.doc_mut().marker = Some(1);
+    s.refresh();
+    let (solids, _) = checked(&s, &setup, Some(dir.path()));
+    assert!(solids.solids.is_empty() && solids.unchecked[0].reason.contains("rolled back"), "{:?}", solids.unchecked);
+    s.doc_mut().marker = None;
+    s.refresh();
+    assert!(checked(&s, &setup, Some(dir.path())).0.unchecked.is_empty());
+}
+
+/// What toolpaths keep clear of is the plate as it is in the design, not the library's: metal
+/// added is kept clear of, and metal taken off is not.
+#[test]
+fn toolpaths_keep_clear_of_the_plate_as_it_was_changed() {
+    use super::super::manufacture_fixture_keepout::{SAME_FRAME, fixture_keepout};
+    let (dir, mut s, def) = job();
+    let setup = create(&mut s, &[plate("p", &def, 300.0)]);
+    let id = component(&s, &setup);
+    let ends = |s: &Session| {
+        let now = manufacture_stock_joint::follow(s, s.doc.manufacture.setup(&setup).unwrap()).into_owned();
+        let out = fixture_keepout(&now, &[], Some(dir.path()), None, &SAME_FRAME, &|| false);
+        assert!(out.unchecked.is_empty(), "{:?}", out.unchecked);
+        let most = |k: usize| out.boxes.iter().map(|b| b.max[k]).fold(f64::MIN, f64::max);
+        [most(0), most(2)]
+    };
+    let near = |a: [f64; 2], b: [f64; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+    let library = ends(&s);
+    run(&mut s, "component.activate", json!({"component": id}));
+    let body = bodies_named(&s, id).remove(0);
+    let end = json!({"length": 2.0 * IN, "width": 8.0 * IN, "height": 4.0 * IN, "corner": there(&s, id, [3.0 * IN, -4.0 * IN, -IN]), "operation": "cut", "targets": [body]});
+    run(&mut s, "solid.box", end);
+    assert!(near(ends(&s), [library[0] - IN, library[1]]), "{:?} against {library:?}", ends(&s));
+    let clamp =
+        json!({"length": 10, "width": 10, "height": 20, "corner": there(&s, id, [0.0, 0.0, 1.5 * IN]), "operation": "new", "body_name": "Clamp"});
+    run(&mut s, "solid.box", clamp);
+    assert!(near(ends(&s), [library[0] - IN, library[1] + 20.0]), "{:?} against {library:?}", ends(&s));
+}

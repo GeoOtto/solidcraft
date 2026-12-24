@@ -465,7 +465,7 @@ fn opening_a_saved_setup_moves_no_vise() {
     let (tall, short) = (Some(100.0), Some(20.0));
     let saved = |grip: Option<f64>| {
         let config = FixtureConfig { grip, ..plain_config() };
-        let uses = [FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None }];
+        let uses = [FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
         edit_fields(&doc, &json!({ "workholding": uses }))
     };
     let grip = |f: &WorkholdingFields| config_of(&doc, &f.uses[0]).unwrap().grip;
@@ -506,4 +506,33 @@ fn a_saved_setup_of_the_vise_keeps_its_name_while_the_grip_follows() {
     assert_eq!(use_fields(&doc, def, &c, None).config, u.config, "and opens as it again");
     u.grip = "0.1".into();
     assert_eq!(config_of(&doc, &u).unwrap().name, "", "a typed grip is another setup");
+}
+
+/// A plate and soft jaws that are components of the design stay so when their setup is opened and
+/// its rows are changed, and letting go of the jaws is sent.
+#[test]
+fn a_saved_setup_keeps_the_components_its_fixtures_are() {
+    let doc = inch_doc();
+    let piece = |component, opening| Some(DesignPiece { component, made: "as made".into(), opening, read: None });
+    let config = FixtureConfig { cut: Some(JawCut { into: 5.0, clearance: 0.0, to: None }), ..plain_config() };
+    let one = FixtureUse {
+        id: String::new(),
+        def: vise(),
+        config,
+        at: None,
+        offset: None,
+        idle: false,
+        group: None,
+        joined: None,
+        piece: piece(3, None),
+        jaws: piece(4, Some(50.0)),
+    };
+    let mut f = edit_fields(&doc, &json!({ "workholding": [one.clone()] }));
+    f.loaded = workholding_param(&doc, &f).unwrap();
+    let sent = |f: &WorkholdingFields| -> Vec<FixtureUse> { serde_json::from_value(workholding_param(&doc, f).unwrap().unwrap()).unwrap() };
+    f.uses[0].cut_into = "0.25".into();
+    let now = sent(&f);
+    assert_eq!((&now[0].piece, &now[0].jaws), (&one.piece, &one.jaws));
+    f.uses[0].jaws = None;
+    assert_eq!(sent(&f)[0].jaws, None);
 }

@@ -292,6 +292,8 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let placed = fixture::place(&setup.workholding, &setup.stock, stock_box).map_err(|e| bad(CMD, e.to_string()))?;
     let mut findings = placed.findings.clone();
+    let of_pieces = |f: &&SetupFinding| matches!(f, SetupFinding::PieceEdited { .. } | SetupFinding::PieceFaceGone { .. });
+    findings.extend(setup.findings.iter().filter(of_pieces).cloned());
     if let Some(folder) = &r.folder {
         let dir = Path::new(folder);
         if !dir.is_dir() {
@@ -301,7 +303,8 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
             // The fixture's model, and a fitted jaw set's own file.
             let fitted = placed.fixtures.iter().find(|f| f.id == u.use_id()).and_then(|f| f.jaw_set.as_ref());
             let own = fitted.and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n)).and_then(|j| j.model.as_ref());
-            for m in std::iter::once(&u.def.model).chain(own) {
+            let files = std::iter::once(&u.def.model).chain(own).filter(|m| !super::manufacture_fixture_piece::is_in_design(m));
+            for m in files {
                 match model_hash(dir, &m.path) {
                     Err(_) => findings.push(SetupFinding::ModelMissing { fixture: u.use_id().to_string(), path: m.path.clone() }),
                     Ok(h) if h != m.sha256 => findings.push(SetupFinding::ModelChanged { fixture: u.use_id().to_string(), path: m.path.clone() }),

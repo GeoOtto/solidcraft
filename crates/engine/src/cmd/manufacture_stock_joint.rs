@@ -90,14 +90,16 @@ pub fn joined_at(setup: &Setup) -> Vec<(String, Point)> {
 
 /// `setup` with its joined vises where the points they are joined to are now, for everything that
 /// places its fixtures. One that can't be read stays where it last was, said in the findings
-/// ([`SetupFinding::JointLost`]). Read-only copy, never stored; a setup with nothing joined is
+/// ([`SetupFinding::JointLost`]). The ones that are components of the design are read from it
+/// ([`super::manufacture_fixture_piece`]). Read-only copy, never stored; a setup with neither is
 /// handed back as it is.
 #[must_use]
 pub fn follow<'a>(s: &Session, setup: &'a Setup) -> Cow<'a, Setup> {
-    if setup.workholding.iter().all(|u| u.joined.is_none()) {
+    if setup.workholding.iter().all(|u| u.joined.is_none() && u.piece.is_none() && u.jaws.is_none()) {
         return Cow::Borrowed(setup);
     }
     let mut now = setup.clone();
+    super::manufacture_fixture_piece::follow(s, &mut now);
     let lost = refresh(s, &mut now);
     now.findings.retain(|f| !matches!(f, SetupFinding::JointLost { .. }));
     now.findings.extend(lost);
