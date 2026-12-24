@@ -3,6 +3,8 @@
 //! stayed 12; George wants values driven by the part and stock as much as possible). Stock with
 //! typed sizes stays as typed, and is said when the part sticks out of it.
 
+use std::sync::Arc;
+
 use solidcraft_doc::manufacture as mfg;
 use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Stock, Vec3};
 use solidcraft_doc::{Document, ModelState};
@@ -65,6 +67,12 @@ fn whole(s: &Session) -> bool {
     s.doc.marker.is_none() && s.active_sketch.is_none() && !s.live_drag && !s.sketch_finish_pending && !s.model.is_stale()
 }
 
+/// The part as it is, where stock follows it and the design is wholly built: what a change is held
+/// against once it is made.
+pub(crate) fn part_to_follow(s: &Session) -> Option<Arc<ModelState>> {
+    (any_follows(&s.doc) && whole(s)).then(|| s.world_state().ok()).flatten()
+}
+
 /// A feature of the design that failed: the part may lack what it made.
 fn failed(s: &Session) -> Option<&str> {
     s.model.results.iter().find(|r| r.error.is_some()).map(|r| r.name.as_str())
@@ -101,8 +109,9 @@ pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool 
         if had.as_ref().is_some_and(|had| same(had, &next.stock)) {
             continue;
         }
-        // Behind before this change: an older design, whose stock nobody saw move.
-        if had.is_some_and(|had| !same(&had, &x.stock)) {
+        // Behind before this change: an older design, whose stock nobody saw move. Where the part
+        // was not known before it, nobody can tell, so it is said too.
+        if had.is_none_or(|had| !same(&had, &x.stock)) {
             next.findings.retain(|f| !matches!(f, SetupFinding::StockCaughtUp { .. }));
             next.findings.push(SetupFinding::StockCaughtUp { from: sizes(&x.stock), to: sizes(&next.stock) });
         }
@@ -111,6 +120,8 @@ pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool 
     if fitted.is_empty() {
         return false;
     }
+    let later = later_setups(&now, &s.doc.manufacture.setups, &fitted);
+    fitted.extend(later);
     let m = manufacture(s);
     for (i, setup) in fitted {
         if let Some(x) = m.setups.get_mut(i) {
@@ -118,6 +129,33 @@ pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool 
         }
     }
     true
+}
+
+/// The setups whose stock is what one of `fitted` leaves, straight or through others, that its
+/// grown stock is over a height of: their rapids nobody typed go up with it, and the toolpaths it
+/// still is over are named.
+pub(super) fn later_setups(st: &ModelState, setups: &[Setup], fitted: &[(usize, Setup)]) -> Vec<(usize, Setup)> {
+    // The setup whose stock was given, that `x`'s stock is left of.
+    let first = |mut x: usize| {
+        for _ in 0..setups.len() {
+            match setups.get(x).map(|x| &x.stock) {
+                Some(Stock::FromSetup { setup, .. }) => x = setups.iter().position(|y| y.id == *setup)?,
+                _ => return Some(x),
+            }
+        }
+        None
+    };
+    let mut later = Vec::new();
+    for (i, x) in setups.iter().enumerate().filter(|(_, x)| matches!(x.stock, Stock::FromSetup { .. })) {
+        let Some((was, (_, now))) = first(i).and_then(|k| Some((setups.get(k)?, fitted.iter().find(|(j, _)| *j == k)?))) else { continue };
+        let mut next = x.clone();
+        let left = super::manufacture_heights::follow_first_stock(st, was, now, &mut next);
+        next.note_not_followed(left, "the stock of the setup before was sized again and is now over a height they were given".into());
+        if next != *x {
+            later.push((i, next));
+        }
+    }
+    later
 }
 
 /// A stock's sizes (mm): length, width and height, or a round one's diameter and length.

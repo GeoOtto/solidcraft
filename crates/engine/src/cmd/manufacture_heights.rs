@@ -10,7 +10,8 @@
 use serde_json::{Value, json};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    HeightFrom, HeightLevels, HeightRefs, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Setup, Stock, StockRule, Strategy,
+    HeightFrom, HeightLevels, HeightRef, HeightRefs, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Setup, Stock, StockRule,
+    Strategy,
 };
 
 use super::CommandSpec;
@@ -234,7 +235,8 @@ fn part_under(was: &Setup, before: Option<(f64, f64)>) -> (Option<f64>, Option<f
 /// the stock and stops at the part, and a pocket still starts at the part (Fern, 2026-12-23: what
 /// the forms fill in); a clearance or retract nobody typed goes up as far as the stock does, never
 /// down. A typed height stays. Gives the ids of the operations that no longer start, or run their
-/// rapids, over the stock as they did, and of tilted ones whose old part can't be measured.
+/// rapids, over the stock as they did, that no longer cut down through the part as they did, and of
+/// tilted ones whose old part can't be measured.
 pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &Setup, now: &mut Setup) -> Vec<String> {
     let mut left = Vec::new();
     let mut operations = std::mem::take(&mut now.operations);
@@ -258,6 +260,10 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
         let stock_bottom: Moved = Some((stock_was.0, stock_now.0));
         let Some(p) = passes_mut(&mut op.kind) else { continue };
         let was_at = [p.top, p.clearance_height, p.retract_height];
+        // Down to the part's bottom or past it; where that was is not known, past the stock's. A
+        // hole's own bottom is worked out from the hole.
+        let own = p.height_refs.as_deref().is_some_and(|r| r.bottom.follows);
+        let through = !own && p.bottom <= lo.unwrap_or(stock_was.0) + ON_LEVEL;
         let up = goes_with(p.top, &if over_stock { [stock_top, part_top] } else { [part_top, stock_top] });
         let down_to = goes_with(p.bottom, &[if face { part_top } else { None }, part_bottom, stock_bottom]);
         let risen = (stock_now.1 - stock_was.1).max(0.0);
@@ -287,12 +293,65 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
         }
         let is_at = passes_of(&op.kind).map_or(was_at, |p| [p.top, p.clearance_height, p.retract_height]);
         let under = was_at.iter().zip(is_at).any(|(b, a)| *b >= stock_was.1 - ON_LEVEL && a < stock_now.1 - ON_LEVEL);
-        if under || (tilted && part_top.is_none()) {
+        let short = through && part_now.zip(passes_of(&op.kind)).is_some_and(|((bottom, _), p)| p.bottom > bottom + ON_LEVEL);
+        if under || short || (tilted && part_top.is_none()) {
             left.push(op.id.clone());
         }
     }
     now.operations = operations;
     left
+}
+
+/// Takes the operations of `later`, whose stock is what setup `was` leaves, along where that
+/// setup's stock (`now`) grew up toward their tool: a clearance or retract nobody typed goes up as
+/// far as it did. Nothing is over the stock a setup leaves but the stock it was given. Gives the ids
+/// of the operations that start, or run their rapids, under it now and did not before.
+pub(super) fn follow_first_stock(st: &ModelState, was: &Setup, now: &Setup, later: &mut Setup) -> Vec<String> {
+    let mut left = Vec::new();
+    let mut operations = std::mem::take(&mut later.operations);
+    for op in &mut operations {
+        let Ok(frame) = Frame::of_operation(&later.wcs, op) else { continue };
+        let (Some(top_was), Some(top_now)) = (top_along(was, &frame), top_along(now, &frame)) else { continue };
+        let risen = top_now - top_was;
+        if risen <= ON_LEVEL {
+            continue;
+        }
+        let Some(p) = passes_mut(&mut op.kind) else { continue };
+        let was_at = [p.top, p.clearance_height, p.retract_height];
+        // One measured from the stock is worked out again from it.
+        let mut from_stock = [false; 3];
+        if let Some(refs) = p.height_refs.as_deref_mut() {
+            let on_stock = |r: &HeightRef| r.from == HeightFrom::StockTop;
+            let top = on_stock(&refs.top);
+            from_stock = [&refs.top, &refs.clearance, &refs.retract].map(|r| on_stock(r) || (top && r.from == HeightFrom::Top));
+            for (r, z) in [(&mut refs.clearance, &mut p.clearance_height), (&mut refs.retract, &mut p.retract_height)] {
+                if r.from == HeightFrom::Absolute && r.follows {
+                    r.offset += risen;
+                    *z += risen;
+                }
+            }
+        }
+        if let Some(Ok(h)) = resolve(st, later, op)
+            && let Some(p) = passes_mut(&mut op.kind)
+        {
+            set_heights(p, h);
+        }
+        let is_at = passes_of(&op.kind).map_or(was_at, |p| [p.top, p.clearance_height, p.retract_height]);
+        let under = |((b, a), by): ((&f64, f64), bool)| !by && *b >= top_was - ON_LEVEL && a < top_now - ON_LEVEL;
+        if was_at.iter().zip(is_at).zip(from_stock).any(under) {
+            left.push(op.id.clone());
+        }
+    }
+    later.operations = operations;
+    left
+}
+
+/// The highest point along `frame`'s Z of the box round `setup`'s stock.
+fn top_along(setup: &Setup, frame: &Frame) -> Option<f64> {
+    let (lo, hi) = solidcraft_cam_toolpath::face::stock_extent(&setup.stock, None).ok()?;
+    let own = Frame::of_wcs(&setup.wcs).ok()?;
+    let corner = |i: usize| std::array::from_fn(|k| if i >> k & 1 == 0 { lo[k] } else { hi[k] });
+    (0..8).map(|i| frame.point_in(own.point_out(corner(i)))[2]).reduce(f64::max)
 }
 
 /// Whether the forms start this kind on the stock's top; the others start on the part's.
