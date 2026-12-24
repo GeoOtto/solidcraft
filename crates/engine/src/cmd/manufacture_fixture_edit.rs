@@ -267,10 +267,16 @@ pub(super) fn is_hole(body: &solidcraft_kernel::Body, face: usize) -> bool {
         _ => None,
     };
     let Some((hole, radius)) = round(face) else { return false };
-    // Each piece of a hole a file drew free-form is fitted by itself, so two can be off either way.
-    let exact = solidcraft_kernel::face_surface(body, face).is_some();
-    let within = if exact { edit::SAME_ROUND } else { 2.0 * solidcraft_cam_toolpath::resolve::TRUE_SHAPE };
-    let same = |f: usize| round(f).is_some_and(|(h, r)| edit::same_round((&hole, radius), (&h, r), within));
+    // Each piece of a hole a file drew free-form is fitted by itself, so two can be off either
+    // way, and so can one drawn free-form and one drawn round.
+    let exact = |f: usize| solidcraft_kernel::face_surface(body, f).is_some();
+    let picked_exact = exact(face);
+    let same = |f: usize| {
+        round(f).is_some_and(|(h, r)| {
+            let within = if picked_exact && exact(f) { edit::SAME_ROUND } else { 2.0 * solidcraft_cam_toolpath::resolve::TRUE_SHAPE };
+            edit::same_round((&hole, radius), (&h, r), within)
+        })
+    };
     let mut edges: Vec<u32> = (0..body.face_count()).filter(|f| same(*f)).flat_map(|f| edges_of(body, f)).collect();
     edges.sort_unstable();
     // An edge met twice is between two of them, or one face's own seam.
