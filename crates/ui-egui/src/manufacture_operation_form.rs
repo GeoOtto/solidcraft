@@ -67,6 +67,11 @@ pub enum StrategyChoice {
 }
 
 impl StrategyChoice {
+    /// Whether the type only roughs (the shop's `RGH`): another operation finishes after it.
+    fn roughs(self) -> bool {
+        matches!(self, StrategyChoice::Adaptive | StrategyChoice::Adaptive3d)
+    }
+
     pub(crate) const ALL: &[StrategyChoice] = &[
         StrategyChoice::Probe,
         StrategyChoice::Face,
@@ -231,6 +236,43 @@ pub struct GroupForm {
     pub faces: Vec<String>,
     pub first: String,
     pub second: String,
+    /// What the form put in the two boxes itself; `None` for a saved or typed one.
+    pub filled: [Option<String>; 2],
+}
+
+impl GroupForm {
+    /// A new group: avoided, by no more than touching until a clearance is typed.
+    pub(crate) fn new(zero: &str) -> GroupForm {
+        let text = zero.to_string();
+        GroupForm { role: 0, faces: Vec::new(), first: text.clone(), second: text.clone(), filled: [Some(text.clone()), Some(text)] }
+    }
+
+    /// What its role starts with: `cut_stock` (walls, floors) for `Cut`, else `zero`.
+    fn starts<'a>(role: usize, cut_stock: [&'a str; 2], zero: &'a str) -> [&'a str; 2] {
+        if ROLES.get(role) == Some(&"cut") { cut_stock } else { [zero; 2] }
+    }
+
+    /// Keep the boxes nobody typed in at what the role starts with, so the group follows the
+    /// operation's own stock to leave, its type and its tool: a finishing type leaves none of the
+    /// roughing stock on the group's faces, and stock never turns into a clearance.
+    pub(crate) fn follow(&mut self, cut_stock: [&str; 2], zero: &str) {
+        let now = Self::starts(self.role, cut_stock, zero);
+        for (i, text) in [&mut self.first, &mut self.second].into_iter().enumerate() {
+            refill(text, &mut self.filled[i], now[i].to_string());
+        }
+    }
+
+    /// Go from the role `old` to the one now chosen: a box that is empty, or still holds what the
+    /// old role started with, follows from here on.
+    pub(crate) fn role_changed(&mut self, old: usize, cut_stock: [&str; 2], zero: &str) {
+        let was = Self::starts(old, cut_stock, zero);
+        for (i, text) in [&self.first, &self.second].into_iter().enumerate() {
+            if text.trim().is_empty() || text == was[i] {
+                self.filled[i] = Some(text.clone());
+            }
+        }
+        self.follow(cut_stock, zero);
+    }
 }
 
 /// The probe types, in the Type list's order: the shop's, most used first (the model's order).
@@ -617,8 +659,8 @@ pub struct OperationForm {
     pub filled: Filled,
 }
 
-/// The heights the form filled in by itself, as text; `None` for one it never filled (an edited
-/// operation's saved heights are the person's).
+/// The heights and stock to leave the form filled in by itself, as text; `None` for one it never
+/// filled (an edited operation's saved values are the person's).
 #[derive(Clone, Debug, Default)]
 pub struct Filled {
     pub top: Option<String>,
@@ -626,6 +668,9 @@ pub struct Filled {
     pub clearance: Option<String>,
     pub retract: Option<String>,
     pub engrave_top: Option<String>,
+    /// Wall and floor stock, of a new operation only.
+    pub radial_stock: Option<String>,
+    pub axial_stock: Option<String>,
     /// The boxes [`OperationForm::drive_defaults`] keeps filled, as it last filled them.
     pub stepdown: Option<String>,
     pub bore_pitch: Option<String>,
@@ -647,6 +692,27 @@ fn refill(field: &mut String, last: &mut Option<String>, value: String) {
         *field = value.clone();
         *last = Some(value);
     }
+}
+
+/// The stock a new roughing operation leaves on walls and floors, as a share of its tool's
+/// diameter. The shop's jobs leave .010, .020 and .008 in most often (survey, 2026-12-05); tying
+/// that to the tool's size is our rule: .020 with a .500 cutter, .010 with a .250.
+const ROUGH_LEAVES_OF_DIAMETER: f64 = 0.04;
+/// The most a new roughing operation leaves by itself (mm, .020 in), however big its tool.
+const ROUGH_LEAVES_MOST: f64 = 0.508;
+/// The least (mm, .005 in): more than roughing's tolerance, .004 in.
+const ROUGH_LEAVES_LEAST: f64 = 0.127;
+
+/// What a new roughing operation leaves on walls and floors for the finishing one, for a tool of
+/// this diameter, in mm (George, 2026-12-23: "rgh stratigies should already have stock to leave").
+/// The nearest half thousandth of an inch, between [`ROUGH_LEAVES_LEAST`] and
+/// [`ROUGH_LEAVES_MOST`]. A diameter that isn't finite or above 0 gives the most.
+pub(crate) fn rough_leaves(diameter: f64) -> f64 {
+    const STEP: f64 = 0.0127;
+    if !(diameter.is_finite() && diameter > 0.0) {
+        return ROUGH_LEAVES_MOST;
+    }
+    ((ROUGH_LEAVES_OF_DIAMETER * diameter / STEP).round() * STEP).clamp(ROUGH_LEAVES_LEAST, ROUGH_LEAVES_MOST)
 }
 
 /// Put `value` in `field` when the field is blank or still holds what the form put there last
@@ -920,6 +986,9 @@ impl OperationForm {
             clearance: Some(form.clearance.clone()),
             retract: Some(form.retract.clone()),
             engrave_top: Some(form.engrave_top.clone()),
+            // The form's own zeros, so a roughing type's amount takes their place.
+            radial_stock: Some(form.radial_stock.clone()),
+            axial_stock: Some(form.axial_stock.clone()),
             ..Filled::default()
         };
         let (suited, others) = tools_for(&p, strategy);
@@ -1258,7 +1327,7 @@ impl OperationForm {
                     SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => (1, len(radial_stock_to_leave), len(axial_stock_to_leave)),
                     SurfaceRole::Ride { offset } => (2, len(offset), String::new()),
                 };
-                GroupForm { role, faces: g.faces.clone(), first, second }
+                GroupForm { role, faces: g.faces.clone(), first, second, ..GroupForm::default() }
             })
             .collect();
     }
@@ -1288,6 +1357,7 @@ impl OperationForm {
     pub(crate) fn take_tool(&mut self, doc: &Document, tool: &Tool) {
         let len = |mm: f64| length_input::shown(doc, mm);
         self.tool = tool.id.clone();
+        self.leave_stock(doc, Some(tool));
         let preset = tool.presets.first();
         if let Some(p) = preset {
             self.spindle_rpm = shown_rpm(p.spindle_rpm);
@@ -1320,6 +1390,15 @@ impl OperationForm {
             self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
+    }
+
+    /// A new roughing operation leaves stock for the one that finishes, by its tool's size; any
+    /// other type leaves none. An amount typed over (0 too) or saved stays.
+    fn leave_stock(&mut self, doc: &Document, tool: Option<&Tool>) {
+        let leaves = tool.filter(|_| self.strategy.roughs()).map_or(0.0, |t| rough_leaves(t.diameter));
+        let shown = length_input::shown(doc, leaves);
+        refill(&mut self.radial_stock, &mut self.filled.radial_stock, shown.clone());
+        refill(&mut self.axial_stock, &mut self.filled.axial_stock, shown);
     }
 
     /// A new operation's name, the shop's way (George, 2026-12-06): the tool's code and what the
@@ -1406,6 +1485,7 @@ impl OperationForm {
         }
         self.strategy = choice;
         self.note = None;
+        self.leave_stock(doc, tool);
         // Into a new contour: the tool's stepdown, else one pass; out of one, the other types'
         // default back (George, 2026-12-07). The ramp box is left as the programmer set it.
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
@@ -1441,6 +1521,21 @@ impl OperationForm {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// What a face group's two boxes start with set to Cut (walls, floors), and set to anything
+    /// else: a roughing type's groups leave what the rest of it leaves (Verify Vera, 2026-12-23).
+    fn group_starts(&self, doc: &Document) -> [String; 3] {
+        let zero = length_input::shown(doc, 0.0);
+        if self.strategy.roughs() { [self.radial_stock.clone(), self.axial_stock.clone(), zero] } else { [zero.clone(), zero.clone(), zero] }
+    }
+
+    /// The face groups' boxes nobody typed in follow the type, the tool and the stock to leave.
+    pub(crate) fn follow_groups(&mut self, doc: &Document) {
+        let [walls, floors, zero] = self.group_starts(doc);
+        for g in &mut self.groups {
+            g.follow([&walls, &floors], &zero);
         }
     }
 
@@ -2417,7 +2512,7 @@ fn strategy_word(choice: StrategyChoice) -> &'static str {
 /// (`SF`) while it leaves stock. Facing, holes, tracing, chamfers, engraving and probing take none.
 fn stage_word(choice: StrategyChoice, leaves_stock: bool) -> Option<&'static str> {
     match choice {
-        StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => Some("RGH"),
+        _ if choice.roughs() => Some("RGH"),
         StrategyChoice::Contour
         | StrategyChoice::Pocket
         | StrategyChoice::Slot
@@ -2785,7 +2880,7 @@ pub(crate) fn show(
         Press::Colour(colour) => pick_colour(app, form, colour),
         Press::AddGroup => {
             let zero = length_input::shown(&app.session.doc, 0.0);
-            form.groups.push(GroupForm { role: 0, faces: Vec::new(), first: zero.clone(), second: zero });
+            form.groups.push(GroupForm::new(&zero));
             form.pick_into = PickInto::Group(form.groups.len() - 1);
         }
         Press::RemoveGroup(i) => {
@@ -4357,6 +4452,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
         tip(ui, tr!("ui.cam_op_tip_radial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_radial_stock"), &mut form.radial_stock));
         tip(ui, tr!("ui.cam_op_tip_axial_stock"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_axial_stock"), &mut form.axial_stock));
     }
+    form.follow_groups(doc);
 
     // Speeds and feeds change on nearly every operation, so they stay out of the fold (George,
     // 2026-12-07).
@@ -4409,7 +4505,7 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             draw_thread_more(ui, form);
         }
         if form.strategy.is_3d() {
-            let more = draw_3d_more(ui, form);
+            let more = draw_3d_more(&app.session.doc, ui, form);
             if !matches!(more, Press::None) {
                 press = more;
             }
@@ -4634,7 +4730,7 @@ fn draw_probe(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut Ope
 /// A 3D operation's rarely changed rows: the tolerance, the finishing direction, where the tool
 /// may go (the boundary) and the faces it treats its own way (surface groups), each group's faces
 /// picked in the view like the operation's.
-fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
+fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
     let mut press = Press::None;
     tip(ui, tr!("ui.cam_op_tip_tolerance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tolerance"), &mut form.tolerance));
     if form.strategy != StrategyChoice::Adaptive3d {
@@ -4668,15 +4764,20 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
     }
 
     let roles = [tr!("ui.cam_op_group_avoid"), tr!("ui.cam_op_group_cut"), tr!("ui.cam_op_group_ride")];
+    let [walls, floors, zero] = form.group_starts(doc);
     for (i, g) in form.groups.iter_mut().enumerate() {
         let number = (i + 1).to_string();
         let title = tr!("ui.cam_op_group", group = &number, count = &g.faces.len().to_string());
         if ui_kit::row(ui, &title, |ui| ui_kit::bin_button(ui, tr!("ui.cam_op_group_remove"))).clicked() {
             press = Press::RemoveGroup(i);
         }
+        let old = g.role;
         tip(ui, tr!("ui.cam_op_tip_group_role"), |ui| {
             ui_kit::choice_row(ui, tr!("ui.cam_op_group_role"), &format!("cam_op_group_role_{i}"), &mut g.role, &roles)
         });
+        if g.role != old {
+            g.role_changed(old, [&walls, &floors], &zero);
+        }
         match ROLES.get(g.role).copied() {
             Some("cut") => {
                 tip(ui, tr!("ui.cam_op_tip_group_stock"), |ui| {
