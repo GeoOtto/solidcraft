@@ -1086,6 +1086,14 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
                 length(*flutes, units, true)
             ),
         ),
+        FindingKind::StockNotRoughed { depth, length: run } => (
+            "stock_not_roughed",
+            format!(
+                "Cuts stock no roughing operation took {place}: {} deep, over {} of cut. Rough here first",
+                length(*depth, units, true),
+                length(*run, units, true)
+            ),
+        ),
         FindingKind::StraightIntoStock { depth } => (
             "straight_into_stock",
             format!("Comes straight down into stock {place}, {} deep: drill there first, don't run it as it is", length(*depth, units, true)),

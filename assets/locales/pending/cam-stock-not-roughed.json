@@ -1,0 +1,5 @@
+{
+  "en": {
+    "ui.cam.finding.stock_not_roughed": "This pass cuts stock no roughing operation took: {depth} deep, over {length} of cut. Rough here first."
+  }
+}
