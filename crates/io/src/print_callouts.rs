@@ -668,12 +668,54 @@ fn no_value(text: &str) -> bool {
 /// The words a count line under a callout may carry besides its number.
 const COUNT_WORDS: [&str; 8] = ["HOLES", "HOLE", "PLACES", "PLCS", "PL", "TYP", "TYPICAL", "THRU"];
 
+/// A view's title or its scale: `SECTION B-B`, `DETAIL C (2 : 1)`, `VIEW A-A SCALE 1/2`,
+/// `SCALE 1 : 1`. It names what is drawn over it: nothing in it is a size.
+#[must_use]
+pub fn is_view_title(line: &str) -> bool {
+    let upper = line.to_uppercase().replace(['(', ')', '[', ']', ',', '='], " ");
+    let words: Vec<&str> = upper.split_whitespace().collect();
+    let letters =
+        |w: &str| (1..=2).contains(&w.len()) && w.starts_with(|c: char| c.is_ascii_alphabetic()) && w.chars().all(|c| c.is_ascii_alphanumeric());
+    let twice = |w: &str| w.split_once(['-', '\u{2013}']).is_some_and(|(a, b)| a == b && letters(a));
+    let mut at = 0;
+    let named = words.first().is_some_and(|w| matches!(w.trim_end_matches('.'), "SECTION" | "SECT" | "DETAIL" | "VIEW"));
+    let mut lettered = false;
+    if named {
+        at = 1;
+    }
+    match words.get(at) {
+        Some(w) if twice(w.trim_end_matches(':')) => (lettered, at) = (true, at + 1),
+        // "B - B".
+        Some(w) if letters(w) && matches!(words.get(at + 1), Some(&("-" | "\u{2013}"))) && words.get(at + 2) == Some(w) => {
+            (lettered, at) = (true, at + 3);
+        }
+        Some(w) if named && letters(w.trim_end_matches(':')) => (lettered, at) = (true, at + 1),
+        _ => {}
+    }
+    let Some(next) = words.get(at) else { return lettered };
+    // "SCALE", "SCALE:" and "SCALE:2:1", then the scale itself.
+    let (scale, first) = match next.strip_prefix("SCALE") {
+        Some(rest) if rest.is_empty() || rest.starts_with([':', '.']) => (true, rest.trim_start_matches([':', '.'])),
+        _ => (false, *next),
+    };
+    let rest = std::iter::once(first).chain(words.get(at + 1..).unwrap_or_default().iter().copied()).collect::<String>();
+    let rest = rest.trim_start_matches(':');
+    let figure = |t: &str| t.parse::<f64>().is_ok_and(|v| v > 0.0);
+    let ratio = rest.split_once([':', '/']).is_some_and(|(a, b)| figure(a) && figure(b));
+    if named || lettered {
+        // Named, whatever stands after the scale ("(2 PLACES)") or the turn is the title's too.
+        return scale || ratio || (lettered && first.starts_with("ROTATED"));
+    }
+    scale && (ratio || figure(rest.trim_end_matches('X')) || matches!(rest, "" | "FULL" | "NONE" | "NTS" | "N.T.S."))
+}
+
 /// A line just under another continues it when it carries words.
 fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
     lines.sort_by(|a, b| b.v().total_cmp(&a.v()).then(a.u0().total_cmp(&b.u0())));
     let mut out: Vec<Vec<Line>> = Vec::new();
     for line in lines {
         let text = line.text();
+        let title = is_view_title(&text);
         let fits = out.iter_mut().rev().take(64).find(|block| {
             let Some(last) = block.last() else { return false };
             let s = last.size().max(line.size());
@@ -686,7 +728,11 @@ fn blocks(mut lines: Vec<Line>) -> Vec<Vec<Line>> {
             let aligned = || {
                 (line.u1() - last.u1()).abs() <= ALIGNED_EMS * s || ((line.u0() + line.u1()) - (last.u0() + last.u1())).abs() <= 2.0 * ALIGNED_EMS * s
             };
-            let near_left = (line.u0() - last.u0()).abs() <= 4.0 * s || (no_value(&text) && aligned());
+            // A view's title and its scale go together, and with nothing else.
+            if title != is_view_title(&last.text()) {
+                return false;
+            }
+            let near_left = (title && aligned()) || (line.u0() - last.u0()).abs() <= 4.0 * s || (no_value(&text) && aligned());
             let continues =
                 drop > 0.5 * s && drop <= NEXT_LINE_EMS * s && overlap && near_left && has_words(&text) && !is_tolerance_note(&last.text());
             continues || (block.len() == 1 && limit_pair(last, &line))
@@ -916,6 +962,10 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         defaults: Vec::new(),
         scan: false,
     };
+    if texts.iter().all(|t| is_view_title(t)) {
+        // Its scale is no size (George, 2026-12-24: "SCALE 1 : 1" was read as a 1 mm dimension).
+        return c;
+    }
     if is_tolerance_note(&joined) {
         c.kind = CalloutKind::ToleranceNote;
         c.defaults = texts.iter().flat_map(|t| default_tolerances(t)).collect();

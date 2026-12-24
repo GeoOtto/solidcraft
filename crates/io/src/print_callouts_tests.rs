@@ -317,6 +317,54 @@ fn a_sentence_is_a_note() {
     assert_eq!(c[0].kind, CalloutKind::Note, "{c:#?}");
 }
 
+/// A section's or a view's title with its scale is never a size (George, 2026-12-24: "SECTION B-B
+/// SCALE 1 : 1" was a 1 mm dimension), and takes no callout beside it with it.
+#[test]
+fn a_views_title_and_its_scale_are_not_a_size() {
+    for text in [
+        "SECTION B-B",
+        "SECTION B - B",
+        "SECTION B-B SCALE 1 : 1",
+        "SECT. B-B (1:2)",
+        "DETAIL C SCALE 4:1 (2 PLACES)",
+        "DETAIL C1 2 : 1",
+        "VIEW A-A SCALE: 1/2",
+        "VIEW A ROTATED 90\u{00B0} CCW",
+        "A-A SCALE 2:1",
+        "SCALE 1 : 1",
+        "SCALE:2:1",
+        "SCALE 4X",
+        "SCALE NTS",
+    ] {
+        assert!(is_view_title(text), "{text}");
+        let c = read(vec![span(text, 100.0, 100.0, 3.0, 0.0)]);
+        assert_eq!((c.len(), c[0].kind, c[0].value, c[0].degrees), (1, CalloutKind::Note, None, None), "{text}: {c:#?}");
+    }
+    for text in [
+        "2.000",
+        "1/2",
+        "4X 1/8\" X 45\u{00B0}",
+        "C.13",
+        "R1/2",
+        "M6 X 1",
+        "A-B",
+        "1.0 X 45\u{00B0} TYP (4)",
+        "SEE DETAIL A",
+        "SCALE FREE SURFACE",
+        "VIEW .250",
+    ] {
+        assert!(!is_view_title(text), "{text}");
+    }
+    // Centered over its scale, and a hole note under both stays its own callout.
+    let c = read(vec![
+        span("SECTION B-B", 100.0, 100.0, 3.0, 0.0),
+        span("SCALE 1 : 1", 100.0, 95.5, 3.0, 0.0),
+        span("\u{00D8}.250 THRU", 100.0, 91.0, 3.0, 0.0),
+    ]);
+    let kinds: Vec<(CalloutKind, Option<f64>, usize)> = c.iter().map(|c| (c.kind, c.value, c.lines.len())).collect();
+    assert_eq!(kinds, [(CalloutKind::Note, None, 2), (CalloutKind::Hole, Some(0.25), 1)], "{c:#?}");
+}
+
 #[test]
 fn title_block_and_border_text_is_not_a_size() {
     let mut spans = vec![span("2.000", 150.0, 150.0, 3.0, 0.0)];
