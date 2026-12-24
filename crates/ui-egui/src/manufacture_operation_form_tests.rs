@@ -2201,12 +2201,12 @@ fn contour_tabs_start_by_the_part_until_typed() {
         (form.contour_tabs.count.clone(), form.contour_tabs.height.clone())
     };
     assert_eq!(shown(&app, &mut form), small, "nothing picked");
-    // 2400 mm round, 60 thick: 16 tabs, 6 mm (.2362 in) up to .24 in.
+    // 2400 mm round, 60 thick: 16 tabs, and the tallest a tab starts at, .125 in.
     click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
     live_pick(&mut app, &mut form, false);
     let (count, height) = shown(&app, &mut form);
     assert_eq!(count, "16");
-    assert!((mm(&app, &form, &height) - 0.24 * 25.4).abs() < 1e-3, "{height}");
+    assert!((mm(&app, &form, &height) - 0.125 * 25.4).abs() < 1e-3, "{height}");
     // Typed: it stays, and the other box still follows.
     form.contour_tabs.count = "10".into();
     form.geometry.clear();
@@ -2214,9 +2214,15 @@ fn contour_tabs_start_by_the_part_until_typed() {
     click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
     live_pick(&mut app, &mut form, false);
     assert_eq!(shown(&app, &mut form), ("10".into(), height));
-    // Saved with its own numbers: they stay.
+    // Saved with its own numbers: they stay, whatever is picked after.
     let saved = solidcraft_engine::doc::manufacture::model::Tabs::starting(0.0, 0.0);
     form.contour_tabs = crate::manufacture_contour_tabs::TabRows::read(&app.session.doc, Some(&saved));
+    assert_eq!(shown(&app, &mut form), small);
+    form.geometry.clear();
+    assert_eq!(shown(&app, &mut form), small);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 60.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    assert!(!form.geometry.is_empty());
     assert_eq!(shown(&app, &mut form), small);
 }
 
