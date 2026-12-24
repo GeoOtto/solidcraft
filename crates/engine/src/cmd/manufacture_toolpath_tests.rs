@@ -139,7 +139,7 @@ fn adaptive_from_outside_on_a_floor_closed_in_by_walls_warns_the_stock_round_it_
         let (si, oi) = mfg.find_operation(&op).unwrap();
         let o = &mfg.setups[si].operations[oi];
         let frame = Frame::of_operation(&mfg.setups[si].wcs, o).unwrap();
-        let (_, _, left) = geometry(&st, &mfg.setups[si], &frame, strategy_of(o).unwrap()).unwrap();
+        let (_, _, left) = geometry(&st, &mfg.setups[si], &frame, strategy_of(o).unwrap(), mfg.tool(&o.tool)).unwrap();
         left.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("closed in by the part's walls"))).count()
     };
     assert_eq!(notes(&mut s, &floor, true), 1);
@@ -517,7 +517,7 @@ fn geometry_of(s: &Session, op: &str) -> std::result::Result<Geometry, String> {
     let setup = &mfg.setups[si];
     let o = &setup.operations[oi];
     let frame = Frame::of_operation(&setup.wcs, o).unwrap();
-    let (mut g, _, left) = geometry(&st, setup, &frame, strategy_of(o).unwrap())?;
+    let (mut g, _, left) = geometry(&st, setup, &frame, strategy_of(o).unwrap(), mfg.tool(&o.tool))?;
     // A pick left out (go-through) is read here as the reason it was left out.
     let whys: Vec<String> =
         left.iter().filter_map(|f| if let FindingKind::PickLeftOut { why, .. } = &f.kind { Some(why.clone()) } else { None }).collect();
@@ -733,7 +733,7 @@ fn bore_and_trace_leave_out_a_pick_they_cannot_read_and_cut_the_rest() {
     let frame = Frame::of_wcs(&su.wcs).unwrap();
     let read = |strategy: Value| {
         let strategy: Strategy = serde_json::from_value(strategy).unwrap();
-        geometry(&st, su, &frame, &strategy).unwrap()
+        geometry(&st, su, &frame, &strategy, Some(&serde_json::from_value::<Tool>(end_mill("T1")).unwrap())).unwrap()
     };
     let picks_left = |left: &[Finding]| -> Vec<String> {
         left.iter().filter_map(|f| if let FindingKind::PickLeftOut { pick, .. } = &f.kind { Some(pick.clone()) } else { None }).collect()
@@ -843,7 +843,7 @@ fn a_picked_face_becomes_a_probe_target_and_the_part_a_stack_of_prisms() {
     assert!((diameter - 6.0).abs() < 1e-9 && internal && (bottom - 10.0).abs() < 1e-9 && (top - 20.0).abs() < 1e-9);
     // The part: flat faces at Z 0, 10 (the hole's floor), 15 (the pocket's floor) and 20 make three
     // slabs; the top one has the pocket and the hole cut out of it.
-    let p = prisms(&frame, b, ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, b, ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let heights: Vec<(f64, f64)> = p.iter().map(|o| (o.bottom, o.top)).collect();
     // The heights come from the kernel's face planes, so they are near, not exactly, the numbers.
     let want = [(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)];
@@ -864,7 +864,7 @@ fn a_dome_bulging_inside_one_slab_stays_inside_its_prism() {
     run(&mut s, "solid.sphere", json!({"radius": 6, "center": [30, 20, 14], "operation": "join", "targets": ["Part"]}));
     let st = s.world_state().unwrap();
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
-    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part).unwrap();
+    let p = prisms(&frame, st.body("Part").unwrap(), ObstacleKind::Part, f64::NEG_INFINITY).unwrap();
     let dome = p.iter().find(|o| (o.bottom - 10.0).abs() < 1e-6).expect("a slab from Z10");
     assert!((dome.top - 20.0).abs() < 1e-3, "{:?}", p.iter().map(|o| (o.bottom, o.top)).collect::<Vec<_>>());
     // A point just inside the equator, at X 35.9: inside the slab's regions.
@@ -1244,7 +1244,7 @@ fn drilled(s: &Session, holes: &[String], chamfer: bool) -> std::result::Result<
         cycle: DrillCycle::Drill { dwell_s: 0.0 },
         chamfer: chamfer.then_some(HoleChamfer::Width { width: 0.5 }),
     };
-    let (g, used, left) = geometry(&st, su, &frame, &strategy)?;
+    let (g, used, left) = geometry(&st, su, &frame, &strategy, Some(&serde_json::from_value::<Tool>(end_mill("T1")).unwrap()))?;
     assert!(used.iter().all(|b| b == "Part"));
     // A pick left out is told by its finding's words.
     let whys: Vec<String> =
@@ -1269,7 +1269,7 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
         let su = &s.doc.manufacture.setups[0];
         let frame = Frame::of_wcs(&su.wcs).unwrap();
         let strategy: Strategy = serde_json::from_value(json!({"strategy": "thread_mill", "holes": [pick], "internal": true, "pitch": 1.0})).unwrap();
-        let (g, used, left) = geometry(&st, su, &frame, &strategy).unwrap();
+        let (g, used, left) = geometry(&st, su, &frame, &strategy, Some(&serde_json::from_value::<Tool>(end_mill("T1")).unwrap())).unwrap();
         assert!(g.holes.is_empty() && used == ["Part"] && left.is_empty(), "{left:?}");
         let [t] = g.threads.as_slice() else { panic!("{:?}", g.threads) };
         assert!(
