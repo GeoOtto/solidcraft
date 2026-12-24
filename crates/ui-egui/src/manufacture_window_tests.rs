@@ -1958,7 +1958,7 @@ fn a_vise_being_dragged_leaves_the_setup_as_it_stands() {
     f.place.pick = Some(PickFor::X);
     let body = h.app.session.world_state().unwrap().bodies[0].name.clone();
     let turns = (0..6).any(|index| {
-        h.app.viewport.hover = Some(crate::viewport::Hit::Face { body: body.clone(), index, point: solidcraft_math::Vec3::ZERO });
+        h.app.viewport.hover = Some(crate::viewport::Hit::Face { body: body.clone(), index, point: cad_values::Vec3::ZERO });
         hovered_placement(&h.app, &f).is_some()
     });
     assert!(turns, "a face under the pointer shows what a click would do");
