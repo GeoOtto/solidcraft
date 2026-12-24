@@ -7393,6 +7393,33 @@ fn every_strategy_keeps_out_of_another_part_body_and_names_it_in_red() {
     }
 }
 
+#[test]
+fn a_through_hole_is_drilled_down_to_another_part_body_it_rests_on() {
+    // Two plates one on the other: the top one's through holes stop on the lower one.
+    let geo = Geometry {
+        holes: vec![Hole { at: v(50.0, 25.0), top: 0.0, depth: 10.0, diameter: Some(10.0), open_depth: drill::OPEN_ALL, standing: None }],
+        other_parts: vec![other_part("Lower", [0.0, 0.0, -20.0], [100.0, 50.0, -10.0])],
+        ..Default::default()
+    };
+    let drill = |break_through: f64| Strategy::Drill {
+        holes: vec![],
+        cycle: DrillCycle::Drill { dwell_s: 0.0 },
+        chamfer: None,
+        tip_through: false,
+        break_through,
+        to_stock_bottom: false,
+        feed_height: None,
+    };
+    let run = |through: f64| generate(&K, &setup(), &op(drill(through)), &tool(), &geo).unwrap();
+    let cycles = |t: &Toolpath| t.moves.iter().filter(|m| matches!(m.kind, MoveKind::Cycle { .. })).count();
+    let rests = run(0.0);
+    assert_eq!(cycles(&rests), 1, "{:?}", rests.findings);
+    // Into it: kept out of the other part, and the empty toolpath says so first.
+    let into = run(1.0);
+    assert_eq!(cycles(&into), 0, "{:?}", into.findings);
+    assert!(matches!(&into.findings[0].kind, FindingKind::NotMade { why, .. } if why == "Nothing cut: Lower is in the way"), "{:?}", into.findings);
+}
+
 /// A kernel that refuses every boolean.
 fn no_booleans() -> Refusing {
     Refusing { asked: 0.into(), after: 0, of: usize::MAX }

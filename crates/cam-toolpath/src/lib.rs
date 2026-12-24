@@ -1005,7 +1005,7 @@ fn made<K: Regions>(
                 Some(fx) => {
                     let clearance = fixtures::KeepOut::clearance_over(fx, clearance);
                     let keep = fixtures::KeepOut::for_holes(fx, tool, clearance);
-                    let kept = holes_drilled_among(kernel, &deep, above, &keep, &mut findings, stop)?;
+                    let kept = holes_drilled_among(kernel, &deep, above, &keep, &parts, &mut findings, stop)?;
                     if kept.is_empty() && (all_left_out || !deep.is_empty()) { Vec::new() } else { drill(&kept, clearance)? }
                 }
                 None if all_left_out => Vec::new(),
@@ -1666,12 +1666,14 @@ fn holes_clear_of<K: Regions, H: Clone>(
 ///   in the way, and nothing is said.
 ///
 /// Left out is only a hole the tool can't come down over: it would touch the fixture at the
-/// R plane (`above` the hole), a clamp on top.
+/// R plane (`above` the hole), a clamp on top. And, as every strategy keeps out of them, one that
+/// would go into another part body (`parts`).
 fn holes_drilled_among<K: Regions>(
     kernel: &K,
     holes: &[drill::Hole],
     above: f64,
     keep: &fixtures::KeepOut<'_>,
+    parts: &[&str],
     findings: &mut Vec<Finding>,
     stop: Stop,
 ) -> Result<Vec<drill::Hole>, ToolpathError> {
@@ -1690,7 +1692,13 @@ fn holes_drilled_among<K: Regions>(
             }
             continue;
         };
-        if let Some(name) = touching.blocking(kernel, &disc, start)? {
+        // A fixture is read up to `FIXTURE_SECTION_TOL` larger than it is: a tip that stops on it
+        // goes nowhere into it.
+        let mut on_top = touching.blocking(kernel, &disc, start)?;
+        if on_top.is_none() && !parts.is_empty() {
+            on_top = touching.blocking_among(kernel, &disc, bottom + 2.0 * fixtures::FIXTURE_SECTION_TOL, Some(parts))?;
+        }
+        if let Some(name) = on_top {
             let fixture = touching.piece(name, h.at, start);
             findings.push(Finding { at: at(start), kind: FindingKind::FixtureBlocked { fixture, length: 0.0 } });
             continue;
@@ -1706,8 +1714,6 @@ fn holes_drilled_among<K: Regions>(
                 None => clear = middle,
             }
         }
-        // A fixture is read up to `FIXTURE_SECTION_TOL` larger than it is: a tip that stops on it
-        // goes nowhere into it.
         if into - bottom > fixtures::FIXTURE_SECTION_TOL {
             let fixture = touching.piece(hit, h.at, into);
             findings.push(Finding { at: at(into), kind: FindingKind::DrillsIntoFixture { fixture, depth: into - bottom } });
