@@ -2390,6 +2390,58 @@ fn on_own_threads(n: usize, job: &(dyn Fn(usize) + Sync)) {
     });
 }
 
+/// `moves` at the depth `z` swept in order over the stock 0 to 100 along and `low` to `high` across, in
+/// cells: no fast link, rapid or straight way down to that depth meets stock. Gives the cells of
+/// `floor` left standing that a tool of radius `r`, its centre on `tc`, reaches.
+#[allow(clippy::too_many_arguments)]
+fn left_over_stock(name: &str, moves: &[Move], z: f64, r: f64, cutting: f64, (low, high): (f64, f64), floor: &Region2, tc: &[Region2]) -> Vec<Vec2> {
+    // The stock in cells .5 across, by their middles.
+    let (nx, ny) = (200usize, (2.0 * (high - low)) as usize);
+    let mid = |i: usize, j: usize| v(0.25 + 0.5 * i as f64, low + 0.25 + 0.5 * j as f64);
+    let mut stands = vec![true; nx * ny];
+    let take = |stands: &mut Vec<bool>, p: Vec2, size: f64, cut: bool| {
+        let mut met = 0;
+        let span = |a: f64, n: usize| (((a - size) * 2.0).floor().max(0.0) as usize, (((a + size) * 2.0).ceil().max(0.0) as usize).min(n));
+        let ((i0, i1), (j0, j1)) = (span(p.x, nx), span(p.y - low, ny));
+        for i in i0..i1 {
+            for j in j0..j1 {
+                if stands[i * ny + j] && mid(i, j).dist(p) <= size {
+                    met += 1;
+                    stands[i * ny + j] = !cut;
+                }
+            }
+        }
+        met
+    };
+    for w in moves.windows(2) {
+        let (from, m) = (w[0].to, &w[1]);
+        let down = m.to[2] <= z + 1e-9 && from[2] > z + 1e-9 && (from[0] - m.to[0]).hypot(from[1] - m.to[1]) < 1e-9;
+        let fast = m.kind == MoveKind::Rapid || (m.role != solidcraft_cam_model::MoveRole::Cut && m.feed > cutting);
+        let points = if down { vec![v(m.to[0], m.to[1])] } else { cut_points_at(w, z, 0.25) };
+        for p in points {
+            if fast || down {
+                assert_eq!(take(&mut stands, p, r - 0.3, false), 0, "{name}: {m:?} from {from:?} meets stock at {p:?}");
+            }
+            take(&mut stands, p, r + 1e-6, true);
+        }
+    }
+    // The tool reaches a cell where its centre, off the walls, comes within its radius.
+    let reached = |q: Vec2| {
+        (0..36).any(|k| {
+            (0..=6).any(|d| {
+                let p = q + Vec2::from_angle(f64::from(k) * 10f64.to_radians()) * (f64::from(d) * (r - 0.1) / 6.0);
+                tc.iter().any(|t| K.region_place(t, p).unwrap() == RegionPlace::Inside)
+            })
+        })
+    };
+    (0..nx)
+        .flat_map(|i| (0..ny).map(move |j| (i, j)))
+        .filter(|&(i, j)| stands[i * ny + j])
+        .map(|(i, j)| mid(i, j))
+        .filter(|&q| K.region_place(floor, q).unwrap() == RegionPlace::Inside && reached(q))
+        .collect()
+}
+
 /// Verify Vera (2026-12-23): corridors that bend, end at a wall, stand side by side in the stock
 /// round the part, or are met by the air at one small spot. Swept in order over a grid of the
 /// stock: no fast link, rapid or straight way down meets stock, all the floor the tool reaches is
@@ -2446,52 +2498,39 @@ fn corridors_of_every_shape_are_cut_clean_and_never_entered_over_stock() {
         };
         let circles = moves.iter().filter(lane_circle).count() as f64;
         assert!(if lanes == 0 { circles < 10.0 } else { circles >= 0.8 * lanes as f64 * 100.0 / ae }, "{name}: {circles} circles");
-        // The stock in cells .5 across, by their middles.
-        let (nx, ny) = (200usize, (2.0 * (high - low)) as usize);
-        let mid = |i: usize, j: usize| v(0.25 + 0.5 * i as f64, low + 0.25 + 0.5 * j as f64);
-        let mut stands = vec![true; nx * ny];
-        let take = |stands: &mut Vec<bool>, p: Vec2, size: f64, cut: bool| {
-            let mut met = 0;
-            let span = |a: f64, n: usize| (((a - size) * 2.0).floor().max(0.0) as usize, (((a + size) * 2.0).ceil().max(0.0) as usize).min(n));
-            let ((i0, i1), (j0, j1)) = (span(p.x, nx), span(p.y - low, ny));
-            for i in i0..i1 {
-                for j in j0..j1 {
-                    if stands[i * ny + j] && mid(i, j).dist(p) <= size {
-                        met += 1;
-                        stands[i * ny + j] = !cut;
-                    }
-                }
-            }
-            met
-        };
-        for w in moves.windows(2) {
-            let (from, m) = (w[0].to, &w[1]);
-            let down = m.to[2] <= z + 1e-9 && from[2] > z + 1e-9 && (from[0] - m.to[0]).hypot(from[1] - m.to[1]) < 1e-9;
-            let fast = m.kind == MoveKind::Rapid || (m.role != solidcraft_cam_model::MoveRole::Cut && m.feed > feeds.cutting);
-            let points = if down { vec![v(m.to[0], m.to[1])] } else { cut_points_at(w, z, 0.25) };
-            for p in points {
-                if fast || down {
-                    assert_eq!(take(&mut stands, p, r - 0.3, false), 0, "{name}: {m:?} from {from:?} meets stock at {p:?}");
-                }
-                take(&mut stands, p, r + 1e-6, true);
-            }
-        }
-        // The tool reaches a cell where its centre, off the walls, comes within its radius.
-        let reached = |q: Vec2| {
-            (0..36).any(|k| {
-                (0..=6).any(|d| {
-                    let p = q + Vec2::from_angle(f64::from(k) * 10f64.to_radians()) * (f64::from(d) * (r - 0.1) / 6.0);
-                    tc.iter().any(|t| K.region_place(t, p).unwrap() == RegionPlace::Inside)
-                })
-            })
-        };
-        let left: Vec<Vec2> = (0..nx)
-            .flat_map(|i| (0..ny).map(move |j| (i, j)))
-            .filter(|&(i, j)| stands[i * ny + j])
-            .map(|(i, j)| mid(i, j))
-            .filter(|&q| K.region_place(&floor, q).unwrap() == RegionPlace::Inside && reached(q))
-            .collect();
+        let left = left_over_stock(name, &moves, z, r, feeds.cutting, (low, high), &floor, &tc);
         assert!(left.is_empty(), "{name}: {} cells left, first {:?}", left.len(), left.first());
+    }
+}
+
+/// The same three blocks side by side, cut at two depths by one toolpath: at each, no fast link,
+/// rapid or straight way down meets the stock that depth has left, and all it reaches is cut
+/// (Verify Vera, 2026-12-24).
+#[test]
+fn corridors_side_by_side_are_cut_clean_at_two_depths() {
+    let t = Tool { diameter: 6.0, shaft_diameter: 6.0, ..tool() };
+    let mut s = setup();
+    s.stock = Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 80.0, 0.0], tenon: None };
+    let blocks = vec![rect(1.0, 0.0, 99.0, 12.0), rect(1.0, 32.0, 99.0, 44.0), rect(1.0, 68.0, 99.0, 80.0)];
+    let mut o = outside_op(passes(0.0, -4.0, 2.0, 1.2));
+    if let solidcraft_cam_model::OperationKind::ThreeAxis(Strategy::Adaptive2d { optimal_load, .. }) = &mut o.kind {
+        *optimal_load = 1.2;
+    }
+    let picked: Vec<Region2> = blocks.iter().map(|b| region(b.clone(), vec![])).collect();
+    let tp = generate(&K, &s, &o, &t, &Geometry { regions: picked, ..Default::default() }).unwrap();
+    let missed = |k: &FindingKind| matches!(k, FindingKind::Unreached | FindingKind::NoEntry { .. } | FindingKind::NotMade { .. });
+    assert!(!tp.findings.iter().any(|f| missed(&f.kind)), "{:?}", tp.findings);
+    let floor = region(rect(-9.0, -9.0, 109.0, 89.0), blocks);
+    let tc = offset_regions(&K, std::slice::from_ref(&floor), -3.0).unwrap();
+    let circles = tp
+        .moves
+        .iter()
+        .filter(|m| matches!(m.kind, MoveKind::Arc { center, .. } if ((m.to[0] - center[0]).hypot(m.to[1] - center[1]) - 2.25).abs() < 1e-6))
+        .count();
+    assert!(circles as f64 >= 0.8 * 4.0 * 100.0 / 1.2, "two lanes a depth: {circles} circles");
+    for z in [-2.0, -4.0] {
+        let left = left_over_stock("two depths", &tp.moves, z, 3.0, o.cutting_feed, (0.0, 80.0), &floor, &tc);
+        assert!(left.is_empty(), "{z}: {} cells left, first {:?}", left.len(), left.first());
     }
 }
 
