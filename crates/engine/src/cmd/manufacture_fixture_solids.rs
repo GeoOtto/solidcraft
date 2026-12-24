@@ -248,6 +248,42 @@ pub(crate) fn solids_where(
     by_stamp: bool,
     wanted: &dyn Fn(&FixtureUse) -> bool,
 ) -> Result<FixtureSolids, String> {
+    solids_held(workholding, stock, folder, stock_box, cancel, if by_stamp { Held::Drawn } else { Held::ToLibrary }, wanted)
+}
+
+/// [`fixture_solids`] for keeping a tool off: a fixture the library has newer numbers for is there
+/// too, as the setup has it and draws it, with [`SetupFinding::LibraryDiffers`] in the findings.
+/// Left out, the tool would be free to go through it.
+pub(crate) fn solids_to_keep_off(
+    setup: &Setup,
+    folder: Option<&Path>,
+    stock_box: Option<StockBox>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<FixtureSolids, String> {
+    solids_held(&setup.workholding, &setup.stock, folder, stock_box, cancel, Held::ToSetup, &|_| true)
+}
+
+/// What the fixtures of a setup are held to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Nothing: a picture, its models taken from the kept ones.
+    Drawn,
+    /// The library as it is now: one that changed there is not checked.
+    ToLibrary,
+    /// The setup's own copy, with a finding where the library's changed.
+    ToSetup,
+}
+
+fn solids_held(
+    workholding: &[FixtureUse],
+    stock: &Stock,
+    folder: Option<&Path>,
+    stock_box: Option<StockBox>,
+    cancel: &dyn Fn() -> bool,
+    held: Held,
+    wanted: &dyn Fn(&FixtureUse) -> bool,
+) -> Result<FixtureSolids, String> {
+    let by_stamp = held == Held::Drawn;
     let placed = place(workholding, stock, stock_box).map_err(|e| e.to_string())?;
     let mut out = FixtureSolids {
         solids: Vec::new(),
@@ -307,6 +343,9 @@ pub(crate) fn solids_where(
                 None => {
                     skip(&mut out, "it was removed from the fixture library; pick a fixture again".into());
                     continue;
+                }
+                Some(now) if !same_fixture(now, &as_added) && held == Held::ToSetup => {
+                    out.findings.push(SetupFinding::LibraryDiffers { fixture: id.clone() });
                 }
                 Some(now) if !same_fixture(now, &as_added) => {
                     skip(&mut out, "it was changed in the fixture library since it was added: open the setup and press \"Use the library's copy\" on it".into());

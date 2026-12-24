@@ -392,11 +392,14 @@ impl FindingKind {
 /// off, where it is drawn: only its place is in doubt.
 pub const STOCK_STANDS_IN: &str = "the stock stands inside its ";
 
+/// As [`STOCK_STANDS_IN`], for a fixture kept off with the numbers the setup has.
+pub const LIBRARY_NEWER: &str = "the fixture library has newer numbers for it";
+
 /// Whether a [`FindingKind::FixtureUnchecked`] of this `reason` is for a fixture the toolpath keeps
-/// off all the same ([`STOCK_STANDS_IN`]).
+/// off all the same ([`STOCK_STANDS_IN`], [`LIBRARY_NEWER`]).
 #[must_use]
 pub fn kept_off_as_drawn(reason: &str) -> bool {
-    reason.starts_with(STOCK_STANDS_IN)
+    reason.starts_with(STOCK_STANDS_IN) || reason.starts_with(LIBRARY_NEWER)
 }
 
 /// A [`FindingKind::StockChangeBroken`] in one sentence, the same on Generate, the setup sheet,
