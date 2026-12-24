@@ -21,10 +21,12 @@ use std::sync::Arc;
 use solidcraft_cam_sim as cam_sim;
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::Manufacture;
-use solidcraft_doc::manufacture::model::{Setup, Stock, Toolpath};
+use solidcraft_doc::manufacture::model::{BodyRole, BodyShape, Machine, Primitive, Setup, Stock, Toolpath};
+use solidcraft_geom::Vec2Geom;
+use solidcraft_math::Vec2;
 
 use cam_sim::process::conservative_erosion;
-use cam_sim::{Obstacle, OperationRun, SetupRun};
+use cam_sim::{Obstacle, OperationRun, SetupRun, SpindleRing};
 
 use solidcraft_cam_sheet::SheetUnits;
 
@@ -36,7 +38,7 @@ use crate::schema::manufacture_output::SimulationIssue;
 #[derive(Debug, Default)]
 pub(crate) struct StockCheck {
     /// Every event the simulation raised on the setup's operations, in program order, as an
-    /// issue. Those of kind `rapid_into_stock` and `holder_hits_stock` hold a post.
+    /// issue. Those [`holds`] names hold a post.
     pub(crate) issues: Vec<SimulationIssue>,
     /// What could not be checked, and why. A post holds for these too.
     pub(crate) unchecked: Vec<String>,
@@ -57,7 +59,7 @@ impl StockCheck {
 
 /// The stock issue kinds a post holds for.
 pub(crate) fn holds(kind: &str) -> bool {
-    matches!(kind, "rapid_into_stock" | "holder_hits_stock")
+    matches!(kind, "rapid_into_stock" | "holder_hits_stock" | super::manufacture_output::SPINDLE_HITS)
 }
 
 /// How deep a stock hit may be and still be only the conservative stock's own extra material:
@@ -76,7 +78,59 @@ const SURE_INSIDE: f64 = 0.025;
 /// the skin cleared it, or it is within the margin of the cells.
 fn in_doubt(e: &cam_sim::SimEvent, edge: f64) -> bool {
     matches!(e.kind, cam_sim::EventKind::RapidIntoStock { .. } | cam_sim::EventKind::StockCollision { .. })
+        && !of_spindle(e)
         && (e.within_erosion || (e.depth.is_finite() && e.depth <= edge))
+}
+
+/// Whether a stock event is of the machine's spindle.
+fn of_spindle(e: &cam_sim::SimEvent) -> bool {
+    use cam_sim::{EventKind as K, ToolPart::Spindle};
+    matches!(e.kind, K::RapidIntoStock { part: Spindle } | K::StockCollision { part: Spindle })
+}
+
+/// A machine's spindle nose and head as rings over the spindle's face, and whether any of it is a
+/// stand-in nobody measured. `Err` says why its spindle can't be checked.
+pub(crate) fn spindle_of(machine: &Machine) -> Result<(Vec<SpindleRing>, bool), String> {
+    let mut rings = Vec::new();
+    let mut guess = false;
+    let unread = || format!("the {}'s spindle has a shape that is not read yet", machine.name);
+    for b in machine.models.iter().filter(|b| matches!(b.role, BodyRole::SpindleNose | BodyRole::Head)) {
+        let BodyShape::Primitives { shapes } = &b.shape else { return Err(unread()) };
+        guess |= b.source.starts_with("Nominal");
+        for s in shapes {
+            let along = |axis: &[f64; 3]| axis[0].abs() + axis[1].abs() < 1e-9 && axis[2] > 0.0;
+            // As far as the shape reaches from the spindle's own axis, whichever way it turns.
+            let ring = match s {
+                Primitive::Box { min, max } => {
+                    let (x, y) = (min[0].abs().max(max[0].abs()), min[1].abs().max(max[1].abs()));
+                    SpindleRing { from: min[2], to: max[2], radius: Vec2::new(x, y).len() }
+                }
+                Primitive::Cylinder { base, axis, radius, height } if along(axis) => {
+                    SpindleRing { from: base[2], to: base[2] + height, radius: radius + Vec2::new(base[0], base[1]).len() }
+                }
+                Primitive::Frustum { base, axis, r0, r1, height } if along(axis) => {
+                    SpindleRing { from: base[2], to: base[2] + height, radius: r0.max(*r1) + Vec2::new(base[0], base[1]).len() }
+                }
+                _ => return Err(unread()),
+            };
+            // A shape that comes down over the holder starts at the spindle's face here.
+            if ring.to > 0.0 {
+                rings.push(SpindleRing { from: ring.from.max(0.0), ..ring });
+            }
+        }
+    }
+    if rings.is_empty() { Err(format!("the {} has no spindle shape", machine.name)) } else { Ok((rings, guess)) }
+}
+
+/// The spindles the stock is checked against, by setup: one for each setup whose machine has a
+/// spindle [`spindle_of`] reads.
+pub(crate) fn spindles(m: &Manufacture, setups: &[usize]) -> BTreeMap<String, Vec<SpindleRing>> {
+    let of = |k: &usize| {
+        let su = m.setups.get(*k)?;
+        let machine = m.machines.iter().find(|x| Some(x.id.as_str()) == su.machine.as_deref())?;
+        Some((su.id.clone(), spindle_of(machine).ok()?.0))
+    };
+    setups.iter().filter_map(of).collect()
 }
 
 /// The moves of a setup's operations with an event [`in_doubt`], to look at again on the stock's
@@ -319,6 +373,15 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         _ => Vec::new(),
     };
     clock.lap("near hits looked at closer");
+    // Only where the spindle comes down that far is there anything to say of it.
+    let low: Vec<String> = match (made.last(), done) {
+        (Some((_, ops)), Some(d)) => {
+            let below = |t: &Toolpath, tool: &Tool| cam_sim::spindle_comes_below(&d.end, &setup.wcs, t, tool, &cam_sim::SimOptions::default());
+            ops.iter().filter(|(t, tool, _)| below(t, tool).unwrap_or(false)).map(|(_, _, op)| name_of(setup, op)).collect()
+        }
+        _ => Vec::new(),
+    };
+    let guessed = spindle_said(m, setup, &low, &mut out);
     for (op, _) in own {
         let name = name_of(setup, op);
         let Some(record) = done.and_then(|d| d.operations.iter().find(|o| o.operation == *op)) else {
@@ -348,7 +411,15 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let mut thin: Vec<usize> = Vec::new();
         let mut may_touch: Vec<(SimulationIssue, bool)> = Vec::new();
         let sure = sure.iter().find(|(o, _)| o == op).map(|(_, events)| events.as_slice()).unwrap_or_default();
-        for e in &report.events {
+        // With no holder the spindle was taken to start at the tool's stick-out, lower than it can be:
+        // clear there it is clear, and else how low it comes isn't known.
+        let bare = made.last().and_then(|(_, ops)| ops.iter().find(|(_, _, o)| o == op)).is_some_and(|(_, tool, _)| no_holder(tool));
+        if bare && report.events.iter().any(of_spindle) {
+            out.unchecked.push(format!(
+                "{name}: its tool has no holder, so how low the machine's spindle comes is not known, and it is not checked against the stock"
+            ));
+        }
+        for e in report.events.iter().filter(|e| !(bare && of_spindle(e))) {
             // One the second look is certain of is a plain hit, at the depth that look found.
             if let Some(hit) = sure.iter().find(|h| h.move_index == e.move_index && h.kind == e.kind)
                 && doubtful.get(op).is_some_and(|m| m.contains(&e.move_index))
@@ -377,6 +448,9 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
                 issue.may_touch = true;
                 may_touch.push((issue, false));
             } else {
+                if guessed && of_spindle(e) {
+                    issue.message += " (the spindle's size is a guess, not measured)";
+                }
                 out.issues.push(issue);
             }
         }
@@ -411,10 +485,8 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         }
         // Red, not a plain note: the ones not listed may be real hits (Verify Vera, 2026-12-23).
         if report.truncated {
-            out.unchecked.push(format!(
-                "{name}: more than {} places where the tool may meet the stock, and the rest are not listed",
-                report.events.len()
-            ));
+            out.unchecked
+                .push(format!("{name}: more than {} places where the tool may meet the stock, and the rest are not listed", report.events.len()));
         }
         // Moves the simulation could not follow: not checked against the stock.
         let left_out = super::manufacture_part_check::left_out_words(&report.left_out);
@@ -423,6 +495,46 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     clock.lap("problems worded");
     clock.report();
     out
+}
+
+/// Whether a tool has no holder to say how far over it the spindle starts.
+pub(crate) fn no_holder(tool: &Tool) -> bool {
+    tool.holder.as_ref().is_none_or(|h| h.segments.is_empty())
+}
+
+/// Says where the machine's spindle was not checked against the stock, and what its size rests on:
+/// nothing where it stays over the stock (`low` names the toolpaths in which it does not). Whether
+/// that size is a guess.
+fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], out: &mut StockCheck) -> bool {
+    if low.is_empty() {
+        return false;
+    }
+    let machine = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id));
+    let Some(machine) = machine else {
+        out.notes.push(format!(
+            "no machine is picked, so the machine's spindle is not checked, and it comes lower than the top of the stock in {}",
+            low.join(", ")
+        ));
+        return false;
+    };
+    match spindle_of(machine) {
+        Err(why) => {
+            out.unchecked.push(format!("{why}, so it is not checked against the stock, and it comes lower than its top in {}", low.join(", ")));
+            false
+        }
+        Ok((_, guess)) => {
+            if !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty() {
+                out.unchecked.push(format!("the {}'s spindle is checked against the stock only, not against the fixtures", machine.name));
+            }
+            if guess {
+                out.notes.push(format!(
+                    "the size of the {}'s spindle and head is a guess, not measured, and taken as round, as wide as its corners",
+                    machine.name
+                ));
+            }
+            guess
+        }
+    }
 }
 
 /// One operation's moves that reach only the thin layer the stock check keeps along cuts already

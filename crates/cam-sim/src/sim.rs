@@ -11,7 +11,7 @@ use crate::SimError;
 use crate::cutter::{Cutter, Piece, ToolPart};
 use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
-use crate::stock::DexelStock;
+use crate::stock::{DexelStock, Strip};
 
 /// What went wrong at a move.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -223,6 +223,8 @@ impl SimReport {
 }
 
 const PARTS: [ToolPart; 3] = [ToolPart::Flutes, ToolPart::Shank, ToolPart::Holder];
+/// Where the machine's spindle stands after [`PARTS`] in a stock check's findings.
+const SPINDLE: usize = PARTS.len();
 
 /// Runs `toolpath` with `tool` through `stock`: removes what the flutes cut on feed moves, and
 /// reports rapids through material and a shank or holder in material on a feed move.
@@ -276,7 +278,7 @@ pub(crate) fn simulate_eroded_from(
     erode: Erosion,
     origin: Option<&DexelStock>,
 ) -> Result<SimReport, SimError> {
-    simulate_asked(toolpath, tool, stock, options, erode, origin, None)
+    simulate_asked(toolpath, tool, stock, options, erode, origin, None, None)
 }
 
 /// Which moves [`simulate_asked`] checks, and how far inside the tool a hit must reach.
@@ -289,7 +291,9 @@ pub(crate) struct Asked<'a> {
 }
 
 /// [`simulate_eroded_from`]; with `asked`, only the moves it names are checked, with the tool
-/// drawn in by its `inside` (the cuts are not).
+/// drawn in by its `inside` (the cuts are not). With `spindle`
+/// ([`Cutter::spindle_over`]), the machine's spindle is checked over the tool, on every move.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn simulate_asked(
     toolpath: &Toolpath,
     tool: &Tool,
@@ -298,6 +302,7 @@ pub(crate) fn simulate_asked(
     erode: Erosion,
     origin: Option<&DexelStock>,
     asked: Option<Asked<'_>>,
+    spindle: Option<&Cutter>,
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let erode_by = erode.total();
@@ -353,6 +358,12 @@ pub(crate) fn simulate_asked(
             (s.from.y.min(s.to.y) - r, s.from.y.max(s.to.y) + r)
         })
         .collect();
+    // The spindle is wide and high: left out whole where it never comes down to the stock's top.
+    let stock_top = stock.top();
+    let reaches = |c: &Cutter, s: &Span| {
+        !s.fixed_axis() || [s.from, s.to].into_iter().filter_map(|tip| c.lowest_z(tip, s.axis_from, |_| true)).any(|z| z < stock_top)
+    };
+    let spindle = spindle.filter(|c| spans.iter().any(|s| reaches(c, s)));
     // Each strip of the stock follows the whole toolpath over its own columns, the strips on
     // every core at once (`DexelStock::in_strips`): what a cut leaves in a column depends on that
     // column alone, and a pose's overlap is the deepest of its columns' and so of the strips'.
@@ -380,13 +391,22 @@ pub(crate) fn simulate_asked(
         let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
         for (k, span) in spans.iter().enumerate() {
             let (Some(&(lo, hi)), Some(&n)) = (reach_y.get(k), samples.get(k)) else { continue };
-            if hi < y0 || lo > y1 {
-                continue;
-            }
-            if !span.rapid
+            let near = hi >= y0 && lo <= y1;
+            if near
+                && !span.rapid
                 && let Some(c) = &shrunk
             {
                 removed += strip.cut_span(c, span);
+            }
+            // The spindle reaches further out than the tool: it is asked of every strip.
+            if let Some(c) = spindle.filter(|c| reaches(c, span))
+                && let Some((i, depth)) = spindle_in(strip, c, span, n)
+            {
+                let hit = Hit { first: (k, i), depth, within: false, own: false, skin: false };
+                found.entry((span.move_index, span.rapid, SPINDLE)).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(hit);
+            }
+            if !near {
+                continue;
             }
             if asked.is_some_and(|a| !a.moves.contains(&span.move_index)) {
                 continue;
@@ -500,7 +520,8 @@ pub(crate) fn simulate_asked(
     let mut events = Events::default();
     let mut skin_brushes = Vec::new();
     for ((_, rapid, p), hit) in hits {
-        let (Some(span), Some(&n), Some(&part)) = (spans.get(hit.first.0), samples.get(hit.first.0), PARTS.get(p)) else { continue };
+        let part = if p == SPINDLE { Some(&ToolPart::Spindle) } else { PARTS.get(p) };
+        let (Some(span), Some(&n), Some(&part)) = (spans.get(hit.first.0), samples.get(hit.first.0), part) else { continue };
         let pose = span.at(hit.first.1 as f64 / n as f64);
         let kind = if rapid { EventKind::RapidIntoStock { part } } else { EventKind::StockCollision { part } };
         if !rapid && hit.within && hit.own && hit.depth <= 2.0 * erode {
@@ -520,6 +541,39 @@ pub(crate) fn simulate_asked(
     }
     let (events, truncated) = events.listed(options.max_events, &|m| on_rapid(toolpath, m));
     Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes })
+}
+
+/// Whether the machine's spindle meets the strip's material on `span`, of `n` steps: the pose it was
+/// found at and how deep there. Its ends are looked at first, the deepest of a move down or up;
+/// between them the first pose that meets material ends the look, as at a spindle's size each one
+/// asks a great many columns.
+fn spindle_in(strip: &mut Strip<'_>, spindle: &Cutter, span: &Span, n: usize) -> Option<(usize, f64)> {
+    let at = |i: usize| span.at(i as f64 / n.max(1) as f64);
+    let mut look = |i: usize| {
+        let pose = at(i);
+        strip.overlap(spindle, pose.tip, pose.axis, |_| true, None).map(|(depth, _)| (i, depth))
+    };
+    let ends = [look(n), look(0)].into_iter().flatten().max_by(|a, b| a.1.total_cmp(&b.1));
+    if ends.is_some() {
+        return ends;
+    }
+    let upright = span.fixed_axis() && span.axis_from.x == 0.0 && span.axis_from.y == 0.0 && span.axis_from.z > 0.0;
+    let mut stretches = vec![(1, n.saturating_sub(1))];
+    while let Some((from, to)) = stretches.pop() {
+        if from > to || (upright && strip.clear_along(spindle, at(from).tip, at(to).tip, |_| true)) {
+            continue;
+        }
+        let mid = from + (to - from) / 2;
+        let pose = at(mid);
+        if let Some((depth, _)) = strip.overlap(spindle, pose.tip, pose.axis, |_| true, None) {
+            return Some((mid, depth));
+        }
+        stretches.push((mid + 1, to));
+        if mid > from {
+            stretches.push((from, mid - 1));
+        }
+    }
+    None
 }
 
 /// A stretch of fewer poses than this is looked at pose by pose.

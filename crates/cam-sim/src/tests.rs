@@ -612,6 +612,90 @@ fn a_shank_wider_than_the_flutes_or_a_holder_in_material_collides() {
     assert!(r.first(|k| matches!(k, EventKind::StockCollision { part: ToolPart::Shank })).is_none());
 }
 
+/// George, 2026-12-24: with a machine picked its spindle went right into the stock, and nothing said
+/// so. The spindle here is 80 mm round over a tool 30 long with a 40 mm holder on it: its face is 70
+/// over the tip.
+#[test]
+fn the_machines_spindle_in_the_stock_collides_on_feeds_and_rapids_wherever_it_reaches() {
+    let mut held = tool(ToolKind::FlatEndMill, 10.0, 0.0, 20.0, 30.0, 10.0);
+    held.holder = Some(Holder {
+        description: "h".into(),
+        product_id: None,
+        segments: vec![HolderSegment { height: 40.0, lower_diameter: 20.0, upper_diameter: 20.0 }],
+    });
+    let rings = [SpindleRing { from: 0.0, to: 50.0, radius: 40.0 }, SpindleRing { from: 50.0, to: 100.0, radius: 60.0 }];
+    let spindle = Cutter::spindle_over(&held, &rings).unwrap();
+    assert!(near(spindle.length(), 170.0, 1e-12));
+    let run = |moves: Vec<Move>, spindle: Option<&Cutter>| {
+        let options = SimOptions::default();
+        let r = crate::sim::simulate_asked(&path(moves), &held, &mut block(), &options, crate::sim::Erosion::default(), None, None, spindle);
+        r.unwrap()
+    };
+    let hits = |r: &SimReport| {
+        use {EventKind as K, ToolPart::Spindle};
+        let of = |e: &&SimEvent| matches!(e.kind, K::RapidIntoStock { part: Spindle } | K::StockCollision { part: Spindle });
+        r.events.iter().filter(of).copied().collect::<Vec<_>>()
+    };
+    // Beside the 100 x 40 x 20 block, 30 off its end, where neither tool nor holder reaches it:
+    // the tip at -60 puts the spindle's face at 10, half way down the block, and 40 out it is over it.
+    let beside = || vec![rapid([130.0, 20.0, 60.0]), line([130.0, 20.0, -60.0]), rapid([130.0, 20.0, 60.0]), rapid([130.0, 20.0, -55.0])];
+    let r = run(beside(), Some(&spindle));
+    let found = hits(&r);
+    let feed = found.iter().find(|e| e.move_index == 1).unwrap();
+    assert!(matches!(feed.kind, EventKind::StockCollision { .. }) && near(feed.depth, 10.0, 1e-9) && near(feed.at[2], -60.0, 1e-9), "{feed:?}");
+    let fast = found.iter().find(|e| e.move_index == 3).unwrap();
+    assert!(matches!(fast.kind, EventKind::RapidIntoStock { .. }) && near(fast.depth, 5.0, 1e-9), "{fast:?}");
+    assert_eq!(r.events.len(), found.len(), "nothing else touches: {:?}", r.events);
+    // Not asked for, nothing is said; and the stock is cut the same either way.
+    let without = run(beside(), None);
+    assert!(without.events.is_empty() && near(without.removed_volume, r.removed_volume, 0.0));
+    // Past the block with its ends clear of it: found on the way.
+    let past = vec![rapid([50.0, -200.0, -55.0]), rapid([50.0, 200.0, -55.0])];
+    assert!(hits(&run(past, Some(&spindle))).iter().any(|e| e.move_index == 1 && near(e.depth, 5.0, 1e-9)));
+    // Its face just over the top, and beside the block further off than it is wide: clear.
+    let over = vec![rapid([130.0, 20.0, 60.0]), line([130.0, 20.0, -49.9])];
+    assert!(hits(&run(over, Some(&spindle))).is_empty());
+    let away = vec![rapid([141.0, 20.0, 60.0]), line([141.0, 20.0, -65.0])];
+    assert!(hits(&run(away, Some(&spindle))).is_empty());
+    // A size that is no length is refused, never read as clear.
+    assert!(Cutter::spindle_over(&held, &[SpindleRing { from: 0.0, to: f64::NAN, radius: 40.0 }]).is_err());
+}
+
+/// What the spindle runs into stays in the stock every later check reads: gone, the first hit would
+/// hide all after it (Verify Vera, 2026-12-24).
+#[test]
+fn a_spindle_hit_changes_no_stock_an_operation_or_a_setup_hands_on() {
+    let block = setup("op1", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None });
+    let next = setup("op2", [0.0; 3], [1.0, 0.0, 0.0], Z, SetupStockKind::FromSetup { setup: "op1".into(), cuts: vec![] });
+    let cutting = tool(ToolKind::FlatEndMill, 10.0, 0.0, 30.0, 30.0, 10.0);
+    let along = |y: f64| path(vec![rapid([-60.0, y, 60.0]), rapid([-60.0, y, -20.0]), line([160.0, y, -20.0]), rapid([160.0, y, 60.0])]);
+    let (a, b, c) = (along(0.0), along(40.0), along(0.0));
+    let one = |toolpath| OperationRun { toolpath, tool: &cutting };
+    let runs = [SetupRun { setup: &block, operations: vec![one(&a), one(&b)] }, SetupRun { setup: &next, operations: vec![one(&c)] }];
+    let done = |spindle: bool| {
+        let ring = SpindleRing { from: 0.0, to: 100.0, radius: 20.0 };
+        let spindles = if spindle { [("op1".to_string(), vec![ring]), ("op2".to_string(), vec![ring])].into() } else { Default::default() };
+        process::run(&runs, &[], &ProcessOptions { cell: Some(0.5), spindles, ..ProcessOptions::default() }, &|| false).unwrap()
+    };
+    let (clear, hit) = (done(false), done(true));
+    for (was, is) in clear.setups.iter().zip(&hit.setups) {
+        assert_eq!(was.start.dexels, is.start.dexels);
+        for (was, is) in was.operations.iter().zip(&is.operations) {
+            assert_eq!(was.after.dexels, is.after.dexels);
+            let of_spindle = |e: &SimEvent| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle });
+            assert!(is.report.as_ref().unwrap().events.iter().any(of_spindle), "every pass over the block is said, not the first alone");
+            assert!(!was.report.as_ref().unwrap().events.iter().any(of_spindle));
+        }
+    }
+    assert_eq!(hit.setups.len(), 2);
+    // Where the spindle's face stays over the top there is nothing to ask of it.
+    let low = |z: f64| {
+        let t = path(vec![rapid([-60.0, 0.0, 60.0]), rapid([-60.0, 0.0, z])]);
+        spindle_comes_below(&hit.setups[0].start, &block.wcs, &t, &cutting, &SimOptions::default()).unwrap()
+    };
+    assert!(low(-20.0) && !low(-9.9));
+}
+
 // ---- The part and fixtures ----
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {

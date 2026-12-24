@@ -38,6 +38,17 @@ pub enum ToolPart {
     Shank,
     /// The holder, from the holder face up.
     Holder,
+    /// The machine's spindle, from its face up ([`Cutter::spindle_over`]): no part of the tool.
+    Spindle,
+}
+
+/// A piece of the machine's spindle and head as rings round its axis: `radius` from `from` to `to`
+/// above the spindle's face, mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpindleRing {
+    pub from: f64,
+    pub to: f64,
+    pub radius: f64,
 }
 
 /// One piece of the tool's profile, `h` measured along the axis from the tip.
@@ -228,6 +239,23 @@ impl Cutter {
             bottom: BottomOnce::default(),
             flute_length: 0.0,
         }
+    }
+
+    /// The machine's spindle `rings` alone, where they stand over `tool`: their face on the top of
+    /// its holder.
+    ///
+    /// # Errors
+    /// What [`Cutter::from_tool`] refuses, and a ring whose sizes are not lengths.
+    pub fn spindle_over(tool: &Tool, rings: &[SpindleRing]) -> Result<Cutter, SimError> {
+        let face = Cutter::from_tool(tool)?.length();
+        let mut pieces = Vec::with_capacity(rings.len());
+        for r in rings {
+            if !(r.from.is_finite() && r.to.is_finite() && r.from >= 0.0 && r.to > r.from && r.radius.is_finite() && r.radius > 0.0) {
+                return Err(SimError::Tool { tool: tool.id.clone(), why: "the machine's spindle has a size that is not a length".into() });
+            }
+            pieces.push((ToolPart::Spindle, Piece::Frustum { h0: face + r.from, h1: face + r.to, r0: r.radius, r1: r.radius }));
+        }
+        Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: 0.0, bottom: BottomOnce::default() })
     }
 
     /// The part at the tool's top: its holder, or what it has without one.
