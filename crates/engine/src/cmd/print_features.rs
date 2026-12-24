@@ -105,9 +105,12 @@ fn only_tags(lines: &[String]) -> bool {
 }
 
 /// A note that is not a balloon: a revision table's letters ("A+ B+") or a date, a view's label
-/// ("SECTION A-A") or the letter of a section arrow named in one, or a stacked tolerance's
+/// or scale ("SECTION A-A", "SCALE 1 : 1") or the letter of a section arrow named in one, or a stacked tolerance's
 /// leftover piece ("-.000").
 fn sheet_text(lines: &[String], view_letters: &[String]) -> bool {
+    if lines.iter().all(|l| solidcraft_io::print_callouts::is_view_title(l)) {
+        return true;
+    }
     let text = lines.join(" ");
     let words: Vec<&str> = text.split_whitespace().collect();
     let Some(first) = words.first() else { return true };
