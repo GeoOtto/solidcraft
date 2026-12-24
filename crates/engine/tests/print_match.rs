@@ -1025,6 +1025,11 @@ fn block_print() -> Vec<u8> {
 
 /// [`block_print`] `count` pages long, with `more` drawn on each.
 fn block_pages(count: i32, more: &str) -> Vec<u8> {
+    block_pages_with(count, more, &[])
+}
+
+/// [`block_pages`] with `words` as well.
+fn block_pages_with(count: i32, more: &str, words: &[(f32, f32, &str)]) -> Vec<u8> {
     let (w, d, h) = (60.0 * PT, 40.0 * PT, 20.0 * PT);
     let mut drawn = format!("1 w 300 450 {w} {d} re S 300 250 {w} {h} re S ");
     for x in [15.0, 45.0] {
@@ -1036,7 +1041,7 @@ fn block_pages(count: i32, more: &str) -> Vec<u8> {
     // And the height's, right of the front view.
     let (right, top) = (300.0 + w, 250.0 + h);
     drawn += &format!("{0} 250 m {1} 250 l S {0} {top} m {1} {top} l S {2} 250 m {2} {top} l S ", right + 5.0, right + 24.0, right + 18.0);
-    drawn_pages(&[(370.0, 405.0, "2.362"), (490.0, 272.0, ".787")], &format!("{drawn}{more}"), count)
+    drawn_pages(&[&[(370.0, 405.0, "2.362"), (490.0, 272.0, ".787")], words].concat(), &format!("{drawn}{more}"), count)
 }
 
 /// The print's outside views are laid over the part (George, 2026-12-22) on the sides they show,
@@ -1104,6 +1109,94 @@ fn a_prints_views_are_laid_on_the_sides_of_the_part_they_show() {
     assert_eq!(off["removed"], 2, "{off}");
     assert_eq!(s.doc.canvases.len(), canvases);
     assert!(s.doc.manufacture.prints[0].laid.is_empty());
+}
+
+/// The print's section is laid on a cut through the part where its cutting line is (George,
+/// 2026-12-23): shown, it cuts the part there; hidden or taken off, the part is whole again.
+#[test]
+fn a_prints_section_is_laid_on_a_cut_where_its_line_is() {
+    let mut s = drilled_block();
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99997_Rev_C.pdf");
+    // Through the left hole's middle, x = 15, looking left; the section right of the top view.
+    let (line, left, bottom) = (300.0 + 15.0 * PT, 800.0, 500.0);
+    let (w, h) = (40.0 * PT, 20.0 * PT);
+    let mut more = format!("1.5 w {line} 432 m {line} 500 l S {line} 504 m {line} 508 l S {line} 512 m {line} 582 l S ");
+    more += &format!("{line} 432 m {0} 432 l S {line} 582 m {0} 582 l S 1 w {left} {bottom} {w} {h} re S ", line - 22.0);
+    for y in [15.0, 25.0] {
+        more += &format!("{0} {bottom} m {0} {1} l S ", left + y * PT, bottom + h);
+    }
+    // Its width under it.
+    more += &format!("0.5 w {left} 495 m {left} 465 l S {0} 495 m {0} 465 l S {left} 472 m {0} 472 l S ", left + w);
+    let words = [(line - 34.0, 428.0, "B"), (line - 34.0, 578.0, "B"), (left + 20.0, 440.0, "SECTION B-B"), (left + 45.0, 462.0, "1.575")];
+    let words = words.map(|(x, y, t)| (x as f32, y as f32, t));
+    std::fs::write(&print, block_pages_with(1, &more, &words)).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let views = laid["views"].as_array().unwrap();
+    assert_eq!(views.len(), 3, "{laid}");
+    assert_eq!(laid["left"], json!([]), "{laid}");
+    let section = views.iter().find(|v| v["side"] == "section b-b").unwrap_or_else(|| panic!("{laid}"));
+    // Inside the whole part, so it waits for the cut.
+    assert_eq!((section["name"].as_str(), section["shown"].as_bool()), (Some("Print: Section B-B"), Some(false)), "{laid}");
+    assert!(s.section.is_empty());
+    let saved = &s.doc.saved_sections[0];
+    assert_eq!(saved.name, "Print: Section B-B");
+    // On the hole's own center, not where the sheet's rounding put the line; the far side goes.
+    assert!((saved.planes[0].origin.x - 15.0).abs() < 1e-9 && saved.planes[0].normal.x > 0.999, "{saved:?}");
+
+    let show = |s: &mut Session, on: bool| {
+        run(s, "print.edit_views", json!({"plane": plane, "canvases": [section["canvas"].as_u64().unwrap()], "visible": on}));
+    };
+    show(&mut s, true);
+    assert_eq!(s.section.len(), 1);
+    let rows = run(&mut s, "print.laid_rows", json!({"plane": plane}));
+    let number = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains("1.575")).unwrap().number;
+    let row = rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == number).unwrap_or_else(|| panic!("{rows}"));
+    let c: [[f64; 3]; 4] = serde_json::from_value(row["corners"].clone()).unwrap();
+    // On the cut, under the part.
+    assert!(c.iter().all(|p| (15.0..15.1).contains(&p[0]) && p[2] < 0.0), "{c:?}");
+    show(&mut s, false);
+    assert!(s.section.is_empty());
+    // A cut a person made is theirs: hiding the print's leaves it.
+    run(&mut s, "inspect.section", json!({"plane": {"origin": [30, 0, 0], "normal": [1, 0, 0]}}));
+    show(&mut s, false);
+    assert_eq!(s.section.len(), 1);
+    // Laid again it is kept once; taken off, its cut goes with it.
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    assert_eq!(s.doc.saved_sections.len(), 1);
+    let canvas = |s: &Session| s.doc.manufacture.prints[0].laid.iter().find(|v| v.side == "section b-b").unwrap().canvas;
+    let show = |s: &mut Session, on: bool| {
+        run(s, "print.edit_views", json!({"plane": plane, "canvases": [canvas(s)], "visible": on}));
+    };
+    // Named otherwise by a person, the canvas still cuts the part where it lies.
+    let id = canvas(&s);
+    s.doc_mut().canvases.iter_mut().find(|c| c.id.number() == Some(id)).unwrap().name = "Bore".into();
+    show(&mut s, true);
+    assert!((s.section[0].origin.x - 15.0).abs() < 1e-9);
+    show(&mut s, false);
+    assert!(s.section.is_empty());
+    // Without its saved cut too.
+    let saved = s.doc.saved_sections.clone();
+    s.doc_mut().saved_sections.clear();
+    show(&mut s, true);
+    assert!((15.0..15.51).contains(&s.section[0].origin.x));
+    show(&mut s, false);
+    assert!(s.section.is_empty());
+    s.doc_mut().saved_sections = saved;
+    run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
+    assert!(s.doc.saved_sections.is_empty());
+    // A person's own saved section of the name a print's would take is neither written over nor
+    // taken off with the print's.
+    run(&mut s, "inspect.section", json!({"plane": {"origin": [30, 0, 0], "normal": [1, 0, 0]}}));
+    run(&mut s, "inspect.section.save", json!({"name": "Print: Section B-B"}));
+    let names = |s: &Session| s.doc.saved_sections.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    assert_eq!(names(&s), ["Print: Section B-B", "Print: Section B-B 2"]);
+    run(&mut s, "print.edit_views", json!({"plane": plane, "remove": true}));
+    assert_eq!(names(&s), ["Print: Section B-B"]);
+    assert!((s.doc.saved_sections[0].planes[0].origin.x - 30.0).abs() < 1e-9);
 }
 
 #[test]

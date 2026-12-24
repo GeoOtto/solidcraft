@@ -1638,6 +1638,8 @@ pub struct GpuImage {
     /// and up the left edge). A decal's face, without a hole cut after it (#25562). `None`: the
     /// whole quad.
     pub region: Option<Arc<Vec<[[f32; 5]; 3]>>>,
+    /// Shown whole where a section cuts the model: a print's section laid on its own cut.
+    pub uncut: bool,
 }
 
 /// Texture dimensions are adapter limits, independently of the source image's tracing grid.
@@ -1652,12 +1654,14 @@ const IMG_SIZE: usize = 24;
 /// corners as given (a plugin screen's tile on a curved face need not be flat), or the triangles
 /// of its region, each corner at its point and showing the picture's pixel at its `[s, t]`.
 fn image_vertices(img: &GpuImage) -> Vec<u8> {
+    // The shader reads a negative opacity as an image no section plane cuts.
+    let opacity = if img.uncut { -img.opacity } else { img.opacity };
     let Some(tris) = img.region.as_deref() else {
         let c = img.corners;
         let uv = [[0.0_f32, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
         let mut bytes = Vec::with_capacity(6 * IMG_SIZE);
         for k in [0, 1, 2, 0, 2, 3] {
-            for v in c[k].iter().chain(&uv[k]).chain(std::iter::once(&img.opacity)) {
+            for v in c[k].iter().chain(&uv[k]).chain(std::iter::once(&opacity)) {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
         }
@@ -1665,7 +1669,7 @@ fn image_vertices(img: &GpuImage) -> Vec<u8> {
     };
     let mut bytes = Vec::with_capacity(tris.len() * 3 * IMG_SIZE);
     for [x, y, z, s, t] in tris.iter().flatten() {
-        for v in [*x, *y, *z, *s, 1.0 - t, img.opacity] {
+        for v in [*x, *y, *z, *s, 1.0 - t, opacity] {
             bytes.extend_from_slice(&v.to_le_bytes());
         }
     }
@@ -5685,6 +5689,7 @@ fn picture_key(cb: &Frame, temporal_occlusion: bool) -> u64 {
         img.size.hash(&mut h);
         img.corners.iter().flatten().for_each(|v| v.to_bits().hash(&mut h));
         img.opacity.to_bits().hash(&mut h);
+        img.uncut.hash(&mut h);
         match &img.region {
             Some(r) => {
                 r.len().hash(&mut h);
@@ -8408,7 +8413,16 @@ mod tests {
     }
 
     fn image(version: u64) -> super::GpuImage {
-        super::GpuImage { id: 1, version, size: [2, 2], rgba: std::sync::Arc::new(vec![0; 16]), corners: [[0.0; 3]; 4], opacity: 1.0, region: None }
+        super::GpuImage {
+            id: 1,
+            version,
+            size: [2, 2],
+            rgba: std::sync::Arc::new(vec![0; 16]),
+            corners: [[0.0; 3]; 4],
+            opacity: 1.0,
+            region: None,
+            uncut: false,
+        }
     }
 
     /// An image draws its whole quad, or only the triangles of its region, each corner at its
@@ -8437,6 +8451,9 @@ mod tests {
             floats(super::image_vertices(&img)),
             [[10.0, 5.0, 5.0, 0.5, 0.5, 0.5], [20.0, 5.0, 5.0, 1.0, 0.5, 0.5], [10.0, 10.0, 5.0, 0.5, 0.0, 0.5]]
         );
+        // An image no section cuts says so by the sign of its opacity, which the shader reads.
+        img.uncut = true;
+        assert!(floats(super::image_vertices(&img)).iter().all(|v| v[5] == -0.5));
         img.region = Some(std::sync::Arc::new(Vec::new()));
         assert!(super::image_vertices(&img).is_empty(), "a decal whose face is gone from under it draws nothing");
     }

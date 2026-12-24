@@ -77,7 +77,12 @@ fn side_label(side: &str) -> String {
         "bottom" => tr!("ui.print_on_part.bottom"),
         "right" => tr!("ui.print_on_part.right"),
         "left" => tr!("ui.print_on_part.left"),
-        other => return other.to_owned(),
+        other => {
+            return match other.strip_prefix("section ") {
+                Some(letters) => tr!("ui.print_on_part.section", letters = &letters.to_uppercase()).to_string(),
+                None => other.to_owned(),
+            };
+        }
     }
     .to_string()
 }
@@ -109,7 +114,8 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
                 label = tr!("ui.print_on_part.on_page", view = &label, page = &page.to_string()).to_string();
             }
             let key = format!("print_on_part:{}", canvas.id);
-            if tip(ui_kit::choice_chip(ui, &key, &label, canvas.visible), tr!("ui.print_on_part.view_tip")).clicked()
+            let hint = if side.starts_with("section ") { tr!("ui.print_on_part.section_tip") } else { tr!("ui.print_on_part.view_tip") };
+            if tip(ui_kit::choice_chip(ui, &key, &label, canvas.visible), hint).clicked()
                 && let Some(id) = canvas.id.number()
             {
                 ask(Ask::Edit { params: json!({"plane": plane, "canvases": [id], "visible": !canvas.visible}) });
@@ -159,6 +165,15 @@ pub(crate) fn slid(app: &SolveApp, canvas: &Canvas, corners: CanvasCorners) -> C
         return corners;
     }
     solidcraft_engine::cmd::print_view_slid(&canvas.plane, mm).map_or(corners, |by| corners.map(|p| p + by))
+}
+
+/// Whether a canvas is a print's section, laid on the cut it shows: it stands just off the part's
+/// cut face, where the cut would take it away with the rest.
+pub(crate) fn is_section(app: &SolveApp, canvas: &Canvas) -> bool {
+    let laid = |v: &solidcraft_engine::doc::manufacture_print::LaidView| {
+        Some(v.canvas) == canvas.id.number() && solidcraft_engine::cmd::print_view_is_section(v)
+    };
+    app.session.doc.manufacture.prints.iter().flat_map(|r| &r.laid).any(laid)
 }
 
 /// Once a frame, whether or not the panel is unfolded: what was asked, and the views being found.
