@@ -349,7 +349,7 @@
     "ui.cam_op_tip_plunge_feed": "How fast the tool moves straight down into the material.",
     "ui.cam_op_tip_probe_clearance": "How far out from a boss or web the probe goes before dropping beside it, and how far off a face a surface touch starts.",
     "ui.cam_op_tip_probe_feed": "The feed for the probe's protected moves and touches. The spindle never turns and coolant stays off.",
-    "ui.cam_op_tip_probe_from_stock": "Touch the setup's stock instead of the model, for a first operation on a raw blank. The stock's top, its width and its four sides need no picking; for one side, a corner or an angle, pick a part wall facing the same way.",
+    "ui.cam_op_tip_probe_from_stock": "Touch the setup's stock instead of the model, when starting from a raw blank. The stock's top, its width and its four sides need no picking; for one side, a corner or an angle, pick a part wall facing the same way.",
     "ui.cam_op_tip_probe_kind": "What the probe touches to find the part. The shop's types, most used first.",
     "ui.cam_op_tip_probe_null_band": "Errors within this much, plus or minus, leave the tool's offset alone. 0 corrects on any error.",
     "ui.cam_op_tip_probe_offset": "The probe sets this setup's own work offset, so the toolpaths after it cut from where the part really is. Change it in the setup.",
