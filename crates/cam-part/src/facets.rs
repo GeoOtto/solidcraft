@@ -174,7 +174,6 @@ impl FacetSolid {
     /// body's own tolerance), or its loosest corner's or edge's tolerance on the facets there. A
     /// whole tool position is cleared in one test only where it stands more than this off the
     /// part, so a loose body tolerance shows here first.
-    #[cfg(test)]
     fn slack(&self) -> f64 {
         self.bodies.iter().map(Facets::most).fold(0.0, f64::max)
     }
