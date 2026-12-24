@@ -555,7 +555,7 @@ pub(crate) fn delete(app: &mut SolveApp, ctx: &egui::Context) -> bool {
     if added.is_ok() {
         let params = json!({"operation": p.operation});
         let result = app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params.clone());
-        crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
+        crate::manufacture_toolpath_view::note_generate(ctx, app.session.uid, &params, &result);
     }
     true
 }

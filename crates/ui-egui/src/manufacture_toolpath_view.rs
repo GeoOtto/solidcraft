@@ -227,11 +227,16 @@ fn failures_id() -> egui::Id {
     egui::Id::unique("manufacture_toolpath_view.failures")
 }
 
-/// Remembers which operations the last Generate could not make, and why, from its parameters
-/// and its answer: a setup's answer lists them, a single operation's failure is the error.
-pub(crate) fn note_generate(ctx: &egui::Context, params: &serde_json::Value, result: &Result<serde_json::Value, String>) {
-    let mut failures: Vec<(String, String)> = ctx.data(|d| d.get_temp(failures_id())).unwrap_or_default();
-    let forget = |op: &str, failures: &mut Vec<(String, String)>| failures.retain(|(o, _)| o != op);
+/// An operation of one design ([`solidcraft_engine::Session::uid`]): two open designs can have
+/// operations of the same id.
+type OfDesign = (u64, String);
+
+/// Remembers which operations of `design` the last Generate could not make, and why, from its
+/// parameters and its answer: a setup's answer lists them, a single operation's failure is the
+/// error.
+pub(crate) fn note_generate(ctx: &egui::Context, design: u64, params: &serde_json::Value, result: &Result<serde_json::Value, String>) {
+    let mut failures: Vec<(OfDesign, String)> = ctx.data(|d| d.get_temp(failures_id())).unwrap_or_default();
+    let forget = |op: &str, failures: &mut Vec<(OfDesign, String)>| failures.retain(|((d, o), _)| *d != design || o != op);
     match result {
         Ok(v) => {
             for g in v["generated"].as_array().into_iter().flatten() {
@@ -240,13 +245,13 @@ pub(crate) fn note_generate(ctx: &egui::Context, params: &serde_json::Value, res
             for f in v["failed"].as_array().into_iter().flatten() {
                 let op = f["operation"].as_str().unwrap_or_default().to_string();
                 forget(&op, &mut failures);
-                failures.push((op, f["error"].as_str().unwrap_or_default().to_string()));
+                failures.push(((design, op), f["error"].as_str().unwrap_or_default().to_string()));
             }
         }
         Err(e) => {
             if let Some(op) = params["operation"].as_str() {
                 forget(op, &mut failures);
-                failures.push((op.to_string(), e.clone()));
+                failures.push(((design, op.to_string()), e.clone()));
             }
         }
     }
@@ -255,9 +260,10 @@ pub(crate) fn note_generate(ctx: &egui::Context, params: &serde_json::Value, res
     });
 }
 
-/// Why the last Generate could not make `operation`'s toolpath, if it could not.
-pub(crate) fn failure(ctx: &egui::Context, operation: &str) -> Option<String> {
-    ctx.data(|d| d.get_temp::<Vec<(String, String)>>(failures_id())).and_then(|f| f.into_iter().find(|(o, _)| o == operation).map(|(_, e)| e))
+/// Why the last Generate could not make the toolpath of `design`'s `operation`, if it could not.
+pub(crate) fn failure(ctx: &egui::Context, design: u64, operation: &str) -> Option<String> {
+    let failures = ctx.data(|d| d.get_temp::<Vec<(OfDesign, String)>>(failures_id()))?;
+    failures.into_iter().find(|((d, o), _)| *d == design && o == operation).map(|(_, e)| e)
 }
 
 /// Which of `operation`'s picks `reference` is: the pick list it is in ("edges", "holes", ...)
@@ -755,20 +761,21 @@ fn empty_before_id() -> egui::Id {
 /// Why `operation` has no toolpath, `made` the current ones; `None` where it has one, or nothing
 /// is known of it.
 pub(crate) fn no_toolpath(app: &SolveApp, ctx: &egui::Context, made: &Made, operation: &str) -> Option<NoToolpath> {
-    if let Some(error) = failure(ctx, operation) {
+    if let Some(error) = failure(ctx, app.session.uid, operation) {
         return Some(NoToolpath::Failed(error));
     }
-    type Reasons = HashMap<String, String>;
+    type Reasons = HashMap<OfDesign, String>;
     let before = ctx.data(|d| d.get_temp::<Reasons>(empty_before_id())).unwrap_or_default();
-    let was = before.get(operation).cloned();
+    let key = (app.session.uid, operation.to_string());
+    let was = before.get(&key).cloned();
     let Some(findings) = made.findings(operation) else { return was.map(NoToolpath::EmptyBefore) };
     let why = crate::manufacture_warnings::why_empty(findings, crate::length_input::unit(&app.session.doc));
     if why != was {
         ctx.data_mut(|d| {
             let kept = d.get_temp_mut_or_default::<Reasons>(empty_before_id());
             match &why {
-                Some(why) => kept.insert(operation.to_string(), why.clone()),
-                None => kept.remove(operation),
+                Some(why) => kept.insert(key, why.clone()),
+                None => kept.remove(&key),
             }
         });
     }
