@@ -57,8 +57,9 @@ fn a_played_pocket_starts_uncut_ends_as_the_stock_view_shows_and_moves_the_tool(
     let at = player.duration() * 0.6;
     let tail = player.tail(at, 0.0, 20.0, 20.0);
     let tip = player.pose(at).unwrap().pose.tip;
-    assert!((*tail.last().unwrap().points.last().unwrap() - tip).len() < 1e-9);
-    let long: f64 = tail.iter().flat_map(|p| p.points.windows(2)).map(|w| (w[1] - w[0]).len()).sum();
+    let apart = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+    assert!(apart(*tail.last().unwrap().points.last().unwrap(), tip.into()) < 1e-9);
+    let long: f64 = tail.iter().flat_map(|p| p.points.windows(2)).map(|w| apart(w[0], w[1])).sum();
     assert!((long - 20.0).abs() < 1e-6, "{long}");
     let drawn = crate::cmd::manufacture_toolpath::shown_toolpaths(&s);
     let shown: Vec<_> = drawn[0].paths.iter().map(|p| p.role).collect();
