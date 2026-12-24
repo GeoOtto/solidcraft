@@ -359,6 +359,39 @@ fn cut_into(st: &ModelState, bodies: &[String], passes: &Passes, b: &ModelBody, 
     (bottom.offset < 0.0 && index == face && std::ptr::eq(of, b)).then_some(-bottom.offset)
 }
 
+/// A note for each picked floor of `cut_into` (its body, height and outline) that the part spreads
+/// out from below, past a side no wall stands on: a sloped open end, or a step under the floor. The
+/// toolpath stops there as at a wall, which nothing else says (Verify Vera on #795). `part` is what
+/// the tool is kept off at the depth `bottom`.
+fn open_ends_kept(st: &ModelState, frame: &Frame, cut_into: &[(String, f64, Region2)], part: &[Obstacle], bottom: f64) -> Vec<Finding> {
+    use solidcraft_cam_toolpath::offset::offset_regions;
+    use solidcraft_kernel_api::BoolOp;
+    // Past a side by this much (mm) is past the part's own reading, which is never cut as a wall.
+    const PAST: f64 = 0.05;
+    // Less of it than this (square mm) is a corner, not a side.
+    const CORNER: f64 = 0.1;
+    let boolean = |a: &[Region2], b: &[Region2], op| Solidcore.region_boolean(a, b, op, 1e-6).ok();
+    let kept = |(body, floor, region): &(String, f64, Region2)| -> Option<Finding> {
+        let b = st.body(body)?;
+        let below: Vec<Region2> = part.iter().filter(|o| o.name == *body && o.top > bottom + 1e-6).flat_map(|o| o.regions.iter().cloned()).collect();
+        let outline = [Region2 { outer: region.outer.clone(), holes: Vec::new() }];
+        let round = |by: f64| offset_regions(&Solidcore, &outline, by).ok();
+        let band = boolean(&boolean(&round(3.0 * PAST)?, &round(PAST)?, BoolOp::Cut)?, &below, BoolOp::Intersect)?;
+        if band.is_empty() {
+            return None;
+        }
+        let up = CLOSED_IN_ABOVE.max(section_clearance(b));
+        let walls = section_clear(frame, b, &[floor + up, floor + 3.0 * up, floor + 10.0 * up]).ok()?;
+        let walls = if walls.is_empty() { walls } else { offset_regions(&Solidcore, &walls, 4.0 * PAST).ok()? };
+        let past = if walls.is_empty() { band } else { boolean(&band, &walls, BoolOp::Cut)? };
+        let side = past.iter().find(|r| region_area(r) > CORNER)?;
+        let at = side.outer.segs.first().map(solidcraft_math::Seg2Geom::start)?;
+        let text = "Below the floor you picked, the part stands out past this open side (a sloped end or a step), so the side was cut as a wall: check the stock left along it";
+        Some(Finding { at: [at.x, at.y, bottom], kind: FindingKind::note(text, &[]) })
+    };
+    cut_into.iter().filter_map(kept).collect()
+}
+
 /// What the picked floor `region` stands beside. A top too narrow for the tool inside its own
 /// outline is run off its sides, not left as "the tool doesn't fit"; from outside, a top is the
 /// part that stays.
@@ -2274,6 +2307,7 @@ fn geometry(
             let depth = passes.bottom + passes.axial_stock_to_leave;
             let mut stays = false;
             let mut floors_cut_into = 0;
+            let mut cut_floors: Vec<(String, f64, Region2)> = Vec::new();
             let mut edges_left: Vec<String> = Vec::new();
             for reference in faces {
                 if names_edge(st, bodies, reference) {
@@ -2330,6 +2364,10 @@ fn geometry(
                         };
                         stays |= from_outside && over && regions.iter().any(|r| walls_beside(frame, b, i, r));
                         g.floor_heights.extend(regions.iter().map(|_| z.filter(|_| into.is_none())));
+                        if let (Some(_), Some(z)) = (into, z) {
+                            let open = regions.iter().filter(|r| sides(r).run_off());
+                            cut_floors.extend(open.map(|r| (b.name.clone(), z, r.clone())));
+                        }
                         g.floors.extend(regions.iter().map(sides));
                         g.regions.extend(regions);
                         used.push(b.name.clone());
@@ -2410,6 +2448,8 @@ fn geometry(
                     for f in g.floors.iter_mut().filter(|f| f.run_off()) {
                         *f = FloorSides::Closed;
                     }
+                } else {
+                    read_notes.extend(open_ends_kept(st, frame, &cut_floors, &g.obstacles, passes.bottom));
                 }
             }
         }
