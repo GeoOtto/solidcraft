@@ -33,39 +33,47 @@ const PROGRAM: TypedContract<ProgramParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("cam.setup.create", "New Setup", crate::checked!("cam.setup.create", setup_create))
-        .icon("box")
+        .icon("cam_setup")
         .contract(&SETUP_CREATE)
         .output(output_schema_for::<SetupId>)
         .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design} | {at: picks, picks: [CAM-model zero pick, at most 8: faces, edges, axes and corners on the part, stock or a fixture that pin one point; kept on the setup]}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
+        .icon("cam_setup")
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupId>)
         .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears) → setup: id"),
     CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
+        .icon("cam_stock")
         .contract(&SETUP_REFIT)
         .output(output_schema_for::<SetupId>)
         .params("setup: id (its stock sized around the part bodies again, by the rule it was made with; refused for fixed sizes) → setup: id"),
     CommandSpec::new("cam.setup.delete", "Delete Setup", crate::checked!("cam.setup.delete", setup_delete))
+        .icon("delete")
         .contract(&SETUP_DELETE)
         .output(output_schema_for::<Deleted>)
         .params("setup: id (with its operations; refused while another setup's stock comes from it) → deleted: id"),
     CommandSpec::new("cam.operation.create", "New Operation", crate::checked!("cam.operation.create", operation_create))
+        .icon("new")
         .contract(&OP_CREATE)
         .output(output_schema_for::<OperationId>)
         .params("setup: id; tool: tool id; kind: CAM-model operation kind; name?; preset?: index; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?: computer|wear|inverse_wear|control; before?: operation id → operation: id"),
     CommandSpec::new("cam.operation.update", "Edit Operation", crate::checked!("cam.operation.update", operation_update))
+        .icon("edit")
         .contract(&OP_UPDATE)
         .output(output_schema_for::<OperationId>)
         .params("operation: id; name?; tool?; preset? (takes the preset's speeds and feeds); spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; kind?; suppressed?; clear_import_gaps?: [text] (rebuilt ops: gap lines dealt with) → operation: id"),
     CommandSpec::new("cam.operation.delete", "Delete Operation", crate::checked!("cam.operation.delete", operation_delete))
+        .icon("delete")
         .contract(&OP_DELETE)
         .output(output_schema_for::<Deleted>)
         .params("operation: id → deleted: id"),
     CommandSpec::new("cam.operation.move", "Move Operation", crate::checked!("cam.operation.move", operation_move))
+        .icon("move")
         .contract(&OP_MOVE)
         .output(output_schema_for::<OperationId>)
         .params("operation: id; setup?: id (its own by default); before?: operation id (the end by default) → operation: id"),
     CommandSpec::new("cam.tools.add", "Add Tools", crate::checked!("cam.tools.add", tools_add))
+        .icon("cam_tool")
         .contract(&TOOLS_ADD)
         .output(output_schema_for::<ToolsAdded>)
         .params("tools: [CAM-model tool] (a tool with an id already in the program replaces it) → added, replaced"),
@@ -75,11 +83,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<ToolsAdded>)
         .params("path: a tool library file (solidcraft-tool-library; every tool must pass its check, or nothing is added) → added, replaced"),
     CommandSpec::new("cam.tool.remove", "Remove Tool", crate::checked!("cam.tool.remove", tool_remove))
+        .icon("delete")
         .contract(&TOOL_REMOVE)
         .output(output_schema_for::<Deleted>)
         .params("tool: id (refused while an operation uses it) → deleted: id"),
     CommandSpec::new("cam.program", "Machining Program", crate::checked!("cam.program", program))
-        .icon("list")
+        .icon("cam_program")
         .contract(&PROGRAM)
         .output(output_schema_for::<Program>)
         .noundo()
@@ -403,7 +412,11 @@ fn place_zero_picks(cmd: &str, s: &Session, p: Option<&WcsParams>, setup: &mut S
     }
     let picks: Vec<model::ZeroPick> = picks
         .iter()
-        .map(|v| serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
+        .map(|v| {
+            serde_json::from_value::<model::ZeroPick>(v.clone())
+                .map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}")))
+                .and_then(|p| p.check().map(|()| p).map_err(|e| bad(cmd, format!("`wcs.origin_at.picks`: {e}"))))
+        })
         .collect::<Result<_>>()?;
     let st = s.world_state()?;
     let stock_box = match &setup.stock {
@@ -818,7 +831,25 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn read_kind(cmd: &str, v: &Value) -> Result<OperationKind> {
-    serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`kind`: {e}")))
+    serde_json::from_value(command_kind(v)).map_err(|e| bad(cmd, format!("`kind`: {e}")))
+}
+
+/// An operation kind given in a command, with what a command means by a field it leaves out
+/// where that differs from an old file's: a 2D chamfer's `past_model` is true (Verify Vera on
+/// #661), so a scripted or MCP chamfer on a modelled edge cuts its Width past the model as the
+/// form's does. Only a file saved before 2026-12-22 reads it false.
+fn command_kind(v: &Value) -> Value {
+    let mut v = v.clone();
+    let strategy = match v.get("strategy") {
+        Some(Value::Object(_)) => v.get_mut("strategy"),
+        _ => Some(&mut v),
+    };
+    if let Some(Value::Object(o)) = strategy
+        && o.get("strategy").and_then(Value::as_str) == Some("chamfer2d")
+    {
+        o.entry("past_model").or_insert(Value::Bool(true));
+    }
+    v
 }
 
 fn read_compensation(cmd: &str, v: &Value) -> Result<Compensation> {
@@ -922,13 +953,14 @@ fn typed_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Valu
 }
 
 macro_rules! typed_operations {
-    ($( $id:literal, $label:literal, $handler:ident; )*) => {
+    ($( $id:literal, $label:literal, $icon:literal, $handler:ident; )*) => {
         $(fn $handler(s: &mut Session, p: &Value) -> Result<Value> {
             typed_operation($id, s, p)
         })*
         /// One command per [`OPERATION_TYPES`] row.
         pub static TYPED_OPERATIONS: &[CommandSpec] = &[$(
             CommandSpec::new($id, $label, crate::checked!($id, $handler))
+                .icon($icon)
                 .contract(&OP_CREATE)
                 .output(output_schema_for::<OperationId>)
                 .params("as cam.operation.create with kind's strategy filled in: setup: id; tool: tool id; kind: this type's settings (3-axis unless kind says positional); name?; preset?; spindle_rpm?; cutting_feed?; plunge_feed?; coolant?; compensation?; before? → operation: id"),
@@ -936,13 +968,13 @@ macro_rules! typed_operations {
     };
 }
 typed_operations! {
-    "cam.operation.face", "Face", operation_face;
-    "cam.operation.contour", "2D Contour", operation_contour;
-    "cam.operation.pocket", "2D Pocket", operation_pocket;
-    "cam.operation.slot", "Slot", operation_slot;
-    "cam.operation.chamfer", "2D Chamfer", operation_chamfer;
-    "cam.operation.drill", "Drill", operation_drill;
-    "cam.operation.engrave", "Engrave", operation_engrave;
+    "cam.operation.face", "Face", "cam_face", operation_face;
+    "cam.operation.contour", "2D Contour", "cam_contour", operation_contour;
+    "cam.operation.pocket", "2D Pocket", "cam_pocket", operation_pocket;
+    "cam.operation.slot", "Slot", "cam_slot", operation_slot;
+    "cam.operation.chamfer", "2D Chamfer", "cam_chamfer", operation_chamfer;
+    "cam.operation.drill", "Drill", "cam_drill", operation_drill;
+    "cam.operation.engrave", "Engrave", "cam_engrave", operation_engrave;
 }
 
 fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Value> {
@@ -1082,8 +1114,11 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     mfg::check_operation(&mut op).map_err(|e| bad(CMD, e))?;
-    let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
-    mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    // A Manual NC entry has no tool to check; `check_operation` refuses one given to it.
+    if !mfg::is_manual_nc(&op) {
+        let tool = s.doc.manufacture.tool(&op.tool).ok_or_else(|| bad(CMD, format!("no tool {:?} in the program", op.tool)))?;
+        mfg::check_operation_tool(&op, tool).map_err(|e| bad(CMD, e))?;
+    }
     let id = op.id.clone();
     // Saving an operation again is the programmer's look at it after the setup turned or moved.
     let flagged = s.doc.manufacture.setups[si]

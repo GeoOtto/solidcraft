@@ -26,6 +26,7 @@ use crate::{Result, Session};
 const INSPECT: TypedContract<InspectParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("cam.toolpath.inspect", "Inspect Toolpath Move", crate::checked!("cam.toolpath.inspect", inspect))
+    .icon("measure")
     .contract(&INSPECT)
     .output(output_schema_for::<InspectResult>)
     .noundo()

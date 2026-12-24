@@ -24,6 +24,7 @@ mesh-convert = ["solidcraft-feature-mesh-fit/mesh-convert"]
 [dependencies]
 solidcraft-cam-fixture = { workspace = true }
 solidcraft-cam-model = { workspace = true }
+solidcraft-cam-sheet = { workspace = true }
 solidcraft-feature-cam = { workspace = true }
 solidcraft-feature-cell-grid = { workspace = true }
 solidcraft-feature-fabrication = { workspace = true }

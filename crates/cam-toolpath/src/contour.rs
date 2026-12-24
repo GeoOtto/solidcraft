@@ -842,7 +842,7 @@ fn starts(lp: &Loop2, tool_radius: f64) -> Vec<(usize, f64)> {
 }
 
 /// The segment of `lp` and the parameter on it (0..1) of its point nearest `q`.
-fn nearest_on(lp: &Loop2, q: Vec2) -> (usize, f64) {
+pub(crate) fn nearest_on(lp: &Loop2, q: Vec2) -> (usize, f64) {
     let mut best = (0, 0.0, f64::INFINITY);
     for (i, seg) in lp.segs.iter().enumerate() {
         let t = seg.closest_param(q);

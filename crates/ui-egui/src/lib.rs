@@ -186,6 +186,7 @@ mod insert_design_options;
 pub mod insert_handles;
 pub mod install;
 pub mod issue_report;
+pub(crate) mod job_save;
 pub mod joint_drag;
 pub(crate) mod joint_handles;
 pub(crate) mod joint_references;
@@ -217,11 +218,18 @@ mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
+mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
+pub mod manufacture_job;
+mod manufacture_live;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_playback_view;
+mod manufacture_post_as;
+pub mod manufacture_print_rows;
+#[cfg(not(target_arch = "wasm32"))]
+mod manufacture_print_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
 pub mod manufacture_stock;
@@ -1120,6 +1128,8 @@ pub struct SolveApp {
     pub manufacture: Option<manufacture_window::ManufactureWindow>,
     /// The Manufacture window's last Simulate or Post answer.
     pub(crate) manufacture_actions: manufacture_actions::State,
+    /// Open Work Order, Open Job and Name Setups (`manufacture_job`).
+    pub(crate) manufacture_job: manufacture_job::State,
     /// The CAM Tools window, when open.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
@@ -1671,6 +1681,7 @@ impl SolveApp {
             design_report: None,
             manufacture: None,
             manufacture_actions: Default::default(),
+            manufacture_job: Default::default(),
             manufacture_tools: None,
             bom: None,
             material_card_review: None,
@@ -3138,6 +3149,9 @@ impl SolveApp {
                     // `file.new` starts from millimetres. Units of new designs still apply (#1205).
                     prefs::apply_new_design(self);
                 }
+                if matches!(id, "doc.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
+                    fork_options::opened(&mut self.session);
+                }
                 if matches!(id, "file.new" | "doc.open" | "doc.recover" | "file.revert_saved") {
                     // Commands can replace the document inside this tab without switching
                     // tabs. Its feature ids must not inherit views from the old design.
@@ -4107,12 +4121,19 @@ impl SolveApp {
             design_report::open(self);
             return;
         }
+        if manufacture_job::start(self, id) {
+            return;
+        }
         if id == "ui.key_tips" {
             key_tips::toggle();
             return;
         }
         if manufacture_inspect::handles(id) {
             manufacture_inspect::start(self, id);
+            return;
+        }
+        if manufacture_print_rows::handles(id) {
+            manufacture_print_rows::start(self, id);
             return;
         }
         if matches!(id, "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import")
@@ -5026,6 +5047,7 @@ impl SolveApp {
             v.extend(d.highlighted(&self.session));
         }
         v.extend(manufacture_inspect::highlighted(self));
+        v.extend(manufacture_print_rows::highlighted(self));
         v.extend(agent_chat::hovered_chip(self).iter().cloned());
         v.extend(agent_chat::model_changes_targets(self));
         v.extend(sketch_text::highlighted(self));
@@ -6676,7 +6698,9 @@ impl SolveApp {
         sketch_report::show(self, ui.ctx());
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
+        manufacture_job::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
+        manufacture_print_rows::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
@@ -7455,6 +7479,9 @@ const STARTED_WITH_VALUES: &[&str] = &[
     "browser.opacity",
     "browser.show_hidden_at",
     "browser.visibility",
+    "cam.operation.create",
+    "cam.setup.from_template",
+    "cam.tools.import",
     "component.move_features",
     "component.relink",
     "drawing.sketch.create",

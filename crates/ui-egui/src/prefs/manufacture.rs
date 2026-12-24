@@ -99,6 +99,7 @@ pub(super) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
             ui_kit::settings_form(ui, labels, |ui| {
                 folder_row(ui, app, "prefs.manufacture.tool_library", "cam_tool_library", |p| &mut p.cam_tool_library);
                 folder_row(ui, app, "prefs.manufacture.fixture_library", "cam_fixture_library", |p| &mut p.cam_fixture_library);
+                folder_row(ui, app, "prefs.manufacture.customers_folder", "cam_customers_folder", |p| &mut p.cam_customers_folder);
             });
         });
         ui_kit::settings_section(ui, "cam_simulate", tr!(app, "prefs.manufacture.simulate"), |ui| {
@@ -231,7 +232,8 @@ fn folder_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
 
 /// A length kept in mm, shown and typed in the shop's unit.
 fn length_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, field: fn(&mut ShopDefaults) -> &mut f64) {
-    let (suffix, k) = unit(app);
+    let (unit_name, k) = unit(app);
+    let suffix = unit_word(app, unit_name);
     let tip = help(app, label);
     let text = app.tr_by_id(label).to_string();
     ui_kit::settings_row_help(ui, &text, &tip, |ui| {
@@ -243,8 +245,18 @@ fn length_row(ui: &mut egui::Ui, app: &mut SolveApp, label: &str, key: &str, fie
             *field(&mut app.prefs_window.cam_defaults.edit) = shown * k;
         }
         crate::scenario::publish_target(&format!("prefs:{key}"), response.rect);
-        ui_kit::text(ui, suffix, ui_kit::Text::Inline);
+        ui_kit::text(ui, &suffix, ui_kit::Text::Inline);
     });
+}
+
+/// A length unit's short name in the language, where the catalog has one (mm, in); the others
+/// show as written.
+fn unit_word(app: &SolveApp, unit_name: &str) -> String {
+    match unit_name {
+        "mm" => app.tr_by_id("unit.mm.short").to_string(),
+        "in" => app.tr_by_id("unit.inch.short").to_string(),
+        other => other.to_string(),
+    }
 }
 
 /// A feed kept in mm/min, shown in in/min or mm/min.
