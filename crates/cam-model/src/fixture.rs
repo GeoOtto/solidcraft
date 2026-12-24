@@ -635,6 +635,12 @@ pub enum SetupFinding {
     /// `fixture` is joined to the part `by` mm off the spot it stands on on `on`, which another
     /// fixture places.
     JointOffStation { fixture: String, on: String, by: f64 },
+    /// The jaw tops of `fixture` stand `by` mm above the top of the stock it holds.
+    JawsAboveStock { fixture: String, by: f64 },
+    /// The jaw tops of `fixture` stand `by` mm above the finished part's top, under the stock's.
+    JawsAbovePart { fixture: String, by: f64 },
+    /// The stock sits `by` mm above the bed of `fixture` with no parallels given to carry it.
+    StockAboveBed { fixture: String, by: f64 },
     /// The setup's template sets its zero on fixtures' named places, and it could not (`why`: a
     /// place the library's fixture no longer has, or fixtures that could not be placed): the setup
     /// was made with the default zero, which nobody has set for this job. Cleared once the zero is
@@ -694,7 +700,7 @@ impl SetupFinding {
     /// still says to fit those jaws). A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
+            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::StockAboveBed { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } | SetupFinding::OffsetPlaceDropped { .. } => false,
             SetupFinding::SoftJaws { what, .. } => {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
@@ -714,6 +720,8 @@ impl SetupFinding {
             | SetupFinding::JointMisses { .. }
             | SetupFinding::JointLost { .. }
             | SetupFinding::JointOffStation { .. }
+            | SetupFinding::JawsAboveStock { .. }
+            | SetupFinding::JawsAbovePart { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
             | SetupFinding::ZeroNotFromTemplate { .. }
             | SetupFinding::Other => true,
