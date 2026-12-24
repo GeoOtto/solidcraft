@@ -4452,11 +4452,35 @@ fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usi
     // The first operation of a setup cut from its own stock has nothing before it to rest from:
     // it roughs plainly, so it can come in from outside the stock (George, 2026-12-09: "we want
     // to avoid these little circles when it is open"; the form turns rest on for every new 3D
-    // Adaptive). Any other reads the setup's own stock.
-    if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. })) {
+    // Adaptive). Any other reads the setup's own stock, and so does one whose stock is a body: a
+    // predrilled block or a cored casting has holes in it already (one that is a plain box is
+    // roughed as a box, see [`box_body`]).
+    if rest && oi == 0 && !matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. } | Stock::Body { .. })) {
         return None;
     }
     Some(stock_chain(mfg, si))
+}
+
+/// Whether the setup's stock is one body that is a plain box square to the setup's axes: every
+/// face of it is flat and lies on a side of the box around it. Judged on the exact faces; a mesh,
+/// or a body that can't be measured, is not one.
+fn box_body(st: &ModelState, setup: &Setup) -> bool {
+    if !matches!(setup.stock, Stock::Body { .. }) {
+        return false;
+    }
+    let bodies = setup.stock.bodies();
+    let [name] = bodies.as_slice() else { return false };
+    let (Some(b), Ok(frame)) = (st.body(name), Frame::of_wcs(&setup.wcs)) else { return false };
+    let Ok((lo, hi)) = super::manufacture::body_box_in_wcs(&b.body, &setup.wcs) else { return false };
+    let axes = [frame.x, frame.y, frame.z];
+    let near = b.body.tolerance().max(1e-6);
+    let on_a_side = |face: usize| {
+        let Some(FaceSurface::Plane { normal, point }) = true_shape::face_surface(&b.body, face) else { return false };
+        let (n, p) = (arr(normal.vec()), frame.point_in(arr(point)));
+        (0..3).any(|k| dot(n, axes[k]).abs() > 1.0 - 1e-9 && ((p[k] - lo[k]).abs() <= near || (p[k] - hi[k]).abs() <= near))
+    };
+    let faces = b.body.face_count();
+    !b.body.is_mesh() && faces > 0 && (0..faces).all(on_a_side)
 }
 
 /// The setups whose operations make setup `si`'s stock, first to run first: itself, and before it
@@ -5585,7 +5609,11 @@ fn strategy_toolpath(
     let tool = need_tool()?;
     // Rest roughing reads what the operations before it leave: their toolpaths run through the
     // simulation's conservative stock (never less than is there).
-    let chain = rest_chain(mfg, si, oi);
+    // The first one in a setup whose stock is a body reads that body's own shape; a body that is
+    // a plain box is roughed as any box stock is.
+    let roughs = matches!(strategy, Strategy::Adaptive3d { .. });
+    let first_from_body = roughs && oi == 0 && matches!(setup.stock, Stock::Body { .. });
+    let chain = rest_chain(mfg, si, oi).filter(|_| !(first_from_body && box_body(st, setup)));
     let stock_clock = std::time::Instant::now();
     let finishing = matches!(strategy, Strategy::Parallel3d { .. } | Strategy::Flow3d { .. } | Strategy::Blend3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. });
     // A finishing operation whose stock can't be made still goes ahead, feeding its plunges from
@@ -5594,7 +5622,8 @@ fn strategy_toolpath(
     let trims = trims_to_stock(strategy);
     let over_stock = starts_over_stock(strategy);
     let lifts = super::manufacture_over_stock::links(strategy).is_some();
-    let goes_on = finishing || trims || over_stock || lifts;
+    // A stock body that can't be read is roughed as the box around it, said in a note.
+    let goes_on = finishing || trims || over_stock || lifts || first_from_body;
     let mut unread: Option<String> = None;
     let before = match &chain {
         Some(chain) => {
@@ -5641,6 +5670,20 @@ fn strategy_toolpath(
     // every other strategy. Only rest roughing reads the stock left; finishing feeds its plunges
     // from above it afterwards.
     let rest_stock = if finishing { None } else { left.as_ref().map(|l| l as &dyn Remaining) };
+    // Rest off: the whole block is roughed, but going straight down into it is judged on the stock
+    // body's own shape, as it is with rest on. As the body stands before any toolpath, never less
+    // than is there.
+    let as_it_came = if roughs && chain.is_none() && matches!(setup.stock, Stock::Body { .. }) && !box_body(st, setup) {
+        match stock_before(s, st, &[si], si, 0, only_flag(stop)) {
+            Ok((ends, _)) => Some(ends),
+            Err(why) if stopped(stop) => return Err(why),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let body_stock =
+        as_it_came.as_ref().and_then(|p| p.after_setup(&setup.id)).and_then(|stock| super::manufacture_surface::StockLeft::new(stock, setup, work_plane).ok());
     // Stock given as a body or as an earlier setup's in-process stock: the strategies read
     // heights and face areas from the box around it, said so (go-through rule).
     let boxed = match strategy {
@@ -5707,6 +5750,7 @@ fn strategy_toolpath(
             op,
             tool,
             rest_stock,
+            body_stock.as_ref().map(|l| l as &dyn Remaining),
             fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)),
             left.is_some().then_some(&filled as super::manufacture_surface::Filled<'_>),
             inner,
@@ -5723,6 +5767,11 @@ fn strategy_toolpath(
     let (mut raw, mut used) =
         match made_3d {
             Some(mut made) => {
+                if first_from_body && let Some(why) = unread.take() {
+                    let at = made.0.moves.first().map_or([0.0; 3], |m| m.to);
+                    let text = format!("The box around the stock body was roughed: its own shape could not be read ({why})");
+                    made.0.findings.push(Finding { at, kind: FindingKind::note(text, &[]) });
+                }
                 if finishing {
                     // Made without the stock it should have read, or asked too much of it: not kept.
                     if unfed.is_none()

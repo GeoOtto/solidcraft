@@ -131,7 +131,7 @@ fn a_stop_in_a_3d_toolpath_is_an_error_not_a_finished_toolpath() {
         let (setup, op) = (&mfg.setups[si], &mfg.setups[si].operations[oi]);
         let make = |ask: bool| {
             let f = StopAtFixtures { ask, flag: std::sync::atomic::AtomicBool::new(false) };
-            let got = generate_3d_with(&st, &mfg.setups, setup, op, mfg.tool(&op.tool).unwrap(), None, Some(&f), None, Stop::on(&f.flag));
+            let got = generate_3d_with(&st, &mfg.setups, setup, op, mfg.tool(&op.tool).unwrap(), None, None, Some(&f), None, Stop::on(&f.flag));
             (got, f.flag.load(std::sync::atomic::Ordering::Relaxed))
         };
         let (whole, _) = make(false);
