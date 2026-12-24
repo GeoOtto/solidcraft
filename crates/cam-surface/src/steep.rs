@@ -820,7 +820,10 @@ fn steep_passes(
                 let closed = piece.len() > 2 && piece.first() == piece.last();
                 if closed {
                     // A closed contour keeps its rolls (they link its faces) unless it only rolls.
-                    let all = piece.iter().try_fold(true, |acc, &p| -> Result<bool, SurfaceError> { Ok(acc && r.rolls(part, stack, p, stop)?) })?;
+                    let mut all = true;
+                    for i in 0..piece.len() {
+                        all = all && r.rolls_on(part, stack, &piece, i, stop)?;
+                    }
                     return Ok(if all { Vec::new() } else { piece });
                 }
                 r.without_rolling_ends(part, stack, &mut piece, stop)?;
@@ -1211,12 +1214,40 @@ impl Roll {
         Ok(dot < self.cos)
     }
 
+    /// [`Self::rolls`] at the point `i` of a level contour `points`, the part on their right. A
+    /// contour stands a hair off its wall, so let down beside an upright one the tool falls past it
+    /// and rests on whatever is under it: on the edge of a step there the whole wall read as a roll,
+    /// and its contour was left out with nothing said (SurfCAM row 39, 2026-12-24). So where the
+    /// tool, moved up against either stretch beside the point, meets a wall standing higher than its
+    /// corner reaches, it cuts that with its side.
+    fn rolls_on(&self, part: &Part3d, stack: &Stack, points: &[[f64; 3]], i: usize, stop: Stop) -> Result<bool, SurfaceError> {
+        let Some(&tip) = points.get(i) else { return Ok(false) };
+        if !self.rolls(part, stack, tip, stop)? {
+            return Ok(false);
+        }
+        let to = |k: usize| points.get(k).copied();
+        let beside = [i.checked_sub(1).and_then(to).map(|a| (a, tip)), to(i + 1).map(|b| (tip, b))];
+        for (a, b) in beside.into_iter().flatten() {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.det_hypot(dy);
+            if !(l > 0.0) {
+                continue;
+            }
+            let d = 2.0 * self.tolerance / l;
+            let up = search::drop_touching(part, stack, tip[0] + d * dy, tip[1] - d * dx, self.touch_tol, stop)?;
+            if up.drop.by == Part::Flutes && up.at.is_some_and(|q| q[2] > tip[2] + self.corner + self.tolerance) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// `points` without their ends where the tool only rolls over an edge (George, 2026-12-06:
     /// a contact-point boundary). A roll inside a pass stays: it links the faces either side.
     /// Empty when every point rolls.
     fn without_rolling_ends(&self, part: &Part3d, stack: &Stack, points: &mut Vec<[f64; 3]>, stop: Stop) -> Result<(), SurfaceError> {
         let mut last = points.len();
-        while last > 0 && self.rolls(part, stack, points[last - 1], stop)? {
+        while last > 0 && self.rolls_on(part, stack, points, last - 1, stop)? {
             last -= 1;
         }
         if last == 0 {
@@ -1224,7 +1255,7 @@ impl Roll {
             return Ok(());
         }
         let mut first = 0;
-        while first + 1 < last && self.rolls(part, stack, points[first], stop)? {
+        while first + 1 < last && self.rolls_on(part, stack, points, first, stop)? {
             first += 1;
         }
         // Keep one rolling point each side: there the tool still touches its own face's edge.
