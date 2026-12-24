@@ -116,6 +116,33 @@ pub struct ImportCompare {
     /// The same for `leaves`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaves_at_least: bool,
+    /// Where the two cuts differ only in air: above the Conservative in-process stock the
+    /// operations before it leave, grown by the larger tool's radius and
+    /// [`ImportedFrom::COMPARE_TOLERANCE`] (leads and links that differ, Verify Vera on #570).
+    /// Not counted in `deeper` or `leaves`; shown as a note, never as a match by itself. `None`
+    /// when they differ nowhere in air, or when air was not told apart (`air_not_known`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_air: Option<ImportInAir>,
+    /// Why air could not be told apart (the stock before the operation could not be made): every
+    /// difference was then counted in `deeper` and `leaves`, air or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_not_known: Option<String>,
+    /// SHA-256 hex of the stock air was read from: each setup its stock comes from (id, stock,
+    /// zero) and each operation before it (id, tool, moves). The compare reads "not yet compared"
+    /// once that stock is made differently. `None` when air was not told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_key: Option<String>,
+}
+
+/// The differences of an [`ImportCompare`] that lie only in air, in the operation's frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportInAir {
+    /// Most the two cuts' heights differ there, mm, and where.
+    pub most: f64,
+    pub at: crate::Vec3,
+    /// The XY box holding every such difference, mm.
+    pub lo: [f64; 2],
+    pub hi: [f64; 2],
 }
 
 /// Where an operation's speeds and feeds came from.
