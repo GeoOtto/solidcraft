@@ -1182,7 +1182,9 @@ const UNDER_FLOOR: f64 = 0.01;
 fn bore_hole(frame: &Frame, b: &ModelBody, face: usize, reference: &str, internal: bool, bottom: f64) -> std::result::Result<BoreHole, String> {
     let (h, diameter, cone) = match cone_of(frame, b, face, reference)? {
         Some((at, cone)) => {
-            (Hole { at, top: cone.top, depth: cone.top - cone.bottom, diameter: Some(cone.top_diameter) }, cone.top_diameter, Some(cone))
+            let depth = cone.top - cone.bottom;
+            let h = Hole { at, top: cone.top, depth, diameter: Some(cone.top_diameter), open_depth: 0.0, standing: None };
+            (h, cone.top_diameter, Some(cone))
         }
         None => {
             let (h, diameter) = hole(frame, b, face, reference)?;
