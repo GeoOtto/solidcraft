@@ -1629,6 +1629,46 @@ fn an_open_level_keeps_the_avoid_distance_off_the_vise_jaws() {
     );
 }
 
+/// A toe clamp on a ledge between two levels: the ledge's own level and the finer steps up to it keep
+/// off it as the levels do (Vera, 2026-12-24).
+#[test]
+fn a_clamp_on_a_ledge_between_two_levels_is_kept_off() {
+    let part = boss_on_plate(10.0);
+    let clamp = Jaws(vec![([3.0, -4.0, 10.0], [10.0, 4.0, 13.0]), ([10.0, -4.0, 0.0], [16.0, 4.0, 13.0])]);
+    let stock = BoxStock { half: 25.0, top: 16.0 };
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let outside = Outside { stock: &stock, standing: None, fixtures: Some(&clamp), past_boundary: true };
+    let avoid = solidcraft_cam_model::FixtureAvoid::DEFAULT;
+    for fine_stepdown in [None, Some(1.0)] {
+        let s = Rough3d { flats: vec![10.0], fine_stepdown, ..settings() };
+        let got = rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
+        let (mut at, mut on_ledge) = (got.moves[0].to, 0);
+        for m in &got.moves {
+            for p in samples(at, m, 0.5) {
+                on_ledge += usize::from(p[2] < 10.3 && p[2] > 9.9 && p[0].abs().max(p[1].abs()) < 10.0);
+                for (a, b) in clamp.0.iter().filter(|_| !matches!(m.kind, MoveKind::Section { .. })) {
+                    let dx = (a[0] - p[0]).max(p[0] - b[0]).max(0.0);
+                    let dy = (a[1] - p[1]).max(p[1] - b[1]).max(0.0);
+                    assert!(
+                        p[2] > b[2] || dx.hypot(dy) >= 5.0 + avoid.radial - 0.01,
+                        "steps {fine_stepdown:?}: the tool is {:.2} off the clamp at {p:?}",
+                        dx.hypot(dy)
+                    );
+                }
+            }
+            at = m.to;
+        }
+        assert!(on_ledge > 0, "the rest of the ledge is still cut");
+    }
+    // All of it under a plate: nothing is cut, and the reason names the fixture.
+    let plate = Jaws(vec![([-45.0, -45.0, 0.0], [45.0, 45.0, 18.0])]);
+    let outside = Outside { fixtures: Some(&plate), ..outside };
+    let got = rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
+    assert!(level_cuts(&got.moves).is_empty());
+    assert!(got.findings.iter().any(|f| format!("{:?}", f.kind).contains("a fixture stands in the way")), "{:?}", got.findings);
+}
+
 #[test]
 fn keeping_a_long_finish_off_the_vise_ends_soon_after_stop() {
     // George, 2026-12-24: "Stop still doesn't work." A finish at a small cusp is a great many

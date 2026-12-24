@@ -195,6 +195,10 @@ fn nothing_cut(quiet: &[Quiet], levels: usize) -> String {
     if out > 0 {
         why.push(format!("at {out} of {levels} levels the places the tool has room are all outside the boundary"));
     }
+    let clamped = count(Quiet::UnderFixture);
+    if clamped > 0 {
+        why.push(format!("at {clamped} of {levels} levels a fixture stands in the way of all there is to cut"));
+    }
     if why.is_empty() {
         why.push("no level between the top and the bottom had anything to cut".to_string());
     }
@@ -465,6 +469,8 @@ enum Quiet {
     NoRoom,
     /// Where the tool has room is outside the boundary.
     OutsideBoundary,
+    /// Everything there was to cut stands within a fixture's avoid distance.
+    UnderFixture,
 }
 
 /// Runs `job(0..n)` and gives the answers in order (`None` for a job that was lost), perhaps on
@@ -532,6 +538,9 @@ const AIR_BESIDE: f64 = 2.5;
 
 /// Why the fixtures are named as not checked at a level.
 const FIXTURES_NOT_KEPT_OFF: &str = "the tool could not be kept out of the fixtures at this height: watch for it in Simulate";
+
+/// The same at a ledge between two levels, which is then left as the levels leave it.
+const LEDGE_NOT_KEPT_OFF: &str = "the tool could not be kept out of the fixtures at a ledge between two depths, so that ledge is left as it is";
 
 /// The name the red warning gives when no fixture was checked.
 pub const NO_WORKHOLDING: &str = "workholding";
@@ -1615,6 +1624,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut tight: Option<[f64; 2]> = None;
         // The same for every outline tried: worked out once, when first wanted.
         let mut beside: Option<Option<Beside>> = None;
+        let mut step_cover: Option<Option<Vec<Region2>>> = None;
         // Where the holder would meet stock the levels above left standing.
         let hold_off = match self.hold_off(z) {
             Ok(Some(off)) => off,
@@ -1702,6 +1712,32 @@ impl<K: Regions + Sync> Job<'_, K> {
             let full = area.clone();
             let mut fixtures_off = false;
             let mut standing = Vec::new();
+            // A clamp may stand on a ledge between two levels: its own level keeps off it, and so does
+            // the air it comes down in (Vera, 2026-12-24).
+            let on_step = match (seed, outside.and_then(|o| o.fixtures).filter(|f| !f.names().is_empty())) {
+                (Some(seed), Some(f)) => {
+                    let off = step_cover.get_or_insert_with(|| self.fixtures_at(f, z, retract).ok());
+                    let less = |of: &[Region2], cover: &[Region2]| {
+                        if cover.is_empty() { Ok(of.to_vec()) } else { crate::remaining::combine(kernel, of, cover, BoolOp::Cut) }
+                    };
+                    let clear = off.as_deref().and_then(|c| Some((less(&area, c).ok()?, less(seed, c).ok()?)));
+                    stop.check()?;
+                    let Some(clear) = clear else {
+                        let reason = LEDGE_NOT_KEPT_OFF.to_string();
+                        let kind = FindingKind::FixtureUnchecked { fixture: NO_WORKHOLDING.to_string(), reason };
+                        out.findings.push(Finding { at: [first[0], first[1], z], kind });
+                        out.done = true;
+                        break;
+                    };
+                    fixtures_off = true;
+                    Some(clear)
+                }
+                _ => None,
+            };
+            let (area, seed) = match (&on_step, seed) {
+                (Some((area, seed)), _) => (area.clone(), Some(seed.as_slice())),
+                (None, seed) => (area, seed),
+            };
             let (area, air, material_here) = match (seed, outside) {
                 (Some(seed), _) => match self.step_left(&area, seed, material.as_deref()) {
                     Ok(Some(step)) => {
@@ -1753,6 +1789,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             // All of it under a fixture.
             if area.is_empty() {
                 out.done = true;
+                out.quiet = Some(Quiet::UnderFixture);
                 break;
             }
             sums.lap(&mut t, if seed.is_some() { "step-up band" } else { "air beside the stock" });
@@ -2331,6 +2368,25 @@ impl<K: Regions + Sync> Job<'_, K> {
         if off_limits.is_empty() { Ok(near) } else { crate::remaining::combine(kernel, &near, &off_limits, BoolOp::Cut) }
     }
 
+    /// Where the tool's center would come nearer a fixture than its avoid distance with the tip at `z`.
+    fn fixtures_at(&self, f: &dyn crate::fixtures::Fixtures, z: f64, retract: f64) -> Result<Vec<Region2>, ToolpathError> {
+        let mut cover: Vec<Region2> = Vec::new();
+        let Some(ftop) = f.top().filter(|t| t.is_finite()) else { return Ok(cover) };
+        let avoid = avoid_of(f);
+        for p in &self.stack.pieces {
+            let low = z + p.lift - avoid.axial;
+            if low < ftop {
+                for (_, region) in f.section(low, ftop.max(retract), FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
+                    let grown = offset_regions(self.kernel, &[region], p.radius + avoid.radial)?;
+                    if !grown.is_empty() {
+                        cover = if cover.is_empty() { grown } else { crate::remaining::combine(self.kernel, &cover, &grown, BoolOp::Union)? };
+                    }
+                }
+            }
+        }
+        Ok(cover)
+    }
+
     /// What [`Job::air`] works from that is the same for every outline tried at a level: what the
     /// tool must stay out of on its way down beside the stock, the fixtures alone, and the reach
     /// round the level's bounds. `None`: the stock has no top (no air beside this level).
@@ -2380,25 +2436,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                 },
             )?
             .to_vec();
-        let checked = match o.fixtures {
-            Some(f) if !f.names().is_empty() => {
-                if let Some(ftop) = f.top().filter(|t| t.is_finite()) {
-                    let avoid = avoid_of(f);
-                    for p in &self.stack.pieces {
-                        let low = z + p.lift - avoid.axial;
-                        if low < ftop {
-                            for (_, region) in f.section(low, ftop.max(retract), FIXTURE_SECTION_TOL).map_err(ToolpathError::Fixtures)? {
-                                let grown = offset_regions(kernel, &[region], p.radius + avoid.radial)?;
-                                add(grown.clone(), &mut fixture_cover)?;
-                                add(grown, &mut cover)?;
-                            }
-                        }
-                    }
-                }
-                true
-            }
-            _ => false,
-        };
+        let checked = o.fixtures.is_some_and(|f| !f.names().is_empty());
+        if let Some(f) = o.fixtures.filter(|_| checked) {
+            fixture_cover = self.fixtures_at(f, z, retract)?;
+            add(fixture_cover.clone(), &mut cover)?;
+        }
         // The holder stays off the stock standing above on every pass, not only on the way down.
         add(hold_off.to_vec(), &mut fixture_cover)?;
         let near = if o.past_boundary {
