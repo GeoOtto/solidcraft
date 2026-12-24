@@ -58,6 +58,10 @@ pub struct PartCheck {
     /// Part bodies whose corners or edges are looser than the check can see, one for each body,
     /// whatever the number of operations.
     pub loose: Vec<LooseCorners>,
+    /// Bodies whose model could not be made into facets, checked on their exact faces: slower, and
+    /// beside a faulty face the kernel's one answer about a point's side is not held against
+    /// another. Each named once, whatever the number of operations.
+    pub on_exact_faces: Vec<String>,
 }
 
 /// A part body with a corner or an edge of a looser tolerance than the check's: the kernel takes a
@@ -394,12 +398,14 @@ fn check_inner(
     // facets within tolerance for everything), the exact bodies asked only where a gouge may be:
     // on the exact bodies alone a 3D Adaptive along a plate's walls never finished (2026-12-09).
     // Bodies whose facets do not close are measured exactly, as before.
-    let solid = |names: &[String]| -> std::result::Result<Option<Box<dyn Obstacle + Send + Sync>>, String> {
+    let solid = |names: &[String]| -> std::result::Result<Option<Solid>, String> {
         let bodies: Vec<_> = names.iter().filter_map(|n| st.body(n).map(|b| b.body.clone())).collect();
         if bodies.is_empty() {
             return Ok(None);
         }
         let began = web_time::Instant::now();
+        // A mesh body has no other faces than its own: nothing is wrong with it.
+        let a_mesh = bodies.iter().any(solidcraft_kernel::Body::is_mesh);
         let exact = PartSolid::new(bodies).map_err(|e| e.to_string())?;
         let bounded = began.elapsed().as_secs_f64();
         // One line in the app's log for each solid, so a slow check can be read on the shop's PC
@@ -439,11 +445,11 @@ fn check_inner(
                         );
                     }
                 }
-                Box::new(f)
+                (Box::new(f), Vec::new())
             }
             Err((exact, why)) => {
                 log::info!("part check: {} measured on the exact faces: {why}", names.join(", "));
-                exact
+                (exact, if a_mesh { Vec::new() } else { names.to_vec() })
             }
         }))
     };
@@ -465,7 +471,7 @@ fn check_inner(
     };
     // The solids are read only when an operation is not kept: Simulate after the background
     // check asks nothing new.
-    let mut read: Option<(Box<dyn Obstacle + Send + Sync>, Option<Box<dyn Obstacle + Send + Sync>>)> = None;
+    let mut read: Option<(Solid, Option<Solid>)> = None;
     // Notes every operation carries, though the rest of it is checked.
     let mut notes = Vec::new();
     if !missing.is_empty() {
@@ -548,13 +554,14 @@ fn check_inner(
                 }
             }
         }
-        let Some((part, fixtures)) = read.as_ref() else { continue };
+        let Some(((part, slow), fixtures)) = read.as_ref() else { continue };
         // What this operation adds, kept apart so it can be kept.
-        let mut mine = OpFound::default();
+        let on_exact_faces = slow.iter().chain(fixtures.iter().flat_map(|(_, slow)| slow)).cloned().collect();
+        let mut mine = OpFound { on_exact_faces, ..OpFound::default() };
         solidcraft_cam_surface::stage_times::begin(&format!("part check (background check / Simulate): {} ({} moves)", op.name, t.moves.len()));
         let frame = toolpath_frame(&wcs, t);
         let placed = Framed { inner: part.as_ref(), frame };
-        let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
+        let fixtures = fixtures.as_ref().map(|(f, _)| Framed { inner: f.as_ref(), frame });
         // A 2D chamfer cuts the corner off on purpose: it is checked against the part less the
         // chamfer asked for, so only what goes deeper, onto another edge or into a wall or floor
         // is a gouge. One that can't be read is checked against the part as modelled, and said.
@@ -776,6 +783,10 @@ fn hearing<R>(_: &dyn Fn() -> bool, read: impl Fn() -> R) -> R {
     read()
 }
 
+/// The part or the fixtures as one solid, with the bodies in it that had to be measured on their
+/// exact faces ([`PartCheck::on_exact_faces`]).
+type Solid = (Box<dyn Obstacle + Send + Sync>, Vec<String>);
+
 /// What one operation's part check found ([`PartCheck`]'s lists, for that operation alone).
 #[derive(Clone, Debug, Default)]
 struct OpFound {
@@ -783,6 +794,7 @@ struct OpFound {
     unchecked: Vec<(String, String)>,
     partly: Vec<(String, String)>,
     made_against_part: Option<String>,
+    on_exact_faces: Vec<String>,
 }
 
 impl OpFound {
@@ -791,6 +803,11 @@ impl OpFound {
         out.unchecked.extend(self.unchecked);
         out.partly.extend(self.partly);
         out.made_against_part.extend(self.made_against_part);
+        for body in self.on_exact_faces {
+            if !out.on_exact_faces.contains(&body) {
+                out.on_exact_faces.push(body);
+            }
+        }
     }
 }
 

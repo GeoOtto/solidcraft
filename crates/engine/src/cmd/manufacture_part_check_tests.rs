@@ -1005,3 +1005,20 @@ fn print_the_sides_of_points_of_a_model() {
         println!("{:.6} {:.6} {:.6}: {was:.4} then, {now:.4} now, one by one {:.4}", p.x, p.y, p.z, part.exact().signed_distance(*p).unwrap());
     }
 }
+
+#[test]
+fn a_part_checked_on_its_exact_faces_is_named_once() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let pocket = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
+    let ops = [add_op(&mut s, &setup, pocket.clone()), add_op(&mut s, &setup, pocket)];
+    // With no tolerance to make them within there are no facets, whatever the model.
+    let none = PartCheckOptions { resolution: 0.5, pose_step: 2.0, tolerance: 0.0, ..PartCheckOptions::default() };
+    let paths: Vec<_> = ops.iter().map(|o| (o.clone(), through_the_plate(o, 0.0))).collect();
+    let name = s.world_state().unwrap().bodies[0].name.clone();
+    // The second time from the kept answers.
+    for _ in 0..2 {
+        assert_eq!(check_with(&s, &setup, &paths, &never, &none).unwrap().on_exact_faces, [name.clone()]);
+    }
+    assert!(coarse(&s, &setup, &paths, &never).on_exact_faces.is_empty());
+}
