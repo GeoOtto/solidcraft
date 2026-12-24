@@ -149,17 +149,10 @@ fn the_check_sees_the_pocket_and_generate_the_blank() {
 #[test]
 fn a_stepped_jaws_pocket_goes_through_all_its_boxes() {
     let dir = solids_tests::folder();
-    solids_tests::write_vise(dir.path());
-    // The test vise with the back half of each jaw's top 6 down.
-    let path = dir.path().join("vise.step");
-    let mut v = Session::default();
-    v.execute("file.insert_step", &json!({"path": path.to_string_lossy(), "flatten": true})).unwrap();
-    for (name, y) in [("Fixed", -21), ("Moving", 60)] {
-        let step = json!({"length": 122, "width": 11, "height": 10, "corner": [-61, y, 84], "operation": "cut", "targets": [name]});
-        v.execute("solid.box", &step).unwrap();
-    }
-    v.execute("file.export", &json!({"path": path.to_string_lossy()})).unwrap();
-    let hash = super::super::manufacture_fixture_solids::sha256_hex(&std::fs::read(&path).unwrap());
+    // The back half of each jaw's top 6 down.
+    let back = |y: i32| ([-61, y, 84], [122, 11, 10]);
+    let (fixed, moving) = (back(-21), back(60));
+    let hash = solids_tests::write_vise_less(dir.path(), &[("Fixed", fixed.0, fixed.1), ("Moving", moving.0, moving.1)]);
     let block = json!({"length": 60, "width": 50, "height": 30, "corner": [0, 0, -30], "body_name": "Part"});
     let (s, setup) = held_in(&hash, "solid.box", block, JawCut { into: 5.0, clearance: 0.0, to: None });
     let cut = fixture_keepout_as_cut(&setup, &[], Some(dir.path()), None, &SAME_FRAME, Some(&held_now(&s, &setup)), &|| false);
