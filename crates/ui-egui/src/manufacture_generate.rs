@@ -138,6 +138,7 @@ pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_too
     let work = Work::new(format!("Generate of {} toolpath(s): {}", operations.len(), names(app, &operations)));
     let ends = Ends::of(&work);
     let (tx, rx) = mpsc::channel();
+    let held = work.clone();
     let (worker_each, worker_at, worker_began, worker_ctx) = (each.clone(), at.clone(), began.clone(), ctx.clone());
     std::thread::Builder::new()
         .name("generate toolpaths".into())
@@ -160,7 +161,7 @@ pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_too
             };
             // Counted from now, a wait for memory too.
             progress(0, 0.0);
-            let _turn = Turn::take(&worker_each);
+            let _turn = Turn::take(&WORKING, &worker_each, &held);
             let done = job.run_each(&worker_each, &progress);
             drop(ends);
             let _ = tx.send(done);
@@ -170,9 +171,13 @@ pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_too
     Some(Generating { params, operations, stop, work, session: app.session.uid, pressed: Default::default(), just_pressed: Default::default(), each, started_as, looked_at: Some(app.session.doc_revision()), at, began, asked: web_time::Instant::now(), done: rx })
 }
 
-/// The workers making toolpaths now, each by its operations' stops.
+/// Workers making toolpaths, each by its operations' stops.
 #[cfg(not(target_arch = "wasm32"))]
-static WORKING: Mutex<Vec<Arc<Vec<AtomicBool>>>> = Mutex::new(Vec::new());
+type Workers = Mutex<Vec<Arc<Vec<AtomicBool>>>>;
+
+/// Those of this program now.
+#[cfg(not(target_arch = "wasm32"))]
+static WORKING: Workers = Mutex::new(Vec::new());
 
 /// Whether a new worker waits, `stopped` workers told to stop being still at it. It starts beside
 /// one, which may be minutes from hearing its stop; of more, each edit under live updates would
@@ -183,9 +188,9 @@ fn held_up(stopped: usize, low: impl FnOnce() -> bool) -> bool {
     stopped > 1 || stopped == 1 && low()
 }
 
-/// A worker's place among [`WORKING`], until dropped.
+/// A worker's place among the others (first), until dropped.
 #[cfg(not(target_arch = "wasm32"))]
-struct Turn(Arc<Vec<AtomicBool>>);
+struct Turn<'a>(&'a Workers, Arc<Vec<AtomicBool>>);
 
 #[cfg(not(target_arch = "wasm32"))]
 fn all_stopped(flags: &[AtomicBool]) -> bool {
@@ -193,26 +198,28 @@ fn all_stopped(flags: &[AtomicBool]) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Turn {
-    /// Joins the workers, once those stopped before it are few enough ([`held_up`]).
-    fn take(mine: &Arc<Vec<AtomicBool>>) -> Self {
+impl<'a> Turn<'a> {
+    /// Joins `workers`, once those stopped before it are few enough ([`held_up`]).
+    fn take(workers: &'a Workers, mine: &Arc<Vec<AtomicBool>>, work: &Work) -> Self {
         while !all_stopped(mine)
-            && held_up(WORKING.lock().map_or(0, |w| w.iter().filter(|o| all_stopped(o)).count()), solidcraft_engine::cmd::manufacture_memory::low)
+            && held_up(workers.lock().map_or(0, |w| w.iter().filter(|o| all_stopped(o)).count()), solidcraft_engine::cmd::manufacture_memory::low)
         {
+            work.hold(true);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        if let Ok(mut w) = WORKING.lock() {
+        work.hold(false);
+        if let Ok(mut w) = workers.lock() {
             w.push(mine.clone());
         }
-        Turn(mine.clone())
+        Turn(workers, mine.clone())
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Drop for Turn {
+impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        if let Ok(mut w) = WORKING.lock() {
-            w.retain(|o| !Arc::ptr_eq(o, &self.0));
+        if let Ok(mut w) = self.0.lock() {
+            w.retain(|o| !Arc::ptr_eq(o, &self.1));
         }
     }
 }
@@ -380,6 +387,11 @@ impl Generating {
     /// Whether Stop was pressed.
     pub(crate) fn stopping(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Whether it hasn't begun, waiting for work stopped before it to end.
+    pub(crate) fn held(&self) -> bool {
+        self.work.held()
     }
 
     /// Where the generate is now ([`Now`]).
@@ -765,6 +777,23 @@ mod tests {
         assert!(!held_up(0, || true) && !held_up(1, || false));
         assert!(held_up(1, || true), "memory short");
         assert!(held_up(2, || false) && held_up(5, || false));
+    }
+
+    #[test]
+    fn a_worker_held_up_by_stopped_ones_says_it_waits_and_starts_once_they_end() {
+        let workers: Workers = Mutex::new((0..2).map(|_| Arc::new(vec![AtomicBool::new(true)])).collect());
+        let work = Work::new("a test's work".into());
+        let mine = Arc::new(vec![AtomicBool::new(false)]);
+        std::thread::scope(|s| {
+            let worker = s.spawn(|| drop(Turn::take(&workers, &mine, &work)));
+            let began = std::time::Instant::now();
+            while !work.held() {
+                assert!(began.elapsed().as_secs() < 10 && !worker.is_finished(), "it must wait, and say so");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            workers.lock().unwrap().clear();
+        });
+        assert!(!work.held(), "started");
     }
 
     #[test]

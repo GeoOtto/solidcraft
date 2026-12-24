@@ -562,6 +562,20 @@ fn plate_with_a_boss() -> PartSolid {
     PartSolid::new(vec![plate, boss]).unwrap()
 }
 
+/// The mark in the log tells one mesh from another, so two PCs' runs can be compared: the same
+/// for the same part made again, another for a part only 1e-9 mm longer.
+#[test]
+fn a_meshs_mark_is_the_same_only_for_the_same_mesh() {
+    let mark = |long: f64| {
+        let plate = box_solid(Vec3::ZERO, Vec3::new(long, 113.0, 18.0)).unwrap();
+        let hole = cylinder(Vec3::new(57.0, 56.0, -1.0), Vec3::new(0.0, 0.0, 1.0), 20.0, 20.0).unwrap();
+        let cut = solidcraft_kernel::boolean(&plate, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+        crate::FacetSolid::from_part(PartSolid::new(vec![cut]).unwrap(), 0.00125, 0.01).unwrap().took().mark
+    };
+    assert_eq!(mark(114.0), mark(114.0));
+    assert_ne!(mark(114.0), mark(114.0 + 1e-9));
+}
+
 #[test]
 fn the_facets_sign_as_the_exact_part_and_never_measure_above_the_true_distance() {
     let chord = 0.00125;
@@ -2048,6 +2062,20 @@ fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest
     let below = part.signed_distance(Vec3::new(20.0, 15.0, -1.0)).unwrap();
     assert!((1.0 - 0.003..=1.0).contains(&below), "{below}");
 
+    // One far looser (.87 mm, SurfCAM row 39) in a corner of the same faces' long facets: right by
+    // it, and a part's length away the faces that run to it are measured closely again.
+    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+        let v = r.vertices.iter_mut().find(|v| v.point == [40.0, 30.0, 20.0]).unwrap();
+        v.point = [39.6, 29.6, 19.6];
+        v.tolerance = 0.87;
+    });
+    never_above(&block, &[], to_box, &[hi, Vec3::new(30.0, 30.0, 20.0), Vec3::new(20.0, 15.0, 20.0)], 0.1);
+    never_above(&block, &[5], to_box, &[hi], 0.2);
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block]).unwrap(), 0.00125, 0.01).unwrap();
+    let above = part.signed_distance(Vec3::new(1.0, 1.0, 20.5)).unwrap();
+    assert!((0.4..=0.5).contains(&above), "{above}");
+    assert!(matches!(part.misses_cylinder(Vec3::new(4.0, 4.0, 20.5), Vec3::Z, 0.0, 30.0, 3.0), Some(Ok(true))), "a tool half a mm over it, far from the corner");
+
     // A round's rim .1 mm loose and .05 in all round.
     let round = with_record(&cylinder(Vec3::ZERO, Vec3::Z, 10.0, 20.0).unwrap(), |r| {
         use solidcraft_kernel::api::record::brep::Curve;
@@ -2357,13 +2385,15 @@ fn a_plunge_through_a_floor_reads_the_nearest_face_and_never_more_than_it_went_i
 #[test]
 fn a_stop_ends_the_reading_of_a_stock_body() {
     let ball = solidcraft_kernel::build::sphere(Vec3::ZERO, 20.0).unwrap();
-    let read = || crate::FacetSolid::for_stock(PartSolid::for_stock(vec![ball.clone()]).unwrap(), 0.01).map(|f| f.triangles());
+    let solid = || PartSolid::for_stock(vec![ball.clone()]).unwrap();
+    let read = |solid: PartSolid| crate::FacetSolid::for_stock(solid, 0.01).map(|f| f.triangles()).map_err(|(_, why)| why);
     let stop = solidcraft_kernel::Stop::new();
-    let whole = stop.within(read).map_err(|(_, why)| why).unwrap();
+    let whole = stop.within(|| read(solid())).unwrap();
     stop.stop();
     // Its mesh is kept from the first read, so this one is stopped where its facets are joined.
-    assert!(stop.within(read).is_err());
-    assert_eq!(read().map_err(|(_, why)| why).unwrap(), whole);
+    let kept = solid();
+    assert!(stop.within(|| read(kept)).is_err());
+    assert_eq!(read(solid()).unwrap(), whole);
 }
 
 /// Columns read straight off the facets are the ones the signed distance finds, cell for cell, to
@@ -2438,7 +2468,7 @@ fn a_stock_with_a_loose_corner_keeps_all_its_material_off_the_facets() {
     let solid = crate::FacetSolid::for_stock(PartSolid::for_stock(vec![block]).unwrap(), 0.00125).unwrap();
     assert!(solid.closed_facets().is_some() && solid.loose_facets() > 0);
     // Right way up, on its side and on the corner's own diagonal.
-    for (x, y) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::new(1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, -2.0))] {
+    for (x, y) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::new(0.5_f64.sqrt(), -(0.5_f64.sqrt()), 0.0), Vec3::new(1.0, 1.0, -2.0) * (1.0 / 6.0_f64.sqrt()))] {
         let frame = solidcraft_math::Rigid3::frame(hi, x, y).unwrap();
         let far = 60.0;
         let stock = solidcraft_cam_sim::DexelStock::from_solid(&solid, &frame, [-far; 3], [far; 3], 0.3, &|| false).unwrap().unwrap();

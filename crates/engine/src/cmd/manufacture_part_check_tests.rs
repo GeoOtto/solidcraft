@@ -10,7 +10,7 @@ use solidcraft_kernel::FaceSurface;
 
 use solidcraft_cam_sim::PartCheckOptions;
 
-use super::{PartCheck, check_with, part_gouges};
+use super::{PartCheck, check_with, hearing, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
 use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, face_named, floor_face, hole_face, mv, passes, plate, run};
 
@@ -945,4 +945,22 @@ fn a_part_with_loose_corners_says_so_once_and_marks_its_operations_only_past_two
     // No looser than the check: nothing said.
     let (v, _) = simulate_a_block_loose_by(0.005);
     assert!(["warnings", "unchecked", "unchecked_operations"].iter().all(|k| lines(&v, k).is_empty()), "{v}");
+}
+
+/// Reading the bodies hears a stop asked for while it is in the kernel: row 39 of SurfCAM's jobs
+/// read for 112 s with Stop pressed.
+#[test]
+fn a_stop_is_heard_while_the_bodies_are_read() {
+    let began = std::time::Instant::now();
+    let stopped = || solidcraft_kernel::stop_token().is_some_and(|t| t.is_cancelled());
+    let read = || {
+        while !stopped() && began.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        stopped()
+    };
+    let asked = std::cell::Cell::new(0);
+    let cancel = || asked.replace(asked.get() + 1) > 2;
+    assert!(hearing(&cancel, read), "stopped by the third look, {:.1} s", began.elapsed().as_secs_f64());
+    assert_eq!(hearing(&|| false, || 7), 7);
 }
