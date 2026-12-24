@@ -7711,6 +7711,38 @@ fn an_adaptive_load_wider_than_the_flat_of_the_tool_says_its_ridges() {
     assert!(ridge(0.12, 0.6, 0.01).is_empty());
 }
 
+/// A ball coming down on a ring leaves a peak in the ring's middle (`.67` mm on a 10 mm ball on a
+/// 5 mm ring): nothing on the floor may stand higher than the ridges between passes.
+#[test]
+fn a_ball_leaves_no_peak_in_the_middle_of_its_way_down() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let (r, load, floor) = (5.0, 1.0, -4.0);
+    let highest = |ramp: Option<f64>, corner: f64| {
+        let t = Tool { kind: if corner == r { ToolKind::BallEndMill } else { ToolKind::BullNoseEndMill }, corner_radius: corner, ..tool() };
+        let s = Strategy::Adaptive2d {
+            faces: vec![],
+            passes: Passes { ramp_angle: ramp, ..passes(0.0, floor, 2.0, 0.0) },
+            optimal_load: load,
+            from_outside: false,
+            heavy_bite: Default::default(),
+            rest: false,
+        };
+        let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+        let at = cut_points_at(&tp.moves, floor, 0.1);
+        let mut most = 0.0f64;
+        for (x, y) in (12..=96).flat_map(|i| (12..=56).map(move |j| (0.5 * f64::from(i) + 3.0, 0.5 * f64::from(j) + 3.0))) {
+            let near = at.iter().map(|p| p.dist(v(x, y))).fold(f64::INFINITY, f64::min);
+            let past = (near - (r - corner)).clamp(0.0, corner);
+            most = most.max(corner - (corner * corner - past * past).sqrt());
+        }
+        most
+    };
+    for (ramp, corner) in [(Some(3f64.to_radians()), 5.0), (None, 5.0), (Some(3f64.to_radians()), 4.5)] {
+        let most = highest(ramp, corner);
+        assert!(most <= 0.06, "{most} mm stands, ramp {ramp:?}, corner {corner}");
+    }
+}
+
 /// Another part body of the setup as one box prism, `a..b`.
 fn other_part(name: &str, a: [f64; 3], b: [f64; 3]) -> solidcraft_cam_toolpath::probe::Obstacle {
     solidcraft_cam_toolpath::probe::Obstacle {
