@@ -474,6 +474,28 @@ fn a_floor_is_cut_into_only_where_the_bottom_is_set_from_it() {
     assert_eq!(moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), -5.0);
 }
 
+/// From outside needs the stock's size. In stock left by another setup, or a body, the picks
+/// themselves are cleared instead, so there a picked floor holds the cut as from inside: it went
+/// on down into the part (Fern, 2026-12-24).
+#[test]
+fn from_outside_stock_of_no_known_size_a_picked_floor_still_holds_the_cut() {
+    let (mut s, first) = plate();
+    let floor = floor_face(&s);
+    run(&mut s, "solid.box", json!({"length": 64, "width": 44, "height": 21, "corner": [-2, -2, 0], "operation": "new", "body_name": "Blank"}));
+    for stock in [json!({"kind": "from_setup", "setup": first}), json!({"kind": "body", "body": "Blank"})] {
+        let setup =
+            run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": stock}))["setup"].as_str().unwrap().to_string();
+        let mut cut = |outside: bool| -> (f64, usize) {
+            let kind = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [floor], "passes": passes(20.0, 5.0), "optimal_load": 1.0, "from_outside": outside});
+            let op = add_op(&mut s, &setup, kind);
+            let held = findings_of(&mut s, &op).iter().filter(|(kind, _)| kind == "left_uncut").count();
+            (moves_of(&mut s, &op).iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min), held)
+        };
+        assert_eq!(cut(true), (15.0, 1), "{stock}");
+        assert_eq!(cut(true), cut(false), "{stock}");
+    }
+}
+
 #[test]
 fn from_outside_each_picked_floor_is_judged_by_its_own_height() {
     // A step on the part's side at the bottom, and the middle pocket's floor over it: the step is

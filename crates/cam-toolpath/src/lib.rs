@@ -466,12 +466,14 @@ pub fn lowest_cut(passes: &solidcraft_cam_model::Passes) -> f64 {
 /// The areas a pocket or 2D adaptive cuts to a floor of their own instead of its bottom, as (floor,
 /// indices into `regions`), highest floor first; `None`: the bottom is below no picked floor. From
 /// outside the stock with an outline among the picks, a floor over the bottom is the engine's to
-/// read as part that stays.
-fn floors_held(strategy: &Strategy, geometry: &Geometry) -> Option<Vec<(f64, Vec<usize>)>> {
+/// read as part that stays. That needs the stock's size (`stock_known`): in stock given as a body or
+/// left by another setup the picks themselves are cleared, so there a floor holds as any other
+/// (Fern, 2026-12-24: an island's top was cut down to the bottom).
+fn floors_held(strategy: &Strategy, geometry: &Geometry, stock_known: bool) -> Option<Vec<(f64, Vec<usize>)>> {
     let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. }) = strategy else { return None };
     let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
     let outline = |i: usize| geometry.floors.get(i).is_none_or(|f| *f == FloorSides::Outline);
-    if from_outside && (0..geometry.regions.len()).any(outline) {
+    if from_outside && stock_known && (0..geometry.regions.len()).any(outline) {
         return None;
     }
     let held = |i: usize| geometry.floor_heights.get(i).copied().flatten().filter(|h| h.is_finite() && floor_over(*h, lowest_cut(passes)));
@@ -505,7 +507,10 @@ fn made_to_floors<K: Regions>(
     stop: Stop,
 ) -> Result<Toolpath, ToolpathError> {
     let asked = match &op.kind {
-        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => floors_held(s, geometry).map(|groups| (s, groups)),
+        OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => {
+            let stock_known = !matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. });
+            floors_held(s, geometry, stock_known).map(|groups| (s, groups))
+        }
         OperationKind::MultiAxis(_) => None,
     };
     let Some((Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. }, groups)) = asked else {
