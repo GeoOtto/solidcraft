@@ -205,7 +205,93 @@ pub fn coarser_cell(cell: f64, triangles: usize, max: usize) -> f64 {
     (cell * ratio * 100.0).ceil() / 100.0
 }
 
+/// The parts of `[z0, z1]` where both of `solid` have material and neither of `open` has.
+fn both_and_neither(solid: [&[(f64, f64)]; 2], open: [&[(f64, f64)]; 2], out: &mut Vec<(f64, f64)>) {
+    out.clear();
+    for &(a0, a1) in solid[0] {
+        for &(b0, b1) in solid[1] {
+            let (z0, z1) = (a0.max(b0), a1.min(b1));
+            if z0 >= z1 {
+                continue;
+            }
+            // What is left of it between the open columns' material.
+            let mut at = z0;
+            let mut cuts: Vec<(f64, f64)> = open.iter().flat_map(|c| c.iter()).copied().filter(|&(lo, hi)| hi > z0 && lo < z1).collect();
+            cuts.sort_unstable_by(|p, q| p.0.total_cmp(&q.0));
+            for (lo, hi) in cuts {
+                if lo > at {
+                    out.push((at, lo));
+                }
+                at = at.max(hi);
+            }
+            if at < z1 {
+                out.push((at, z1));
+            }
+        }
+    }
+}
+
+/// The steps the heights of a stock made ready to be a solid are rounded to, to a cell.
+const HEIGHT_STEPS: f64 = 4.0;
+
+/// The most rounds [`DexelStock::joined_where_it_touches`] takes: each only adds material beside
+/// what the one before added, and a real stock is done in a few.
+const MAX_JOIN_ROUNDS: usize = 64;
+
 impl DexelStock {
+    /// A copy with a little material added wherever the stock only touches itself along an edge,
+    /// so that its mesh ([`Self::solid_mesh`]) has two triangles at every edge, as a solid body
+    /// needs. A sloping or rounded surface has such places all over it: two columns that meet
+    /// only at a corner, or one whose material ends at the very height its neighbour's starts.
+    /// The first is filled by the column beside them, the second by a step at most a cell high; a
+    /// column cut from above and below to the same height is one again:
+    /// no material is taken away, and what is added is within a cell of the stock's own.
+    ///
+    /// The heights are first rounded to a quarter of a cell, outward: two cuts to one depth differ
+    /// in a last digit, which left walls too low to be a face.
+    #[must_use]
+    pub fn joined_where_it_touches(&self) -> DexelStock {
+        let mut out = self.clone();
+        out.round_heights_out(self.cell() / HEIGHT_STEPS);
+        let (nx, ny) = self.dims();
+        let mut spans = Vec::new();
+        for _ in 0..MAX_JOIN_ROUNDS {
+            let mut add: Vec<(usize, usize, (f64, f64))> = Vec::new();
+            for j in 0..ny {
+                for i in 0..nx {
+                    // The columns meeting only along the upright line at this column's far corner.
+                    if i + 1 < nx && j + 1 < ny {
+                        let [a, b, c, d] = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| out.column(i, j));
+                        both_and_neither([a, d], [b, c], &mut spans);
+                        add.extend(spans.iter().map(|&s| (i + 1, j, s)));
+                        both_and_neither([b, c], [a, d], &mut spans);
+                        add.extend(spans.iter().map(|&s| (i, j, s)));
+                    }
+                    // One column's material ending where its neighbour's starts: the lower one goes on up.
+                    for (p, q) in [(i + 1, j), (i, j + 1)] {
+                        if p >= nx || q >= ny {
+                            continue;
+                        }
+                        for (at, other) in [((i, j), (p, q)), ((p, q), (i, j))] {
+                            for &(_, top) in out.column(at.0, at.1) {
+                                if let Some(&(z0, z1)) = out.column(other.0, other.1).iter().find(|(z0, _)| bits(*z0) == bits(top)) {
+                                    add.push((at.0, at.1, (z0, z1.min(z0 + self.cell()))));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if add.is_empty() {
+                break;
+            }
+            for (i, j, span) in add {
+                out.fill(i, j, span);
+            }
+        }
+        out
+    }
+
     /// The material as a closed mesh in the stock's own frame ([`crate::solid`]). Refuses before
     /// building it when it would hold more than `max_triangles`.
     ///

@@ -185,6 +185,15 @@ fn fit_bound(cell: f64, diagonal: f64) -> f64 {
     (2.0 * cell).max(1e-3 * diagonal)
 }
 
+/// The most the body stands outside the real stock: its growth, the fit, how far a point can be
+/// from its column's centre line, and what [`DexelStock::joined_where_it_touches`] adds (heights
+/// rounded out a quarter of a cell, and a cell filled where the stock only touched itself).
+///
+/// [`DexelStock::joined_where_it_touches`]: solidcraft_cam_sim::DexelStock::joined_where_it_touches
+fn oversize(cell: f64, grow: f64, fit: f64) -> f64 {
+    grow + fit + std::f64::consts::SQRT_2 * cell / 2.0 + 1.25 * cell
+}
+
 /// The stock as the closed mesh to convert, the growth it was made with and the fit bound it
 /// allows for. The growth depends on the mesh's size (through the fit bound), so it is sized
 /// from the stock before any cut (which holds every later stock), then checked on the mesh.
@@ -199,7 +208,8 @@ fn stock_mesh(p: &Planned, cell: f64, cancel: &dyn Fn() -> bool) -> Result<(Clos
     }
     let grow = snapshot_growth(cell, fit);
     let stock = simulate(p, cell, grow, true, cancel)?;
-    let mesh = stock.solid_mesh(MAX_TRIANGLES).map_err(|e| bad(CMD, e.to_string()))?;
+    // A sloping or rounded surface touches itself at corners of the grid, which no solid can.
+    let mesh = stock.joined_where_it_touches().solid_mesh(MAX_TRIANGLES).map_err(|e| bad(CMD, e.to_string()))?;
     let (lo, hi) = mesh_box(&mesh);
     let d = diagonal(lo, hi);
     if fit_bound(cell, d) > fit {
@@ -332,7 +342,7 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
         cell,
         grown_by: grow,
         fit,
-        oversize: grow + fit + std::f64::consts::SQRT_2 * cell / 2.0,
+        oversize: oversize(cell, grow, fit),
         triangles,
         faces,
         volume,
