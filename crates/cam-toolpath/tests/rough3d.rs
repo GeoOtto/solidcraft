@@ -2516,3 +2516,54 @@ fn the_first_pass_in_from_the_air_takes_stock() {
         assert!(beside < 0.3 * i, "{:.2} in fed beside the bar before the first cut at a load of {ae}", beside / i);
     }
 }
+
+/// A round blank on a square boss, read in the simulation's cells: the last pass along each wall
+/// takes the hair left with it, and no bit of the last lap out past the blank is gone to and cut
+/// (Bill's round blank, 2026-12-24: two passes a wall, .015 in apart, and 40 in of links to cuts of
+/// .02 in and less).
+#[test]
+fn a_round_blank_gets_one_last_pass_a_wall_and_none_out_in_the_air() {
+    use solidcraft_cam_model::MoveRole;
+    let (i, blank, boss) = (25.4, 1.5 * 25.4, 1.1 * 25.4);
+    let body = ok(solidcraft_kernel::box_solid(Vec3::new(-boss, -boss, 0.0), Vec3::new(boss, boss, 0.5 * i)));
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(0.5 * i);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let stock = RoundCornered { half: [blank; 2], corner: blank - 1e-6, top: 0.5 * i, cell: 0.264 };
+    let s = Rough3d {
+        top: 0.5 * i,
+        bottom: 0.0,
+        stepdown: 0.5 * i,
+        ae: 0.1 * i,
+        tolerance: 0.002 * i,
+        retract_height: 0.7 * i,
+        clearance_height: 1.1 * i,
+        style: FrontStyle::Sharp,
+        ..settings()
+    };
+    let past = blank + cutter.radius + s.tolerance;
+    let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+    let got =
+        rough_outside(&K, &part, &stack, cutter, &[sides(past, past)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+    // The passes over the middle of the wall at +x, from the outside in.
+    let mut over = Vec::new();
+    for (a, b) in level_cuts(&got.moves) {
+        if a[0] > 0.0 && b[0] > 0.0 && (a[1] > 0.0) != (b[1] > 0.0) && a[2] < 0.4 * i {
+            over.push(a[0].min(b[0]) - boss - cutter.radius);
+        }
+    }
+    // The cuts between the links, by length: a cut of its own is worth going to.
+    let (mut cuts, mut run) = (Vec::new(), 0.0);
+    for w in got.moves.windows(2) {
+        let (p, q, m) = (w[0].to, w[1].to, &w[1]);
+        let level = matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && (p[2] - q[2]).abs() < 1e-9;
+        if level && !matches!(m.role, MoveRole::Link | MoveRole::LeadIn | MoveRole::LeadOut) {
+            run += (q[0] - p[0]).hypot(q[1] - p[1]);
+        } else if run > 0.0 {
+            cuts.push(std::mem::take(&mut run));
+        }
+    }
+    let tiny = cuts.iter().filter(|l| **l < 0.05 * i).count();
+    assert!(over.iter().filter(|g| **g < 0.05 * i).count() == 1, "one pass within half a load of the wall: {over:?}");
+    assert_eq!(tiny, 0, "bits of a cut out in the air: {cuts:.2?}");
+}
