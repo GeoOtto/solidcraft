@@ -223,6 +223,36 @@ fn a_picked_floor_open_on_two_sides_is_cut_off_both() {
     }
 }
 
+/// A slot across the part cut .010 in into its floor on purpose: where an open end slopes out below
+/// the floor, the part stands past it and the end is cut as a wall, and one line says so with its
+/// place. An upright end says nothing (Verify Vera on #795).
+#[test]
+fn an_open_end_that_slopes_out_below_a_floor_cut_into_is_said() {
+    for sloped in [false, true] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+        if sloped {
+            let up = json!({"origin": [0, 0, 20], "normal": [0, 0, 1]});
+            run(&mut s, "solid.draft", json!({"faces": [[30, 0, 10]], "angle": "10 deg", "neutral": up}));
+        }
+        run(&mut s, "solid.box", json!({"length": 20, "width": 70, "height": 5, "corner": [20, -15, 15], "operation": "cut", "targets": ["Part"]}));
+        run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+        let around = json!({"side": 2.0, "top": 1.0, "bottom": 0.0});
+        let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": around}));
+        let setup = setup["setup"].as_str().unwrap().to_string();
+        let floor = face_named(&s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 15.0).abs() < 1e-9));
+        let absolute = |z: f64| json!({"from": {"kind": "absolute"}, "offset": z});
+        let into = json!({"from": {"kind": "face", "face": floor}, "offset": -0.254});
+        let mut p = passes(20.0, 14.746);
+        p["height_refs"] = json!({"top": absolute(20.0), "bottom": into, "clearance": absolute(35.0), "retract": absolute(25.0)});
+        let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": p}));
+        let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let found: Vec<Finding> = serde_json::from_value(g["generated"][0]["findings"].clone()).unwrap();
+        let said = found.iter().filter(|f| format!("{:?}", f.kind).contains("stands out past this open side")).count();
+        assert_eq!(said, usize::from(sloped), "{found:?}");
+    }
+}
+
 #[test]
 fn a_contour_inside_a_slot_across_the_part_reads_its_open_ends_and_runs_off_them() {
     // Paul's 2-10865 look-alike (2026-12-19): a slot 20 wide, 5 deep, right across the plate,
