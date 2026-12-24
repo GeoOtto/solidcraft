@@ -3892,18 +3892,15 @@ fn shares_run(w: &Seg2, ran: &[(Seg2, [f64; 4])]) -> Vec<(f64, f64)> {
     };
     let mut on: Vec<(f64, f64)> = Vec::new();
     for (s, _) in ran.iter().filter(|(_, b)| !apart(b)) {
-        // One after another: the first off the wall ends it.
-        let Some(a) = along(s.start()) else { continue };
-        let Some(m) = along(s.mid()) else { continue };
-        let Some(b) = along(s.end()) else { continue };
-        // Across the start of a whole circle its ends say nothing: only a run as long as the
-        // shares between them counts.
-        let (lo, hi) = (a.min(m).min(b), a.max(m).max(b));
-        if s.length() >= len - 1e-6 {
-            on.push((0.0, 1.0));
-        } else if ((hi - lo) * len - s.length()).abs() <= 1e-4 {
-            on.push((lo, hi));
-        }
+        // What they share starts and ends at an end of one or the other: a pass can run on past
+        // the wall's end, where the wall was cut off at the stock's edge (every wall of a casting
+        // was run twice for it, 2026-12-24).
+        let on_pass = |p: Vec2| s.distance_to(p) <= 1e-6;
+        let mut ends: Vec<f64> = [s.start(), s.end()].into_iter().filter_map(along).collect();
+        ends.extend(on_pass(w.start()).then_some(0.0));
+        ends.extend(on_pass(w.end()).then_some(1.0));
+        ends.sort_by(f64::total_cmp);
+        on.extend(ends.windows(2).map(|e| (e[0], e[1])).filter(|(a, b)| b > a && on_pass(w.point_at((a + b) / 2.0))));
     }
     on.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out: Vec<(f64, f64)> = Vec::new();
@@ -5896,7 +5893,13 @@ fn findings_of<K: Regions>(
                 let length = last.along - first.along + spacing.min(last.along);
                 out.push(Finding {
                     at: at3(worst.at),
-                    kind: FindingKind::EngagementOverLimit { angle: worst.angle, limit, length, mean: Some(sum / count.max(1) as f64), load: Some(ae) },
+                    kind: FindingKind::EngagementOverLimit {
+                        angle: worst.angle,
+                        limit,
+                        length,
+                        mean: Some(sum / count.max(1) as f64),
+                        load: Some(ae),
+                    },
                 });
             }
         };
@@ -6049,13 +6052,75 @@ mod tests {
         let stock = offset_regions_until(&kernel, &square(40.0), r, Stop::NEVER).unwrap();
         for corner in [0.0, 5.0, 12.0] {
             // The area the tool's center may be in: 60 to each side.
-            let centres = if corner > 0.0 { offset_regions_until(&kernel, &square(60.0 - corner), corner, Stop::NEVER).unwrap() } else { square(60.0) };
+            let centres =
+                if corner > 0.0 { offset_regions_until(&kernel, &square(60.0 - corner), corner, Stop::NEVER).unwrap() } else { square(60.0) };
             let air = kernel.region_boolean(&centres, &stock, BoolOp::Cut, BOOLEAN_TOLERANCE).unwrap();
             let cutter = Cutter { radius: r, centre_cutting: None, corner: 0.0 };
             let radii = helix_radii(None, cutter, true);
             let made = plan_centres(&kernel, centres, cutter, ae, &radii, FrontStyle::Sharp, true, Stop::NEVER, &|_| {}, None, Some(&air));
             let first = made.unwrap().pieces.remove(0).fronts.remove(0);
             assert!((first.width - ae).abs() < 1e-9, "corner {corner}: the first pass is {} wide", first.width);
+        }
+    }
+
+    /// The wall a pass ran along is found where the pass runs on past its end, or it past the pass's.
+    #[test]
+    fn a_wall_counts_as_run_where_a_pass_lies_on_it_whichever_is_longer() {
+        let line = |a: f64, b: f64, y: f64| Seg2::Line { a: Vec2::new(a, y), b: Vec2::new(b, y) };
+        let arc = |start: f64, sweep: f64, radius: f64| Seg2::Arc { center: Vec2::new(0.0, 0.0), radius, start, sweep };
+        let on = |w: Seg2, s: Seg2| shares_run(&w, &[(s, run_box(&s))]);
+        let near = |got: Vec<(f64, f64)>, want: &[(f64, f64)]| {
+            assert_eq!(got.len(), want.len(), "{got:?} against {want:?}");
+            assert!(got.iter().zip(want).all(|(g, w)| (g.0 - w.0).abs() < 1e-6 && (g.1 - w.1).abs() < 1e-6), "{got:?} against {want:?}");
+        };
+        let wall = line(0.0, 10.0, 0.0);
+        near(on(wall, line(2.0, 4.0, 0.0)), &[(0.2, 0.4)]);
+        near(on(wall, line(-3.0, 12.0, 0.0)), &[(0.0, 1.0)]);
+        near(on(wall, line(12.0, 6.0, 0.0)), &[(0.6, 1.0)]);
+        near(on(wall, line(10.0, 20.0, 0.0)), &[]);
+        near(on(wall, line(-3.0, 12.0, 0.01)), &[]);
+        near(on(wall, Seg2::Line { a: Vec2::new(5.0, -5.0), b: Vec2::new(5.0, 5.0) }), &[]);
+        let round = arc(0.0, 2.0, 5.0);
+        near(on(round, arc(-1.0, 4.0, 5.0)), &[(0.0, 1.0)]);
+        near(on(round, arc(3.0, -2.0, 5.0)), &[(0.5, 1.0)]);
+        // A pass round the back that takes in both ends of the wall, and one of another radius.
+        near(on(arc(0.0, 4.0, 5.0), arc(3.0, std::f64::consts::TAU - 2.0, 5.0)), &[(0.0, 0.25), (0.75, 1.0)]);
+        near(on(round, arc(-1.0, 4.0, 5.1)), &[]);
+    }
+
+    /// Round a stock with its corners off, the walls are open runs cut short at the stock's edge: the
+    /// last passes ran along all of each, so none is run again.
+    #[test]
+    fn walls_cut_short_at_the_stocks_edge_are_not_run_twice() {
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let (r, ae) = (5.0, 2.0);
+        let square = |half: f64| Region2 { outer: rect(-half, -half, half, half), holes: vec![] };
+        // The part 60 square with .5 left on it, in a round blank its corners stand out of.
+        for blank in [38.0, 41.0, 42.0, 42.5] {
+            let wall = offset_regions_until(&kernel, &[square(30.5)], r, Stop::NEVER).unwrap();
+            let stock = [Region2 {
+                outer: Loop2 {
+                    segs: split_full_circles(vec![Seg2::Arc {
+                        center: Vec2::new(0.0, 0.0),
+                        radius: blank,
+                        start: 0.0,
+                        sweep: std::f64::consts::TAU,
+                    }]),
+                },
+                holes: vec![],
+            }];
+            let stock = kernel.region_boolean(&stock, &[square(32.0)], BoolOp::Intersect, BOOLEAN_TOLERANCE).unwrap();
+            let reach = offset_regions_until(&kernel, &stock, r, Stop::NEVER).unwrap();
+            let centres = kernel.region_boolean(&[square(42.0)], &wall, BoolOp::Cut, BOOLEAN_TOLERANCE).unwrap();
+            let air = kernel.region_boolean(&centres, &reach, BoolOp::Cut, BOOLEAN_TOLERANCE).unwrap();
+            let cutter = Cutter { radius: r, centre_cutting: None, corner: 0.0 };
+            let radii = helix_radii(None, cutter, true);
+            let made = plan_centres(&kernel, centres, cutter, ae, &radii, FrontStyle::Sharp, true, Stop::NEVER, &|_| {}, None, Some(&air)).unwrap();
+            for piece in &made.pieces {
+                let again: f64 = piece.ring.iter().flat_map(|c| &c.segs).map(|s| s.length()).sum();
+                assert!(piece.unreached.is_none() && !piece.fronts.is_empty());
+                assert!(again < 1.0, "blank {blank}: {again} mm of wall run again");
+            }
         }
     }
 
