@@ -686,6 +686,72 @@ fn passes_on_a_picked_floor_stay_off_the_walls_round_it() {
     assert!(lo[0] < -7.9 && hi[0] > 7.9 && lo[1] < -5.0 && hi[1] > 5.0, "{lo:?} {hi:?}");
 }
 
+/// A bevel picked, the bottom height just below it: the ball touches it above its tip, so its tip
+/// has to go lower than the bottom. It came out empty; it is cut as low as the bottom lets it, and
+/// one red line names the bottom that finishes it (SurfCAM row 236, 2026-12-24).
+#[test]
+fn a_bevel_the_bottom_height_holds_the_ball_off_is_cut_as_low_as_it_goes() {
+    use solidcraft_cam_model::{CutDirection, Finding, FindingKind, Move, MoveKind};
+    use solidcraft_cam_surface::parallel::{HELD_UP, Parallel, parallel};
+    use solidcraft_cam_surface::picked::Picked;
+    use solidcraft_kernel_api::record::{Loop2, Plane, Region2, Seg2, Vec2};
+    // A 40 x 20 block, its top edge along Y beveled 1 at 45 degrees, from (19, 0) to (20, -1).
+    // (The XZ plane has Z the other way up.)
+    let outline = [(-20.0, 0.0), (19.0, 0.0), (20.0, -1.0), (20.0, -20.0), (-20.0, -20.0)].map(|(x, z)| Vec2::new(x, -z));
+    let segs = (0..5).map(|i| Seg2::Line { a: outline[i], b: outline[(i + 1) % 5] }).collect();
+    let plane = Plane::named("XZ").unwrap();
+    let body = ok(solidcraft_kernel::extrude(&plane, &[Region2 { outer: Loop2 { segs }, holes: vec![] }], 0.0, 20.0)).remove(0);
+    let whole = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let mut bevel = whole.clone();
+    bevel.patches.retain(|p| (p.bounds.min[2] + 1.0).abs() < 1e-6 && p.bounds.max[2].abs() < 1e-6);
+    assert!(!bevel.patches.is_empty(), "the bevel is found");
+    let stack = Stack::of(&tool(ToolKind::BallEndMill, 10.0, 5.0), 0.0).unwrap();
+    let region = solidcraft_cam_surface::silhouette::outline(&bevel, 5.0 + 0.02, Stop::NEVER).unwrap();
+    let run = |floor: f64| -> (Vec<Move>, Vec<Finding>) {
+        let set = Parallel {
+            stepover: 0.5,
+            angle: std::f64::consts::FRAC_PI_2,
+            floor,
+            tolerance: TOL,
+            link_z: 10.0,
+            plunge_from: 2.0,
+            direction: CutDirection::Both,
+            feed: 1000.0,
+            plunge_feed: 300.0,
+            smoothing: None,
+        };
+        let made = parallel(&Picked { whole: &whole, picked: &bevel }, &stack, &region, &set, Stop::NEVER).unwrap();
+        (made.moves, made.findings)
+    };
+    let cuts = |moves: &[Move]| moves.iter().filter(|m| m.kind == MoveKind::Linear && m.feed == 1000.0).count();
+    let held = |found: &[Finding]| -> Vec<Vec<f64>> {
+        let of = |f: &Finding| match &f.kind {
+            FindingKind::LeftUncut { why, lengths } if why == HELD_UP => Some(lengths.clone()),
+            _ => None,
+        };
+        found.iter().filter_map(of).collect()
+    };
+    // Touching the bevel's low end at 45 degrees, the tip is r (1 - cos 45) = 1.4645 below it.
+    let lowest = -1.0 - 5.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    let (moves, found) = run(-1.05);
+    assert!(cuts(&moves) > 0, "cut as low as the bottom lets it");
+    assert!(moves.iter().all(|m| m.to[2] >= -1.05 - 1e-9), "never below the bottom");
+    let [lengths] = &held(&found)[..] else { panic!("one red line: {found:?}") };
+    assert!(found.iter().all(|f| !matches!(f.kind, FindingKind::LeftUncut { .. }) || f.kind.holds_post()), "red");
+    assert!((lengths[0] + 1.05).abs() < 1e-12 && (lengths[0] - lengths[1] - lengths[2]).abs() < 1e-9, "{lengths:?}");
+    // It may ask for the few degrees more over the edge that still count as on the bevel (3 and what
+    // the touch is read to: under 5.5 here), never for less than finishes it.
+    let past = -1.0 - 5.0 * (1.0 - 50.5_f64.to_radians().cos());
+    assert!(lengths[2] <= lowest + TOL && lengths[2] > past, "{lengths:?} against {lowest} to {past}");
+    // That bottom typed: nothing is left to say, and more is cut.
+    let (moves, found) = run(lengths[2]);
+    assert!(held(&found).is_empty(), "{found:?}");
+    assert!(moves.iter().any(|m| m.to[2] < lowest + 0.05), "down the whole bevel");
+    // A bottom set through the bevel is one set to stop there.
+    let (moves, found) = run(-0.5);
+    assert!(cuts(&moves) > 0 && held(&found).is_empty(), "{found:?}");
+}
+
 /// A holder that keeps the tool off every picked face is named though no pass is left to say it
 /// with: a deep slot's floor under Parallel. A pass held off a face that was not picked says
 /// nothing (Vera, 2026-12-23).
