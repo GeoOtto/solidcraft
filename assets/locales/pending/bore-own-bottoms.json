@@ -1,26 +1,26 @@
 {
   "en": {
-    "ui.cam_op_tip_bore_bottom": "How deep the holes are bored. Left as filled in, each hole stops at its own bottom. Type a depth to bore every hole to it."
+    "ui.cam_op_tip_bore_bottom": "How deep the holes are bored. Left as filled in, each hole stops at its own bottom. Type a depth to bore every hole to it, even one whose own bottom is higher."
   },
   "ar": {
-    "ui.cam_op_tip_bore_bottom": "عمق تجويف الثقوب. إذا تُركت القيمة المعبأة كما هي، يتوقف كل ثقب عند قاعه. اكتب عمقًا لتجويف كل الثقوب إليه."
+    "ui.cam_op_tip_bore_bottom": "عمق تجويف الثقوب. إذا تُركت القيمة المعبأة كما هي، يتوقف كل ثقب عند قاعه. اكتب عمقًا لتجويف كل الثقوب إليه، حتى الثقب الذي قاعه أعلى منه."
   },
   "de": {
-    "ui.cam_op_tip_bore_bottom": "Wie tief die Bohrungen ausgespindelt werden. Bleibt der Wert wie vorgegeben, endet jede Bohrung an ihrem eigenen Grund. Eine eingegebene Tiefe gilt für alle Bohrungen."
+    "ui.cam_op_tip_bore_bottom": "Wie tief die Bohrungen ausgespindelt werden. Bleibt der Wert wie vorgegeben, endet jede Bohrung an ihrem eigenen Grund. Eine eingegebene Tiefe gilt für alle Bohrungen, auch für eine, deren eigener Grund höher liegt."
   },
   "he": {
-    "ui.cam_op_tip_bore_bottom": "כמה עמוק קודחים את החורים. אם משאירים את הערך שמולא, כל חור נעצר בתחתית שלו. הקלידו עומק כדי לקדוח אליו את כל החורים."
+    "ui.cam_op_tip_bore_bottom": "כמה עמוק קודחים את החורים. אם משאירים את הערך שמולא, כל חור נעצר בתחתית שלו. הקלידו עומק כדי לקדוח אליו את כל החורים, גם חור שהתחתית שלו גבוהה יותר."
   },
   "ja": {
-    "ui.cam_op_tip_bore_bottom": "穴をどこまで深く加工するか。入力済みのままなら、各穴はそれぞれの底で止まります。深さを入力すると、すべての穴をその深さまで加工します。"
+    "ui.cam_op_tip_bore_bottom": "穴をどこまで深く加工するか。入力済みのままなら、各穴はそれぞれの底で止まります。深さを入力すると、すべての穴をその深さまで加工します。自身の底がそれより高い穴も同じです。"
   },
   "ko": {
-    "ui.cam_op_tip_bore_bottom": "구멍을 얼마나 깊이 가공하는지입니다. 채워진 값을 그대로 두면 각 구멍은 자기 바닥에서 멈춥니다. 깊이를 입력하면 모든 구멍을 그 깊이까지 가공합니다."
+    "ui.cam_op_tip_bore_bottom": "구멍을 얼마나 깊이 가공하는지입니다. 채워진 값을 그대로 두면 각 구멍은 자기 바닥에서 멈춥니다. 깊이를 입력하면 모든 구멍을 그 깊이까지 가공하며, 자기 바닥이 더 높은 구멍도 마찬가지입니다."
   },
   "vi": {
-    "ui.cam_op_tip_bore_bottom": "Doa các lỗ sâu đến đâu. Để nguyên giá trị điền sẵn thì mỗi lỗ dừng ở đáy của nó. Nhập độ sâu để doa mọi lỗ đến đó."
+    "ui.cam_op_tip_bore_bottom": "Doa các lỗ sâu đến đâu. Để nguyên giá trị điền sẵn thì mỗi lỗ dừng ở đáy của nó. Nhập độ sâu để doa mọi lỗ đến đó, kể cả lỗ có đáy cao hơn."
   },
   "zh": {
-    "ui.cam_op_tip_bore_bottom": "镗孔的深度。保留自动填入的值时，每个孔都镗到自身的底部。输入一个深度，则所有孔都镗到该深度。"
+    "ui.cam_op_tip_bore_bottom": "镗孔的深度。保留自动填入的值时，每个孔都镗到自身的底部。输入一个深度，则所有孔都镗到该深度，自身底部更高的孔也一样。"
   }
 }
