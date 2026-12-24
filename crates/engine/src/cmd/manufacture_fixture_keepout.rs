@@ -29,11 +29,17 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_files::{Stamps, model_paths};
-use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex};
+use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex, stock_inside};
 use super::manufacture_soft_jaws::{Held, pockets};
 
 /// Why a fixture kept clear of is still named on every toolpath: where it stands is a guess.
 pub(crate) const PLACE_GUESSED: &str = "nothing on it holds the stock yet, so where it stands is a guess";
+
+/// Why a fixture kept clear of is still named: the stock stands in its body `body`, so where one of
+/// them stands is wrong.
+fn stock_in(body: &str) -> String {
+    format!("the stock stands inside its {body}, so where it is drawn is wrong: check its place in the setup and its numbers in the fixture library")
+}
 
 /// One fixture body's box in the operation's frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +194,7 @@ pub fn fixture_keepout_as_cut(
                 SetupFinding::PlaceGuessed { fixture } => Some((fixture.clone(), PLACE_GUESSED.to_string())),
                 _ => None,
             }));
+            out.unchecked.extend(stock_inside(setup, &solids, cancel).iter().map(|(fixture, body)| (fixture.clone(), stock_in(body))));
             let mut failed: Vec<String> = Vec::new();
             let upright = wcs_to_frame[2][0].abs() < 1e-9 && wcs_to_frame[2][1].abs() < 1e-9 && wcs_to_frame[2][2] > 0.0;
             let pockets = held.filter(|_| upright).map(|h| pockets(&solids, setup, h, cancel)).unwrap_or_default();
