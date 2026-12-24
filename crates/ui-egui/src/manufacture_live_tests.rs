@@ -323,8 +323,18 @@ fn save_in_a_new_form_keeps_its_toolpath(choice: crate::manufacture_operation_fo
 #[test]
 fn the_saved_toolpaths_wait_while_the_open_forms_is_being_made() {
     use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
-    use crate::manufacture_window::{Form, tests::wait_for};
+    use crate::manufacture_window::Form;
     use solidcraft_engine::cmd::manufacture_toolpath as mt;
+    let wait_for = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
+        for _ in 0..3000 {
+            h.frame();
+            if done(h) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never: {what}");
+    };
     let mut h = Harness::new();
     let (setup, saved) = faced(&mut h);
     crate::manufacture_window::open(&mut h.app);
