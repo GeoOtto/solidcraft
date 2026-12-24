@@ -784,7 +784,8 @@ fn over(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<At> {
 pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
     crate::manufacture_stock_joint::joining(app).is_some()
         || crate::manufacture_joint_make::waiting(app)
-        || crate::manufacture_vise_slide::owns_pointer(app, proj, p) || over(app, proj, p).is_some()
+        || crate::manufacture_vise_slide::owns_pointer(app, proj, p)
+        || over(app, proj, p).is_some()
 }
 
 /// A joint point clicked: the piece being moved goes there; else the next piece added will. A
