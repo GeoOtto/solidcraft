@@ -3389,6 +3389,15 @@ impl Session {
         self.doc = Arc::new(doc);
     }
 
+    /// Takes a design made elsewhere: one undo goes back to, or one a trial worked out. What is
+    /// kept by [`Self::doc_revision`] is then worked out again.
+    pub(crate) fn take_doc(&mut self, doc: Arc<Document>) {
+        if !Arc::ptr_eq(&self.doc, &doc) {
+            self.doc_generation = self.doc_generation.wrapping_add(1);
+        }
+        self.doc = doc;
+    }
+
     /// Before the document changes: the placement index keeps the document alive with its
     /// answers; let it go, so an in-place edit stays in place (a shared handle would clone the
     /// document to a new address behind the crash journal's back, #7502) and no stale lookup
@@ -5898,11 +5907,8 @@ impl Session {
         // frames rely on `Arc::make_mut` updating `ModelState` in place (strong=1, weak=0).
         // The part as it was, for the stock that follows it. A sketch being edited has the history
         // rolled back, and a drag has moved the part already: what is built then is not it.
-        let whole = self.doc.marker.is_none()
-            && self.active_sketch.is_none()
-            && !self.live_drag
-            && !self.model.is_stale()
-            && !self.sketch_finish_pending;
+        let whole =
+            self.doc.marker.is_none() && self.active_sketch.is_none() && !self.live_drag && !self.model.is_stale() && !self.sketch_finish_pending;
         let part_before = (track_copy_appearances && whole && !spec.id.starts_with("cam.") && cmd::manufacture_stock_follow::any_follows(&self.doc))
             .then(|| self.world_state().ok())
             .flatten();
@@ -6160,6 +6166,9 @@ impl Session {
                         if part_may_change && !self.sketch_finish_pending && self.replacements == replacements {
                             self.follow_part_stock(part_before.as_deref());
                         }
+                    } else if spec.id == "sketch.finish" && outermost && !self.sketch_finish_pending && self.replacements == replacements {
+                        // Finishing makes no undo step: the sketch's own changes made theirs.
+                        self.follow_finished_sketch();
                     }
                     if pin {
                         if !display_only

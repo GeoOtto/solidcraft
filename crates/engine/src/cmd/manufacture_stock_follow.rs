@@ -71,11 +71,11 @@ fn failed(s: &Session) -> Option<&str> {
 }
 
 /// After a change to the design, sizes every setup's stock that follows the part again, in the
-/// change's own undo step, where the change altered a body of the setup (against `before`, the
-/// design as it was; every setup where that is not known). Never refuses the change: a stock that
-/// can't be made or that the fixtures can't hold stays as it was, as does every stock while the
-/// history is rolled back or a feature has failed, and that is said ([`stock_finding`]). Whether
-/// the design changed.
+/// change's own undo step, where the change altered the size of a body of the setup (against
+/// `before`, the design as it was; every setup where that is not known). Never refuses the change:
+/// a stock that can't be made or that the fixtures can't hold stays as it was, as does every stock
+/// while the history is rolled back or a feature has failed, and that is said ([`stock_finding`]).
+/// Whether the design changed.
 pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool {
     const CMD: &str = "cam.setup.refit_stock";
     if !any_follows(&s.doc) || !whole(s) || failed(s).is_some() {
@@ -96,8 +96,13 @@ pub(crate) fn follow_part(s: &mut Session, before: Option<&ModelState>) -> bool 
             continue;
         }
         let Ok(Some(mut next)) = refitted(CMD, s, &now, before, x) else { continue };
+        let had = before.and_then(|was| wanted(CMD, was, x).ok());
+        // Built again, but the part is the size it was: a change of units builds everything again.
+        if had.as_ref().is_some_and(|had| same(had, &next.stock)) {
+            continue;
+        }
         // Behind before this change: an older design, whose stock nobody saw move.
-        if before.is_some_and(|was| wanted(CMD, was, x).is_ok_and(|had| !same(&had, &x.stock))) {
+        if had.is_some_and(|had| !same(&had, &x.stock)) {
             next.findings.retain(|f| !matches!(f, SetupFinding::StockCaughtUp { .. }));
             next.findings.push(SetupFinding::StockCaughtUp { from: sizes(&x.stock), to: sizes(&next.stock) });
         }
