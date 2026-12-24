@@ -65,8 +65,9 @@ pub const TABLE: &[(&str, Class)] = &[
     ("profile", Class::Standalone),
     // a saved design's picture and summary for file browsers, read without the kernel (no workspace dependencies)
     ("design-preview", Class::Standalone),
-    // machining (CAM): the shared plain-data model every CAM crate talks through (serde only)
-    ("cam-model", Class::Standalone),
+    // machining (CAM): the shared plain-data model every CAM crate talks through (serde, and
+    // cad-geom for the det maths the clippy rule asks for)
+    ("cam-model", Class::Layer(0)),
     // machining (CAM): independent pieces of a long calculation spread over the cores, same answer as one core (no dependencies)
     ("cam-par", Class::Standalone),
     // machining (CAM): machine definitions and five-axis kinematics, pure maths on the model

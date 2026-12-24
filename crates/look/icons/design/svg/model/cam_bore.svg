@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Bore</title>
+  <path d="M5 25.32L32 40.91L32 54.27L5 38.68Z" fill="#b8c3cf"/>
+  <path d="M59 25.32L32 40.91L32 54.27L59 38.68Z" fill="#8e9faf"/>
+  <path d="M32 9.73L59 25.32L32 40.91L5 25.32Z" fill="#e2e8ef"/>
+  <path d="M32 9.73L59 25.32L59 38.68L32 54.27L5 38.68L5 25.32Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M5 25.32L32 40.91L59 25.32" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 40.91L32 54.27" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22.45 25.32A9.55 5.51 0 1 0 41.55 25.32A9.55 5.51 0 1 0 22.45 25.32Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M19.89 22.77L20.23 22.29L20.62 21.83L21.07 21.38L21.57 20.95L22.13 20.54L22.73 20.15L23.38 19.79L24.07 19.46L24.79 19.15L25.56 18.88L26.35 18.63L27.17 18.42L28.02 18.24L28.88 18.1L29.76 17.99L30.65 17.92L31.55 17.88L32.45 17.88L33.35 17.92L34.24 17.99L35.12 18.1L35.98 18.24L36.83 18.42L37.65 18.63L38.44 18.88L39.21 19.15L39.93 19.46L40.62 19.79L41.27 20.15L41.87 20.54L42.43 20.95L42.93 21.38L43.38 21.83L43.77 22.29L44.11 22.77L44.39 23.27L44.61 23.77L44.76 24.28L44.86 24.8L44.89 25.32L44.86 25.84L44.76 26.35L44.61 26.87L44.39 27.37L44.11 27.86L43.77 28.35L43.38 28.81L42.93 29.26L42.43 29.69L41.87 30.1L41.27 30.49L40.62 30.85L39.93 31.18L39.21 31.49L38.44 31.76L37.65 32.01L36.83 32.22L35.98 32.4L35.12 32.54L34.24 32.65L33.35 32.72L32.45 32.76L31.55 32.76L30.65 32.72L29.76 32.65L28.88 32.54L28.02 32.4L27.17 32.22L26.35 32.01L25.56 31.76L24.79 31.49L24.07 31.18L23.38 30.85L22.73 30.49L22.13 30.1L21.57 29.69L21.07 29.26" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M19.89 27.86L28.91 30.87L22.9 36.88Z" fill="#236ead"/>
+</svg>

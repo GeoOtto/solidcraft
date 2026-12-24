@@ -1,5 +1,26 @@
 {
   "en": {
     "ui.cam.finding.pick_left_out": "Pick left out, not cut: {why}."
+  },
+  "ar": {
+    "ui.cam.finding.pick_left_out": "استُبعد اختيار ولم يُقطع: {why}."
+  },
+  "de": {
+    "ui.cam.finding.pick_left_out": "Auswahl ausgelassen, nicht geschnitten: {why}."
+  },
+  "he": {
+    "ui.cam.finding.pick_left_out": "בחירה הושמטה ולא נחתכה: {why}."
+  },
+  "ja": {
+    "ui.cam.finding.pick_left_out": "選択が除外され、切削されません: {why}。"
+  },
+  "ko": {
+    "ui.cam.finding.pick_left_out": "선택 항목을 빼서 가공하지 않습니다: {why}."
+  },
+  "vi": {
+    "ui.cam.finding.pick_left_out": "Bỏ qua lựa chọn, không cắt: {why}."
+  },
+  "zh": {
+    "ui.cam.finding.pick_left_out": "选取已略去，未切削：{why}。"
   }
 }

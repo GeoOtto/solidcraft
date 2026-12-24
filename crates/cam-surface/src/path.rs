@@ -2,10 +2,10 @@
 //! of tip points whose every move is proved clear of the part. The building block of the 3D
 //! strategies (parallel passes, links, ramps).
 
-use cad_geom::det::DetMath;
 use crate::search::{self, MoveCheck};
 use crate::stack::{Part, Stack};
 use crate::{Part3d, Stop, SurfaceError};
+use cad_geom::det::DetMath;
 
 /// Halvings of one line before a stretch is bridged over the top instead.
 const MAX_SPLIT: u32 = 20;
