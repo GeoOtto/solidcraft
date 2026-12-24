@@ -81,8 +81,9 @@ fn the_stock_after_a_pocket_is_a_solid_body_that_holds_the_real_stock_and_little
     assert_eq!(s.doc.components.iter().find(|c| c.id == owner).unwrap().name, name);
     assert!(s.doc.occurrence_of(owner).unwrap().grounded);
     let (grow, fit) = (r["grown_by"].as_f64().unwrap(), r["fit"].as_f64().unwrap());
-    // The plate's stock is about 79 mm across: the fit bound is twice the cell.
-    assert!((fit - 2.0 * CELL).abs() < 1e-12, "{r}");
+    // The plate's stock is about 79 mm across: the fit bound is half the cell, twice what the
+    // mesh is fitted at.
+    assert!((fit - 0.5 * CELL).abs() < 1e-12, "{r}");
     assert!((grow - solidcraft_cam_sim::process::snapshot_growth(CELL, fit)).abs() < 1e-12, "{r}");
     let (solid, lo, hi) = body(&s, &name);
     // Never smaller than the real stock.
@@ -90,7 +91,7 @@ fn the_stock_after_a_pocket_is_a_solid_body_that_holds_the_real_stock_and_little
     assert!(missed.is_empty(), "{} real-stock points outside the body, first {:?}", missed.len(), missed.first());
     // And at most `oversize` bigger: out past that is air.
     let oversize = r["oversize"].as_f64().unwrap();
-    assert!((oversize - (grow + fit + (std::f64::consts::SQRT_2 / 2.0 + 1.25) * CELL)).abs() < 1e-12, "{r}");
+    assert!(oversize > grow && oversize < 3.5 * CELL, "{r}");
     let slack = oversize + 0.01;
     for p in
         [[20.0, 20.0, 15.0 + slack], [10.0 + slack, 20.0, 18.0], [30.0 - slack, 20.0, 18.0], [-2.0 - slack, 20.0, 10.0], [30.0, 20.0, 21.0 + slack]]

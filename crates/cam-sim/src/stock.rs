@@ -1225,6 +1225,16 @@ fn uncovered(iv: (f64, f64), cover: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
     }
 }
 
+/// A solid against the stock it was made of ([`DexelStock::against`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Against {
+    /// The longest piece of any of the stock's columns the solid leaves out, mm: 0 where it holds
+    /// all of the stock.
+    pub short: f64,
+    /// The farthest any of the solid's own columns reaches from the stock's nearest, mm.
+    pub off: f64,
+}
+
 /// The most steps one column may take when a solid is sampled into a stock.
 const MAX_COLUMN_STEPS: usize = 100_000;
 
@@ -1328,7 +1338,18 @@ impl DexelStock {
         if !(min[2].is_finite() && max[2].is_finite() && max[2] > min[2]) {
             return Err(SimError::Stock(format!("the solid's Z extent {} to {} is empty", min[2], max[2])));
         }
-        let mut s = DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?;
+        DexelStock::grid([min[0], min[1]], [max[0], max[1]], cell, max[2])?.of_solid(solid, to_solid, (min[2], max[2]), cancel)
+    }
+
+    /// This grid holding `solid`'s material between the heights `span` ([`DexelStock::from_solid`]).
+    fn of_solid(
+        mut self,
+        solid: &(dyn Obstacle + Sync),
+        to_solid: &Rigid3,
+        span: (f64, f64),
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<DexelStock>, SimError> {
+        let s = &self;
         let stop = AtomicBool::new(false);
         let grid = crate::facet_columns::Grid { first: [s.x0, s.y0], cell: s.cell, count: [s.nx, s.ny] };
         let facets = solid.closed_facets().and_then(|b| crate::facet_columns::FacetRows::new(&b, to_solid, grid));
@@ -1345,11 +1366,11 @@ impl DexelStock {
                 let mut row = Vec::with_capacity(s.nx);
                 for i in 0..s.nx {
                     if let Some(Some(lengths)) = read.get(i) {
-                        row.push(off_facets(lengths, (min[2], max[2]), s.cell / 100.0));
+                        row.push(off_facets(lengths, span, s.cell / 100.0));
                         continue;
                     }
                     let (x, y) = s.center(i, j);
-                    match solid_column(solid, to_solid, [x, y], (min[2], max[2]), s.cell / 100.0, &stop)? {
+                    match solid_column(solid, to_solid, [x, y], span, s.cell / 100.0, &stop)? {
                         Some(col) => row.push(col),
                         None => return Ok(None),
                     }
@@ -1363,13 +1384,119 @@ impl DexelStock {
             },
         )?;
         let Some(rows) = rows.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
-        s.columns = rows.into_iter().flatten().map(Column::from).collect();
-        let top = s.columns.iter().filter_map(|c| c.last()).fold(f64::NEG_INFINITY, |t, &(_, b)| t.max(b));
+        self.columns = rows.into_iter().flatten().map(Column::from).collect();
+        let top = self.columns.iter().filter_map(|c| c.last()).fold(f64::NEG_INFINITY, |t, &(_, b)| t.max(b));
         if !top.is_finite() {
             return Err(SimError::Stock("the solid has no material inside the stock's box".into()));
         }
-        s.top = top;
-        Ok(Some(s))
+        self.top = top;
+        Ok(Some(self))
+    }
+
+    /// How a solid made of this stock compares with it, both read along this grid's columns, each
+    /// over its whole length: a dent anywhere along a wall or in the middle of a face shows as
+    /// long as it is a cell wide. `to_solid` takes the stock's frame into the solid's. `None` once
+    /// `cancel` has answered.
+    ///
+    /// # Errors
+    /// [`SimError::TooMuchWork`] for a solid so far off the stock that a grid over both is past
+    /// [`MAX_COLUMNS`] twice over, and as [`DexelStock::from_solid`].
+    pub fn against(&self, solid: &(dyn Obstacle + Sync), to_solid: &Rigid3, cancel: &dyn Fn() -> bool) -> Result<Option<Against>, SimError> {
+        let (lo, hi) = crate::process::box_in(to_solid, solid);
+        let cell = self.cell;
+        // The same grid, wide enough for all of the solid.
+        let far = [self.x0 - lo.x, self.y0 - lo.y, hi.x - self.center(self.nx, 0).0, hi.y - self.center(0, self.ny).1];
+        let more = far.into_iter().fold(0.0, f64::max) / cell;
+        let (wide, high) = (self.nx as f64 + 2.0 * more + 4.0, self.ny as f64 + 2.0 * more + 4.0);
+        if !(wide * high <= 2.0 * MAX_COLUMNS as f64) {
+            return Err(SimError::TooMuchWork(format!("{wide:.0} × {high:.0} columns to measure the solid by")));
+        }
+        let pad = more.ceil() as usize + 1;
+        let (nx, ny) = (self.nx + 2 * pad, self.ny + 2 * pad);
+        let grid = DexelStock {
+            x0: self.x0 - pad as f64 * cell,
+            y0: self.y0 - pad as f64 * cell,
+            cell,
+            nx,
+            ny,
+            columns: vec![Column::default(); nx * ny],
+            top: hi.z + cell,
+        };
+        let Some(made) = grid.of_solid(solid, to_solid, (lo.z - cell, hi.z + cell), cancel)? else { return Ok(None) };
+        let stop = AtomicBool::new(false);
+        let rows = solidcraft_cam_par::try_map_polled(
+            ny,
+            |j| {
+                let mut row = Against { short: 0.0, off: 0.0 };
+                let mut bare = Vec::new();
+                for i in 0..nx {
+                    if stop.load(Ordering::Relaxed) {
+                        return Ok(None);
+                    }
+                    // The stock's own column here, if it has one.
+                    let own = match (i.checked_sub(pad), j.checked_sub(pad)) {
+                        (Some(i), Some(j)) if i < self.nx => self.columns.get(j * self.nx + i),
+                        _ => None,
+                    };
+                    let own: &[(f64, f64)] = own.map_or(&[], |c| c);
+                    let theirs: &[(f64, f64)] = made.columns.get(j * nx + i).map_or(&[], |c| c);
+                    for &iv in own {
+                        uncovered(iv, theirs, &mut bare);
+                        row.short = bare.iter().map(|(a, b)| b - a).fold(row.short, f64::max);
+                    }
+                    for &iv in theirs {
+                        uncovered(iv, own, &mut bare);
+                        for &(a, b) in &bare {
+                            let n = ((b - a) / cell).ceil().clamp(1.0, MAX_COLUMN_STEPS as f64) as usize;
+                            for k in 0..=n {
+                                let z = a + (b - a) * k as f64 / n as f64;
+                                row.off = row.off.max(self.nearest((i as f64 - pad as f64, j as f64 - pad as f64), z));
+                            }
+                        }
+                    }
+                }
+                Ok::<_, SimError>(Some(row))
+            },
+            &mut || {
+                if cancel() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            },
+        )?;
+        let Some(rows) = rows.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
+        Ok(Some(rows.into_iter().fold(Against { short: 0.0, off: 0.0 }, |a, r| Against { short: a.short.max(r.short), off: a.off.max(r.off) })))
+    }
+
+    /// How far the height `z` over the column `at` (counted from the first, on the grid or off
+    /// it) is from the nearest material of any column's centre line.
+    fn nearest(&self, at: (f64, f64), z: f64) -> f64 {
+        let mut best = f64::INFINITY;
+        let most = self.nx.max(self.ny) as f64 + at.0.abs().max(at.1.abs());
+        let mut ring = 0.0;
+        // Square rings outward: past one farther than the best there is nothing nearer.
+        while ring <= most && ring * self.cell < best {
+            let mut look = |di: f64, dj: f64| {
+                let (i, j) = (at.0 + di, at.1 + dj);
+                if !(i >= 0.0 && j >= 0.0 && i < self.nx as f64 && j < self.ny as f64) {
+                    return;
+                }
+                for &(a, b) in self.column(i as usize, j as usize) {
+                    let dz = (a - z).max(z - b).max(0.0);
+                    best = best.min(((di * self.cell).powi(2) + (dj * self.cell).powi(2) + dz * dz).sqrt());
+                }
+            };
+            let n = ring as i64;
+            for k in -n..=n {
+                look(k as f64, -ring);
+                look(k as f64, ring);
+                if k.abs() < n {
+                    look(-ring, k as f64);
+                    look(ring, k as f64);
+                }
+            }
+            ring += 1.0;
+        }
+        best
     }
 
     /// The column holding `(x, y)`, or `None` outside the grid.
