@@ -2270,6 +2270,112 @@ fn the_button_beside_a_typed_speed_puts_the_shops_back() {
     assert_eq!(press(&mut h), "7640", "the mark is not a button");
 }
 
+/// Save writes down the very operation its toolpath was made from, whichever numbers the shop's
+/// table filled in: one a last digit off is made all over again (every new 3D Adaptive was, 7 s on
+/// a 30 in part, 2026-12-24). For every type of toolpath, in an inch design.
+#[test]
+fn a_saved_operation_is_the_one_its_form_made_the_toolpath_of() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-op-form-as-made-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let row = |cut: &str, size: f64, sfm: u32, ipt: f64, woc: f64| {
+        json!({"group": "Aluminum", "band": "as supplied", "tool": "end mill", "cut": cut, "size_in": size, "sfm": sfm,
+            "chip": ipt, "chip_is": "ipt", "woc_x_dia": woc, "doc_x_dia": 0.37, "parts": 12})
+    };
+    let rows: Vec<Value> = [0.4375, 2.0]
+        .into_iter()
+        .flat_map(|d| {
+            [row("adaptive", d, 1010, 0.0037, 0.23), row("2D and other", d, 970, 0.0041, 0.31), row("3D finishing", d, 1130, 0.0029, 0.017)]
+        })
+        .collect();
+    std::fs::write(dir.join("shop-feeds.json"), json!({"format": "solidcraft-shop-feeds", "version": 1, "rows": rows}).to_string()).unwrap();
+
+    let (mut again, mut tried) = (Vec::new(), Vec::new());
+    for (diameter, material, folder) in [(0.4375, true, true), (2.0, true, true), (2.0, false, true), (2.0, false, false)] {
+        let (mut app, setup) = job();
+        run(&mut app, "document.units", json!({"units": "in"}));
+        let mut tool = end_mill();
+        (tool["diameter"], tool["shaft_diameter"]) = (json!(diameter * 25.4), json!(diameter * 25.4));
+        run(&mut app, "cam.tools.add", json!({"tools": [tool]}));
+        if material {
+            run(&mut app, "cam.setup.update", json!({"setup": setup, "material_text": "Aluminum 6061-T6"}));
+        }
+        if folder {
+            app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
+        }
+        for &choice in StrategyChoice::ALL {
+            let p = program(&mut app);
+            let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+            let st = app.session.world_state().unwrap();
+            let at = wcs(&app, &st, &setup);
+            let picked = match choice {
+                StrategyChoice::Pocket | StrategyChoice::Adaptive => refs_from_selection(&at, &[top(&app)], Geometry::Floors),
+                StrategyChoice::Contour | StrategyChoice::Trace | StrategyChoice::Chamfer | StrategyChoice::Slot => {
+                    refs_from_selection(&at, &level_edges(&app, &setup), Geometry::Edges)
+                }
+                StrategyChoice::Drill | StrategyChoice::Bore | StrategyChoice::ThreadMill => {
+                    let walls: Vec<Sel> =
+                        faces(&app).into_iter().filter(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).map(|(f, _)| f).collect();
+                    refs_from_selection(&at, &walls, Geometry::Holes)
+                }
+                _ => Default::default(),
+            };
+            if !picked.refs.is_empty() {
+                form.geometry = picked.refs;
+            }
+            (form.top, form.bottom) = (".8 in".into(), ".4 in".into());
+            read_shop_feeds(&app, None, &mut form);
+            // As the window does each frame.
+            (0..3).for_each(|_| form.follow_speed(&app.session.doc));
+            let Some((_, draft)) = form.draft(&app.session.doc, &p) else { continue };
+            let Ok((id, params)) = form.save_command(&app.session.doc) else { continue };
+            let filled = params["fill"].as_array().map_or(0, Vec::len);
+            let Ok(saved) = app.run(id, params) else { continue };
+            tried.push((choice, filled));
+            if solidcraft_engine::cmd::manufacture_toolpath::saved_as(&app.session, &setup, &draft).is_none() {
+                let op = app.session.doc.manufacture.setups[0].operations.last().unwrap();
+                again.push(format!(
+                    "{choice:?}, {diameter} in, material {material}, folder {folder}:\n  form {}\n  saved {}",
+                    json!(draft),
+                    json!(op)
+                ));
+            }
+            // Opened again with a height changed: the same (a type with no clearance has nothing changed).
+            let p = program(&mut app);
+            let op = saved["operation"].as_str().unwrap().to_string();
+            let mut form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+            form.clearance = "1.7 in".into();
+            read_shop_feeds(&app, None, &mut form);
+            (0..3).for_each(|_| form.follow_speed(&app.session.doc));
+            let (_, draft) = form.draft(&app.session.doc, &p).unwrap();
+            let (id, params) = form.save_command(&app.session.doc).unwrap();
+            let changed = app.run(id, params).map_err(|e| e.to_string());
+            assert!(changed.as_ref().err().is_none_or(|e| e.contains("nothing to change")), "{choice:?}: {changed:?}");
+            if changed.is_ok() && solidcraft_engine::cmd::manufacture_toolpath::saved_as(&app.session, &setup, &draft).is_none() {
+                let op = app.session.doc.manufacture.setups[0].operations.last().unwrap();
+                again.push(format!(
+                    "{choice:?} edited, {diameter} in, material {material}, folder {folder}:\n  form {}\n  saved {}",
+                    json!(draft),
+                    json!(op)
+                ));
+            }
+            run(&mut app, "cam.operation.delete", json!({"operation": saved["operation"]}));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(again.is_empty(), "made again on Save:\n{}\ntried {tried:?}", again.join("\n"));
+    let filled = |choice| tried.iter().any(|(c, n)| *c == choice && *n > 0);
+    for choice in [
+        StrategyChoice::Face,
+        StrategyChoice::Pocket,
+        StrategyChoice::Contour,
+        StrategyChoice::Adaptive,
+        StrategyChoice::Adaptive3d,
+        StrategyChoice::Parallel,
+    ] {
+        assert!(filled(choice), "{choice:?} takes the table's numbers: {tried:?}");
+    }
+}
+
 /// The whole way, with a made-up table in the library folder: a new operation starts at the
 /// table's numbers, the saved one remembers which are the table's, a typed one stays typed, and
 /// opening it later moves nothing until its tool changes.
