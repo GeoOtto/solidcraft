@@ -1414,24 +1414,18 @@ const OPEN_RADIUS: f64 = 0.95;
 
 /// How deep the part's air runs on under the floor of the hole on axis `at` (frame XY) whose
 /// wall ends at `floor`: a countersink or counterbore from below, a bigger bore. Four points
-/// round the axis at 0.95 of the radius, every 0.25 mm down from the floor (at most 25 mm), each read exactly against the body; the depth is the last level where all
-/// four are outside the part. A flat floor, a drill point's cone (narrower than 0.95 of the
+/// round the axis at 0.95 of the radius, every 0.25 mm down from the floor (at most 25 mm), each
+/// read exactly against the body; the depth is the last level where all four are outside the part.
+/// A flat floor, a drill point's cone (narrower than 0.95 of the
 /// radius a quarter millimetre down for any hole under about Ø16) or a cross bore narrower than
 /// the hole has the part at one of the four at once: 0, blind. A point that can't be read, or
 /// lies on the part's boundary, counts as the part (the safe side: the note stays). Verify Vera,
 /// 2026-12-21, after Paul's 2-10865 check.
 fn open_below(frame: &Frame, b: &ModelBody, at: [f64; 2], floor: f64, radius: f64) -> f64 {
-    let r = OPEN_RADIUS * radius;
-    let air_at = |d: f64| {
-        [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]].iter().all(|[dx, dy]| {
-            let p = frame.point_out([at[0] + dx, at[1] + dy, floor - d]);
-            matches!(b.body.classify_point(Vec3::new(p[0], p[1], p[2])), Ok(solidcraft_kernel::PointClass::Outside))
-        })
-    };
     let mut open = 0.0;
     for k in 1..=OPEN_STEPS {
         let d = f64::from(k) * OPEN_STEP;
-        if !air_at(d) {
+        if !air_round(frame, b, at, floor - d, radius) {
             break;
         }
         open = d;
@@ -1463,6 +1457,51 @@ fn same_bore(a: &ProbeFeature, b: &ProbeFeature) -> bool {
         _ => None,
     };
     matches!((sizes(a), sizes(b)), (Some((i, a)), Some((j, b))) if i == j && same_round(a, b))
+}
+
+/// Whether the four points round the axis at 0.95 of the radius are all outside `b` at height `z`.
+fn air_round(frame: &Frame, b: &ModelBody, at: [f64; 2], z: f64, radius: f64) -> bool {
+    let r = OPEN_RADIUS * radius;
+    [[r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]].iter().all(|[dx, dy]| {
+        let p = frame.point_out([at[0] + dx, at[1] + dy, z]);
+        matches!(b.body.classify_point(Vec3::new(p[0], p[1], p[2])), Ok(solidcraft_kernel::PointClass::Outside))
+    })
+}
+
+/// [`open_below`] carried on under `h` for a drill that goes on to the stock's bottom, past every
+/// body of the part and not only the hole's own: [`solidcraft_cam_toolpath::drill::OPEN_ALL`] when
+/// nothing of the part is under the hole, else the depth of the air over what is (the lower flange
+/// under a hole in the upper one). Lines straight down, at the axis and at the four points of
+/// [`air_round`], find the first face each meets, however thin the part is there. They start
+/// halfway up the hole, so a body flush under the floor, or standing up into the hole, is met too:
+/// the hole then ends on it. A hole blind at its floor stays blind, and so does one under which a
+/// body can't be read.
+fn open_to_the_bottom(st: &ModelState, bodies: &[String], frame: &Frame, h: &Hole) -> f64 {
+    let Some(radius) = h.diameter.map(|d| d / 2.0).filter(|_| h.open_depth > 0.0) else { return h.open_depth };
+    let r = OPEN_RADIUS * radius;
+    let up = 0.5 * h.depth;
+    let start = h.top - h.depth + up;
+    let down = [-frame.z[0], -frame.z[1], -frame.z[2]];
+    let mut open = f64::INFINITY;
+    for b in bodies.iter().filter_map(|n| st.body(n)) {
+        for [dx, dy] in [[0.0, 0.0], [r, 0.0], [0.0, r], [-r, 0.0], [0.0, -r]] {
+            let from = frame.point_out([h.at.x + dx, h.at.y + dy, start]);
+            // Something of this body fills the hole there already.
+            if !matches!(b.body.classify_point(Vec3::new(from[0], from[1], from[2])), Ok(solidcraft_kernel::PointClass::Outside)) {
+                return 0.0;
+            }
+            let Ok(hits) = b.body.face_hits_by_ray(from, down) else { return 0.0 };
+            open = hits.iter().map(|hit| hit.distance - up).fold(open, f64::min);
+        }
+    }
+    // Flush with the floor, or above it: nothing open under the hole.
+    if open < 1e-6 {
+        0.0
+    } else if open.is_finite() {
+        open
+    } else {
+        solidcraft_cam_toolpath::drill::OPEN_ALL
+    }
 }
 
 /// Whether `face` of `b` is a cylinder or cone along `frame`'s tool axis, centred on `at`.
@@ -2592,16 +2631,20 @@ fn geometry(
                 }
             }
         }
-        Strategy::Drill { holes, chamfer, .. } => {
+        Strategy::Drill { holes, chamfer, to_stock_bottom, .. } => {
             for reference in holes {
                 match drill_hole(st, bodies, frame, reference, chamfer.is_some()) {
-                    Ok((h, diameter, body)) => {
+                    Ok((mut h, diameter, body)) => {
+                        used.push(body);
+                        if *to_stock_bottom {
+                            h.open_depth = open_to_the_bottom(st, bodies, frame, &h);
+                            used.extend(bodies.iter().cloned());
+                        }
                         // Both halves of one wall named: one hole, drilled once.
                         let sizes = [diameter, h.top, h.depth];
                         if !g.holes.iter().any(|o| same_round((o.at, [o.diameter.unwrap_or(diameter), o.top, o.depth]), (h.at, sizes))) {
                             g.holes.push(h);
                         }
-                        used.push(body);
                     }
                     Err(why) => leave_out(reference, why),
                 }
@@ -4007,12 +4050,7 @@ pub(crate) fn current_toolpath_in(s: &Session, st: &ModelState, op_id: &str) -> 
 /// The toolpath of `op_id` as made or kept, before the findings asked afresh at each hand-out. The
 /// same one is given until it is made again, so work kept by toolpath is found again. Stops
 /// ([`STOPPED`]) once `stop` is set.
-pub(super) fn toolpath_as_made(
-    s: &Session,
-    st: &ModelState,
-    op_id: &str,
-    stop: Option<&AtomicBool>,
-) -> std::result::Result<Arc<Toolpath>, String> {
+pub(super) fn toolpath_as_made(s: &Session, st: &ModelState, op_id: &str, stop: Option<&AtomicBool>) -> std::result::Result<Arc<Toolpath>, String> {
     made_toolpath(s, st, op_id, stop).map(|(t, _, _)| t)
 }
 

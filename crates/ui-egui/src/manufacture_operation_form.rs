@@ -25,9 +25,10 @@ use solidcraft_engine::doc::manufacture::Manufacture;
 use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, rough_tolerance, worked_out_free_feed};
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
-    AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent,
-    HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock,
-    Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer, WorkOffset,
+    AngleSettings, Boundary3d, Compensation, Coolant, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile,
+    Engrave, EngraveContent, HeavyBite, HeightFrom, HeightRef, HeightRefs, HoleChamfer, Operation, OperationKind, Passes, Probe, ProbeKind,
+    ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind, TraceChamfer,
+    WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
 use solidcraft_kernel::threads as kernel_threads;
@@ -529,10 +530,15 @@ pub struct OperationForm {
     pub hole_chamfer: bool,
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
-    /// Drill: go the tool's point length deeper (carried as the operation has it; no control yet).
+    /// Drilling: the R plane above each hole's top; `None` in the saved operation shows the
+    /// built-in one and is saved as it was while the box still says so.
+    pub drill_feed_height: String,
+    pub(crate) drill_feed_height_unset: bool,
+    /// Drilling: how deep a through hole goes (0 the hole's own depth, 1 the stock's bottom),
+    /// then the point and this much past it.
+    pub drill_depth: usize,
     pub tip_through: bool,
-    /// Drill: extra depth below the hole, mm (carried as the operation has it; no control yet).
-    pub break_through: f64,
+    pub break_through: String,
     pub chamfer_width: String,
     /// The Width (mm) of a 2D chamfer saved before Width meant the extra past a modelled chamfer
     /// (2026-12-22): saved with the same length, however typed, it keeps that meaning (cut as
@@ -956,8 +962,11 @@ impl OperationForm {
             contour_open_chain: false,
             open_chain_set: false,
             closed_side: None,
+            drill_feed_height: len(ShopDefaults::default().drill_feed_above),
+            drill_feed_height_unset: false,
+            drill_depth: 0,
             tip_through: false,
-            break_through: 0.0,
+            break_through: len(0.0),
             chamfer_width: len(0.5),
             chamfer_width_saved_old: None,
             tip_offset: len(0.5),
@@ -1073,6 +1082,7 @@ impl OperationForm {
         self.finish_stepover = len(d.finish_stepover);
         self.tip_offset = len(d.chamfer_tip_offset);
         self.chamfer_cusp = d.chamfer_cusp;
+        self.drill_feed_height = len(d.drill_feed_above);
         self.dwell = trim_number(d.drill_dwell);
         self.rigid = d.rigid_tap;
         self.heavy_bite = usize::from(d.heavy_bite.min(1));
@@ -1269,10 +1279,13 @@ impl OperationForm {
                 self.chamfer_profile = *profile;
                 self.chamfer_cusp = *cusp;
             }
-            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through } => {
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through, to_stock_bottom, feed_height } => {
                 self.geometry = holes.clone();
+                self.drill_feed_height = len(feed_height.unwrap_or(DEFAULT_DRILL_FEED_HEIGHT));
+                self.drill_feed_height_unset = feed_height.is_none();
+                self.drill_depth = usize::from(*to_stock_bottom);
                 self.tip_through = *tip_through;
-                self.break_through = *break_through;
+                self.break_through = len(*break_through);
                 self.hole_chamfer = chamfer.is_some();
                 match *chamfer {
                     Some(HoleChamfer::Width { width }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (0, len(width)),
@@ -2056,7 +2069,21 @@ impl OperationForm {
                 } else {
                     None
                 };
-                Strategy::Drill { holes: geometry, cycle, chamfer, tip_through: self.tip_through, break_through: self.break_through }
+                let above = len(&self.drill_feed_height, tr!("ui.cam_op_drill_feed_height").to_string())?;
+                if above <= 0.0 {
+                    let label = tr!("ui.cam_op_drill_feed_height");
+                    return Err(tr!("ui.cam_op_bad_value", field = label, reason = self.drill_feed_height.trim()).to_string());
+                }
+                let as_saved = self.drill_feed_height_unset && (above - DEFAULT_DRILL_FEED_HEIGHT).abs() < 1e-3;
+                Strategy::Drill {
+                    holes: geometry,
+                    cycle,
+                    chamfer,
+                    tip_through: self.tip_through,
+                    break_through: len(&self.break_through, tr!("ui.cam_op_break_through").to_string())?,
+                    to_stock_bottom: self.drill_depth == 1,
+                    feed_height: (!as_saved).then_some(above),
+                }
             }
         };
         let kind = match (self.orientation, self.work_plane) {
@@ -4646,6 +4673,20 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                 _ => {
                     tip(ui, tr!("ui.cam_op_tip_dwell"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_dwell"), &mut form.dwell));
                 }
+            }
+            tip(ui, tr!("ui.cam_op_tip_drill_feed_height"), |ui| {
+                ui_kit::expr_row_positive(ui, tr!("ui.cam_op_drill_feed_height"), &mut form.drill_feed_height)
+            });
+            // A hole chamfer's depth is the chamfer's own.
+            if !form.hole_chamfer {
+                let to = [tr!("ui.cam_op_drill_to_hole"), tr!("ui.cam_op_drill_to_stock")];
+                tip(ui, tr!("ui.cam_op_tip_drill_to"), |ui| {
+                    ui_kit::choice_row(ui, tr!("ui.cam_op_drill_to"), "cam_op_drill_to", &mut form.drill_depth, &to)
+                });
+                if CYCLES.get(form.cycle) != Some(&"tap") {
+                    tip(ui, tr!("ui.cam_op_tip_tip_through"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tip_through"), &mut form.tip_through));
+                }
+                tip(ui, tr!("ui.cam_op_tip_break_through"), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_break_through"), &mut form.break_through));
             }
         }
         StrategyChoice::Engrave => draw_engrave(app, ui, form),

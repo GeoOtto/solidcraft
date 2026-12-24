@@ -2953,3 +2953,62 @@ fn a_form_opens_without_what_was_said_before_it() {
         assert_eq!(w.error, None, "{command}");
     }
 }
+
+/// A new drilling starts feeding .3 in above each hole (the shop's file may say otherwise), and
+/// the program's R word is that height; an older one keeps the R it had until it is changed, and
+/// no drilling loses its tip through or break through by being opened and saved.
+#[test]
+fn a_drills_feed_height_is_its_r_plane_in_the_program() {
+    let (mut app, _) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    // Stock flush with the part's top, so nothing stands over the hole.
+    let stock = json!({"side": 2.0, "top": 0.0, "bottom": 0.0});
+    let setup = run(&mut app, "cam.setup.create", json!({"machine": "haas-vf-2ss", "stock_around": stock}))["setup"].as_str().unwrap().to_string();
+    let mut drill = end_mill();
+    drill["id"] = json!("dr8");
+    drill["number"] = json!(5);
+    drill["kind"] = json!("drill");
+    drill["diameter"] = json!(8.0);
+    drill["tip_angle"] = json!(118f64.to_radians());
+    run(&mut app, "cam.tools.add", json!({"tools": [drill]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    form.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 1);
+    assert_eq!(form.drill_feed_height, "0.3 in");
+    form.drill_feed_height = ".25".into();
+    form.drill_depth = 1;
+    form.tip_through = true;
+    form.break_through = ".05".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let dir = std::env::temp_dir().join(format!("solidcraft-drill-r-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("r.nc");
+    run(&mut app, "cam.post", json!({"setup": setup, "path": path.to_string_lossy(), "program_number": 1}));
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    // R is .25 in over the hole's top.
+    let word = |line: &str, w: char| line.split_whitespace().find_map(|t| t.strip_prefix(w)).and_then(|n| n.parse::<f64>().ok());
+    let block = text.lines().find(|l| l.contains("G81")).unwrap_or_else(|| panic!("{text}"));
+    let saved = app.session.doc.manufacture.setup(&setup).unwrap().clone();
+    let top = 20.0 - saved.wcs.origin[2];
+    assert!((word(block, 'R').unwrap() - (top / 25.4 + 0.25)).abs() < 2e-4, "{block}");
+
+    let p = program(&mut app);
+    let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((again.drill_feed_height.as_str(), again.drill_depth, again.tip_through), ("0.25 in", 1, true));
+    let (_, same) = again.command(&app.session.doc).unwrap();
+    assert!((same["kind"]["break_through"].as_f64().unwrap() - 1.27).abs() < 1e-6, "{same}");
+
+    // An older drilling has no feed height: shown as what it does, saved as it was.
+    let mut kind = same["kind"].clone();
+    kind.as_object_mut().unwrap().remove("feed_height");
+    run(&mut app, "cam.operation.update", json!({"operation": op, "kind": kind}));
+    let p = program(&mut app);
+    let mut old = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(old.command(&app.session.doc).unwrap().1["kind"].get("feed_height").is_none());
+    old.drill_feed_height = ".1".into();
+    assert_eq!(old.command(&app.session.doc).unwrap().1["kind"]["feed_height"], 2.54);
+}
