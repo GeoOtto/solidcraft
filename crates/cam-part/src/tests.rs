@@ -2270,3 +2270,17 @@ fn a_flats_bound_holds(body: &solidcraft_kernel::Body, facets: &crate::FacetSoli
     }
     assert!(close > 40, "only {close} large boxes bounded by the floor");
 }
+
+/// A stock body's facets hear the kernel's stop, in the mesher and in putting them together: they
+/// are refused, never fewer facets than the body has.
+#[test]
+fn a_stop_ends_the_reading_of_a_stock_body() {
+    let ball = solidcraft_kernel::build::sphere(Vec3::ZERO, 20.0).unwrap();
+    let read = || crate::FacetSolid::for_stock(PartSolid::for_stock(vec![ball.clone()]).unwrap(), 0.01).map(|f| f.triangles());
+    let stop = solidcraft_kernel::Stop::new();
+    let whole = stop.within(read).map_err(|(_, why)| why).unwrap();
+    stop.stop();
+    // Its mesh is kept from the first read, so this one is stopped where its facets are joined.
+    assert!(stop.within(read).is_err());
+    assert_eq!(read().map_err(|(_, why)| why).unwrap(), whole);
+}

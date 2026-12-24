@@ -299,6 +299,10 @@ fn make_3d(
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("3D toolpath");
     let caps = (cap.is_some() || undrilled.is_some()).then_some(Caps { ride: cap, undrilled, group: surfaces.len() });
     let (part, facets, used) = read_part(st, setup, surfaces, &frame, FACET_SHARE * tolerance, caps)?;
+    // Stopped while meshing there are no facets: the exact faces are not the way on.
+    if stop.flag().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err(solidcraft_cam_surface::SurfaceError::Cancelled.to_string());
+    }
     clock.lap("read the part (faces and facets)");
     // The fast part where it could be made (George, 2026-12-08), else the exact faces.
     let exact = part;
@@ -965,7 +969,7 @@ fn guide_facets(st: &ModelState, used: &[String], follow: &[FlowFace], frame: &S
         let faces = b.body.record().faces.len();
         if follow.iter().any(|f| f.face >= base && f.face < base + faces) {
             // The same facets the tool is dropped on, so where faces meet they share their points.
-            let mesh = b.body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
+            let mesh = b.body.mesh_stopping(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
             let at = |i: u32| {
                 let (p, n) = (mesh.positions.get(i as usize)?, mesh.normals.get(i as usize)?);
                 let (p, n) = (frame.map([p.x, p.y, p.z, 1.0]), frame.map([n.x, n.y, n.z, 0.0]));
@@ -1037,8 +1041,10 @@ fn facets_of(
     let mut triangles = Vec::new();
     let mut bare = Vec::new();
     let mut base = 0;
+    let stop = solidcraft_kernel::stop_token();
+    let stopped = |n: usize| n.is_multiple_of(4096) && stop.as_ref().is_some_and(|s| s.is_cancelled());
     for (body, groups) in bodies {
-        let mesh = body.mesh(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
+        let mesh = body.mesh_stopping(&solidcraft_kernel::MeshTolerance::chord(bound)).map_err(|e| e.to_string())?;
         if mesh.triangles.len() != mesh.tri_face.len() {
             return Err("the mesher did not say which face each triangle is on".into());
         }
@@ -1049,7 +1055,10 @@ fn facets_of(
             let q = frame.map([p.x, p.y, p.z, 1.0]);
             Some([q[0], q[1], q[2]])
         };
-        for (t, face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        for (n, (t, face)) in mesh.triangles.iter().zip(&mesh.tri_face).enumerate() {
+            if stopped(n) {
+                return Err("stopped".into());
+            }
             let face = *face as usize;
             let (Some(mark), Some(a), Some(b), Some(c)) = (seen.get_mut(face), at(t[0]), at(t[1]), at(t[2])) else {
                 return Err("the mesher gave a triangle that names no face or corner".into());
@@ -1661,13 +1670,19 @@ pub(crate) fn comes_down_through(moves: &[Move], tops: &StockTops<'_>, radius: f
 /// stock anywhere along it goes up and over the stock instead ([`over_low_stock`]), or, where
 /// that takes longer and the tip only skims it, is fed whole at `feed` (the cutting feed; fed at
 /// the plunge feed, P-4142's Steep and shallow spent 1,937 of 2,847 in on them, 2026-12-23).
+/// Once the kernel's stop over this thread is stopped the moves left are dropped: the caller asks
+/// for the stop too, and keeps no toolpath.
 pub(crate) fn feed_into_stock(moves: &mut Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, feed: f64, plunge_feed: f64) -> Fed {
     let mut fed = Fed::default();
     let src = over_low_stock(std::mem::take(moves), tops, radius, clearance, feed, plunge_feed, &mut fed);
     let mut out = Vec::with_capacity(src.len());
     let mut at: Option<[f64; 3]> = None;
     let still = coming_down(radius, clearance);
+    let stop = solidcraft_kernel::stop_token();
     for (i, m) in src.iter().cloned().enumerate() {
+        if stop.as_ref().is_some_and(|s| s.is_cancelled()) {
+            break;
+        }
         // A marker is not a move: its point means nothing.
         if m.kind.is_marker() {
             out.push(m);
@@ -1884,7 +1899,11 @@ fn under(tops: &StockTops<'_>, p: [f64; 3], to: [f64; 3], radius: f64) -> Under 
 fn over_low_stock(src: Vec<Move>, tops: &StockTops<'_>, radius: f64, clearance: f64, feed: f64, plunge_feed: f64, fed: &mut Fed) -> Vec<Move> {
     let mut out = Vec::with_capacity(src.len());
     let mut at: Option<[f64; 3]> = None;
+    let stop = solidcraft_kernel::stop_token();
     for (i, m) in src.iter().enumerate() {
+        if stop.as_ref().is_some_and(|s| s.is_cancelled()) {
+            break;
+        }
         if m.kind.is_marker() {
             out.push(m.clone());
             continue;
