@@ -66,3 +66,45 @@ fn a_jaw_lying_at_an_angle_is_one_box() {
     let m = [[1.0, 0.0, 0.0, 0.0], [0.0, c, n, 0.0], [0.0, -n, c, 0.0], [0.0, 0.0, 0.0, 1.0]];
     assert_eq!(of(&solidcraft_kernel::transform_matrix(&stepped(), m).unwrap()).len(), 1);
 }
+
+#[test]
+fn a_jaw_split_before_is_not_split_again_wherever_it_slides() {
+    let jaw = with(BoolOp::Cut, &block([0.0; 3], [141.0, 43.0, 53.0]), &block([-1.0, 25.0, 30.0], [142.0, 44.0, 54.0]));
+    let whole = ([0.0; 3], [141.0, 43.0, 53.0]);
+    // Stopped: the whole jaw, and that is not kept.
+    assert_eq!(boxes(&jaw, whole, &|| true), vec![whole]);
+    assert!(kept(&jaw, whole).is_none());
+    let found = boxes(&jaw, whole, &|| false);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(kept(&jaw, whole), Some(found));
+    // Slid 8 along and 2 up: its boxes go with it.
+    let slid =
+        solidcraft_kernel::transform_matrix(&jaw, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [8.0, 0.0, 2.0, 1.0]]).unwrap();
+    let there = kept(&slid, ([8.0, 0.0, 2.0], [149.0, 43.0, 55.0])).unwrap();
+    assert!(near(&there[0], ([8.0, 0.0, 2.0], [149.0, 43.0, 32.0])) && near(&there[1], ([8.0, 0.0, 32.0], [149.0, 25.0, 55.0])), "{there:?}");
+    // Another jaw in the same box, its step deeper, is another jaw.
+    let deeper = with(BoolOp::Cut, &block([0.0; 3], [141.0, 43.0, 53.0]), &block([-1.0, 20.0, 30.0], [142.0, 44.0, 54.0]));
+    assert!(kept(&deeper, whole).is_none());
+}
+
+/// What a jaw with a step and twelve holes costs the first time and after.
+#[test]
+#[ignore = "a timing, run by hand"]
+fn how_long_a_stepped_jaw_takes() {
+    let mut jaw = stepped();
+    for x in [20.0, 55.0, 95.0, 130.0] {
+        for (at, along, r) in
+            [([x, 10.0, -1.0], [0.0, 0.0, 1.0], 5.0), ([x, 10.0, 40.0], [0.0, 0.0, 1.0], 8.0), ([x, -1.0, 15.0], [0.0, 1.0, 0.0], 3.0)]
+        {
+            jaw = with(BoolOp::Cut, &jaw, &solidcraft_kernel::cylinder(Vec3::from(at), Vec3::from(along), r, 60.0).unwrap());
+        }
+    }
+    let whole = ([0.0; 3], [150.0, 40.0, 50.0]);
+    let slid =
+        solidcraft_kernel::transform_matrix(&jaw, [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [7.3, 1.1, 0.0, 1.0]]).unwrap();
+    for (name, body, whole) in [("first", &jaw, whole), ("again", &jaw, whole), ("slid", &slid, ([7.3, 1.1, 0.0], [157.3, 41.1, 50.0]))] {
+        let t = std::time::Instant::now();
+        let n = boxes(body, whole, &|| false).len();
+        println!("{name}: {n} boxes, {:?}, {} faces", t.elapsed(), body.face_count());
+    }
+}
