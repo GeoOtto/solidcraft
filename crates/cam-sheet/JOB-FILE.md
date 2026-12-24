@@ -77,7 +77,7 @@ The simplest writer passes only `--job` and puts everything in the file.
     "status": "Active",
     "link": "https://erp.example.com/workorders/26-1238"
   },
-  "part": { "number": "7501-201", "rev": "A", "name": "Cover plate" },
+  "part": { "number": "1234-501", "rev": "A", "name": "Cover plate" },
   "stock": [
     {
       "material": "Aluminum",
@@ -96,9 +96,9 @@ The simplest writer passes only `--job` and puts everything in the file.
     { "id": "FX-0123", "ops": [50], "link": "https://erp.example.com/fixtures/FX-0123" }
   ],
   "folders": {
-    "part": "K:\\Current Projects\\ACME\\7501-201",
-    "designs": "K:\\Current Projects\\ACME\\7501-201\\CAM_Data",
-    "programs": "K:\\Current Projects\\ACME\\7501-201\\G-Code"
+    "part": "K:\\Current Projects\\ACME\\1234-501",
+    "designs": "K:\\Current Projects\\ACME\\1234-501\\CAM_Data",
+    "programs": "K:\\Current Projects\\ACME\\1234-501\\G-Code"
   }
 }
 ```
