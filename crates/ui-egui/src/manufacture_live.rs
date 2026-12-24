@@ -12,6 +12,7 @@ use solidcraft_engine::doc::manufacture::model::Operation;
 
 use crate::SolveApp;
 use crate::manufacture_generate::Generating;
+use crate::manufacture_operation_form::StrategyChoice;
 use crate::manufacture_window::Checks;
 
 /// How long the form must stay unchanged before its toolpath is made, s: typing "0.25" starts
@@ -40,6 +41,10 @@ pub(crate) struct Live {
     away: Option<String>,
     /// How much longer the form waits for its heights: nothing is made before.
     pub(crate) wait: Option<std::time::Duration>,
+    /// The type picked in the form.
+    choice: Option<StrategyChoice>,
+    /// The saved operation the form edits, while the form has it as another type.
+    other_type: Option<String>,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -59,6 +64,26 @@ impl Live {
     /// (drawn faded when not).
     pub(crate) fn shown(&self) -> Option<(&ShownToolpath, bool)> {
         self.shown.as_ref().map(|(t, current)| (t, *current))
+    }
+
+    /// The saved operation whose toolpath is of a type the open form has changed: not drawn.
+    pub(crate) fn other_type(&self) -> Option<&str> {
+        self.other_type.as_deref()
+    }
+
+    /// The form's type now, and the operation it edits. A toolpath of the type it had before says
+    /// nothing about the new one, so it is no longer drawn, not even faded, nor made. Nor is one
+    /// whose picks were all taken out (`nothing_picked`).
+    pub(crate) fn type_is(&mut self, doc: &Document, editing: Option<&str>, choice: StrategyChoice, nothing_picked: bool) {
+        if self.choice.replace(choice).is_some_and(|was| was != choice) || nothing_picked {
+            self.shown = None;
+            self.job = None;
+        }
+        let saved = editing.and_then(|id| {
+            let (si, oi) = doc.manufacture.find_operation(id)?;
+            StrategyChoice::of_kind(&doc.manufacture.setups.get(si)?.operations.get(oi)?.kind)
+        });
+        self.other_type = editing.filter(|_| nothing_picked || saved.is_some_and(|s| s != choice)).map(str::to_string);
     }
 
     /// The line over the form's buttons: how far its toolpath has got while it is made, why it

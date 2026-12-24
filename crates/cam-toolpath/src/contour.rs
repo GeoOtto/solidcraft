@@ -162,10 +162,10 @@ pub fn contour_passes<K: Regions>(
 /// ([`KeepOut::at`]); the tool lifts straight up there (`passes` must carry heights already
 /// raised over the fixtures, [`KeepOut::lift`]), and comes back in where the pass leaves the
 /// keep-out: down a ramp along the pass when a ramp angle is set and the stretch is long enough,
-/// else on a lead arc clear of the fixtures (slid along the pass a lead's width at a time, at
-/// most [`MAX_LEAD_SLIDES`] times; what it slides past is left uncut), else straight down, named
-/// once. Every stretch left out at the final depth is named by one
-/// [`FindingKind::FixtureBlocked`] with its length, per fixture and place.
+/// else on a lead arc clear of the fixtures (from behind the point, else from ahead of it, else
+/// slid along the pass a lead's width at a time, at most [`MAX_LEAD_SLIDES`] times; what it slides
+/// past is left uncut), else straight down, named once. Every stretch left out at the final depth
+/// is named by one [`FindingKind::FixtureBlocked`] with its length, per fixture and place.
 ///
 /// With `remaining`, the stock before the operation (a superset of what is there), each roughing
 /// pass is cut only where the tool could touch it at that depth and [`STOCK_MARGIN`] past there,
@@ -179,8 +179,8 @@ pub fn contour_passes<K: Regions>(
 ///
 /// With `comp` (cutter compensation at the control), every pass is cut on its compensation
 /// leads as [`contour_with`] cuts it, but a pass that lifts over tabs or is cut round a fixture,
-/// which is cut as Computer and named once. `remaining` is then left out of it: a pass in pieces
-/// has no place for the leads.
+/// which is cut as Computer and named once. A roughing pass that meets no stock is left out all the
+/// same; one that meets any is cut whole: a pass in pieces has no place for the leads.
 #[allow(clippy::too_many_arguments)]
 pub fn contour_passes_around<K: Regions>(
     kernel: &K,
@@ -199,9 +199,8 @@ pub fn contour_passes_around<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    // One roughing pass is not trimmed: only what steps in toward the edge. Under compensation
-    // every pass is a full lap: a pass in pieces has no place for the G41/G42 leads.
-    let mut remaining = remaining.filter(|_| stepovers > 1 && comp.is_none());
+    // One roughing pass is not trimmed: only what steps in toward the edge.
+    let mut remaining = remaining.filter(|_| stepovers > 1);
     if stepovers == 1 && finish_passes == 0 && tabs.is_none() && entry.is_none() && keep.is_none() {
         return contour_with(kernel, regions, cutter, side, passes, feeds, comp, stop);
     }
@@ -703,6 +702,14 @@ fn pass_round<K: Regions>(
                         let p = segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start());
                         log.comp.lifted.get_or_insert([p.x, p.y, z]);
                     } else {
+                        // In no stock at all, left out; in any, cut whole.
+                        if let Some(stock) = stock
+                            && clip::runs_in_stock(kernel, &segs, &[], stock)?.iter().all(|r| !r.kept())
+                        {
+                            log.air = true;
+                            continue;
+                        }
+                        log.cut = true;
                         first.get_or_insert(segs.first().map_or(Vec2::new(0.0, 0.0), |s| s.start()));
                         comp::cut(path, &segs, &leads, z_above, z, passes.ramp_angle, (passes.retract_height, passes.clearance_height), false)?;
                         continue;
@@ -1063,8 +1070,14 @@ fn cut_runs<K: Regions>(
 }
 
 /// A lead arc onto the kept stretch `run` (length `len`, heights `base`) clear of `fence`: at
-/// its start, else slid along it a lead's width at a time (at most [`MAX_LEAD_SLIDES`] times,
-/// never onto a tab), with how far it slid. `None` with no lead wanted or none fitting.
+/// its start, from behind or else from ahead, or slid along it a lead's width at a time (at most
+/// [`MAX_LEAD_SLIDES`] times), never onto a tab or over one, with how far it slid. `None` with no
+/// lead wanted or none fitting.
+///
+/// A stretch that starts where the keep-out ends has no room behind it, and sliding left a lead's
+/// width of the wall standing right beside the part (George's comparison part 8, 2026-12-23). The
+/// lead-out's arc run backwards touches down at the same point from the open side; the tool stops
+/// there and goes on, as it stops at the stretch's other end.
 #[allow(clippy::too_many_arguments)]
 fn lead_on_run<K: Regions>(
     kernel: &K,
@@ -1089,10 +1102,14 @@ fn lead_on_run<K: Regions>(
             continue;
         }
         let rest = clip::from_distance(run, d);
-        if let Some((arc, _)) = lead_at(kernel, &rest, keep, *place, radius)?
-            && clip::clear_of(kernel, &[arc], fence)?
-        {
-            return Ok(Some((d, arc)));
+        let Some((behind, out)) = lead_at(kernel, &rest, keep, *place, radius)? else {
+            continue;
+        };
+        // Neither arc over a tab: it is at depth all along, beside as much of the wall as it is long.
+        for (arc, from, to) in [(behind, d - behind.length(), d), (out.reversed(), d, d + out.length())] {
+            if base.highest(from.max(0.0), to.min(len)) <= z + TOL && clip::clear_of(kernel, &[arc], fence)? {
+                return Ok(Some((d, arc)));
+            }
         }
     }
     Ok(None)
