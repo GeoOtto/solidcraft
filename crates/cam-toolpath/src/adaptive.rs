@@ -4773,7 +4773,7 @@ fn leave_out_idle<K: Regions>(
                 if !piece.open.is_empty() && !left.is_empty() {
                     left = cut(kernel, &left, &grow(kernel, &piece.open, r, stop)?)?;
                 }
-                let left: Vec<Region2> = left.into_iter().filter(|g| area_of(g) > POST_LEAST).collect();
+                let left: Vec<Region2> = left.into_iter().filter(|g| area_of(g) > POST_LEAST || is_thread(g)).collect();
                 if left.is_empty() { Ok(left) } else { grow(kernel, &left, r, stop) }
             })();
             let near = match near {
@@ -4791,6 +4791,17 @@ fn leave_out_idle<K: Regions>(
     *steps = kept;
     Ok(())
 }
+
+/// Whether `g`, however small, is a thread of stock and not a crumb of rounding, a hair wide: a ring
+/// .0005 in farther out than the tool's radius left one standing in the middle, and the shank met it
+/// levels down (Bill's clamp job, 2026-12-24).
+fn is_thread(g: &Region2) -> bool {
+    let round: f64 = g.loops().flat_map(|l| &l.segs).map(Seg2::length).sum();
+    area_of(g) > THREAD_LEAST / 2.0 * round
+}
+
+/// The least width (mm) of a thread of stock ([`is_thread`]).
+const THREAD_LEAST: f64 = 1e-3;
 
 /// Whether the whole of `chain` runs outside `near`; not when `near` isn't known or the kernel can't
 /// tell.

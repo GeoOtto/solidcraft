@@ -752,6 +752,25 @@ impl Remaining for WideStock {
     }
 }
 
+/// The last ring round the middle, .012 and .046 farther out than the tool's radius, left a thread
+/// standing at every level: the round after it was taken for one that cuts nothing (2026-12-24).
+#[test]
+fn no_thread_of_stock_is_left_standing_in_the_middle() {
+    let floor = ok(solidcraft_kernel::box_solid(Vec3::new(-50.0, -50.0, -5.0), Vec3::new(50.0, 50.0, -1.0)));
+    let part = facets_of(&[&floor], 0.01);
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    for (half, ae) in [(18.0, 2.0), (18.0, 3.0), (28.034, 4.0)] {
+        let stock = BoxStock { half, top: 16.0 };
+        let s = Rough3d { bottom: 12.0, ae, ramp_angle: None, ..settings() };
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let area = [square(half + 6.0)];
+        let got = rough_outside(&K, &part, &stack, cutter, &area, &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+        let near = level_points(&got.moves).iter().map(|q| q[0].hypot(q[1])).fold(f64::INFINITY, f64::min);
+        assert!(near <= 5.0, "stock {half}, load {ae}: the nearest cut is {near} from the middle");
+    }
+}
+
 /// A step 4 wide down one whole side of an 80 square block, each side in turn: the tool comes down
 /// where the first pass starts, not at the far end of the air beside it to feed all the way back at
 /// every level (2026-12-24).
