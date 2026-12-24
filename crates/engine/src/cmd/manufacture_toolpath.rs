@@ -1290,10 +1290,10 @@ fn edge_chains_read(
         }
         Ok(all)
     };
-    // The same with what can't be read left out: one body lost every open contour of the setup
-    // (George's weldment, 2026-12-23).
-    let readable = |z: f64, up: f64| -> Vec<Region2> { solids.iter().filter_map(|b| sections(z, up, Some(&b.name)).ok()).flatten().collect() };
-    let mut beside: Vec<(u64, Vec<Region2>, Vec<Region2>)> = Vec::new();
+    // Each body's sections just over and just under one height, `None` where it can't be read: one
+    // body lost every open contour of the setup (George's weldment, 2026-12-23). Read once a height.
+    type Beside = (Option<Vec<Region2>>, Option<Vec<Region2>>);
+    let mut beside: Vec<(u64, Vec<Region2>, Vec<Region2>, Vec<Beside>)> = Vec::new();
     let meets = |strip: &[Region2], solid: &[Region2]| -> std::result::Result<bool, String> {
         if strip.is_empty() || solid.is_empty() {
             return Ok(false);
@@ -1332,9 +1332,16 @@ fn edge_chains_read(
                 continue;
             }
             if !beside.iter().any(|(at, ..)| *at == z.to_bits()) {
-                beside.push((z.to_bits(), readable(z, CHAIN_PROBE), readable(z, -CHAIN_PROBE)));
+                let each = |b: &&ModelBody| -> Beside {
+                    let one = |up: f64| sections(z, up, Some(&b.name)).ok();
+                    (one(CHAIN_PROBE), one(-CHAIN_PROBE))
+                };
+                let each: Vec<Beside> = solids.iter().map(each).collect();
+                let above = each.iter().filter_map(|(above, _)| above.as_ref()).flatten().cloned().collect();
+                let below = each.iter().filter_map(|(_, below)| below.as_ref()).flatten().cloned().collect();
+                beside.push((z.to_bits(), above, below, each));
             }
-            let Some((_, above, below)) = beside.iter().find(|(at, ..)| *at == z.to_bits()) else { continue };
+            let Some((_, above, below, each)) = beside.iter().find(|(at, ..)| *at == z.to_bits()) else { continue };
             // Thin strips just left (inside the area) and just right of the chain.
             let Some((inner, outer)) = strips(&area, &segs, CHAIN_PROBE)? else {
                 leave(&mut out, "this pick is too short to read which side of it is air");
@@ -1347,16 +1354,18 @@ fn edge_chains_read(
             // The picked body read on one side of the edge only: that side says where its metal is
             // when it is beside the edge on one hand and not on the other. The other bodies are not
             // asked, as what the unread side holds of this one is not known.
-            let (own_above, own_below, one_side) = match (own(CHAIN_PROBE), own(-CHAIN_PROBE)) {
-                (Ok(above), Ok(below)) => (above, below, false),
-                (Ok(one), Err(_)) | (Err(_), Ok(one)) => (one, Vec::new(), true),
-                (Err(_), Err(_)) => {
+            let own_read = solids.iter().zip(each).find(|(b, _)| b.name == body).map(|(_, read)| read);
+            let none: &[Region2] = &[];
+            let (own_above, own_below, one_side) = match own_read {
+                Some((Some(above), Some(below))) => (above.as_slice(), below.as_slice(), false),
+                Some((Some(one), None) | (None, Some(one))) => (one.as_slice(), none, true),
+                _ => {
                     leave(&mut out, CHAIN_UNREAD);
                     continue;
                 }
             };
             let (mut left, mut right) = match one_side {
-                true => (hits(&inner, &own_above, &[])?, hits(&outer, &own_above, &[])?),
+                true => (hits(&inner, own_above, &[])?, hits(&outer, own_above, &[])?),
                 false => (hits(&inner, above, below)?, hits(&outer, above, below)?),
             };
             if one_side {
@@ -1372,8 +1381,7 @@ fn edge_chains_read(
             // flat face runs smoothly into a radius there. Which way the radius goes is read
             // further out. (Another body standing flush against the edge is not that: no side of
             // the edge is air then.)
-            let smooth =
-                left == right && !meets(&inner, above)? && !meets(&outer, above)? && meets(&inner, &own_below)? && meets(&outer, &own_below)?;
+            let smooth = left == right && !meets(&inner, above)? && !meets(&outer, above)? && meets(&inner, own_below)? && meets(&outer, own_below)?;
             if smooth {
                 for width in CHAIN_LOOK {
                     let Ok(Some((inner, outer))) = strips(&area, &segs, width) else { continue };
@@ -1399,7 +1407,7 @@ fn edge_chains_read(
             }
             // With more than one body, what the edge's own body alone says.
             if solids.len() > 1 && !one_side {
-                let (l, r) = (hits(&inner, &own_above, &own_below)?, hits(&outer, &own_above, &own_below)?);
+                let (l, r) = (hits(&inner, own_above, own_below)?, hits(&outer, own_above, own_below)?);
                 let turned = (left < right && r < l) || (right < left && l < r);
                 let over = if turned || (left == right && l != r) { sections(z, CHAIN_HAIR, None).ok() } else { None };
                 // Another body a hair higher than this one's top edge, as a STEP's welded parts
@@ -1427,7 +1435,7 @@ fn edge_chains_read(
                     let out = if r < l { &outer } else { &inner };
                     let whole = out.iter().map(region_area).sum::<f64>();
                     let mut room = false;
-                    for (own, all) in [(&own_above, over.as_ref().unwrap_or(above)), (&own_below, below)] {
+                    for (own, all) in [(own_above, over.as_ref().unwrap_or(above)), (own_below, below)] {
                         room |= meets(&inner, own)? != meets(&outer, own)? && metal(out, all)? < 0.99 * whole;
                     }
                     if room {
