@@ -17846,6 +17846,28 @@ fn designs_opened_one_after_another_keep_their_panels() {
     }
 }
 
+/// Designs opened by command take each other's place in one tab, where no tab closes: past the 32
+/// owners the Manufacture panel and the History bar were gone, and the MANUFACTURE tab did not
+/// bring them back.
+#[test]
+fn designs_opened_in_the_same_tab_keep_their_panels() {
+    let mut h = production_content_harness(false, false);
+    h.app.ui.tab = crate::manufacture_window::TAB.into();
+    h.frames(3);
+    let shown = |h: &crate::scenario::Harness, panel: &str| {
+        h.app.universal_panel_frame().is_some_and(|frame| frame.layout.sections.iter().any(|section| section.instance.0 == panel))
+    };
+    for opening in 0..MAX_RETAINED_DOCUMENT_OWNERS + 4 {
+        h.app.run("file.new", serde_json::json!({ "name": format!("Job {opening}") })).unwrap();
+        h.frames(3);
+        assert_eq!(h.app.docs.count(), 1, "opening {opening}: the design takes the last one's place");
+        for panel in ["manufacture", "history"] {
+            assert!(shown(&h, panel), "opening {opening}: the {panel} panel is gone: {:?}", h.app.panel_runtime.as_ref().unwrap().last_error());
+        }
+    }
+    assert_eq!(h.app.panel_runtime().unwrap().retained_documents().len(), 1, "only the open design's content is kept");
+}
+
 #[test]
 fn assistant_header_follow_opened_tabs_toggles_pref_and_pressed_state() {
     let mut h = production_content_harness(false, true);
