@@ -1154,6 +1154,9 @@ pub(crate) struct SketchEntry {
     pub(crate) last_capture_state:
         Option<(std::collections::BTreeMap<u64, solidcraft_doc::Mat>, std::collections::BTreeMap<u64, solidcraft_doc::CapturedJoint>)>,
     pub(crate) visibility: Visibility,
+    /// The part before the sketch was opened, where stock follows it: what the finished sketch
+    /// changed is told by it.
+    pub(crate) part: Option<Arc<solidcraft_doc::ModelState>>,
 }
 
 /// A copy of a session that evaluates commands ahead of it ([`Session::ahead`]), and the
@@ -1519,6 +1522,9 @@ pub struct Session {
     sketch_finish_events: std::collections::VecDeque<SketchFinishEvent>,
     sketch_finish_sequence: u64,
     sketch_finish_pending: bool,
+    /// The part before a finished sketch or an edit still to be evaluated, for the stock that
+    /// follows it once it is.
+    pub(crate) part_was: Option<Arc<solidcraft_doc::ModelState>>,
     /// The commands that leave the evaluation of their change to the next command that reads
     /// the model: a standard part's drawing commands while `parts.insert` or `parts.resize`
     /// builds it. None otherwise.
@@ -2738,6 +2744,7 @@ impl Session {
             sketch_finish_events: Default::default(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
+            part_was: None,
             leaves_evaluation: &[],
             sketch_by_person: None,
             edit_source_sketch: None,
@@ -3382,6 +3389,15 @@ impl Session {
     pub(crate) fn set_doc(&mut self, doc: Document) {
         self.forget_document_caches();
         self.doc = Arc::new(doc);
+    }
+
+    /// Takes a design made elsewhere: one undo goes back to, or one a trial worked out. What is
+    /// kept by [`Self::doc_revision`] is then worked out again.
+    pub(crate) fn take_doc(&mut self, doc: Arc<Document>) {
+        if !Arc::ptr_eq(&self.doc, &doc) {
+            self.doc_generation = self.doc_generation.wrapping_add(1);
+        }
+        self.doc = doc;
     }
 
     /// Before the document changes: the placement index keeps the document alive with its
@@ -5195,6 +5211,30 @@ impl Session {
         }
     }
 
+    /// Sizes the stock that follows the part again; it changes no geometry. `before` is the design
+    /// as it was before the change, where that is known: only setups whose part it changed are
+    /// looked at. An edit left to be evaluated later is followed then.
+    fn follow_part_stock(&mut self, before: Option<Arc<solidcraft_doc::ModelState>>) {
+        let was = self.part_was.take();
+        if self.deferred_dirty {
+            self.part_was = was.or(before);
+            return;
+        }
+        let previous = self.doc.clone();
+        if cmd::manufacture_stock_follow::follow_part(self, before.or(was).as_deref()) {
+            self.refresh_render(&previous);
+        }
+    }
+
+    /// [`Session::follow_part_stock`] for a finished sketch or an edit evaluated only now: the stock
+    /// goes into the change's own undo step. A design saved in between stays saved.
+    pub(crate) fn follow_finished_sketch(&mut self) {
+        let was = self.part_was.take();
+        if self.is_dirty() {
+            self.follow_part_stock(was);
+        }
+    }
+
     /// Only what is shown changed (hidden or shown items, a section or analysis, the selection):
     /// the design and model are untouched, so only the view revision moves and the viewport
     /// redraws. An open feature editor stays valid across it (#10687).
@@ -5771,8 +5811,12 @@ impl Session {
             if reads_model && (self.model.is_stale() || (self.sketch_finish_pending && !leaves_evaluation)) {
                 // Evaluated for the command to read: its checks end before it reads.
                 let background = std::mem::replace(&mut self.background_checks, false);
+                let finished = self.sketch_finish_pending || self.deferred_dirty;
                 self.refresh();
                 self.background_checks = background;
+                if finished {
+                    self.follow_finished_sketch();
+                }
             }
         }
         // Bodies are made with their names trimmed, so a command given one with its spaces finds it.
@@ -5869,6 +5913,10 @@ impl Session {
             && !matches!(spec.id, "edit.undo" | "edit.redo" | "edit.restore_checkpoint" | "file.save" | "file.save_as");
         // Only hold a strong handle when tracking copy appearances on non-live edits: live drag
         // frames rely on `Arc::make_mut` updating `ModelState` in place (strong=1, weak=0).
+        // The part as it was, for the stock that follows it. A sketch being edited has the history
+        // rolled back, and a drag has moved the part already: what is built then is not it.
+        let part_before =
+            (track_copy_appearances && !spec.id.starts_with("cam.")).then(|| cmd::manufacture_stock_follow::part_to_follow(self)).flatten();
         let before_state = track_copy_appearances.then(|| self.model.state());
         let previous_copies = if track_copy_appearances { self.snapshot_copy_bodies() } else { std::collections::HashMap::new() };
         // Undo, redo, a rolled-back batch or a cancelled sketch may have put back a design with an
@@ -6116,6 +6164,16 @@ impl Session {
                         if cmd::record_item_numbers(self) {
                             self.refresh_render(&numbered);
                         }
+                        // Stock that follows the part does so in the same undo step. The
+                        // Manufacture commands change no part, and a sketch still to be evaluated
+                        // is followed once it is.
+                        let part_may_change = !render_only && !spec.id.starts_with("cam.");
+                        if part_may_change && !self.sketch_finish_pending && self.replacements == replacements {
+                            self.follow_part_stock(part_before);
+                        }
+                    } else if spec.id == "sketch.finish" && outermost && !self.sketch_finish_pending && self.replacements == replacements {
+                        // Finishing makes no undo step: the sketch's own changes made theirs.
+                        self.follow_finished_sketch();
                     }
                     if pin {
                         if !display_only
@@ -6526,6 +6584,7 @@ impl Session {
             sketch_finish_events: Default::default(),
             sketch_finish_sequence: self.sketch_finish_sequence,
             sketch_finish_pending: self.sketch_finish_pending,
+            part_was: self.part_was.clone(),
             leaves_evaluation: &[],
             sketch_by_person: self.sketch_by_person,
             edit_source_sketch: self.edit_source_sketch,
@@ -6780,6 +6839,7 @@ impl Session {
             sketch_finish_events: Default::default(),
             sketch_finish_sequence: 0,
             sketch_finish_pending: false,
+            part_was: None,
             leaves_evaluation: &[],
             sketch_by_person: None,
             edit_source_sketch: None,
@@ -7785,6 +7845,7 @@ impl Session {
         self.kept_sketches = computed.kept_sketches;
         merge_view(&mut self.visibility, &start, own);
         self.sketch_finish_pending = computed.sketch_finish_pending;
+        self.part_was = computed.part_was;
         self.sketch_by_person = computed.sketch_by_person;
         self.prepared_edit_source = computed.prepared_edit_source;
         self.prepared_edit_intent = computed.prepared_edit_intent;

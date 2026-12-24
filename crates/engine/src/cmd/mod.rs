@@ -343,6 +343,7 @@ mod manufacture_scribe;
 mod manufacture_shop_defaults;
 mod manufacture_stock_body;
 mod manufacture_stock_check;
+pub mod manufacture_stock_follow;
 pub mod manufacture_stock_view;
 pub(crate) mod manufacture_surface;
 mod manufacture_templates;

@@ -548,7 +548,10 @@ fn manual_note(tp: &Toolpath) -> Option<&'static str> {
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
     // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings.
     let m = &s.doc.manufacture;
-    m.setup(id).map(|x| x.with_pre_op_findings(&m.setups)).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
+    let setup = m.setup(id).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))?;
+    let mut setup = setup.with_pre_op_findings(&m.setups);
+    setup.findings.extend(super::manufacture_stock_follow::stock_finding(s, &setup));
+    Ok(setup)
 }
 
 /// What the toolpaths' own findings leave not checked or not done as asked, said per operation:

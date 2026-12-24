@@ -3111,7 +3111,7 @@ fn hole_work_starts_over_the_second_body_of_a_stock() {
         let l = start_over_stock(&s, &before, job, operation, tool_made, &mut g).unwrap();
         let top = l.over.tops().top_near(IN, IN, 0.0).flatten().unwrap() / IN;
         // Never under the metal, and over it by no more than the reader's own skin.
-        assert!(top >= 1.04 - 1e-6 && top < 1.2, "{tool}: the stock's top over the hole reads {top}");
+        assert!((1.04 - 1e-6..1.2).contains(&top), "{tool}: the stock's top over the hole reads {top}");
         match tool {
             "drill" => assert!(g.holes[0].r_plane(0.0) >= 1.04 * IN - 1e-6, "{:?}", g.holes[0]),
             "mill" => assert!(matches!(strategy_of(&l.op), Some(Strategy::Bore { passes, .. }) if passes.top >= 1.04 * IN - 1e-6)),
