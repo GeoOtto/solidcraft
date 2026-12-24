@@ -639,6 +639,9 @@ pub(crate) struct First<'a> {
     /// them, on the same grid ([`crate::process::first_certain`]). A stock that is its own
     /// `certain` is asked more strictly in [`Strip::in_cut_skin`].
     pub certain: Option<&'a DexelStock>,
+    /// Whether the stock may have pockets and undercuts no cut made: it is a body, or comes from a
+    /// setup whose stock is one.
+    pub shaped: bool,
 }
 
 impl First<'_> {
@@ -906,9 +909,10 @@ impl Strip<'_> {
     /// down (Verify Vera, 2026-12-23). `origin` and `at_start` stand on this stock's grid.
     /// `true` when the pieces meet nothing here.
     ///
-    /// With `origin` its own `certain`, a cut counts only where it took material that was
-    /// certainly there all along the heights met (but for the skin at their ends): a casting's own
-    /// pocket stays uncut stock though a cut faced the metal above it (Verify Vera, 2026-12-24).
+    /// With `origin` its own `certain`, or [`First::shaped`], a cut counts only where it took
+    /// material that was there all along the heights met (but for the skin at their ends): a
+    /// casting's own pocket stays uncut stock though a cut faced the metal above it (Verify Vera,
+    /// 2026-12-24).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn in_cut_skin(
         &self,
@@ -933,10 +937,10 @@ impl Strip<'_> {
         // Lowered, and clear of material over the heights `z0..z1` but for the skin on a floor:
         // `band` is the skin and a cell, of which half a cell is slack.
         let floor = band - cell / 2.0;
-        let certain = origin.certain.is_some_and(|c| std::ptr::eq(c, origin.stock));
+        let all_along = origin.shaped || origin.certain.is_some_and(|c| std::ptr::eq(c, origin.stock));
         let lowered = |i: usize, j: usize, (z0, z1): (f64, f64)| -> bool {
             let Some(first) = origin.stock.columns.get(j * nx + i) else { return false };
-            if certain && !first.iter().any(|&(a, b)| a <= z0 + floor && b >= z1 - floor) {
+            if all_along && !first.iter().any(|&(a, b)| a <= z0 + floor && b >= z1 - floor) {
                 return false;
             }
             let real = origin.real_top(i, j).unwrap_or(f64::INFINITY);

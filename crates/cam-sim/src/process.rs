@@ -523,6 +523,20 @@ fn start_stock_in<'a>(
     }
 }
 
+/// The setup whose own stock `setup`'s comes from, itself for one with its own, and every saw cut
+/// on the way; `None` where a setup between is not among `setups`.
+fn first_setup<'a>(setups: &[SetupRun<'a>], setup: &'a Setup) -> Option<(&'a Setup, Vec<&'a solidcraft_cam_model::SawCut>)> {
+    let mut at = setup;
+    let mut sawn = Vec::new();
+    // No more steps than there are setups: a chain that comes round on itself has no first one.
+    for _ in 0..setups.len() {
+        let Stock::FromSetup { setup: earlier, cuts } = &at.stock else { break };
+        sawn.extend(cuts);
+        at = setups.iter().map(|s| s.setup).find(|s| s.id == *earlier)?;
+    }
+    Some((at, sawn))
+}
+
 /// [`first_certain`] was asked to stop.
 struct Stopped;
 
@@ -539,15 +553,7 @@ fn first_certain(
     current: &InProcessStock,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<DexelStock>, Stopped> {
-    let mut at = setup;
-    let mut sawn = Vec::new();
-    // No more steps than there are setups: a chain that comes round on itself has no first one.
-    for _ in 0..setups.len() {
-        let Stock::FromSetup { setup: earlier, cuts } = &at.stock else { break };
-        sawn.extend(cuts);
-        let Some(next) = setups.iter().map(|s| s.setup).find(|s| s.id == *earlier) else { return Ok(None) };
-        at = next;
-    }
+    let Some((at, sawn)) = first_setup(setups, setup) else { return Ok(None) };
     if std::ptr::eq(at, setup) || options.grow > 0.0 {
         return Ok(None);
     }
@@ -1222,6 +1228,7 @@ fn run_core(
         } else {
             None
         };
+        let shaped = first_setup(setups, s.setup).is_none_or(|(at, _)| matches!(at.stock, Stock::Body { .. }));
         for op in s.operations.iter().skip(skip) {
             if cancel() {
                 if let Some(e) = ends.setups.last_mut() {
@@ -1246,7 +1253,7 @@ fn run_core(
                     let origin =
                         if within.is_some() && i == first { again.as_ref().map(|a| &a.dexels) } else { ends.setups.last().map(|e| &e.end.dexels) };
                     let padded = padding(&s.setup.stock, options.model, current.dexels.cell());
-                    let origin = origin.map(|stock| First { stock, padded, certain: certain.as_ref() });
+                    let origin = origin.map(|stock| First { stock, padded, certain: certain.as_ref(), shaped });
                     simulate_eroded_from(&tp, op.tool, &mut current.dexels, &options.sim, erode, origin)
                 })
                 .map_err(|e| e.to_string());
