@@ -2065,6 +2065,15 @@ fn a_climb_past_only_the_skin_of_its_own_wall_is_not_a_hit_on_material() {
 }
 
 #[test]
+fn a_climb_shorter_than_the_skin_into_solid_stock_is_a_hit() {
+    // Vera, 2026-12-24: the skin comes off both ends of the column, so of a climb of 1 at a skin
+    // of .6 nothing is left, and solid stock above the tool would read as only the skin.
+    let r = cut_then(vec![rapid([50.0, 20.0, 11.0])], 60.0);
+    let hits: Vec<_> = r.events.iter().filter(|e| e.move_index == 3).collect();
+    assert!(matches!(hits[..], [e] if !e.within_erosion && near(e.depth, 1.0, 1e-9)), "{hits:?}");
+}
+
+#[test]
 fn an_engravings_stroke_rapids_up_out_of_its_own_line() {
     // Paul's 2-10865 look-alike (2026-12-19): the G47 part mark read "a rapid move takes the
     // flutes through material" at its depth. Each stroke rapids straight up out of the line it
