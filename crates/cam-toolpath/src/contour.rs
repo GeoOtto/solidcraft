@@ -138,7 +138,23 @@ pub fn contour_passes<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    contour_passes_around(kernel, regions, cutter, side, passes, stepovers, finish_passes, finish_stepover, tabs, entry, None, None, feeds, stop)
+    contour_passes_around(
+        kernel,
+        regions,
+        cutter,
+        side,
+        passes,
+        stepovers,
+        finish_passes,
+        finish_stepover,
+        tabs,
+        entry,
+        None,
+        None,
+        None,
+        feeds,
+        stop,
+    )
 }
 
 /// [`contour_passes`] among fixtures (cam-plan "Plan - Fixture keep-out", path following):

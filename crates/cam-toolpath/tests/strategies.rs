@@ -672,6 +672,7 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
         cusp: solidcraft_cam_model::DEFAULT_CHAMFER_CUSP,
         past_model: true,
         leads: None,
+        open_chain: false,
     };
     let geo =
         |r: f64| Geometry { regions: plate.clone(), openings: vec![region(circle(v(-27.0, 0.0), r), vec![])], top: Some(0.0), ..Default::default() };
@@ -710,8 +711,16 @@ fn a_chamfer_under_comp_has_a_span_at_each_height_and_a_stepped_one_has_none() {
     t.kind = ToolKind::ChamferMill;
     t.tip_angle = Some(PI / 2.0);
     t.diameter = 6.35;
-    let chamfer =
-        |profile: EdgeProfile| Strategy::Chamfer2d { edges: vec![], width: 1.0, tip_offset: 0.5, profile, cusp: 0.05, past_model: true, leads: None };
+    let chamfer = |profile: EdgeProfile| Strategy::Chamfer2d {
+        edges: vec![],
+        width: 1.0,
+        tip_offset: 0.5,
+        profile,
+        cusp: 0.05,
+        past_model: true,
+        leads: None,
+        open_chain: false,
+    };
     // Two plates, the second 4 mm lower: each picked loop is entered with comp at its own height
     // (1.5 = width + tip offset below its edge, 90° tool).
     let geo = Geometry {
@@ -6369,6 +6378,7 @@ fn a_chamfer_on_a_floor_keeps_out_of_the_wall_at_the_floors_end() {
         cusp: DEFAULT_CHAMFER_CUSP,
         past_model: true,
         leads: None,
+        open_chain: false,
     };
     let (floor, wall) = (rect(0.0, 0.0, 40.0, 40.0), rect(40.0, 0.0, 60.0, 40.0));
     let make = |own_part: Vec<OwnSection>| {
@@ -6450,6 +6460,7 @@ fn a_chamfer_runs_along_an_edge_with_another_part_body_close_beside_it() {
         cusp: DEFAULT_CHAMFER_CUSP,
         past_model: true,
         leads: None,
+        open_chain: false,
     };
     let make = |gap: f64| {
         let geo = Geometry {
@@ -6608,6 +6619,7 @@ fn no_rapid_down_a_finished_wall_or_under_metal_the_flutes_never_reached() {
             finish_stepover: 0.5,
             tabs: None,
             entry: None,
+            open_chain: false,
         };
         let moves = generate(&K, &setup(), &op(s), t, &geo).unwrap().moves;
         moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 0.0).count()
