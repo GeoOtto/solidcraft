@@ -5175,6 +5175,39 @@ fn a_column_through_a_boss_and_the_plate_under_it_is_one_run() {
     }
 }
 
+/// George, 2026-12-24: reading a casting as the stock was 7 s of a 12 s Flow finish. A column is
+/// read from its middle out: where the ball and the block really are, in a few looks each.
+#[test]
+fn a_solid_s_columns_are_read_right_in_a_few_looks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Dome(BoxSolid, AtomicUsize);
+    impl Obstacle for Dome {
+        fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            // The block with a ball of radius 300 on it for its top.
+            Ok(self.0.signed_distance(p)?.max((p - Vec3::new(75.0, 50.0, -250.0)).len() - 300.0))
+        }
+        fn bounds(&self) -> (Vec3, Vec3) {
+            (self.0.min, self.0.max)
+        }
+    }
+    let solid = Dome(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(150.0, 100.0, 60.0) }, AtomicUsize::new(0));
+    let frame = Rigid3::frame(Vec3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let s = DexelStock::from_solid(&solid, &frame, [-1.0, -1.0, -1.0], [151.0, 101.0, 61.0], 1.0, &|| false).unwrap().unwrap();
+    let (nx, ny) = s.dims();
+    for (i, j) in (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))) {
+        let ((x, y), col) = (s.center(i, j), s.column(i, j));
+        if !(x > 0.0 && x < 150.0 && y > 0.0 && y < 100.0) {
+            assert!(col.is_empty(), "({x}, {y}): {col:?}");
+            continue;
+        }
+        let top = (300.0_f64 * 300.0 - (x - 75.0) * (x - 75.0) - (y - 50.0) * (y - 50.0)).sqrt() - 250.0;
+        assert!(col.len() == 1 && col[0].0.abs() <= 0.02 && (col[0].1 - top).abs() <= 0.02, "({x}, {y}): {col:?}, not 0 to {top}");
+    }
+    let looks = solid.1.load(Ordering::Relaxed) as f64 / (nx * ny) as f64;
+    assert!(looks < 15.0, "{looks} looks a column");
+}
+
 /// The length of `picture`'s lines, and of the ones that stand upright.
 fn drawn_length(picture: &StockPicture) -> (f64, f64) {
     let len = |l: &[[f64; 3]; 2]| (0..3).map(|k| (l[1][k] - l[0][k]) * (l[1][k] - l[0][k])).sum::<f64>().sqrt();
