@@ -294,6 +294,9 @@ fn an_earlier_setups_zero_is_written_and_read_by_its_id() {
     assert_eq!(serde_json::from_str::<Vec<ZeroPick>>(&text).unwrap(), picks);
     assert!(picks.iter().all(|p| p.check().is_ok()));
     assert!(ZeroPick::Setup { setup: String::new() }.check().is_err());
+    // The pick inside an axes pick is checked too (Verify Vera on #633).
+    let inner = ZeroPick::Axes { axes: vec![SetupAxis::X], pick: Box::new(ZeroPick::Setup { setup: String::new() }) };
+    assert!(inner.check().is_err());
 }
 
 #[test]
