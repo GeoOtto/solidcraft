@@ -152,7 +152,30 @@ pub(crate) fn making_setup(app: &SolveApp, setup: &str) -> bool {
     app.session.doc.manufacture.setup(setup).is_some_and(|s| s.operations.iter().any(|o| making(app, &o.id)))
 }
 
+/// Whether any toolpath is being made now, a Generate's or the open form's.
+pub(crate) fn making_any(app: &SolveApp) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| w.generating.is_some() || w.live.generating())
+}
+
 impl Generating {
+    /// As while `operations` are being made, each `at` of the way, without making them; it ends
+    /// when the sender is dropped.
+    #[cfg(test)]
+    pub(crate) fn pretend(operations: &[&str], at: f64) -> (mpsc::Sender<GenerateDone>, Self) {
+        let (tx, done) = mpsc::channel();
+        let g = Generating {
+            params: Value::Null,
+            operations: operations.iter().map(|o| o.to_string()).collect(),
+            stop: Arc::default(),
+            each: Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect()),
+            started_as: vec![None; operations.len()],
+            looked_at: None,
+            at: Arc::new(Mutex::new(vec![Some(at); operations.len()])),
+            done,
+        };
+        (tx, g)
+    }
+
     /// Asks the worker to stop; it does between pieces of work, keeping what it finished.
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
