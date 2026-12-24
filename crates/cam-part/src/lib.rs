@@ -93,9 +93,18 @@ struct Member {
     seams: Option<whole::Seams>,
     lo: Vec3,
     hi: Vec3,
-    /// Whether a face of it could not be made into facets: the kernel's word on a point's side is
-    /// then held against a second one ([`sides`]).
-    doubtful: bool,
+    /// Set where a face of it could not be made into facets: the kernel's word on a point's side
+    /// is then held against a second one ([`sides`]).
+    doubtful: Option<Doubt>,
+}
+
+/// What goes with holding the kernel's word on a point's side against a second one.
+struct Doubt {
+    /// The sides told so far.
+    settled: sides::Settled,
+    /// The corners and edges looser than the body, within whose tolerance the kernel says a point
+    /// is on the part: a point there is asked for itself, never read off a cube.
+    loose: Vec<facets::Loose>,
 }
 
 /// The design's bodies (a part of one or more bodies, or a fixture) as one solid: their union.
@@ -356,7 +365,7 @@ impl PartSolid {
                 return Err(ObstacleError::Failed(format!("the body's tolerance {tolerance} is not a length")));
             }
             let seams = seams_of(&body, &mut bounds, tolerance);
-            members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi, doubtful: false });
+            members.push(Member { body, tolerance, faces, bounds, seams, lo: blo, hi: bhi, doubtful: None });
         }
         let copies_kept = copies_for(members.iter().map(|m| m.faces.len()).sum(), cores());
         Ok(PartSolid {
@@ -518,38 +527,94 @@ impl PartSolid {
     /// One body's signed distance at `p`: exact sign, a lower bound outside, a solve's depth
     /// (never shallower) inside.
     fn exact(&self, m: &Member, body: &Body, p: Vec3) -> Result<f64, ObstacleError> {
+        if m.doubtful.is_some() {
+            let told = self.sides_of(m, body, &[p])?;
+            let &(class, bound) = told.first().ok_or_else(|| ObstacleError::Failed("no side told".into()))?;
+            return self.located(m, body, p, class, bound);
+        }
         SIDES.fetch_add(1, Ordering::Relaxed);
         let class = body.classify_point(p).map_err(|e| failed("point classification", e))?;
-        let mut class = [class];
-        self.hold_sides(m, body, &[p], &mut class)?;
-        let [class] = class;
-        self.located(m, body, p, class)
+        self.located(m, body, p, class, None)
     }
 
-    /// The sides `classes` the kernel told `points` to be on, each held against a second and a
-    /// third ask on a body with a face that would not make facets ([`sides`]); nothing is asked
-    /// on another.
-    fn hold_sides(&self, m: &Member, body: &Body, points: &[Vec3], classes: &mut [PointClass]) -> Result<(), ObstacleError> {
-        if !m.doubtful {
-            return Ok(());
-        }
-        let steps: Vec<Option<f64>> = points
-            .iter()
-            .zip(classes.iter())
-            .map(|(&p, &c)| {
-                if c == PointClass::OnBoundary {
-                    return None;
-                }
-                // The faces' own surfaces say how near a face can be; a surface that runs on past
-                // its face can say next to nothing, and then the kernel's nearest point does.
-                let bound = self.outside(m, p).max(box_gap(p, m.lo, m.hi));
-                sides::step_in(bound, sides::FURTHEST, m.tolerance).or_else(|| {
-                    let near = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).ok()??;
-                    sides::step_in(near.distance, sides::FURTHEST_SOLVED, m.tolerance)
+    /// The side each of `points` lies on, and what [`PartSolid::beyond`] says of it where that was
+    /// worked out. On a body with a face that would not make facets a side is read off its cube
+    /// ([`sides::Cube`]) where there is room, and where not the kernel's word is held against a
+    /// second and a third ask.
+    fn sides_of(&self, m: &Member, body: &Body, points: &[Vec3]) -> Result<Vec<(PointClass, Option<f64>)>, ObstacleError> {
+        let Some(doubt) = &m.doubtful else {
+            SIDES.fetch_add(points.len() as u64, Ordering::Relaxed);
+            let classes = body.classify_points(points).map_err(|e| failed("point classification", e))?;
+            if classes.len() != points.len() {
+                return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), points.len())));
+            }
+            return Ok(classes.into_iter().map(|c| (c, None)).collect());
+        };
+        let bounds: Vec<f64> = points.iter().map(|&p| self.beyond(m, p)).collect();
+        let on_a_loose_line = |p: Vec3| doubt.loose.iter().any(|l| l.holds(p));
+        let cubes: Vec<Option<sides::Cube>> =
+            points.iter().zip(&bounds).map(|(&p, &room)| sides::Cube::about(p, room).filter(|_| !on_a_loose_line(p))).collect();
+        let mut told: Vec<Option<PointClass>> = self.by_cubes(doubt, body, &cubes)?;
+        let left: Vec<usize> = (0..points.len()).filter(|&i| told.get(i).is_some_and(Option::is_none)).collect();
+        if !left.is_empty() {
+            let at: Vec<Vec3> = left.iter().filter_map(|&i| points.get(i).copied()).collect();
+            SIDES.fetch_add(at.len() as u64, Ordering::Relaxed);
+            let mut classes = body.classify_points(&at).map_err(|e| failed("point classification", e))?;
+            if classes.len() != at.len() {
+                return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), at.len())));
+            }
+            let steps: Vec<Option<f64>> = left
+                .iter()
+                .zip(&at)
+                .zip(&classes)
+                .map(|((&i, p), &c)| {
+                    if c == PointClass::OnBoundary {
+                        return None;
+                    }
+                    // The faces' own surfaces say how near a face can be; a surface that runs on
+                    // past its face can say next to nothing, and then the kernel's nearest point does.
+                    sides::step_in(*bounds.get(i)?, sides::FURTHEST, m.tolerance).or_else(|| {
+                        let near = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).ok()??;
+                        sides::step_in(near.distance, sides::FURTHEST_SOLVED, m.tolerance)
+                    })
                 })
-            })
-            .collect();
-        hold(body, points, &steps, classes)
+                .collect();
+            hold(body, &at, &steps, &mut classes)?;
+            for (&i, c) in left.iter().zip(classes) {
+                if let Some(t) = told.get_mut(i) {
+                    *t = Some(c);
+                }
+            }
+        }
+        // A side is set for each by now; one that was not would be the part's own surface.
+        Ok(told.into_iter().zip(bounds).map(|(c, b)| (c.unwrap_or(PointClass::OnBoundary), Some(b))).collect())
+    }
+
+    /// The side of each of `cubes`' middles, those not asked before asked together.
+    fn by_cubes(&self, doubt: &Doubt, body: &Body, cubes: &[Option<sides::Cube>]) -> Result<Vec<Option<PointClass>>, ObstacleError> {
+        let mut all: Vec<sides::Cube> = cubes.iter().flatten().copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        let mut side: BTreeMap<sides::Cube, Option<PointClass>> = BTreeMap::new();
+        let mut ask = Vec::new();
+        for (&cube, known) in all.iter().zip(doubt.settled.known(&all)) {
+            match known {
+                Some(s) => {
+                    side.insert(cube, s);
+                }
+                None => ask.push(cube),
+            }
+        }
+        if !ask.is_empty() {
+            let at: Vec<Vec3> = ask.iter().map(|c| c.middle()).collect();
+            let steps: Vec<Option<f64>> = ask.iter().map(|c| Some(c.step())).collect();
+            let mut classes: Vec<PointClass> = sides_asked(body, &at)?.into_iter().map(|c| c.unwrap_or(PointClass::OnBoundary)).collect();
+            hold(body, &at, &steps, &mut classes)?;
+            let told: Vec<_> = ask.into_iter().zip(classes.into_iter().map(|c| (c != PointClass::OnBoundary).then_some(c))).collect();
+            doubt.settled.keep(told.iter().copied());
+            side.extend(told);
+        }
+        Ok(cubes.iter().map(|c| c.and_then(|c| side.get(&c).copied().flatten())).collect())
     }
 
     /// The bodies a call measures with: the members' own when no other call is using them, else
@@ -601,26 +666,21 @@ impl PartSolid {
                 continue;
             }
             let at: Vec<Vec3> = exact.iter().filter_map(|&i| points.get(i).copied()).collect();
-            SIDES.fetch_add(at.len() as u64, Ordering::Relaxed);
-            let mut classes = body.classify_points(&at).map_err(|e| failed("point classification", e))?;
-            if classes.len() != at.len() {
-                return Err(ObstacleError::Failed(format!("{} classes for {} points", classes.len(), at.len())));
-            }
-            self.hold_sides(m, body, &at, &mut classes)?;
+            let classes = self.sides_of(m, body, &at)?;
             // Inside points need the kernel's nearest point; asked together, one shape of the
             // faces and one set of the body's search objects serve them all.
-            let inside: Vec<[f64; 3]> = at.iter().zip(&classes).filter(|&(_, c)| *c == PointClass::Inside).map(|(p, _)| [p.x, p.y, p.z]).collect();
+            let inside: Vec<[f64; 3]> = at.iter().zip(&classes).filter(|&(_, c)| c.0 == PointClass::Inside).map(|(p, _)| [p.x, p.y, p.z]).collect();
             let mut nearest = if inside.is_empty() {
                 Vec::new()
             } else {
                 body.closest_to_points(&m.faces, &[], &inside).map_err(|e| failed("nearest point", e))?
             }
             .into_iter();
-            for ((&i, &p), class) in exact.iter().zip(&at).zip(classes) {
+            for ((&i, &p), (class, bound)) in exact.iter().zip(&at).zip(classes) {
                 let d = if class == PointClass::Inside {
                     inside_depth(p, nearest.next().flatten().map(|c| c.distance))?
                 } else {
-                    self.located(m, body, p, class)?
+                    self.located(m, body, p, class, bound)?
                 };
                 if let Some(b) = best.get_mut(i) {
                     *b = b.min(d);
@@ -630,16 +690,22 @@ impl PartSolid {
         Ok(best)
     }
 
-    /// The signed distance of `p` once the kernel has said where it lies.
-    fn located(&self, m: &Member, body: &Body, p: Vec3, class: PointClass) -> Result<f64, ObstacleError> {
+    /// The signed distance of `p` once the kernel has said where it lies, `bound` being
+    /// [`PartSolid::beyond`] there where it is known.
+    fn located(&self, m: &Member, body: &Body, p: Vec3, class: PointClass, bound: Option<f64>) -> Result<f64, ObstacleError> {
         if class == PointClass::OnBoundary {
             return Ok(0.0);
         }
         if class == PointClass::Outside {
-            return Ok(self.outside(m, p).max(box_gap(p, m.lo, m.hi)));
+            return Ok(bound.unwrap_or_else(|| self.beyond(m, p)));
         }
         let near = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))?;
         inside_depth(p, near.map(|c| c.distance))
+    }
+
+    /// The least any of the body's faces can be from `p`, by their surfaces and by its box.
+    fn beyond(&self, m: &Member, p: Vec3) -> f64 {
+        self.outside(m, p).max(box_gap(p, m.lo, m.hi))
     }
 
     /// A lower bound of the distance from `p` (outside) to the body's faces: the least over the
@@ -915,18 +981,21 @@ pub fn sides_turned() -> u64 {
 
 /// [`sides::held`] with the kernel's own answers for `body`.
 fn hold(body: &Body, points: &[Vec3], steps: &[Option<f64>], classes: &mut [PointClass]) -> Result<(), ObstacleError> {
-    let turned = sides::held(points, steps, classes, &mut |at: &[Vec3]| {
-        SIDES.fetch_add(at.len() as u64, Ordering::Relaxed);
-        let said = match body.classify_points(at) {
-            Ok(all) if all.len() == at.len() => all.into_iter().map(Some).collect(),
-            // One point the kernel cannot tell fails them all: then each is asked alone.
-            _ => at.iter().map(|&p| body.classify_point(p).ok()).collect(),
-        };
-        // A stop makes every ask fail, which is no answer to go on with.
-        if stopped() { Err(ObstacleError::Failed("stopped".into())) } else { Ok(said) }
-    })?;
+    let turned = sides::held(points, steps, classes, &mut |at: &[Vec3]| sides_asked(body, at))?;
     TURNED.fetch_add(turned as u64, Ordering::Relaxed);
     Ok(())
+}
+
+/// The side the kernel tells each of `at`; `None` for one it cannot tell.
+fn sides_asked(body: &Body, at: &[Vec3]) -> Result<Vec<Option<PointClass>>, ObstacleError> {
+    SIDES.fetch_add(at.len() as u64, Ordering::Relaxed);
+    let said = match body.classify_points(at) {
+        Ok(all) if all.len() == at.len() => all.into_iter().map(Some).collect(),
+        // One point the kernel cannot tell fails them all: then each is asked alone.
+        _ => at.iter().map(|&p| body.classify_point(p).ok()).collect(),
+    };
+    // A stop makes every ask fail, which is no answer to go on with.
+    if stopped() { Err(ObstacleError::Failed("stopped".into())) } else { Ok(said) }
 }
 
 /// Why the faces' own surfaces do not say that a body is clear of a whole tool

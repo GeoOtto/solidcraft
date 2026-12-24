@@ -8,9 +8,16 @@
 //! face be nearer than it was said to be, a wall cannot lie on both sides of the point, so one of
 //! them is still on its side and a right first answer stands. They move along Y and Z at once, to
 //! leave a gap that runs along either; a move along X stays on the line and tells nothing.
+//!
+//! A check asks at thousands of points close together, and each ask costs the kernel the whole
+//! body (SurfCAM row 39: 385,000 points, each asked twice, 11 minutes). So it is asked at the
+//! middle of a small cube instead ([`Cube`]), once for all the points that surely lie on that
+//! middle's side: those with no face nearer than twice the way to it.
 
 use solidcraft_kernel::PointClass;
 use solidcraft_math::Vec3;
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// Which way the second point is moved, and the third.
 const WAYS: [Vec3; 2] = [Vec3::new(0.0, 0.8, 0.6), Vec3::new(0.0, -0.8, -0.6)];
@@ -54,6 +61,86 @@ pub(crate) fn held<E>(
         }
     }
     Ok(open.len())
+}
+
+/// The smallest and the largest cube asked at its middle, its side as a power of two, mm: 1/4, in
+/// which a second ask still gets past a wrong line, to 8.
+const CUBES: (i32, i32) = (-2, 3);
+/// How far to move the second and third point off a cube's middle, as a share of its side: the
+/// middle has nothing nearer than .866 of a side, as it is no further than that from a point with
+/// nothing nearer than twice as far.
+const OFF_MIDDLE: f64 = 0.4;
+
+/// One cube of a fixed lattice: its side, 2 to the `level`, mm, and where it is in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Cube {
+    level: i32,
+    at: [i32; 3],
+}
+
+impl Cube {
+    /// The largest cube about `p` whose middle lies on `p`'s side, no face being nearer to `p`
+    /// than `room`: its middle is at most half of `room` away. `None` where even the smallest is
+    /// too large. It is the same cube for every point and in every order asked, so a check says
+    /// the same on any number of cores.
+    pub(crate) fn about(p: Vec3, room: f64) -> Option<Cube> {
+        let level = (CUBES.0..=CUBES.1).rev().find(|&l| side_of(l) * 3.0_f64.sqrt() <= room)?;
+        let at = [p.x, p.y, p.z].map(|x| (x / side_of(level)).floor());
+        // Past any part, and past what an i32 holds exactly.
+        if at.iter().any(|x| !(x.abs() < 1e9)) {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        Some(Cube { level, at: at.map(|x| x as i32) })
+    }
+
+    pub(crate) fn middle(self) -> Vec3 {
+        let [x, y, z] = self.at.map(|i| (f64::from(i) + 0.5) * side_of(self.level));
+        Vec3::new(x, y, z)
+    }
+
+    /// How far its middle's second and third ask are moved ([`held`]).
+    pub(crate) fn step(self) -> f64 {
+        (OFF_MIDDLE * side_of(self.level)).min(FURTHEST)
+    }
+}
+
+/// The side of a cube of `level`, mm.
+fn side_of(level: i32) -> f64 {
+    2.0_f64.powi(level)
+}
+
+/// How many cubes' sides are kept: some 40 bytes each. Past that they are asked again.
+const MOST_CUBES: usize = 2_000_000;
+
+/// The cubes asked so far and the side of each one's middle; `None` where the kernel could not
+/// tell it or put it on the boundary, and a point there is asked for itself.
+#[derive(Default)]
+pub(crate) struct Settled(Mutex<HashMap<Cube, Option<PointClass>>>);
+
+impl Settled {
+    /// What is kept of each of `cubes`; `None` of one not asked yet.
+    pub(crate) fn known(&self, cubes: &[Cube]) -> Vec<Option<Option<PointClass>>> {
+        match self.0.lock() {
+            Ok(kept) => cubes.iter().map(|c| kept.get(c).copied()).collect(),
+            Err(_) => vec![None; cubes.len()],
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    pub(crate) fn keep(&self, told: impl Iterator<Item = (Cube, Option<PointClass>)>) {
+        if let Ok(mut kept) = self.0.lock() {
+            for (cube, side) in told {
+                if kept.len() < MOST_CUBES {
+                    kept.insert(cube, side);
+                }
+            }
+        }
+    }
 }
 
 /// The other side; none for a point on the boundary.
@@ -107,6 +194,30 @@ mod tests {
         let off: Vec<Vec3> = on.iter().map(|p| *p + Vec3::new(0.0, -1.0, 4.0)).filter(|p| (p.length() - 10.0).abs() > 0.05).collect();
         let (got, turned, asked) = sides(&off, 3.0, -2.0);
         assert_eq!((got, turned, asked), (off.iter().map(truth).collect(), 0, off.len()));
+    }
+
+    #[test]
+    fn a_cubes_middle_and_its_second_asks_are_on_the_side_of_every_point_it_answers_for() {
+        // Any face is a point the room away or further, so nothing of the way to the middle or
+        // to its second and third point may reach that far.
+        let mut seen = std::collections::HashSet::new();
+        for k in 0..20_000_u32 {
+            let x = |a: f64| (f64::from(k) * a).sin() * 40.0;
+            let (p, room) = (Vec3::new(x(0.71), x(1.37), x(2.11)), 0.4 + f64::from(k % 400) * 0.05);
+            let Some(cube) = Cube::about(p, room) else {
+                assert!(room < 0.25 * 3.0_f64.sqrt(), "{room}");
+                continue;
+            };
+            seen.insert(cube.level);
+            let to = (cube.middle() - p).length();
+            assert!(to <= room / 2.0 + 1e-12, "{to} of {room}");
+            assert!(to + cube.step() < room, "{to} and {} of {room}", cube.step());
+            assert!(cube.step() >= FURTHEST_SOLVED, "past a wrong line");
+            // Another point of the cube with as much room asks the same one.
+            assert_eq!(Cube::about(cube.middle(), room), Some(cube));
+        }
+        assert_eq!(seen.len(), 6, "{seen:?}");
+        assert_eq!((Cube::about(Vec3::ZERO, f64::NAN), Cube::about(Vec3::new(1e300, 0.0, 0.0), 9.0)), (None, None));
     }
 
     #[test]
