@@ -2970,7 +2970,7 @@ pub(crate) fn asked_chamfer(
             None => 1.0,
         };
         let frame = Frame::of_operation(&setup.wcs, op)?;
-        let (g, _, _) = geometry(st, setup, &frame, strategy)?;
+        let (g, _, _) = geometry(st, setup, &frame, strategy, None)?;
         let top = match g.top {
             Some(z) => z,
             None => solidcraft_cam_toolpath::face::stock_top(&setup.stock, plane.as_ref()).map_err(|e| e.to_string())?,
