@@ -45,7 +45,7 @@ use solidcraft_cam_engrave::snap::{Guide, Held, Spots};
 use solidcraft_engine::cmd::manufacture_face_spots::{design_to_plane, face_spots};
 use solidcraft_engine::cmd::manufacture_finish_after::{After, FinishAfter, begin_finish_after};
 use solidcraft_engine::cmd::manufacture_plane::{FaceLevel, Plane, edge_is_level, face_level, is_flat_wall};
-use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, ToolFit, begin_picks_fit, bore_passes, floor_over, flute_passes, toolpaths_made};
+use solidcraft_engine::cmd::manufacture_toolpath::{BorePasses, PicksRead, begin_picks_fit, bore_passes, floor_over, flute_passes, toolpaths_made};
 use solidcraft_engine::doc::manufacture::MAX_BORE_PASSES;
 
 use solidcraft_cam_library::shop_defaults::ShopDefaults;
@@ -670,8 +670,9 @@ pub struct OperationForm {
     /// What clearing the picked holes takes, read again when the model or the form's values
     /// change ([`refresh_bore_count`]).
     pub(crate) bore_count: BoreCount,
-    /// How the tool goes with the picked walls ([`refresh_tool_fit`]).
-    pub(crate) tool_fit: PartRead<ToolFit>,
+    /// How the tool goes with the picked walls, and the tabs a contour round them starts with
+    /// ([`refresh_tool_fit`]).
+    pub(crate) tool_fit: PartRead<PicksRead>,
     /// What the toolpaths before and after this one do to its walls and floors
     /// ([`refresh_finish_after`]).
     pub(crate) finish_after: PartRead<FinishAfter>,
@@ -5035,7 +5036,7 @@ fn left_for(help: &str, after: Option<&After>) -> String {
 /// What the form says of a tool too big for the picks: first where it doesn't go in, in orange,
 /// then the stock it leaves in corners, which is everyday roughing.
 pub(crate) fn tool_fit_lines(doc: &Document, form: &OperationForm) -> Vec<(String, ui_kit::StatusTone)> {
-    let (Some(fit), Some(tool)) = (form.tool_fit.read, doc.manufacture.tool(&form.tool)) else { return Vec::new() };
+    let (Some(fit), Some(tool)) = (form.tool_fit.read.as_ref().map(|r| r.fit), doc.manufacture.tool(&form.tool)) else { return Vec::new() };
     let len = |mm: f64| length_input::shown(doc, mm);
     // The widest place is measured to .001 mm: shown to that, or to a ten-thousandth of an inch.
     let measured = |mm: f64| {

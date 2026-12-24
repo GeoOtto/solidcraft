@@ -815,11 +815,11 @@ fn a_tool_that_does_not_fit_the_picks_is_told_before_generate_and_by_it() {
     for (tool, fits) in [("T1", true), ("T2", false)] {
         let kind = json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)});
         let unsaved: OperationKind = serde_json::from_value(kind.clone()).unwrap();
-        let said = picks_fit(&s, &setup, None, tool, &unsaved).unwrap();
+        let said = picks_fit(&s, &setup, None, tool, &unsaved).unwrap().fit;
         assert_eq!((said.pockets, said.sharp, said.shut.is_none()), (1, if fits { 4 } else { 0 }, fits), "{tool}: {said:?}");
         assert!(said.shut.is_none_or(|(n, wide)| n == 1 && (wide - 20.0).abs() < 0.01), "{tool}: {said:?}");
         let op = add_op_with(&mut s, &setup, tool, kind);
-        assert_eq!(picks_fit(&s, &setup, Some(&op), tool, &unsaved), Some(said), "{tool}: the same once it is saved");
+        assert_eq!(picks_fit(&s, &setup, Some(&op), tool, &unsaved).map(|r| r.fit), Some(said), "{tool}: the same once it is saved");
         let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
         let refused = g["generated"][0]["findings"].to_string().contains("fits nowhere in the picked area");
         assert_eq!(refused, !fits, "{tool}: {g}");
@@ -835,8 +835,9 @@ fn a_whole_loop_is_told_a_tool_too_big_with_open_chain_on_too() {
     let hole = edge_where(&s, |p| p.z.abs() < 1e-6 && ((p.x - 38.0).hypot(p.y - 25.0) - 4.0).abs() < 1e-6);
     let round = level_edge_at(&s, 0.0, 0.0);
     let said = |edges: &[&String], side: &str, open: bool| {
-        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(25.4, 0.0), "side": side, "open_chain": open});
-        picks_fit(&s, &setup, None, "T1", &serde_json::from_value(kind).unwrap())
+        let kind =
+            json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(25.4, 0.0), "side": side, "open_chain": open});
+        picks_fit(&s, &setup, None, "T1", &serde_json::from_value(kind).unwrap()).map(|r| r.fit)
     };
     let closed = said(&[&hole], "inside", false).unwrap();
     assert!(closed.shut.is_some_and(|(n, wide)| n == 1 && (wide - 8.0).abs() < 0.01), "{closed:?}");
@@ -7111,4 +7112,43 @@ fn a_hole_a_step_file_drew_free_form_is_machined_as_the_round_hole_it_is() {
         let found = findings_of(&mut s, &op);
         assert!(found.iter().any(|(_, w)| w.contains(why)), "{why}: {found:?}");
     }
+}
+
+/// The tabs a 2D Contour starts with, before Generate: a 48 x 18 x 1 in plate gets one about every
+/// 6 in of its 132 in outline, 10% of its thickness tall, and the small opening in it gets 4.
+#[test]
+fn a_contours_first_tabs_follow_the_plate_and_the_picks() {
+    use solidcraft_doc::manufacture::model::{TabPlacement, Tabs};
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 48.0 * IN, "width": 18.0 * IN, "height": IN, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}),
+    );
+    run(
+        &mut s,
+        "solid.box",
+        json!({"length": 2.0 * IN, "width": 2.0 * IN, "height": 3.0 * IN, "corner": [5.0 * IN, 5.0 * IN, -IN], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = run(&mut s, "cam.setup.create", json!({"op_number": 10, "part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let edge_at = |x: f64, y: f64| edge_where(&s, |p| p.z.abs() < 1e-6 && (p.y - y).abs() < 1e-6 && p.x > x - 1e-6);
+    let (outside, opening) = (edge_at(0.0, 0.0), edge_at(5.0 * IN, 5.0 * IN));
+    let tabs = |edges: &[&String], side: &str| {
+        let kind = json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "passes": passes(IN, 0.0), "side": side});
+        picks_fit(&s, &setup, None, "T1", &serde_json::from_value(kind).unwrap()).and_then(|r| r.tabs)
+    };
+    let are = |t: Option<Tabs>, many: u32| {
+        let t = t.expect("the contour's tabs");
+        assert_eq!(t.placement, TabPlacement::Even { count: many }, "{t:?}");
+        assert!((t.height - 0.1 * IN).abs() < 1e-9 && (t.width - 0.25 * IN).abs() < 1e-9 && t.ramp, "{t:?}");
+    };
+    are(tabs(&[&outside], "outside"), 22);
+    are(tabs(&[&opening], "inside"), 4);
+    // Both picked: by the longest.
+    are(tabs(&[&opening, &outside], "outside"), 22);
+    assert_eq!(tabs(&[], "outside"), None);
+    let pocket = json!({"kind": "three_axis", "strategy": "adaptive2d", "faces": [opening], "passes": passes(IN, 0.0)});
+    assert!(picks_fit(&s, &setup, None, "T1", &serde_json::from_value(pocket).unwrap()).is_none_or(|r| r.tabs.is_none()));
 }
