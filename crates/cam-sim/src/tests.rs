@@ -749,11 +749,46 @@ fn a_spindle_hit_changes_no_stock_an_operation_or_a_setup_hands_on() {
     // Where the spindle's face stays over the top there is nothing to ask of it.
     let low = |z: f64| {
         let t = path(vec![rapid([-60.0, 0.0, 60.0]), rapid([-60.0, 0.0, z])]);
-        let low = spindle_comes_below(&hit.setups[0].start, &block.wcs, &t, &cutting, &SimOptions::default()).unwrap();
+        let low = {
+            let start = &hit.setups[0].start;
+            spindle_comes_below((&start.frame, start.dexels.bounds()), &block.wcs, &t, &cutting, &SimOptions::default()).unwrap()
+        };
         assert!(low.square);
         low.below
     };
     assert!(low(-20.0) && !low(-9.9));
+}
+
+#[test]
+fn a_spindle_beside_a_tool_in_from_the_side_is_only_low_where_it_comes_past_the_stock_s_side() {
+    // The tool lies along X, 40 long with its 10 high holder, into a block that ends at x = 0: the
+    // spindle's face is 40 out from the tip. Its rim is far below the block's top all the while.
+    let mut cutting = tool(ToolKind::FlatEndMill, 6.0, 0.0, 20.0, 30.0, 6.0);
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+    cutting.holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    let length = Cutter::from_tool(&cutting).unwrap().length();
+    let block = (Vec3::new(-50.0, -20.0, -20.0), Vec3::new(0.0, 20.0, 0.0));
+    let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 50.0, radius: 30.0 }], boxes: Vec::new() };
+    let into = |deep: f64| {
+        let m = |x: f64| Move {
+            role: solidcraft_cam_model::MoveRole::Auto,
+            kind: MoveKind::Linear,
+            to: [x, 0.0, -10.0],
+            axis: [1.0, 0.0, 0.0],
+            feed: 500.0,
+        };
+        let t = path(vec![m(60.0), m(-deep)]);
+        let head = crate::head::Head::over(&cutting, &shape, &t, &t).unwrap();
+        let (spans, _) = crate::motion::spans_through(&t, None, 0.01).unwrap();
+        let low = spans.iter().any(|s| head.reaches(s, block));
+        // And the check itself agrees: nothing is found where it says nothing can be.
+        let mut stock = DexelStock::boxed([block.0.x, block.0.y, block.0.z], [block.1.x, block.1.y, block.1.z], 0.5).unwrap();
+        let r = crate::sim::simulate_asked(&t, &cutting, &mut stock, &SimOptions::default(), crate::sim::Erosion::default(), None, None, Some(&head));
+        let hit = r.unwrap().events.iter().any(|e| matches!(e.kind, EventKind::StockCollision { part: ToolPart::Spindle }));
+        assert!(low || !hit);
+        (low, hit)
+    };
+    assert_eq!((into(length - 1.0), into(length + 2.0)), ((false, false), (true, true)));
 }
 
 // ---- The part and fixtures ----

@@ -59,7 +59,7 @@ impl SpindleShape {
 /// Whether a spindle can meet the stock on a toolpath ([`crate::spindle_comes_below`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SpindleLow {
-    /// Its face comes below the stock's top.
+    /// Along the tool's axis, its face comes below the highest of the stock.
     pub below: bool,
     /// The tool stands straight up or down in the stock all along, so the head is checked as the
     /// box it is, not only as the round that fits inside.
@@ -174,6 +174,8 @@ pub(crate) struct Head {
     /// As it stands, over a tool straight up or down; `None` where which way it is turned isn't
     /// known.
     blocks: Option<Vec<Block>>,
+    /// How far over the tool's tip the lowest of it is.
+    face: f64,
 }
 
 /// Straight up (1) or down (-1) in the stock all along.
@@ -212,7 +214,8 @@ impl Head {
             let ring = |r: &SpindleRing| Block { from: face + r.from, to: face + r.to, outline: Outline::Round(r.radius) };
             shape.rings.iter().map(ring).chain(shape.boxes.iter().map(square)).collect()
         });
-        Ok(Head { round, blocks })
+        let first = shape.rings.iter().map(|r| r.from).chain(shape.boxes.iter().map(|b| b.from)).fold(f64::INFINITY, f64::min);
+        Ok(Head { round, blocks, face: face + first })
     }
 
     /// Its pieces along `span`, or `None` where only [`Head::round`] can be asked.
@@ -223,14 +226,15 @@ impl Head {
         Some(self.blocks.as_ref()?.iter().map(along).collect())
     }
 
-    /// Whether it may come down to a stock that stands from `bottom` to `top` on `span`.
-    pub(crate) fn reaches(&self, span: &Span, (bottom, top): (f64, f64)) -> bool {
-        match self.sweeps(span) {
-            Some(s) => s.iter().any(|s| s.lowest() < if s.up > 0.0 { top } else { -bottom }),
-            None if span.fixed_axis() => {
-                [span.from, span.to].into_iter().filter_map(|tip| self.round.lowest_z(tip, span.axis_from, |_| true)).any(|z| z < top)
-            }
-            None => true,
+    /// Whether it may come down to a stock within the box `lo` to `hi` on `span`: whether, along the
+    /// tool's axis, its face comes below the box's farthest corner. (The lowest Z of a tool in from
+    /// the side is under the stock's top however far out its spindle stays.)
+    pub(crate) fn reaches(&self, span: &Span, (lo, hi): (Vec3, Vec3)) -> bool {
+        if !span.fixed_axis() {
+            return true;
         }
+        let a = span.axis_from;
+        let far = (lo.x * a.x).max(hi.x * a.x) + (lo.y * a.y).max(hi.y * a.y) + (lo.z * a.z).max(hi.z * a.z);
+        span.from.dot(a).min(span.to.dot(a)) + self.face < far
     }
 }

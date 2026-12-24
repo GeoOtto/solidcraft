@@ -377,8 +377,8 @@ pub(crate) fn simulate_asked(
         })
         .collect();
     // The spindle is wide and high: left out whole where it never comes down to the stock's top.
-    let stands = spindle.and_then(|_| stock.stands()).unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
-    let spindle = spindle.filter(|h| spans.iter().any(|s| h.reaches(s, stands)));
+    let stands = spindle.and_then(|_| stock.bounds());
+    let spindle = spindle.zip(stands).filter(|(h, stands)| spans.iter().any(|s| h.reaches(s, *stands)));
     // Each strip of the stock follows the whole toolpath over its own columns, the strips on
     // every core at once (`DexelStock::in_strips`): what a cut leaves in a column depends on that
     // column alone, and a pose's overlap is the deepest of its columns' and so of the strips'.
@@ -416,7 +416,7 @@ pub(crate) fn simulate_asked(
                 removed += strip.cut_span(c, span);
             }
             // The spindle reaches further out than the tool: it is asked of every strip.
-            if let Some(head) = spindle.filter(|h| h.reaches(span, stands)) {
+            if let Some((head, _)) = spindle.filter(|(h, stands)| h.reaches(span, *stands)) {
                 // A move is said once, at its deepest: only what goes deeper yet is of interest.
                 let key = (span.move_index, span.rapid, SPINDLE);
                 let deeper = found.get(&key).map_or(0.0, |h| h.depth);

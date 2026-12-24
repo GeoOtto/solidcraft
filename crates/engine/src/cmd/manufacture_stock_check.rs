@@ -430,9 +430,13 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
     let mut turned: Vec<String> = Vec::new();
     let low: Vec<String> = match (made.last(), done) {
         (Some((_, ops)), Some(d)) => {
-            let below = |t: &Toolpath, tool: &Tool| cam_sim::spindle_comes_below(&d.end, &setup.wcs, t, tool, &cam_sim::SimOptions::default());
+            let below = |t: &Toolpath, tool: &Tool| {
+                cam_sim::spindle_comes_below((&d.end.frame, d.first), &setup.wcs, t, tool, &cam_sim::SimOptions::default())
+            };
             let mut low = Vec::new();
-            for (t, tool, op) in ops {
+            // (With no holder on the tool how low it comes isn't known, so that isn't said of it.)
+            let plain = no_spindle(m, setup).is_some();
+            for (t, tool, op) in ops.iter().filter(|(_, tool, _)| !(plain && no_holder(tool))) {
                 let at = below(t, tool).unwrap_or_default();
                 if at.below {
                     low.push(name_of(setup, op));
@@ -566,10 +570,26 @@ pub(crate) fn no_holder(tool: &Tool) -> bool {
     tool.holder.as_ref().is_none_or(|h| h.segments.is_empty())
 }
 
+/// Why `setup` has no spindle to check: no machine is picked, or none has said what shape its
+/// spindle is. A plain note where it could matter, not a problem on every setup of that machine.
+pub(crate) fn no_spindle(m: &Manufacture, setup: &Setup) -> Option<String> {
+    let Some(machine) = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id)) else {
+        return Some("no machine is picked, so the machine's spindle is not checked".into());
+    };
+    let none = solidcraft_cam_kinematics::spindle_bodies(machine).is_empty();
+    none.then(|| format!("the {} has no spindle shape, so its spindle is not checked", machine.name))
+}
+
 /// Says where the machine's spindle was not checked against the stock, and what its size rests on:
 /// nothing where it stays over the stock (`low` names the toolpaths in which it does not, `turned`
 /// those of them on a tilted tool). Whether that size is a guess.
 fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String], out: &mut StockCheck) -> bool {
+    if let Some(why) = no_spindle(m, setup) {
+        if !low.is_empty() {
+            out.notes.push(format!("{why}, and it comes lower than the top of the stock in {}", low.join(", ")));
+        }
+        return false;
+    }
     let machine = setup.machine.as_deref().and_then(|id| m.machines.iter().find(|x| x.id == id));
     let fixtures = !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty();
     // A fixture may stand higher than the stock: a machine picked whose spindle can't be checked
@@ -580,13 +600,7 @@ fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String
     if low.is_empty() {
         return false;
     }
-    let Some(machine) = machine else {
-        out.notes.push(format!(
-            "no machine is picked, so the machine's spindle is not checked, and it comes lower than the top of the stock in {}",
-            low.join(", ")
-        ));
-        return false;
-    };
+    let Some(machine) = machine else { return false };
     match spindle_of(machine) {
         Err(why) => {
             out.unchecked.push(format!("{why}, so it is not checked against the stock, and it comes lower than its top in {}", low.join(", ")));
@@ -598,9 +612,9 @@ fn spindle_said(m: &Manufacture, setup: &Setup, low: &[String], turned: &[String
             }
             if !shape.boxes.is_empty() && !turned.is_empty() {
                 out.unchecked.push(format!(
-                    "the tool is tilted in {}, so of the {}'s head only the round that fits inside it is checked against the stock, not its corners",
-                    turned.join(", "),
-                    machine.name
+                    "which way the {}'s head stands over the stock isn't known in {}, so only the round that fits inside it is checked there, not its corners",
+                    machine.name,
+                    turned.join(", ")
                 ));
             }
             out.notes.push(format!("the {}'s coolant nozzles, and anything else hung beside its spindle, are not checked", machine.name));

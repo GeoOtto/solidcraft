@@ -104,12 +104,15 @@ impl Cut {
         }
         let top = self.stock.top();
         if let Some(head) = &op.head
-            && let Some(stands) = self.stock.stands()
+            && let Some(stands) = self.stock.bounds()
         {
             let spans: Vec<Span> = spans.iter().filter(|s| head.reaches(s, stands)).map(|s| Span { rapid: false, ..*s }).collect();
-            let before = (self.untouched.is_none() && !spans.is_empty()).then(|| self.stock.clone());
-            if self.stock.cut_by_head(head, &spans) > STRUCK && before.is_some() {
-                self.untouched = before;
+            // (Looked at first: a copy of the whole stock for each batch would slow the slider.)
+            if !spans.is_empty() && self.stock.may_meet_head(head, &spans) {
+                let before = self.untouched.is_none().then(|| self.stock.clone());
+                if self.stock.cut_by_head(head, &spans) > STRUCK && before.is_some() {
+                    self.untouched = before;
+                }
             }
         }
         for (struck, rapid) in op.struck.iter().zip([false, true]) {
@@ -119,7 +122,7 @@ impl Cut {
                 !s.fixed_axis() || [s.from, s.to].into_iter().filter_map(|tip| struck.lowest_z(tip, s.axis_from, |_| true)).any(|z| z < top)
             };
             let spans: Vec<Span> = spans.iter().filter(|s| s.rapid == rapid).filter(low).map(|s| Span { rapid: false, ..*s }).collect();
-            if spans.is_empty() {
+            if spans.is_empty() || !self.stock.may_meet(struck, &spans) {
                 continue;
             }
             let before = self.untouched.is_none().then(|| self.stock.clone());

@@ -365,6 +365,9 @@ pub struct OperationEnd {
 pub struct SetupEnd {
     pub setup: String,
     pub end: InProcessStock,
+    /// The box its first stock was in (least and greatest corner), in `end`'s frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<(Vec3, Vec3)>,
     pub operations: Vec<OperationEnd>,
 }
 
@@ -1111,18 +1114,24 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
 }
 
 /// Whether the face of a spindle holding `tool` (the top of its holder, or of the tool without one)
-/// comes below the top of `stock` anywhere on `toolpath`: only then can a machine's spindle meet it.
-/// On a tilted tool the face is taken 100 mm out from its middle, and which way a square head is
-/// turned over it isn't known ([`SpindleLow::square`]).
+/// comes below the highest of a stock within the box `first` ([`SetupEnd::first`]) of `frame`, along
+/// the tool's axis, anywhere on `toolpath`: only then can a machine's spindle meet it. Which way a
+/// square head is turned over a tilted tool isn't known ([`SpindleLow::square`]).
 ///
 /// # Errors
 /// A tool that is not simulated, or a toolpath whose frame or options cannot be followed.
-pub fn spindle_comes_below(stock: &InProcessStock, wcs: &Wcs, toolpath: &Toolpath, tool: &Tool, options: &SimOptions) -> Result<SpindleLow, SimError> {
+pub fn spindle_comes_below(
+    (frame, first): (&Rigid3, Option<(Vec3, Vec3)>),
+    wcs: &Wcs,
+    toolpath: &Toolpath,
+    tool: &Tool,
+    options: &SimOptions,
+) -> Result<SpindleLow, SimError> {
     let shape = SpindleShape { rings: vec![SpindleRing { from: 0.0, to: 1.0, radius: 100.0 }], boxes: Vec::new() };
-    let placed = into_stock(toolpath, wcs, &stock.frame)?;
+    let placed = into_stock(toolpath, wcs, frame)?;
     let head = Head::over(tool, &shape, toolpath, &placed)?;
     let (spans, _) = spans_through(&placed, options.start, options.chord_tol)?;
-    let Some(stands) = stock.dexels.stands() else { return Ok(SpindleLow { below: false, square: true }) };
+    let Some(stands) = first else { return Ok(SpindleLow { below: false, square: true }) };
     Ok(SpindleLow { below: spans.iter().any(|s| head.reaches(s, stands)), square: spans.iter().all(|s| head.sweeps(s).is_some()) })
 }
 
@@ -1306,7 +1315,7 @@ fn run_core(
                 if let Some(k) = kept.as_mut() {
                     k.push((start.clone(), Vec::new()));
                 }
-                ends.setups.push(SetupEnd { setup: s.setup.id.clone(), end: start.clone(), operations: Vec::new() });
+                ends.setups.push(SetupEnd { setup: s.setup.id.clone(), first: start.dexels.bounds(), end: start.clone(), operations: Vec::new() });
                 (start, 0)
             }
         };

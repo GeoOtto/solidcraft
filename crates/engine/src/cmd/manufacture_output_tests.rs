@@ -1461,20 +1461,27 @@ fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checke
     put_setup(&mut s, &su);
     // 20 mm off the stock's side, down to 25 mm under the spindle's reach.
     let down = path_of(&op, "em10", vec![mv(MoveKind::Rapid, [70.0, 15.0, 60.0], 0.0), mv(MoveKind::Linear, [70.0, 15.0, -45.0], 300.0)]);
+    // With no holder on the tool how low a spindle would come isn't known, so nothing is said of it.
     let found = stock_of(&s, &su, vec![down.clone()]);
-    assert!(holding(&found).is_empty(), "{found:?}");
+    assert!(holding(&found).is_empty() && !found.notes.iter().chain(&found.unchecked).any(|n| n.contains("spindle")), "{found:?}");
+    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
+    let holder = Holder { description: "h".into(), product_id: None, segments };
+    let hold = |s: &mut Session, h: Option<Holder>| std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].holder = h;
+    hold(&mut s, Some(holder.clone()));
+    let found = stock_of(&s, &su, vec![down.clone()]);
+    assert!(holding(&found).is_empty() && found.unchecked.is_empty(), "{found:?}");
     assert!(found.notes.iter().any(|n| n.contains("no machine is picked") && n.contains("spindle")), "{found:?}");
     // Where the spindle stays over the stock there is nothing to say.
     let above = stock_of(&s, &su, vec![hand_path(&op)]);
     assert!(!above.notes.iter().chain(&above.unchecked).any(|n| n.contains("spindle")), "{above:?}");
     su.machine = Some(s.doc.manufacture.machines[0].id.clone());
     put_setup(&mut s, &su);
-    // With no holder on the tool how low the spindle comes isn't known: said, not measured.
+    // With a machine, a tool with no holder may be in the stock: said, not measured.
+    hold(&mut s, None);
     let found = stock_of(&s, &su, vec![down.clone()]);
     assert!(holding(&found).is_empty() && found.unchecked.iter().any(|w| w.contains("no holder") && w.contains("spindle")), "{found:?}");
     // On a holder 10 mm high it comes 15 mm into the stock.
-    let segments = vec![HolderSegment { height: 10.0, lower_diameter: 20.0, upper_diameter: 20.0 }];
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0].holder = Some(Holder { description: "h".into(), product_id: None, segments });
+    hold(&mut s, Some(holder));
     let found = stock_of(&s, &su, vec![down.clone()]);
     let hits = holding(&found);
     assert_eq!(hits.len(), 1, "{found:?}");
@@ -1488,10 +1495,13 @@ fn the_machines_spindle_in_the_stock_is_red_and_no_machine_says_it_is_not_checke
     put_setup(&mut s, &su);
     let found = stock_of(&s, &su, vec![down.clone()]);
     assert!(found.notes.iter().any(|n| n.contains("is a guess")) && holding(&found)[0].message.contains("is a guess"), "{found:?}");
-    // A machine whose spindle has no shape: said in red.
+    // A machine whose spindle has no shape: a plain note where it matters, and nothing where it doesn't.
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines[0].models.clear();
     let found = stock_of(&s, &su, vec![down]);
-    assert!(holding(&found).is_empty() && found.unchecked.iter().any(|w| w.contains("spindle")), "{found:?}");
+    assert!(holding(&found).is_empty() && found.unchecked.is_empty(), "{found:?}");
+    assert!(found.notes.iter().any(|w| w.contains("has no spindle shape")), "{found:?}");
+    let above = stock_of(&s, &su, vec![hand_path(&op)]);
+    assert!(!above.notes.iter().chain(&above.unchecked).any(|n| n.contains("spindle")), "{above:?}");
 }
 
 #[test]

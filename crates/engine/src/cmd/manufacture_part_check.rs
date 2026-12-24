@@ -58,6 +58,9 @@ pub struct PartCheck {
     /// their holder, shank, rapids and fixtures were. Said as a plain note, not in red: George
     /// (2026-12-10) "We don't have to gouge check if we never gouge".
     pub made_against_part: Vec<String>,
+    /// Operations on a setup with no spindle to check ([`super::manufacture_stock_check::no_spindle`])
+    /// where one could reach a fixture: a fixture stands higher than its face comes, near the tool.
+    pub spindle_low: Vec<String>,
     /// Part bodies whose corners or edges are looser than the check can see, one for each body,
     /// whatever the number of operations.
     pub loose: Vec<LooseCorners>,
@@ -520,6 +523,7 @@ fn check_inner(
         .and_then(|id| s.doc.manufacture.machines.iter().find(|m| m.id == id))
         .and_then(|m| super::manufacture_stock_check::spindle_of(m).ok())
         .map(|(shape, _)| shape);
+    let no_spindle = super::manufacture_stock_check::no_spindle(&s.doc.manufacture, su).is_some();
     for (k, (op_id, t)) in toolpaths.iter().enumerate() {
         started(k);
         if cancel() {
@@ -558,6 +562,7 @@ fn check_inner(
                 bodies: shapes.clone(),
                 base: base.clone(),
                 spindle: spindle.clone(),
+                no_spindle,
             })
         });
         if let Some(found) = key.as_ref().and_then(kept_check) {
@@ -726,45 +731,49 @@ fn check_inner(
                 }
             }
         }
+        // A move the tool itself hits a fixture on is already said.
+        let mut said: std::collections::BTreeSet<usize> =
+            mine.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).map(|h| h.move_index).collect();
+        if let Ok(r) = &answer {
+            said.extend(r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. })).map(|e| e.move_index));
+        }
+        // What the tool under `rings` runs into, and why some of it wasn't looked at.
+        let under = |rings: &[solidcraft_cam_sim::SpindleRing]| {
+            let over = super::manufacture_stock_check::with_spindle(tool, rings);
+            let mut found: Vec<(usize, f64, bool, [f64; 3])> = Vec::new();
+            let mut failed: Vec<String> = Vec::new();
+            let many = || "too many hits to look at them all".to_string();
+            if !su.workholding.is_empty() {
+                match super::manufacture_toolpath::library_fixture_hits(s, su, op, &over, t, cancel) {
+                    Ok((hits, more, _)) => {
+                        found.extend(hits.into_iter().map(|h| (h.move_index, h.depth, false, h.at)));
+                        failed.extend(more.then(many));
+                    }
+                    Err(e) => failed.push(e),
+                }
+            }
+            if held.is_some() {
+                match check_part_on_cores(t, &over, None, held, &options, cancel) {
+                    Ok(r) => {
+                        let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));
+                        found.extend(hits.map(|e| (e.move_index, e.depth, e.went_in, e.at)));
+                        failed.extend(r.truncated.then(many));
+                    }
+                    Err(e) => failed.push(e.to_string()),
+                }
+            }
+            found.retain(|(m, ..)| !said.contains(m));
+            (found, failed)
+        };
+        if no_spindle && !super::manufacture_stock_check::no_holder(tool) && !cancel() {
+            let (found, _) = under(&[NEAR_THE_TOOL]);
+            mine.spindle_low = (!found.is_empty()).then(|| op_id.clone());
+        }
         if let Some(shape) = spindle.as_ref().filter(|_| !cancel()) {
             let began = web_time::Instant::now();
-            // A move the tool itself hits a fixture on is already said.
-            let mut said: std::collections::BTreeSet<usize> =
-                mine.hits.iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).map(|h| h.move_index).collect();
-            if let Ok(r) = &answer {
-                said.extend(r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. })).map(|e| e.move_index));
-            }
-            // What the tool under `rings` runs into, and why some of it wasn't looked at.
-            let look = |rings: &[solidcraft_cam_sim::SpindleRing]| {
-                let over = super::manufacture_stock_check::with_spindle(tool, rings);
-                let mut found: Vec<(usize, f64, bool, [f64; 3])> = Vec::new();
-                let mut failed: Vec<String> = Vec::new();
-                let many = || "too many hits to look at them all".to_string();
-                if !su.workholding.is_empty() {
-                    match super::manufacture_toolpath::library_fixture_hits(s, su, op, &over, t, cancel) {
-                        Ok((hits, more, _)) => {
-                            found.extend(hits.into_iter().map(|h| (h.move_index, h.depth, false, h.at)));
-                            failed.extend(more.then(many));
-                        }
-                        Err(e) => failed.push(e),
-                    }
-                }
-                if held.is_some() {
-                    match check_part_on_cores(t, &over, None, held, &options, cancel) {
-                        Ok(r) => {
-                            let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));
-                            found.extend(hits.map(|e| (e.move_index, e.depth, e.went_in, e.at)));
-                            failed.extend(r.truncated.then(many));
-                        }
-                        Err(e) => failed.push(e.to_string()),
-                    }
-                }
-                found.retain(|(m, ..)| !said.contains(m));
-                (found, failed)
-            };
             // Clear as wide as the head's corners it is clear however the head is turned; else what
             // the round inside it meets is a hit, and what only a corner may is not known.
-            let (mut found, mut failed) = look(&shape.around());
+            let (mut found, mut failed) = under(&shape.around());
             if super::manufacture_stock_check::no_holder(tool) {
                 // Without one the spindle was taken to start at the tool's stick-out, lower than it
                 // can be: clear there it is clear, and else how low it comes isn't known.
@@ -773,7 +782,7 @@ fn check_inner(
                     found.clear();
                 }
             } else if !found.is_empty() && !shape.boxes.is_empty() {
-                let (sure, more) = look(&shape.round());
+                let (sure, more) = under(&shape.round());
                 let maybe: std::collections::BTreeSet<usize> = found.iter().map(|f| f.0).filter(|m| sure.iter().all(|s| s.0 != *m)).collect();
                 if let Some(first) = maybe.first() {
                     let n = maybe.len();
@@ -864,6 +873,10 @@ fn check_inner(
     Ok(out)
 }
 
+/// How near the tool a fixture standing higher than the spindle's face is said to be in the way of a
+/// spindle nobody has given the size of: 6 in out, about as far as the front of a Haas's head.
+const NEAR_THE_TOOL: solidcraft_cam_sim::SpindleRing = solidcraft_cam_sim::SpindleRing { from: 0.0, to: 500.0, radius: 152.4 };
+
 /// How often a part check still going says so in the log, seconds.
 const STILL_CHECKING: f64 = 30.0;
 
@@ -917,6 +930,7 @@ struct OpFound {
     unchecked: Vec<(String, String)>,
     partly: Vec<(String, String)>,
     made_against_part: Option<String>,
+    spindle_low: Option<String>,
     on_exact_faces: Vec<String>,
 }
 
@@ -926,6 +940,7 @@ impl OpFound {
         out.unchecked.extend(self.unchecked);
         out.partly.extend(self.partly);
         out.made_against_part.extend(self.made_against_part);
+        out.spindle_low.extend(self.spindle_low);
         for body in self.on_exact_faces {
             if !out.on_exact_faces.contains(&body) {
                 out.on_exact_faces.push(body);
@@ -952,6 +967,8 @@ struct CheckKey {
     base: PartCheckOptions,
     /// The machine's spindle.
     spindle: Option<solidcraft_cam_sim::SpindleShape>,
+    /// There is none to check.
+    no_spindle: bool,
 }
 
 impl CheckKey {
@@ -964,6 +981,7 @@ impl CheckKey {
             && self.tool == other.tool
             && self.base == other.base
             && self.spindle == other.spindle
+            && self.no_spindle == other.no_spindle
             && self.bodies.len() == other.bodies.len()
             && self.bodies.iter().zip(&other.bodies).all(|((a, was), (b, is))| a == b && is.same_shape(was))
             && (Arc::ptr_eq(&self.toolpath, &other.toolpath) || *self.toolpath == *other.toolpath)

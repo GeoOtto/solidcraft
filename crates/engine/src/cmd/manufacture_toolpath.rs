@@ -4805,6 +4805,13 @@ impl KeptStock {
         self.runs.iter().map(Vec::len).sum()
     }
 
+    /// Whether it was made as `now` asks, its own setups' spindles alone compared: a chain gone on
+    /// from it has those of the setups after it too.
+    fn same_options(&self, now: &ProcessOptions) -> bool {
+        let rest = |o: &ProcessOptions| ProcessOptions { spindles: Default::default(), ..o.clone() };
+        rest(&self.options) == rest(now) && self.ends.setups.iter().all(|e| self.options.spindles.get(&e.setup) == now.spindles.get(&e.setup))
+    }
+
     /// Whether it is the start of a job of `setups`, `shapes` and `runs`, exactly: its setups
     /// the first of them, each whole and the same; its stock bodies the first of them, the same
     /// shapes; every operation it simulated the same (id, tool, toolpath), all of each setup's
@@ -5070,7 +5077,7 @@ pub(crate) fn kept_process(
         let (i, _) = kept
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.session == s.uid && e.options == options && e.starts(setups, shapes, runs))
+            .filter(|(_, e)| e.session == s.uid && e.same_options(&options) && e.starts(setups, shapes, runs))
             .max_by_key(|(_, e)| e.ran())?;
         // Used now, so the last to be let go.
         let e = kept.remove(i);

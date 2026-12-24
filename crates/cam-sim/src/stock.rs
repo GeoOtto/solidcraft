@@ -548,10 +548,21 @@ impl DexelStock {
         taken.into_iter().sum::<f64>() * cell * cell + rest
     }
 
-    /// The heights its material stands between, or `None` when there is none.
-    pub(crate) fn stands(&self) -> Option<(f64, f64)> {
-        let ends = self.columns.iter().filter_map(|c| Some((c.first()?.0, c.last()?.1)));
-        ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    /// Whether `cutter`, whole, may take any material on `spans`: `false` where it surely takes none.
+    pub(crate) fn may_meet(&mut self, cutter: &Cutter, spans: &[Span]) -> bool {
+        if spans.iter().any(|s| !s.fixed_axis()) {
+            return true;
+        }
+        let met = self.in_strips(|strip| spans.iter().any(|s| !strip.clear_swept(cutter, s.from, s.to, s.axis_from, |_| true)));
+        met.into_iter().any(|m| m)
+    }
+
+    /// [`DexelStock::may_meet`] for the machine's head.
+    pub(crate) fn may_meet_head(&mut self, head: &Head, spans: &[Span]) -> bool {
+        let (known, turned): (Vec<Span>, Vec<Span>) = spans.iter().partition(|s| head.sweeps(s).is_some());
+        let sweeps: Vec<BlockSweep<'_>> = known.iter().filter_map(|s| head.sweeps(s)).flatten().collect();
+        let met = self.in_strips(|strip| sweeps.iter().any(|s| strip.met_by(s, 0.0).is_some()));
+        met.into_iter().any(|m| m) || (!turned.is_empty() && self.may_meet(&head.round, &turned))
     }
 
     /// Cuts the flutes at one pose out of the stock; returns the volume removed, mm³.

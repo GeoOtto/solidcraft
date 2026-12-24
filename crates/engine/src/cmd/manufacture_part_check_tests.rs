@@ -239,11 +239,18 @@ fn the_machines_spindle_in_a_fixture_is_said_as_the_spindle() {
         check.hits.into_iter().filter(|h| matches!(h.kind, EventKind::FixtureCollision { .. })).collect::<Vec<_>>()
     };
     assert!(on_fixture(&s).is_empty(), "with no machine there is no spindle, and the tool is clear");
+    // But the clamp stands higher than a spindle would come: said once, and not where it stays over it.
+    let none_said = |s: &crate::Session, z: f64| {
+        let moves = [80.0, z, 80.0].map(|z| mv(MoveKind::Rapid, [-60.0, 20.0, z])).to_vec();
+        coarse(s, &setup, &[(op.clone(), Arc::new(Toolpath { moves, ..(*t).clone() }))], &never).spindle_low
+    };
+    assert_eq!((none_said(&s, low), none_said(&s, low + 11.0)), (vec![op.clone()], Vec::new()));
     let vf2 = solidcraft_cam_kinematics::vf_2ss();
     let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
     m.setups[0].machine = Some(vf2.id.clone());
     m.machines.push(vf2);
     let hits = on_fixture(&s);
+    assert!(none_said(&s, low).is_empty());
     assert!(hits.iter().any(|h| h.move_index == 1), "{hits:?}");
     assert!(hits.iter().all(|h| h.kind == EventKind::FixtureCollision { part: ToolPart::Spindle } && h.depth > 1.0), "{hits:?}");
     // A square head, 30 out each way (sizes made up), 25 mm off the clamp's side: it runs over it. 40
