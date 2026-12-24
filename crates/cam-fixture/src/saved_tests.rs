@@ -2,8 +2,8 @@
 
 use super::*;
 
-const FX42: &str = "https://millmold.adionsystems.com/procnc/fixtures/42";
-const FX30: &str = "https://millmold.adionsystems.com/procnc/fixtures/30";
+const FX42: &str = "https://erp.example.com/procnc/fixtures/42";
+const FX30: &str = "https://erp.example.com/procnc/fixtures/30";
 
 fn def(proshop: Option<&str>) -> FixtureDef {
     let mut d = crate::tests::plate();
@@ -43,12 +43,12 @@ fn a_given_link_wins_then_the_replaced_entrys_then_the_one_it_came_from() {
     // Nothing anywhere: no link, which the caller says.
     assert_eq!(proshop_for_save(None, Some(&def(None)), None), kept(None));
     // A bad link given is refused, never kept.
-    assert!(proshop_for_save(Some("http://millmold.adionsystems.com/procnc/fixtures/42"), None, None).is_err());
+    assert!(proshop_for_save(Some("http://erp.example.com/procnc/fixtures/42"), None, None).is_err());
 }
 
 #[test]
 fn a_stored_link_passed_over_is_named() {
-    let bad = FixtureDef { name: "FX 30".into(), ..def(Some("http://millmold.adionsystems.com/procnc/fixtures/30")) };
+    let bad = FixtureDef { name: "FX 30".into(), ..def(Some("http://erp.example.com/procnc/fixtures/30")) };
     let note = "FX 30's ProShop link is not an https:// link, so it was not kept".to_string();
     // Passed over for the next one, and said.
     let got = proshop_for_save(None, Some(&bad), Some(&def(Some(FX42)))).unwrap();

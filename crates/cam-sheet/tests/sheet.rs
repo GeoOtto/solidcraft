@@ -1237,7 +1237,7 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
                     name: "6 in Kurt".into(),
                     jaws: Some("gripper".into()),
                     offset: Some("G55".into()),
-                    proshop: Some("https://millmold.adionsystems.com/procnc/fixtures/42".into()),
+                    proshop: Some("https://erp.example.com/procnc/fixtures/42".into()),
                 },
                 SheetFixture { id: "kurt-2".into(), name: "6 in Kurt".into(), jaws: None, offset: None, proshop: None },
             ],
@@ -1261,7 +1261,7 @@ fn the_sheet_names_each_fixtures_jaws_and_the_jaws_picked_for_the_stock() {
     assert_eq!(
         v["setups"][0]["workholding"],
         serde_json::json!([
-            {"id": "kurt", "name": "6 in Kurt", "jaws": "gripper", "offset": "G55", "proshop": "https://millmold.adionsystems.com/procnc/fixtures/42"},
+            {"id": "kurt", "name": "6 in Kurt", "jaws": "gripper", "offset": "G55", "proshop": "https://erp.example.com/procnc/fixtures/42"},
             {"id": "kurt-2", "name": "6 in Kurt"}
         ])
     );

@@ -220,7 +220,7 @@ fn a_save_changes_only_its_own_fixture_and_refuses_a_stale_edit() {
     // A ProShop link that is not https, a body the model lacks.
     let mut bad_link = vise_def();
     bad_link.id = "other".into();
-    bad_link.proshop = Some("http://millmold.adionsystems.com/x".into());
+    bad_link.proshop = Some("http://erp.example.com/x".into());
     assert!(refused(&mut s, "cam.fixtures.save", save_params(&dir, &bad_link, None)).contains("https"));
     let mut bad_body = vise_def();
     bad_body.id = "other".into();

@@ -126,9 +126,9 @@ fn a_station_on_a_wall_lays_x_along_the_model_y() {
 
 #[test]
 fn proshop_links_are_https_and_short() {
-    assert!(proshop_link_is_valid("https://millmold.adionsystems.com/procnc/fixtures/FX-12"));
+    assert!(proshop_link_is_valid("https://erp.example.com/procnc/fixtures/FX-12"));
     for bad in
-        ["http://millmold.adionsystems.com/x", "https://", "https:///x", "javascript:alert(1)", "https://a b", "https://a\n", "file:///c:/x", ""]
+        ["http://erp.example.com/x", "https://", "https:///x", "javascript:alert(1)", "https://a b", "https://a\n", "file:///c:/x", ""]
     {
         assert!(!proshop_link_is_valid(bad), "{bad:?}");
     }
