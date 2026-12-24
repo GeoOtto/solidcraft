@@ -20,7 +20,7 @@ const ACROSS: f64 = 24.0;
 const LEVEL: f64 = 1e-6;
 
 /// Longest piece (mm) of an arc read as a straight line, in tool radii.
-const CHORD: f64 = 0.1;
+pub(crate) const CHORD: f64 = 0.1;
 
 /// Every feed straight down at `plunge` that ends on floor the moves before it cut goes at `fast`
 /// to [`LANDING`] above its end, the rest at `plunge`. `radius` is the tool's, `corner` its corner
@@ -65,10 +65,10 @@ pub(crate) fn land_fast(moves: &mut Vec<Move>, radius: f64, corner: f64, plunge:
 }
 
 /// A straight stretch fed along: from, to, and the higher end's height.
-type Fed = ([f64; 2], [f64; 2], f64);
+pub(crate) type Fed = ([f64; 2], [f64; 2], f64);
 
 /// Adds the feed move of `kind` from `p` to `to` to `cut`, an arc in chords.
-fn feed_along(kind: &MoveKind, p: [f64; 3], to: [f64; 3], radius: f64, cut: &mut Vec<Fed>) {
+pub(crate) fn feed_along(kind: &MoveKind, p: [f64; 3], to: [f64; 3], radius: f64, cut: &mut Vec<Fed>) {
     match kind {
         MoveKind::Linear => cut.push(([p[0], p[1]], [to[0], to[1]], p[2].max(to[2]))),
         MoveKind::Arc { center, normal, ccw } if normal[0] == 0.0 && normal[1] == 0.0 => {
@@ -135,6 +135,10 @@ pub(crate) fn into_stock(
     }
     let skin = skin.max(SKIN);
     let mut cut: Vec<Fed> = Vec::new();
+    // What stands from the lowest height the tool gets to holds what stands from any above it: a way
+    // down clear of that (beside the block, most of them) is clear at its own, asked only once.
+    let lowest = moves.iter().filter(|m| !m.kind.is_marker()).map(|m| m.to[2]).fold(top, f64::min);
+    let mut all: Option<Option<Vec<solidcraft_math::Region2>>> = None;
     // The stock at the height last asked for: starts come level by level.
     let mut held: Option<(f64, Option<Vec<solidcraft_math::Region2>>)> = None;
     let mut at: Option<[f64; 3]> = None;
@@ -164,7 +168,7 @@ pub(crate) fn into_stock(
                 over.iter().filter(|(q, stands)| *stands > z && in_stock(*q)).count() >= HITS
             };
             // Only a place that may stand higher than the worst so far is worth asking the stock about.
-            if on(least, None) {
+            if on(least, None) && on(least, all.get_or_insert_with(|| stock(lowest + skin)).as_ref()) {
                 if held.as_ref().is_none_or(|(z, _)| *z != to[2]) {
                     held = Some((to[2], stock(to[2] + skin)));
                 }
@@ -308,6 +312,25 @@ mod tests {
         assert!(hit.at == [20.0, 30.0, z] && hit.depth == 5.0, "{hit:?}");
         assert_eq!(found(20.0, 30.0, z), None);
         assert!(into_stock(&after(20.0, 30.0), r, 0.0, 0.0, &|_| None, Stop::NEVER).unwrap().is_some());
+    }
+
+    /// Ways down beside the block ask for its stock once, however many heights they end at.
+    #[test]
+    fn ways_down_beside_the_stock_ask_for_it_once() {
+        let mut moves = vec![mv(MoveKind::Rapid, [-30.0, 0.0, 10.0], 0.0)];
+        for k in 1..20 {
+            moves.push(mv(MoveKind::Linear, [-30.0, 0.0, -f64::from(k)], 100.0));
+            moves.push(mv(MoveKind::Rapid, [-30.0, 0.0, 10.0], 0.0));
+            moves.push(mv(MoveKind::Rapid, [-30.0, 20.0 * f64::from(k), 10.0], 0.0));
+            moves.push(mv(MoveKind::Rapid, [-30.0, 0.0, 10.0], 0.0));
+        }
+        let asked = std::cell::Cell::new(0);
+        let stock = |z: f64| {
+            asked.set(asked.get() + 1);
+            block(0.0)(z)
+        };
+        assert_eq!(into_stock(&moves, 5.0, 0.0, 0.0, &stock, Stop::NEVER).unwrap(), None);
+        assert_eq!(asked.get(), 1);
     }
 
     /// Stock read a little high over a floor an operation before cut is that floor, not a hit.

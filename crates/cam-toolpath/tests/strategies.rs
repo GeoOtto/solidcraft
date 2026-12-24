@@ -2219,6 +2219,74 @@ fn adaptive_levels_that_share_their_passes_cut_as_each_does_alone() {
     }
 }
 
+/// George's part 9 (2026-12-24, a look-alike): its .6 hole roughed from one drilled .5 with a 3/8
+/// end mill at 2 degrees. The passes leave a crumb .005 in long in a corner, a hair off the floor
+/// beside it, and the straight way there clips the wall's corner by less than that. It was ramped
+/// into from the top, to and fro over the crumb: 5 of the level's 6 minutes.
+#[test]
+fn a_crumb_beside_cut_floor_is_stepped_into_not_ramped_down_to() {
+    let v = Vec2::new;
+    let arc = |center: Vec2, radius: f64, start: f64, sweep: f64| Seg2::Arc { center, radius, start, sweep };
+    let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
+    let piece = Region2 {
+        outer: Loop2 {
+            segs: vec![
+                line(v(18.8649, 14.0516), v(18.9665, 14.0516)),
+                arc(v(21.430779245283016, 14.313267924528326), 2.4781328256289235, -3.0358046917286563, 2.8051791098756054),
+                line(v(23.8433, 13.7468), v(23.6401, 15.3724)),
+                arc(v(21.17630000000029, 14.000800000000094), 2.819857620518867, 0.5079733948078051, 0.7610127542247958),
+                line(v(22.0145, 16.6932), v(20.3889, 16.49)),
+                arc(v(21.775014285714256, 13.928228571428562), 2.912728216862341, 2.066762667634472, 1.0324613412235015),
+            ],
+        },
+        holes: vec![],
+    };
+    let (middle, z, r) = (v(21.4376, 14.2875), -19.05, 4.7625);
+    let material = vec![region(rect(-1.27, -4.8, 44.15, 33.3), vec![circle(middle, 6.35)])];
+    let air = vec![region(circle(middle, 1.5755), vec![])];
+    let entry = adaptive::Entry {
+        from: 0.0,
+        ramp_angle: Some(2f64.to_radians()),
+        helix_diameter: None,
+        retract_height: 5.0,
+        clearance_height: 15.0,
+        radial_stock: 0.0,
+    };
+    let (moves, _) = adaptive::clear_level_air(
+        &K,
+        adaptive::Area::ToolCentre(std::slice::from_ref(&piece)),
+        Some(&material),
+        Cutter { radius: r, centre_cutting: None, corner: 0.0 },
+        z,
+        0.889,
+        &feeds(),
+        &entry,
+        adaptive::FrontStyle::Sharp,
+        Stop::NEVER,
+        &|_| {},
+        None,
+        Some(&air),
+    )
+    .unwrap();
+    // No pass is ramped into, and each way down ends in the air or on floor the tool crossed at
+    // this depth before.
+    assert!(moves.iter().all(|m| m.role != solidcraft_cam_model::MoveRole::Ramp), "ramped in");
+    let mut been: Vec<Vec2> = Vec::new();
+    let mut crumb = f64::INFINITY;
+    for w in moves.windows(2) {
+        let to = v(w[1].to[0], w[1].to[1]);
+        if w[1].to[2] == z && w[0].to[2] > z {
+            let cut_before = been.iter().any(|p| p.dist(to) < 0.1);
+            assert!(cut_before || to.dist(middle) <= 1.5755 + 1e-6, "down into stock at {to:?}");
+        }
+        been.extend(cut_points_at(w, z, 0.05));
+        if w[1].to[2] == z {
+            crumb = crumb.min(to.dist(v(18.8914, 14.1544)));
+        }
+    }
+    assert!(crumb < 0.05, "the crumb is left: {crumb}");
+}
+
 /// Verify Vera (2026-12-22, links at link feed): a link (round an island along its wall, or
 /// straight) runs only where the tool has already cut, so feeding it faster never takes a bite.
 /// A boss near one end of the stock: the fronts reach it and round it while the far end is still
