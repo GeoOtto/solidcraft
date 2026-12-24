@@ -69,11 +69,17 @@ fn checked(s: &Session, setup: &str, folder: Option<&Path>) -> (FixtureSolids, S
     (fixture_solids(&now, folder, None, &|| false).unwrap(), now)
 }
 
+/// `at`, in the axes of `component`, where commands take it: in the design's.
+fn there(s: &Session, component: u64, at: [f64; 3]) -> Value {
+    let to = only_place(s, component).unwrap().transform[3];
+    json!([at[0] + to[0], at[1] + to[1], at[2] + to[2]])
+}
+
 /// Cuts 1 x 1 x 1 in out of a corner of the plate's top, in its component.
 fn cut_a_corner(s: &mut Session, component: u64) {
     run(s, "component.activate", json!({"component": component}));
     let body = bodies_named(s, component).remove(0);
-    let corner = json!([3.0 * IN, 2.0 * IN, 0.5 * IN]);
+    let corner = there(s, component, [3.0 * IN, 2.0 * IN, 0.5 * IN]);
     run(s, "solid.box", json!({"length": IN, "width": IN, "height": IN, "corner": corner, "operation": "cut", "targets": [body]}));
     run(s, "component.activate", json!({"component": 0}));
 }
@@ -137,7 +143,9 @@ fn a_plate_changed_in_design_is_used_as_it_is_there() {
     assert!(!is_in_design(&s.doc.manufacture.setup(&setup).unwrap().workholding[0].def.model));
     // A clamp added in its component is fixture metal too.
     run(&mut s, "component.activate", json!({"component": id}));
-    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [0, 0, 1.5 * IN], "operation": "new", "body_name": "Clamp"}));
+    let clamp =
+        json!({"length": 10, "width": 10, "height": 10, "corner": there(&s, id, [0.0, 0.0, 1.5 * IN]), "operation": "new", "body_name": "Clamp"});
+    run(&mut s, "solid.box", clamp);
     run(&mut s, "component.activate", json!({"component": 0}));
     let (with, _) = checked(&s, &setup, Some(dir.path()));
     assert_eq!(with.solids.len(), 2);
@@ -167,7 +175,7 @@ fn a_face_something_stands_on_that_was_cut_away_is_said() {
     assert!(gone(&s).is_empty(), "most of its top is there");
     run(&mut s, "component.activate", json!({"component": id}));
     let body = bodies_named(&s, id).remove(0);
-    let slab = json!({"length": 10.0 * IN, "width": 10.0 * IN, "height": IN, "corner": [-5.0 * IN, -5.0 * IN, 1.25 * IN], "operation": "cut", "targets": [body]});
+    let slab = json!({"length": 10.0 * IN, "width": 10.0 * IN, "height": IN, "corner": there(&s, id, [-5.0 * IN, -5.0 * IN, 1.25 * IN]), "operation": "cut", "targets": [body]});
     run(&mut s, "solid.box", slab);
     run(&mut s, "component.activate", json!({"component": 0}));
     let said = gone(&s);
@@ -287,9 +295,11 @@ fn toolpaths_keep_clear_of_the_plate_as_it_was_changed() {
     let library = ends(&s);
     run(&mut s, "component.activate", json!({"component": id}));
     let body = bodies_named(&s, id).remove(0);
-    let end = json!({"length": 2.0 * IN, "width": 8.0 * IN, "height": 4.0 * IN, "corner": [3.0 * IN, -4.0 * IN, -IN], "operation": "cut", "targets": [body]});
+    let end = json!({"length": 2.0 * IN, "width": 8.0 * IN, "height": 4.0 * IN, "corner": there(&s, id, [3.0 * IN, -4.0 * IN, -IN]), "operation": "cut", "targets": [body]});
     run(&mut s, "solid.box", end);
     assert!(near(ends(&s), [library[0] - IN, library[1]]), "{:?} against {library:?}", ends(&s));
-    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 20, "corner": [0, 0, 1.5 * IN], "operation": "new", "body_name": "Clamp"}));
+    let clamp =
+        json!({"length": 10, "width": 10, "height": 20, "corner": there(&s, id, [0.0, 0.0, 1.5 * IN]), "operation": "new", "body_name": "Clamp"});
+    run(&mut s, "solid.box", clamp);
     assert!(near(ends(&s), [library[0] - IN, library[1] + 20.0]), "{:?} against {library:?}", ends(&s));
 }

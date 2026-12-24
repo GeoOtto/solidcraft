@@ -26,7 +26,7 @@ fn job() -> (tempfile::TempDir, Session, String) {
     let setup = run(
         &mut s,
         "cam.setup.create",
-        json!({"part_bodies": ["Part"], "stock": {"type": "box", "min": [0, 0, -30], "max": [60, 50, 0]}, "workholding": [vise(&hash, 5.0, None)]}),
+        json!({"part_bodies": ["Part"], "wcs": {"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}, "stock": {"kind": "box", "min": [0, 0, -30], "max": [60, 50, 0]}, "workholding": [vise(&hash, 5.0, None)]}),
     );
     (dir, s, setup["setup"].as_str().unwrap().to_string())
 }
@@ -83,7 +83,8 @@ fn change(s: &mut Session, component: u64) -> f64 {
     let was = metal(s, component);
     run(s, "component.activate", json!({"component": component}));
     let body = names(s, component).remove(0);
-    let at = bodies_of(s, component).unwrap()[0].exact_bounds().unwrap().min;
+    // Commands take the design's axes.
+    let at = s.world_state().unwrap().body(&body).unwrap().body.exact_bounds().unwrap().min;
     let base = json!([at.x + 10.0, at.y + 10.0, at.z - 5.0]);
     run(s, "solid.cylinder", json!({"radius": 5, "height": 60, "base": base, "operation": "cut", "targets": [body]}));
     run(s, "component.activate", json!({"component": 0}));

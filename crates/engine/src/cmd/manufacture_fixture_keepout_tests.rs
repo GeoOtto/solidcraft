@@ -343,7 +343,7 @@ fn v_jaws_on_a_bar_and_a_pin_in_a_tube_are_not_in_the_stock() {
     let inside = |stock: Stock, min: [f64; 3], max: [f64; 3]| {
         let solid = solidcraft_kernel::box_solid(v(min), v(max)).unwrap();
         let solids = FixtureSolids {
-            solids: vec![FixtureSolid { fixture: "vise".into(), body: "Jaw".into(), solid }],
+            solids: vec![FixtureSolid { fixture: "vise".into(), body: format!("Jaw to {max:?} from {min:?}"), solid }],
             parallels: Vec::new(),
             findings: Vec::new(),
             unchecked: Vec::new(),
