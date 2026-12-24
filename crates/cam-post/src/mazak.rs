@@ -69,7 +69,7 @@
 //! responsibility for what gets sent out"). What used to be refused is now one of two things,
 //! each listed in the program's warnings ([`crate::PostWarning`]):
 //! - Posted with a warning: spindle speed over the machine's, two tools with one T number, a
-//!   setup named for another machine, a drilling R plane below the hole's top, a tilted plane the kinematics
+//!   tool on another tool's length offset (T9 with H5), a setup named for another machine, a drilling R plane below the hole's top, a tilted plane the kinematics
 //!   cannot solve or with no kinematics given (posted without the `EXPECT` comment; the control
 //!   solves B and C itself and alarms if it cannot), and the options this control has no code for
 //!   (a smoothing corner tolerance, `park_at_end` other than stay, `home_xy_before_index`,
@@ -431,6 +431,14 @@ impl<'a> Mazak<'a> {
         }
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
+        }
+        // Before the tool list, where the operator reads first: a tool on another tool's length
+        // offset. This post writes no D word, so the diameter offset is not judged.
+        for w in tools.iter().filter_map(|t| crate::offset_warning(t, false)) {
+            if !self.warnings.contains(&w) {
+                self.w.long_comment(&format!("WARNING: {}", w.text));
+                self.warnings.push(w);
+            }
         }
         let mut listed: Vec<u32> = Vec::new();
         for t in &tools {

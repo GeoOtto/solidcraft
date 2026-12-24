@@ -3854,7 +3854,7 @@ thread_local! {
 }
 
 /// What an operation's toolpath depends on, besides the bodies' shapes.
-fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
+pub(crate) fn key_of(s: &Session, op_id: &str) -> Option<(u64, String)> {
     key_in(s, &s.doc.manufacture, op_id, stamps_now(s).as_deref())
 }
 
@@ -3877,6 +3877,10 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // A zero taken from an earlier setup's: that setup's zero as it stands (Verify Vera on #630).
+    for named in super::manufacture_zero::setups_named(setup.zero_from.as_deref().unwrap_or_default()) {
+        serde_json::to_string(&mfg.setup(named).map(|o| o.wcs.origin)).ok()?.hash(&mut h);
+    }
     // 3D finishing and hole work also depend on every operation before them in the setups their
     // stock comes from (those toolpaths make the stock their rapids keep out of), and on those setups.
     for k in rest_chain(mfg, si, oi).iter().flatten() {
