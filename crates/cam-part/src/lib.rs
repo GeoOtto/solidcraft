@@ -682,22 +682,36 @@ const BEHIND: f64 = 0.05;
 /// How far round the tool its corner is looked at: this many places in each quarter turn.
 const CORNER_TURNS: u32 = 64;
 
-impl Obstacle for PartSolid {
-    fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
+/// How many faces' corners are looked behind for one gouge.
+const CORNERS_TRIED: usize = 4;
+
+impl PartSolid {
+    /// [`Obstacle::corner_radius_cut`], `inside` saying whether a place is in the material: asked
+    /// once for a face at most, and of [`CORNERS_TRIED`] in all.
+    pub(crate) fn corner_radius_where(
+        &self,
+        tip: Vec3,
+        axis: Vec3,
+        radius: f64,
+        corner: f64,
+        depth: f64,
+        inside: &dyn Fn(Vec3) -> bool,
+    ) -> Option<f64> {
         let axis = axis.normalized()?;
         let numbers = [radius, corner, depth].iter().all(|x| x.is_finite());
         if !(tip.is_finite() && numbers && corner >= 0.0 && corner <= radius && depth > 0.0) {
             return None;
         }
-        // The middles of the tool's corner, all the way round: of a sharp one the corner itself.
         let x = axis.any_perp();
         let y = axis.cross(x);
-        let ring = (0..CORNER_TURNS).flat_map(|k| {
+        let ways = (0..CORNER_TURNS).flat_map(|k| {
             let t = f64::from(k) / f64::from(CORNER_TURNS);
             let (c, s) = ((1.0 - t * t) / (1.0 + t * t), 2.0 * t / (1.0 + t * t));
             [x * c + y * s, y * c - x * s, -(x * c + y * s), x * s - y * c]
         });
-        let corners: Vec<Vec3> = ring.map(|out| tip + out * (radius - corner) + axis * corner).collect();
+        // The middle of the tool's corner each way round: of a sharp one the corner itself.
+        let corners: Vec<(Vec3, Vec3)> = ways.map(|out| (out, tip + out * (radius - corner) + axis * corner)).collect();
+        // How far each is from saying the depth found, the radius, and a place behind it.
         let mut found: Vec<(f64, f64, Vec3)> = Vec::new();
         for f in self.members.iter().flat_map(|m| &m.bounds) {
             let Some(r) = f.closed().round_of(axis).filter(|r| *r > corner) else { continue };
@@ -708,19 +722,27 @@ impl Obstacle for PartSolid {
             if high > 1.5 * r || box_gap(tip, f.lo, f.hi) > radius + r + depth {
                 continue;
             }
-            for &c in &corners {
-                let Some((off, away)) = f.closed().beside(c, 0.0) else { continue };
-                let deep = off + corner;
+            let at = corners.iter().filter_map(|&(out, c)| {
+                let (off, away) = f.closed().beside(c, 0.0)?;
+                let miss = (off + corner - depth).abs();
                 let foot = c - away * off;
-                if (deep - depth).abs() <= SAME_DEPTH && box_gap(foot, f.lo, f.hi) <= SAME_DEPTH {
-                    found.push((deep, r, foot + away * (0.5 * deep).max(BEHIND)));
-                }
-            }
+                // A tool's bottom corner goes into an inside one down and outwards: what else of the
+                // ring is that near is no part of the round.
+                let into = away.dot(axis) < 0.0 && away.dot(out) > 0.0;
+                let there = into && miss <= SAME_DEPTH && box_gap(foot, f.lo, f.hi) <= SAME_DEPTH;
+                there.then(|| (miss, r, foot + away * (0.5 * depth).max(BEHIND)))
+            });
+            found.extend(at.min_by(|a, b| a.0.total_cmp(&b.0)));
         }
-        // The rest of the ring the round is a quarter of is in the air, and so is the tool beyond
-        // an outside round: only a corner in the material is why.
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        found.into_iter().find(|&(_, _, within)| self.signed_distance(within).is_ok_and(|d| d < 0.0)).map(|(_, r, _)| r)
+        // An outside round curves the other way: there the tool would be in the air.
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().take(CORNERS_TRIED).find(|&(_, _, behind)| inside(behind)).map(|(_, r, _)| r)
+    }
+}
+
+impl Obstacle for PartSolid {
+    fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
+        self.corner_radius_where(tip, axis, radius, corner, depth, &|p| self.signed_distance(p).is_ok_and(|d| d < 0.0))
     }
 
     fn signed_distance(&self, p: Vec3) -> Result<f64, ObstacleError> {

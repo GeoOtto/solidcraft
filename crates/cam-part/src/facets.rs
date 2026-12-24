@@ -1333,7 +1333,7 @@ impl Facets {
             let beside = |at: Vec3| {
                 let (d, normal) = surface.beside(at, reach)?;
                 let along = normal.dot(out);
-                (along.abs() > 0.9 && surface.met_once_in(past)).then_some((d, normal, along))
+                (along.abs() > 0.9 && surface.met_once_in(2.0 * past)).then_some((d, normal, along))
             };
             let Some((s, normal, along)) = beside(p) else {
                 // Not a surface to say it of: then it must be out of reach.
@@ -1345,8 +1345,13 @@ impl Facets {
             let off = (self.least_on(i, p - normal * s, reach + allowed).unwrap_or(reach + allowed) - allowed).max(0.0);
             least = least.min((s * s + surface.share_along(p) * off * off).sqrt());
             let t = -s / along;
-            if t.abs() > reach {
+            // Past the reach by its own distance it is met by none of the line between the two sure
+            // points. `t` alone is only about where on a curved one, so it proves nothing.
+            if s.abs() > reach {
                 continue;
+            }
+            if t.abs() > reach {
+                return None;
             }
             // On a curved surface the line meets it a little to one side of there.
             let miss = beside(p + out * t)?.0.abs() / 0.9;
@@ -2182,7 +2187,8 @@ impl Obstacle for FacetSolid {
     }
 
     fn corner_radius_cut(&self, tip: Vec3, axis: Vec3, radius: f64, corner: f64, depth: f64) -> Option<f64> {
-        self.exact.corner_radius_cut(tip, axis, radius, corner, depth)
+        // The facets say it, but for a place in their slack.
+        self.exact.corner_radius_where(tip, axis, radius, corner, depth, &|p| self.signed_distance(p).is_ok_and(|d| d < 0.0))
     }
 
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> Option<Result<bool, ObstacleError>> {

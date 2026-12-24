@@ -139,7 +139,9 @@ impl SurfaceBound {
 /// all inside it, else [`Crossing::Unknown`].
 fn ring_crossing(c: &Cylinder, origin: Vec3, axis: Vec3, centre: f64, radius: f64) -> Crossing {
     let sine = axis.cross(c.axis).len();
-    if !(sine <= 1e-6) {
+    // A tube wider than its ring crosses itself: some of it is inside the rest.
+    let plain = centre == 0.0 || centre > radius;
+    if !(plain && sine <= 1e-6) {
         return Crossing::Unknown;
     }
     let lean = ((c.p1 - c.p0).len() + c.radius) * sine + SPARE;
@@ -573,6 +575,9 @@ mod tests {
             }
         }
         assert!(missed > 1000 && inside > 200, "{missed} missed, {inside} of them inside the tube");
+        // A tube wider than its ring is inside itself about the axis, where this tool stands on it.
+        let c = Cylinder::new(Vec3::ZERO, Vec3::Z, 0.35, 0.45, 0.05);
+        assert!(matches!(ring_crossing(&c, Vec3::ZERO, Vec3::Z, 0.3, 0.5), Crossing::Unknown));
     }
 
     /// A long tool standing in a bore with a chamfer at its top: the cone, carried on past the

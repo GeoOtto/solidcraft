@@ -2728,12 +2728,14 @@ fn only_an_inside_corner_radius_is_why_the_tool_cuts_in() {
     let drilled = solidcraft_kernel::boolean(&block, &across, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
     for (name, body, at) in [("post", post, 24.0), ("drilled", drilled, 3.0)] {
         let part = PartSolid::new(vec![body]).unwrap();
+        let t = std::time::Instant::now();
         for k in 0..60 {
             let tip = Vec3::new(at + 5.0 + 0.02 * f64::from(k), 0.0, if name == "post" { 21.0 } else { 8.0 });
             for depth in [0.05, 0.2, 0.6] {
                 assert_eq!(part.corner_radius_cut(tip, Vec3::Z, 5.0, 0.0, depth), None, "{name} {tip:?} {depth}");
             }
         }
+        println!("{name}: {:?} for 180 gouges", t.elapsed());
     }
 }
 
