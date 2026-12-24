@@ -23,20 +23,25 @@
 //!   less `slack` = 2 × (`chord` + the body's tolerance) (a point between the two surfaces has
 //!   both distances within that of 0). The value given is the mesh's less `slack`: never above
 //!   the true one, and as 1-Lipschitz as the mesh's own, as [`Obstacle`] asks;
+//! - a corner or an edge of a looser tolerance than the body's own (an imported file's corner
+//!   standing off the edges that meet there) lets the mesh stand that much further off, but only
+//!   on the facets at it: those carry the difference as an allowance of their own
+//!   ([`Facets::loosen`]), and the rest of the part is measured as closely as before;
 //! - a point that may be a gouge (below −`gate`, the check's tolerance) is settled: well below
 //!   it (by twice the slack) it surely is one, and is given the facets' own distance, within
 //!   `slack` of the true depth; in the thin band between, the exact part is asked. A gouge is
 //!   never missed (a point deeper than `gate` is deeper than that on the facets too), and one
 //!   is never reported that is not one.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
-use solidcraft_kernel::{MeshTolerance, PointClass};
+use solidcraft_kernel::api::record::brep::Curve;
+use solidcraft_kernel::{Body, MeshTolerance, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::bound::{Need, SurfaceBound, box_gap, ray_to_box};
-use crate::whole::{Crossing, Cylinder};
+use crate::whole::{Crossing, Cylinder, EDGE_CHORD};
 use crate::{Member, PartSolid};
 
 /// The most triangles a part is measured on; a finer mesh than this is not made, and the exact
@@ -60,6 +65,8 @@ struct Node {
     first: u32,
     /// For a leaf, how many triangles; 0 for a branch (whose right child is `first + 1`).
     count: u32,
+    /// The most any triangle under it may stand off the true surface past the body's `slack`.
+    extra: f64,
 }
 
 /// Which part of a triangle a point is nearest to.
@@ -144,6 +151,9 @@ struct Facets {
     hi: Vec3,
     /// The value is the mesh's signed distance less this.
     slack: f64,
+    /// How much further than `slack` allows each triangle may stand off the true surface: 0 but
+    /// at a corner or an edge of a looser tolerance than the body's.
+    extra: Vec<f64>,
     /// The body's faces with no facets, by their index in it.
     bare: Vec<usize>,
     /// Each triangle's piece: bare faces may cut the mesh into several, each turned one way
@@ -151,6 +161,76 @@ struct Facets {
     piece: Vec<u32>,
     /// The face each triangle is on, where told.
     on: Vec<u32>,
+}
+
+/// What the facets say of one point: the true signed distance is from `low` to `high`, and the
+/// facets' own (or a bare face's, where that is nearer and measured) is `mesh`.
+#[derive(Clone, Copy, Debug)]
+struct Reading {
+    low: f64,
+    mesh: f64,
+    high: f64,
+    /// How far apart `low` and `high` stand where only the slack there parts them: any further,
+    /// and a bare face left the distance open.
+    room: f64,
+}
+
+/// What of a mesh is nearest a point.
+#[derive(Clone, Copy, Debug)]
+struct Nearest {
+    /// How far the mesh is.
+    far: f64,
+    /// The least of each facet's distance less its `extra`: the true surface of the meshed faces
+    /// is no nearer than this less the slack.
+    least: f64,
+    /// The least of each facet's distance plus its `extra`: the true surface is no further than
+    /// this plus the slack.
+    most: f64,
+    /// Below 0 behind the mesh, above 0 in front of it, and 0 on it or where its nearest point is
+    /// on a bare face's edge.
+    side: f64,
+    /// The nearest triangle.
+    facet: usize,
+}
+
+/// An edge, or a piece of one, that the mesh may stand further off than the body's tolerance says;
+/// a corner is one of no length.
+#[derive(Clone, Copy, Debug)]
+struct Loose {
+    line: [Vec3; 2],
+    /// The tolerance at each end; between them, its share of both.
+    at: [f64; 2],
+}
+
+impl Reading {
+    /// Nothing near.
+    const NONE: Reading = Reading { low: f64::INFINITY, mesh: f64::INFINITY, high: f64::INFINITY, room: 0.0 };
+
+    /// The distance to the nearer of two bodies.
+    fn min(self, o: Reading) -> Reading {
+        Reading { low: self.low.min(o.low), mesh: self.mesh.min(o.mesh), high: self.high.min(o.high), room: self.room.max(o.room) }
+    }
+}
+
+impl Loose {
+    /// How much further than `slack` allows the mesh may stand off the true surface at its node
+    /// `p`, on a body of `tolerance`: twice what this is looser by, as `slack` counts the body's
+    /// own; 0 where `p` is not on it (within its tolerance and the walk's chord).
+    fn extra(&self, p: Vec3, tolerance: f64) -> f64 {
+        let ([a, b], [ta, tb]) = (self.line, self.at);
+        let (off, along) = off_segment(p, a, b);
+        if off <= self.reach() { (2.0 * (ta + (tb - ta) * along - tolerance)).max(0.0) } else { 0.0 }
+    }
+
+    /// The looser of its ends.
+    fn widest(&self) -> f64 {
+        self.at[0].max(self.at[1])
+    }
+
+    /// How far from it a node of the mesh on it may be.
+    fn reach(&self) -> f64 {
+        self.widest() + 2.0 * EDGE_CHORD
+    }
 }
 
 /// The part's bodies on facets, with the exact part for points that may be a gouge.
@@ -259,28 +339,35 @@ impl FacetSolid {
         self.bodies.iter().map(|b| b.triangles.len()).sum()
     }
 
-    /// The value given where the true distance is between `low` and `high`: `low` where it cannot
-    /// be a gouge (not below −`gate`); the middle, the facets' own distance (within `slack` of the
-    /// true one either way), where it surely is one and is known that well, so a gouge is measured
-    /// to well within the check's resolution without the exact part; NaN else, where only the
-    /// exact part can say whether it is one, or how deep.
-    fn settled(&self, (low, high): (f64, f64)) -> f64 {
-        let slack = self.slack();
-        if low >= -self.gate {
-            low
-        } else if high < -self.gate && high - low <= 2.0 * slack + 1e-9 {
-            low + slack
+    /// The value given for what the facets say of a point: their low end where it cannot be a
+    /// gouge (not below −`gate`); the facets' own distance (within the slack there of the true
+    /// one either way), where it surely is one and is known that well, so a gouge is measured to
+    /// well within the check's resolution without the exact part; NaN else, where only the exact
+    /// part can say whether it is one, or how deep.
+    fn settled(&self, at: Reading) -> f64 {
+        if at.low >= -self.gate {
+            at.low
+        } else if at.high < -self.gate && at.high - at.low <= at.room + 1e-9 {
+            at.mesh
         } else {
             f64::NAN
         }
     }
 
     /// The most any body's value is taken down by, mm: 2 × (the chord the mesher kept to + the
-    /// body's own tolerance). A whole tool position is cleared in one test only where it stands
-    /// more than this off the part, so a loose body tolerance shows here first.
+    /// body's own tolerance), or its loosest corner's or edge's tolerance on the facets there. A
+    /// whole tool position is cleared in one test only where it stands more than this off the
+    /// part, so a loose body tolerance shows here first.
     #[must_use]
     pub fn slack(&self) -> f64 {
-        self.bodies.iter().map(|b| b.slack).fold(0.0, f64::max)
+        self.bodies.iter().map(Facets::most).fold(0.0, f64::max)
+    }
+
+    /// How many facets are at a corner or an edge of a looser tolerance than their body's, and
+    /// so are allowed more than the rest.
+    #[must_use]
+    pub fn loose_facets(&self) -> usize {
+        self.bodies.iter().map(|b| b.extra.iter().filter(|e| **e > 0.0).count()).sum()
     }
 
     /// The same facets with every body's slack set to `slack`, as a body of a loose tolerance
@@ -310,43 +397,81 @@ impl FacetSolid {
     /// face has to answer for itself: a spline face says [`Crossing::Unknown`], and must go on
     /// doing so.
     fn off_the_bare(&self, i: usize, b: &Facets, p: Vec3) -> bool {
-        b.nearest(p).0 > b.slack && self.exact.member_distance(i, &b.bare, p).is_some_and(|d| d > b.slack)
+        if !(b.nearest(p).least > b.slack) {
+            return false;
+        }
+        // Only the few faces whose surface may come that near are solved for: a die block with 108
+        // bare faces (SurfCAM row 39) had all of them solved for at every point.
+        let Some(m) = self.exact.members.get(i) else { return false };
+        let near: Vec<usize> = b.bare.iter().copied().filter(|&f| !(bare_gap(m, &[f], p, 2.0 * b.slack) > b.slack)).collect();
+        near.is_empty() || self.exact.member_distance(i, &near, p).is_some_and(|d| d > b.slack)
     }
 
-    /// [`FacetSolid::settled`] at `p` once each body `p` is surely inside, but whose bare faces
-    /// left its depth open, is measured to those of them that may be the nearest: NaN where that
-    /// too leaves it to the exact part. The exact part would measure every face, and first ask
-    /// where `p` lies (20 s for 2 mm of a cut into a bare spline face).
-    fn settled_by_the_bare(&self, p: Vec3) -> f64 {
+    /// [`FacetSolid::settled`] at each of `points` once each body it is surely inside, but whose
+    /// bare faces left its depth open, is measured to those of them that may be the nearest: NaN
+    /// where that too leaves it to the exact part. The exact part would measure every face, and
+    /// first ask where the point lies (20 s for 2 mm of a cut into a bare spline face).
+    ///
+    /// Points beside the same bare faces are solved for together: most of a solve for one point
+    /// goes to setting it up.
+    fn settled_by_the_bare(&self, points: &[(Vec3, Reading)]) -> Vec<f64> {
         if self.bodies.iter().all(|b| b.bare.is_empty()) {
-            return f64::NAN;
+            return vec![f64::NAN; points.len()];
         }
-        let mut best = (f64::INFINITY, f64::INFINITY);
+        let mut best = vec![Reading::NONE; points.len()];
         for (i, (b, m)) in self.bodies.iter().zip(&self.exact.members).enumerate() {
-            let (mut low, mut high) = b.between(m, p);
-            if high < 0.0 && high - low > 2.0 * b.slack + 1e-9 {
-                let far = b.nearest(p).0;
-                let near: Vec<usize> = b.bare.iter().copied().filter(|&f| bare_gap(m, &[f], p, far + b.slack) < far + b.slack).collect();
-                if let Some(d) = self.exact.member_distance(i, &near, p) {
-                    let depth = far.min(d);
-                    (low, high) = (-depth - b.slack, -depth + b.slack);
+            let mut beside: BTreeMap<Vec<usize>, Vec<(usize, Vec3, Nearest, Reading)>> = BTreeMap::new();
+            for (k, (&(p, whole), best)) in points.iter().zip(best.iter_mut()).enumerate() {
+                let at = self.own(b, m, p, whole);
+                // Nothing told which side `p` is on where the high end is above 0: how near the
+                // surface is may still say that it is no gouge.
+                let open = at.high < 0.0 || at.low < -self.gate;
+                if open && at.high - at.low > at.room + 1e-9 {
+                    let n = b.nearest(p);
+                    let reach = n.most + b.slack;
+                    let near: Vec<usize> = b.bare.iter().copied().filter(|&f| bare_gap(m, &[f], p, reach) < reach).collect();
+                    beside.entry(near).or_default().push((k, p, n, at));
+                } else {
+                    *best = best.min(at);
                 }
             }
-            best = (best.0.min(low), best.1.min(high));
+            for (near, asked) in beside {
+                let at: Vec<Vec3> = asked.iter().map(|a| a.1).collect();
+                let depths = self.exact.member_distances(i, &near, &at);
+                for ((k, _, n, mut at), d) in asked.into_iter().zip(depths) {
+                    if let Some(d) = d {
+                        let (least, most) = (n.least.min(d), n.most.min(d));
+                        if at.high >= 0.0 {
+                            // The solve gives the distance to a point on the face, so it may be
+                            // too far but never too near: the low end reads as deep as the truth
+                            // or deeper, never shallower (Verify Vera, 2026-12-23).
+                            at.low = at.low.max(least.min(-most) - b.slack);
+                        } else {
+                            at = Reading { low: least.min(-most) - b.slack, mesh: -n.far.min(d), high: b.slack - least, room: at.room };
+                        }
+                    }
+                    if let Some(best) = best.get_mut(k) {
+                        *best = best.min(at);
+                    }
+                }
+            }
         }
-        self.settled(best)
+        best.into_iter().map(|at| self.settled(at)).collect()
     }
 
     /// The signed distance at `p` where each body the facets leave open has one plain face there
     /// ([`Facets::beside_one_face`]): NaN where one has not, or where what is left open may still
     /// be a gouge or not. A tool a hair under a floor (0.0004 in, George's comparison part 10)
     /// is all over in the band the facets leave open, and the kernel took minutes over it.
-    fn settled_by_one_face(&self, p: Vec3) -> f64 {
+    fn settled_by_one_face(&self, p: Vec3, whole: Reading) -> f64 {
         let mut best = (f64::INFINITY, f64::INFINITY);
         for (b, m) in self.bodies.iter().zip(&self.exact.members) {
             let (low, high) = match b.beside_one_face(m, p) {
                 Some(d) => (d, d),
-                None => b.between(m, p),
+                None => {
+                    let at = self.own(b, m, p, whole);
+                    (at.low, at.high)
+                }
             };
             best = (best.0.min(low), best.1.min(high));
         }
@@ -354,16 +479,37 @@ impl FacetSolid {
         if best.0 >= -self.gate || best.1 - best.0 <= 0.0 { best.0 } else { f64::NAN }
     }
 
-    /// The signed distance at `p`, which the facets leave open.
-    fn left_open(&self, p: Vec3) -> f64 {
-        let d = self.settled_by_the_bare(p);
-        if d.is_nan() { self.settled_by_one_face(p) } else { d }
+    /// What the facets `b` of one body say at `p`, where all of them say `whole`: not worked out
+    /// again for a part of one body.
+    fn own(&self, b: &Facets, m: &Member, p: Vec3, whole: Reading) -> Reading {
+        if self.bodies.len() == 1 { whole } else { b.between(m, p) }
+    }
+
+    /// The signed distance at each of `points`, which the facets leave open, saying only what
+    /// stands with each.
+    fn left_open(&self, points: &[(Vec3, Reading)]) -> Vec<f64> {
+        let by_the_bare = self.settled_by_the_bare(points);
+        points.iter().zip(by_the_bare).map(|(&(p, at), d)| if d.is_nan() { self.settled_by_one_face(p, at) } else { d }).collect()
+    }
+
+    /// The signed distance at `p`, where the facets say `at`: theirs, or what else settles it, or
+    /// the exact part's.
+    fn or_exact(&self, p: Vec3, at: Reading) -> Result<f64, ObstacleError> {
+        let d = self.settled(at);
+        if !d.is_nan() {
+            return Ok(d);
+        }
+        match self.left_open(&[(p, at)]).first() {
+            Some(d) if !d.is_nan() => Ok(*d),
+            _ => self.exact.signed_distance(p),
+        }
     }
 
     /// What the facets say at `p`, and whether they leave it to the exact part: for tests.
     #[cfg(test)]
     pub(crate) fn between(&self, p: Vec3) -> (f64, f64) {
-        self.on_facets(p)
+        let at = self.on_facets(p);
+        (at.low, at.high)
     }
 
     /// [`Facets::beside_one_face`] of the first body: for tests.
@@ -377,16 +523,15 @@ impl FacetSolid {
         self.settled(self.on_facets(p)).is_nan()
     }
 
-    /// What the facets say of the signed distance at `p`: no less than the first and no more than
-    /// the second, the least over the bodies of each.
-    fn on_facets(&self, p: Vec3) -> (f64, f64) {
-        let mut best = (f64::INFINITY, f64::INFINITY);
+    /// What the facets say of the signed distance at `p`: the least over the bodies, the low end
+    /// never above the true distance.
+    fn on_facets(&self, p: Vec3) -> Reading {
+        let mut best = Reading::NONE;
         for (b, m) in self.bodies.iter().zip(&self.exact.members) {
-            if box_gap(p, b.lo, b.hi) - b.slack >= best.0 {
+            if box_gap(p, b.lo, b.hi) - b.most() >= best.low {
                 continue;
             }
-            let (low, high) = b.between(m, p);
-            best = (best.0.min(low), best.1.min(high));
+            best = best.min(b.between(m, p));
         }
         best
     }
@@ -425,6 +570,7 @@ impl Facets {
                 *f = false;
             }
         }
+        let loose = loose_lines(&m.body, m.tolerance)?;
         for _ in 0..BARE_ROUNDS {
             let bare: Vec<usize> = meshed.iter().enumerate().filter(|(_, s)| !**s).map(|(f, _)| f).collect();
             if 2 * bare.len() > meshed.len() {
@@ -432,7 +578,11 @@ impl Facets {
             }
             let (kept, on): (Vec<[u32; 3]>, Vec<u32>) =
                 triangles.iter().zip(tri_face).filter(|&(_, &f)| meshed.get(f as usize) == Some(&true)).map(|(t, f)| (*t, *f)).unzip();
-            let beside = |p: Vec3| bare_gap(m, &bare, p, 2.0 * slack) <= slack;
+            // A gap's edge at a loose corner stands off the bare face by the corner's tolerance.
+            let beside = |p: Vec3| {
+                let off = slack + loose.iter().map(|l| l.extra(p, m.tolerance)).fold(0.0, f64::max);
+                bare_gap(m, &bare, p, 2.0 * off) <= off
+            };
             let beside: Option<&dyn Fn(Vec3) -> bool> = if bare.is_empty() { None } else { Some(&beside) };
             let broken = match Facets::closed_but(points, &kept, &on, slack, beside) {
                 Ok(mut f) => {
@@ -441,6 +591,9 @@ impl Facets {
                         f.hi = f.hi.max(b.hi);
                     }
                     f.bare = bare;
+                    for l in &loose {
+                        f.loosen(l, m.tolerance);
+                    }
                     let turned = f.wrong_pieces(m)?;
                     if turned.is_empty() {
                         return Ok(f);
@@ -460,6 +613,48 @@ impl Facets {
             }
         }
         Err("the facets do not close, whichever faces are left out".into())
+    }
+
+    /// Allows every facet with a corner on `loose` what it is looser by than `tolerance` (the
+    /// body's, already in `slack`). A facet's points move with its corners, so only a facet with
+    /// a corner there stands further off.
+    fn loosen(&mut self, loose: &Loose, tolerance: f64) {
+        let [a, b] = loose.line;
+        let near = loose.reach();
+        let grow = Vec3::new(near, near, near);
+        let (lo, hi) = (a.min(b) - grow, a.max(b) + grow);
+        let mut path: Vec<u32> = vec![0];
+        while let Some(at) = path.pop() {
+            let Some(node) = self.tree.get(at as usize).copied() else { continue };
+            if !boxes_meet((lo, hi), (node.lo, node.hi)) {
+                continue;
+            }
+            if node.count == 0 {
+                path.extend([node.first, node.first + 1]);
+            }
+            let first = node.first as usize;
+            for i in first..first + node.count as usize {
+                let Some(&t) = self.order.get(i) else { continue };
+                let most = self.corners(t as usize).iter().map(|&c| loose.extra(c, tolerance)).fold(0.0, f64::max);
+                if let Some(e) = self.extra.get_mut(t as usize) {
+                    *e = e.max(most);
+                }
+            }
+            // A box takes the most its triangles may be given, never less than they are.
+            if let Some(n) = self.tree.get_mut(at as usize) {
+                n.extra = n.extra.max(2.0 * (loose.widest() - tolerance));
+            }
+        }
+    }
+
+    /// The most any facet's value is taken down by.
+    fn most(&self) -> f64 {
+        self.slack + self.loosest()
+    }
+
+    /// How much further than the slack the loosest corner or edge lets the true surface stand off.
+    fn loosest(&self) -> f64 {
+        self.tree.first().map_or(0.0, |n| n.extra)
     }
 
     /// The mesh of `points` and `triangles` (counter-clockwise seen from outside), welded, if it
@@ -594,10 +789,12 @@ impl Facets {
             lo: Vec3::default(),
             hi: Vec3::default(),
             slack,
+            extra: Vec::new(),
             bare: Vec::new(),
             piece,
             on: faces,
         };
+        f.extra = vec![0.0; f.triangles.len()];
         f.build_tree();
         Ok(f)
     }
@@ -618,7 +815,7 @@ impl Facets {
         #[allow(clippy::cast_possible_truncation)]
         let mut order: Vec<u32> = (0..n as u32).collect();
         let mut tree: Vec<Node> = Vec::with_capacity(2 * n / LEAF + 2);
-        tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0 });
+        tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0, extra: 0.0 });
         // (node, range of `order`) still to split.
         let mut todo = vec![(0usize, 0usize, n)];
         while let Some((node, start, end)) = todo.pop() {
@@ -636,7 +833,7 @@ impl Facets {
             }
             let span = chi - clo;
             #[allow(clippy::cast_possible_truncation)]
-            let leaf = Node { lo, hi, first: start as u32, count: (end - start) as u32 };
+            let leaf = Node { lo, hi, first: start as u32, count: (end - start) as u32, extra: 0.0 };
             if end - start <= LEAF {
                 if let Some(slot) = tree.get_mut(node) {
                     *slot = leaf;
@@ -656,11 +853,11 @@ impl Facets {
                 part.select_nth_unstable_by(mid - start, |a, b| key(a).total_cmp(&key(b)));
             }
             let left = tree.len();
-            tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0 });
-            tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0 });
+            tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0, extra: 0.0 });
+            tree.push(Node { lo: Vec3::default(), hi: Vec3::default(), first: 0, count: 0, extra: 0.0 });
             if let Some(slot) = tree.get_mut(node) {
                 #[allow(clippy::cast_possible_truncation)]
-                let branch = Node { lo, hi, first: left as u32, count: 0 };
+                let branch = Node { lo, hi, first: left as u32, count: 0, extra: 0.0 };
                 *slot = branch;
             }
             todo.push((left, start, mid));
@@ -675,21 +872,26 @@ impl Facets {
     }
 
     /// The signed distance from `p` to the mesh, exact for a closed one.
+    #[cfg(test)]
     fn signed(&self, p: Vec3) -> f64 {
-        let (far, side, _) = self.nearest(p);
-        if side < 0.0 { -far } else { far }
+        let n = self.nearest(p);
+        if n.side < 0.0 { -n.far } else { n.far }
     }
 
-    /// How far `p` is from the mesh, and a number below 0 behind it, above 0 in front of it, and
-    /// 0 on it or where its nearest point is on a bare face's edge; and the nearest triangle.
-    fn nearest(&self, p: Vec3) -> (f64, f64, usize) {
+    /// What of the mesh is nearest `p`. Every point of a meshed face is within its facet's
+    /// allowance `s` (`slack` and its `extra`) of the mesh and the other way round, so with `d`
+    /// the distance to a facet those faces are at least the least `d − s` away and at most the
+    /// least `d + s`.
+    fn nearest(&self, p: Vec3) -> Nearest {
         let mut best = f64::INFINITY;
+        // Both `best` where no facet near is loose.
+        let (mut least, mut most) = (f64::INFINITY, f64::INFINITY);
         let mut near: Option<(usize, Feature, Vec3)> = None;
         let mut stack: Vec<u32> = vec![0];
         while let Some(at) = stack.pop() {
             let Some(node) = self.tree.get(at as usize) else { continue };
             let gap = box_gap(p, node.lo, node.hi);
-            if gap >= best {
+            if gap >= most && gap - node.extra >= least {
                 continue;
             }
             if node.count == 0 {
@@ -711,6 +913,9 @@ impl Facets {
                 let t = t as usize;
                 let (q, f) = closest_on_triangle(p, self.corners(t));
                 let d = p.dist(q);
+                let extra = self.extra.get(t).copied().unwrap_or(0.0);
+                least = least.min(d - extra);
+                most = most.min(d + extra);
                 if d < best {
                     best = d;
                     near = Some((t, f, q));
@@ -719,7 +924,7 @@ impl Facets {
         }
         let Some((t, f, q)) = near else {
             // No triangles (a closed mesh always has some).
-            return (f64::INFINITY, 0.0, usize::MAX);
+            return Nearest { far: best, least, most, side: 0.0, facet: usize::MAX };
         };
         let normal = match f {
             Feature::Face => self.face_normal.get(t).copied(),
@@ -727,7 +932,7 @@ impl Facets {
             Feature::Vertex(k) => self.triangles.get(t).and_then(|c| c.get(k)).and_then(|&i| self.node_normal.get(i as usize)).copied(),
         }
         .unwrap_or_default();
-        (best, (p - q).dot(normal), t)
+        Nearest { far: best, least, most, side: (p - q).dot(normal), facet: t }
     }
 
     /// No less and no more than the true signed distance from `p` to the body `m`.
@@ -737,20 +942,26 @@ impl Facets {
     /// faces by more than the slack, its nearest point is the facets' own, and so is the side.
     /// Else the side is asked of a ray ([`Facets::within`]), and the surface is no nearer than the
     /// nearer of the two and no further than the facets. With no side told, only that last holds.
-    fn between(&self, m: &Member, p: Vec3) -> (f64, f64) {
-        if self.bare.is_empty() {
-            let d = self.signed(p);
-            return (d - self.slack, d + self.slack);
-        }
-        let (far, side, _) = self.nearest(p);
-        let bare = bare_gap(m, &self.bare, p, far + 2.0 * self.slack);
-        let least = far.min(bare) - self.slack;
-        let most = far + self.slack;
-        let within = if side != 0.0 && bare > far + self.slack { Some(side < 0.0) } else { self.within(m, p) };
+    ///
+    /// Beside a loose facet the low end inside falls as low as it does just outside, so it has no
+    /// step where `p` crosses the mesh.
+    fn between(&self, m: &Member, p: Vec3) -> Reading {
+        let n = self.nearest(p);
+        let (bare, within) = if self.bare.is_empty() {
+            (f64::INFINITY, Some(n.side < 0.0))
+        } else {
+            let bare = bare_gap(m, &self.bare, p, n.most + 2.0 * self.slack);
+            (bare, if n.side != 0.0 && bare > n.most + self.slack { Some(n.side < 0.0) } else { self.within(m, p) })
+        };
+        let least = n.least.min(bare) - self.slack;
+        let within = within.or_else(|| self.within_beside(m, p, least));
+        let most = n.most + self.slack;
+        let low = (n.least - self.slack).min(-most);
+        let room = 2.0 * self.slack + (n.most - n.least);
         match within {
-            Some(false) => (least, most),
-            Some(true) => (-most, -least),
-            None => (-most, most),
+            Some(false) => Reading { low: least, mesh: n.far, high: most, room },
+            Some(true) => Reading { low, mesh: -n.far, high: -least, room },
+            None => Reading { low, mesh: n.far, high: most, room },
         }
     }
 
@@ -760,11 +971,13 @@ impl Facets {
     /// The true surface is within the slack of the facets, so some of it is within `near`. No
     /// other face comes that near and no face ends there, so what is there is the whole of the
     /// face's own surface near `p`, one sheet of it ([`SurfaceBound::beside`]), and the distance
-    /// to it is the body's. The facet there says which side of it is out.
+    /// to it is the body's. The facet there says which side of it is out. A face may end past its
+    /// edges by what the loosest corner or edge allows, so nothing may come that much nearer.
     fn beside_one_face(&self, m: &Member, p: Vec3) -> Option<f64> {
-        let (far, _, t) = self.nearest(p);
+        let n = self.nearest(p);
+        let t = n.facet;
         let face = *self.on.get(t)? as usize;
-        let near = far + self.slack;
+        let near = n.most + self.slack;
         let (d, normal) = m.bounds.get(face)?.surface.beside(p, near)?;
         if !(d.abs() <= near) {
             return None;
@@ -774,8 +987,9 @@ impl Facets {
         if !(turned.abs() > 0.9) {
             return None;
         }
-        let others = m.bounds.iter().enumerate().filter(|&(i, b)| i != face && box_gap(p, b.lo, b.hi) <= near);
-        if others.into_iter().any(|(_, b)| !(face_gap(m, b, p, 2.0 * near) > near)) || !m.seams.as_ref()?.none_within(p, near) {
+        let clear = near + self.loosest();
+        let others = m.bounds.iter().enumerate().filter(|&(i, b)| i != face && box_gap(p, b.lo, b.hi) <= clear);
+        if others.into_iter().any(|(_, b)| !(face_gap(m, b, p, 2.0 * clear) > clear)) || !m.seams.as_ref()?.none_within(p, clear) {
             return None;
         }
         Some(if turned < 0.0 { -d } else { d })
@@ -789,7 +1003,7 @@ impl Facets {
     /// further from the body's surface than from its foot, whichever side of it it is on.
     fn along_a_flat(&self, m: &Member, lo: Vec3, hi: Vec3) -> Option<f64> {
         let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
-        let (_, _, t) = self.nearest(mid);
+        let t = self.nearest(mid).facet;
         let face = *self.on.get(t)? as usize;
         let SurfaceBound::Plane { origin, normal } = &m.bounds.get(face)?.surface else { return None };
         let up = normal.dot(mid - *origin);
@@ -797,24 +1011,40 @@ impl Facets {
         // The foot is in that facet, not only over the plane of a face that ends short of it.
         let (on, _) = closest_on_triangle(foot, self.corners(t));
         let off = on.dist(foot);
-        if !(m.seams.as_ref()?.none_within(foot, half.len() + off + self.slack)) {
+        if !(m.seams.as_ref()?.none_within(foot, half.len() + off + self.slack + self.loosest())) {
             return None;
         }
         let reach = normal.x.abs() * half.x + normal.y.abs() * half.y + normal.z.abs() * half.z;
-        let low = -(up.abs() + reach);
+        let mut low = -(up.abs() + reach);
+        // With no other face in the box, all of it out from the plane is on the one side of the
+        // surface, the outside: it is only as deep as it goes in past the plane. Else a tool's
+        // corner radius on a floor is searched up its whole curve, each of its cells taken to be as
+        // deep as it stands high.
+        let turned = normal.dot(*self.face_normal.get(t)?);
+        if turned.abs() > 0.9 && self.alone(m, face, mid, half.len()) {
+            low = low.max((up * turned.signum() - reach).min(0.0));
+        }
         low.is_finite().then_some(low)
+    }
+
+    /// Whether no face of `m` but `face` comes within `reach` of `p`, whatever its corners and
+    /// edges allow.
+    fn alone(&self, m: &Member, face: usize, p: Vec3, reach: f64) -> bool {
+        let clear = reach + self.slack + self.loosest();
+        let near = m.bounds.iter().enumerate().filter(|&(i, b)| i != face && box_gap(p, b.lo, b.hi) <= clear);
+        near.into_iter().all(|(_, b)| face_gap(m, b, p, 2.0 * clear) > clear)
     }
 
     /// No more than how far `p` is from the body `m`'s surface.
     fn off(&self, m: &Member, p: Vec3) -> f64 {
-        let far = self.nearest(p).0;
-        far.min(bare_gap(m, &self.bare, p, far)) - self.slack
+        let least = self.nearest(p).least;
+        least.min(bare_gap(m, &self.bare, p, least.max(0.0))) - self.slack
     }
 
     /// Whether `p` is inside the body `m`, by the first of [`LOOKS`] that keeps clear of every
     /// bare face and of the facets' edges; `None` when none does.
     fn within(&self, m: &Member, p: Vec3) -> Option<bool> {
-        if box_gap(p, self.lo, self.hi) > self.slack {
+        if box_gap(p, self.lo, self.hi) > self.most() {
             return Some(false);
         }
         LOOKS.iter().filter_map(|l| Vec3::new(l[0], l[1], l[2]).normalized()).find_map(|dir| {
@@ -823,14 +1053,29 @@ impl Facets {
         })
     }
 
-    /// Whether the ray from `p` along `dir` keeps further than the slack from the face `b`, by
-    /// steps as long as its surface bound allows; past a spline face, by the patches it meets.
+    /// [`Facets::within`] from beside `p`, where every look from `p` itself comes too near a bare
+    /// face: none of the surface is nearer than `clear` to `p`, so a point nearer than that is on
+    /// the same side of it.
+    fn within_beside(&self, m: &Member, p: Vec3, clear: f64) -> Option<bool> {
+        if !(clear > 0.0 && clear.is_finite()) {
+            return None;
+        }
+        let step = clear * 0.9;
+        [(0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0)]
+            .into_iter()
+            .find_map(|(x, y, z)| self.within(m, p + Vec3::new(x, y, z) * step))
+    }
+
+    /// Whether the ray from `p` along `dir` keeps further than the slack (and the loosest corner's
+    /// share, as the gap's edge may stand off the face there) from the face `b`, by steps as long
+    /// as its surface bound allows; past a spline face, by the patches it meets.
     fn passes(&self, m: &Member, b: &crate::FaceBound, p: Vec3, dir: Vec3) -> bool {
+        let slack = self.most();
         // The surface itself, and as far as the face's edges may stand off it.
-        if let Some(passes) = b.surface.ray_passes(p, dir, b.lo, b.hi, self.slack + m.tolerance, LOOK_SPLITS) {
+        if let Some(passes) = b.surface.ray_passes(p, dir, b.lo, b.hi, slack + m.tolerance, LOOK_SPLITS) {
             return passes;
         }
-        let grown = Vec3::new(self.slack, self.slack, self.slack);
+        let grown = Vec3::new(slack, slack, slack);
         let mut x = p;
         for _ in 0..LOOK_STEPS {
             let ahead = ray_to_box(x, dir, b.lo - grown, b.hi + grown);
@@ -839,10 +1084,10 @@ impl Facets {
             }
             x += dir * ahead;
             let clear = face_gap(m, b, x, f64::INFINITY);
-            if clear <= 2.0 * self.slack {
+            if clear <= 2.0 * slack {
                 return false;
             }
-            x += dir * (clear - self.slack);
+            x += dir * (clear - slack);
         }
         false
     }
@@ -932,16 +1177,17 @@ impl Facets {
     /// when neither side of it tells one.
     fn side_is_right(&self, m: &Member, t: usize) -> Result<Option<bool>, String> {
         let [a, b, c] = self.corners(t);
-        let out = self.face_normal.get(t).copied().unwrap_or_default() * (4.0 * self.slack);
+        let extra = self.extra.get(t).copied().unwrap_or(0.0);
+        let out = self.face_normal.get(t).copied().unwrap_or_default() * (4.0 * (self.slack + extra));
         for p in [(a + b + c) * (1.0 / 3.0) - out, (a + b + c) * (1.0 / 3.0) + out] {
-            let (far, side, near) = self.nearest(p);
-            let told = side != 0.0 && far > self.slack && self.piece.get(near) == self.piece.get(t);
-            if !told || bare_gap(m, &self.bare, p, far + 2.0 * self.slack) <= far + self.slack {
+            let n = self.nearest(p);
+            let told = n.side != 0.0 && n.least > self.slack && self.piece.get(n.facet) == self.piece.get(t);
+            if !told || bare_gap(m, &self.bare, p, n.most + 2.0 * self.slack) <= n.most + self.slack {
                 continue;
             }
             match m.body.classify_point(p).map_err(|e| e.to_string())? {
-                PointClass::Inside => return Ok(Some(side < 0.0)),
-                PointClass::Outside => return Ok(Some(side > 0.0)),
+                PointClass::Inside => return Ok(Some(n.side < 0.0)),
+                PointClass::Outside => return Ok(Some(n.side > 0.0)),
                 PointClass::OnBoundary => {}
             }
         }
@@ -950,7 +1196,7 @@ impl Facets {
 
     /// Whether no triangle comes within `radius` of the line through `base` along unit `axis`
     /// between heights `h0` and `h1` along it (the triangle cut to that slab, seen down the axis,
-    /// stays further than `radius` from it).
+    /// stays further than `radius` from it). A loose triangle is kept its `extra` further off.
     fn misses_cylinder(&self, base: Vec3, axis: Vec3, h0: f64, h1: f64, radius: f64) -> bool {
         let (e1, e2) = across(axis);
         // The cylinder's box: its two end discs, each `radius` × √(1 − axisᵢ²) wide along axis i.
@@ -958,11 +1204,20 @@ impl Facets {
         let half = |a: f64| radius * (1.0 - a * a).max(0.0).sqrt();
         let w = Vec3::new(half(axis.x), half(axis.y), half(axis.z));
         let (lo, hi) = (p0.min(p1) - w, p0.max(p1) + w);
-        let overlaps = |a: Vec3, b: Vec3| a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y && a.z <= hi.z && b.z >= lo.z;
+        // Standing up it is round seen from above: a box in a corner of its own box is missed too.
+        let upright = axis.x == 0.0 && axis.y == 0.0;
+        let most = (radius * (1.0 + 1e-9)).powi(2);
+        let round = |a: Vec3, b: Vec3| {
+            let (x, y) = ((a.x - base.x).max(base.x - b.x).max(0.0), (a.y - base.y).max(base.y - b.y).max(0.0));
+            !upright || x * x + y * y <= most
+        };
         let mut stack: Vec<u32> = vec![0];
         while let Some(at) = stack.pop() {
             let Some(node) = self.tree.get(at as usize) else { continue };
-            if !overlaps(node.lo, node.hi) {
+            // A cylinder `extra` wider and longer is in a box twice that larger.
+            let grow = Vec3::new(node.extra, node.extra, node.extra) * 2.0;
+            let (low, high) = (node.lo - grow, node.hi + grow);
+            if !boxes_meet((lo, hi), (low, high)) || !round(low, high) {
                 continue;
             }
             if node.count == 0 {
@@ -977,13 +1232,66 @@ impl Facets {
                     let d = q - base;
                     [d.dot(axis), d.dot(e1), d.dot(e2)]
                 });
-                if slab_reach(&local, h0, h1) <= radius {
+                let extra = self.extra.get(t as usize).copied().unwrap_or(0.0);
+                if slab_reach(&local, h0 - extra, h1 + extra) <= radius + extra {
                     return false;
                 }
             }
         }
         true
     }
+}
+
+/// Every corner and edge of `body` of a looser tolerance than `tolerance` (the body's): the mesher
+/// holds an edge's nodes to the faces within the edge's tolerance, and its end nodes and what it
+/// leaves out past a corner within the vertex's; a straight edge's nodes lie on the line between
+/// its two vertices, so they stand off by the share of each vertex's they are nearer to.
+fn loose_lines(body: &Body, tolerance: f64) -> Result<Vec<Loose>, String> {
+    let mut found = Vec::new();
+    let mut corners = Vec::with_capacity(body.vertex_count());
+    for v in 0..body.vertex_count() {
+        let p = body.vertex_point(v).ok_or("a corner the kernel does not place")?;
+        let t = body.vertex_tolerance(v).filter(|t| *t > tolerance).unwrap_or(tolerance);
+        if t > tolerance {
+            found.push(Loose { line: [p, p], at: [t, t] });
+        }
+        corners.push((p, t));
+    }
+    let record = body.record();
+    for edge in record.edges.iter().filter(|e| matches!(e.curve, Curve::Line { .. })) {
+        let end = |i: usize| edge.vertices.get(i).and_then(|v| corners.get(*v as usize)).copied();
+        if let (Some((a, ta)), Some((b, tb))) = (end(0), end(1))
+            && ta.max(tb) > tolerance
+        {
+            found.push(Loose { line: [a, b], at: [ta, tb] });
+        }
+    }
+    if !record.edges.iter().any(|e| e.tolerance > tolerance) {
+        return Ok(found);
+    }
+    let lines = body.edge_polylines(EDGE_CHORD).map_err(|e| format!("the part's edges: {e}"))?;
+    for (e, edge) in record.edges.iter().enumerate().filter(|(_, edge)| edge.tolerance > tolerance) {
+        for w in lines.get(e).ok_or("an edge the kernel does not walk")?.windows(2) {
+            if let [a, b] = w {
+                found.push(Loose { line: [*a, *b], at: [edge.tolerance; 2] });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether two boxes (least and greatest corner) touch or overlap.
+fn boxes_meet(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {
+    a.0.x <= b.1.x && a.1.x >= b.0.x && a.0.y <= b.1.y && a.1.y >= b.0.y && a.0.z <= b.1.z && a.1.z >= b.0.z
+}
+
+/// How far `p` is from the segment from `a` to `b`, and how far along it its nearest point is
+/// (0 at `a`, 1 at `b`).
+fn off_segment(p: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
+    let ab = b - a;
+    let len2 = ab.dot(ab);
+    let s = if len2 > 0.0 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (p.dist(a + ab * s), s)
 }
 
 /// No more than how far `p` is from the face `b` of `m`: as [`PartSolid`] bounds it from outside,
@@ -1292,11 +1600,7 @@ impl Obstacle for FacetSolid {
         if !p.is_finite() {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
-        let mut d = self.settled(self.on_facets(p));
-        if d.is_nan() {
-            d = self.left_open(p);
-        }
-        if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
+        self.or_exact(p, self.on_facets(p))
     }
 
     fn signed_distance_over(&self, p: Vec3, want: f64) -> Result<f64, ObstacleError> {
@@ -1306,37 +1610,36 @@ impl Obstacle for FacetSolid {
         // The facets put the true distance between two values: when `want` falls between them (a tool running at the tolerance beside the part, on a body whose own
         // tolerance makes the slack wider than the check's), only the exact part can say.
         let at = self.on_facets(p);
-        if at.0 <= want && at.1 > want && at.0 >= -self.gate {
+        if at.low <= want && at.high > want && at.low >= -self.gate {
             return self.exact.signed_distance(p);
         }
-        let mut d = self.settled(at);
-        if d.is_nan() {
-            d = self.left_open(p);
-        }
-        if d.is_nan() { self.exact.signed_distance(p) } else { Ok(d) }
+        self.or_exact(p, at)
     }
 
     fn signed_distances(&self, points: &[Vec3]) -> Result<Vec<f64>, ObstacleError> {
         if let Some(p) = points.iter().find(|p| !p.is_finite()) {
             return Err(ObstacleError::Failed(format!("the point {p:?} is not finite")));
         }
-        let mut out: Vec<f64> = points
-            .iter()
-            .map(|&p| {
-                let d = self.settled(self.on_facets(p));
-                if d.is_nan() { self.left_open(p) } else { d }
-            })
-            .collect();
-        let deep: Vec<usize> = out.iter().enumerate().filter(|&(_, d)| d.is_nan()).map(|(i, _)| i).collect();
-        if deep.is_empty() {
+        let read: Vec<(Vec3, Reading)> = points.iter().map(|&p| (p, self.on_facets(p))).collect();
+        let mut out: Vec<f64> = read.iter().map(|(_, at)| self.settled(*at)).collect();
+        let open = |out: &[f64]| -> Vec<usize> { out.iter().enumerate().filter(|(_, d)| d.is_nan()).map(|(i, _)| i).collect() };
+        let mut fill = |at: &[usize], ds: Vec<f64>| {
+            for (&i, d) in at.iter().zip(ds) {
+                if let Some(o) = out.get_mut(i) {
+                    *o = d;
+                }
+            }
+            open(&out)
+        };
+        let left = fill(&[], Vec::new());
+        if left.is_empty() {
             return Ok(out);
         }
-        let at: Vec<Vec3> = deep.iter().filter_map(|&i| points.get(i).copied()).collect();
-        let exact = self.exact.signed_distances(&at)?;
-        for (i, d) in deep.into_iter().zip(exact) {
-            if let Some(o) = out.get_mut(i) {
-                *o = d;
-            }
+        let asked: Vec<(Vec3, Reading)> = left.iter().filter_map(|&i| read.get(i).copied()).collect();
+        let left = fill(&left, self.left_open(&asked));
+        if !left.is_empty() {
+            let asked: Vec<Vec3> = left.iter().filter_map(|&i| points.get(i).copied()).collect();
+            fill(&left, self.exact.signed_distances(&asked)?);
         }
         Ok(out)
     }
@@ -1373,6 +1676,19 @@ impl Obstacle for FacetSolid {
         // not the true one (on a convex face the chords lie inside the surface, so a point
         // between a chord and the arc reads outside), and the cells are searched instead.
         let mid = base + axis * ((h0 + h1) / 2.0);
+        if self.bodies.iter().all(|b| b.bare.is_empty()) {
+            // Both from one look for the nearest facet, and none for a body whose box it is off
+            // by more than the true surface ever stands off the facets.
+            let mut held = false;
+            for b in self.bodies.iter().filter(|b| box_gap(mid, b.lo, b.hi) <= b.most()) {
+                let n = b.nearest(mid);
+                if !(n.least > b.slack) {
+                    return None;
+                }
+                held |= n.side < 0.0;
+            }
+            return Some(Ok(!held));
+        }
         if self.bodies.iter().zip(&self.exact.members).any(|(b, m)| b.off(m, mid) <= 0.0) {
             return None;
         }
@@ -1387,14 +1703,14 @@ impl Obstacle for FacetSolid {
         // its value at the centre. The exact part's box test can only raise the low end.
         let centre = (min + max) * 0.5;
         let half = (max - min).len() * 0.5;
-        let (at, most) = self.on_facets(centre);
-        let mut low = at - half;
+        let at = self.on_facets(centre);
+        let mut low = at.low - half;
         if low < -self.gate {
             // The flat of a tool a hair past a floor: as deep all over, so its middle less its
             // reach clears no part of it until the parts are as small as the resolution, 100
             // times the work. The floor's own plane says at once how deep it can be.
             low = self.bodies.iter().zip(&self.exact.members).fold(f64::INFINITY, |least, (b, m)| {
-                let own = b.between(m, centre).0 - half;
+                let own = self.own(b, m, centre, at).low - half;
                 least.min(if own < -self.gate { b.along_a_flat(m, min, max).map_or(own, |flat| own.max(flat)) } else { own })
             });
         }
@@ -1403,7 +1719,7 @@ impl Obstacle for FacetSolid {
             _ => low,
         };
         // A value given is never above the true one.
-        Some(Ok((low, most + half)))
+        Some(Ok((low, at.high + half)))
     }
 }
 
@@ -1546,8 +1862,8 @@ mod facet_tests {
         assert!(Facets::closed(&pts, &open, 0.0).is_err());
         assert!(Facets::closed_but(&pts, &open, &[], 0.0, Some(&|p: Vec3| p.z < 1.0)).is_err(), "the bare face is elsewhere");
         let f = Facets::closed_but(&pts, &open, &[], 0.0, Some(&|p: Vec3| p.z > 9.0)).unwrap();
-        assert_eq!(f.nearest(Vec3::new(5.0, 5.0, 11.0)).1, 0.0, "nearest the gap's edge");
-        assert!(f.nearest(Vec3::new(1.0, 5.0, 5.0)).1 < 0.0 && f.nearest(Vec3::new(-1.0, 5.0, 5.0)).1 > 0.0);
+        assert_eq!(f.nearest(Vec3::new(5.0, 5.0, 11.0)).side, 0.0, "nearest the gap's edge");
+        assert!(f.nearest(Vec3::new(1.0, 5.0, 5.0)).side < 0.0 && f.nearest(Vec3::new(-1.0, 5.0, 5.0)).side > 0.0);
         // The four walls beside the gap are named when it is not allowed (two facets a face).
         let on: Vec<u32> = (0..12).filter(|n| !(2..4).contains(n)).map(|n| n / 2).collect();
         let mut named = Facets::closed_but(&pts, &open, &on, 0.0, None).unwrap_err().on;
@@ -1624,12 +1940,29 @@ mod facet_tests {
         let f = Facets::of_faces(m, &points, &mesh.triangles, &mesh.tri_face, 0.02, &walls).unwrap();
         assert_eq!(f.bare, walls, "the floor the right way round is kept");
         assert!(f.piece.iter().any(|&n| n > 0), "it is a piece of its own");
-        assert!(f.between(m, gouge).1 < 0.0);
+        assert!(f.between(m, gouge).high < 0.0);
         let over: Vec<[u32; 3]> =
             mesh.triangles.iter().zip(&mesh.tri_face).map(|(t, on)| if floor.contains(&(*on as usize)) { [t[0], t[2], t[1]] } else { *t }).collect();
         let f = Facets::of_faces(m, &points, &over, &mesh.tri_face, 0.02, &walls).unwrap();
         assert!(f.bare.contains(&floor[0]), "turned over: {:?} bare", f.bare);
-        assert!(f.between(m, gouge).0 < 0.0, "never read as clear");
+        assert!(f.between(m, gouge).low < 0.0, "never read as clear");
+    }
+
+    /// A sliver's facet with two corners a hair apart (a sharp corner of an imported face) used to
+    /// refuse the whole part's facets, and the part check then took hours on the exact faces.
+    #[test]
+    fn a_facet_whose_corners_weld_together_is_left_out_and_the_rest_stays_closed() {
+        let (mut pts, mut tris) = cube(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0));
+        // The first facet's edge a-b gets a third corner a hair from a: a needle fills the crack.
+        let [a, b, c] = tris[0];
+        let near = u32::try_from(pts.len()).unwrap();
+        pts.push(pts[a as usize] + Vec3::new(1e-9, 1e-9, 0.0));
+        tris[0] = [near, b, c];
+        tris.push([a, b, near]);
+        tris.push([a, near, c]);
+        let f = Facets::closed(&pts, &tris, 0.0).unwrap();
+        assert_eq!(f.triangles.len(), 12, "the cube's own facets");
+        assert!((f.signed(Vec3::new(0.5, 0.5, 2.0)) - 1.0).abs() < 1e-6 && f.signed(Vec3::new(0.5, 0.5, 0.5)) < 0.0);
     }
 
     #[test]

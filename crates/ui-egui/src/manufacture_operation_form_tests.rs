@@ -575,6 +575,165 @@ fn a_stepdown_left_alone_is_held_to_the_flutes() {
     }
 }
 
+/// The form says when the tool is too big for the picks (values that follow, 2026-12-23): here
+/// round the inside of an 8 mm hole with a 10 mm end mill, off the same picks Generate reads.
+#[test]
+fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let rims = level_edges(&app, &setup);
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    refresh_tool_fit(&app, None, &mut form);
+    assert_eq!(form.tool_fit.read, None, "nothing picked");
+    let said = |form: &OperationForm| tool_fit_lines(&app.session.doc, form).into_iter().map(|(line, _)| line).collect::<Vec<_>>();
+    let shut: Vec<Vec<String>> = rims
+        .iter()
+        .filter_map(|e| {
+            form.geometry = refs(e);
+            refresh_tool_fit(&app, None, &mut form);
+            form.tool_fit.read.is_some_and(|f| f.shut.is_some()).then(|| said(&form))
+        })
+        .collect();
+    let line = tr!("ui.cam_op_fit_shut", needs = "10 mm", width = "8 mm").to_string();
+    assert!(!shut.is_empty() && shut.iter().all(|l| *l == [line.clone()]), "{shut:?}");
+    // Round the block from outside its corners stand out: nothing to say.
+    form.side = 0;
+    refresh_tool_fit(&app, None, &mut form);
+    assert!(said(&form).is_empty(), "{:?}", form.tool_fit.read);
+    form.geometry.clear();
+    refresh_tool_fit(&app, None, &mut form);
+    assert_eq!(form.tool_fit.read, None, "no answer of the picks before");
+}
+
+/// A finish offers to have the toolpath before it leave stock (Verify Vera, 2026-12-23): the tick
+/// changes nothing until Save, goes when it no longer holds, and is never saved unchecked.
+#[test]
+fn a_finish_has_the_toolpath_before_it_leave_stock_only_once_it_is_saved() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let st = app.session.world_state().unwrap();
+    // The four edges round the block at the bottom, of which one names the loop.
+    let round = level_edges(&app, &setup)
+        .iter()
+        .map(|e| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs)
+        .collect::<Vec<_>>();
+    let form_on = |app: &SolveApp, edge: &[String]| {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        form.geometry = edge.to_vec();
+        (form.top, form.bottom) = ("21 mm".into(), "0 mm".into());
+        form
+    };
+    let walls = |app: &SolveApp, i: usize| match &app.session.doc.manufacture.setups[0].operations[i].kind {
+        OperationKind::ThreeAxis(Strategy::Contour2d { passes, .. }) => passes.radial_stock_to_leave,
+        k => panic!("{k:?}"),
+    };
+    let save = |app: &mut SolveApp, form: &OperationForm| {
+        let (id, params) = form.save_command(&app.session.doc).unwrap();
+        run(app, id, params)
+    };
+    let edge = &round[0];
+    let first = form_on(&app, edge);
+    let rough = save(&mut app, &first)["operation"].as_str().unwrap().to_string();
+    assert_eq!(walls(&app, 0), 0.0);
+
+    let mut form = form_on(&app, edge);
+    refresh_finish_after(&app, None, &mut form);
+    let offered = form.finish_after.read.clone().unwrap().before;
+    assert_eq!(offered.iter().map(|c| c.operation.as_str()).collect::<Vec<_>>(), [rough.as_str()]);
+    form.leave_on.push(rough.clone());
+    assert_eq!(walls(&app, 0), 0.0, "a tick alone changes nothing");
+    // The answer not in yet: Save says so rather than leave stock on a guess.
+    let ctx = egui::Context::default();
+    form.bottom = "1 mm".into();
+    refresh_finish_after(&app, Some(&ctx), &mut form);
+    assert!(form.finish_after.read.is_none() && form.leave_on.len() == 1);
+    assert_eq!(form.save_command(&app.session.doc).unwrap_err(), tr!("ui.cam_op_leave_on_wait"));
+    // Not as deep as the one before it any more: the tick goes with the offer.
+    let since = std::time::Instant::now();
+    while form.finish_after.job.is_some() {
+        assert!(since.elapsed().as_secs() < 60, "the read never ended");
+        refresh_finish_after(&app, Some(&ctx), &mut form);
+    }
+    assert!(form.leave_on.is_empty());
+
+    form.bottom = "0 mm".into();
+    form.leave_on.push(rough);
+    form.finish_after = PartRead::default();
+    refresh_finish_after(&app, None, &mut form);
+    save(&mut app, &form);
+    assert!((walls(&app, 0) - offered[0].leaves).abs() < 1e-9 && walls(&app, 1) == 0.0);
+    run(&mut app, "edit.undo", json!({}));
+    assert_eq!((walls(&app, 0), app.session.doc.manufacture.setups[0].operations.len()), (0.0, 1));
+}
+
+/// The picks are read on a worker thread, so the form never waits on a big part (Verify Vera,
+/// 2026-12-23): no line until the answer for the picks as they are now is in, and an answer for
+/// picks taken back never shows, whether it lands before or after the change.
+#[test]
+fn an_answer_about_other_picks_never_shows_on_the_form() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let ctx = egui::Context::default();
+    let st = app.session.world_state().unwrap();
+    let refs = |e: &Sel| refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(e), Geometry::Edges).refs;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    form.side = 1;
+    form.bottom = "12 mm".into();
+    // The hole's rim, which the tool doesn't go into, and the picks it has nothing to say of.
+    let mut read = |g: Vec<String>| {
+        form.geometry = g;
+        refresh_tool_fit(&app, None, &mut form);
+        form.tool_fit.read.is_some_and(|f| f.shut.is_some())
+    };
+    let (shut, other): (Vec<_>, Vec<_>) = level_edges(&app, &setup).iter().map(refs).partition(|g| read(g.clone()));
+    let (hole, block) = (shut[0].clone(), other[0].clone());
+    let ended = |form: &OperationForm| {
+        let since = std::time::Instant::now();
+        while form.tool_fit.job.as_ref().is_some_and(|j| j.answer.get().is_none()) {
+            assert!(since.elapsed().as_secs() < 60, "the read never ended");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    for lands_first in [true, false] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        form.side = 1;
+        form.bottom = "12 mm".into();
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none() && form.tool_fit.job.is_some(), "read on the window's thread");
+        if lands_first {
+            ended(&form);
+        }
+        form.geometry = block.clone();
+        for _ in 0..3 {
+            refresh_tool_fit(&app, Some(&ctx), &mut form);
+            assert!(form.tool_fit.read.is_none_or(|f| f.shut.is_none()), "the hole's answer for the block");
+            ended(&form);
+        }
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.job.is_none() && form.tool_fit.read.is_none_or(|f| f.shut.is_none()));
+        // And back: the hole's own answer comes, once.
+        form.geometry = hole.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none(), "an answer before it was read");
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_some_and(|f| f.shut.is_some()));
+        // Taken back while it is read: nothing said, whatever lands.
+        form.geometry = block.clone();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        form.geometry.clear();
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        ended(&form);
+        refresh_tool_fit(&app, Some(&ctx), &mut form);
+        assert!(form.tool_fit.read.is_none());
+    }
+}
+
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and
 /// follows the heights, a bore's pitch shows 10% of the tool and is saved as the tool's own, the
 /// hole size range shows the tool's diameter. A typed value stays.
@@ -1301,7 +1460,7 @@ fn the_light_cuts_line_wraps_in_a_narrow_panel() {
 }
 
 #[test]
-fn an_adaptives_light_cuts_speed_up_until_unticked() {
+fn an_adaptives_light_cuts_speed_up_until_unticked_and_both_ways_is_kept() {
     let (mut app, setup) = job();
     run(&mut app, "document.units", json!({"units": "in"}));
     let p = program(&mut app);
@@ -1309,7 +1468,7 @@ fn an_adaptives_light_cuts_speed_up_until_unticked() {
     let floor = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Floors).refs;
     for choice in [StrategyChoice::Adaptive, StrategyChoice::Adaptive3d] {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
-        assert!(form.speed_up_light_cuts, "on for a new operation");
+        assert!(form.speed_up_light_cuts && !form.both_ways, "on, and off, for a new operation");
         form.geometry = floor.clone();
         form.bottom = ".5".into();
         form.cutting_feed = "80".into();
@@ -1318,18 +1477,22 @@ fn an_adaptives_light_cuts_speed_up_until_unticked() {
         assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up");
         form.cutting_feed = "80".into();
         form.speed_up_light_cuts = false;
+        form.both_ways = true;
         assert_eq!(form.light_cuts_text(&app.session.doc), "Light cuts speed up");
-        assert!(!form.draft(&app.session.doc, &p).unwrap().1.speed_up_light_cuts, "the live toolpath follows the box");
+        let live = form.draft(&app.session.doc, &p).unwrap().1;
+        assert!(!live.speed_up_light_cuts && live.both_ways, "the live toolpath follows the boxes");
         let (id, params) = form.command(&app.session.doc).unwrap();
         let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
         let now = program(&mut app);
         let mut back = OperationForm::edit(&app.session.doc, &now, &op).unwrap();
-        assert!(!back.speed_up_light_cuts, "kept when the operation is opened again");
+        assert!(!back.speed_up_light_cuts && back.both_ways, "kept when the operation is opened again");
         back.speed_up_light_cuts = true;
+        back.both_ways = false;
         let (id, params) = back.command(&app.session.doc).unwrap();
         run(&mut app, id, params);
         let now = program(&mut app);
-        assert!(OperationForm::edit(&app.session.doc, &now, &op).unwrap().speed_up_light_cuts);
+        let back = OperationForm::edit(&app.session.doc, &now, &op).unwrap();
+        assert!(back.speed_up_light_cuts && !back.both_ways);
     }
     let pocket = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
     assert!(!pocket.strategy.speeds_up_light_cuts(), "no such row on a pocket");
@@ -2288,6 +2451,61 @@ fn speeds_and_feeds_show_rounded_and_save_exact() {
     assert_eq!(params["spindle_rpm"].as_f64(), Some(3819.718634));
 }
 
+/// Two feeds rounded to the same text each keep their own value, in one form and across forms. A
+/// new 3D Adaptive's feed went back to the rounded one once another tool's looked the same, and
+/// Save made its toolpath again (Bill's screen check, 2026-12-23).
+#[test]
+fn a_feed_that_looks_like_another_keeps_its_own_value() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let tool = |id: &str, number: u32, rpm: f64, cutting: f64, plunge: f64| {
+        let mut t = end_mill();
+        (t["id"], t["number"]) = (json!(id), json!(number));
+        let preset = &mut t["presets"][0];
+        (preset["spindle_rpm"], preset["cutting_feed"], preset["plunge_feed"]) = (json!(rpm), json!(cutting * 25.4), json!(plunge * 25.4));
+        t
+    };
+    let tools = [tool("one", 4, 3819.718634, 3.4377, 3.3511), tool("two", 5, 3820.2, 3.4211, 3.44)];
+    run(&mut app, "cam.tools.add", json!({"tools": tools.clone()}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let forms = tools.map(|t| {
+        let tool: Tool = serde_json::from_value(t).unwrap();
+        let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
+        form.take_tool(doc, &tool);
+        (form, tool.presets[0].clone())
+    });
+    for (form, preset) in &forms {
+        assert_eq!([&form.spindle_rpm, &form.cutting_feed, &form.plunge_feed], ["3820", "3.4", "3.4"]);
+        let (_, params) = form.command(doc).unwrap();
+        let got = |k: &str| params[k].as_f64().unwrap();
+        assert_eq!([got("spindle_rpm"), got("cutting_feed"), got("plunge_feed")], [preset.spindle_rpm, preset.cutting_feed, preset.plunge_feed]);
+    }
+}
+
+/// A free-form wall that isn't round says so, not only that a hole is wanted.
+#[test]
+fn a_wall_that_is_not_round_says_so_when_it_is_picked_as_a_hole() {
+    let (mut app, setup) = job();
+    run(&mut app, "sketch.create", json!({"plane": "XY"}));
+    let half = [[1.0, 0.0], [1.0, 0.6], [0.5, 1.2], [-0.5, 1.2], [-1.0, 0.6], [-1.0, 0.0]];
+    for turn in [1.0, -1.0] {
+        let points = half.map(|[a, b]| [8.0 + 4.0 * a * turn, 8.0 + 4.0 * b * turn]);
+        run(&mut app, "sketch.spline.control_point", json!({"points": points}));
+    }
+    run(&mut app, "sketch.finish", json!({}));
+    run(&mut app, "solid.extrude", json!({"distance": 20.0, "operation": "cut"}));
+    let p = program(&mut app);
+    let wall = faces(&app).iter().position(|(_, s)| s.is_none()).expect("a free-form wall");
+    for choice in [StrategyChoice::Drill, StrategyChoice::Bore] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": wall, "point": [0.0, 0.0, 0.0]}]}));
+        live_pick(&mut app, &mut form, false);
+        assert!(form.geometry.is_empty(), "{:?}", form.geometry);
+        assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_why_hole_not_round")));
+    }
+}
+
 #[test]
 fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
     let (mut app, setup) = job();
@@ -2953,6 +3171,21 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     assert!(form.contour_open_chain, "one edge alone ticks it");
     let (_, params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["open_chain"], true, "{params}");
+    // A hole's rim is one edge and a whole loop: still cut round (Bill's screen check, 2026-12-23).
+    form.geometry.clear();
+    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    refresh_shown(&app, &mut form);
+    assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Ring) && form.geometry.len() == 1, "{:?}", form.geometry);
+    assert!(!form.contour_open_chain, "a rim leaves it off");
+    // The 10 mm tool doesn't go in the 8 mm hole, and the form says so, ticked by hand too.
+    form.side = 1;
+    for open in [false, true] {
+        set_open_chain(&mut form, open);
+        refresh_tool_fit(&app, None, &mut form);
+        let lines = tool_fit_lines(&app.session.doc, &form);
+        assert!(lines.iter().any(|(_, tone)| *tone == crate::ui_kit::StatusTone::Warning), "open chain {open}: {lines:?}");
+    }
     // Set by hand, the picks no longer move it.
     form.open_chain_set = true;
     form.contour_open_chain = true;
@@ -3623,6 +3856,152 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
     }
 }
 
+/// George's rule: every control explains itself on hover. On 2026-12-23 no box of any toolpath form
+/// did, on its label, its picture or the box, with More open or closed.
+#[test]
+fn every_row_of_every_toolpath_form_explains_itself_on_hover() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let mut silent = Vec::new();
+    for kind in StrategyChoice::ALL {
+        let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+        app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let mut time = 0.0;
+        let mut frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
+            time += 0.5;
+            solidcraft_ui_registry::clear_handles();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), focused: true, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        frame(&mut app, vec![]);
+        let nodes = frame(&mut app, vec![]);
+        let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
+        let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(&mut app, vec![button(false), egui::Event::PointerGone]);
+        (0..4).for_each(|_| drop(frame(&mut app, vec![])));
+        let mut places = Vec::new();
+        for part in ["dialog:label:", "dialog:control:", "dialog:widget:"] {
+            places.extend(solidcraft_ui_registry::rects(part).into_iter().filter(|(_, r)| r.is_positive()));
+        }
+        assert!(places.len() > 10, "{kind:?} has rows");
+        for (name, rect) in places {
+            frame(&mut app, vec![egui::Event::PointerGone]);
+            frame(&mut app, vec![egui::Event::PointerMoved(rect.center())]);
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            let shows = ctx.memory(|m| m.layer_ids().any(|l| l.order == egui::Order::Tooltip && m.areas().visible_last_frame(&l)));
+            if !shows {
+                silent.push(format!("{kind:?}: {name}"));
+            }
+        }
+    }
+    assert!(silent.is_empty(), "nothing on hover:\n{}", silent.join("\n"));
+}
+
+/// George, 2026-12-24, on a drill's form in a narrow panel: "text is overlapping here when the view
+/// is squished". Beside the picture the rows get two thirds of the panel; where that would cut a
+/// name short the picture goes over them instead. Every type, at every width a panel is dragged to.
+#[test]
+fn no_row_name_is_cut_short_beside_the_picture_in_a_narrow_panel() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let t = solidcraft_theme::Tokens::get();
+    let (mut cut, mut beside, mut over) = (Vec::new(), 0, 0);
+    for kind in StrategyChoice::ALL {
+        for width in [300.0, 335.0, 350.0, 368.0, 390.0, 440.0, 520.0_f32] {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let ctx = egui::Context::default();
+            for step in 0..3 {
+                solidcraft_ui_registry::clear_handles();
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 3000.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64), focused: true, ..Default::default() };
+                ctx.run_ui(input, |ui| form_content(&mut app, ui)).textures_delta.clear();
+            }
+            let Some(pic) = solidcraft_ui_registry::rect_of("cam:op-picture") else { continue };
+            // The rows beside the picture; over them, those the picture is just above.
+            let next_to = |r: egui::Rect| r.left() >= pic.right() && r.top() >= pic.top() - 1.0 && r.bottom() <= pic.bottom().max(pic.top() + 400.0);
+            let mut any = false;
+            for (name, rect) in
+                solidcraft_ui_registry::rects("dialog:label:").into_iter().filter(|(_, r)| r.is_positive() && r.top() >= pic.top() - 1.0)
+            {
+                any |= next_to(rect);
+                let words = name.trim_start_matches("dialog:label:").to_string();
+                let need = ctx
+                    .fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            words,
+                            egui::FontId::proportional(if rect.height() < t.control_height { t.font_small } else { t.font_label }),
+                            t.form_ink,
+                        )
+                    })
+                    .size()
+                    .x;
+                if need + t.form_icon_size + t.space_4 > rect.width() {
+                    cut.push(format!("{kind:?} at {width}: {name} has {} of {need}", rect.width()));
+                }
+            }
+            *(if any { &mut beside } else { &mut over }) += 1;
+        }
+    }
+    assert!(cut.is_empty(), "cut short:\n{}", cut.join("\n"));
+    assert!(beside > 0 && over > 0, "both layouts are seen: {beside} beside, {over} over");
+}
+
+/// Pictures of the forms in narrow panels, for a person to look at: set the folder to write them to.
+#[test]
+fn narrow_panel_evidence() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let Some(dir) = std::env::var_os("SOLIDCRAFT_NARROW_FORM_EVIDENCE").map(std::path::PathBuf::from) else { return };
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    for (kind, lit) in [
+        (StrategyChoice::Drill, tr!("ui.cam_op_break_through")),
+        (StrategyChoice::Pocket, tr!("ui.cam_op_stepdown")),
+        (StrategyChoice::Face, tr!("ui.cam_op_top")),
+    ] {
+        for width in [300.0, 340.0, 368.0, 440.0_f32] {
+            let form = OperationForm::new(&app.session.doc, &p, &setup, kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+            app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+            let ctx = crate::fonts::test_context();
+            ctx.global_style_mut(|style| style.interaction.tooltip_delay = 100.0);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1000.0));
+            let mut textures = Default::default();
+            for step in 0..6 {
+                let mut events = Vec::new();
+                if let Some(at) = solidcraft_ui_registry::rect_of(&format!("dialog:label:{lit}")).filter(|_| step > 2) {
+                    events.push(egui::Event::PointerMoved(at.center()));
+                }
+                solidcraft_ui_registry::clear_handles();
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(step as f64 * 0.1), focused: true, events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.painter().rect_filled(screen, 0.0, solidcraft_theme::Tokens::get().dialog_bg);
+                    form_content(&mut app, ui);
+                });
+                crate::ui_kit::test_textures_update(&mut textures, &out.textures_delta);
+                out.textures_delta.clear();
+                if step == 5 {
+                    let shot = crate::ui_kit::test_raster(&ctx, out.shapes, out.pixels_per_point, screen, &textures);
+                    shot.save(dir.join(format!("{kind:?}-{width}.png"))).unwrap();
+                }
+            }
+        }
+    }
+}
+
 /// The wheel turned far enough to reach any form's end.
 fn wheel_down() -> egui::Event {
     egui::Event::MouseWheel {
@@ -3764,6 +4143,23 @@ fn a_form_opens_at_its_top_after_a_long_one_was_scrolled_to_its_end() {
         app.start(command);
         let after = first(&mut app, &ctx, vec![]);
         assert!((after - alone).abs() < 0.5, "{command} opened at {after}, not {alone}");
+    }
+    // The same kind twice, the first one closed with the panel's X or replaced while open: the
+    // form is not drawn in between.
+    for command in ["cam.setup.create", "cam.operation.adaptive3d", "cam.operation.contour"] {
+        for close in [true, false] {
+            let ctx = new();
+            app.start(command);
+            let top = first(&mut app, &ctx, vec![]);
+            let end = first(&mut app, &ctx, vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0)), wheel_down()]);
+            assert!(end < top, "{command} scrolled: {top} to {end}");
+            if close {
+                crate::manufacture_window::close_form(&mut app);
+            }
+            app.start(command);
+            let again = first(&mut app, &ctx, vec![]);
+            assert!((again - top).abs() < 0.5, "{command} opened again at {again}, not {top} (closed: {close})");
+        }
     }
 }
 
@@ -3943,4 +4339,111 @@ fn enter_in_a_box_saves_what_follows_it() {
     // Its stepdown box follows to the full depth, saved as 0: one pass, or as few as the flutes reach.
     assert_eq!(form.stepdown, "19 mm");
     assert_eq!((passes["bottom"].as_f64(), passes["stepdown"].as_f64()), (Some(2.0), Some(0.0)), "{params}");
+}
+
+/// George, 2026-12-23: heights are set by the stock and the fixture, not only the part. A height
+/// nobody typed goes over what stands highest; a typed one stays, and says when it is below it.
+#[test]
+fn clearance_and_retract_go_over_the_stock_and_the_fixture() {
+    use crate::manufacture_clear_heights::{below, hover};
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    // Half an inch of stock over the part.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 12.7, "bottom": 0.0}}));
+    let inch = |app: &SolveApp, text: &str| crate::length_input::eval(&app.session.doc, text, ValueKind::Length).unwrap() / 25.4;
+    let part = 20.0 / 25.4;
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    measure(&mut app, &mut form);
+    read_clear(&app, None, &mut form);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 2e-4, "{a} is not {b}");
+    near(inch(&app, &form.top), part);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+    near(inch(&app, &form.clearance), part + 0.5 + 0.4);
+    // Another pick measures again, and the heights stay over the stock.
+    measure(&mut app, &mut form);
+    near(inch(&app, &form.retract), part + 0.5 + 0.2);
+
+    // A 3 in clamp beside it (the box in the design's inches): over that, and the hover names it.
+    run(&mut app, "solid.box", json!({"length": 0.4, "width": 1.2, "height": 3.0, "corner": [2.4, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    read_clear(&app, None, &mut form);
+    near(inch(&app, &form.retract), 3.2);
+    near(inch(&app, &form.clearance), 3.4);
+    let clear = form.clear.answer().cloned().unwrap();
+    let over = clear.retract.clone().unwrap();
+    assert!(hover("Tip.", Some(&over), Some(&clear)).contains("Clamp"));
+    assert_eq!(below(&app.session.doc, 25.4 * 3.2, &over), None);
+
+    // Typed under the clamp: it stays, and says by how much it is under.
+    form.retract = "2.9".into();
+    form.clear = Default::default();
+    read_clear(&app, None, &mut form);
+    assert_eq!(form.retract, "2.9");
+    near(inch(&app, &form.clearance), 3.4);
+    let line = below(&app.session.doc, 25.4 * 2.9, &over).unwrap();
+    assert!(line.contains("Clamp") && line.contains("0.1"), "{line}");
+}
+
+/// Asked beside the window, once: the box is filled when the answer comes, and nothing is asked
+/// again until what it depends on changes.
+#[test]
+fn what_stands_highest_is_worked_out_beside_the_window() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket);
+    let ctx = egui::Context::default();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while form.clear.answer().is_none() {
+        assert!(std::time::Instant::now() < end, "no answer");
+        read_clear(&app, Some(&ctx), &mut form);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(form.retract, "26 mm", "1 mm of stock over the 20 mm part, and 5 over that");
+    // Set by hand to see whether it is asked again: it isn't.
+    let shown = form.clear.answer().cloned().unwrap();
+    form.clear.set_answer(solidcraft_engine::schema::manufacture_toolpath::ClearHeights { retract: None, ..shown });
+    read_clear(&app, Some(&ctx), &mut form);
+    assert!(form.clear.answer().unwrap().retract.is_none());
+}
+
+/// Saved and opened again: a height nobody typed is filled in from what stands there now, and a
+/// typed one is as it was typed.
+#[test]
+fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    measure(&mut app, &mut form);
+    read_clear(&app, None, &mut form);
+    assert_eq!((form.clearance.as_str(), form.retract.as_str()), ("31 mm", "26 mm"));
+    form.clearance = "40 mm".into();
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let refs = &params["kind"]["passes"]["height_refs"];
+    assert_eq!((&refs["retract"]["follows"], refs["retract"]["offset"].as_f64()), (&json!(true), Some(26.0)), "{refs}");
+    assert_eq!((&refs["clearance"]["follows"], refs["clearance"]["offset"].as_f64()), (&Value::Null, Some(40.0)), "{refs}");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    // 5 mm of stock over the part instead of 1.
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 5.0, "bottom": 0.0}}));
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "26 mm"), "as saved");
+    // Saved before the engine has said what stands highest, it goes on following.
+    assert!(edit.clear.answer().is_none());
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    let refs = &params["kind"]["passes"]["height_refs"];
+    assert_eq!((&refs["retract"]["follows"], &refs["clearance"]["follows"]), (&json!(true), &Value::Null), "{refs}");
+    read_clear(&app, None, &mut edit);
+    assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "30 mm"));
+
+    // All typed: plain heights again, as an older build saves them.
+    edit.retract = "35 mm".into();
+    let (_, params) = edit.command(&app.session.doc).unwrap();
+    assert!(params["kind"]["passes"].get("height_refs").is_none_or(Value::is_null), "{params}");
+
+    // A box cleared and left goes back to following.
+    edit.retract.clear();
+    edit.drive_defaults(&app.session.doc);
+    assert_eq!(edit.retract, "30 mm");
 }

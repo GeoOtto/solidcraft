@@ -250,10 +250,14 @@ fn probe_note(probes: &[&Operation]) -> Option<String> {
 fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], w: &Watch<'_>, every: bool, units: SheetUnits) -> PartIssues {
     // A probe cuts nothing: its operations are left out of the check and said in one plain line.
     let probing = |op: &str| setup.operations.iter().find(|o| o.id == op && super::manufacture_toolpath::is_probing(o));
-    let probes: Vec<&Operation> = toolpaths.iter().filter_map(|(op, _)| probing(op)).collect();
+    // One with no toolpath has its own red line, and was checked against nothing.
+    let not_made = |t: &Toolpath| t.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. }));
+    let (none, probes): (Vec<_>, Vec<_>) = toolpaths.iter().filter_map(|(op, t)| Some((probing(op)?, not_made(t)))).partition(|(_, none)| *none);
+    let probes: Vec<&Operation> = probes.into_iter().map(|(o, _)| o).collect();
     let mut warnings: Vec<String> = probe_note(&probes).into_iter().collect();
     // Not in red, but no clear mark in the tree either: not all of it was checked.
     let mut operations: Vec<(String, String)> = probes.iter().map(|o| (o.id.clone(), format!("{}: {PROBE_CHECKED}", o.name))).collect();
+    operations.extend(none.iter().map(|(o, _)| (o.id.clone(), format!("{} has no toolpath, so it is not checked", o.name))));
     let toolpaths: Vec<(String, Arc<Toolpath>)> = toolpaths.iter().filter(|(op, _)| probing(op).is_none()).cloned().collect();
     let toolpaths = toolpaths.as_slice();
     if toolpaths.is_empty() {
@@ -333,6 +337,21 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
         if seen.insert((op.clone(), why.clone())) {
             let line = format!("{} is not fully checked: {why}", name_of(&op));
             operations.push((op, line.clone()));
+            unchecked.push(line);
+        }
+    }
+    // One line for the setup, not one on each operation; the operations are marked only where it
+    // is loose enough to matter.
+    for loose in check.loose {
+        let off = length_words(loose.off, units);
+        let line = format!(
+            "some corners or edges of {} are drawn up to {off} off, so a gouge smaller than that right at one of them is not seen",
+            loose.body
+        );
+        if loose.operations.is_empty() {
+            warnings.push(line);
+        } else {
+            operations.extend(loose.operations.into_iter().map(|op| (op, line.clone())));
             unchecked.push(line);
         }
     }
@@ -658,6 +677,10 @@ fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
         .map(|x| super::manufacture_soft_jaws::with_findings(super::manufacture_stock_joint::follow(s, x).with_pre_op_findings(&m.setups), s))
         .map(|x| super::manufacture_stock_joint::with_misses(s, x))
         .map(|x| super::manufacture_stock_holding::with_heights(s, x))
+        .map(|mut x| {
+            x.findings.extend(super::manufacture_stock_follow::stock_finding(s, &x));
+            x
+        })
         .ok_or_else(|| bad(cmd, format!("no setup {id:?}")))
 }
 

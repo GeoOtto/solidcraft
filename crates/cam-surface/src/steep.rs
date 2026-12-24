@@ -1607,7 +1607,7 @@ fn seen_from_above(from: [f64; 3], m: &Move, tolerance: f64) -> Vec<[f64; 2]> {
         let step = 2.0 * (1.0 - (tolerance / r).min(0.5)).det_acos();
         let n = (turn.abs() / step).ceil().clamp(1.0, 1000.0) as usize;
         for k in 1..n {
-            let (sn, cs) = (turn * k as f64 / n as f64).sin_cos();
+            let (sn, cs) = (turn * k as f64 / n as f64).det_sin_cos();
             out.push([center[0] + u[0] * cs - u[1] * sn, center[1] + u[0] * sn + u[1] * cs]);
         }
     }
@@ -1733,7 +1733,7 @@ fn shallow_passes(
         let inside = |a: [f64; 2], b: [f64; 2]| within(region, [a[0], a[1], 0.0], [b[0], b[1], 0.0]);
         without_dips(run, 2.0 * (roll.corner + roll.flat), s.tolerance, DIP_SHIFT * s.stepover, &rolls, &inside, stop)
     };
-    let mut edge = match &s.edge_band {
+    let edge = match &s.edge_band {
         Some(e) if e.width > 0.0 => {
             match band::plan(
                 region,
@@ -2650,8 +2650,6 @@ mod tests {
 mod window_tests {
     use super::*;
 
-    /// A ball 6 mm round a sphere of radius 10, in a 30 mm square: passes across above it and,
-    /// between them, passes through it (left out, so the next guess is wrong and is redone).
     #[test]
     fn rows_a_boss_splits_are_finished_one_side_before_the_other() {
         // Rows 1 mm apart from x = 0 to 20, split between 8 and 12 from row 2 to 5, cut both ways.
@@ -2677,6 +2675,8 @@ mod window_tests {
         assert_eq!(sorted(out), sorted(rows));
     }
 
+    /// A ball 6 mm round a sphere of radius 10, in a 30 mm square: passes across above it and,
+    /// between them, passes through it (left out, so the next guess is wrong and is redone).
     #[test]
     fn passes_kept_are_the_same_on_1_2_3_and_8_threads_with_passes_left_out() {
         #![allow(clippy::unwrap_used, clippy::expect_used)]

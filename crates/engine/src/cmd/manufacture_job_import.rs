@@ -358,6 +358,7 @@ fn rebuilt_op(
         fixture_avoid: None,
         fixtures_ignored: Vec::new(),
         speed_up_light_cuts: true,
+        both_ways: false,
         id,
         name: locked.name.clone(),
         tool: locked.tool.clone(),

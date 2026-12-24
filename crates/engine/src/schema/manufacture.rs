@@ -258,6 +258,14 @@ pub struct SetupUpdateParams {
     /// material or machine fills afresh every value the table filled in this setup's operations.
     #[serde(default)]
     pub feeds_folder: Option<String>,
+    /// `feeds_folder` can't be reached now: don't look in it. A changed material then fills from the
+    /// tool's own speeds or the built-in ones, marked so; a changed machine alone changes none.
+    #[serde(default)]
+    pub feeds_folder_away: bool,
+    /// Fill from `feeds_folder` as it was last read, without looking whether its files changed: for
+    /// a form that keeps it read beside its window. Not read yet, it is read now.
+    #[serde(default)]
+    pub feeds_folder_as_read: bool,
     /// The work coordinate system; fields left out keep their value.
     #[serde(default)]
     pub wcs: Option<WcsParams>,
@@ -352,6 +360,10 @@ pub struct OperationCreateParams {
     /// feed. Left out: on. `false`: nothing cuts faster than the cutting feed.
     #[serde(default)]
     pub speed_up_light_cuts: Option<bool>,
+    /// 2D and 3D Adaptive: `true` cuts the open passes climb and conventional in turn, so the tool
+    /// goes back less; a pass along a wall still climbs. Left out: off.
+    #[serde(default)]
+    pub both_ways: Option<bool>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, the speeds and
     /// feeds this call leaves out are filled in from it, never left blank; a named `preset` wins.
     #[serde(default)]
@@ -368,6 +380,10 @@ pub struct OperationCreateParams {
     /// steps), so the table may fill them too.
     #[serde(default)]
     pub fill: Vec<FillField>,
+    /// Toolpaths before this one in its setup, each with the stock (mm) it now leaves on its walls,
+    /// on its floors, for this one to finish. Saved with this one, or not at all.
+    #[serde(default)]
+    pub leave_on: Vec<LeaveOn>,
 }
 
 /// A value the shop's speeds-and-feeds table fills.
@@ -431,6 +447,10 @@ pub struct OperationUpdateParams {
     /// cutting feed. Left out: kept.
     #[serde(default)]
     pub speed_up_light_cuts: Option<bool>,
+    /// 2D and 3D Adaptive: whether the open passes are cut climb and conventional in turn. Left out:
+    /// kept.
+    #[serde(default)]
+    pub both_ways: Option<bool>,
     /// The folder holding the shop's speeds and feeds (`shop-feeds.json`). Given, a changed tool or
     /// kind of cut fills afresh every value that was filled before; typed values stay.
     #[serde(default)]
@@ -446,6 +466,24 @@ pub struct OperationUpdateParams {
     /// With `feeds_folder`: values to take from the shop's table again, typed or not.
     #[serde(default)]
     pub fill: Vec<FillField>,
+    /// Toolpaths before this one in its setup, each with the stock (mm) it now leaves on its walls,
+    /// on its floors, for this one to finish. Saved with this one, or not at all.
+    #[serde(default)]
+    pub leave_on: Vec<LeaveOn>,
+}
+
+/// Stock an earlier contour or pocket is to leave.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct LeaveOn {
+    /// The earlier operation's id.
+    pub operation: String,
+    /// What it leaves on its walls (mm). Left out: kept.
+    #[serde(default)]
+    pub walls: Option<f64>,
+    /// What it leaves on its floors (mm). Left out: kept.
+    #[serde(default)]
+    pub floors: Option<f64>,
 }
 
 /// Delete an operation, or several in one step.

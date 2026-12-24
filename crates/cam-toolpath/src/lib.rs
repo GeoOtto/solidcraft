@@ -25,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adaptive;
+mod bite;
 mod blend;
 pub mod bore;
 pub mod bore_cone;
@@ -41,6 +42,7 @@ pub mod entry;
 mod error;
 pub mod face;
 pub mod figures;
+pub mod fit;
 pub mod fixtures;
 pub mod floor_left;
 mod geom2;
@@ -52,6 +54,7 @@ pub mod offset;
 mod open_floor;
 pub mod outline;
 pub mod open_chain;
+mod place;
 pub mod pocket;
 pub mod probe;
 pub mod remaining;
@@ -176,6 +179,10 @@ pub struct Feeds {
     /// The most a light adaptive cut is sped up, as a multiple of the cutting feed:
     /// [`adaptive::FEED_UP_MAX`], or 1 with the operation's speed-up off.
     pub light_cuts: f64,
+    /// Adaptive cuts its open passes climb and conventional in turn instead of going back to climb
+    /// every one (George, 2026-12-23: "sometimes i will run them both ways"). A pass along a wall
+    /// still climbs.
+    pub both_ways: bool,
 }
 
 /// The feed height when an operation sets none (mm above the top): 0.2 in.
@@ -202,6 +209,7 @@ impl Feeds {
                 coolant: op.coolant,
                 feed_plane: None,
                 light_cuts: 1.0,
+                both_ways: false,
             },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
@@ -213,12 +221,14 @@ impl Feeds {
                     coolant: p.coolant,
                     feed_plane: None,
                     light_cuts: 1.0,
+                    both_ways: false,
                 }
             }
         };
         if op.speed_up_light_cuts {
             feeds.light_cuts = adaptive::FEED_UP_MAX;
         }
+        feeds.both_ways = op.both_ways;
         for (name, v) in
             [("spindle speed", feeds.spindle_rpm), ("cutting feed", feeds.cutting), ("plunge feed", feeds.plunge), ("ramp feed", feeds.ramp)]
         {
@@ -239,6 +249,8 @@ pub struct Cutter {
     /// known). A tool known not to (an inserted cutter, a core-type end mill) keeps the entry
     /// helix it was given: a smaller orbit could leave a post its dead centre rides down onto.
     pub centre_cutting: Option<bool>,
+    /// Corner radius, mm: 0 for a flat end, the cutting radius for a ball.
+    pub corner: f64,
 }
 
 impl Cutter {
@@ -255,7 +267,8 @@ impl Cutter {
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
         }
-        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting })
+        let corner = if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { r } else { tool.corner_radius };
+        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting, corner })
     }
 }
 
@@ -1236,8 +1249,7 @@ fn made<K: Regions>(
                     moves.iter().find(|m| !(m.kind.is_marker() || m.kind == MoveKind::Rapid)).map_or([0.0, 0.0, passes.top], |m| m.to);
                 findings.push(Finding { at, kind: FindingKind::note(LOAD_OVER_MOST_NOTE, &[*optimal_load, most]) });
             }
-            let corner = if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
-            let ridge = adaptive::floor_ridge(cutter.radius, corner, load);
+            let ridge = adaptive::floor_ridge(cutter.radius, cutter.corner, load);
             let floor = passes.bottom + passes.axial_stock_to_leave;
             // With stock left on the floor a finish takes the ridges with it.
             if ridge > adaptive::FLOOR_RIDGE_LEAST

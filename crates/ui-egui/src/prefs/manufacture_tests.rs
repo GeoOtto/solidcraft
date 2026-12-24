@@ -34,7 +34,7 @@ fn with_no_folder_the_page_shows_the_built_ins_and_says_so() {
     for key in ["cam_clearance_above", "cam_tool_library", "cam_rigid_tap", "cam_heavy_bite", "cam_engrave_feed", "cam_defaults_save"] {
         assert!(crate::scenario::rect_of(&format!("prefs:{key}")).is_some(), "{key} is drawn");
     }
-    assert!(h.widget("Clearance above the top").is_some());
+    assert!(h.widget("Clearance above the highest point").is_some());
     assert_eq!(h.app.prefs_window.cam_defaults.edit, ShopDefaults::default());
 }
 

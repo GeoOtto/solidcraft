@@ -550,7 +550,7 @@ fn stock_from_a_solid_and_updating_a_relative_stock() {
     run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
     run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}}));
     assert_eq!(stock_of(&mut s, 0), json!({"kind": "body", "body": "Blank"}));
-    // A relative box follows the part only on "update stock".
+    // Other part bodies given with no stock leave a relative box as it is until "update stock".
     let id = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0}}))["setup"].clone();
     assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err(), "nothing changed, so nothing to update");
     run(&mut s, "cam.setup.update", json!({"setup": id, "part_bodies": ["Part", "Blank"]}));

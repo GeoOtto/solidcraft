@@ -12,8 +12,16 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
 
 const K: Solidcore = Solidcore;
-const FEEDS: Feeds =
-    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood, feed_plane: None, light_cuts: 1.5 };
+const FEEDS: Feeds = Feeds {
+    spindle_rpm: 8000.0,
+    cutting: 1000.0,
+    plunge: 300.0,
+    ramp: 500.0,
+    coolant: Coolant::Flood,
+    feed_plane: None,
+    light_cuts: 1.5,
+    both_ways: false,
+};
 const R: f64 = 5.0;
 
 fn v(x: f64, y: f64) -> Vec2 {
@@ -110,8 +118,18 @@ fn rest_clears_only_near_the_material_left_and_all_of_it() {
     // the right half the tool can reach (the floor grown back from its tool-centre region).
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let left = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -6.0, high: 0.0 };
-    let (moves, findings) =
-        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
+    let (moves, findings) = adaptive_rest(
+        &K,
+        &floor,
+        Cutter { radius: R, centre_cutting: None, corner: 0.0 },
+        &passes(),
+        1.0,
+        &FEEDS,
+        FrontStyle::Sharp,
+        &left,
+        Stop::NEVER,
+    )
+    .unwrap();
     assert!(findings.iter().all(|f| !matches!(f.kind, solidcraft_cam_model::FindingKind::NoEntry { .. })), "{findings:?}");
     let centres = offset_regions(&K, &floor, -(R - 1e-6)).unwrap();
     let reach = offset_regions(&K, &offset_regions(&K, &floor, -R).unwrap(), R).unwrap();
@@ -136,9 +154,18 @@ fn rest_clears_only_near_the_material_left_and_all_of_it() {
 #[test]
 fn rest_with_nothing_left_makes_no_moves() {
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
-    let (moves, findings) =
-        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &Nothing, Stop::NEVER)
-            .unwrap();
+    let (moves, findings) = adaptive_rest(
+        &K,
+        &floor,
+        Cutter { radius: R, centre_cutting: None, corner: 0.0 },
+        &passes(),
+        1.0,
+        &FEEDS,
+        FrontStyle::Sharp,
+        &Nothing,
+        Stop::NEVER,
+    )
+    .unwrap();
     assert!(moves.is_empty() && findings.is_empty());
 }
 
@@ -148,9 +175,18 @@ fn a_ledge_left_between_two_levels_is_cleared_at_the_lower_one() {
     // none, the band of the level at -6 (from -6 up to -3) holds it all.
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let ledge = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -4.5, high: -3.5 };
-    let (moves, _) =
-        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &ledge, Stop::NEVER)
-            .unwrap();
+    let (moves, _) = adaptive_rest(
+        &K,
+        &floor,
+        Cutter { radius: R, centre_cutting: None, corner: 0.0 },
+        &passes(),
+        1.0,
+        &FEEDS,
+        FrontStyle::Sharp,
+        &ledge,
+        Stop::NEVER,
+    )
+    .unwrap();
     assert!(cut_points_at(&moves, -3.0).is_empty());
     assert!(cut_points_at(&moves, -6.0).len() > 50);
 }
@@ -166,8 +202,18 @@ fn corners_left_by_a_bigger_tool_are_cut_near_the_corners_only() {
     assert_eq!(corners.len(), 4);
     let left = Block { shape: corners.clone(), low: -6.0, high: 0.0 };
     let r = 2.0;
-    let (moves, _) =
-        adaptive_rest(&K, &floor, Cutter { radius: r, centre_cutting: None }, &passes(), 0.5, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
+    let (moves, _) = adaptive_rest(
+        &K,
+        &floor,
+        Cutter { radius: r, centre_cutting: None, corner: 0.0 },
+        &passes(),
+        0.5,
+        &FEEDS,
+        FrontStyle::Sharp,
+        &left,
+        Stop::NEVER,
+    )
+    .unwrap();
     let near = offset_regions(&K, &corners, r + 0.02).unwrap();
     let centres = offset_regions(&K, &floor, -(r - 1e-6)).unwrap();
     for z in [-3.0, -6.0] {
@@ -187,7 +233,8 @@ fn pocket_rest_clears_only_near_the_material_left_and_all_of_it() {
     // The adaptive case above, by pocket rings (stepover 4 within the r 5: the rings cover).
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let left = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -6.0, high: 0.0 };
-    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), &FEEDS, &left, Stop::NEVER).unwrap();
+    let (moves, findings) =
+        pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None, corner: 0.0 }, &passes(), &FEEDS, &left, Stop::NEVER).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     let centres = offset_regions(&K, &floor, -(R - 1e-6)).unwrap();
     let reach = offset_regions(&K, &offset_regions(&K, &floor, -R).unwrap(), R).unwrap();
@@ -223,10 +270,12 @@ fn pocket_rest_clears_only_near_the_material_left_and_all_of_it() {
 #[test]
 fn pocket_rest_with_nothing_left_makes_no_moves_and_a_ledge_is_cut_at_the_lower_level() {
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
-    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), &FEEDS, &Nothing, Stop::NEVER).unwrap();
+    let (moves, findings) =
+        pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None, corner: 0.0 }, &passes(), &FEEDS, &Nothing, Stop::NEVER).unwrap();
     assert!(moves.is_empty() && findings.is_empty());
     let ledge = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -4.5, high: -3.5 };
-    let (moves, _) = pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), &FEEDS, &ledge, Stop::NEVER).unwrap();
+    let (moves, _) =
+        pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None, corner: 0.0 }, &passes(), &FEEDS, &ledge, Stop::NEVER).unwrap();
     assert!(cut_points_at(&moves, -3.0).is_empty());
     assert!(cut_points_at(&moves, -6.0).len() > 50);
 }
@@ -243,7 +292,7 @@ fn pocket_rest_cuts_every_corner_a_bigger_tool_left_and_nothing_else() {
     let r = 2.0;
     let mut p = passes();
     p.stepover = 1.5;
-    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: r, centre_cutting: None }, &p, &FEEDS, &left, Stop::NEVER).unwrap();
+    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: r, centre_cutting: None, corner: 0.0 }, &p, &FEEDS, &left, Stop::NEVER).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     let near = offset_regions(&K, &corners, r + 0.02).unwrap();
     let centres = offset_regions(&K, &floor, -(r - 1e-6)).unwrap();
@@ -340,12 +389,12 @@ fn arc_end() -> Region2 {
 
 /// The arc end's contour, `stepovers` passes 0.025 in apart, 0.010 in left, in the box stock that
 /// just holds the part.
-fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_passes: u32) -> (Vec<Move>, usize) {
+fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_passes: u32) -> (Vec<Move>, Vec<String>) {
     let p = Passes { stepdown: 6.0, stepover: 0.635, radial_stock_to_leave: 0.254, ramp_angle: None, lead_radius: 1.0, ..passes() };
     let (moves, found) = solidcraft_cam_toolpath::contour::contour_passes_around(
         &K,
         &[arc_end()],
-        Cutter { radius: 6.35, centre_cutting: Some(true) },
+        Cutter { radius: 6.35, centre_cutting: Some(true), corner: 0.0 },
         solidcraft_cam_model::Side::Outside,
         &p,
         stepovers,
@@ -361,7 +410,11 @@ fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_pas
         Stop::NEVER,
     )
     .unwrap();
-    (moves, found.len())
+    let texts = found.iter().map(|f| match &f.kind {
+        solidcraft_cam_model::FindingKind::Note { text, .. } => text.clone(),
+        other => format!("{other:?}"),
+    });
+    (moves, texts.collect())
 }
 
 /// The stock the arc end is cut from: nothing past its sides, square corners round its arc.
@@ -399,7 +452,7 @@ fn a_contour_stepping_in_cuts_only_the_corners_the_stock_has_and_leaves_what_ful
     let stock = arc_end_stock();
     let (full, _) = arc_end_contour(None, 16, 0);
     let (trimmed, notes) = arc_end_contour(Some(&stock), 16, 0);
-    assert_eq!(notes, 0);
+    assert!(notes.is_empty(), "every pass cuts some of the corners: {notes:?}");
     let (long, short) = (feed_at(&full, -6.0), feed_at(&trimmed, -6.0));
     // One whole lap is left: the last, which makes the wall.
     let (one, _) = arc_end_contour(None, 1, 0);
@@ -442,18 +495,66 @@ fn a_contour_stepping_in_cuts_only_the_corners_the_stock_has_and_leaves_what_ful
 #[test]
 fn a_contour_pass_with_no_stock_is_left_out_and_the_wall_and_finishing_passes_are_whole() {
     let (one, _) = arc_end_contour(None, 1, 0);
-    let (gone, _) = arc_end_contour(Some(&Nothing), 16, 0);
+    let (gone, said) = arc_end_contour(Some(&Nothing), 16, 0);
+    let why = "roughing passes were left out: the setup's stock, less what the toolpaths before cut, doesn't reach there";
+    assert_eq!(said, [format!("15 of 16 {why}")], "the wall pass stays");
     assert!((feed_at(&gone, -6.0) - feed_at(&one, -6.0)).abs() < 1e-6, "only the last pass");
     // With finishing passes every roughing pass goes, and the finishing ones are as they were.
-    let (finish, _) = arc_end_contour(Some(&Nothing), 16, 2);
+    let (finish, said) = arc_end_contour(Some(&Nothing), 16, 2);
+    assert_eq!(said, [format!("16 of 16 {why}")]);
     let lap = feed_at(&one, -6.0);
     let got = feed_at(&finish, -6.0);
     assert!(got > 1.9 * lap && got < 2.1 * lap, "{got} {lap}");
     // Stock all round changes nothing.
     let all = Block { shape: vec![rect(-100.0, -100.0, 200.0, 200.0)], low: -6.0, high: 0.0 };
-    assert_eq!(arc_end_contour(Some(&all), 16, 1).0, arc_end_contour(None, 16, 1).0);
+    let (cut, said) = arc_end_contour(Some(&all), 16, 1);
+    assert_eq!(cut, arc_end_contour(None, 16, 1).0);
+    assert!(said.is_empty(), "{said:?}");
+    // Stock 5 mm past the part all round. Its square corner stands 30.4 √2 = 42.99 from the arc's
+    // centre, and pass k (0 at the wall) runs 25.4 + 6.35 + 0.254 + 0.635 k from it: it touches the
+    // corner while that is under 42.99 + 6.35, so passes 0 to 27 do and 12 of 40 don't.
+    let near = Block { shape: vec![rect(-5.0, -5.0, 106.6, 55.8)], low: -6.0, high: 0.0 };
+    assert_eq!(arc_end_contour(Some(&near), 40, 0).1, [format!("12 of 40 {why}")]);
     // One roughing pass is never trimmed.
     assert_eq!(arc_end_contour(Some(&Nothing), 1, 0).0, one);
+}
+
+/// Two squares contoured by one operation, 16 passes at each of two depths. A pass is left out only
+/// when it cuts nothing round either square, and is counted once at each depth, not once a square.
+#[test]
+fn a_contour_pass_that_cuts_round_one_of_two_parts_is_not_counted_as_left_out() {
+    let said = |stock: Vec<Region2>| {
+        let p = Passes { stepdown: 3.0, stepover: 0.635, radial_stock_to_leave: 0.254, ramp_angle: None, lead_radius: 1.0, ..passes() };
+        let stock = Block { shape: stock, low: -6.0, high: 0.0 };
+        let (_, found) = solidcraft_cam_toolpath::contour::contour_passes_around(
+            &K,
+            &[rect(0.0, 0.0, 20.0, 20.0), rect(100.0, 0.0, 120.0, 20.0)],
+            Cutter { radius: 6.35, centre_cutting: Some(true), corner: 0.0 },
+            solidcraft_cam_model::Side::Outside,
+            &p,
+            16,
+            0,
+            0.1,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&stock),
+            &FEEDS,
+            Stop::NEVER,
+        )
+        .unwrap();
+        found.iter().map(|f| format!("{:?}", f.kind)).collect::<Vec<_>>()
+    };
+    let round_both = vec![rect(-30.0, -30.0, 150.0, 50.0)];
+    assert!(said(round_both).is_empty());
+    // Stock all round the first square and none round the second: every pass cuts something.
+    assert!(said(vec![rect(-30.0, -30.0, 50.0, 50.0)]).is_empty());
+    // Stock 5 mm past the first square only. Its corner stands 5 √2 = 7.07 from the part's, and
+    // pass k goes round that at 6.35 + 0.254 + 0.635 k: passes 0 to 10 touch it, 11 to 15 don't.
+    let near = said(vec![rect(-5.0, -5.0, 25.0, 25.0)]);
+    assert!(near.len() == 1 && near[0].contains("10 of 32 roughing passes were left out"), "{near:?}");
 }
 
 /// Stock that can't be read.
@@ -473,5 +574,6 @@ fn a_contour_whose_stock_cannot_be_read_cuts_full_laps_and_says_so() {
     let (full, none) = arc_end_contour(None, 4, 0);
     let (moves, notes) = arc_end_contour(Some(&Unreadable), 4, 0);
     assert_eq!(moves, full);
-    assert_eq!(notes, none + 1);
+    assert!(none.is_empty());
+    assert!(notes.len() == 1 && notes[0].contains("full laps"), "{notes:?}");
 }

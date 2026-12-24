@@ -30,6 +30,7 @@ use solidcraft_cam_model::{
     Compensation, Coolant, Finding, FindingKind, FixtureUse, JointMiss, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
     Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
+use solidcraft_math::prelude::*;
 
 pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
 pub use motion::Motion;
@@ -697,6 +698,9 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::OperationsNotFollowed { .. }
         | SetupFinding::ZeroFollowed { .. }
         | SetupFinding::OffsetPlaceDropped { .. }
+        | SetupFinding::PartPastStock { .. }
+        | SetupFinding::StockBehind { .. }
+        | SetupFinding::StockCaughtUp { .. }
         | SetupFinding::Other => {}
     }
     out
@@ -831,6 +835,16 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
             ("operations_not_followed", format!("{} toolpath(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
         SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
+        SetupFinding::PartPastStock { by } => {
+            ("part_past_stock", format!("The part sticks out of the stock by {}: check the stock's size", length(*by, units, true)))
+        }
+        SetupFinding::StockBehind { has, wants, why } => {
+            let why = if why.is_empty() { "update the stock".to_string() } else { why.clone() };
+            ("stock_behind", format!("The stock is {}, the part now wants {}: {why}", size(has, units), size(wants, units)))
+        }
+        SetupFinding::StockCaughtUp { from, to } => {
+            ("stock_caught_up", format!("Stock sized again to the part: {} to {}", size(from, units), size(to, units)))
+        }
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -933,7 +947,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
     let (kind, text) = match &f.kind {
         FindingKind::CornerEngagement { angle, .. } => ("corner_engagement", format!("Heavier bite in corner {place} ({})", deg(*angle))),
         FindingKind::EngagementOverLimit { angle, limit, length: run, mean: Some(mean) } if *limit > 0.0 => {
-            let wider = |a: f64| match 100.0 * ((1.0 - a.cos()) / (1.0 - limit.cos()) - 1.0) {
+            let wider = |a: f64| match 100.0 * ((1.0 - a.det_cos()) / (1.0 - limit.det_cos()) - 1.0) {
                 more if more.is_finite() => format!("{:.0}%", more.max(0.0)),
                 _ => "?%".to_string(),
             };
@@ -1111,6 +1125,11 @@ fn length(mm: f64, units: SheetUnits, unit: bool) -> String {
         return "?".to_string();
     }
     if unit { units.write(|u| length_one(mm, u, true)) } else { length_one(mm, units.first, false) }
+}
+
+/// Sizes as the shop writes them: `4.5" x 2.25" x 1"`.
+fn size(mm: &[f64], units: SheetUnits) -> String {
+    mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
 }
 
 fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {

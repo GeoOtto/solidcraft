@@ -1688,9 +1688,16 @@ fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
     println!("{} of {} faces bare, {} facets, made in {:?}", part.bare_faces(), body.face_count(), part.triangles(), began.elapsed());
     let tool = flat(6.35);
     // Past the bosses' fronts, `off` from their feet at y 15, at `z`; into one of them for 2.
-    for (off, z, xs) in
-        [(0.5, 20.0, [10.0, 75.0, 140.0]), (0.1, 18.0, [10.0, 75.0, 140.0]), (-3.0, 34.0, [10.0, 75.0, 140.0]), (-0.3, 18.0, [74.0, 75.0, 76.0])]
-    {
+    for (off, z, xs) in [
+        (0.5, 20.0, [10.0, 75.0, 140.0]),
+        (0.1, 18.0, [10.0, 75.0, 140.0]),
+        (-3.0, 34.0, [10.0, 75.0, 140.0]),
+        (-0.3, 18.0, [74.0, 75.0, 76.0]),
+        // Into the middle one's slope for 0.3.
+        (-3.3, 26.0, [72.0, 75.0, 78.0]),
+        // Its tip's corner along the bosses' slopes, 0.004 off them.
+        (-2.91, 26.0, [10.0, 75.0, 140.0]),
+    ] {
         let y = 15.0 - 6.35 / 2.0 - off;
         let at = |x: f64, y: f64| [x, y, z];
         let cut = |to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind: MoveKind::Linear, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
@@ -1703,7 +1710,39 @@ fn a_check_round_bosses_with_several_bare_spline_faces_finds_the_same() {
         let (want, got) = (run(&whole), run(&part));
         println!("{off} off the bosses at {z}: all facets {} cells {:?}, bare {} cells {:?}, hits {:?}", want.1, want.2, got.1, got.2, want.0);
         assert_eq!(got.0, want.0, "{off} off at {z}");
+        // Clear along a bare slope, a tool position takes few looks: a die block with 108 bare
+        // faces (SurfCAM row 39, 2026-12-23) was still being checked after an hour and a half.
+        // (Each of the 64 pieces the check is cut in looks for its own stretches: 3,540 at most.)
+        assert!(!want.0.is_empty() || got.1 < 5_000, "{off} off at {z}: {} cells", got.1);
     }
+    // Points all through the middle boss and about it, alone and together: never above the true
+    // distance, a gouge as deep as the exact part says, and on the side it says.
+    let exact = solid();
+    let slack = part.slack();
+    let points: Vec<Vec3> = (0..700)
+        .map(|i| {
+            let share = |of: f64| (f64::from(i) * of).fract();
+            Vec3::new(58.0 + 34.0 * share(0.618_033_988_7), 13.0 + 34.0 * share(0.754_877_666_2), 14.0 + 22.0 * share(0.569_840_291))
+        })
+        .collect();
+    let together = part.signed_distances(&points).unwrap();
+    let want = exact.signed_distances(&points).unwrap();
+    let all: Vec<usize> = (0..body.face_count()).collect();
+    // The exact part's own answer outside is a bound: the kernel's distance is held to there.
+    let off = exact.member_distances(0, &all, &points);
+    let mut inside = 0;
+    for (((&p, got), want), off) in points.iter().zip(together).zip(want).zip(off) {
+        let want = if want > 0.0 { off.unwrap() } else { want };
+        assert_eq!(got.to_bits(), part.signed_distance(p).unwrap().to_bits(), "{p:?}");
+        assert!(got <= want.max(-opts.tolerance) + slack, "{p:?}: {got} above {want}");
+        if want < -opts.tolerance - slack {
+            inside += 1;
+            assert!((got - want).abs() <= slack + 1e-3, "{p:?}: {got} for {want}");
+        } else if want > slack {
+            assert!(got >= -opts.tolerance, "{p:?}: {got} for {want}");
+        }
+    }
+    assert!((200..600).contains(&inside), "{inside}");
 }
 
 /// `part` as the body stock of a setup at the design's origin, on a grid of `cell` mm.
@@ -1929,6 +1968,154 @@ fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_
     assert!(facets.exact().signed_distance(middle).unwrap() < r / 2.0);
 }
 
+/// `body` with `loosen` run on its record: a file whose own figures are off.
+fn with_record(body: &solidcraft_kernel::Body, loosen: impl FnOnce(&mut solidcraft_kernel::api::record::brep::Brep)) -> solidcraft_kernel::Body {
+    let mut record = body.record().clone();
+    loosen(&mut record);
+    solidcraft_kernel::Body::from_record(record).unwrap()
+}
+
+/// Holds both readings of `body`'s facets (a stock's and a part check's) against the true signed
+/// distance `truth`, on a grid `step` apart round each of `about`: never above it, but where a
+/// gouge is sure. The check asks the exact part near the gate, which counts a point within a
+/// corner's own tolerance of it as on the part, so the check is held to that. The faces `bare` get
+/// no facets (the check alone then: a stock is never read beside one). Gives how far above it a
+/// slack that knew only the body's own tolerance would have come.
+fn never_above(body: &solidcraft_kernel::Body, bare: &[usize], truth: impl Fn(Vec3) -> f64, about: &[Vec3], step: f64) -> f64 {
+    let (chord, gate) = (0.00125, 0.01);
+    let part = || PartSolid::new(vec![body.clone()]).unwrap();
+    let stock = bare.is_empty().then(|| crate::FacetSolid::for_stock(part(), chord).unwrap());
+    let check = crate::FacetSolid::with_bare_faces(part(), chord, gate, bare).unwrap();
+    assert!(check.loose_facets() > 0 && check.bare_faces() == bare.len());
+    let exact = part();
+    let tight = 2.0 * (chord + body.tolerance());
+    let mut over = f64::NEG_INFINITY;
+    for &c in about {
+        for i in 0..11 * 11 * 11 {
+            let at = |n: i32| f64::from(i / n % 11 - 5) * step;
+            let p = c + Vec3::new(at(1), at(11), at(121));
+            let want = truth(p);
+            if let Some(stock) = &stock {
+                let got = stock.signed_distance(p).unwrap();
+                assert!(got <= want + 1e-9, "stock at {p:?}: {got} above the true {want}");
+                assert!(got >= want - stock.proud() - 1e-9, "stock at {p:?}: {got} further below {want} than it says");
+            }
+            let checked = check.signed_distance(p).unwrap();
+            let want_exact = exact.signed_distance(p).unwrap();
+            assert!(checked <= want_exact.max(want) + 1e-9 || checked < -gate, "check at {p:?}: {checked} above the exact {want_exact}");
+            assert!(want_exact >= -gate || checked < -gate + 1e-9, "check at {p:?}: the gouge {want_exact} reads {checked}");
+            over = over.max(check.mesh_distance(p).0 - tight - want);
+            // A round tool that reaches the part is never cleared.
+            let r = 0.5;
+            let base = p + Vec3::new(0.0, 0.0, 0.02);
+            if truth(base) < 0.0 {
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                assert!(!matches!(check.misses_cylinder(base, up, 0.0, 5.0, r), Some(Ok(true))), "cleared at {base:?}");
+            }
+        }
+    }
+    over
+}
+
+#[test]
+fn facets_at_a_corner_or_an_edge_of_a_looser_tolerance_allow_for_it_and_the_rest_do_not() {
+    // A corner .1 mm loose and .05 in from the true one each way, as a STEP file's corners stand
+    // off the edges that meet there: the facets there are smaller than the part.
+    let (lo, hi) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 30.0, 20.0));
+    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+        let v = r.vertices.iter_mut().find(|v| v.point == [40.0, 30.0, 20.0]).unwrap();
+        v.point = [39.95, 29.95, 19.95];
+        v.tolerance = 0.1;
+    });
+    let to_box = |p: Vec3| {
+        let out = (lo - p).max(p - hi);
+        let past = out.max(Vec3::new(0.0, 0.0, 0.0)).len();
+        if past > 0.0 { past } else { out.x.max(out.y).max(out.z) }
+    };
+    // By the corner, and half way along an edge and a face that run to it.
+    let about = [hi, Vec3::new(20.0, 30.0, 20.0), Vec3::new(20.0, 15.0, 20.0)];
+    let over = never_above(&block, &[], to_box, &about, 0.02);
+    assert!(over > 0.01, "the body's own tolerance alone was enough: {over}");
+    // Nor beside a face with no facets, at the corner or away from it, whichever face it is.
+    for bare in 0..6 {
+        never_above(&block, &[bare], to_box, &[hi], 0.04);
+    }
+    // The faces that do not run to it are measured as closely as ever.
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block.clone()]).unwrap(), 0.00125, 0.01).unwrap();
+    let below = part.signed_distance(Vec3::new(20.0, 15.0, -1.0)).unwrap();
+    assert!((1.0 - 0.003..=1.0).contains(&below), "{below}");
+
+    // A round's rim .1 mm loose and .05 in all round.
+    let round = with_record(&cylinder(Vec3::ZERO, Vec3::Z, 10.0, 20.0).unwrap(), |r| {
+        use solidcraft_kernel::api::record::brep::Curve;
+        let share = 9.95 / 10.0;
+        let mut moved = 0;
+        for e in &mut r.edges {
+            if let Curve::Circle { radius, frame, .. } = &mut e.curve
+                && frame.origin[2] > 19.0
+            {
+                *radius *= share;
+                if let Some(Curve::RationalSpline { homogeneous, .. }) = &mut e.nurbs {
+                    for c in homogeneous {
+                        (c[0], c[1]) = (c[0] * share, c[1] * share);
+                    }
+                }
+                e.tolerance = 0.1;
+                moved += 1;
+            }
+        }
+        for v in r.vertices.iter_mut().filter(|v| v.point[2] > 19.0) {
+            (v.point[0], v.point[1]) = (v.point[0] * share, v.point[1] * share);
+            v.tolerance = 0.1;
+        }
+        assert!(moved > 0);
+    });
+    let to_round = |p: Vec3| {
+        let (across, up) = (Vec3::new(p.x, p.y, 0.0).len() - 10.0, (p.z - 20.0).max(-p.z));
+        if across > 0.0 && up > 0.0 { Vec3::new(across, up, 0.0).len() } else { across.max(up) }
+    };
+    let over = never_above(&round, &[], to_round, &[Vec3::new(10.0, 0.0, 20.0), Vec3::new(-6.0, 8.0, 20.0)], 0.02);
+    assert!(over > 0.01, "the body's own tolerance alone was enough: {over}");
+    for bare in 0..3 {
+        never_above(&round, &[bare], to_round, &[Vec3::new(-6.0, 8.0, 20.0)], 0.04);
+    }
+}
+
+#[test]
+fn a_cylinder_beside_or_in_a_loose_corner_is_never_said_to_miss_it() {
+    // The corners at both ends of the block's upright edge .1 loose and .05 in each way: its
+    // facets stand .07 short of the true edge seen from above, across the corner of the
+    // cylinder's own box.
+    let (lo, hi) = (Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0));
+    let block = with_record(&box_solid(lo, hi).unwrap(), |r| {
+        for v in r.vertices.iter_mut().filter(|v| v.point[0] == 40.0 && v.point[1] == 30.0) {
+            v.point = [39.95, 29.95, v.point[2]];
+            v.tolerance = 0.1;
+        }
+    });
+    let part = crate::FacetSolid::from_part(PartSolid::new(vec![block]).unwrap(), 0.00125, 0.01).unwrap();
+    assert!(part.loose_facets() > 0);
+    let missed = |base: Vec3, h: f64, r: f64| matches!(part.misses_cylinder(base, Vec3::Z, 0.0, h, r), Some(Ok(true)));
+    for degrees in 0..=90 {
+        let (sn, c) = f64::from(degrees).to_radians().sin_cos();
+        for out in [0.5, 3.0, 25.0] {
+            // The axis `out` from the true corner: a hair further round reaches it, whether it
+            // stands beside the whole edge, its middle or only its top.
+            let at = Vec3::new(40.0 + out * c, 30.0 + out * sn, 0.0);
+            for (z, tall) in [(-5.0, 30.0), (2.0, 16.0), (19.96, 30.0)] {
+                assert!(!missed(at + Vec3::Z * z, tall, out + 0.001), "{degrees} degrees, {out} out, from Z{z}");
+                assert!(missed(at + Vec3::Z * z, tall, out - 0.3), "{degrees} degrees, {out} out, from Z{z}: not cleared");
+            }
+        }
+    }
+    // One thinner than the corner is loose, all of it in the true corner but out of the facets.
+    for i in 0..1000 {
+        let at = |n: i32| 0.003 + 0.01 * f64::from(i / n % 10);
+        let base = hi - Vec3::new(at(1), at(10), at(100));
+        assert!(!missed(base, 0.001, 0.001), "in the corner at {base:?}");
+    }
+}
+
 #[test]
 fn beside_one_plain_face_the_distance_is_the_kernels_own_to_a_hair() {
     use solidcraft_kernel::BoolOp::Cut;
@@ -1994,22 +2181,129 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
     };
     let (plain, holed_facets) = (facets(&body), facets(&holed));
     a_flats_bound_holds(&holed, &holed_facets, floor);
-    let run = |facets: &crate::FacetSolid, down: f64| {
+    let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 0.8, ..flat(6.35) };
+    let run = |facets: &crate::FacetSolid, tool: &Tool, down: f64| {
         let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
         let z = floor - down;
         let moves = vec![m(MoveKind::Rapid, [33.1, 25.4, top + 5.0]), m(MoveKind::Linear, [33.1, 25.4, z]), m(MoveKind::Linear, [43.1, 25.4, z])];
         let began = std::time::Instant::now();
-        let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, &flat(6.35), Some(facets), None, &opts).unwrap();
-        eprintln!("{down}: {} cells, {} events, {:.2} s", r.cells_searched, r.events.len(), began.elapsed().as_secs_f64());
+        let r = check_part(&Toolpath { moves, ..wall_pass(0.0) }, tool, Some(facets), None, &opts).unwrap();
+        let (corner, took) = (tool.corner_radius, began.elapsed().as_secs_f64());
+        eprintln!("{down}, corner {corner}: {} cells, {} events, {took:.2} s", r.cells_searched, r.events.len());
         r
     };
     // Asked of the kernel, the first took 2.76 M cells and 90 s, the second 10.8 s.
-    for (name, facets) in [("plain", &plain), ("holed", &holed_facets)] {
-        let r = run(facets, 0.009);
-        assert!(r.events.is_empty() && r.cells_searched < 200_000, "{name}: {} cells, {:?}", r.cells_searched, r.events);
-        let r = run(facets, 0.0109);
+    // A corner radius was searched all the way up its curve, 25 times the cells of a square corner.
+    for (name, facets, tool, most) in [
+        ("plain", &plain, flat(6.35), 200_000),
+        ("holed", &holed_facets, flat(6.35), 200_000),
+        ("plain, corner radius", &plain, bull.clone(), 10_000),
+        ("holed, corner radius", &holed_facets, bull, 200_000),
+    ] {
+        let r = run(facets, &tool, 0.009);
+        assert!(r.events.is_empty() && r.cells_searched < most, "{name}: {} cells, {:?}", r.cells_searched, r.events);
+        let r = run(facets, &tool, 0.0109);
         let depth = r.events.iter().map(|e| e.depth).fold(0.0, f64::max);
-        assert!((depth - 0.0109).abs() < 1e-4 && r.cells_searched < 200_000, "{name}: {depth}, {} cells: {:?}", r.cells_searched, r.events);
+        assert!((depth - 0.0109).abs() < 1e-4 && r.cells_searched < most, "{name}: {depth}, {} cells: {:?}", r.cells_searched, r.events);
+    }
+}
+
+/// Once a move is known to gouge, only deeper is looked for: the depth told of it is still its
+/// deepest, wherever along it that is, on a floor, a wall, a slope and the shank alike.
+#[test]
+fn a_long_gouge_is_told_as_deep_as_its_deepest_pose() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let union = |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| {
+        solidcraft_kernel::boolean(a, b, solidcraft_kernel::BoolOp::Union).unwrap().unwrap()
+    };
+    let mut body = box_solid(Vec3::ZERO, Vec3::new(120.0, 60.0, 10.0)).unwrap();
+    for x in [20.0, 45.0, 70.0, 95.0] {
+        let hole = cylinder(Vec3::new(x, 20.0, -1.0), Vec3::Z, 4.0, 40.0).unwrap();
+        body = solidcraft_kernel::boolean(&body, &hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    }
+    // A wall 30 high along the far side, and a round bar half sunk in the floor.
+    let body = union(&body, &box_solid(Vec3::new(0.0, 45.0, 5.0), Vec3::new(120.0, 60.0, 40.0)).unwrap());
+    let body = union(&body, &cylinder(Vec3::new(-0.5, 32.0, 10.0), Vec3::X, 3.0, 121.0).unwrap());
+    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let bull = Tool { kind: ToolKind::BullNoseEndMill, corner_radius: 0.8, ..flat(6.0) };
+    let ball = Tool { kind: ToolKind::BallEndMill, corner_radius: 3.0, ..flat(6.0) };
+    let m = |kind: MoveKind, to: [f64; 3]| Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed: 1000.0 };
+    let depth =
+        |r: &solidcraft_cam_sim::PartReport, from: usize| r.events.iter().filter(|e| e.move_index >= from).map(|e| e.depth).fold(0.0, f64::max);
+    for (name, tool, a, b) in [
+        ("a floor, level", flat(6.0), [10.0, 20.0, 9.98], [110.0, 20.0, 9.98]),
+        ("a floor, deeper and deeper", bull.clone(), [10.0, 20.0, 9.985], [110.0, 20.0, 9.8]),
+        ("a floor, less and less", bull.clone(), [10.0, 20.0, 9.8], [110.0, 20.0, 9.985]),
+        ("a wall", bull.clone(), [10.0, 42.02, 12.0], [110.0, 42.3, 12.0]),
+        ("over the bar", ball.clone(), [10.0, 27.0, 11.0], [110.0, 38.0, 11.0]),
+        ("along the bar's side", bull, [10.0, 26.4, 10.5], [110.0, 26.7, 10.4]),
+    ] {
+        let began = std::time::Instant::now();
+        let run = |moves: Vec<Move>| check_part(&Toolpath { moves, ..wall_pass(0.0) }, &tool, Some(&facets), None, &opts).unwrap();
+        // Off to the side and down clear of the part, then into it: the one long move alone counts.
+        let start = |to: [f64; 3]| vec![m(MoveKind::Rapid, [to[0], to[1], 80.0]), m(MoveKind::Linear, to)];
+        let mut whole = start(a);
+        whole.push(m(MoveKind::Linear, b));
+        let whole = run(whole);
+        let took = began.elapsed().as_secs_f64();
+        // The same path in 40 moves, each measured for itself.
+        let mut parts = start(a);
+        parts.extend((1..=40).map(|i| {
+            let t = f64::from(i) / 40.0;
+            m(MoveKind::Linear, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t])
+        }));
+        let parts = run(parts);
+        let (one, each) = (depth(&whole, 2), depth(&parts, 2));
+        eprintln!("{name}: {one:.5} deep in one move, {each:.5} in 40; {} cells against {}, {took:.2} s", whole.cells_searched, parts.cells_searched);
+        assert!(each > 0.015, "{name}: no gouge to look at, {each}");
+        // Poses fall elsewhere on the shorter moves: a ramp's depth moves by a pose's share of it.
+        let most = if a[2] == b[2] && a[1] == b[1] { 1e-6 } else { 0.0035 };
+        assert!((one - each).abs() < most, "{name}: {one} in one move, {each} in 40");
+        assert!(whole.cells_searched < parts.cells_searched, "{name}: {} against {}", whole.cells_searched, parts.cells_searched);
+    }
+}
+
+/// A box low over a flat is only as deep as it goes in past it while no other face is near: beside
+/// a thin web's other side, the roof of a narrow slot, a round bar hung just over a slot's floor and
+/// the edge a floor ends at, it still holds.
+#[test]
+fn a_flats_bound_holds_by_a_web_a_slot_and_an_edge() {
+    let cut = |body, lo, hi| solidcraft_kernel::boolean(&body, &box_solid(lo, hi).unwrap(), solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let block = box_solid(Vec3::ZERO, Vec3::new(60.0, 40.0, 10.0)).unwrap();
+    // A web 0.3 thick under a pocket, a slot 0.3 high, and one with a bar 0.02 off its floor.
+    let body = cut(block, Vec3::new(5.0, 5.0, 0.3), Vec3::new(25.0, 35.0, 11.0));
+    let body = cut(body, Vec3::new(35.0, -1.0, 6.0), Vec3::new(61.0, 41.0, 6.3));
+    let body = cut(body, Vec3::new(35.0, -1.0, 2.0), Vec3::new(61.0, 41.0, 3.0));
+    let bar = cylinder(Vec3::new(45.0, 0.0, 3.52), Vec3::Y, 1.5, 40.0).unwrap();
+    let body = solidcraft_kernel::boolean(&body, &bar, solidcraft_kernel::BoolOp::Union).unwrap().unwrap();
+    let part = PartSolid::new(vec![through_step(&body, "0.01")]).unwrap();
+    let facets = crate::FacetSolid::from_part(part, 0.01 / 8.0, 0.01).unwrap();
+    let mut dice = Dice(11);
+    for (name, lo, hi, tall) in [
+        ("over the web", Vec3::new(10.0, 10.0, 0.2), Vec3::new(20.0, 30.0, 0.8), 0.5),
+        ("in the slot", Vec3::new(40.0, 5.0, 5.9), Vec3::new(55.0, 35.0, 6.4), 0.5),
+        ("under the bar", Vec3::new(44.0, 5.0, 2.0), Vec3::new(46.0, 35.0, 2.1), 0.1),
+        ("over the block's edge", Vec3::new(28.0, -1.0, 9.8), Vec3::new(50.0, 1.0, 10.6), 0.5),
+        ("over the block", Vec3::new(30.0, 5.0, 9.99), Vec3::new(55.0, 35.0, 10.6), 0.5),
+    ] {
+        let mut shallow = 0;
+        for _ in 0..150 {
+            let mid = Vec3::new(dice.between(lo.x, hi.x), dice.between(lo.y, hi.y), dice.between(lo.z, hi.z));
+            let half = Vec3::new(dice.between(0.01, 1.0), dice.between(0.01, 1.0), dice.between(0.0, tall));
+            let (low, _) = facets.box_bounds(mid - half, mid + half).unwrap().unwrap();
+            shallow += usize::from(low > -0.1 && half.len() > 0.7);
+            // The corners too: the deepest point of a box is often one.
+            for n in 0..12 {
+                let at = |d: &mut Dice, h: f64, bit: usize| if n < 8 { if n >> bit & 1 == 0 { h } else { -h } } else { d.between(-h, h) };
+                let p = mid + Vec3::new(at(&mut dice, half.x, 0), at(&mut dice, half.y, 1), at(&mut dice, half.z, 2));
+                let d = exact_signed(&body, p);
+                assert!(d >= low - 2e-5, "{name}: {p:?} is at {d}, the box {mid:?} by {half:?} says {low}");
+            }
+        }
+        eprintln!("{name}: {shallow} large boxes held shallow");
+        assert!(name != "over the block" || shallow > 10, "{name}: only {shallow} large boxes held shallow");
     }
 }
 
@@ -2018,11 +2312,13 @@ fn a_floor_cut_a_hair_past_the_tolerance_is_found_without_a_long_search() {
 fn a_flats_bound_holds(body: &solidcraft_kernel::Body, facets: &crate::FacetSolid, floor: f64) {
     let mut dice = Dice(7);
     let mut close = 0;
-    for _ in 0..400 {
+    for n in 0..800 {
         let mid = Vec3::new(dice.between(26.0, 50.0), dice.between(13.0, 37.0), floor + dice.between(-0.4, 0.1));
-        let half = Vec3::new(dice.between(0.01, 2.0), dice.between(0.01, 2.0), dice.between(0.0, 0.05));
+        // Every other one as tall as it is wide, as a corner radius's cells are.
+        let tall = if n % 2 == 0 { 0.05 } else { 1.0 };
+        let half = Vec3::new(dice.between(0.01, 2.0), dice.between(0.01, 2.0), dice.between(0.0, tall));
         let (low, _) = facets.box_bounds(mid - half, mid + half).unwrap().unwrap();
-        close += usize::from(low > -0.5 && half.len() > 1.0);
+        close += usize::from(low > -0.5 && half.len() > 1.0 && half.z < 0.05);
         for _ in 0..6 {
             let at = |d: &mut Dice, h: f64| d.between(-h, h);
             let p = mid + Vec3::new(at(&mut dice, half.x), at(&mut dice, half.y), at(&mut dice, half.z));
