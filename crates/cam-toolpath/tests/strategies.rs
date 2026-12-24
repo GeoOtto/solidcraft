@@ -5145,9 +5145,9 @@ fn a_contour_pass_that_only_goes_near_the_stocks_corners_is_left_out_and_one_tha
 
 #[test]
 fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
-    // A lead of 2 mm right where the side leaves the keep-out would start inside it (its start is
-    // 2 back and 2 out): it slides a lead's width (4 mm) up the side, and that much more is left
-    // out by the jaw before it (each side's kept stretch starts where it leaves a jaw).
+    // A lead of 2 mm right where the side leaves the keep-out would start inside it from behind (its
+    // start is 2 back and 2 out): it comes in from ahead, so only what the jaw is in the way of is
+    // left out, and the lead starts 2 mm further up the side.
     let mut p = passes(0.0, -5.0, 5.0, 1.0);
     p.lead_radius = 2.0;
     let tp = contour_in_vise(p);
@@ -5171,7 +5171,91 @@ fn a_contour_comes_back_in_past_a_jaw_on_a_lead_clear_of_it() {
         .collect();
     let plain = 40.0 + 5.0 * std::f64::consts::PI + 2.0 * (3.0 + solidcraft_cam_toolpath::fixtures::FIXTURE_CLEARANCE);
     assert_eq!(lens.len(), 2);
-    assert!(lens.iter().all(|l| (l - plain - 4.0).abs() < 0.15), "{lens:?}");
+    assert!(lens.iter().all(|l| (l - plain).abs() < 0.15), "{lens:?}");
+}
+
+/// George's comparison part 8 (2026-12-23): beside the part standing at a floor's end, a contour
+/// slid its lead along the wall and left what it slid past, a lead's width (.250 with a .500 tool),
+/// uncut. It comes in from the open side there, and only what the part is in the way of is left.
+#[test]
+fn a_contour_cuts_its_wall_right_up_to_the_part_standing_beside_it() {
+    const IN: f64 = 25.4;
+    let r = 0.25 * IN;
+    let mill = Tool { diameter: 2.0 * r, shaft_diameter: 2.0 * r, flute_length: 1.25 * IN, ..tool() };
+    // A 1 x 1 floor .2 down, the part standing from x 1 on, set in .15 from both its sides.
+    let (a, b) = ([IN, 0.15 * IN, -0.2 * IN], [2.0 * IN, 0.85 * IN, 0.0]);
+    let own = OwnSection { name: "Part".into(), regions: vec![region(rect(a[0], a[1], b[0], b[1]), vec![])], bottom: a[2], top: b[2], over: None };
+    let g = Geometry { regions: vec![region(rect(0.0, 0.0, IN, IN), vec![])], own_part: vec![own], ..Default::default() };
+    // Below the part's side at y .15 the centre may come to y .15 - r, on the arc round the floor's
+    // corner (1, 0): left out are the end and that much of the arcs at both its corners.
+    let meet = v(IN + (r * r - (0.1 * IN).powi(2)).sqrt(), -0.1 * IN);
+    let through = IN + 2.0 * r * (0.1 * IN / r).asin();
+    for lead in [0.0, 0.05, 0.125] {
+        let mut p = passes(0.0, a[2], 0.2 * IN, 4.0);
+        p.lead_radius = lead * IN;
+        let tp = generate(&K, &setup(), &op(contour_outside(p)), &mill, &g).unwrap();
+        let near = nearest_below(&tp, a, b);
+        assert!((r - 0.02..r + 0.02).contains(&near), "lead {lead}: {} from the part", near / IN);
+        let left = blocked_by_part(&tp);
+        assert!(left.len() == 1 && (left[0] - through).abs() < 0.002 * IN, "lead {lead}: {left:?}, not {through}");
+        // Both ends of what is cut reach the part.
+        for q in [meet, v(meet.x, IN - meet.y)] {
+            let short = cut_points_at(&tp.moves, a[2], 0.05).iter().map(|c| c.dist(q)).fold(f64::INFINITY, f64::min);
+            assert!(short < 0.004 * IN, "lead {lead}: the cut ends {} short of the part", short / IN);
+        }
+    }
+}
+
+/// The lead from ahead runs at depth beside the first of the wall, so
+/// it is not taken where a tab begins there; nor is one from behind over a tab just slid past.
+#[test]
+fn a_lead_beside_the_part_cuts_into_no_tab() {
+    const IN: f64 = 25.4;
+    let r = 0.25 * IN;
+    let mill = Tool { diameter: 2.0 * r, shaft_diameter: 2.0 * r, flute_length: 1.25 * IN, ..tool() };
+    // A 3 x 1 floor .2 down, the part standing right across its end from x 3 on.
+    let own = OwnSection {
+        name: "Part".into(),
+        regions: vec![region(rect(3.0 * IN, -IN, 4.0 * IN, 2.0 * IN), vec![])],
+        bottom: -0.2 * IN,
+        top: 0.0,
+        over: None,
+    };
+    let g = Geometry { regions: vec![region(rect(0.0, 0.0, 3.0 * IN, IN), vec![])], own_part: vec![own], ..Default::default() };
+    let (width, height, bottom) = (0.1 * IN, 0.05 * IN, -0.2 * IN);
+    let mut whole = 0;
+    for i in 0..60 {
+        // A tab with its middle here on both long sides, from beside the part to well clear of it.
+        let x = (2.95 - 0.02 * f64::from(i)) * IN;
+        let mut p = passes(0.0, bottom, 0.2 * IN, 4.0);
+        p.lead_radius = 0.125 * IN;
+        let mut s = contour_outside(p);
+        if let Strategy::Contour2d { tabs, .. } = &mut s {
+            *tabs = Some(Tabs { placement: TabPlacement::At { points: vec![[x, 0.0, bottom], [x, IN, bottom]] }, width, height, ramp: false });
+        }
+        let tp = generate(&K, &setup(), &op(s), &mill, &g).unwrap();
+        // The tab crosses the slot the tool cuts, 2 r wide: whole when every cut at the bottom
+        // stays the tool's radius off it.
+        let left_out = tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("Tab left out")));
+        if left_out {
+            continue;
+        }
+        whole += 1;
+        for (y, a, b) in [(0.0, -2.0 * r, 0.0), (IN, IN, IN + 2.0 * r)] {
+            let near = cut_points_at(&tp.moves, bottom, 0.02)
+                .iter()
+                .map(|c| c.dist(v(c.x.clamp(x - width / 2.0, x + width / 2.0), c.y.clamp(a, b))))
+                .fold(f64::INFINITY, f64::min);
+            assert!(near >= r - 0.001 * IN, "tab at {:.2}, y {}: a cut {:.4} in from it", x / IN, y / IN, near / IN);
+        }
+    }
+    assert!(whole > 30, "{whole}");
+}
+
+/// How long each stretch of `tp` left out for the part standing in the way is.
+fn blocked_by_part(tp: &Toolpath) -> Vec<f64> {
+    let of = |f: &Finding| if let FindingKind::PartBlocked { length, .. } = f.kind { Some(length) } else { None };
+    tp.findings.iter().filter_map(of).collect()
 }
 
 #[test]

@@ -813,6 +813,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     let draft = match (&w.form, w.live_on) {
         (Some(Form::Operation(f)), true) => {
             w.live.wait = f.wait_for_heights();
+            w.live.type_is(&app.session.doc, f.editing.as_deref(), f.strategy, f.nothing_picked());
             Some(f.draft(&app.session.doc, &program))
         }
         _ => None,
@@ -1937,7 +1938,7 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     // The material list and the fixture library are read whether or not their parts are folded
     // (egui keeps a fold from form to form): a new setup must still start on the default fixture,
     // and a typed material must still be matched, with its part folded away.
-    crate::manufacture_material::refresh(app, &mut f.material);
+    crate::manufacture_material::refresh(app, Some(ui.ctx()), &mut f.material);
     crate::manufacture_workholding::refresh(app, &mut f.workholding);
     let summary = part_summary(&f.place);
     setup_part(ui, "cam_setup_part", tr!("ui.cam.section_part"), &summary, |ui| crate::manufacture_setup::show_model(ui, &mut f.place));
@@ -2022,10 +2023,9 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
                 // that took them.
                 if let (true, Some(p)) = (uses_folder, p.as_object_mut()) {
                     p.insert("feeds_folder".into(), json!(folder));
-                    // Save never waits on a shared drive that hangs.
-                    if away {
-                        p.insert("feeds_folder_away".into(), json!(true));
-                    }
+                    // Save never waits on the shared drive: it was read beside the window.
+                    let how = if away { "feeds_folder_away" } else { "feeds_folder_as_read" };
+                    p.insert(how.into(), json!(true));
                 }
                 (id, p)
             })
