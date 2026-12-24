@@ -117,6 +117,7 @@ solidcraft-cam-import = { workspace = true }
 solidcraft-cam-kinematics = { workspace = true }
 # the shop's materials file the setup form's Material row lists (cam.materials)
 solidcraft-cam-library = { workspace = true }
+solidcraft-cam-par = { workspace = true }
 solidcraft-cam-part = { workspace = true }
 solidcraft-cam-sim = { workspace = true }
 solidcraft-math = { workspace = true }

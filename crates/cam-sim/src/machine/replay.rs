@@ -91,8 +91,9 @@ pub enum JointFrom {
     /// A linear axis last set by a word in this work offset: the offset plus the word (plus the
     /// tool length on Z).
     Offset(WorkOffset),
-    /// A linear axis last set under `G254` or `G234`, where the offset turns with the table.
-    Turned,
+    /// A linear axis last set under `G254` or `G234` in this work offset, which turns with the
+    /// table. The joint keeps it while held through later blocks (`G53 Z0.` after `G255`).
+    Turned(WorkOffset),
 }
 
 /// The program as joint values.
@@ -435,7 +436,7 @@ fn step(ax: &Axes, options: &ReplayOptions, st: &mut State, m: &NcMotion, r: &mu
     let mark = |st: &mut State| {
         for (i, l, _) in &ax.linear {
             if matches!(m.mode, NcMode::Tcpc { .. }) || m.target.get(*l).is_some() {
-                st.from[*i] = if let NcMode::Work { .. } = m.mode { JointFrom::Offset(offset) } else { JointFrom::Turned };
+                st.from[*i] = if let NcMode::Work { .. } = m.mode { JointFrom::Offset(offset) } else { JointFrom::Turned(offset) };
             }
         }
     };

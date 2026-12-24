@@ -49,7 +49,7 @@ impl QuickMeasure {
         if self.details
             && let Some((a, b)) = ends(r)
         {
-            for (label, value) in crate::dialogs::AXIS_OFFSETS.into_iter().zip(crate::dialogs::axis_offsets(a, b)) {
+            for (label, value) in crate::dialogs::AXIS_OFFSETS.into_iter().zip(crate::dialogs::axis_offsets(r, a, b)) {
                 rows.push((label.to_string(), crate::prefs::show_mm(app, value, 1)));
             }
         }
@@ -273,6 +273,13 @@ pub(crate) fn item_lines_with_units(app: &SolveApp, it: &Value, dual: bool) -> V
                     lines.push(format!("{}  {}", tr_by_id(id), mm(&it[key])));
                 }
             }
+        }
+        // With a toolpath picked, a point reads from the zero of that toolpath's setup.
+        Some("vertex" | "sketch_point" | "point" | "toolpath_point") if it["setup_position"].is_array() => {
+            let p = &it["setup_position"];
+            // An axis letter stays with its number where the line wraps.
+            let zero = tr!("ui.cam.pick.from_setup_zero", setup = it["setup"].as_str().unwrap_or_default());
+            lines.push(format!("{zero}  X\u{a0}{}, Y\u{a0}{}, Z\u{a0}{}", mm(&p[0]), mm(&p[1]), mm(&p[2])));
         }
         Some("vertex" | "sketch_point" | "point" | "toolpath_point") => {
             let p = &it["position"];

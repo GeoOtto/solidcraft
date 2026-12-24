@@ -1624,7 +1624,7 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
     assert!(!before.1.is_empty(), "the job makes a toolpath");
     let changed = json!({
         "clearance_above": 30.0, "retract_above": 20.0, "lead_radius": 3.0, "ramp_angle": 10.0, "finish_stepover": 1.0,
-        "chamfer_tip_offset": 1.0, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
+        "chamfer_tip_offset": 1.0, "chamfer_cusp": 0.05, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
         "spring_pass": true, "steep_angle": 45.0, "probe_clearance": 9.0, "engrave_height": 6.0, "engrave_depth": 0.5,
         "engrave_clearance": 5.0, "engrave_feed": 900.0, "engrave_plunge": 500.0, "stock_round_to": 3.0,
         "tenon_height": 4.0, "parallels_height": 25.0, "lead_radius_of_diameter": 0.4

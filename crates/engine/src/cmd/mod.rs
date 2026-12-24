@@ -399,6 +399,7 @@ pub(crate) use component::matrix::rigid as rigid_matrix;
 pub(crate) use component::matrix::tolerance as matrix_tolerance;
 pub(crate) use component::matrix::with_exprs as matrix_with_exprs;
 pub(crate) use component::move_vector;
+pub use measure_sel::axis_path as measure_axis_path;
 pub(crate) use measure_sel::measure_items;
 pub(crate) use measure_sel::{face_surface_of, shape_of};
 pub(crate) use measure_shape::Shape;
