@@ -298,6 +298,7 @@ mod tests {
             proshop_resources: Vec::new(),
             tool_library: None,
             table: None,
+            tool_setter: None,
         }
     }
 

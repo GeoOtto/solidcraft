@@ -68,6 +68,12 @@ pub struct Machine {
     /// `None` (the default): not known, and whoever places a fixture types machine coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableTop>,
+    /// Whether the machine has a tool setter on its table that a program can send a tool to, for
+    /// measuring its length or checking it for a break. `Some(false)`: a tool break check is left
+    /// out of the program by name. `None` (a machine saved before this was asked): not known, so
+    /// the check posts with a warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_setter: Option<bool>,
 }
 
 /// The largest table size or distance from home a [`TableTop`] may have, mm.
@@ -137,6 +143,8 @@ struct MachineWire {
     #[serde(default)]
     table: Option<TableTop>,
     #[serde(default)]
+    tool_setter: Option<bool>,
+    #[serde(default)]
     post_defaults: crate::PostOptions,
     #[serde(default)]
     home_centre: Option<Vec3>,
@@ -163,6 +171,7 @@ impl From<MachineWire> for Machine {
             proshop_resources: w.proshop_resources,
             tool_library: w.tool_library,
             table: w.table,
+            tool_setter: w.tool_setter,
             post_defaults: w.post_defaults,
             home_centre: w.home_centre,
         };

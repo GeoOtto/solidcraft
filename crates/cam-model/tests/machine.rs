@@ -50,6 +50,7 @@ fn machine(models: Vec<MachineBody>) -> Machine {
         proshop_resources: vec![],
         tool_library: None,
         table: None,
+        tool_setter: None,
         post_defaults: Default::default(),
         home_centre: None,
     }
@@ -105,6 +106,17 @@ fn a_new_body_without_on_is_refused_at_read() {
     let mut v = serde_json::to_value(machine(vec![platter()])).unwrap();
     v["models"][0].as_object_mut().unwrap().remove("on");
     assert!(serde_json::from_value::<Machine>(v).is_err());
+}
+
+#[test]
+fn a_tool_setter_is_saved_only_when_known() {
+    let mut m = machine(vec![platter()]);
+    let v = serde_json::to_value(&m).unwrap();
+    assert!(v.get("tool_setter").is_none());
+    assert_eq!(serde_json::from_value::<Machine>(v).unwrap().tool_setter, None);
+    m.tool_setter = Some(false);
+    let back: Machine = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+    assert_eq!(back.tool_setter, Some(false));
 }
 
 #[test]
