@@ -318,7 +318,7 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
                     let e = face(name)?;
                     let q = to_wcs(c.wcs, *at);
                     let tol = zero::ZERO_AGREE_TOL;
-                    let r = (q[0] - center[0]).hypot(q[1] - center[1]);
+                    let r = cad_geom::det::hypot(q[0] - center[0], q[1] - center[1]);
                     let inner = if let Stock::Tube { inner_radius, .. } = c.stock { *inner_radius } else { 0.0 };
                     if (q[2] - to_wcs(c.wcs, e)[2]).abs() <= tol && r <= outer + tol && r >= inner - tol {
                         Ok(ZeroRule::Point(*at))
