@@ -1074,7 +1074,7 @@ fn setup_delete(s: &mut Session, p: &Value) -> Result<Value> {
     for x in m.setups.iter_mut().filter(|x| x.made_by.as_deref() == Some(gone.id.as_str())) {
         x.made_by = None;
     }
-    super::manufacture_fixture_piece::take_out(s, &gone.workholding)?;
+    super::manufacture_fixture_piece::take_out(s, &gone.workholding);
     Ok(json!({ "deleted": gone.id }))
 }
 

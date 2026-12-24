@@ -263,7 +263,7 @@ pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[Fixtu
     if s.doc.marker.is_some() {
         return Ok(());
     }
-    take_out(s, before)?;
+    take_out(s, before);
     one_each(s, setup_id);
     let Some(setup) = s.doc.manufacture.setup(setup_id).cloned() else { return Ok(()) };
     if !setup.workholding.iter().any(|u| u.piece.is_some() || is_kept(&u.def)) {
@@ -287,14 +287,14 @@ pub(crate) fn settle(cmd: &str, s: &mut Session, setup_id: &str, before: &[Fixtu
 
 /// Takes the components of `gone`'s pieces out of the design, those no setup uses any more. One a
 /// person changed is theirs: it stays.
-pub(crate) fn take_out(s: &mut Session, gone: &[FixtureUse]) -> Result<()> {
+pub(crate) fn take_out(s: &mut Session, gone: &[FixtureUse]) {
     for piece in gone.iter().filter_map(|u| u.piece.as_ref()) {
         let used = s.doc.manufacture.setups.iter().flat_map(|x| &x.workholding).filter_map(|u| u.piece.as_ref()).any(|p| p.component == piece.component);
         if !used && piece_now(s, piece) == PieceNow::AsInLibrary {
-            s.execute("component.delete", &json!({ "component": piece.component }))?;
+            // One something else in the design needs stays there.
+            drop(s.execute("component.delete", &json!({ "component": piece.component })));
         }
     }
-    Ok(())
 }
 
 /// One component is one fixture of one setup: a use of `setup_id` naming a component another use
@@ -375,7 +375,9 @@ fn make(s: &mut Session, def: &FixtureDef, at: [[f64; 4]; 4]) -> Result<Option<D
     }
     let rows: Vec<Vec<f64>> = (0..4).map(|r| (0..4).map(|c| at[c][r]).collect()).collect();
     let file = folder.join(&def.model.path);
-    let made = s.execute("file.insert_step", &json!({"path": file, "name": def.name, "link": false, "flatten": true, "matrix": rows, "tolerance": 1e-6}))?;
+    let params = json!({"path": file, "name": def.name, "link": false, "flatten": true, "matrix": rows, "tolerance": 1e-6});
+    // The drive gone in between, say: the setup is saved all the same.
+    let Ok(made) = s.execute("file.insert_step", &params) else { return Ok(None) };
     let Some(component) = made["component"].as_u64() else { return Ok(None) };
     let Ok((digest, _)) = bodies_of(s, component).and_then(keep) else { return Ok(None) };
     s.execute("browser.visibility", &json!({ "items": made["bodies"], "visible": false }))?;
