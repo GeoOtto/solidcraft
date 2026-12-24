@@ -1750,7 +1750,7 @@ fn a_setup_cut_in_two_vises_is_checked_on_the_machine_once_each_offset_has_its_p
     let at = [mid('X') - 101.6, mid('Y'), mid('Z')];
     let typed = |at: [f64; 3]| Some(OffsetPlace { at, from: OffsetFrom::Typed });
     setup.offset_place = typed(at);
-    let programs = post_program(&s.doc.manufacture, &setup, 20, "OP20", &[hand_path(&op)]).unwrap();
+    let programs = post_program(&s.doc.manufacture, &setup, &[20], &Default::default(), "OP20", &[hand_path(&op)]).unwrap();
     assert!(programs.iter().any(|p| p.text.contains("G55")), "{:?}", programs.iter().map(|p| &p.text).collect::<Vec<_>>());
     // G55's place not typed: every offset gets its range, and the missing place is named.
     let found = check_programs(&s.doc.manufacture, &setup, &programs, DisplayUnits::Inches, &|| false);

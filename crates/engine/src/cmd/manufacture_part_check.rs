@@ -482,7 +482,7 @@ fn check_inner(
             slots.push((Visit::LeftOut, None));
             continue;
         };
-        let kind = post_visit(&s.doc.manufacture, op, Some(t));
+        let kind = post_visit(&s.doc.manufacture, Some(t));
         slots.push((kind, (kind == Visit::Cuts).then_some(visits.len())));
         if t.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. })) {
             continue;
@@ -901,11 +901,11 @@ impl Runs {
     }
 }
 
-/// How the post takes operation `op` with its toolpath `t`: cam-model's `post_slot`, the one
+/// How the post takes an operation with its toolpath `t`: cam-model's `post_slot`, the one
 /// rule for the post, Simulate's check and its playback (Verify Vera on #631 and #636). A
 /// Manual NC entry is typed where it stands; no toolpath or no moves, or a tool not in the
 /// program is left out; the rest cuts.
-pub(crate) fn post_visit(mfg: &solidcraft_doc::manufacture::Manufacture, op: &Operation, t: Option<&Toolpath>) -> Visit {
+pub(crate) fn post_visit(mfg: &solidcraft_doc::manufacture::Manufacture, t: Option<&Toolpath>) -> Visit {
     let Some(t) = t else { return Visit::LeftOut };
     match solidcraft_doc::manufacture::model::post_slot(t, &mfg.tools) {
         Ok(Some(_)) => Visit::Cuts,

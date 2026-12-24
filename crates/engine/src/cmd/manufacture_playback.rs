@@ -559,7 +559,7 @@ impl Copies {
             .filter(|o| !o.suppressed)
             .map(|o| {
                 let t = super::manufacture_toolpath::toolpath_of(s, st, &o.id).ok().map(|(t, _, _)| t);
-                match (post_visit(mfg, o, t.as_deref()), ops.iter().position(|p| p.operation == o.id)) {
+                match (post_visit(mfg, t.as_deref()), ops.iter().position(|p| p.operation == o.id)) {
                     (Visit::Cuts, Some(i)) => (Visit::Cuts, Some(i)),
                     (Visit::Cuts, None) => (Visit::LeftOut, None),
                     (kind, _) => (kind, None),
