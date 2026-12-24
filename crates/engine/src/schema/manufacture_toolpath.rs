@@ -16,6 +16,10 @@ pub struct GenerateParams {
     /// A setup's id: every operation in it that is not suppressed, in program order.
     #[serde(default)]
     pub setup: Option<String>,
+    /// With `operation`: more operations generated with it, all in the program's order. A failure
+    /// is then listed, not refused.
+    #[serde(default)]
+    pub also: Vec<String>,
 }
 
 /// Read one operation's generated toolpath.

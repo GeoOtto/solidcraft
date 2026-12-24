@@ -16,9 +16,15 @@
 
 use cad_geom::det::DetMath;
 pub mod features;
+pub mod filing;
 pub mod job;
+pub mod job_file;
 pub mod motion;
+pub mod naming;
+pub mod open;
+pub mod part_stock;
 pub mod pictures;
+pub mod tries;
 
 use std::collections::BTreeMap;
 
@@ -28,7 +34,7 @@ use solidcraft_cam_model::{
     Vec3, WorkOffset,
 };
 
-pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, PlannedOp, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
@@ -80,13 +86,17 @@ pub struct SetupSheet {
 pub struct Program {
     /// The program number (Haas `O` number), when the post gave one.
     pub number: Option<u32>,
-    /// The program file's name (no folder), written beside this sheet.
+    /// The program file's name (no folder). It is in the folder above the sheet's (the `OP<n>`
+    /// folder): the sheet and its pictures sit in [`naming::SHEET_SUBFOLDER`] beside the program.
     pub file: Option<String>,
     /// The post that wrote it, such as `haas-ngc`.
     pub post: Option<String>,
     /// The program's comment (the text the post puts after the O number).
     #[serde(default)]
     pub comment: Option<String>,
+    /// The try's mark (`R2`) while the program is being proven; left out on every other program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_mark: Option<String>,
 }
 
 /// An axis-aligned box in a setup's WCS, mm.
@@ -366,7 +376,10 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         }
         let tool_id = path.map_or(op.tool.as_str(), |t| t.tool.as_str());
         let tool = input.tools.iter().find(|t| t.id == tool_id);
-        if tool.is_none() {
+        // A Manual NC entry has no tool of its own, and changes none.
+        let manual =
+            matches!(&op.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)) | OperationKind::Positional { strategy: Strategy::ManualNc(_), .. });
+        if tool.is_none() && !manual {
             warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
         }
         let m = path.map(motion::of_toolpath).unwrap_or_default();
@@ -374,7 +387,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
         let spindle = finite(spindle).filter(|v| *v > 0.0);
         let feed = finite(op.cutting_feed).filter(|v| *v > 0.0);
-        if path.is_some() && last_tool.as_deref() != Some(tool_id) {
+        if path.is_some() && !manual && last_tool.as_deref() != Some(tool_id) {
             if last_tool.is_some() {
                 tool_changes += 1;
             }
@@ -542,6 +555,7 @@ pub fn setup_finding(f: &SetupFinding, units: DisplayUnits) -> SheetFinding {
         SetupFinding::OperationsNotFollowed { operations, why } => {
             ("operations_not_followed", format!("{} operation(s) kept their old numbers ({why}): check each and save it again", operations.len()))
         }
+        SetupFinding::ZeroFollowed { from, by } => ("zero_followed", format!("Zero followed {from}'s (moved {})", length(*by, units, true))),
         SetupFinding::Other => ("other", "Setup warning".to_string()),
     };
     SheetFinding { kind: kind.to_string(), at: None, text }
@@ -662,6 +676,15 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::TooNarrow { needs } => {
             ("too_narrow", format!("Not cut: too narrow for the tool {place} (needs {})", length(*needs, units, true)))
         }
+        FindingKind::CoreLeft { diameter, loose } => {
+            let other = match units {
+                DisplayUnits::Inches => DisplayUnits::Millimetres,
+                DisplayUnits::Millimetres => DisplayUnits::Inches,
+            };
+            let (across, also) = (length(*diameter, units, true), length(*diameter, other, true));
+            let then = if *loose { ": it can come loose" } else { "" };
+            ("core_left", format!("A core {across} ({also}) across is left standing in the middle of the bore {place}{then}"))
+        }
         FindingKind::HolderLimited { lift } => {
             ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
         }
@@ -703,13 +726,42 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::NotMade { why, lengths } => {
             ("not_made", format!("Not made {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
         }
+        FindingKind::LeftUncut { why, lengths } => {
+            ("left_uncut", format!("Not all cut {place}: {}", solidcraft_cam_model::note_text(why, lengths, |mm| length(mm, units, true))))
+        }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
+        FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
+        FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
+            "chamfer_width_unconfirmed",
+            format!(
+                "Check Width: saved before it meant the extra past a modeled chamfer, so cut {} from the sharp edge over the model's {} chamfer",
+                length(*width, units, true),
+                length(*modelled, units, true)
+            ),
+        ),
         FindingKind::FixtureBlocked { fixture, length: run } => {
             ("fixture_blocked", format!("Not cut: fixture {fixture} is in the way {place} ({} left out)", length(*run, units, true)))
+        }
+        FindingKind::PartBlocked { body, length: run } => {
+            ("part_blocked", format!("Not cut: part body {body} is in the way {place} ({} left out)", length(*run, units, true)))
         }
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }
+        FindingKind::UnroughedStock { length: run } => (
+            "unroughed_stock",
+            format!(
+                "Finishing cuts stock no roughing has taken {place}: {} of plunges or moves between passes go through it at the plunge feed. Check that the roughing runs before it",
+                length(*run, units, true)
+            ),
+        ),
+        FindingKind::HoleNotOpen { stands } => (
+            "hole_not_open",
+            format!(
+                "Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first",
+                length(*stands, units, true)
+            ),
+        ),
         FindingKind::HeightUnresolved { height, why } => {
             ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
         }
@@ -916,7 +968,7 @@ fn strategy_words(op: &Operation) -> String {
 }
 
 /// A Manual NC entry in shop words: "Stop: FLIP PART", "Optional stop", "Dwell 2 s",
-/// "Comment: ...", "Typed NC lines (3)".
+/// "Comment: ...", "Typed NC lines (3)", "Tool break check".
 fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
     use solidcraft_cam_model::ManualAction as A;
     match a {
@@ -926,6 +978,7 @@ fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
         A::OptionalStop => "Optional stop".to_string(),
         A::Dwell { seconds } => format!("Dwell {} s", trim_number(*seconds)),
         A::PassThrough { lines } => format!("Typed NC lines ({})", lines.len()),
+        A::BreakCheck { .. } => "Tool break check".to_string(),
     }
 }
 

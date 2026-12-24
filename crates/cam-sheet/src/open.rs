@@ -1,0 +1,137 @@
+//! Opening a job's part by its number, and naming its setups from its ops: the SolidCraft side of
+//! the shop's Open Work Order, open-part and Name Setups commands (plan: `cam-plan/Plan - ProShop
+//! commands in SolidCraft (2026-12-07).md`). Plain rules over folder listings and names: the app
+//! lists the jobs folder and opens what these pick. Nothing here builds a path from typed text.
+
+use crate::filing::{is_fixture_program, parse_program_name};
+use crate::job::JobContext;
+
+/// A part folder found under the jobs folder: `customer` is the folder it sits in
+/// (`K:\Current Projects\<customer>\<part>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartFolder {
+    pub customer: String,
+    pub folder: String,
+}
+
+/// What a typed part number found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderMatch {
+    /// One folder: open it.
+    One(PartFolder),
+    /// Several equally good: list them for the person to pick, never guess (Vera, #201).
+    Several(Vec<PartFolder>),
+    /// Nothing.
+    None,
+}
+
+/// The longest part number accepted, in characters.
+pub const MAX_PART_LEN: usize = 64;
+
+/// The part folders `typed` names, from the jobs folder's listing (customer, part folder). A
+/// folder named exactly the part number wins (ignoring case); else one whose name starts with it
+/// followed by a space (`TP-1000 (ProShop Import)` is TP-1000, never TP-100). The typed number
+/// is only compared with listed names: one holding a folder separator, a drive, `..` or a control
+/// character is refused.
+pub fn find_part_folder(typed: &str, listing: &[PartFolder]) -> Result<FolderMatch, String> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return Err("type a part number".to_string());
+    }
+    if t.chars().count() > MAX_PART_LEN {
+        return Err(format!("a part number is at most {MAX_PART_LEN} characters"));
+    }
+    if t == "." || t.contains("..") || t.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')) {
+        return Err(format!("\"{t}\" is not a part number (no folders, drives or ..)"));
+    }
+    let exact: Vec<PartFolder> = listing.iter().filter(|p| p.folder.trim().eq_ignore_ascii_case(t)).cloned().collect();
+    let found = if exact.is_empty() {
+        let prefix = format!("{} ", t.to_ascii_lowercase());
+        listing.iter().filter(|p| p.folder.trim().to_ascii_lowercase().starts_with(&prefix)).cloned().collect()
+    } else {
+        exact
+    };
+    Ok(match found.len() {
+        0 => FolderMatch::None,
+        1 => found.into_iter().next().map_or(FolderMatch::None, FolderMatch::One),
+        _ => FolderMatch::Several(found),
+    })
+}
+
+/// The design to open from a part's `CAM_Data` listing (file name, last changed in seconds): the
+/// newest `.sc`. The caller says which file it opened and its date (Vera, #201).
+pub fn newest_design(listing: &[(String, u64)]) -> Option<&(String, u64)> {
+    listing.iter().filter(|(n, _)| n.to_ascii_lowercase().ends_with(".sc")).max_by_key(|(_, t)| *t)
+}
+
+/// One proposed new setup name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rename {
+    pub setup_id: String,
+    pub from: String,
+    pub to: String,
+    /// The op the new name is for; the setup is set for it too, so Post files it in `OP<op>`.
+    pub op: u32,
+}
+
+/// A setup as it stands, for Name Setups.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupNow {
+    pub id: String,
+    pub name: String,
+    /// The OP number the setup is already set for, if any.
+    pub op_number: Option<u32>,
+}
+
+/// What Name Setups proposes, shown for OK before anything changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupNames {
+    pub renames: Vec<Rename>,
+    /// Setups left as they are, and why, in shop words.
+    pub left_alone: Vec<(String, String)>,
+}
+
+/// Names the setups (in setup order) from the job's ops: the ops the Work Order plans a machine
+/// for, plus a dovetail op on any resource (`--op-name OP40=DT`), in op order. A setup already set
+/// for an OP number or named from one of the job's ops, and a fixture setup, keeps its name (plan
+/// #201: "never touching a setup that already has an op"); every other setup takes the next op no
+/// setup has claimed, as `<part>_OP<op>-1A`. Nothing is proposed without a part number.
+pub fn propose_setup_names(job: &JobContext, setups: &[SetupNow]) -> SetupNames {
+    let mut out = SetupNames::default();
+    let Some(part) = job.part_number.as_deref() else {
+        out.left_alone = setups.iter().map(|s| (s.name.clone(), "no part number: open the part from ProShop".to_string())).collect();
+        return out;
+    };
+    let mut ops: Vec<u32> = job.machines.iter().filter_map(|m| m.op).collect();
+    for o in &job.op_names {
+        if is_dovetail(&o.name) {
+            ops.push(o.op);
+        }
+    }
+    ops.sort_unstable();
+    ops.dedup();
+    let own_op = |name: &str| -> Option<u32> { parse_program_name(name).name.and_then(|n| n.op.parse::<u32>().ok()).filter(|op| ops.contains(op)) };
+    let claimed: Vec<u32> = setups.iter().filter(|s| !is_fixture_program(&s.name)).filter_map(|s| s.op_number.or_else(|| own_op(&s.name))).collect();
+    let mut free = ops.iter().copied().filter(|op| !claimed.contains(op));
+    for s in setups {
+        let name = &s.name;
+        if is_fixture_program(name) {
+            out.left_alone.push((name.clone(), "a fixture program".to_string()));
+        } else if let Some(op) = s.op_number {
+            out.left_alone.push((name.clone(), format!("already set for OP{op}")));
+        } else if let Some(op) = own_op(name) {
+            out.left_alone.push((name.clone(), format!("already named for OP{op}")));
+        } else if let Some(op) = free.next() {
+            out.renames.push(Rename { setup_id: s.id.clone(), from: name.clone(), to: format!("{part}_OP{op}-1A"), op });
+        } else {
+            out.left_alone.push((name.clone(), "no op left for it on the Work Order".to_string()));
+        }
+    }
+    out
+}
+
+/// "DT" as a word, or "dovetail", in an op's description.
+fn is_dovetail(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("dovetail") || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "dt")
+}

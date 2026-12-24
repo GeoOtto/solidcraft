@@ -24,6 +24,7 @@ static RESOLVE: TypedContract<ResolveHeightsParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] =
     &[CommandSpec::new("cam.operation.resolve_heights", "Update Heights", crate::checked!("cam.operation.resolve_heights", resolve_command))
+        .icon("measure")
         .contract(&RESOLVE)
         .output(output_schema_for::<HeightsResolved>)
         .params("setup?: id; operation?: id (every operation by default) → changed: [id], unresolved: [{operation, height, why}]")];
@@ -43,13 +44,13 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
             | Strategy::DovetailFlanks { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Scallop3d { passes, .. }
+            | Strategy::Pencil3d { passes, .. }
+            | Strategy::Contour3d { passes, .. }
             | Strategy::SteepShallow3d { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
-            | Strategy::Scallop3d { .. }
-            | Strategy::Pencil3d { .. }
-            | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
             | Strategy::ManualNc(_)
@@ -61,7 +62,7 @@ pub(crate) fn passes_of(kind: &OperationKind) -> Option<&Passes> {
     }
 }
 
-pub(super) fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
+pub(crate) fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
     match kind {
         OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
             Strategy::Face { passes }
@@ -75,13 +76,13 @@ pub(super) fn passes_mut(kind: &mut OperationKind) -> Option<&mut Passes> {
             | Strategy::DovetailFlanks { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
             | Strategy::Parallel3d { passes, .. }
+            | Strategy::Scallop3d { passes, .. }
+            | Strategy::Pencil3d { passes, .. }
+            | Strategy::Contour3d { passes, .. }
             | Strategy::SteepShallow3d { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
-            | Strategy::Scallop3d { .. }
-            | Strategy::Pencil3d { .. }
-            | Strategy::Contour3d { .. }
             | Strategy::Engrave(_)
             | Strategy::Probe(_)
             | Strategy::ManualNc(_)
