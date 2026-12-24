@@ -402,6 +402,99 @@ fn the_print_shows_beside_the_list_and_a_tag_under_the_pointer_lights_its_row() 
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The print beside the list drags to any size and keeps it, and a row opened in the list is brought
+/// into sight on it and stays lit, on the model too (George, 2026-12-24).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_print_drags_to_any_size_and_shows_the_open_rows_callout() {
+    use crate::manufacture_print_view as view;
+    let folder = std::env::temp_dir().join(format!("solidcraft-print-window-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut h, plane, _) = read_print_on_a_block(&folder);
+    press(&mut h, Ask::ViewPrint { plane });
+    let drawn = |h: &mut crate::scenario::Harness| {
+        for _ in 0..500 {
+            h.frames(1);
+            if let Some((_, true)) = view::shown() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the page is drawn: {:?}", view::error());
+    };
+    drawn(&mut h);
+    h.frames(3);
+    let (canvas, zoom) = view::looked();
+    assert_eq!(zoom, 1.0);
+    let drag = |h: &mut crate::scenario::Harness, from: egui::Pos2, by: egui::Vec2| {
+        let button =
+            |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        h.frame_with(vec![egui::Event::PointerMoved(from)]);
+        h.frame_with(vec![button(from, true)]);
+        h.frame_with(vec![egui::Event::PointerMoved(from + by * 0.5)]);
+        h.frame_with(vec![egui::Event::PointerMoved(from + by)]);
+        h.frame_with(vec![button(from + by, false)]);
+        h.frames(3);
+    };
+    drag(&mut h, canvas.right_bottom() - egui::vec2(8.0, 8.0), egui::vec2(-150.0, -60.0));
+    let (smaller, _) = view::looked();
+    assert!(
+        (smaller.width() - canvas.width() + 150.0).abs() < 2.0 && (smaller.height() - canvas.height() + 60.0).abs() < 2.0,
+        "{canvas:?} {smaller:?}"
+    );
+    assert!((smaller.left_top() - canvas.left_top()).length() < 1.0, "its other corner stays: {canvas:?} {smaller:?}");
+    let kept = h.app.preferences.cam_print_window.expect("the size is kept");
+    press(&mut h, Ask::ViewPrint { plane });
+    press(&mut h, Ask::ViewPrint { plane });
+    drawn(&mut h);
+    h.frames(3);
+    let (again, _) = view::looked();
+    assert!((again.width() - kept[0] as f32).abs() < 1.0 && (again.height() - kept[1] as f32).abs() < 1.0, "{again:?} {kept:?}");
+
+    // The row opened: its callout comes to the middle, larger, and its faces stay lit with the
+    // pointer elsewhere.
+    let row = rows().into_iter().find(|r| r["text"] == "2.362").expect("the length");
+    let number = row["number"].as_u64().unwrap();
+    CARD.with(|c| c.borrow_mut().as_mut().unwrap().open = Some((plane, number)));
+    h.frame_with(vec![egui::Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.frames(3);
+    let area: Vec<f32> = row["area"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+    let (canvas, zoom) = view::looked();
+    let (_, callout) = view::tag_place(view::shown().unwrap().0, [area[0], area[1], area[2], area[3]]);
+    assert!(zoom > 1.5 && canvas.contains_rect(callout), "zoom {zoom}: {callout:?} in {canvas:?}");
+    assert!(!highlighted(&h.app).is_empty() && lights(&h.app), "its faces stay lit");
+    // The wheel zooms where the pointer is; a drag moves the page and never past its edge.
+    let at = canvas.center() + egui::vec2(40.0, 20.0);
+    let under = |r: egui::Rect| (at - r.min) / r.size();
+    let before = under(view::shown().unwrap().0);
+    h.frame_with(vec![egui::Event::PointerMoved(at)]);
+    let wheel = egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 60.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    h.frame_with(vec![wheel]);
+    h.frames(1);
+    let after = view::shown().unwrap().0;
+    assert!(view::looked().1 > zoom * 1.2, "{zoom} {}", view::looked().1);
+    assert!((under(after) - before).length() < 0.02, "{before:?} {:?}", under(after));
+    drag(&mut h, canvas.center(), egui::vec2(60.0, 0.0));
+    assert!((view::shown().unwrap().0.left() - after.left() - 60.0).abs() < 2.0);
+    for _ in 0..40 {
+        drag(&mut h, canvas.center(), egui::vec2(100.0, 0.0));
+    }
+    assert!(view::shown().unwrap().0.left() <= canvas.left() + 1.0, "never past the page's edge");
+    // Closed, nothing is lit.
+    CARD.with(|c| c.borrow_mut().as_mut().unwrap().open = None);
+    h.frame_with(vec![egui::Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.frames(2);
+    assert!(highlighted(&h.app).is_empty());
+    close(&mut h.app);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// The panel docks right of the view like the Browser and History, so its edge drags (George,
 /// 2026-12-22: "it cant be resized"), and closing it closes the list.
 #[test]
@@ -454,11 +547,149 @@ fn the_list_shows_what_is_left_to_check_and_a_row_outside_its_limits_opens_first
     CARD.with(|c| *c.borrow_mut() = Some(card));
     h.frames(2);
     assert_eq!((shown(list::Filter::ToCheck), shown(list::Filter::Accepted)), (vec![2], vec![1, 3]));
+    // The kinds are one joined strip with "Show:" in front, right over the list.
+    let part = |name: &str| crate::scenario::rect_of(&format!("dialog:list:print_rows_{name}")).unwrap_or_else(|| panic!("{name}"));
+    let (check, accepted, all) = (part("to_check"), part("accepted"), part("all"));
+    assert!((check.right() - accepted.left()).abs() < 0.5 && (accepted.right() - all.left()).abs() < 0.5, "{check:?} {accepted:?} {all:?}");
+    let words = h.widget("Show:").expect("the words are drawn");
+    assert!(words[0] < f64::from(check.left()), "left of the strip, not under it: {words:?} {check:?}");
+    assert!((words[1] - f64::from(check.center().y)).abs() < 2.0, "level with the strip: {words:?} {check:?}");
+    let button = |pressed| {
+        let pos = accepted.center();
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    };
+    h.frame_with(vec![egui::Event::PointerMoved(accepted.center())]);
+    h.frame_with(vec![button(true)]);
+    h.frame_with(vec![button(false)]);
+    h.frames(2);
+    assert!(CARD.with(|c| c.borrow().as_ref().unwrap().filter) == list::Filter::Accepted);
 
-    CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, 1)));
+    CARD.with(|c| {
+        let mut card = c.borrow_mut();
+        let card = card.as_mut().unwrap();
+        card.filter = list::Filter::ToCheck;
+        card.scroll_to = Some((plane, 1));
+    });
     h.frames(2);
     let (filter, opened) = CARD.with(|c| c.borrow().as_ref().map(|k| (k.filter, k.open)).unwrap());
     assert_eq!((filter, opened), (list::Filter::All, Some((plane, 1))));
+    close(&mut h.app);
+}
+
+/// Every text and label on the screen, one a line.
+fn said(h: &crate::scenario::Harness) -> String {
+    let nodes = &h.output.accesskit_update.as_ref().unwrap().nodes;
+    nodes.iter().flat_map(|(_, n)| [n.label(), n.value()]).flatten().map(|t| format!("{t}\n")).collect()
+}
+
+/// Each kind of row says what Accept does with it (George, 2026-12-24: "what am I actually
+/// accepting?"), and only a size that was looked for and isn't there is red.
+#[test]
+fn a_row_says_what_accept_does_and_only_a_size_not_found_is_red() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    h.app.run("solid.chamfer", json!({"edges": [[0, 0, 10], [60, 0, 10], [0, 40, 10], [60, 40, 10]], "distance": 1})).unwrap();
+    let chamfer = |n: u64, degrees: f64| json!({"number": n, "page": 1, "kind": "chamfer", "value": 1.0, "places": 1, "degrees": degrees, "count": 4, "deviations": [0.1, -0.1], "lines": [format!("1.0 X {degrees}\u{00B0} TYP (4)")]});
+    let callouts = json!([
+        chamfer(1, 45.0),
+        chamfer(2, 30.0),
+        {"number": 3, "page": 1, "kind": "note", "lines": ["HARDEN THIS FACE ONLY"]},
+        {"number": 4, "page": 1, "kind": "dimension", "value": 60.0, "places": 1, "deviations": [0.1, -0.1], "lines": ["60.0 \u{00B1}.1"]},
+    ]);
+    let params = json!({
+        "callouts": callouts,
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99998", "revision": "A"},
+        "print": {"file": "2-99998_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let plane = h.app.run("print.to_model", params).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    let t = solidcraft_theme::Tokens::get();
+    let colours: Vec<egui::Color32> = rows().iter().map(tag_colour).collect();
+    assert_eq!(colours, [t.warning, t.error, t.warning, t.warning]);
+    let says = [
+        "It stays a note on the part, not a dimension.",
+        "Looked on the model and found no size like this.",
+        "A note, not a size.",
+        "is inside the print's limits. Accept if this is the right dim.",
+    ];
+    for (k, words) in says.iter().enumerate() {
+        CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, k as u64 + 1)));
+        h.frames(3);
+        let shown = said(&h);
+        assert!(shown.contains(words), "row {}: {shown}", k + 1);
+        assert_eq!(shown.contains("The model has all 4 places."), k == 0, "row {}: {shown}", k + 1);
+        assert_eq!(shown.contains("Keep as note"), k == 1 || k == 2, "row {}: {shown}", k + 1);
+        // Picking a face stands beside Accept only where the model gave none, and says what for.
+        assert_eq!(shown.contains("Pick the chamfer"), k == 1, "row {}: {shown}", k + 1);
+        assert_eq!(shown.contains("Move note to a face"), k == 2, "row {}: {shown}", k + 1);
+    }
+    close(&mut h.app);
+}
+
+/// A TYP with no number asks how many places it covers before it can be accepted, then shows its
+/// sub-numbers; a size not found is measured between two faces clicked one after the other
+/// (George, 2026-12-24).
+#[test]
+fn a_typ_asks_how_many_and_a_distance_is_measured_between_two_faces_clicked() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    h.app.run("solid.chamfer", json!({"edges": [[0, 0, 10], [60, 0, 10], [0, 40, 10], [60, 40, 10]], "distance": 1})).unwrap();
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "chamfer", "value": 1.0, "places": 1, "degrees": 45.0, "deviations": [0.1, -0.1], "lines": ["1.0 X 45\u{00B0} TYP"]},
+            {"number": 2, "page": 1, "kind": "dimension", "value": 75.0, "places": 1, "deviations": [20.0, -20.0], "lines": ["75.0 \u{00B1}20"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99997", "revision": "A"},
+        "print": {"file": "2-99997_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let plane = h.app.run("print.to_model", params).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    let open_row = |h: &mut crate::scenario::Harness, n: u64| {
+        CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, n)));
+        h.frames(3);
+        said(h)
+    };
+    let ask = |h: &mut crate::scenario::Harness, ask: Ask| {
+        let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+        run_ask(&mut h.app, &mut card, ask);
+        CARD.with(|c| *c.borrow_mut() = Some(card));
+    };
+    let shown = open_row(&mut h, 1);
+    assert!(shown.contains("how many places does it cover?"), "{shown}");
+    assert_eq!(CARD.with(|c| c.borrow().as_ref().unwrap().counts[&(plane, 1)].clone()), "4", "it starts at what the model has");
+    ask(&mut h, Ask::Places { plane, number: 1, count: 4 });
+    let shown = open_row(&mut h, 1);
+    assert!(!shown.contains("how many places") && ["1.1", "1.2", "1.3", "1.4"].iter().all(|l| shown.contains(l)), "{shown}");
+
+    // The two long sides, clicked one after the other, each a plain click that drops the last one.
+    let body = h.app.session.model.state().bodies[0].name.clone();
+    let count = h.app.session.model.state().bodies[0].body.face_count();
+    ask(&mut h, Ask::Measure { plane, number: 2, need: 2 });
+    assert!(open_row(&mut h, 2).contains("Click the first face on the part."));
+    let far: Vec<usize> = (0..count).filter(|k| {
+        matches!(solidcraft_kernel::face_surface(&h.app.session.model.state().bodies[0].body, *k), Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) if Vec3::from(normal).x.abs() > 0.999)
+    }).collect();
+    assert_eq!(far.len(), 2, "{far:?}");
+    let click = |h: &mut crate::scenario::Harness, index: usize| {
+        h.app.session.selection = vec![Sel::Face { body: body.clone(), index, point: Vec3::new(0.0, 0.0, 0.0) }];
+        h.frames(2);
+    };
+    click(&mut h, far[0]);
+    assert_eq!(highlighted(&h.app).len(), 1, "the face picked stays lit");
+    assert!(said(&h).contains("Now click the second face."));
+    click(&mut h, far[1]);
+    assert!(!pointing(&h.app));
+    let row = rows().into_iter().find(|r| r["number"] == 2).unwrap();
+    assert!(row["status"] == "matched" && (row["sizes"][0]["model_mm"].as_f64().unwrap() - 60.0).abs() < 1e-6, "{row}");
+    assert_eq!(row["makes_dimension"], true);
     close(&mut h.app);
 }
 

@@ -2204,6 +2204,37 @@ fn the_stock_before_a_rest_is_kept_while_nothing_before_it_changes_and_made_agai
     assert!(below > 0.1 * full && below < full, "rest {below} vs full {full}");
 }
 
+/// Verify Vera (2026-12-24): with machines picked, the setup after one never went on from its kept
+/// stock, since the one asked for has both setups' spindles.
+#[test]
+fn a_kept_stock_is_gone_on_from_whatever_machine_the_setup_after_has() {
+    let (mut s, setup) = boss();
+    add_op(&mut s, &setup, boss_rough(false));
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    let next = run(&mut s, "cam.setup.create", json!({"name": "OP60"}))["setup"].as_str().unwrap().to_string();
+    let (vf2, vm3) = (solidcraft_cam_kinematics::vf_2ss(), solidcraft_cam_kinematics::vm_3_2017());
+    let m = Arc::make_mut(&mut s.doc_mut().manufacture);
+    for su in &mut m.setups {
+        su.machine = Some(if su.id == next { vm3.id.clone() } else { vf2.id.clone() });
+    }
+    m.machines = vec![vf2, vm3.clone()];
+    run(&mut s, "cam.operation.generate", json!({"operation": rest}));
+    let same = |s: &Session| {
+        let all: Vec<usize> = (0..s.doc.manufacture.setups.len()).collect();
+        let spindles = crate::cmd::manufacture_stock_check::spindles(&s.doc.manufacture, &all);
+        assert_eq!(spindles.len(), 2);
+        let now = ProcessOptions { model: StockModel::Conservative, spindles, ..ProcessOptions::default() };
+        let kept = stocks();
+        let e = kept.iter().find(|e| e.session == s.uid).unwrap();
+        assert_eq!(e.options.spindles.len(), 1);
+        e.same_options(&now)
+    };
+    assert!(same(&s));
+    // Its own setup on another machine: made again.
+    Arc::make_mut(&mut s.doc_mut().manufacture).setups.iter_mut().for_each(|su| su.machine = Some(vm3.id.clone()));
+    assert!(!same(&s));
+}
+
 #[test]
 fn a_kept_stock_gone_on_from_is_the_stock_of_a_whole_run_on_one_core_and_on_all() {
     let (mut s, setup) = boss();

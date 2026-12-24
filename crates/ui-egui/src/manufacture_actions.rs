@@ -331,7 +331,7 @@ pub(crate) fn operation_time_line(name: &str, t: &TimeParts) -> String {
     .filter(|(s, _)| *s >= 0.5)
     .map(|(s, what)| format!("{what} {}", clock(*s)))
     .collect();
-    let line = format!("{name}: {}", clock(t.total()));
+    let line = format!("{name}: {}", cut_clock(t.total()));
     if parts.len() < 2 { line } else { format!("{line} ({})", parts.join(", ")) }
 }
 
@@ -426,6 +426,12 @@ pub(crate) fn clock(seconds: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
+/// [`clock`] for how long a toolpath cuts: one that takes less than half a second says so, never
+/// "0:00", which reads as cutting nothing.
+pub(crate) fn cut_clock(seconds: f64) -> String {
+    if seconds > 0.0 && seconds < 0.5 { "<0:01".into() } else { clock(seconds) }
+}
+
 fn text(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
@@ -438,8 +444,8 @@ fn first_warning(v: &Value) -> Option<String> {
 pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
     let issues = v.get("issues").and_then(Value::as_array).map_or(0, Vec::len);
     let time = match v.get("cycle_time").and_then(Value::as_f64) {
-        Some(t) => clock(t),
-        None => format!("{} {}", clock(v.get("feed_time").and_then(Value::as_f64).unwrap_or(0.0)), tr!("manufacture.output.at_feed")),
+        Some(t) => cut_clock(t),
+        None => format!("{} {}", cut_clock(v.get("feed_time").and_then(Value::as_f64).unwrap_or(0.0)), tr!("manufacture.output.at_feed")),
     };
     let checked = v.get("checked").and_then(Value::as_bool).unwrap_or(false);
     let mut words = if issues == 0 {

@@ -111,6 +111,9 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_cap_width", "hole"),
     ("ui.cam_op_rough_passes", "pattern_rect"),
     ("ui.cam_op_finish_passes", "pattern_rect"),
+    ("ui.cam_op_tab_count", "pattern_rect"),
+    ("ui.cam_op_tab_width", "measure"),
+    ("ui.cam_op_tab_height", "offset_face"),
     ("ui.cam_op_radial_passes", "pattern_rect"),
     ("ui.cam_op_radial_stock", "offset_two_sides"),
     ("ui.cam_op_axial_stock", "offset_face"),
@@ -317,6 +320,8 @@ const LABELS: &[(&str, &str)] = &[
     ("ui.cam_op_cap_holes", "hole"),
     ("ui.cam_op_spiral", "coil"),
     ("ui.cam_op_trace_chamfer", "chamfer"),
+    ("ui.cam_op_tabs", "thicken"),
+    ("ui.cam_op_tab_ramp", "plane_angle"),
     ("ui.cam_tool_manual_change", "cam_tool"),
     // Preferences > Manufacture, My defaults.
     ("prefs.manufacture.mine", "star"),

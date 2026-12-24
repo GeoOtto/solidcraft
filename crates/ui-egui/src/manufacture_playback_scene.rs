@@ -28,7 +28,19 @@ pub(crate) struct Shown {
     pub tool: Option<Tool>,
     pub machine: Option<Arc<MachineAt>>,
     pub stock: Option<Arc<ShownStock>>,
+    pub tail: Vec<Line>,
 }
+
+/// A line of the toolpath just behind the tool.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Line {
+    pub points: Vec<Vec3>,
+    pub colour: Color32,
+    pub dashed: bool,
+}
+
+/// How wide the tail is drawn, egui points.
+pub(super) const TAIL_WIDTH: f32 = 2.0;
 
 /// The tool where it is now.
 #[derive(Clone, PartialEq)]
@@ -45,11 +57,18 @@ struct ToolOf {
     machine: Option<Arc<MachineAt>>,
     /// Flutes, shank, holder, machine.
     colours: [Color32; 4],
+    tail: Vec<Line>,
+    /// Physical pixels per egui point (the card's line widths are in pixels).
+    ppp: f32,
 }
 
 impl PartialEq for ToolOf {
     fn eq(&self, o: &ToolOf) -> bool {
-        self.tool == o.tool && self.colours == o.colours && same(self.machine.as_ref(), o.machine.as_ref())
+        self.tool == o.tool
+            && self.colours == o.colours
+            && self.tail == o.tail
+            && self.ppp == o.ppp
+            && same(self.machine.as_ref(), o.machine.as_ref())
     }
 }
 
@@ -57,13 +76,15 @@ impl PartialEq for ToolOf {
 struct StockOf {
     stock: Option<Arc<ShownStock>>,
     colour: Color32,
+    /// What ran into the stock is drawn in.
+    red: Color32,
     /// Physical pixels per egui point (the card's line widths are in pixels).
     ppp: f32,
 }
 
 impl PartialEq for StockOf {
     fn eq(&self, o: &StockOf) -> bool {
-        self.colour == o.colour && self.ppp == o.ppp && same(self.stock.as_ref(), o.stock.as_ref())
+        self.colour == o.colour && self.red == o.red && self.ppp == o.ppp && same(self.stock.as_ref(), o.stock.as_ref())
     }
 }
 
@@ -113,9 +134,9 @@ impl PlayScenes {
     /// The layer that draws `shown`, its scenes made again only where they changed.
     pub(crate) fn layer(&mut self, shown: Shown, stock_colour: Color32, ppp: f32) -> PlayLayer {
         let t = Tokens::get();
-        let of = ToolOf { tool: shown.tool, machine: shown.machine, colours: [t.warning, t.text, t.border, t.text_dim] };
+        let of = ToolOf { tool: shown.tool, machine: shown.machine, colours: [t.warning, t.text, t.border, t.text_dim], tail: shown.tail, ppp };
         self.tool.show(of, tool_scene);
-        self.stock.show(StockOf { stock: shown.stock, colour: stock_colour, ppp }, |of| {
+        self.stock.show(StockOf { stock: shown.stock, colour: stock_colour, red: t.error, ppp }, |of| {
             let mut sc = GpuScene::default();
             if let Some(stock) = &of.stock {
                 crate::manufacture_stock_view::scene_stock(&mut sc, stock, of.colour, crate::manufacture_stock_view::EDGE_WIDTH * of.ppp);
@@ -132,6 +153,17 @@ fn tool_scene(of: &ToolOf) -> GpuScene {
     if let Some(tool) = &of.tool {
         for (profile, colour) in [(&tool.outline.flutes, flutes), (&tool.outline.shank, shank), (&tool.outline.holder, holder)] {
             turned(&mut sc, tool, profile, colour);
+        }
+    }
+    for line in &of.tail {
+        let colour = sc.color(c4(line.colour));
+        for w in line.points.windows(2) {
+            let (a, b, width) = (w[0].to_f32(), w[1].to_f32(), TAIL_WIDTH * of.ppp);
+            if line.dashed {
+                sc.dashed_line(a, b, colour, width, crate::manufacture_toolpath_view::RAPID_DASH.map(|l| l * of.ppp));
+            } else {
+                sc.line(a, b, colour, width, true);
+            }
         }
     }
     if let Some(at) = &of.machine {

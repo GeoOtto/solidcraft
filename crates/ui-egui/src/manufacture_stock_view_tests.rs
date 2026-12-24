@@ -18,6 +18,7 @@ fn cube() -> ShownStock {
         normals: (0..12).map(|k| [sides[k / 2]; 3]).collect(),
         positions: positions.into(),
         triangles: triangles.into(),
+        struck: Arc::default(),
         edges: Vec::new().into(),
         cell: 0.5,
         notes: Vec::new(),
@@ -80,6 +81,19 @@ fn the_stock_goes_to_the_graphics_card_whole_and_see_through() {
     assert_eq!(sc.skin.len(), 12 * 3 * solidcraft_viewport_gpu::view::TRI_SIZE);
     assert_eq!(sc.overlay.len(), solidcraft_viewport_gpu::view::LINE_SIZE);
     assert!(sc.tris.is_empty() && sc.glass.is_empty() && sc.lines.is_empty());
+}
+
+/// George, 2026-12-24: where the machine's spindle goes through the stock is seen in the simulation.
+#[test]
+fn the_faces_something_ran_into_are_red_and_the_others_the_stocks_color() {
+    let mut stock = cube();
+    stock.struck = (0..12).map(|k| k == 3).collect();
+    let (yellow, red) = (Color32::from_rgb(222, 172, 0), Tokens::get().error);
+    assert_eq!(face_color(&stock, 3, yellow, red), [red.r(), red.g(), red.b(), STRUCK_ALPHA]);
+    for k in [0, 2, 4, 11] {
+        assert_eq!(face_color(&stock, k, yellow, red), [222, 172, 0, FACE_ALPHA]);
+    }
+    assert_eq!(face_color(&cube(), 3, yellow, red), [222, 172, 0, FACE_ALPHA], "with nothing hit there is no list");
 }
 
 /// The stock is one color from the setup form to the last cut: the form's live stock is drawn in

@@ -287,13 +287,14 @@ pub(crate) fn print_match(s: &mut Session, p: &Value) -> Result<Value> {
     let positions = position_sizes(&directions, &hole_points, &axes, &mut sizes);
 
     let defaults: Vec<&crate::schema::print_match::DefaultIn> = params.callouts.iter().flat_map(|c| &c.defaults).collect();
+    let design_units = s.doc.units.clone();
     let read_in = |units: &str| -> Result<Vec<MatchRow>> {
         let scale = if units == "in" { MM_PER_INCH } else { 1.0 };
         let mut rows = Vec::with_capacity(params.callouts.len());
         for (n, c) in params.callouts.iter().enumerate() {
             go_on()?;
             print_progress::step(PrintStep::Matching { done: n + 1, total: params.callouts.len() });
-            rows.push(match_one(c, &sizes, scale, units, &defaults));
+            rows.push(match_one(c, &sizes, scale, units, &defaults, &design_units));
         }
         Ok(rows)
     };
@@ -389,21 +390,21 @@ const CHAMFER_ANGLE_TOL: f64 = 0.5;
 
 /// A round chamfer's two round edges, each its centre and radius: both halves of one split along
 /// its length have the same.
-type Ring = [([f64; 3], f64); 2];
+pub(super) type Ring = [([f64; 3], f64); 2];
 
-fn same_ring(a: &Ring, b: &Ring) -> bool {
+pub(super) fn same_ring(a: &Ring, b: &Ring) -> bool {
     let same = |p: &([f64; 3], f64), q: &([f64; 3], f64)| length(minus(p.0, q.0)) <= SAME_MM && (p.1 - q.1).abs() <= SAME_MM;
     (same(&a[0], &b[0]) && same(&a[1], &b[1])) || (same(&a[0], &b[1]) && same(&a[1], &b[0]))
 }
 
 /// A chamfer face as measured.
-struct Chamfer {
+pub(super) struct Chamfer {
     /// Each leg (mm) with the face's angle to the face it is measured along (degrees).
-    legs: [(f64, f64); 2],
+    pub(super) legs: [(f64, f64); 2],
     /// A point on it, on one of its long edges.
-    at: [f64; 3],
+    pub(super) at: [f64; 3],
     /// A round one's two edges.
-    ring: Option<Ring>,
+    pub(super) ring: Option<Ring>,
 }
 
 /// Add a chamfer face under each of its legs, or to a like size already there: its count is the
@@ -457,7 +458,7 @@ const MAX_CHAMFER_PLACES: usize = 16;
 /// flat face between exactly two flat faces (each leg its setback along one of them, to the line
 /// where they would meet), or a cone between two round edges (its run across the axis and
 /// along it). Anything else gives none. All from the faces' and edges' exact geometry.
-fn chamfer_of(body: &solidcraft_kernel::Body, face: usize) -> Option<Chamfer> {
+pub(super) fn chamfer_of(body: &solidcraft_kernel::Body, face: usize) -> Option<Chamfer> {
     let topo = body.topology();
     let loops = topo.face_edge_loops(face)?;
     let edges: Vec<usize> = loops.iter().flatten().map(|(e, _)| *e as usize).take(64).collect();
@@ -877,13 +878,20 @@ fn same_size(found: &[(usize, Candidate, Vec<String>)], c: &crate::schema::print
     pool.iter().all(|i| (found[*i].1.size - found[first].1.size).abs() <= SAME_SIZE_MM).then_some((first, places))
 }
 
+/// A model length as the row's words say it, in the design's units.
+pub(super) fn length_said(mm: f64, design_units: &str) -> String {
+    solidcraft_doc::display_units::format_length(mm, design_units, 3)
+}
+
 fn match_one(
     c: &crate::schema::print_match::CalloutIn,
     sizes: &[Size],
     scale: f64,
     units: &str,
     defaults: &[&crate::schema::print_match::DefaultIn],
+    design_units: &str,
 ) -> MatchRow {
+    let length = |mm: f64| length_said(mm, design_units);
     let mut row = MatchRow {
         number: c.number,
         kind: c.kind.clone(),
@@ -1009,7 +1017,8 @@ fn match_one(
             off,
             within,
             count: s.count,
-            faces: s.faces.iter().take(8).cloned().collect(),
+            // One that may be on several places names them all: each gets its sub-number.
+            faces: s.faces.iter().take(if matches!(s.what, "chamfer" | "radius" | "diameter") { 64 } else { 8 }).cloned().collect(),
             at: s.at.clone(),
             degrees: s.degrees,
         };
@@ -1019,14 +1028,14 @@ fn match_one(
             && cand.within
         {
             let these = if c.kind == "chamfer" { "chamfers" } else { "holes" };
-            said.push(format!("the print calls out {want}, the model has {have} {these} of {:.4} mm", s.size));
+            said.push(format!("the print calls out {want}, the model has {have} {these} of {}", length(s.size)));
         }
         if c.kind == "hole" || c.kind == "thread" {
             if c.thru && s.through == Some(false) && s.what == "hole" {
                 if c.kind == "thread" {
                     // Tapped holes are often modelled blind at the tap drill's depth.
                     if cand.within {
-                        said.push(format!("the print says THRU; the model's {:.4} mm hole is blind", s.size));
+                        said.push(format!("the print says THRU; the model's {} hole is blind", length(s.size)));
                     }
                 } else {
                     cand.within = false;
@@ -1038,7 +1047,7 @@ fn match_one(
             if let (Some(depth), Some(have), false, false) = (c.depth, s.depth, c.thru, own_unit) {
                 let want = depth * scale;
                 if (have - want).abs() > width.max(0.0005 * MM_PER_INCH) {
-                    said.push(format!("depth on the print {want:.4} mm, the model's {have:.4} mm"));
+                    said.push(format!("depth on the print {}, the model's {}", length(want), length(have)));
                 }
             }
         }

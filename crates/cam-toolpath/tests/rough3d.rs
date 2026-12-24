@@ -1729,7 +1729,8 @@ fn finer_steps_do_not_go_under_a_clamp() {
         ..settings()
     };
     let outside = Outside { stock: &stock, standing: None, fixtures: Some(&clamp), past_boundary: true };
-    let got = rough_outside(&K, &part, &stack, cutter, &[square(2.3 * i)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+    let got =
+        rough_outside(&K, &part, &stack, cutter, &[square(2.3 * i)], &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
     let (a, b) = clamp.0[0];
     let (mut at, mut low) = (got.moves[0].to, 0);
     for m in &got.moves {
@@ -2982,11 +2983,11 @@ fn stock_left_because_the_holder_or_the_spindle_would_hit_the_part_is_said() {
         let said = |lift: f64| {
             let got = Deep { spindle, walls: Some(walls), half: walls - 5.2, ..Deep::new(lift) }.rough(None);
             got.findings.iter().find_map(|f| match &f.kind {
-                FindingKind::LeftUncut { why, lengths } if why == line => Some(lengths.clone()),
+                FindingKind::Note { text, lengths } if text == line => Some(lengths.clone()),
                 _ => None,
             })
         };
-        let short = said(20.0).expect("the part is named in red");
+        let short = said(20.0).expect("the part is named, in a note");
         assert!((25.0..=30.0).contains(&short[0]) && (short[1] - 30.508).abs() < 1e-6, "{walls}: {short:?}");
         assert_eq!(said(20.0 + short[1]), None, "that much more clears it");
     }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::scenario::Harness;
 
 #[test]
 fn the_first_speed_gets_through_the_setup_in_about_half_a_minute() {
@@ -152,4 +153,69 @@ fn a_machine_shape_is_drawn_as_closed_faces_where_its_body_is_placed() {
     assert!(f.iter().flatten().filter(|p| (p.z - 3.0).abs() < 1e-9).all(|p| (p.x - 10.0).det_hypot(p.y) <= 1.0 + 1e-9));
     // A shape with no direction draws nothing rather than a smear.
     assert!(shape_quads(&Primitive::Cylinder { base: [0.0; 3], axis: [0.0; 3], radius: 5.0, height: 4.0 }, &shift).is_empty());
+}
+
+/// George, 2026-12-24: the simulation's "tail" view, only the toolpath just behind the tool.
+#[test]
+fn the_tail_follows_the_tool_in_place_of_the_whole_toolpath_and_is_remembered() {
+    use crate::manufacture_window::tests::{two_faces, wait_for};
+    let mut h = two_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    let made = h.app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, serde_json::json!({ "setup": setup }));
+    assert!(made.is_ok(), "{made:?}");
+    let ids: Vec<String> = h.app.session.doc.manufacture.setups[0].operations.iter().map(|o| o.id.clone()).collect();
+    crate::manufacture_toolpath_view::set_selected(&h.ctx, &ids);
+    start(&h.ctx, &setup, None);
+    wait_for(&mut h, "playing", &|h| phase(&h.ctx) == "playing");
+    let drawn = |h: &Harness| crate::manufacture_toolpath_view::drawn_toolpaths(&h.app, &h.ctx).len();
+    let tail = |h: &Harness, at: f64| -> (Vec<scene::Line>, Vec3) {
+        {
+            let shared = state(&h.ctx);
+            let mut st = shared.lock().unwrap();
+            (st.playing, st.at) = (false, at);
+        }
+        let shown = shown(&h.app, &h.ctx).unwrap();
+        (shown.tail, shown.tool.unwrap().tip)
+    };
+    let end = state(&h.ctx).lock().unwrap().player.as_ref().unwrap().1.duration();
+    // All, as it was: the toolpaths whole, and no tail.
+    crate::manufacture_toolpath_view::set_selected(&h.ctx, &ids);
+    assert_eq!((drawn(&h), tail(&h, end / 2.0).0.len()), (2, 0));
+
+    h.app.preferences.cam_play_lines = 1;
+    assert_eq!(drawn(&h), 0, "in place of the whole toolpaths");
+    // A 10 mm tool: 40 mm at least, 400 at most, wherever the slider is put.
+    for k in 1..=20 {
+        let (lines, tip) = tail(&h, end * f64::from(k) / 20.0);
+        let long: f64 = lines.iter().flat_map(|l| l.points.windows(2)).map(|w| (w[1] - w[0]).len()).sum();
+        assert!(long <= 400.0 + 1e-6, "{k}: {long} mm");
+        let last = *lines.last().unwrap().points.last().unwrap();
+        assert!((last - tip).len() < 1e-9, "{k}: it ends at the tool");
+    }
+    // The key still names the tail's colours, of every toolpath played: it doesn't come and go.
+    assert_eq!(tail_of(&h.app, &h.ctx).as_ref(), Some(&ids));
+    // Its toolpath's eye off hides it, as it hides the toolpath.
+    let ops: Vec<&str> = ids.iter().map(String::as_str).collect();
+    crate::manufacture_toolpath_view::set_ops_shown(&h.ctx, &ops, false);
+    assert_eq!(tail_of(&h.app, &h.ctx), Some(Vec::new()));
+    assert!(tail(&h, end / 2.0).0.is_empty());
+    crate::manufacture_toolpath_view::set_ops_shown(&h.ctx, &ops, true);
+    assert!(!tail(&h, end / 2.0).0.is_empty());
+
+    h.app.preferences.cam_play_lines = 2;
+    assert_eq!((drawn(&h), tail(&h, end / 2.0).0.len()), (0, 0));
+    assert_eq!(tail_of(&h.app, &h.ctx), None, "no lines, so no key");
+    // Closed, the toolpaths are back; opened again, the choice still holds.
+    exit(&h.ctx);
+    assert_eq!(drawn(&h), 2);
+    h.frames(1);
+    assert_eq!(h.app.preferences.cam_play_lines, 2);
+}
+
+#[test]
+fn the_tail_is_never_a_speck_nor_the_whole_job() {
+    let tool = |r: f64| ToolOutline { flutes: vec![[0.0, 0.0], [0.0, r], [20.0, r]], ..Default::default() };
+    assert_eq!(tail_length(&tool(6.35)), [50.8, 508.0]);
+    assert_eq!(tail_length(&tool(0.5)), [25.4, 40.0]);
+    assert_eq!(tail_length(&ToolOutline::default()), [25.4, 25.4]);
 }

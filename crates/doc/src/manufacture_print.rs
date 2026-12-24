@@ -166,6 +166,61 @@ pub struct PrintRow {
     /// the print was read again in the other unit (Verify Vera, 2026-12-23).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_units: Option<PrintUnits>,
+    /// How many places a person said it covers, where the print says TYP and gives no number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_said: Option<u32>,
+    /// The places on the model of a callout that covers several: 24.1 to 24.4 for the four of a
+    /// 4X balloon 24 (George, 2026-12-24). Empty while how many is not known, and when the model
+    /// has more or fewer than the print calls out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<PrintPlace>,
+}
+
+/// One place of a callout that covers several.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PrintPlace {
+    /// Its sub-number, from 1: 3 is 24.3. A place keeps it for good; 0 on a size's own places,
+    /// which are not numbered yet.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sub: u32,
+    /// A point on the feature for its tag (a hole's centre at its open end), model mm.
+    pub at: [f64; 3],
+    /// The way that point faces: a unit direction out of the material, or out of the hole.
+    pub out: [f64; 3],
+    /// Its faces.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<PrintFace>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// Most places one callout keeps, and most faces each of them does.
+pub const MAX_PLACES: usize = 64;
+pub const MAX_PLACE_FACES: usize = 16;
+
+impl PrintRow {
+    /// It can't be accepted until a person says how many places it covers.
+    pub fn asks_count(&self) -> bool {
+        !self.accepted && self.count_unknown()
+    }
+
+    /// The print says TYP and gives no number of places, and nobody has said it.
+    pub fn count_unknown(&self) -> bool {
+        let typical = |w: &str| w.eq_ignore_ascii_case("TYP") || w.eq_ignore_ascii_case("TYPICAL");
+        let one = self.listed.as_ref().map_or(1, |f| f.count).max(self.size.as_ref().map_or(1, |z| z.count)) <= 1;
+        self.count_said.is_none() && one && !self.never_looked_for() && self.text.split(|c: char| !c.is_alphanumeric()).any(typical)
+    }
+
+    /// Nothing was found for it because nothing on the model is ever looked for: a note, a GD&T
+    /// frame, a finish or a kind this build does not know. A size that was looked for and not
+    /// found is not one of these.
+    pub fn never_looked_for(&self) -> bool {
+        use solidcraft_cam_sheet::features::FeatureKind;
+        self.size.is_none()
+            && self.listed.as_ref().is_some_and(|f| matches!(f.kind, FeatureKind::Note | FeatureKind::Gdt | FeatureKind::Finish | FeatureKind::Other))
+    }
 }
 
 /// The op that checks a print row: a setup (a ProShop op) or final inspection.
@@ -238,6 +293,14 @@ pub struct PrintCandidate {
     pub faces: Vec<PrintFace>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub at: Vec<[f64; 3]>,
+    /// It is a kind of size that goes on as a dimension, but no view of the model shows this one as
+    /// one: accepting it keeps the row's note. Told when the print was read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_only: bool,
+    /// The places that have it, where the print calls out more than one or doesn't say how many
+    /// ([`PrintRow::places`] numbers them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<PrintPlace>,
 }
 
 /// A model face by body name and index, with its name when it had one.
@@ -371,6 +434,7 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             if let Some(PrintAnnotation::Dimension { constraint, .. }) = row.annotation.as_mut() {
                 cut(constraint, &mut changed);
             }
+            tidy_places(&mut row.places, &mut changed);
             if let Some(size) = row.size.as_mut() {
                 cut(&mut size.kind, &mut changed);
                 cut(&mut size.status, &mut changed);
@@ -382,6 +446,7 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
                     cut(&mut c.what, &mut changed);
                     c.faces.truncate(MAX_CANDIDATE_PARTS);
                     c.at.truncate(MAX_CANDIDATE_PARTS);
+                    tidy_places(&mut c.places, &mut changed);
                     for f in &mut c.faces {
                         cut(&mut f.body, &mut changed);
                         if let Some(n) = f.name.as_mut() {
@@ -393,6 +458,25 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
         }
     }
     changed
+}
+
+/// Places with a point or a direction that is not one are dropped, as are ones past the most kept.
+fn tidy_places(places: &mut Vec<PrintPlace>, changed: &mut Vec<String>) {
+    let had = places.len();
+    places.retain(|p| p.at.iter().chain(&p.out).all(|v| v.is_finite()));
+    places.truncate(MAX_PLACES);
+    if places.len() < had {
+        changed.push(format!("{} of a print callout's places dropped", had - places.len()));
+    }
+    for f in places.iter_mut().flat_map(|p| {
+        p.faces.truncate(MAX_PLACE_FACES);
+        p.faces.iter_mut()
+    }) {
+        cut(&mut f.body, changed);
+        if let Some(n) = f.name.as_mut() {
+            cut(n, changed);
+        }
+    }
 }
 
 /// Whether `h` is 64 hex digits.
@@ -491,6 +575,41 @@ mod tests {
         let kept = prints[0].rows[0].listed.as_deref().expect("kept");
         assert_eq!(kept.drawing_spec.chars().count(), MAX_PRINT_TEXT);
         assert_eq!(kept.gdt.as_ref().map(|g| g.datums.len()), Some(MAX_GDT_DATUMS));
+    }
+
+    /// Four places read back; an older row has none, and a place with no real point is dropped.
+    #[test]
+    fn a_rows_places_read_back() {
+        let place = |sub: u32| PrintPlace {
+            sub,
+            at: [f64::from(sub), 0.0, 5.0],
+            out: [0.0, 0.0, 1.0],
+            faces: vec![PrintFace { body: "Block".into(), index: 7, name: Some("F2:side".into()) }],
+        };
+        let row = PrintRow { number: 24, count_said: Some(4), places: (1..=4).map(place).collect(), ..PrintRow::default() };
+        let text = serde_json::to_string(&row).expect("written");
+        assert_eq!(serde_json::from_str::<PrintRow>(&text).expect("read"), row);
+        let older: PrintRow = serde_json::from_str(r#"{"number":24}"#).expect("read");
+        assert!(older.places.is_empty() && older.count_said.is_none());
+        let mut prints = vec![PrintRecord { part: "P".into(), plane: 1, rows: vec![row], ..PrintRecord::default() }];
+        assert!(tidy_prints(&mut prints).is_empty());
+        prints[0].rows[0].places[1].at[0] = f64::NAN;
+        assert_eq!(tidy_prints(&mut prints).len(), 1);
+        assert_eq!(prints[0].rows[0].places.iter().map(|p| p.sub).collect::<Vec<_>>(), [1, 3, 4]);
+    }
+
+    #[test]
+    fn a_typical_with_no_number_asks_how_many() {
+        let row = |text: &str, count: u32| {
+            let size = PrintSize { kind: "chamfer".into(), status: "matched".into(), count, ..PrintSize::default() };
+            PrintRow { number: 1, text: text.into(), size: Some(size), ..PrintRow::default() }
+        };
+        assert!(row(".04 X 45\u{00B0} TYP", 1).asks_count() && row(".04 X 45\u{00B0} TYP.", 1).asks_count());
+        assert!(!row(".04 X 45\u{00B0} TYP (4)", 4).asks_count() && !row(".04 X 45\u{00B0}", 1).asks_count());
+        assert!(!row("TYPE 316 .04", 1).asks_count());
+        let mut said = row(".04 X 45\u{00B0} TYP", 1);
+        said.count_said = Some(1);
+        assert!(!said.asks_count());
     }
 
     #[test]

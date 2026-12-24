@@ -1574,8 +1574,8 @@ impl<K: Regions + Sync> Job<'_, K> {
                 }
             }
             let z = zs.get(hit).copied().unwrap_or(low);
-            let kind = FindingKind::LeftUncut { why: why.to_string(), lengths: vec![z, top - (low + lift) + HOLDER_CLEARANCE] };
-            found.push(Finding { at: [p.x, p.y, z], kind });
+            // A note, not red: the part leaves that stock to a longer tool or another setup.
+            found.push(Finding { at: [p.x, p.y, z], kind: FindingKind::note(why, &[z, top - (low + lift) + HOLDER_CLEARANCE]) });
         }
         Ok(found)
     }

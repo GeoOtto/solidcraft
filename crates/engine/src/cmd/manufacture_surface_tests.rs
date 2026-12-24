@@ -148,6 +148,7 @@ fn a_machine_in_the_setup_keeps_its_spindle_off_the_stock() {
     };
     let lowest = |t: &Toolpath| t.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
     let red = |t: &Toolpath, says: &str| t.findings.iter().any(|f| matches!(&f.kind, FindingKind::LeftUncut { why, .. } if why.starts_with(says)));
+    let noted = |t: &Toolpath, says: &str| t.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with(says)));
     change(&mut s, None, 6.0, Some(holder.clone()));
     let none = make(&s);
     let before = super::super::manufacture_toolpath::key_of(&s, &id);
@@ -156,7 +157,7 @@ fn a_machine_in_the_setup_keeps_its_spindle_off_the_stock() {
     let kept = make(&s);
     assert_ne!(super::super::manufacture_toolpath::key_of(&s, &id), before, "the toolpath is out of date with a machine picked");
     assert!(lowest(&kept) > 11.5, "the spindle goes into the stock at {}", lowest(&kept));
-    assert!(red(&kept, "The spindle would hit the part"), "the boss is in its way: {:?}", kept.findings);
+    assert!(noted(&kept, "The spindle would hit the part"), "the boss is in its way: {:?}", kept.findings);
     // Long enough, the same moves as with no machine, and nothing said.
     change(&mut s, Some(&name), 60.0, Some(holder.clone()));
     let long = make(&s);
@@ -166,7 +167,8 @@ fn a_machine_in_the_setup_keeps_its_spindle_off_the_stock() {
     change(&mut s, Some(&name), 6.0, None);
     assert!(red(&make(&s), "The spindle was not checked: the tool has no holder"));
     change(&mut s, Some("bare"), 6.0, Some(holder));
-    assert!(red(&make(&s), "The spindle was not checked: the "));
+    let bare = make(&s);
+    assert!(noted(&bare, "The spindle was not checked: the ") && !red(&bare, "The spindle"), "{:?}", bare.findings);
 }
 
 /// George, 2026-12-24: "this stock box is shrink wrapped to the part, and it's still going all the way
@@ -188,7 +190,8 @@ fn a_first_adaptive_in_a_box_close_to_the_part_cuts_only_where_stock_is() {
     let id = add_op(&mut s, &setup, kind);
     let (path, _) = made(&s, &id).unwrap().unwrap();
     for (x, y) in [(0.0, 0.0), (80.0, 0.0), (0.0, 60.0), (80.0, 60.0)] {
-        let near = |p: &[f64; 3]| p[2] < 10.1 && (p[0] - x).hypot(p[1] - y) < 7.0;
+        // The floor is left twice the tolerance high.
+        let near = |p: &[f64; 3]| p[2] < 10.3 && (p[0] - x).hypot(p[1] - y) < 7.0;
         assert!(path.moves.iter().any(|m| near(&m.to)), "the corner at {x}, {y} is not cut: {:?}", path.findings);
     }
     // Four levels of the block's outline alone are 1,120: without the box to read, 1,457 was cut.
@@ -242,7 +245,8 @@ fn no_level_cuts_deeper_than_its_stepdown_on_a_casting_with_high_lumps() {
         kind["passes"][k] = json!(v * IN);
     }
     let id = add_op(&mut s, &setup, kind);
-    let (path, _) = made(&s, &id).unwrap().unwrap();
+    run(&mut s, "cam.operation.generate", json!({"operation": id}));
+    let path: Toolpath = serde_json::from_value(run(&mut s, "cam.toolpath", json!({"operation": id}))["toolpath"].clone()).unwrap();
     // The casting's top over each square millimeter.
     let (nx, ny) = (214_usize, 138_usize);
     let centre = |i: usize, j: usize| (i as f64 + 0.5 - 0.2 * IN, j as f64 + 0.5 - 0.2 * IN);

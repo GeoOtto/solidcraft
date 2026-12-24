@@ -7,7 +7,7 @@ fn tool(tip: Vec3) -> Tool {
 }
 
 fn shown(tip: Vec3, stock: &Arc<ShownStock>) -> Shown {
-    Shown { tool: Some(tool(tip)), machine: None, stock: Some(stock.clone()) }
+    Shown { tool: Some(tool(tip)), machine: None, stock: Some(stock.clone()), tail: Vec::new() }
 }
 
 #[test]
@@ -33,11 +33,22 @@ fn a_frame_of_the_playback_makes_only_what_changed() {
 
 #[test]
 fn the_tool_is_solid_and_closed_at_its_top() {
-    let sc =
-        tool_scene(&ToolOf { tool: Some(tool(Vec3::ZERO)), machine: None, colours: [Color32::RED, Color32::WHITE, Color32::GRAY, Color32::GRAY] });
+    let of = ToolOf {
+        tool: Some(tool(Vec3::ZERO)),
+        machine: None,
+        colours: [Color32::RED, Color32::WHITE, Color32::GRAY, Color32::GRAY],
+        tail: Vec::new(),
+        ppp: 1.0,
+    };
+    let sc = tool_scene(&of);
     // The flutes: the flat end, the side and the top; the shank: its side and its top.
     assert_eq!(sc.tris.len(), TRI_SIZE * 6 * TOOL_SIDES * 5);
     assert!(sc.trans.is_empty() && sc.skin.is_empty() && sc.overlay.is_empty());
+    // Its tail goes with it: a line a piece, the rapids dashed.
+    let p = |x: f64| Vec3::new(x, 0.0, 0.0);
+    let line = |points, dashed| Line { points, colour: Color32::BLUE, dashed };
+    let sc = tool_scene(&ToolOf { tail: vec![line(vec![p(0.0), p(1.0)], true), line(vec![p(1.0), p(2.0), p(3.0)], false)], ..of });
+    assert!(!sc.dashed.is_empty() && sc.overlay.len() == 2 * sc.dashed.len());
 }
 
 #[test]

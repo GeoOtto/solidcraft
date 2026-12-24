@@ -104,6 +104,14 @@ impl Piece {
         }
     }
 
+    /// The largest radius of the piece from height `a` up to `b`, each clamped into it.
+    pub(crate) fn max_radius_in(&self, a: f64, b: f64) -> f64 {
+        match *self {
+            Piece::Sphere { hc, radius, h0, h1 } if a.max(h0) <= hc && hc <= b.min(h1) => radius,
+            _ => self.radius_at(a).max(self.radius_at(b)),
+        }
+    }
+
     /// Whether the radius never shrinks going up the piece.
     fn widens(&self) -> bool {
         match *self {
@@ -256,6 +264,16 @@ impl Cutter {
             pieces.push((ToolPart::Spindle, Piece::Frustum { h0: face + r.from, h1: face + r.to, r0: r.radius, r1: r.radius }));
         }
         Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: 0.0, bottom: BottomOnce::default() })
+    }
+
+    /// What runs into the stock where nothing should cut, as one thing that cuts it, for a picture:
+    /// the tool above its flutes, and on a rapid (`whole`) the flutes too. `None` when there is
+    /// nothing there.
+    pub(crate) fn as_struck(&self, whole: bool) -> Option<Cutter> {
+        let own = self.pieces.iter().filter(|(part, _)| whole || *part != ToolPart::Flutes);
+        let pieces: Vec<_> = own.map(|&(_, piece)| (ToolPart::Flutes, piece)).collect();
+        let length = pieces.iter().map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
+        (!pieces.is_empty()).then(|| Cutter { tool: self.tool.clone(), pieces, flute_length: length, bottom: BottomOnce::default() })
     }
 
     /// The part at the tool's top: its holder, or what it has without one.

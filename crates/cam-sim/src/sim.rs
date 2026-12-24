@@ -9,9 +9,10 @@ use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::SimError;
 use crate::cutter::{Cutter, Piece, ToolPart};
+use crate::head::Head;
 use crate::motion::{MoveLeftOut, Pose, Span, span_samples, spans_through};
 use crate::obstacle::Obstacle;
-use crate::stock::{DexelStock, Strip};
+use crate::stock::{Beside, DexelStock, First, Strip};
 
 /// What went wrong at a move.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -80,6 +81,13 @@ pub struct SimEvent {
     /// uncut stock is within the erosion too, and stays a problem (Verify Vera, 2026-12-19).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_cut_skin: bool,
+    /// Only with `within_erosion`, in a setup whose stock comes from another: as `in_cut_skin`,
+    /// but of a column any cut has lowered since the first of those setups' own stock was made,
+    /// where that stock was certainly material. True only of the toolpaths this run was given:
+    /// whoever reads it must know that they are all of them, and up to date (Verify Vera,
+    /// 2026-12-24).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_earlier_cut_skin: bool,
     /// Of the flutes in the part or a fixture on a move down the tool's axis: `depth` is how far
     /// the tool's center went into it along that move (with the stock to leave), not only how far
     /// it is from the nearest face.
@@ -97,12 +105,21 @@ struct Events {
 
 impl Events {
     fn add(&mut self, pose: &Pose, kind: EventKind, depth: f64) {
-        self.add_within(pose, kind, depth, false, false);
+        self.add_within(pose, kind, depth, false, Skin::default());
     }
     /// `within`: this pose's overlap is within the erosion (every pose must be for the event).
-    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: bool) {
+    fn add_within(&mut self, pose: &Pose, kind: EventKind, depth: f64, within: bool, skin: Skin) {
         let at = [pose.tip.x, pose.tip.y, pose.tip.z];
-        self.put(SimEvent { move_index: pose.move_index, kind, depth, at, within_erosion: within, in_cut_skin: within && skin, went_in: false });
+        self.put(SimEvent {
+            move_index: pose.move_index,
+            kind,
+            depth,
+            at,
+            within_erosion: within,
+            in_cut_skin: within && skin.own,
+            in_earlier_cut_skin: within && skin.earlier,
+            went_in: false,
+        });
     }
     /// A move and kind already found keeps its first place and the deepest depth.
     fn put(&mut self, e: SimEvent) {
@@ -112,6 +129,7 @@ impl Events {
                 mine.depth = mine.depth.max(e.depth);
                 mine.within_erosion &= e.within_erosion;
                 mine.in_cut_skin &= e.in_cut_skin;
+                mine.in_earlier_cut_skin &= e.in_earlier_cut_skin;
             })
             .or_insert(e);
     }
@@ -276,7 +294,7 @@ pub(crate) fn simulate_eroded_from(
     stock: &mut DexelStock,
     options: &SimOptions,
     erode: Erosion,
-    origin: Option<&DexelStock>,
+    origin: Option<First<'_>>,
 ) -> Result<SimReport, SimError> {
     simulate_asked(toolpath, tool, stock, options, erode, origin, None, None)
 }
@@ -292,7 +310,7 @@ pub(crate) struct Asked<'a> {
 
 /// [`simulate_eroded_from`]; with `asked`, only the moves it names are checked, with the tool
 /// drawn in by its `inside` (the cuts are not). With `spindle`
-/// ([`Cutter::spindle_over`]), the machine's spindle is checked over the tool, on every move.
+/// ([`Head::over`]), the machine's spindle and head are checked over the tool, on every move.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn simulate_asked(
     toolpath: &Toolpath,
@@ -300,9 +318,9 @@ pub(crate) fn simulate_asked(
     stock: &mut DexelStock,
     options: &SimOptions,
     erode: Erosion,
-    origin: Option<&DexelStock>,
+    origin: Option<First<'_>>,
     asked: Option<Asked<'_>>,
-    spindle: Option<&Cutter>,
+    spindle: Option<&Head>,
 ) -> Result<SimReport, SimError> {
     let cutter = Cutter::from_tool(tool)?;
     let erode_by = erode.total();
@@ -359,11 +377,8 @@ pub(crate) fn simulate_asked(
         })
         .collect();
     // The spindle is wide and high: left out whole where it never comes down to the stock's top.
-    let stock_top = stock.top();
-    let reaches = |c: &Cutter, s: &Span| {
-        !s.fixed_axis() || [s.from, s.to].into_iter().filter_map(|tip| c.lowest_z(tip, s.axis_from, |_| true)).any(|z| z < stock_top)
-    };
-    let spindle = spindle.filter(|c| spans.iter().any(|s| reaches(c, s)));
+    let stands = spindle.and_then(|_| stock.bounds());
+    let spindle = spindle.zip(stands).filter(|(h, stands)| spans.iter().any(|s| h.reaches(s, *stands)));
     // Each strip of the stock follows the whole toolpath over its own columns, the strips on
     // every core at once (`DexelStock::in_strips`): what a cut leaves in a column depends on that
     // column alone, and a pose's overlap is the deepest of its columns' and so of the strips'.
@@ -371,15 +386,15 @@ pub(crate) fn simulate_asked(
     let cut_radius = cutter.max_radius(|k| k == ToolPart::Flutes);
     let narrow: Vec<bool> = PARTS.iter().map(|&q| cutter.max_radius(|k| k == q) <= cut_radius + 1e-9).collect();
     // Where a cut has been, against the setup's first stock: this run's columns as they are at
-    // each pose within a strip, and as they stood when the run began beyond it (another strip's
-    // columns change at once, so this run's own cuts there are not counted: the safe side).
+    // each pose, a strip's own and the few rows past its edges ([`OwnCuts`]).
     // The skin a cut leaves is the erosion thick; a column within it and a cell of a lowered one
     // stands in that skin.
     let at_start = match (&check, origin) {
-        (Some(_), Some(o)) if o.same_grid(stock) => Some(stock.clone()),
+        (Some(_), Some(o)) if o.stock.same_grid(stock) => Some(stock.clone()),
         _ => None,
     };
     let cut_from = origin.zip(at_start.as_ref());
+    let first_stock = cut_from.map(|(first, _)| first);
     let band = erode + stock.cell();
     let walked = stock.in_strips(|strip| {
         let (y0, y1) = strip.y_extent();
@@ -389,6 +404,8 @@ pub(crate) fn simulate_asked(
         let mut removed = 0.0;
         let mut stretches: Vec<(usize, usize)> = Vec::new();
         let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
+        let mut own_cuts =
+            cut_from.map(|(origin, at_start)| OwnCuts { spans, reach_y: &reach_y, shrunk: shrunk.as_ref(), band, origin, at_start, beside: None });
         for (k, span) in spans.iter().enumerate() {
             let (Some(&(lo, hi)), Some(&n)) = (reach_y.get(k), samples.get(k)) else { continue };
             let near = hi >= y0 && lo <= y1;
@@ -399,11 +416,18 @@ pub(crate) fn simulate_asked(
                 removed += strip.cut_span(c, span);
             }
             // The spindle reaches further out than the tool: it is asked of every strip.
-            if let Some(c) = spindle.filter(|c| reaches(c, span))
-                && let Some((i, depth)) = spindle_in(strip, c, span, n)
-            {
-                let hit = Hit { first: (k, i), depth, within: false, own: false, skin: false };
-                found.entry((span.move_index, span.rapid, SPINDLE)).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(hit);
+            if let Some((head, _)) = spindle.filter(|(h, stands)| h.reaches(span, *stands)) {
+                // A move is said once, at its deepest: only what goes deeper yet is of interest.
+                let key = (span.move_index, span.rapid, SPINDLE);
+                let deeper = found.get(&key).map_or(0.0, |h| h.depth);
+                let hit = match head.sweeps(span) {
+                    Some(pieces) => pieces.iter().fold(None, |best: Option<(f64, f64)>, s| strip.met_by(s, best.map_or(deeper, |b| b.0)).or(best)),
+                    None => spindle_in(strip, &head.round, span, n).map(|(i, depth)| (depth, i as f64 / n.max(1) as f64)),
+                };
+                if let Some((depth, t)) = hit {
+                    let hit = Hit { first: (k, (t * n as f64).round() as usize), depth, within: false, own: false, skin: Skin::default() };
+                    found.entry(key).and_modify(|h| h.depth = h.depth.max(depth)).or_insert(hit);
+                }
             }
             if !near {
                 continue;
@@ -415,18 +439,19 @@ pub(crate) fn simulate_asked(
                 let top = span.from + span.axis_from * cutter.length();
                 let part = column.top_part();
                 let inner = thin_columns.get(k).and_then(Option::as_ref);
-                if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner) {
+                if let Some((depth, inner_clear)) = strip.overlap(column, top, span.axis_from, |_| true, inner, first_stock) {
                     let within = inner.is_some() && inner_clear;
-                    let skin = within
-                        && cut_from
-                            .is_some_and(|(origin, at_start)| strip.in_cut_skin(column, top, span.axis_from, |_| true, band, origin, at_start));
+                    let skin = match own_cuts.as_mut() {
+                        Some(o) if within => o.in_skin(strip, k, column, top, span.axis_from, |_| true),
+                        _ => Skin::default(),
+                    };
                     let p = PARTS.iter().position(|&q| q == part).unwrap_or(PARTS.len() - 1);
                     found
                         .entry((span.move_index, true, p))
                         .and_modify(|h| {
                             h.depth = h.depth.max(depth);
                             h.within &= within;
-                            h.skin &= skin;
+                            h.skin.and(skin);
                         })
                         .or_insert(Hit { first: (k, 0), depth, within, own: false, skin });
                 }
@@ -444,7 +469,11 @@ pub(crate) fn simulate_asked(
                 stretches.clear();
                 // A second look is mostly at moves back along the tool's own cut, close to the
                 // material all the way: the whole span at once, not pose by pose.
-                if asked.is_some() && upright && n >= STRETCH && strip.clear_swept(&cutter, span.from, span.to, |q| q == part) {
+                if asked.is_some()
+                    && span.fixed_axis()
+                    && n >= STRETCH
+                    && strip.clear_swept(&cutter, span.from, span.to, span.axis_from, |q| q == part)
+                {
                     continue;
                 }
                 if first <= n {
@@ -462,7 +491,7 @@ pub(crate) fn simulate_asked(
                     for i in from..=to {
                         let pose = at(i);
                         let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
-                        if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner) {
+                        if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock) {
                             let within = inner.is_some() && inner_clear;
                             // Asked only where it can count: a narrow part on a feed move, within.
                             let own = within
@@ -473,20 +502,17 @@ pub(crate) fn simulate_asked(
                                     _ => false,
                                 };
                             // Asked only where it can count: within, with the setup's first stock known.
-                            let skin = within
-                                && match (inner, cut_from) {
-                                    (Some(_), Some((origin, at_start))) => {
-                                        strip.in_cut_skin(&cutter, pose.tip, pose.axis, |q| q == part, band, origin, at_start)
-                                    }
-                                    _ => false,
-                                };
+                            let skin = match own_cuts.as_mut() {
+                                Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
+                                _ => Skin::default(),
+                            };
                             found
                                 .entry((span.move_index, span.rapid, p))
                                 .and_modify(|h| {
                                     h.depth = h.depth.max(depth);
                                     h.within &= within;
                                     h.own |= own;
-                                    h.skin &= skin;
+                                    h.skin.and(skin);
                                 })
                                 .or_insert(Hit { first: (k, i), depth, within, own, skin });
                         }
@@ -510,7 +536,7 @@ pub(crate) fn simulate_asked(
                     h.depth = h.depth.max(hit.depth);
                     h.within &= hit.within;
                     h.own |= hit.own;
-                    h.skin &= hit.skin;
+                    h.skin.and(hit.skin);
                 })
                 .or_insert(hit);
         }
@@ -532,7 +558,8 @@ pub(crate) fn simulate_asked(
                 depth: hit.depth,
                 at,
                 within_erosion: true,
-                in_cut_skin: hit.skin,
+                in_cut_skin: hit.skin.own,
+                in_earlier_cut_skin: hit.skin.earlier,
                 went_in: false,
             });
             continue;
@@ -543,6 +570,87 @@ pub(crate) fn simulate_asked(
     Ok(SimReport { removed_volume: removed, events, truncated, left_out, skin_brushes })
 }
 
+/// Whether what a tool met is the skin of a cut this setup made, and of one made since the first
+/// stock of the setups its own comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Skin {
+    own: bool,
+    earlier: bool,
+}
+
+impl Skin {
+    fn and(&mut self, o: Skin) {
+        self.own &= o.own;
+        self.earlier &= o.earlier;
+    }
+}
+
+/// Whether what a tool met in a strip is the skin of a cut ([`Strip::in_cut_skin`]), the cuts just
+/// past the strip's edges seen too: a wall there belongs to this strip and the cut beside it to
+/// the next, and the wall read as stock no cut has reached (Verify Vera, 2026-12-24).
+struct OwnCuts<'a> {
+    spans: &'a [Span],
+    reach_y: &'a [(f64, f64)],
+    /// The flutes the run cuts with.
+    shrunk: Option<&'a Cutter>,
+    band: f64,
+    origin: First<'a>,
+    at_start: &'a DexelStock,
+    /// The rows past the edges, and how many spans have cut them: another strip's own columns
+    /// change at once with this one's, so these are this strip's. Made only once a hit asks.
+    beside: Option<(Vec<Beside>, usize)>,
+}
+
+impl OwnCuts<'_> {
+    /// Asked of the pieces `part` accepts at a pose of span `k`, which has been cut.
+    fn in_skin(&mut self, strip: &Strip<'_>, k: usize, cutter: &Cutter, tip: Vec3, axis: Vec3, part: impl Fn(ToolPart) -> bool + Copy) -> Skin {
+        let own = self.in_skin_since(self.origin, strip, k, cutter, tip, axis, part);
+        // What this setup cut was certainly there only where the first stock was: asked apart.
+        let earlier = match self.origin.certain {
+            Some(_) if own => true,
+            Some(stock) => self.in_skin_since(First { stock, padded: 0.0, certain: Some(stock), shaped: true }, strip, k, cutter, tip, axis, part),
+            None => false,
+        };
+        Skin { own, earlier }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn in_skin_since(
+        &mut self,
+        origin: First<'_>,
+        strip: &Strip<'_>,
+        k: usize,
+        cutter: &Cutter,
+        tip: Vec3,
+        axis: Vec3,
+        part: impl Fn(ToolPart) -> bool + Copy,
+    ) -> bool {
+        // Rows cut less than they are only ever say no.
+        let known = self.beside.as_ref().map_or(&[][..], |(rows, _)| rows);
+        if strip.in_cut_skin(cutter, tip, axis, part, self.band, origin, self.at_start, known) {
+            return true;
+        }
+        let (rows, done) = self.beside.get_or_insert_with(|| (strip.beside(self.at_start, self.band), 0));
+        if rows.is_empty() || *done > k {
+            return false;
+        }
+        if let Some(c) = self.shrunk {
+            for b in rows.iter_mut() {
+                b.follow(|strip| {
+                    let (y0, y1) = strip.y_extent();
+                    for (span, &(lo, hi)) in self.spans.iter().zip(self.reach_y).take(k + 1).skip(*done) {
+                        if !span.rapid && hi >= y0 && lo <= y1 {
+                            strip.cut_span(c, span);
+                        }
+                    }
+                });
+            }
+        }
+        *done = k + 1;
+        strip.in_cut_skin(cutter, tip, axis, part, self.band, origin, self.at_start, rows)
+    }
+}
+
 /// Whether the machine's spindle meets the strip's material on `span`, of `n` steps: the pose it was
 /// found at and how deep there. Its ends are looked at first, the deepest of a move down or up;
 /// between them the first pose that meets material ends the look, as at a spindle's size each one
@@ -551,7 +659,7 @@ fn spindle_in(strip: &mut Strip<'_>, spindle: &Cutter, span: &Span, n: usize) ->
     let at = |i: usize| span.at(i as f64 / n.max(1) as f64);
     let mut look = |i: usize| {
         let pose = at(i);
-        strip.overlap(spindle, pose.tip, pose.axis, |_| true, None).map(|(depth, _)| (i, depth))
+        strip.overlap(spindle, pose.tip, pose.axis, |_| true, None, None).map(|(depth, _)| (i, depth))
     };
     let ends = [look(n), look(0)].into_iter().flatten().max_by(|a, b| a.1.total_cmp(&b.1));
     if ends.is_some() {
@@ -565,7 +673,7 @@ fn spindle_in(strip: &mut Strip<'_>, spindle: &Cutter, span: &Span, n: usize) ->
         }
         let mid = from + (to - from) / 2;
         let pose = at(mid);
-        if let Some((depth, _)) = strip.overlap(spindle, pose.tip, pose.axis, |_| true, None) {
+        if let Some((depth, _)) = strip.overlap(spindle, pose.tip, pose.axis, |_| true, None, None) {
             return Some((mid, depth));
         }
         stretches.push((mid + 1, to));
@@ -677,7 +785,7 @@ struct Hit {
     own: bool,
     /// At every pose, every column the part met lay within the skin band of a column a cut had
     /// lowered (see [`SimEvent::in_cut_skin`]).
-    skin: bool,
+    skin: Skin,
 }
 
 /// How [`check_part`] samples and what it allows.
@@ -1057,6 +1165,10 @@ const WHOLE_FLUTES_BAND: f64 = 0.25;
 /// lying flush on a face as steep as its side, takes a thousand or so, still a ninth of what the
 /// search costs (a 90° chamfer mill on a 7 mm chamfer); this only ends a very long one.
 const WHOLE_FLUTES_MOST: u32 = 4096;
+
+/// The most bands [`PartPlan::part_misses_shrunk`] asks for one shrink before the pose is searched
+/// instead: a cone passing over an edge takes a dozen or two.
+const WHOLE_CONE_MOST: u32 = 256;
 
 /// The most cells one pose's search may open.
 const MAX_CELLS: usize = 400_000;
@@ -1861,7 +1973,7 @@ impl PartPlan {
     /// tolerance away), which is in the shrunk band that takes the widest piece near `q`, even
     /// at a sharp corner of a shank or holder (Verify Vera on #547: shrunk by the whole
     /// tolerance both ways, a corner touching up to √2 times it deep went unseen). A band not
-    /// missed is halved up to [`WHOLE_POSE_BANDS`] times. False when the solid cannot say, or
+    /// missed is halved up to [`WHOLE_POSE_BANDS`] times, and further where the tool is a cone in it. False when the solid cannot say, or
     /// the part is too slim or short for the argument (a point near the axis). `allowed` says how
     /// deep, in the tolerance's place. With `travel` not nought, every pose within that of `frame`
     /// at once, as [`PartPlan::cleared_whole`] does it.
@@ -1874,21 +1986,26 @@ impl PartPlan {
         allowed: &Allowed,
         cells: &mut u64,
     ) -> bool {
-        let pieces: Vec<(f64, f64, f64)> = self
+        let pieces: Vec<(f64, f64, &Piece)> = self
             .cutter
             .pieces()
             .iter()
             .filter(|(k, _)| *k == part_kind)
             .map(|(_, p)| {
                 let (h0, h1) = p.h_range();
-                (h0, h1, p.max_radius())
+                (h0, h1, p)
             })
             .collect();
         let (Some(lo), Some(hi)) = (pieces.iter().map(|p| p.0).reduce(f64::min), pieces.iter().map(|p| p.1).reduce(f64::max)) else {
             return false;
         };
         allowed.shrinks.iter().any(|&(up, inward)| {
-            let widest = |a: f64, b: f64| pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up).map(|p| p.2).fold(0.0, f64::max) - inward;
+            // (A cone only as wide as it is within reach of the band. Taken as wide as at its top,
+            // the holder's nose running along George's part was searched at 1.16 million poses.)
+            let widest = |a: f64, b: f64| {
+                let near = pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up);
+                near.map(|p| p.2.max_radius_in(a - up, b + up)).fold(0.0, f64::max) - inward
+            };
             // Cut first where the widest piece in reach changes, so the narrow length under a step
             // out is not taken as wide as the step: a holder's flange passing .037 in over the
             // part's top was measured point by point along a whole level.
@@ -1900,6 +2017,7 @@ impl PartPlan {
             ends.extend([lo + up, hi - up]);
             ends.sort_by(f64::total_cmp);
             let mut bands: Vec<(f64, f64, u32)> = ends.windows(2).filter_map(|w| Some((*w.first()?, *w.last()?, 0))).filter(|w| w.0 < w.1).collect();
+            let mut asked = 0u32;
             while let Some((a, b, depth)) = bands.pop() {
                 let r = widest(a, b);
                 // A point within `inward` of the axis moved toward it may cross it: only a
@@ -1908,10 +2026,16 @@ impl PartPlan {
                     return false;
                 }
                 *cells += 1;
+                asked += 1;
+                if asked > WHOLE_CONE_MOST {
+                    return false;
+                }
+                let m = (a + b) / 2.0;
+                // A cone passing close over an edge is cleared only in bands thin beside the gap.
+                let thinner = || b - a > WHOLE_FLUTES_BAND * self.tol && widest(a, m).min(widest(m, b)) < r;
                 match obstacle.misses_cylinder(frame.tip, frame.axis, a - travel.along, b + travel.along, r + travel.across) {
                     Some(Ok(true)) => {}
-                    Some(Ok(false)) if depth < WHOLE_POSE_BANDS => {
-                        let m = (a + b) / 2.0;
+                    Some(Ok(false)) if depth < WHOLE_POSE_BANDS || thinner() => {
                         bands.push((a, m, depth + 1));
                         bands.push((m, b, depth + 1));
                     }

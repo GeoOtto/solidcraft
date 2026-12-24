@@ -436,6 +436,7 @@ fn make_3d(
                     ));
                 }
             }
+            Spindle::NoShape(why) => asked.push(why),
             Spindle::Unknown(why) => {
                 unchecked = Some(Finding { at: [0.0, 0.0, passes.bottom], kind: FindingKind::LeftUncut { why, lengths: Vec::new() } })
             }
@@ -1166,6 +1167,8 @@ enum Spindle {
     /// The heights over the tip and the radii of what comes down to something, and whether its size
     /// is a stand-in nobody measured.
     Rings(Vec<(f64, f64)>, bool),
+    /// The machine has no spindle shape at all (the Mazak): said, and nothing to mend in the job.
+    NoShape(String),
     /// Why it could not be kept off, in the person's words.
     Unknown(String),
 }
@@ -1187,11 +1190,15 @@ fn spindle_rings(machine: &Machine, tool: &Tool, deep: f64) -> Spindle {
         );
     }
     match spindle_of(machine) {
-        Ok((rings, guess)) => {
-            let rings: Vec<_> = rings.iter().map(|r| (face + r.from, r.radius)).filter(|(lift, _)| *lift < deep).collect();
+        // Round, out to the corners of what is square: which way the head stands is not asked.
+        Ok((shape, guess)) => {
+            let rings: Vec<_> = shape.around().iter().map(|r| (face + r.from, r.radius)).filter(|(lift, _)| *lift < deep).collect();
             if rings.is_empty() { Spindle::Clear } else { Spindle::Rings(rings, guess) }
         }
-        Err(why) => Spindle::Unknown(format!("The spindle was not checked: {why}. Watch for it in Simulate")),
+        Err(why) => {
+            let why = format!("The spindle was not checked: {why}. Watch for it in Simulate");
+            if solidcraft_cam_kinematics::spindle_bodies(machine).is_empty() { Spindle::NoShape(why) } else { Spindle::Unknown(why) }
+        }
     }
 }
 

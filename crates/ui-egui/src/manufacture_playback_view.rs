@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, Stroke};
-use solidcraft_engine::cmd::manufacture_playback::{MachineAt, Player, ToolOutline, begin_playback};
+use solidcraft_engine::cmd::manufacture_playback::{MachineAt, Player, TailPiece, ToolOutline, begin_playback};
 use solidcraft_engine::cmd::manufacture_stock_view::{STOPPED, ShownStock};
 use solidcraft_engine::doc::manufacture::model::Primitive;
 use solidcraft_kernel::api::Vec3;
@@ -26,6 +26,39 @@ use crate::{SolveApp, ui_kit};
 
 #[path = "manufacture_playback_scene.rs"]
 pub(crate) mod scene;
+
+/// Which toolpath lines are drawn while the playback is open (George, 2026-12-24: "my favorite
+/// view to use is tail, where it only shows the toolpath behind where the tool's just been for a
+/// little bit"). Kept in the preferences as its place in [`Lines::EVERY`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lines {
+    /// The toolpaths picked in the list, whole, as without the playback.
+    All,
+    /// Only the stretch just behind the tool.
+    Tail,
+    Nothing,
+}
+
+impl Lines {
+    const EVERY: [Lines; 3] = [Lines::All, Lines::Tail, Lines::Nothing];
+
+    fn of(app: &SolveApp) -> Lines {
+        Lines::EVERY.get(usize::from(app.preferences.cam_play_lines)).copied().unwrap_or(Lines::All)
+    }
+}
+
+/// How far back the tail goes: what the tool did in the last this many seconds of watching, so it
+/// reads the same at every speed, but never under or over so many diameters of the tool, nor
+/// under this many mm.
+const TAIL_WATCHED: f64 = 0.6;
+const TAIL_DIAMETERS: [f64; 2] = [4.0, 40.0];
+const TAIL_SHORTEST: f64 = 25.4;
+
+/// The least and the most of the toolpath, mm, the tail of a tool of this shape shows.
+fn tail_length(outline: &ToolOutline) -> [f64; 2] {
+    let across = 2.0 * outline.flutes.iter().map(|p| p[1]).fold(0.0, f64::max);
+    TAIL_DIAMETERS.map(|n| (n * across).max(TAIL_SHORTEST))
+}
 
 /// How many times faster than the machine the playback can run.
 pub(crate) const SPEEDS: [f64; 9] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0];
@@ -145,6 +178,24 @@ fn state(ctx: &egui::Context) -> Shared {
 /// Whether the playback is open, so the still stock steps aside for the played one.
 pub(crate) fn active(ctx: &egui::Context) -> bool {
     state(ctx).lock().is_ok_and(|st| st.on)
+}
+
+/// Whether the open playback draws its own lines, or none, in place of the whole toolpaths.
+pub(crate) fn in_place_of_toolpaths(app: &SolveApp, ctx: &egui::Context) -> bool {
+    Lines::of(app) != Lines::All && active(ctx)
+}
+
+/// The operations whose tail the open playback draws in place of the whole toolpaths: every one it
+/// plays with its eye on. `None` while no tail is drawn.
+pub(crate) fn tail_of(app: &SolveApp, ctx: &egui::Context) -> Option<Vec<String>> {
+    if Lines::of(app) != Lines::Tail {
+        return None;
+    }
+    let shared = state(ctx);
+    let st = shared.lock().ok().filter(|st| st.on)?;
+    let (_, player) = st.player.as_ref()?;
+    let shown = |id: &&String| crate::manufacture_toolpath_view::op_shown(ctx, id);
+    Some(player.operations().iter().map(|o| &o.id).filter(shown).cloned().collect())
 }
 
 /// The speed a setup of `duration` seconds first plays at: the slowest of [`SPEEDS`] that gets
@@ -499,7 +550,7 @@ fn machine_lines(app: &SolveApp, ui: &mut egui::Ui, st: &mut State, setup: &str)
 }
 
 /// The playback's part of the Manufacture panel once Simulate has opened it: its controls.
-pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
+pub(crate) fn panel(app: &mut SolveApp, ui: &mut egui::Ui, generating: bool) {
     let shared = state(ui.ctx());
     let Ok(mut st) = shared.lock() else { return };
     if !st.on {
@@ -519,7 +570,7 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((key, player)) = st.player.clone() {
         let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(|m| (m.list.clone(), m.left.clone()));
-        controls(ui, &mut st, &player, marks.as_ref().map(|(list, left)| (list.as_slice(), left.as_slice())));
+        controls(ui, &mut st, &player, &mut app.preferences.cam_play_lines, marks.as_ref().map(|(list, left)| (list.as_slice(), left.as_slice())));
         machine_lines(app, ui, &mut st, &key.2);
     } else {
         // Until it plays, the time since Simulate was pressed counts up, so a long first read
@@ -537,7 +588,7 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
     }
 }
 
-fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, found_by_it: Option<(&[PlayMark], &[String])>) {
+fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, lines: &mut u8, found_by_it: Option<(&[PlayMark], &[String])>) {
     let duration = player.duration();
     // The same five controls as History, so they read the same: to the start, back one move,
     // play or pause, on one move, to the end.
@@ -572,6 +623,10 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, found_by_it: Opt
     let names: Vec<String> = SPEEDS.iter().map(|s| format!("{s}x")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     ui_kit::choice_row(ui, tr!("ui.cam.playback_speed"), "cam_playback_speed", &mut st.speed, &names).on_hover_text(tr!("help.cam.playback_speed"));
+    let mut picked = usize::from(*lines).min(Lines::EVERY.len() - 1);
+    let names = [tr!("ui.all"), tr!("ui.cam.playback_lines_tail"), tr!("ui.cam.playback_lines_none")];
+    ui_kit::choice_row(ui, tr!("ui.cam.playback_lines"), "cam_playback_lines", &mut picked, &names).on_hover_text(tr!("help.cam.playback_lines"));
+    *lines = picked as u8;
     // Nothing here looks for trouble: until Simulate has, the panel says so where it is read.
     match found_by_it {
         None => {
@@ -881,17 +936,27 @@ fn paint_machine(painter: &egui::Painter, proj: &Proj, machine: &MachineAt) {
 fn shown(app: &SolveApp, ctx: &egui::Context) -> Option<scene::Shown> {
     app.manufacture.as_ref().filter(|w| w.is_on(&app.session.document_id))?;
     let shared = state(ctx);
-    let (stock, player, at, machine) = {
+    let (stock, player, at, machine, speed) = {
         let st = shared.lock().ok().filter(|st| st.on)?;
         let (_, player) = st.player.clone()?;
         let machine = if st.hide_machine { None } else { st.machine.as_ref().map(|(_, m)| m.clone()) };
-        (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at, machine)
+        (st.stock.as_ref().map(|(_, s)| s.clone()), player, st.at, machine, SPEEDS.get(st.speed).copied().unwrap_or(1.0))
     };
-    let tool = player.pose(at).zip(player.tool(at)).map(|(at, outline)| {
+    let outline = player.tool(at);
+    let tail = match (&outline, player.operation(at)) {
+        (Some(outline), Some(op)) if Lines::of(app) == Lines::Tail && crate::manufacture_toolpath_view::op_shown(ctx, &op.id) => {
+            let [least, most] = tail_length(outline);
+            let colour = crate::manufacture_toolpath_view::colours_now(app);
+            let line = |p: TailPiece| scene::Line { colour: colour(p.role, p.feed), dashed: p.rapid, points: p.points.into_iter().map(Into::into).collect() };
+            player.tail(at, TAIL_WATCHED * speed, least, most).into_iter().map(line).collect()
+        }
+        _ => Vec::new(),
+    };
+    let tool = player.pose(at).zip(outline).map(|(at, outline)| {
         let (tip, axis) = (at.pose.tip, at.pose.axis);
         scene::Tool { tip: Vec3::new(tip.x, tip.y, tip.z), axis: Vec3::new(axis.x, axis.y, axis.z), outline }
     });
-    Some(scene::Shown { tool, machine, stock })
+    Some(scene::Shown { tool, machine, stock, tail })
 }
 
 /// Where an open playback is (s): while it changes, the view is drawn as while the camera moves.
@@ -915,13 +980,23 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
     if app.viewport.gpu.is_some() {
         return;
     }
-    let Some(scene::Shown { tool, machine, stock }) = shown(app, painter.ctx()) else { return };
+    let Some(scene::Shown { tool, machine, stock, tail }) = shown(app, painter.ctx()) else { return };
     // The machine first, behind the rest: the part, the stock and the tool read through it.
     if let Some(machine) = machine {
         paint_machine(painter, proj, &machine);
     }
     if let Some(stock) = stock {
         crate::manufacture_stock_view::paint_stock(painter, proj, &stock, crate::prefs::cam_stock_colour(&app.preferences));
+    }
+    for line in tail {
+        let points: Vec<egui::Pos2> = line.points.iter().filter_map(|p| proj.to_screen(*p)).collect();
+        let stroke = Stroke::new(scene::TAIL_WIDTH, line.colour);
+        if line.dashed {
+            let [on, off] = crate::manufacture_toolpath_view::RAPID_DASH;
+            painter.extend(egui::Shape::dashed_line(&points, stroke, on, off));
+        } else {
+            painter.add(egui::Shape::line(points, stroke));
+        }
     }
     if let Some(tool) = tool {
         paint_tool(painter, proj, tool.tip, tool.axis, &tool.outline);
