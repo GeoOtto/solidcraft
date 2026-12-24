@@ -2915,8 +2915,8 @@ struct Entry {
     raw: Arc<Toolpath>,
     /// The bodies read, with the shapes they had.
     bodies: Vec<(String, Body)>,
-    /// The design revision it was last found current at.
-    checked: Option<u64>,
+    /// What it was last found current at.
+    checked: Option<Checked>,
     toolpath: Arc<Toolpath>,
     stats: ToolpathStats,
     paths: Arc<Vec<DisplayPath>>,
@@ -3123,19 +3123,33 @@ fn bodies_unchanged(st: &ModelState, bodies: &[(String, Body)]) -> bool {
     bodies.iter().all(|(name, shape)| st.body(name).is_some_and(|b| b.body.same_shape(shape)))
 }
 
-/// Whether `e` still matches the design as it is now (and remembers the answer for this revision).
-fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
-    // Asked each time, never remembered: the bodies can change while the document stands still (an
-    // imported part repaired after it was shown).
-    if !st.is_some_and(|st| bodies_unchanged(st, &e.bodies)) {
-        return false;
+/// What an answer that a toolpath is current was worked out from. The model stands beside the
+/// design's revision: a repaired import, or a rebuild taken in, gives other bodies from the same
+/// document, while a view-only change (the active component, a move not captured) keeps it.
+struct Checked {
+    revision: u64,
+    model: std::sync::Weak<ModelState>,
+}
+
+impl Checked {
+    fn now(s: &Session) -> Checked {
+        Checked { revision: s.doc_revision(), model: Arc::downgrade(&s.model.state()) }
     }
-    if e.checked == Some(s.doc_revision()) {
+
+    fn holds(&self, s: &Session) -> bool {
+        self.revision == s.doc_revision() && std::ptr::eq(self.model.as_ptr(), Arc::as_ptr(&s.model.state()))
+    }
+}
+
+/// Whether `e` still matches the design as it is now (and remembers the answer for this revision
+/// and model).
+fn current(s: &Session, st: Option<&ModelState>, e: &mut Entry) -> bool {
+    if e.checked.as_ref().is_some_and(|c| c.holds(s)) {
         return true;
     }
     let ok = strategy_current(s, st, e) && edits_of(s, &e.operation) == Some(e.edits);
     if ok {
-        e.checked = Some(s.doc_revision());
+        e.checked = Some(Checked::now(s));
         // Current for the design's own operation (OK saved the draft's values): it is that
         // operation's toolpath now, drawn faded once out of date (Verify Vera on #460).
         if !is_draft(s) {
@@ -3716,7 +3730,7 @@ fn made_toolpath(
             edits,
             raw,
             bodies,
-            checked: Some(s.doc_revision()),
+            checked: Some(Checked::now(s)),
             toolpath: toolpath.clone(),
             stats: stats.clone(),
             paths,
