@@ -233,6 +233,8 @@ mod manufacture_operation_layout;
 mod manufacture_page;
 mod manufacture_playback_view;
 mod manufacture_post_as;
+#[cfg(not(target_arch = "wasm32"))]
+mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_view;
@@ -6709,6 +6711,8 @@ impl SolveApp {
         manufacture_job::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
+        #[cfg(not(target_arch = "wasm32"))]
+        manufacture_print_on_part::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
