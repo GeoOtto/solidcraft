@@ -129,6 +129,18 @@ impl JobOp {
         }
     }
 
+    /// Whether this is an op with a letter, written `op` (`50.a`, in any case).
+    pub(crate) fn is_lettered_op(&self, op: &str) -> bool {
+        self.letter.is_some() && self.number().eq_ignore_ascii_case(op)
+    }
+
+    /// Whether this op has a letter and would name a setup if it had none: cut on a machine, or a
+    /// dovetail op, by the rule `open::propose_setup_names` has for the others.
+    pub(crate) fn names_a_setup(&self) -> bool {
+        let cut = self.machining.unwrap_or(self.resource.is_some());
+        self.letter.is_some() && (cut || self.description.as_deref().is_some_and(crate::open::is_dovetail))
+    }
+
     fn is_same_op(&self, other: &JobOp) -> bool {
         self.op == other.op && self.letter.as_deref().map(str::to_ascii_lowercase) == other.letter.as_deref().map(str::to_ascii_lowercase)
     }
@@ -316,8 +328,7 @@ pub fn merge_into(job: &mut JobContext, file: JobFile, now: Option<i64>) -> Resu
     agree(&mut job.link, file.link, "--job-link", "the Work Order link", |a, b| a == b)?;
     // A setup, its folder and its program number are kept by whole OP number, so a lettered op can't
     // fill them: OP50.a's machine must never be read as OP50's.
-    let lettered: Vec<String> =
-        file.ops.iter().filter(|o| o.letter.is_some() && o.machining != Some(false)).map(|o| format!("OP{}", o.number())).collect();
+    let lettered: Vec<String> = file.ops.iter().filter(|o| o.names_a_setup()).map(|o| format!("OP{}", o.number())).collect();
     if !lettered.is_empty() {
         job.notes.push(format!("No setup is named from {}: an op with a letter can't name one yet", lettered.join(", ")));
     }
@@ -578,11 +589,17 @@ fn length(v: Option<&Value>, unit: Option<f64>, dropped: &mut bool, bad: &mut bo
     }
 }
 
-fn op_list(v: Option<&Value>) -> Vec<u32> {
-    let mut out: Vec<u32> = v
-        .and_then(Value::as_array)
-        .map(|a| a.iter().take(MAX_JOB_OPS).filter_map(|x| x.as_u64().and_then(|n| u32::try_from(n).ok())).collect())
-        .unwrap_or_default();
+/// The whole OP numbers of a row's `ops`. An entry left out is noted, since an empty list reads as
+/// "the file doesn't say".
+fn op_list(v: Option<&Value>, row: &str, notes: &mut Vec<String>) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    for x in v.and_then(Value::as_array).into_iter().flatten().take(MAX_JOB_OPS) {
+        match op_number(x) {
+            Some((op, None)) => out.push(op),
+            Some((op, Some(l))) => notes.push(format!("{row} is for OP{op}.{l}: an op with a letter can't be used there yet, so it is left out")),
+            None => notes.push(format!("{row} lists an op that is not an OP number, so it is left out")),
+        }
+    }
     out.sort_unstable();
     out.dedup();
     out
@@ -613,7 +630,7 @@ fn stock_row(n: usize, row: &Value, unit: Option<f64>, lengths_dropped: &mut boo
         wall: length(m.get("wall"), unit, lengths_dropped, &mut bad),
         inventory_id: text_of(m, "inventory_id", job::MAX_ID_LEN, notes),
         note: text_of(m, "note", MAX_TEXT_LEN, notes),
-        ops: op_list(m.get("ops")),
+        ops: op_list(m.get("ops"), &format!("stock row {n}"), notes),
     };
     if bad {
         notes.push("a stock size that is not a positive length was left out".into());
@@ -703,5 +720,6 @@ fn fixture(row: &Value, notes: &mut Vec<String>) -> Option<JobFixture> {
             None
         }
     };
-    Some(JobFixture { id, ops: op_list(m.get("ops")), link })
+    let ops = op_list(m.get("ops"), &format!("fixture {id}"), notes);
+    Some(JobFixture { id, ops, link })
 }
