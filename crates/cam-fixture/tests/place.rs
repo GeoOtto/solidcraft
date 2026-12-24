@@ -506,7 +506,6 @@ fn parallels_that_cannot_be_are_refused() {
     let mut both = with_parallels(QuarterTurn::R0, 20.0, 3.0, 5.0);
     both.grip = Some(20.0);
     for c in [
-        with_parallels(QuarterTurn::R0, 40.0, 3.0, 5.0),
         with_parallels(QuarterTurn::R0, 0.0, 3.0, 5.0),
         with_parallels(QuarterTurn::R0, 20.0, -3.0, 5.0),
         with_parallels(QuarterTurn::R0, 20.0, 3.0, f64::NAN),
@@ -521,6 +520,23 @@ fn parallels_that_cannot_be_are_refused() {
     assert!(solidcraft_cam_fixture::check_fixture(&v).is_err());
     v.configs[0].grip = None;
     assert!(solidcraft_cam_fixture::check_fixture(&v).is_ok());
+}
+
+/// George, 2026-12-23: a grip deeper than the jaws draws the vise at the deepest it can hold, and
+/// says so; parallels as high as the jaws or higher lift the stock off them, and say so.
+#[test]
+fn a_grip_or_parallels_the_jaws_have_no_room_for_are_placed_and_said() {
+    let full = place(&[uses(vise(), config(QuarterTurn::R0, None))], &stock(), None).unwrap();
+    let deep = place(&[uses(vise(), config(QuarterTurn::R0, Some(41.5)))], &stock(), None).unwrap();
+    assert_eq!((&deep.bodies, deep.fixtures[0].grip), (&full.bodies, Some(40.0)));
+    assert_eq!(deep.findings, vec![SetupFinding::GripTooDeep { fixture: "vise".into(), grip: 41.5, max: 40.0 }]);
+    let at_most = place(&[uses(vise(), config(QuarterTurn::R0, Some(40.0)))], &stock(), None).unwrap();
+    assert!(at_most.findings.is_empty(), "{:?}", at_most.findings);
+    for (high, by) in [(40.0, 0.0), (45.0, 5.0)] {
+        let p = place(&[uses(vise(), with_parallels(QuarterTurn::R0, high, 3.0, 5.0))], &stock(), None).unwrap();
+        assert_eq!(p.findings, vec![SetupFinding::ParallelsAboveJaws { fixture: "vise".into(), by }]);
+        assert!((p.parallels[0].max[2] - solidcraft_cam_fixture::stock_bounds(&stock(), None).unwrap().0[2]).abs() < EPS, "under the stock");
+    }
 }
 
 #[test]

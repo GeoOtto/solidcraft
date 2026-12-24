@@ -3,7 +3,7 @@
 //! setup starts with no fixture.
 
 use serde_json::json;
-use solidcraft_engine::doc::manufacture::model::{FixtureKind, FixturePart, ModelRef, PartRole, Seat, Slide};
+use solidcraft_engine::doc::manufacture::model::{FixtureKind, FixturePart, JawSet, ModelRef, PartRole, Seat, Slide};
 
 use super::*;
 use crate::scenario::Harness;
@@ -417,6 +417,44 @@ fn the_grip_follows_the_stock_height_until_typed_over() {
     assert_eq!(at(&mut u, Some(0.3)), (inch(0.15), Some(0.15)), "thin stock: half of it, never more than it has");
     u.grip = "1".into();
     assert_eq!(at(&mut u, Some(2.0)), ("1".to_string(), Some(1.0)), "typed: the person's");
+}
+
+/// George, 2026-12-23: the gripper jaws picked on a vise already in the setup kept the plain jaws'
+/// grip, and the vise was not drawn. The grip nobody typed is never deeper than the jaws picked,
+/// also while the stock's height does not read; a typed one stays as typed.
+#[test]
+fn the_grip_follows_the_jaws_picked() {
+    let doc = inch_doc();
+    let mut def = vise();
+    let seat = Seat { jaw_height: 2.5, ..def.seat.unwrap() };
+    def.jaw_sets = vec![JawSet {
+        name: "Gripper".into(),
+        fixed_bodies: vec![],
+        moving_bodies: vec![],
+        seat: Some(seat),
+        grips: JawGrip::Gripper,
+        model: None,
+        frame: None,
+        replaces: vec![],
+        grip_inset: None,
+    }];
+    let thin = Some(0.375 * 25.4);
+    for height in [thin, None] {
+        let mut u = fresh_use(&doc, &def, &WorkholdingFields::default());
+        follow_jaws(&doc, &mut u, thin);
+        assert_eq!(u.grip, length_input::shown(&doc, 0.1875 * 25.4), "plain jaws: half of thin stock");
+        u.jaw_set = 1;
+        follow_jaws(&doc, &mut u, height);
+        assert_eq!(u.grip, length_input::shown(&doc, 2.5), "the grippers' own height ({height:?})");
+        assert!(config_of(&doc, &u).unwrap().grip.is_none_or(|g| g <= 2.5), "sent no deeper than the jaws");
+        u.jaw_set = 0;
+        follow_jaws(&doc, &mut u, thin);
+        assert_eq!(u.grip, length_input::shown(&doc, 0.1875 * 25.4), "and back");
+        u.grip = "0.25".into();
+        u.jaw_set = 1;
+        follow_jaws(&doc, &mut u, height);
+        assert_eq!(u.grip, "0.25", "typed: the person's");
+    }
 }
 
 /// A setup saved with the full jaw height keeps it when it is opened, on any stock and with other

@@ -581,6 +581,11 @@ pub enum StockAxis {
 pub enum SetupFinding {
     /// The stock sits `grip` mm in the jaws, less than the fixture's `min`.
     GripTooShallow { fixture: String, grip: f64, min: f64 },
+    /// The grip asked for (`grip` mm) is more than the jaws are high (`max`): the stock is held as
+    /// deep as they go, its bottom on their floor (George, 2026-12-23).
+    GripTooDeep { fixture: String, grip: f64, max: f64 },
+    /// The parallels stand `by` mm above the jaws' top: the stock on them is not gripped.
+    ParallelsAboveJaws { fixture: String, by: f64 },
     /// The opening needed is more than the jaws' listed most opening: a warning only, the jaws are
     /// still drawn and checked open to what the stock needs.
     OpeningOutOfRange { fixture: String, needed: f64, max: f64 },
@@ -699,6 +704,8 @@ impl SetupFinding {
                 matches!(what, SoftJawNote::PartChanged | SoftJawNote::ThinBehind { .. } | SoftJawNote::TooFarIn { .. } | SoftJawNote::NotReached { .. })
             }
             SetupFinding::GripTooShallow { .. }
+            | SetupFinding::GripTooDeep { .. }
+            | SetupFinding::ParallelsAboveJaws { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }
             | SetupFinding::ModelMissing { .. }

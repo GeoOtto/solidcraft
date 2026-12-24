@@ -669,6 +669,8 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
             call(other);
         }
         SetupFinding::GripTooShallow { fixture, .. }
+        | SetupFinding::GripTooDeep { fixture, .. }
+        | SetupFinding::ParallelsAboveJaws { fixture, .. }
         | SetupFinding::OpeningOutOfRange { fixture, .. }
         | SetupFinding::TenonDoesNotFit { fixture, .. }
         | SetupFinding::ModelMissing { fixture, .. }
@@ -705,6 +707,21 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::GripTooShallow { fixture, grip, min } => (
             "grip_too_shallow",
             format!("{fixture}: the stock sits only {} in the jaws (at least {})", length(*grip, units, true), length(*min, units, true)),
+        ),
+        SetupFinding::GripTooDeep { fixture, grip, max } => (
+            "grip_too_deep",
+            format!(
+                "{fixture}: the grip asked for is {}, but the jaws are only {} high: the stock is held that deep",
+                length(*grip, units, true),
+                length(*max, units, true)
+            ),
+        ),
+        SetupFinding::ParallelsAboveJaws { fixture, by } if *by < 0.001 => {
+            ("parallels_above_jaws", format!("{fixture}: the parallels are as high as the jaws, so nothing grips the stock"))
+        }
+        SetupFinding::ParallelsAboveJaws { fixture, by } => (
+            "parallels_above_jaws",
+            format!("{fixture}: the parallels stand {} above the jaws, so nothing grips the stock", length(*by, units, true)),
         ),
         SetupFinding::OpeningOutOfRange { fixture, needed, max } => (
             "opening_out_of_range",

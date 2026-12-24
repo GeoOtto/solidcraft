@@ -453,15 +453,13 @@ fn by_stock(
         _ if dovetail_stock => seat.jaw_height,
         (None, Some(p)) => {
             crate::check_parallels(p, None).map_err(|e| PlaceError(format!("`{}`: {e}", id)))?;
-            if p.height >= seat.jaw_height {
-                return bad(format!("`{}`: the parallels must be lower than the jaws, {}", id, inch(seat.jaw_height)));
-            }
             seat.jaw_height - p.height
         }
         (Some(_), Some(_)) => return bad(format!("`{}`: give the parallels or the grip, not both: the parallels' height sets the grip", id)),
         (None, None) => seat.jaw_height,
-        (Some(g), None) if g.is_finite() && g > 0.0 && g <= seat.jaw_height => g,
-        (Some(_), None) => return bad(format!("`{}`: the grip must be above 0 and at most the jaw height, {} mm", id, seat.jaw_height)),
+        // Deeper than the jaws go: held as deep as they do, and said below.
+        (Some(g), None) if g.is_finite() && g > 0.0 => g.min(seat.jaw_height),
+        (Some(_), None) => return bad(format!("`{id}`: the grip must be above 0")),
     };
 
     // The seat's frame in the WCS: turned about Z, its Y along the slide.
@@ -600,7 +598,18 @@ fn by_stock(
                 findings.extend(miss.map(|miss| SetupFinding::JointMisses { fixture: id.to_string(), miss }));
                 (oz, grip)
             }
-            None => (b.0[2] - (seat.jaw_height - grip), grip),
+            None => {
+                match (u.config.grip, &u.config.parallels) {
+                    (Some(asked), _) if asked > seat.jaw_height + FRAME_TOL => {
+                        findings.push(SetupFinding::GripTooDeep { fixture: id.to_string(), grip: asked, max: seat.jaw_height });
+                    }
+                    (_, Some(p)) if grip <= 0.0 => {
+                        findings.push(SetupFinding::ParallelsAboveJaws { fixture: id.to_string(), by: p.height - seat.jaw_height });
+                    }
+                    _ => {}
+                }
+                (b.0[2] - (seat.jaw_height - grip), grip)
+            }
         },
     };
     // A gripper or dovetail set's own seat is the bite it was made for (a gripper's lip is
@@ -610,7 +619,7 @@ fn by_stock(
         if !(min.is_finite() && min >= 0.0) {
             return bad(format!("`{}`: the least grip must be a length of at least 0", id));
         }
-        if grip < min {
+        if grip > 0.0 && grip < min {
             findings.push(SetupFinding::GripTooShallow { fixture: id.to_string(), grip, min });
         }
     }

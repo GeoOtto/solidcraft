@@ -218,3 +218,18 @@ fn a_rounded_corner_does_not_go_all_the_way_round_and_a_hole_does() {
     assert!(!same_round((&axis, 8.0), (&up, 5.0)));
     assert!(!same_round((&axis, 8.0), (&HoleAxis { origin: [11.0, 0.0, 7.0], ..up }, 8.0)));
 }
+
+/// The shop's V562M as its model is drawn: jaw faces at z 74.5929 and 145.4589.
+#[test]
+fn a_self_centering_vise_has_its_seat_on_the_middle_line() {
+    let face = Seat {
+        frame: Frame { origin: [34.9637, 111.2458, 74.5929], x_axis: [-1.0, 0.0, 0.0], z_axis: [0.0, 1.0, 0.0] },
+        jaw_height: 29.8723,
+        jaw_width: None,
+    };
+    let slide = solidcraft_cam_model::Slide { axis: [0.0, 0.0, 1.0], model_opening: 70.866, open_max: 70.866, centering: false };
+    let middle = seat_centered(face, &slide, true);
+    assert!((middle.frame.origin[2] - 110.0259).abs() < 1e-9 && middle.frame.origin[..2] == face.frame.origin[..2], "{middle:?}");
+    let back = seat_centered(middle, &slide, false);
+    assert!((back.frame.origin[2] - 74.5929).abs() < 1e-9 && back.jaw_height == face.jaw_height, "{back:?}");
+}

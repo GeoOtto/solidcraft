@@ -84,7 +84,10 @@ impl Dims {
             }
         }
         if let Some(slide) = &mut def.slide {
-            slide.centering = self.centering;
+            if slide.centering != self.centering {
+                def.seat = def.seat.map(|s| solidcraft_engine::cmd::manufacture_fixture_edit::seat_centered(s, slide, self.centering));
+                slide.centering = self.centering;
+            }
         }
         Ok(())
     }
