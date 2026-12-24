@@ -358,6 +358,7 @@ fn rebuilt_op(
     let words = [source.trim(), r.source_type.trim()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
     let mut live = model::Operation {
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
         id,
         name: locked.name.clone(),

@@ -7,8 +7,8 @@
 //! leaves stock on: it keeps the whole box as material, the tenon's flank wedges included
 //! (`cam_sim`'s stock from a box with a tenon).
 
-use cad_geom::det::DetMath;
 use crate::{OperationKind, Setup, SetupFinding, Stock, StockAxis, Strategy, Tenon, Vec3};
+use cad_geom::det::DetMath;
 
 /// How far a blank's or a tenon's length may differ between the two setups, mm.
 pub const PRE_OP_LENGTH_TOL: f64 = 0.01;

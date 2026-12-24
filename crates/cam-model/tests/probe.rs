@@ -167,11 +167,27 @@ fn a_probe_operation_reads_with_the_shops_defaults() {
             from_stock: false,
             update: ProbeUpdate::WorkOffset,
             angle: Default::default(),
+            print: Default::default(),
         }
     );
     assert_eq!((DEFAULT_OVERTRAVEL, DEFAULT_PROBE_FEED, DEFAULT_PROBE_CLEARANCE), (0.4 * 25.4, 40.0 * 25.4, 0.2 * 25.4));
     let back: Strategy = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back, s);
+}
+
+/// Printing is left out of the file when off (older files read and write unchanged), and W2's
+/// choice reads back.
+#[test]
+fn a_probe_that_prints_writes_print_only_when_on() {
+    let json = r#"{"strategy":"probe","probe":"bore","target":["part::bore"]}"#;
+    let mut s: Strategy = serde_json::from_str(json).unwrap();
+    assert!(!serde_json::to_string(&s).unwrap().contains("print"));
+    if let Strategy::Probe(p) = &mut s {
+        p.print = solidcraft_cam_model::ProbePrint::NextComponent;
+    }
+    let text = serde_json::to_string(&s).unwrap();
+    assert!(text.contains(r#""print":"next_component""#), "{text}");
+    assert_eq!(serde_json::from_str::<Strategy>(&text).unwrap(), s);
 }
 
 #[test]
@@ -419,13 +435,13 @@ fn an_angle_probe_must_be_the_first_operation_its_setup_runs() {
         made_by: None,
         offset_place: None,
         workholding: vec![],
+        fixture_avoid: None,
         findings: vec![],
         stock_rule: None,
         part_bodies: vec!["Part".into()],
         operations: vec![op("z", "surface_z"), op("a", "angle_x"), op("w", "web_x")],
         material: None,
         material_text: None,
-        fixture_avoid: None,
     };
     // Second: the Z probe ran on the part unturned before it.
     assert_eq!(angle_probe_not_first(&s, "a").as_deref(), Some("Probe z"));

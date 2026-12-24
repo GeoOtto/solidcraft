@@ -175,7 +175,8 @@ pub fn trace_around<K: Regions>(
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
     let (chains, at, levels) = prepare(curves, spec, passes, tool)?;
-    let fences = levels.iter().map(|&z| keep.at(kernel, z)).collect::<Result<Vec<_>, _>>()?;
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.at(kernel, z));
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut clear = true;
     for chain in &chains {
         for fence in fences.iter().filter(|f| !f.is_empty()) {

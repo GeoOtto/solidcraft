@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
+use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, Setup, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
@@ -65,7 +65,11 @@ pub(crate) fn made_against_the_part(op: &Operation) -> bool {
     };
     let three_d = matches!(
         st,
-        Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::Scallop3d { .. } | Strategy::Pencil3d { .. } | Strategy::Contour3d { .. }
+        Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::Scallop3d { .. }
+            | Strategy::Pencil3d { .. }
+            | Strategy::Contour3d { .. }
     );
     three_d && !op.edits.iter().any(|e| e.on)
 }
@@ -152,16 +156,16 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
             | Strategy::Adaptive2d { passes, .. }
             | Strategy::Slot { passes, .. }
             | Strategy::Adaptive3d { passes, .. }
+            | Strategy::Parallel3d { passes, .. }
+            | Strategy::Scallop3d { passes, .. }
+            | Strategy::Pencil3d { passes, .. }
+            | Strategy::Contour3d { passes, .. }
+            | Strategy::SteepShallow3d { passes, .. }
             | Strategy::Bore { passes, .. }
             | Strategy::Trace { passes, .. } => Some(passes),
             Strategy::Chamfer2d { .. }
             | Strategy::Drill { .. }
             | Strategy::ThreadMill { .. }
-            | Strategy::Parallel3d { .. }
-            | Strategy::Scallop3d { .. }
-            | Strategy::Pencil3d { .. }
-            | Strategy::Contour3d { .. }
-            | Strategy::SteepShallow3d { .. }
             | Strategy::Scribe { .. }
             | Strategy::DovetailFlanks { .. }
             | Strategy::Engrave(_)
@@ -176,7 +180,33 @@ pub(crate) fn stock_to_leave(op: &Operation) -> (f64, f64) {
         OperationKind::MultiAxis(MultiAxisStrategy::MultiAxisContour { .. } | MultiAxisStrategy::Flow { .. } | MultiAxisStrategy::Locked(_)) => None,
     };
     let finite = |x: f64| if x.is_finite() { x } else { 0.0 };
-    passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)))
+    let (mut radial, mut axial) = passes.map_or((0.0, 0.0), |p| (finite(p.radial_stock_to_leave), finite(p.axial_stock_to_leave)));
+    // A 3D surface group may leave less on its own faces. The check takes one value for the whole
+    // part, so it takes the strictest (Verify Vera, 2026-12-09; per group later): the least stock
+    // any `Cut` group leaves. `Avoid` and `Ride` groups only lift the tool.
+    for g in surface_groups(op) {
+        if let solidcraft_doc::manufacture::model::SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } = g.role {
+            radial = radial.min(finite(radial_stock_to_leave));
+            axial = axial.min(finite(axial_stock_to_leave));
+        }
+    }
+    (radial, axial)
+}
+
+/// The surface groups of a 3D strategy; none for any other.
+fn surface_groups(op: &Operation) -> &[solidcraft_doc::manufacture::model::SurfaceGroup] {
+    match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
+            Strategy::Adaptive3d { surfaces, .. }
+            | Strategy::Parallel3d { surfaces, .. }
+            | Strategy::Scallop3d { surfaces, .. }
+            | Strategy::Pencil3d { surfaces, .. }
+            | Strategy::Contour3d { surfaces, .. }
+            | Strategy::SteepShallow3d { surfaces, .. } => surfaces,
+            _ => &[],
+        },
+        OperationKind::MultiAxis(_) => &[],
+    }
 }
 
 /// What every operation of setup `su` carries as not checked for its fixtures, beyond the
@@ -342,25 +372,32 @@ fn check_inner(
         let frame = toolpath_frame(&wcs, t);
         let placed = Framed { inner: part.as_ref(), frame };
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
+        // A 2D chamfer cuts the corner off on purpose: it is checked against the part less the
+        // chamfer asked for, so only what goes deeper, onto another edge or into a wall or floor
+        // is a gouge. One that can't be read is checked against the part as modelled, and said.
+        let chamfer = match super::manufacture_toolpath::asked_chamfer(&st, su, op, tool) {
+            Some(Ok(c)) => Some(c),
+            Some(Err(why)) => {
+                out.partly.push((
+                    op_id.clone(),
+                    format!("the chamfer asked for could not be read ({why}), so it was checked against the part as modelled"),
+                ));
+                None
+            }
+            None => None,
+        };
+        let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
+        let part_now: &(dyn Obstacle + Sync) = match &less {
+            Some(l) => l,
+            None => &placed,
+        };
         let (radial, axial) = stock_to_leave(op);
         // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those
         // of an operation made against the part.
         let trusted = !base.flutes_on_feeds && made_against_the_part(op);
-        let options = PartCheckOptions {
-            radial_stock_to_leave: radial,
-            axial_stock_to_leave: axial,
-            flutes_on_feeds: !trusted,
-            ..base.clone()
-        };
+        let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, flutes_on_feeds: !trusted, ..base.clone() };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        match check_part_on_cores(
-            t,
-            tool,
-            Some(&placed as &(dyn Obstacle + Sync)),
-            fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
-            &options,
-            cancel,
-        ) {
+        match check_part_on_cores(t, tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel) {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
