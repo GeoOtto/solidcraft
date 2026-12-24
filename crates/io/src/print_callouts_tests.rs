@@ -404,7 +404,7 @@ fn a_size_on_a_view_titles_line_is_kept() {
         }
     }
     // A scale printed in pieces is still one title.
-    let pieces = [("DETAIL C", 100.0), ("SCALE", 118.0), (".5", 129.5), (":", 134.0), ("1", 136.0)];
+    let pieces = [("DETAIL C", 100.0), ("SCALE", 114.0), (".5", 123.0), (":", 127.5), ("1", 130.5)];
     let c = read(pieces.iter().map(|(t, x)| span(t, *x, 100.0, 3.0, 0.0)).collect());
     assert_eq!((c.len(), c[0].kind), (1, CalloutKind::Note), "{c:#?}");
 }
