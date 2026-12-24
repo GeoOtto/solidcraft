@@ -698,11 +698,7 @@ impl<'a> Mazak<'a> {
     fn classify(&mut self, tp: &Toolpath) -> Result<Frame, PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         let up = Vec3::new(0.0, 0.0, 1.0);
-        let tilted = tp
-            .moves
-            .iter()
-            .filter(|m| !m.kind.is_marker())
-            .any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
+        let tilted = tp.moves.iter().filter(|m| !m.kind.is_marker()).any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
         if tilted {
             return Err(err(format!(
                 "the tool axis changes within the toolpath. That needs tool tip point control (G43.4), which is not confirmed on machine `{}`; \
