@@ -1104,8 +1104,8 @@ fn cut_runs<K: Regions>(
 
 /// A lead arc onto the kept stretch `run` (length `len`, heights `base`) clear of `fence`: at
 /// its start, from behind or else from ahead, or slid along it a lead's width at a time (at most
-/// [`MAX_LEAD_SLIDES`] times, never onto a tab), with how far it slid. `None` with no lead wanted or
-/// none fitting.
+/// [`MAX_LEAD_SLIDES`] times), never onto a tab or over one, with how far it slid. `None` with no
+/// lead wanted or none fitting.
 ///
 /// A stretch that starts where the keep-out ends has no room behind it, and sliding left a lead's
 /// width of the wall standing right beside the part (George's comparison part 8, 2026-12-23). The
@@ -1138,8 +1138,9 @@ fn lead_on_run<K: Regions>(
         let Some((behind, out)) = lead_at(kernel, &rest, keep, *place, radius)? else {
             continue;
         };
-        for arc in [behind, out.reversed()] {
-            if clip::clear_of(kernel, &[arc], fence, Stop::NEVER)? {
+        // Neither arc over a tab: it is at depth all along, beside as much of the wall as it is long.
+        for (arc, from, to) in [(behind, d - behind.length(), d), (out.reversed(), d, d + out.length())] {
+            if base.highest(from.max(0.0), to.min(len)) <= z + TOL && clip::clear_of(kernel, &[arc], fence, Stop::NEVER)? {
                 return Ok(Some((d, arc)));
             }
         }
