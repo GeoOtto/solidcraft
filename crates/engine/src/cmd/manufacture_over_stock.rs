@@ -20,6 +20,10 @@ const RETRACT_OVER: f64 = 5.08;
 /// How far (mm) the clearance is at least over the raw stock: .4 in, as the form's own.
 const CLEARANCE_OVER: f64 = 10.16;
 
+/// How far (mm) under [`clearance_over`] the way in and out may be left as it is: .010 in. A
+/// clearance moved by a few thousandths looks like noise (Iggy, 2026-12-23).
+const CLEAR_ENOUGH: f64 = 0.254;
+
 /// The least (mm) a move between cuts may be over the stock as read, whatever its skin.
 const LEAST_OVER: f64 = 0.25;
 
@@ -168,9 +172,14 @@ pub(crate) fn lift(moves: &mut Vec<Move>, over: &Standing<'_>, floor: f64, plung
     let is_link = |m: &Move| matches!(m.kind, MoveKind::Rapid) && m.to[2] > floor + SAME;
     // The way in and out, over all the raw stock.
     let clearance = clearance_over(over.raw_top);
+    let raise = |z: &mut f64| {
+        if *z < clearance - CLEAR_ENOUGH {
+            *z = clearance;
+        }
+    };
     let mut rapids = moves.iter_mut().filter(|m| !m.kind.is_marker());
     if let Some(first) = rapids.next().filter(|m| is_link(m)) {
-        first.to[2] = first.to[2].max(clearance);
+        raise(&mut first.to[2]);
     }
     // Only a move straight up: any other is not the way out.
     let n = moves.iter().rposition(|m| !m.kind.is_marker());
@@ -180,7 +189,7 @@ pub(crate) fn lift(moves: &mut Vec<Move>, over: &Standing<'_>, floor: f64, plung
         && (moves[n].to[0] - before[0]).hypot(moves[n].to[1] - before[1]) <= SAME
         && moves[n].to[2] >= before[2]
     {
-        moves[n].to[2] = moves[n].to[2].max(clearance);
+        raise(&mut moves[n].to[2]);
     }
     let mut last: Option<[f64; 3]> = None;
     let mut highest: Option<(f64, [f64; 3])> = None;
