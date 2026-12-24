@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::SolveApp;
 use crate::length_input;
+use crate::manufacture_setup::PickFor;
 use crate::ui_kit;
 
 /// What is picked in the program tree.
@@ -1591,18 +1592,37 @@ fn drag_operations(ui: &mut egui::Ui, setups: &[Value], drops: &[DropRow], w: &m
     *run = Some(("cam.operation.move", params));
 }
 
+/// The bodies something selected stands for: its own body, or every body of a component's
+/// placement. Empty for anything else.
+fn bodies_of(app: &SolveApp, item: &solidcraft_engine::Sel) -> Vec<String> {
+    use solidcraft_engine::Sel;
+    match item {
+        Sel::Face { body, .. } | Sel::Edge { body, .. } | Sel::Vertex { body, .. } | Sel::Body { name: body } => vec![body.clone()],
+        Sel::Occurrence { path } => app.session.occurrence_bodies(path, true).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// A click in the view while the setup form waits for one (tool axis, X, zero): taken by the
 /// form, and the selection cleared so the click does nothing else.
 fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<String>) {
+    // Picking the part or the stock takes bodies and components picked anywhere, the Browser too,
+    // all that are selected at once.
+    let pick = f.place.pick;
+    if let Some(want @ (PickFor::Part | PickFor::Stock)) = pick {
+        let picked: Vec<Vec<String>> = app.session.selection.iter().map(|item| bodies_of(app, item)).filter(|b| !b.is_empty()).collect();
+        for bodies in &picked {
+            if want == PickFor::Part { f.place.toggle_parts(bodies) } else { f.stock.toggle_picked(bodies) }
+        }
+        if !picked.is_empty() {
+            let _ = app.run("select.set", json!({"items": []}));
+        }
+        return;
+    }
     // Only a face or an edge is taken for the axes and zero: a body picked in the browser stays
     // selected.
-    // Picking the part takes a body picked anywhere, the browser too.
-    let part = f.place.pick == Some(crate::manufacture_setup::PickFor::Part);
-    let model = |item: &solidcraft_engine::Sel| {
-        matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. })
-            || (part && matches!(item, solidcraft_engine::Sel::Body { .. } | solidcraft_engine::Sel::Vertex { .. }))
-    };
-    if f.place.pick.is_none() || !app.session.selection.first().is_some_and(model) {
+    let model = |item: &solidcraft_engine::Sel| matches!(item, solidcraft_engine::Sel::Face { .. } | solidcraft_engine::Sel::Edge { .. });
+    if pick.is_none() || !app.session.selection.first().is_some_and(model) {
         return;
     }
     // A selected edge records its middle; the pointer still on it says where it was clicked,
@@ -1626,8 +1646,8 @@ fn take_setup_click(app: &mut SolveApp, f: &mut SetupForm, error: &mut Option<St
 /// The form's placement as it would be if the face or edge under the pointer were clicked now,
 /// so the view and the words follow the pointer before the click.
 fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture_setup::Placement> {
-    // Hovering a body while picking the part changes nothing until it is clicked.
-    if f.place.pick? == crate::manufacture_setup::PickFor::Part {
+    // Hovering a body while picking the part or the stock changes nothing until it is clicked.
+    if matches!(f.place.pick?, PickFor::Part | PickFor::Stock) {
         return None;
     }
     let item = match app.viewport.hover.as_ref()? {
@@ -1639,6 +1659,41 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
     let mut place = f.place.clone();
     place.take_click(&st, &item).ok()?;
     Some(place)
+}
+
+/// A stock type picked with sizes blank starts them at the size of the stock around the part
+/// (George, 2026-12-17: nothing starts blank). Only on picking the type, so a size cleared to
+/// type again stays clear.
+fn fill_stock_blanks(app: &SolveApp, f: &mut SetupForm) {
+    let Some(around) = f.stock.stock_type().around().filter(|_| f.stock.has_blank_size()) else {
+        return;
+    };
+    let mut probe = f.clone();
+    probe.stock.kind = crate::manufacture_stock::index_of(around);
+    probe.preview = None;
+    if probe.machine.is_none() {
+        probe.machine = probe.machines.first().map(|(id, _)| id.clone());
+    }
+    let Ok(params) = setup_params(&app.session.doc, &probe) else { return };
+    let Ok(stock) = solidcraft_engine::cmd::manufacture_pick::stock_of(&app.session, &params) else { return };
+    let Ok(stock) = serde_json::to_value(stock) else { return };
+    crate::manufacture_stock::fill_blanks(&app.session.doc, &mut f.stock, &stock);
+}
+
+/// "From selection" picked as the stock: it starts from the bodies and components selected now,
+/// or else the first body that isn't the part, and the next clicks add to it.
+fn start_stock_selection(app: &mut SolveApp, f: &mut SetupForm) {
+    if f.stock.picked.is_empty() {
+        let selected: Vec<String> = app.session.selection.iter().flat_map(|item| bodies_of(app, item)).collect();
+        let first = f.stock.bodies.iter().find(|b| !f.place.part.contains(b)).or(f.stock.bodies.first()).cloned();
+        let start = if selected.is_empty() { first.into_iter().collect() } else { selected };
+        if !start.is_empty() {
+            f.stock.toggle_picked(&start);
+        }
+    }
+    // Taken: left selected, it would count as the next click and come back out.
+    let _ = app.run("select.set", json!({"items": []}));
+    f.place.pick = Some(PickFor::Stock);
 }
 
 /// Works the drawn setup out again when the form's parameters changed.
@@ -1679,29 +1734,31 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     machine_row(ui, f);
     // George's order (2026-12-06): model, stock, fixture, orientation, origin, work offset.
     crate::manufacture_setup::show_model(ui, &mut f.place);
-    let stock_body = |s: &crate::manufacture_stock::StockFields| {
-        (s.stock_type() == crate::manufacture_stock::StockType::Body).then(|| s.bodies.get(s.body).cloned()).flatten()
-    };
-    let stock_was = stock_body(&f.stock);
+    let stock_was = f.stock.stock_bodies().to_vec();
+    let kind_was = f.stock.kind;
     crate::manufacture_stock::show(app, ui, &mut f.stock);
-    // Switching the stock to a body starts on the first body that isn't the part.
-    if stock_was.is_none()
-        && stock_body(&f.stock).is_some_and(|b| f.place.part.contains(&b))
-        && let Some(i) = f.stock.bodies.iter().position(|b| !f.place.part.contains(b))
-    {
-        f.stock.body = i;
+    let selection = f.stock.stock_type() == crate::manufacture_stock::StockType::Body;
+    if f.stock.kind != kind_was {
+        fill_stock_blanks(app, f);
+        if selection {
+            start_stock_selection(app, f);
+        }
     }
-    // A body picked as the stock is not part of the part to machine (it would cut itself), unless
-    // it is the only one ticked.
-    if let Some(b) = stock_body(&f.stock).filter(|b| stock_was.as_ref() != Some(b))
-        && f.place.part.iter().any(|p| *p != b)
-    {
-        f.place.part.retain(|p| *p != b);
+    if selection {
+        crate::manufacture_setup::pick_row(ui, &mut f.place, PickFor::Stock);
+    } else if f.place.pick == Some(PickFor::Stock) {
+        f.place.pick = None;
     }
     crate::manufacture_material::show(app, ui, &mut f.material);
     // What an earlier setup left has no box to put zero on yet: the part's box stands in.
     *f = std::mem::take(f).with_origin_on_the_part_after_earlier_setups();
     take_setup_click(app, f, error);
+    // A body newly picked as the stock is not part of the part to machine (it would cut itself),
+    // unless the stock holds every body of the part.
+    let taken: Vec<String> = f.stock.stock_bodies().iter().filter(|b| !stock_was.contains(b)).cloned().collect();
+    if !taken.is_empty() && f.place.part.iter().any(|p| !taken.contains(p)) {
+        f.place.part.retain(|p| !taken.contains(p));
+    }
     crate::manufacture_workholding::show(app, ui, &mut f.workholding);
     crate::manufacture_workholding::show_design(ui, &mut f.workholding, &f.place.bodies, &mut f.place.part);
     crate::manufacture_setup::show_orientation(ui, &mut f.place);

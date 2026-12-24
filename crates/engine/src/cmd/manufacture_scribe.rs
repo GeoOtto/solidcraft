@@ -78,7 +78,7 @@ fn stock_top(
     setup: &Setup,
     frame: &Frame,
     surface: &solidcraft_cam_surface::Frame,
-) -> Result<(f64, Option<String>), String> {
+) -> Result<(f64, Vec<String>), String> {
     let mut of = setup;
     // A chain can be no longer than the setups there are: more is a ring.
     for _ in 0..=program.setups.len() {
@@ -87,9 +87,10 @@ fn stock_top(
             Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
                 ([center[0] - radius, center[1] - radius, *z_min], [center[0] + radius, center[1] + radius, *z_max])
             }
-            Stock::Body { body } => {
-                let top = bodies_top(st, std::slice::from_ref(body), surface, "stock body")?;
-                return top.map(|z| (z, Some(body.clone()))).ok_or_else(|| format!("the setup's stock body {body:?} has no faces"));
+            stock @ Stock::Body { .. } => {
+                let bodies = stock.bodies();
+                let top = bodies_top(st, &bodies, surface, "stock body")?;
+                return top.map(|z| (z, bodies)).ok_or_else(|| "the setup's stock bodies have no faces".to_string());
             }
             Stock::FromSetup { setup: earlier, .. } => {
                 of = program
@@ -100,7 +101,7 @@ fn stock_top(
                 continue;
             }
         };
-        return shape_top(min, max, &Frame::of_wcs(&of.wcs)?, frame).map(|z| (z, None));
+        return shape_top(min, max, &Frame::of_wcs(&of.wcs)?, frame).map(|z| (z, Vec::new()));
     }
     Err(format!("setup {:?} takes its stock from itself through other setups", setup.id))
 }
