@@ -82,6 +82,7 @@ pub(crate) fn check_programs(
     let names: Vec<&str> = setup.operations.iter().filter(|o| !o.suppressed).map(|o| o.name.as_str()).collect();
     let timing = TimeOptions {
         timing: solidcraft_cam_kinematics::timing(machine),
+        published_tool_change: solidcraft_cam_kinematics::published_tool_change(machine),
         offsets: offsets.clone().unwrap_or_default(),
         tool_lengths: tool_lengths(&m.tools).0,
     };

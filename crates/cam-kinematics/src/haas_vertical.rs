@@ -191,6 +191,14 @@ pub fn timing(machine: &Machine) -> MachineTiming {
     shop_machine(&machine.id).map(|m| m.timing).unwrap_or_default()
 }
 
+/// Whether the tool change time used for `machine` is the maker's published one for today's model,
+/// so an older machine may be slower. False with a time of its own, or none.
+#[must_use]
+pub fn published_tool_change(machine: &Machine) -> bool {
+    let published = shop_machine(&machine.id).and_then(|m| m.timing.tool_change_s);
+    published.is_some() && timing(machine).tool_change_s == published
+}
+
 /// Whether `machine` has a tool setter on its table: what it says itself, else what the shop's own
 /// machine of the same id says, since a job saved before the field carries a copy with nothing in
 /// it (Verify Vera on #693). `None`: nobody has said.

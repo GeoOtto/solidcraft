@@ -26,6 +26,9 @@ use solidcraft_cam_model::{
 pub struct TimeOptions {
     /// The machine's own times (its own, or the published ones for its model).
     pub timing: MachineTiming,
+    /// `timing`'s tool change is the maker's figure for the model it sells today, not this
+    /// machine's own: said with the time, since an older machine may be slower.
+    pub published_tool_change: bool,
     /// Each work offset's origin in machine coordinates (mm), where known: without it the way
     /// between machine home and the part is not timed.
     pub offsets: Vec<(WorkOffset, Vec3)>,
@@ -151,7 +154,9 @@ impl Clock<'_> {
                         match usable(self.o.timing.tool_change_s) {
                             Some(s) => {
                                 self.parts.tool_change_s += s;
-                                self.leave_out(NotTimedKind::OlderToolChange);
+                                if self.o.published_tool_change {
+                                    self.leave_out(NotTimedKind::OlderToolChange);
+                                }
                             }
                             None => self.leave_out(NotTimedKind::ToolChange),
                         }
@@ -476,6 +481,7 @@ mod tests {
     fn known() -> TimeOptions {
         TimeOptions {
             timing: MachineTiming { tool_change_s: Some(2.8), rotary_rate: Some(50.0_f64.to_radians()), block_s: Some(0.001) },
+            published_tool_change: true,
             offsets: vec![(G54, [-15.0 * IN, -8.0 * IN, -16.0 * IN])],
             tool_lengths: vec![(1, 4.0 * IN), (2, 6.0 * IN)],
         }
@@ -544,8 +550,10 @@ mod tests {
         let t = p.time(&mill(false), &known());
         assert_eq!(t.tool_changes, 2);
         near(t.total.tool_change_s, 5.6);
-        // The 2.8 s is today's model's: said, for an older machine.
+        // The 2.8 s is today's model's: said, for an older machine, and not with a time of its own.
         assert_eq!(count(&t, NotTimedKind::OlderToolChange), Some(2));
+        let own = p.time(&mill(false), &TimeOptions { published_tool_change: false, ..known() });
+        assert_eq!(count(&own, NotTimedKind::OlderToolChange), None);
         near(t.total.rapid_s, (11.0 + 11.0 + 9.0) / 20.0);
         assert_eq!(t.sections.iter().map(|s| s.name.as_deref()).collect::<Vec<_>>(), [Some("FACE"), Some("DRILL")]);
         near(t.sections[1].parts.total_s(), 9.0 / 20.0);
