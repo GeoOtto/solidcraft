@@ -1808,6 +1808,7 @@ fn program_view(
     if matches!(&w.pick, Some(Pick::Operation(o)) if !order.contains(&o.as_str())) {
         w.pick = (!w.also.is_empty()).then(|| Pick::Operation(w.also.remove(0)));
     }
+    let made = crate::manufacture_toolpath_view::Made::of(app);
     let op_count = |s: &Value| s["operations"].as_array().map_or(0, Vec::len);
     for (si, s) in setups.iter().enumerate() {
         let id = text(&s["id"]).to_string();
@@ -1817,7 +1818,7 @@ fn program_view(
         let mut eye = was;
         let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, Some(&mut eye));
         // Hovering a row says how long its toolpaths took to generate (a setup: all of its).
-        let row = match crate::manufacture_toolpath_view::generated_in(app, &ops) {
+        let row = match made.generated_in(&ops) {
             Some(took) => row.on_hover_text(took),
             None => row,
         };
@@ -1889,10 +1890,10 @@ fn program_view(
             }
             let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, Some(&mut eye));
             // No mark on one that cuts nothing: a green check would read as done.
-            if !suppressed && !crate::manufacture_toolpath_view::cuts_nothing(app, &oid) {
+            if !suppressed && !made.cuts_nothing(&oid) {
                 check_mark(ui, &row, crate::manufacture_actions::operation_check(app, &oid), &oid);
             }
-            let row = match crate::manufacture_toolpath_view::generated_in(app, &[oid.as_str()]) {
+            let row = match made.generated_in(&[oid.as_str()]) {
                 Some(took) if state.is_none() => row.on_hover_text(took),
                 _ => row,
             };
