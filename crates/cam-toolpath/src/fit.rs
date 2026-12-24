@@ -54,6 +54,11 @@ impl ToolFit {
     }
 }
 
+/// How long the outline `lp` is, all the way round (mm).
+pub fn outline_length(lp: &crate::Loop2) -> f64 {
+    crate::geom2::length(&lp.segs)
+}
+
 /// How a tool of `radius` goes with the walls of `regions`, cut on `side` with `stock` left on them.
 /// `open` are the sides with no wall: the tool runs out past them, and a corner on one is not a
 /// corner of a wall. Nothing is found for a contour run on the edge, and only corners round

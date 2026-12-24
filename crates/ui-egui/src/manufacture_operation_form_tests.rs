@@ -4196,7 +4196,7 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
         .filter_map(|e| {
             form.geometry = refs(e);
             refresh_tool_fit(&app, None, &mut form);
-            form.tool_fit.read.is_some_and(|f| f.shut.is_some()).then(|| said(&form))
+            form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some()).then(|| said(&form))
         })
         .collect();
     let line = tr!("ui.cam_op_fit_shut", needs = "10 mm", width = "8 mm").to_string();
@@ -4205,7 +4205,7 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
     let e = rims.iter().find(|e| {
         form.geometry = refs(e);
         refresh_tool_fit(&app, None, &mut form);
-        form.tool_fit.read.is_some_and(|f| f.shut.is_some())
+        form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some())
     });
     assert!(e.is_some());
     crate::length_input::with_unit("in", || {
@@ -4248,7 +4248,7 @@ fn an_answer_about_other_picks_never_shows_on_the_form() {
     let mut read = |g: Vec<String>| {
         form.geometry = g;
         refresh_tool_fit(&app, None, &mut form);
-        form.tool_fit.read.is_some_and(|f| f.shut.is_some())
+        form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some())
     };
     let (shut, other): (Vec<_>, Vec<_>) = level_edges(&app, &setup).iter().map(refs).partition(|g| read(g.clone()));
     let (hole, block) = (shut[0].clone(), other[0].clone());
@@ -4272,18 +4272,18 @@ fn an_answer_about_other_picks_never_shows_on_the_form() {
         form.geometry = block.clone();
         for _ in 0..3 {
             refresh_tool_fit(&app, Some(&ctx), &mut form);
-            assert!(form.tool_fit.read.is_none_or(|f| f.shut.is_none()), "the hole's answer for the block");
+            assert!(form.tool_fit.read.as_ref().is_none_or(|f| f.fit.shut.is_none()), "the hole's answer for the block");
             ended(&form);
         }
         refresh_tool_fit(&app, Some(&ctx), &mut form);
-        assert!(form.tool_fit.job.is_none() && form.tool_fit.read.is_none_or(|f| f.shut.is_none()));
+        assert!(form.tool_fit.job.is_none() && form.tool_fit.read.as_ref().is_none_or(|f| f.fit.shut.is_none()));
         // And back: the hole's own answer comes, once.
         form.geometry = hole.clone();
         refresh_tool_fit(&app, Some(&ctx), &mut form);
         assert!(form.tool_fit.read.is_none(), "an answer before it was read");
         ended(&form);
         refresh_tool_fit(&app, Some(&ctx), &mut form);
-        assert!(form.tool_fit.read.is_some_and(|f| f.shut.is_some()));
+        assert!(form.tool_fit.read.as_ref().is_some_and(|f| f.fit.shut.is_some()));
         // Taken back while it is read: nothing said, whatever lands.
         form.geometry = block.clone();
         refresh_tool_fit(&app, Some(&ctx), &mut form);

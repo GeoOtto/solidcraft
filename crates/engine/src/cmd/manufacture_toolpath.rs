@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use solidcraft_cam_toolpath::bore::BoreHole;
 use solidcraft_cam_toolpath::bore_cone::{self, Cone};
 pub use solidcraft_cam_toolpath::fit::ToolFit;
-use solidcraft_cam_toolpath::fit::tool_fit;
+use solidcraft_cam_toolpath::fit::{outline_length, tool_fit};
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::thread::ThreadHole;
@@ -39,7 +39,7 @@ pub use solidcraft_cam_toolpath::thread::{EXTERNAL_DEPTH_PER_PITCH, INTERNAL_DEP
 use solidcraft_cam_toolpath::{FloorSides, Geometry, Hole, Loop2, Region2, Seg2, Vec2, resolve};
 use solidcraft_doc::manufacture::model::ProbeAxis;
 use solidcraft_doc::manufacture::model::{
-    Finding, FindingKind, HeightFrom, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tool, Toolpath, Wcs,
+    Finding, FindingKind, HeightFrom, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, Tabs, Tool, Toolpath, Wcs,
 };
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::{Body, FaceSurface, Solidcore};
@@ -448,10 +448,20 @@ fn floor_sides(frame: &Frame, b: &ModelBody, face: usize, region: &Region2, from
 
 /// How tool `tool` goes with the picks of `kind` in setup `setup`, for an operation that may not be
 /// saved yet: the inside corners it can't reach into, and the places too narrow for it (2D
-/// Pocket, 2D Adaptive and 2D Contour, off the picks as Generate reads them). Generates nothing.
+/// Pocket, 2D Adaptive and 2D Contour, off the picks as Generate reads them), and the tabs a
+/// contour round them starts with. Generates nothing.
 /// `None`: another operation, an open contour, or picks that can't be read.
-pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<ToolFit> {
+pub fn picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &str, kind: &OperationKind) -> Option<PicksRead> {
     begin_picks_fit(s, setup, editing, tool, kind)?.run(&AtomicBool::new(false))
+}
+
+/// What [`picks_fit`] reads off the picks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PicksRead {
+    pub fit: ToolFit,
+    /// The tabs a 2D Contour round these picks starts with ([`Tabs::starting`]): by the height of
+    /// the tallest part body picked on, and the longest outline picked. `None`: another operation.
+    pub tabs: Option<Tabs>,
 }
 
 /// What [`picks_fit`] reads, taken off the design so it can be worked out away from the window's
@@ -483,17 +493,18 @@ pub fn begin_picks_fit(s: &Session, setup: &str, editing: Option<&str>, tool: &s
 
 impl PicksFitJob {
     /// The answer; `None` as [`picks_fit`] says, or once `stop` is set.
-    pub fn run(&self, stop: &AtomicBool) -> Option<ToolFit> {
+    pub fn run(&self, stop: &AtomicBool) -> Option<PicksRead> {
         fit_of(&self.st, &self.bodies, &self.frame, &self.tool, &self.strategy, stop)
     }
 }
 
-fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strategy: &Strategy, stop: &AtomicBool) -> Option<ToolFit> {
+fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strategy: &Strategy, stop: &AtomicBool) -> Option<PicksRead> {
     let (Strategy::Pocket2d { passes, .. } | Strategy::Adaptive2d { passes, .. } | Strategy::Contour2d { passes, .. }) = strategy else {
         return None;
     };
     // Each area with the side its tool is on, and the heights its open sides are read at.
     let mut areas: Vec<(Region2, Side, Option<f64>)> = Vec::new();
+    let mut tabs = None;
     match strategy {
         Strategy::Pocket2d { faces, .. } | Strategy::Adaptive2d { faces, .. } => {
             let from_outside = matches!(strategy, Strategy::Adaptive2d { from_outside: true, .. });
@@ -531,6 +542,10 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
         }
         Strategy::Contour2d { edges, side, open_chain: false, .. } if !edges.is_empty() => {
             let read = edge_loops(st, bodies, frame, edges, true).ok()?;
+            let tall = |id: &String| st.body(id).and_then(|b| span(b.edge_points().iter().flat_map(|(_, pts)| pts.iter().map(|p| frame.height(*p)))));
+            let plate = read.used.iter().filter_map(tall).map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
+            let outline = read.loops.iter().map(|(r, _, _)| outline_length(&r.outer)).fold(0.0, f64::max);
+            tabs = Some(Tabs::starting(plate, outline));
             areas.extend(read.loops.into_iter().map(|(r, _, _)| (r, *side, read.top.filter(|_| *side == Side::Inside))));
         }
         _ => return None,
@@ -549,7 +564,7 @@ fn fit_of(st: &ModelState, bodies: &[String], frame: &Frame, tool: &Tool, strate
         let one = tool_fit(&Solidcore, region, *side, tool.diameter / 2.0, passes.radial_stock_to_leave, &open, quit).ok()?;
         fit = fit.with(one);
     }
-    (fit.pockets > 0).then_some(fit)
+    (fit.pockets > 0 || tabs.is_some()).then_some(PicksRead { fit, tabs })
 }
 
 /// How close beside a floor (mm) [`walls_beside`] looks for the part's walls.
