@@ -216,6 +216,7 @@ mod look_at_tests;
 #[cfg(test)]
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
+mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
 mod manufacture_generate;
@@ -225,6 +226,8 @@ pub mod manufacture_job;
 mod manufacture_live;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
+mod manufacture_operation_layout;
+mod manufacture_page;
 mod manufacture_playback_view;
 mod manufacture_post_as;
 pub mod manufacture_print_rows;
@@ -232,8 +235,8 @@ pub mod manufacture_print_rows;
 mod manufacture_print_view;
 mod manufacture_saw_cut_view;
 pub mod manufacture_setup;
-pub mod manufacture_stock;
 mod manufacture_shop_feeds;
+pub mod manufacture_stock;
 mod manufacture_stock_view;
 pub mod manufacture_templates;
 mod manufacture_tool_figure;
@@ -6453,6 +6456,7 @@ impl SolveApp {
                 &self.preferences.ui_font,
             );
         }
+        solidcraft_ui_text::say_operation(self.preferences.cam_say_operation);
         solidcraft_ui_text::scope(&self.preferences.language)
     }
 

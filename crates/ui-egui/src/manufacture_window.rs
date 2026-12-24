@@ -99,6 +99,8 @@ pub struct ManufactureWindow {
     pub(crate) sweep: Option<Sweep>,
     /// Setups folded shut in the tree, their operations hidden (George, 2026-12-09).
     pub folded: Vec<String>,
+    /// Whether `form` was opened since it was last drawn: it then starts at its top.
+    opened: bool,
 }
 
 /// A drag over the tree that picks every operation it crosses.
@@ -121,6 +123,7 @@ impl ManufactureWindow {
     fn open_form(&mut self, form: Form) {
         self.error = None;
         self.form = Some(form);
+        self.opened = true;
     }
 }
 
@@ -152,6 +155,7 @@ pub fn open(app: &mut SolveApp) {
         feed_colours: false,
         sweep: None,
         generating: None,
+        opened: false,
         stopped: 0,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
@@ -258,10 +262,14 @@ pub(crate) fn new_operation_form(
     if program["tools"].as_array().is_none_or(Vec::is_empty) {
         return Err(tr!("ui.cam.no_tools").to_string());
     }
-    let strategy = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
     let shop = shop_defaults(app);
-    let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, strategy);
-    Ok(form.seeded(&app.session.doc, program, shop))
+    let start = strategy.unwrap_or(crate::manufacture_operation_form::StrategyChoice::Face);
+    let form = crate::manufacture_operation_form::OperationForm::new(&app.session.doc, program, &target, start);
+    let mut form = form.seeded(&app.session.doc, program, shop);
+    if strategy.is_none() {
+        form.choosing = crate::manufacture_operation_layout::Choosing::First;
+    }
+    Ok(form)
 }
 
 /// How long a read of the shop's file serves the forms before it is read again: the file sits on
@@ -849,35 +857,19 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
-    with_pinned_buttons(ui, "cam_form", |ui| {
-        if let Some(e) = &w.error {
-            ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
-        }
+    let error = w.error.clone();
+    // How far an operation's toolpath has got, why it could not be made, or what to check on it.
+    // Between a typed value and its toolpath there is nothing to say, and the line keeps its room:
+    // the form's rows moved under the pointer as it came and went (2026-12-23).
+    let checks = matches!(w.form, Some(Form::Operation(_))).then(|| w.live.checks(&app.session.doc).unwrap_or_default());
+    // Every form scrolls in the same place: another one opens at its top, not where the last was left.
+    let top = std::mem::take(&mut w.opened);
+    let stop = with_pinned_checks(ui, "cam_form", top, error.as_deref().map(shop_error), checks.as_ref(), |ui| {
         // A box keeps the cursor and what is typed in it until the person leaves it, whatever
         // comes and goes above it (George, 2026-12-23: "i keep getting kicked out of the text boxes").
         ui_kit::with_steady_rows(ui, |ui| match w.form.take() {
             Some(Form::Setup(mut f)) => w.form = setup_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::Setup(f)),
             Some(Form::Operation(mut f)) => {
-                // How far the form's toolpath has got, or why it could not be made. Its line is
-                // kept while there is nothing to say, so the form does not jump under the pointer
-                // each time a typed value starts the toolpath again.
-                let status = w.live.status();
-                if w.live_on || status.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(ui_kit::row_height());
-                        let Some((line, bad)) = status else { return };
-                        let kind = if bad { ui_kit::Text::Error("cam_draft_status") } else { ui_kit::Text::Note("cam_draft_status") };
-                        ui_kit::text(ui, &line, kind);
-                        // Stop beside it, as for Generate: a slow toolpath need not be waited for.
-                        if w.live.generating() {
-                            let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(true));
-                            crate::scenario::publish_target("cam:draft-stop", stop.rect);
-                            if stop.clicked() {
-                                w.live.stop();
-                            }
-                        }
-                    });
-                }
                 w.form = crate::manufacture_operation_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Operation(f))
             }
             Some(Form::SaveTemplate(mut f)) => {
@@ -886,6 +878,10 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             None => {}
         });
     });
+    // A slow toolpath need not be waited for.
+    if stop {
+        w.live.stop();
+    }
     if w.form.is_none() {
         w.error = None;
     }
@@ -1176,13 +1172,14 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
                 w.error = Some(tr!("ui.cam.no_tools").to_string());
             } else {
                 let shop = shop_defaults(app);
-                let form = crate::manufacture_operation_form::OperationForm::new(
+                let mut form = crate::manufacture_operation_form::OperationForm::new(
                     &app.session.doc,
                     program,
                     &setup,
                     crate::manufacture_operation_form::StrategyChoice::Face,
                 )
                 .seeded(&app.session.doc, program, shop);
+                form.choosing = crate::manufacture_operation_layout::Choosing::First;
                 w.open_form(Form::Operation(Box::new(form)));
             }
         }
@@ -1198,7 +1195,10 @@ pub(crate) fn row_action(app: &mut SolveApp, program: &Value, w: &mut Manufactur
         }
         RowAction::EditOperation(id) => {
             w.error = None;
-            w.form = crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id).map(|f| Form::Operation(Box::new(f)));
+            match crate::manufacture_operation_form::OperationForm::edit(&app.session.doc, program, &id) {
+                Some(f) => w.open_form(Form::Operation(Box::new(f))),
+                None => w.form = None,
+            }
         }
         RowAction::Run(id, params) => *run = Some((id, params)),
         // Opens the playback, which needs the app to change: done where the tree is drawn.
@@ -1781,24 +1781,136 @@ fn setup_form(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut SetupForm, run: &mu
     )
 }
 
-/// Where Save and Cancel go while a form is drawn by [`with_pinned_buttons`].
+/// Where Save and Cancel go while a form is drawn by [`with_pinned_checks`].
 fn footer_id() -> egui::Id {
     egui::Id::unique("cam_form_footer")
+}
+
+/// What a form's bottom strip says over its buttons, on one line; the line keeps its room while
+/// there is nothing to say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Checks {
+    pub line: String,
+    /// Listed under Show, one each.
+    pub items: Vec<String>,
+    /// Something is wrong (red) rather than worth a look.
+    pub bad: bool,
+    /// Work is going on that Stop ends.
+    pub busy: bool,
 }
 
 /// A form's fields scroll in `add`, above a strip at the panel's bottom where [`form_buttons`]
 /// puts Save and Cancel, so they never move (George, 2026-12-07: "locked to the bottom of the
 /// window").
-pub(crate) fn with_pinned_buttons(ui: &mut egui::Ui, salt: &str, add: impl FnOnce(&mut egui::Ui)) {
+///
+/// `error` is why the last Save was refused. It shows in the same strip, over the buttons, so it
+/// is in view wherever the form is scrolled to. `checks` go on one line there; the things to check
+/// open from it in a list that scrolls, so a long one never pushes the form away or locks it
+/// (George, 2026-12-22). `top` starts the form at its top. Returns whether Stop was pressed.
+pub(crate) fn with_pinned_checks(
+    ui: &mut egui::Ui,
+    salt: &str,
+    top: bool,
+    error: Option<&str>,
+    checks: Option<&Checks>,
+    add: impl FnOnce(&mut egui::Ui),
+) -> bool {
     let full = ui.available_rect_before_wrap();
     let height = ui_kit::row_height() * 1.6;
     let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - height), full.max);
-    ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
-    egui::ScrollArea::vertical().id_salt(salt).max_height((full.height() - height).max(0.0)).auto_shrink([false, false]).show(ui, add);
-    ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
     let t = solidcraft_theme::Tokens::get();
-    ui.painter().hline(footer.x_range(), footer.top(), egui::Stroke::new(1.0, t.border));
-    ui.allocate_rect(footer, egui::Sense::hover());
+    // The reason's own lines; a very long one scrolls instead of taking over the form.
+    let reason = error.map_or(0.0, |e| {
+        let lines =
+            ui.painter().layout(e.to_owned(), egui::FontId::proportional(t.font_body), t.form_error, full.width() - 2.0 * t.form_inset).size().y;
+        // The red box's own margins (`Text::Error`), and the gap over and under it.
+        (lines + 2.0 * (t.space_6 + t.space_4)).min(full.height() * 0.4)
+    });
+    let open_id = egui::Id::unique(("cam_checks_open", salt));
+    let open = checks.is_some_and(|c| !c.items.is_empty()) && ui.data(|d| d.get_temp(open_id).unwrap_or(false));
+    let line = if checks.is_some() { ui_kit::row_height() + t.space_4 } else { 0.0 };
+    let list = checks.filter(|_| open).map_or(0.0, |c| {
+        let tall = |text: &String| {
+            ui.painter().layout(text.clone(), egui::FontId::proportional(t.font_label), t.form_ink, full.width() - t.space_16).size().y + t.form_gap_y
+        };
+        (c.items.iter().map(tall).sum::<f32>() + t.space_8).min(full.height() * 0.3)
+    });
+    let line_top = footer.top() - line;
+    let list_top = line_top - list;
+    let strip = egui::Rect::from_min_max(egui::pos2(full.left(), list_top - reason), full.max);
+    ui.ctx().data_mut(|d| d.insert_temp(footer_id(), footer));
+    let mut rows = egui::ScrollArea::vertical().id_salt(salt).max_height((strip.top() - full.top()).max(0.0)).auto_shrink([false, false]);
+    if top {
+        rows = rows.vertical_scroll_offset(0.0);
+    }
+    rows.show_viewport(ui, |ui, seen| {
+        add(ui);
+        // Scrolled to its end, a form that gets shorter keeps its rows where they are, with room
+        // under the last one until the person scrolls up: they slid under the pointer otherwise.
+        // A few rows at most, so what is left is never out of sight.
+        let gone = (seen.bottom() - ui.min_rect().height()).min(ui_kit::row_height() * 4.0).min(seen.height() / 2.0);
+        if gone > 0.0 {
+            ui.allocate_exact_size(egui::vec2(0.0, (gone - ui.spacing().item_spacing.y).max(0.0)), egui::Sense::hover());
+        }
+    });
+    ui.ctx().data_mut(|d| d.remove::<egui::Rect>(footer_id()));
+    ui.painter().hline(strip.x_range(), strip.top(), egui::Stroke::new(1.0, t.border));
+    if let Some(e) = error {
+        let at = egui::Rect::from_min_max(strip.min, egui::pos2(strip.right(), list_top)).shrink2(egui::vec2(0.0, t.space_4));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+            ui.set_clip_rect(at);
+            egui::ScrollArea::vertical().id_salt((salt, "error")).show(ui, |ui| ui_kit::text(ui, e, ui_kit::Text::Error("cam_error")));
+        });
+    }
+    let mut stop = false;
+    if let Some(c) = checks {
+        if open {
+            let at = egui::Rect::from_x_y_ranges(strip.x_range(), list_top..=line_top).shrink2(egui::vec2(0.0, t.space_4));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                ui.set_clip_rect(at.intersect(ui.clip_rect()));
+                egui::ScrollArea::vertical().id_salt((salt, "checks")).auto_shrink([false, false]).show(ui, |ui| {
+                    for item in &c.items {
+                        ui_kit::status_line(ui, item, if c.bad { ui_kit::StatusTone::Error } else { ui_kit::StatusTone::Warning });
+                    }
+                });
+            });
+        }
+        let at = egui::Rect::from_x_y_ranges(strip.x_range(), line_top..=footer.top());
+        stop = checks_line(ui, at, c, open, open_id);
+    }
+    ui.allocate_rect(strip, egui::Sense::hover());
+    stop
+}
+
+/// The one line of [`Checks`] in `at`, with Show, Hide or Stop at its end. True when Stop was pressed.
+fn checks_line(ui: &mut egui::Ui, at: egui::Rect, c: &Checks, open: bool, open_id: egui::Id) -> bool {
+    let mut stop = false;
+    if c.line.is_empty() {
+        return stop;
+    }
+    ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+        if c.busy {
+            let button = ui_kit::button(ui, tr!("ui.cam.stop_generate"), ui_kit::Button::Enabled(true));
+            crate::scenario::publish_target("cam:draft-stop", button.rect);
+            stop = button.clicked();
+        } else if !c.items.is_empty() {
+            let word = if open { tr!("ui.cam_op_checks_hide") } else { tr!("ui.cam_op_checks_show") };
+            let button = ui_kit::button(ui, word, ui_kit::Button::Enabled(true));
+            crate::scenario::publish_target("cam:checks-show", button.rect);
+            if button.clicked() {
+                ui.data_mut(|d| d.insert_temp(open_id, !open));
+            }
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let tone = match (c.bad, c.items.is_empty()) {
+                (true, _) => ui_kit::StatusTone::Error,
+                (false, false) => ui_kit::StatusTone::Warning,
+                (false, true) => ui_kit::StatusTone::Dim,
+            };
+            ui_kit::status_line(ui, &c.line, tone);
+        });
+    });
+    stop
 }
 
 /// OK and Cancel under a form. False when the form closes; OK leaves the command in `run`, and
@@ -1810,7 +1922,7 @@ pub(crate) fn form_buttons(
     error: &mut Option<String>,
 ) -> bool {
     let mut open = true;
-    // Inside [`with_pinned_buttons`] the buttons sit in its bottom strip, not after the fields.
+    // Inside [`with_pinned_checks`] the buttons sit in its bottom strip, not after the fields.
     let pinned = ui.ctx().data(|d| d.get_temp::<egui::Rect>(footer_id()));
     let mut child;
     let ui = match pinned {

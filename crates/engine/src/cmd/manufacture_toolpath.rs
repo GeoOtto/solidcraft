@@ -438,7 +438,7 @@ fn floors_not_cut(st: &ModelState, setup: &Setup, frame: &Frame, strategy: &Stra
             }
             let why = match (left.most, outside) {
                 (true, true) => {
-                    "From outside clears the stock around the top you picked, and this floor beside the part's walls was not reached: pick it in an operation of its own"
+                    "From outside clears the stock around the top you picked, and this floor beside the part's walls was not reached: pick it in a toolpath of its own"
                 }
                 (true, false) => "no pass at the bottom depth goes over this floor, so its stock is still there",
                 (false, _) => "part of this floor is left: no pass at the bottom depth goes over it here",
@@ -4712,7 +4712,7 @@ fn strategy_toolpath(
                         used.extend(read);
                         toolpath
                     }
-                    None => super::manufacture_scribe::nothing_scribed(op, "this scribe operation does not have a fixed tool axis"),
+                    None => super::manufacture_scribe::nothing_scribed(op, "this scribe toolpath does not have a fixed tool axis"),
                 },
                 // The 2.5D strategies keep the tool clear of the setup's fixtures, by the
                 // operation's avoid distances; a fixture it ignores is a note instead.
@@ -4907,7 +4907,7 @@ fn start_over_stock<'a>(s: &Session, before: &'a HolesOver, setup: &Setup, op: &
         Ok(l) => Over::Left(l),
         Err(why) => match raw_stock_top(s, setup, work_plane.as_ref()) {
             Ok(top) => {
-                let text = format!("The stock left by the operations before could not be read ({why}): it starts from above the raw stock's top");
+                let text = format!("The stock left by the toolpaths before could not be read ({why}): it starts from above the raw stock's top");
                 notes.push(Finding { at: [first.x, first.y, top], kind: FindingKind::note(text, &[]) });
                 Over::Raw(RawTop(top))
             }
@@ -5736,7 +5736,7 @@ pub fn begin_generate_operations(s: &Session, ops: &[String]) -> Result<Generate
     const CMD: &str = "cam.operation.generate";
     let operations: Vec<String> = ops.iter().filter(|o| s.doc.manufacture.find_operation(o).is_some()).cloned().collect();
     if operations.is_empty() {
-        return Err(bad(CMD, "no operation to generate"));
+        return Err(bad(CMD, "no toolpath to generate"));
     }
     let state = s.world_state()?;
     let params = GenerateParams { operation: None, setup: None, also: Vec::new() };
@@ -5799,8 +5799,8 @@ fn toolpath(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("no operation {:?}", r.operation)));
     }
     let st = s.world_state()?;
-    let (t, stats) =
-        cached(s, &st, &r.operation).ok_or_else(|| bad(CMD, "this operation has no current toolpath: generate it first (cam.operation.generate)"))?;
+    let (t, stats) = cached(s, &st, &r.operation)
+        .ok_or_else(|| bad(CMD, "this toolpath is not generated or is out of date: generate it first (cam.operation.generate)"))?;
     // The findings asked afresh at every hand-out (a moved zero, an original that is also on) are
     // never kept with the toolpath, so they are added here as in `toolpath_of`.
     let t = with_original_finding(s, &r.operation, with_angle_order_finding(s, &r.operation, with_zero_finding(s, &r.operation, t)));

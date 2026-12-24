@@ -10,9 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use solidcraft_engine::cmd::manufacture_toolpath::{GenerateDone, ShownToolpath};
+use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::manufacture::model::Operation;
 
 use crate::SolveApp;
+use crate::manufacture_window::Checks;
 
 /// How long the form must stay unchanged before its toolpath is made, s: typing "0.25" starts
 /// one, not three.
@@ -48,26 +50,53 @@ impl Drop for DraftJob {
 }
 
 impl Live {
+    /// Whether the form's toolpath is being made.
+    pub(crate) fn generating(&self) -> bool {
+        self.job.is_some()
+    }
+
     /// The toolpath to draw for the open form's operation, and whether it matches the form now
     /// (drawn faded when not).
     pub(crate) fn shown(&self) -> Option<(&ShownToolpath, bool)> {
         self.shown.as_ref().map(|(t, current)| (t, *current))
     }
 
-    /// The line under the form: how far its toolpath has got while it is made, or why it could
-    /// not be. `None` while there is nothing to say.
-    pub(crate) fn status(&self) -> Option<(String, bool)> {
+    /// The line over the form's buttons: how far its toolpath has got while it is made, why it
+    /// could not be, or what to check on it. `None` while there is nothing to say.
+    pub(crate) fn checks(&self, doc: &Document) -> Option<Checks> {
         if let Some(job) = &self.job {
             let f = job.at.lock().map(|f| *f).unwrap_or(0.0);
-            return Some((tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(f)).to_string(), false));
+            let line = tr!("ui.cam.generating_draft", percent = &crate::manufacture_generate::percent(f)).to_string();
+            return Some(Checks { line, busy: true, ..Checks::default() });
         }
-        let (seen, why) = self.failed.as_ref()?;
-        (self.seen.as_ref().map(|s| &s.0) == Some(seen)).then(|| (tr!("ui.cam.draft_not_generated", why = why).to_string(), true))
-    }
-
-    /// Whether the form's toolpath is being made now (Stop is shown beside it).
-    pub(crate) fn generating(&self) -> bool {
-        self.job.is_some()
+        if let Some((seen, why)) = &self.failed
+            && self.seen.as_ref().map(|s| &s.0) == Some(seen)
+        {
+            if *why == *tr!("ui.cam.draft_stopped") {
+                return Some(Checks { line: why.clone(), ..Checks::default() });
+            }
+            let items = vec![why.clone()];
+            return Some(Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), items, bad: true, busy: false });
+        }
+        let (path, _) = self.shown.as_ref().filter(|(_, current)| *current)?;
+        // The same words at several places are one line, with how many.
+        let mut found: Vec<(String, usize)> = Vec::new();
+        let unit = crate::length_input::unit(doc);
+        let length = |mm: f64| solidcraft_engine::doc::display_units::format_length(mm, unit, 3);
+        for f in path.findings.iter() {
+            let words = crate::manufacture_toolpath_view::finding_text_with(&f.kind, &length);
+            match found.iter_mut().find(|(w, _)| *w == words) {
+                Some((_, n)) => *n += 1,
+                None => found.push((words, 1)),
+            }
+        }
+        let items: Vec<String> = found.into_iter().map(|(w, n)| if n > 1 { format!("{w} (x{n})") } else { w }).collect();
+        let line = match items.len() {
+            0 => return None,
+            1 => tr!("ui.cam_op_check_one").to_string(),
+            n => tr!("ui.cam_op_check_many", count = &n.to_string()).to_string(),
+        };
+        Some(Checks { line, items, ..Checks::default() })
     }
 
     /// As while the form's toolpath is being made (or not), without making one.

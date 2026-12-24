@@ -640,7 +640,7 @@ fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defau
         OperationKind::Positional { origin, x_axis, z_axis, .. } => {
             OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy }
         }
-        OperationKind::MultiAxis(_) => return Err("a multi-axis operation is not rebuilt yet".into()),
+        OperationKind::MultiAxis(_) => return Err("a multi-axis toolpath is not rebuilt yet".into()),
     };
     Ok(Rebuilt { kind, gaps })
 }

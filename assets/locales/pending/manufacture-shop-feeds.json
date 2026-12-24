@@ -1,7 +1,7 @@
 {
   "en": {
     "cmd.cam.feeds.suggest": "Shop Speeds and Feeds",
-    "ui.cam.setup_feeds_kept": "These operations kept their old speeds and feeds, because the new material's did not fit them: {names}",
+    "ui.cam.setup_feeds_kept": "These toolpaths kept their old speeds and feeds, because the new material's did not fit them: {names}",
     "ui.cam_op_tap_feed_is_pitch": "The program feeds this tap one pitch each turn: {feed}, not the feed typed",
     "ui.cam_op_tap_no_pitch": "This tap has no thread pitch. Set it in the tool, or check that the feed is one pitch each turn.",
     "ui.cam_shop_feeds_built_in": "Built-in value: the shop table has nothing for this",
@@ -20,7 +20,7 @@
   },
   "ar": {
     "cmd.cam.feeds.suggest": "سرعات وتغذيات الورشة",
-    "ui.cam.setup_feeds_kept": "احتفظت هذه العمليات بسرعاتها وتغذياتها السابقة لأن قيم المادة الجديدة لا تناسبها: {names}",
+    "ui.cam.setup_feeds_kept": "احتفظت مسارات الأداة هذه بسرعاتها وتغذياتها السابقة لأن قيم المادة الجديدة لا تناسبها: {names}",
     "ui.cam_op_tap_feed_is_pitch": "يغذي البرنامج هذا الذكر بمقدار خطوة واحدة لكل دورة: {feed}، وليس بالتغذية المكتوبة",
     "ui.cam_op_tap_no_pitch": "لا توجد خطوة لولب لهذا الذكر. حددها في الأداة، أو تأكد من أن التغذية خطوة واحدة لكل دورة.",
     "ui.cam_shop_feeds_built_in": "قيمة مدمجة: لا يحتوي جدول الورشة على قيمة لهذه الحالة",
@@ -39,7 +39,7 @@
   },
   "de": {
     "cmd.cam.feeds.suggest": "Schnittwerte der Werkstatt",
-    "ui.cam.setup_feeds_kept": "Diese Operationen behalten ihre alten Schnittwerte, weil die des neuen Werkstoffs nicht passen: {names}",
+    "ui.cam.setup_feeds_kept": "Diese Werkzeugwege behalten ihre alten Schnittwerte, weil die des neuen Werkstoffs nicht passen: {names}",
     "ui.cam_op_tap_feed_is_pitch": "Das Programm führt diesen Gewindebohrer mit einer Steigung pro Umdrehung: {feed}, nicht mit dem eingegebenen Vorschub",
     "ui.cam_op_tap_no_pitch": "Dieser Gewindebohrer hat keine Steigung. Im Werkzeug eintragen oder prüfen, dass der Vorschub eine Steigung pro Umdrehung beträgt.",
     "ui.cam_shop_feeds_built_in": "Vorgabewert der App: Die Werkstatttabelle enthält hierzu nichts",
@@ -58,7 +58,7 @@
   },
   "he": {
     "cmd.cam.feeds.suggest": "מהירויות והזנות של בית המלאכה",
-    "ui.cam.setup_feeds_kept": "הפעולות האלה שמרו על המהירויות וההזנות הקודמות, כי אלה של החומר החדש לא התאימו להן: {names}",
+    "ui.cam.setup_feeds_kept": "מסלולי הכלי האלה שמרו על המהירויות וההזנות הקודמות, כי אלה של החומר החדש לא התאימו להם: {names}",
     "ui.cam_op_tap_feed_is_pitch": "התוכנית מזינה את המברז הזה פסיעה אחת לכל סיבוב: {feed}, ולא לפי ההזנה שהוקלדה",
     "ui.cam_op_tap_no_pitch": "למברז הזה אין פסיעת הברגה. הגדירו אותה בכלי, או ודאו שההזנה היא פסיעה אחת לכל סיבוב.",
     "ui.cam_shop_feeds_built_in": "ערך מובנה: אין לכך ערך בטבלת הסדנה",
@@ -77,7 +77,7 @@
   },
   "ja": {
     "cmd.cam.feeds.suggest": "工場の切削条件",
-    "ui.cam.setup_feeds_kept": "新しい材料の切削条件が合わないため、次の加工は以前の切削条件のままです: {names}",
+    "ui.cam.setup_feeds_kept": "新しい材料の切削条件が合わないため、次のツールパスは以前の切削条件のままです: {names}",
     "ui.cam_op_tap_feed_is_pitch": "プログラムはこのタップを1回転につき1ピッチ送ります: 入力した送りではなく {feed}",
     "ui.cam_op_tap_no_pitch": "このタップにはねじピッチがありません。工具で設定するか、送りが1回転につき1ピッチであることを確認してください。",
     "ui.cam_shop_feeds_built_in": "内蔵の値: 工場の切削条件表に該当する値がありません",
@@ -96,7 +96,7 @@
   },
   "ko": {
     "cmd.cam.feeds.suggest": "작업장 절삭 조건",
-    "ui.cam.setup_feeds_kept": "새 재료의 절삭 조건이 맞지 않아 다음 작업은 이전 절삭 조건을 유지했습니다: {names}",
+    "ui.cam.setup_feeds_kept": "새 재료의 절삭 조건이 맞지 않아 다음 공구 경로는 이전 절삭 조건을 유지했습니다: {names}",
     "ui.cam_op_tap_feed_is_pitch": "프로그램은 이 탭을 1회전에 1피치씩 이송합니다: 입력한 이송이 아니라 {feed}",
     "ui.cam_op_tap_no_pitch": "이 탭에는 나사 피치가 없습니다. 공구에서 설정하거나 이송이 1회전에 1피치인지 확인하세요.",
     "ui.cam_shop_feeds_built_in": "내장 값: 공장 절삭 조건표에 해당 값이 없습니다",
@@ -115,7 +115,7 @@
   },
   "vi": {
     "cmd.cam.feeds.suggest": "Chế độ cắt của xưởng",
-    "ui.cam.setup_feeds_kept": "Các nguyên công này giữ chế độ cắt cũ vì chế độ của vật liệu mới không phù hợp: {names}",
+    "ui.cam.setup_feeds_kept": "Các đường chạy dao này giữ chế độ cắt cũ vì chế độ của vật liệu mới không phù hợp: {names}",
     "ui.cam_op_tap_feed_is_pitch": "Chương trình cho mũi taro này tiến một bước ren mỗi vòng: {feed}, không phải bước tiến đã nhập",
     "ui.cam_op_tap_no_pitch": "Mũi taro này chưa có bước ren. Hãy đặt trong dao, hoặc kiểm tra bước tiến đúng một bước ren mỗi vòng.",
     "ui.cam_shop_feeds_built_in": "Giá trị có sẵn: bảng của xưởng không có giá trị cho trường hợp này",
@@ -134,7 +134,7 @@
   },
   "zh": {
     "cmd.cam.feeds.suggest": "车间切削参数",
-    "ui.cam.setup_feeds_kept": "以下工序保留原来的切削参数，因为新材料的参数不适用：{names}",
+    "ui.cam.setup_feeds_kept": "以下刀具路径保留原来的切削参数，因为新材料的参数不适用：{names}",
     "ui.cam_op_tap_feed_is_pitch": "程序让此丝锥每转进给一个螺距：{feed}，而不是输入的进给",
     "ui.cam_op_tap_no_pitch": "此丝锥没有螺距。请在刀具中设置，或确认进给为每转一个螺距。",
     "ui.cam_shop_feeds_built_in": "内置值：车间切削参数表中没有对应的值",
