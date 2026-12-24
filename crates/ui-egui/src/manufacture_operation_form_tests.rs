@@ -806,6 +806,43 @@ fn click_edge(app: &mut SolveApp, on: impl Fn(&Vec3) -> bool) {
     run(app, "select.set", json!({"items": [{"type": "edge", "body": "Part", "index": i, "point": [0.0, 0.0, 0.0]}]}));
 }
 
+/// A 2D chamfer saved before Width meant the extra past a modelled chamfer (2026-12-22) keeps
+/// its old meaning when saved again with its Width unchanged (cut as before, shown red), and takes
+/// the new one once Width is changed.
+#[test]
+fn a_chamfer_saved_before_width_meant_past_the_model_keeps_it_until_width_is_changed() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let edge = level_edges(&app, &setup).remove(0);
+    let st = app.session.world_state().unwrap();
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    form.geometry = refs_from_selection(&wcs(&app, &st, &setup), std::slice::from_ref(&edge), Geometry::Edges).refs;
+    form.chamfer_width = "2 mm".into();
+    let (id, mut params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["kind"]["past_model"], json!(true), "a new operation means extra past the model");
+    // As an older file reads: false. (Left out of the command, it would be filled in as true.)
+    params["kind"]["past_model"] = json!(false);
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!(back.chamfer_width, "2 mm");
+    let (_, again) = back.command(&app.session.doc).unwrap();
+    assert_eq!(again["kind"]["past_model"], json!(false), "saved unchanged: still cut as before");
+    // The same length typed again, in other units: no change.
+    back.chamfer_width = "0.07874015748 in".into();
+    let (_, retyped) = back.command(&app.session.doc).unwrap();
+    assert_eq!(retyped["kind"]["past_model"], json!(false), "the same 2 mm in inches is no change");
+    back.chamfer_width = "0.07874 in".into();
+    let (_, shown) = back.command(&app.session.doc).unwrap();
+    assert_eq!(shown["kind"]["past_model"], json!(false), "as an inch form shows 2 mm: no change");
+    back.chamfer_width = "2.0 mm".into();
+    let (_, retyped) = back.command(&app.session.doc).unwrap();
+    assert_eq!(retyped["kind"]["past_model"], json!(false));
+    back.chamfer_width = "0.5 mm".into();
+    let (_, changed) = back.command(&app.session.doc).unwrap();
+    assert_eq!(changed["kind"]["past_model"], json!(true), "a new Width: extra past the model");
+}
+
 /// A chamfer already modelled on the part (George, 2026-12-07): a click on its face, or on its
 /// wall-side edge, picks the edges along its wall side (the sharp edge it replaced, all round),
 /// and takes its width; a chamfer mill at another angle is named.
@@ -836,8 +873,9 @@ fn a_click_on_a_modelled_chamfer_picks_its_wall_edges_and_takes_its_width() {
     app.session.selection = vec![sloped[0].clone()];
     live_pick(&mut app, &mut form, false);
     assert_eq!(form.geometry.len(), 4, "one click: the wall-side edges all round: {:?}", form.geometry);
-    assert_eq!(form.chamfer_width, "2 mm");
-    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_from_model", width = "2 mm").as_ref()));
+    // Width is what is cut past the modelled chamfer: 0, as modelled (George, 2026-12-22).
+    assert_eq!(form.chamfer_width, "0 mm");
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_past_model", width = "2 mm").as_ref()));
     {
         // Every edge picked runs along the wall, 2 mm down: where the sharp edge was.
         let st = app.session.world_state().unwrap();
@@ -861,7 +899,7 @@ fn a_click_on_a_modelled_chamfer_picks_its_wall_edges_and_takes_its_width() {
     form.tool = "em10".into();
     click_edge(&mut app, wall_edge);
     live_pick(&mut app, &mut form, false);
-    assert_eq!((form.geometry.len(), form.chamfer_width.as_str()), (4, "2 mm"));
+    assert_eq!((form.geometry.len(), form.chamfer_width.as_str()), (4, "0 mm"));
 
     // A 60° spot drill's side is 30° from the axis: not this 45° chamfer.
     let mut spot = end_mill();
@@ -875,7 +913,7 @@ fn a_click_on_a_modelled_chamfer_picks_its_wall_edges_and_takes_its_width() {
     app.session.selection = vec![sloped[1].clone()];
     live_pick(&mut app, &mut form, false);
     // The width note stays; the angle warning shows apart from it, and goes with a 90° mill.
-    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_from_model", width = "2 mm").as_ref()));
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_chamfer_past_model", width = "2 mm").as_ref()));
     let off = crate::manufacture_operation_form::chamfer_angle_off(&app.session.doc, &form);
     assert_eq!(off.as_deref(), Some(tr!("ui.cam_op_chamfer_angle_off", angle = "45°", tool = "30°").as_ref()));
     form.tool = "cm90".into();
@@ -1099,6 +1137,12 @@ fn a_probe_operation_lists_probes_only_never_spins_and_updates_the_setups_offset
     assert!(form.command(&app.session.doc).is_err(), "nothing to touch");
     form.from_stock = true;
     assert!(form.command(&app.session.doc).is_ok(), "the stock box needs no picks");
+    let kind = |k| PROBE_KINDS.iter().position(|p| *p == k).unwrap();
+    form.probe_kind = kind(ProbeKind::WebX);
+    assert!(form.command(&app.session.doc).is_ok(), "nor does its width");
+    form.probe_kind = kind(ProbeKind::SurfaceX);
+    assert!(form.command(&app.session.doc).is_err(), "one side of it is a pick");
+    form.probe_kind = kind(ProbeKind::SurfaceZ);
     form.from_stock = false;
     let st = app.session.world_state().unwrap();
     form.geometry = refs_from_selection(&wcs(&app, &st, &setup), &[top(&app)], Geometry::Surfaces).refs;
