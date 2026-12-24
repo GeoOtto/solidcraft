@@ -232,6 +232,7 @@ mod manufacture_height_view;
 pub mod manufacture_inspect;
 pub mod manufacture_job;
 mod manufacture_live;
+pub mod manufacture_manual_form;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_operation_layout;
@@ -4157,7 +4158,7 @@ impl SolveApp {
         }
         if matches!(
             id,
-            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import" | "cam.fixtures.library"
+            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.fixtures.library"
         ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);

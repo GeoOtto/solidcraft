@@ -44,7 +44,7 @@
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::manual::{Word, words};
-use solidcraft_cam_model::{Compensation, Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, WorkOffset};
+use solidcraft_cam_model::{Compensation, Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection, WorkOffset};
 
 use crate::format::comment_text;
 use crate::haas::MM_PER_INCH;
@@ -73,6 +73,12 @@ const MAX_PECKS: f64 = 10_000.0;
 /// it) starts that operation's moves.
 pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBack {
     read_back_probed(text, machine, operations, &[])
+}
+
+/// An operation's name as its comment in the program, and as [`NcMotion::section`] gives it.
+#[must_use]
+pub fn operation_comment(name: &str) -> String {
+    comment_text(name)
 }
 
 /// [`read_back`], told each operation's cutter compensation, so the moves under `G41`/`G42` in one
@@ -320,6 +326,7 @@ impl Reader {
             let text = rest[open + 1..open + close].trim().to_string();
             rest = &rest[open + close + 1..];
             if self.sections.contains(&text) {
+                self.out.sections.push(NcSection { line: self.line, name: text.clone() });
                 self.section = Some(text);
             } else if let Some(n) = by_hand(&text) {
                 self.tool = Some(n);
