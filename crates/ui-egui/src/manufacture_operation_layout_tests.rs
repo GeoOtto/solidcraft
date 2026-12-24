@@ -374,6 +374,44 @@ fn things_to_check_never_push_the_buttons_away() {
     assert!(first.y1 < 300.0, "{first:?}");
 }
 
+/// The cut time is on its own line over the things to check, its room the same with a time, a
+/// greyed one or none yet, and whole in a narrow panel (George, 2026-12-24: he wants it before Save).
+#[test]
+fn the_cut_time_has_its_own_line_in_the_form_and_is_never_cut_short() {
+    use crate::manufacture_window::{Checks, CutTimeNow, with_pinned_checks};
+    let ctx = egui::Context::default();
+    let look = |width: f32, time: &str, old: bool| {
+        let now = CutTimeNow { time: time.into(), hint: String::new(), old };
+        let checks = Checks { line: "Generating".into(), cut_time: Some(now), ..Checks::default() };
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+        let mut fields = Rect::NOTHING;
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            with_pinned_checks(ui, "test_cut_time", false, None, Some(&checks), |ui| fields = ui.clip_rect());
+        });
+        out.textures_delta.clear();
+        let mut texts: Vec<(String, Rect)> = Vec::new();
+        for s in &out.shapes {
+            crate::test_support::each_shape(&s.shape, &mut |s| {
+                if let egui::Shape::Text(t) = s {
+                    texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                }
+            });
+        }
+        (fields, texts)
+    };
+    let (room, _) = look(300.0, "1:02:05", false);
+    for (time, old) in [("1:02:05", true), (tr!("ui.cam.cut_time_none"), true), ("<0:01", false)] {
+        assert_eq!(look(300.0, time, old).0, room, "{time}: the rows above never move");
+    }
+    for width in [300.0, 180.0, 110.0] {
+        let (_, texts) = look(width, "1:02:05", false);
+        let find = |what: &str| texts.iter().find(|(t, _)| t == what).unwrap_or_else(|| panic!("{what} at {width}: {texts:?}")).1;
+        let (words, time, line) = (find(tr!("ui.cam.cut_time")), find("1:02:05"), find("Generating"));
+        assert!(time.right() <= width && time.left() >= 0.0 && words.right() <= time.left(), "{width}: {words:?} {time:?}");
+        assert!(time.bottom() <= line.center().y, "over the line of what to check: {time:?} {line:?}");
+    }
+}
+
 /// A form scrolled to its end keeps its rows in place when it gets a row shorter, and what is left
 /// of one that gets much shorter is in sight, not scrolled past.
 #[test]
