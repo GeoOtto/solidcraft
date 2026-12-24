@@ -78,6 +78,12 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
     assert_eq!(k.names(), ["vise", "vise-2"]);
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise").count(), 5, "three bodies and two parallels");
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise-2").count(), 3);
+    // A warning names the piece and calls the vise what the library does, never its id.
+    let name = st.workholding[0].def.name.clone();
+    let mut pieces: Vec<&str> = k.boxes.iter().filter(|b| b.fixture == "vise").map(|b| b.piece.as_str()).collect();
+    pieces.sort_unstable();
+    pieces.dedup();
+    assert_eq!(pieces, [name.clone(), format!("{name} fixed jaw"), format!("{name} moving jaw"), format!("{name} parallels")]);
     // Only the idle vise is under x 200..300.
     let far: Vec<String> = k.section(-60.0, 0.0, 0.0).into_iter().filter(|(_, r)| rect(r).0 > 150.0).map(|(n, _)| n).collect();
     assert!(!far.is_empty() && far.iter().all(|n| n == "vise-2"), "{far:?}");

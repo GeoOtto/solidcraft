@@ -389,6 +389,13 @@ pub(crate) fn start(ctx: &egui::Context, setup: &str, operation: Option<&str>) {
     }
 }
 
+/// Closes the playback: the toolpaths and the stock show as before it opened.
+pub(crate) fn exit(ctx: &egui::Context) {
+    if let Ok(mut st) = state(ctx).lock() {
+        close(&mut st);
+    }
+}
+
 /// Where the playback is, in words, for tests: open, waiting, reading, playing, failed.
 #[cfg(test)]
 pub(crate) fn phase(ctx: &egui::Context) -> String {
@@ -500,9 +507,9 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, generating: bool) {
         ui_kit::text(ui, &format!("{words} {waited}"), ui_kit::Text::Note("cam_playback_getting_ready"));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     }
-    if ui_kit::icon_label_button(ui, tr!("ui.cam.playback_close"), "close", true, false).on_hover_text(tr!("help.cam.playback_close")).clicked()
-        || ui.input(|i| i.key_pressed(egui::Key::Escape))
-    {
+    // The button out of it is the Simulate button itself, at the top of the panel
+    // ([`crate::manufacture_actions::buttons`]).
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         close(&mut st);
     }
 }

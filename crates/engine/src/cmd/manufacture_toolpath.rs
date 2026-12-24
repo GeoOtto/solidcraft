@@ -54,6 +54,7 @@ use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use super::manufacture_true_shape as true_shape;
 use super::CommandSpec;
 use super::manufacture_fixture_files::{Stamps, stamps_now};
+use super::manufacture_generate_order::Order;
 use crate::params::bad;
 use crate::schema::manufacture_toolpath::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -5138,41 +5139,58 @@ fn with_zero_finding(s: &Session, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<T
 
 /// The operations whose toolpath a thread is making now, by session: [`Making::start`] holds one
 /// while it is made, and a thread asking for the same one waits for it ([`made_toolpath`]).
-static MAKING: (Mutex<Vec<(u64, String)>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
+static MAKING: (Mutex<Vec<Making>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
 
 /// How long a thread waiting for another's toolpath sleeps before it looks again (at the kept
 /// toolpaths, and at its own stop).
 const MAKING_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// An operation's toolpath being made by this thread: no other starts it meanwhile, and those
-/// waiting are woken when it is dropped (made, failed or stopped alike).
+/// An operation's toolpath being made by a thread: no other starts it meanwhile, and those waiting
+/// are woken when its [`Claim`] is dropped (made, failed or stopped alike).
 struct Making {
     session: u64,
     operation: String,
+    /// Which claim it is: one let go ([`let_go_of`]) may have been taken by another thread since.
+    claim: u64,
 }
+
+/// A thread's own hold on the toolpath it makes ([`Making`]).
+struct Claim(u64);
 
 impl Making {
     /// Marks `operation` of `session` as being made here, or (another thread making it) waits a
     /// little and gives `None`: the caller looks at the kept toolpaths and its stop again.
-    fn start(session: u64, operation: &str) -> Option<Making> {
+    fn start(session: u64, operation: &str) -> Option<Claim> {
+        static CLAIMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let (list, woken) = &MAKING;
         let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
-        if making.iter().any(|(s, o)| *s == session && o == operation) {
+        if making.iter().any(|m| m.session == session && m.operation == operation) {
             let _ = woken.wait_timeout(making, MAKING_LOOK);
             return None;
         }
-        making.push((session, operation.to_string()));
-        Some(Making { session, operation: operation.to_string() })
+        let claim = CLAIMS.fetch_add(1, Ordering::Relaxed);
+        making.push(Making { session, operation: operation.to_string(), claim });
+        Some(Claim(claim))
     }
 }
 
-impl Drop for Making {
+impl Drop for Claim {
     fn drop(&mut self) {
         let (list, woken) = &MAKING;
         let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
-        making.retain(|(s, o)| !(*s == self.session && *o == self.operation));
+        making.retain(|m| m.claim != self.0);
         woken.notify_all();
     }
+}
+
+/// The toolpaths of `operations` that a stopped worker of session `uid` may still hold are free
+/// to be made again: the next Generate doesn't wait for a worker that is minutes from hearing its
+/// stop (George, 2026-12-24). Whatever that worker makes after its stop is never kept.
+pub fn let_go_of(uid: u64, operations: &[String]) {
+    let (list, woken) = &MAKING;
+    let mut making = list.lock().unwrap_or_else(|p| p.into_inner());
+    making.retain(|m| !(m.session == uid && operations.contains(&m.operation)));
+    woken.notify_all();
 }
 
 /// [`toolpath_with`] before the setup's zero is looked at. Every operation gives a toolpath
@@ -6525,29 +6543,9 @@ struct Made {
     stopped: Vec<String>,
 }
 
-/// The order `ops` are made in, as waves: each wave's operations are made side by side, and a
-/// wave starts once the one before it is done. An operation that reads no earlier operation's
-/// toolpath is in the first wave. One that does (rest roughing, through the stock its earlier
-/// operations leave; an inside bore, through their drilling cycles) comes after every operation
-/// of `ops` it reads, so it finds them made. Indexes into `ops`, in `ops` order within a wave.
-fn waves(mfg: &solidcraft_doc::manufacture::Manufacture, ops: &[String]) -> Vec<Vec<usize>> {
-    let place: Vec<Option<(usize, usize)>> = ops.iter().map(|o| mfg.find_operation(o)).collect();
-    let reads = |si: usize, oi: usize, sj: usize, oj: usize| reads_toolpath(mfg, (si, oi), (sj, oj));
-    let mut wave: Vec<usize> = vec![0; ops.len()];
-    // Program order: everything an operation reads runs before it, so its sources' waves are known.
-    let mut order: Vec<usize> = (0..ops.len()).collect();
-    order.sort_by_key(|&i| place[i]);
-    for (n, &i) in order.iter().enumerate() {
-        let Some((si, oi)) = place[i] else { continue };
-        wave[i] = order[..n].iter().filter(|&&j| place[j].is_some_and(|(sj, oj)| reads(si, oi, sj, oj))).map(|&j| wave[j] + 1).max().unwrap_or(0);
-    }
-    let count = wave.iter().copied().max().map_or(0, |w| w + 1);
-    (0..count).map(|w| (0..ops.len()).filter(|&i| wave[i] == w).collect()).filter(|v: &Vec<usize>| !v.is_empty()).collect()
-}
-
 /// Whether operation `(si, oi)` reads the toolpath of `(sj, oj)`: the operations before it in the
 /// setups of its rest chain, or, for an inside bore, the operations before it in its own setup.
-fn reads_toolpath(mfg: &solidcraft_doc::manufacture::Manufacture, (si, oi): (usize, usize), (sj, oj): (usize, usize)) -> bool {
+pub(super) fn reads_toolpath(mfg: &solidcraft_doc::manufacture::Manufacture, (si, oi): (usize, usize), (sj, oj): (usize, usize)) -> bool {
     if let Some(chain) = rest_chain(mfg, si, oi)
         && chain.contains(&sj)
         && (sj != si || oj < oi)
@@ -6555,28 +6553,6 @@ fn reads_toolpath(mfg: &solidcraft_doc::manufacture::Manufacture, (si, oi): (usi
         return true;
     }
     sj == si && oj < oi && mfg.setups.get(si).is_some_and(|su| reads_earlier(su, oi))
-}
-
-/// [`waves`] with operation `first` made before the others, on every core: what it reads comes
-/// before it, and the rest follow in their own waves (George, 2026-12-23: the toolpath he wanted
-/// waited with nothing to put it in front). The plain waves when `first` is none of `ops`.
-fn waves_first(mfg: &solidcraft_doc::manufacture::Manufacture, ops: &[String], first: Option<&str>) -> Vec<Vec<usize>> {
-    let Some(f) = first.and_then(|f| ops.iter().position(|o| o == f)) else { return waves(mfg, ops) };
-    let place: Vec<Option<(usize, usize)>> = ops.iter().map(|o| mfg.find_operation(o)).collect();
-    // `f` and everything it reads, through others.
-    let mut ahead = vec![false; ops.len()];
-    let mut look = vec![f];
-    while let Some(i) = look.pop() {
-        if std::mem::replace(&mut ahead[i], true) {
-            continue;
-        }
-        let Some(at) = place[i] else { continue };
-        look.extend((0..ops.len()).filter(|&j| !ahead[j] && place[j].is_some_and(|p| reads_toolpath(mfg, at, p))));
-    }
-    let all = waves(mfg, ops);
-    let of = |wave: &[usize], wanted: bool| -> Vec<usize> { wave.iter().copied().filter(|&i| ahead[i] == wanted).collect() };
-    let before = all.iter().map(|w| of(w, true));
-    before.chain(all.iter().map(|w| of(w, false))).filter(|w| !w.is_empty()).collect()
 }
 
 /// How one operation of a generate came out.
@@ -6587,7 +6563,7 @@ enum Outcome {
 }
 
 /// Makes `ops` (taking those still current from the session's toolpaths), operations that don't
-/// read one another side by side on the machine's cores ([`waves`]), stopping when `flag` is
+/// read one another side by side on the machine's cores ([`Order`]), stopping when `flag` is
 /// set, and telling `progress` how far each has got (its index in `ops`, 0 to 1; 1 once it is
 /// done, made or not). Each toolpath is the one made alone, and the answer lists them in `ops`
 /// order, so it is the same on any number of cores.
@@ -6629,33 +6605,21 @@ fn make_all(s: &Session, st: &ModelState, ops: &[String], first: Option<&str>, f
         progress(i, 1.0);
         out
     };
-    let mut outcomes: Vec<Option<Outcome>> = std::iter::repeat_with(|| None).take(ops.len()).collect();
-    for wave in waves_first(&s.doc.manufacture, ops, first) {
-        // The wave's operations side by side, sharing the cores CAM work may take (one is the
-        // window's): each operation's own searches get its share, never every core again, which
-        // ran cores times as many threads as cores and starved the view (George, 2026-12-09).
-        let cores = solidcraft_cam_par::threads().max(1);
-        let lanes = cores.min(wave.len()).max(1);
-        let inside = (cores / lanes).max(1);
-        let done = solidcraft_kernel::map_on_threads(&wave, lanes, |&i| solidcraft_cam_par::with_threads(inside, || one(i)));
-        for (&i, out) in wave.iter().zip(done) {
-            let out = out.unwrap_or_else(|| {
-                Outcome::Failed(GenerateFailure {
-                    operation: ops.get(i).cloned().unwrap_or_default(),
-                    error: "the toolpath could not be made".into(),
-                })
-            });
-            if let Some(slot) = outcomes.get_mut(i) {
-                *slot = Some(out);
-            }
+    let outcomes: Vec<Mutex<Option<Outcome>>> = std::iter::repeat_with(|| Mutex::new(None)).take(ops.len()).collect();
+    // Side by side, sharing the cores CAM work may take (one is the window's).
+    Order::of(&s.doc.manufacture, ops, first).run(solidcraft_cam_par::threads(), &|i, cores| {
+        let out = solidcraft_cam_par::with_threads(cores, || one(i));
+        if let Some(mut slot) = outcomes.get(i).and_then(|o| o.lock().ok()) {
+            *slot = Some(out);
         }
-    }
+    });
     let mut made = Made { generated: Vec::new(), failed: Vec::new(), stopped: Vec::new() };
     for (op, out) in ops.iter().zip(outcomes) {
-        match out {
+        match out.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
             Some(Outcome::Made(g)) => made.generated.push(g),
             Some(Outcome::Failed(f)) => made.failed.push(f),
-            Some(Outcome::Stopped) | None => made.stopped.push(op.clone()),
+            Some(Outcome::Stopped) => made.stopped.push(op.clone()),
+            None => made.failed.push(GenerateFailure { operation: op.clone(), error: "the toolpath could not be made".into() }),
         }
     }
     made

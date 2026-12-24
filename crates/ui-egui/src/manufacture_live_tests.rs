@@ -415,6 +415,44 @@ fn stop_holds_on_a_toolpath_carried_on_from_its_form() {
     assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "an edit starts it over");
 }
 
+/// Stop pressed on a worker in a step that doesn't hear it: the window is done with it within a
+/// second, with the Generate waiting behind it, and live updates start nothing again (George,
+/// 2026-12-24: "Stop still doesn't work").
+#[test]
+fn stop_ends_a_deaf_generate_and_the_one_behind_it_within_a_second() {
+    let mut h = Harness::new();
+    let (setup, id, _work, _tx) = saved_while_made(&mut h);
+    let w = h.app.manufacture.as_mut().unwrap();
+    w.queued_generate = Some(json!({"setup": setup}));
+    // One a person asked for, with live updates not having looked at the design yet.
+    (w.live_generating, w.live_saved) = (false, Saved::default());
+    w.generating.as_ref().unwrap().press_stop();
+    let began = std::time::Instant::now();
+    while being_made(&h).is_some() {
+        assert!(began.elapsed().as_secs_f64() < 0.9, "still held");
+        h.frame();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(h.app.manufacture.as_ref().unwrap().stopped, 1);
+    h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+    // Nor when a fixture's file or folder is found changed: live updates look again from nothing.
+    h.app.manufacture.as_mut().unwrap().live_saved = Saved::default();
+    h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(w.generating.is_none() && w.queued_generate.is_none(), "nothing starts again");
+    assert!(!solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == id), "not made");
+    // The next change does.
+    h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
+    for _ in 0..400 {
+        h.frames_at_rest(0.1, 0.05);
+        if h.app.manufacture.as_ref().unwrap().generating.is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("an edit makes it again");
+}
+
 /// Generate pressed while a saved form's toolpath is still being made waits for it and takes it.
 #[test]
 fn generate_after_save_takes_the_toolpath_being_made() {
