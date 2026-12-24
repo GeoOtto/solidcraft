@@ -705,5 +705,5 @@ fn a_stock_body_missing_from_the_design_becomes_a_box_and_a_wrong_role_is_named(
     let made = &setups[setups.len() - 2..];
     assert!(!matches!(made[0].stock, Stock::Body { .. }), "{:?}", made[0].stock);
     assert!(made[0].stock_rule.is_some());
-    assert!(matches!(&made[1].stock, Stock::Body { body } if body == "Part"), "{:?}", made[1].stock);
+    assert!(matches!(&made[1].stock, Stock::Body { body, .. } if body == "Part"), "{:?}", made[1].stock);
 }
