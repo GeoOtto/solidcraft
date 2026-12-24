@@ -59,6 +59,9 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
         return Edited { toolpath: t.clone(), added: Vec::new(), applied: Vec::new() };
     }
     let mut s = split(t);
+    // A compensated toolpath is not edited yet: an edit could split a compensation span or turn
+    // its straight lead-in, and a Control profile would no longer match its centre path.
+    let compensated = t.control_profile.is_some() || t.moves.iter().any(|m| matches!(m.kind, MoveKind::Compensation { .. }));
     // Probing is never edited: a trim inside an expanded cycle would leave a touch the control
     // still makes (Verify Vera, #75), and no edit of a probe toolpath is planned yet. Nor is a
     // Manual NC entry (plan "Manual NC": it has nothing to trim, and `doc` refuses edits on it).
@@ -79,7 +82,7 @@ pub fn apply(t: &Toolpath, edits: &[ToolpathEdit], ctx: &Context) -> Edited {
             skip(*why, at, &mut findings);
             continue;
         }
-        if s.tilted || !sane || probing {
+        if s.tilted || !sane || compensated || probing {
             skip(SkipReason::NotEditableHere, at, &mut findings);
             continue;
         }
@@ -120,6 +123,11 @@ fn key(m: &Move) -> Vec<u64> {
         MoveKind::Cycle { .. } => k.push(4),
         MoveKind::TextEngrave { .. } => k.push(5),
         MoveKind::Section { .. } => k.push(6),
+        MoveKind::Compensation { side } => k.push(match side {
+            None => 10,
+            Some(solidcraft_cam_model::CompSide::Left) => 11,
+            Some(solidcraft_cam_model::CompSide::Right) => 12,
+        }),
         MoveKind::ProbeMove => k.push(7),
         MoveKind::Probe { .. } => k.push(8),
         MoveKind::Manual { .. } => k.push(9),
@@ -144,7 +152,7 @@ fn new_runs(old: &[Move], new: &[Move]) -> Vec<std::ops::Range<usize>> {
             }
             _ => true,
         };
-        if fresh && !matches!(m.kind, MoveKind::Section { .. }) {
+        if fresh && !m.kind.is_marker() {
             match runs.last_mut() {
                 Some(r) if r.end == i => r.end = i + 1,
                 _ => runs.push(i..i + 1),
@@ -737,7 +745,7 @@ fn write(s: &Split, ctx: &Context) -> Vec<Move> {
             }
             for m in &p.link {
                 o.moves.push(m.clone());
-                if !matches!(m.kind, MoveKind::Section { .. }) {
+                if !m.kind.is_marker() {
                     o.pos = Some(m.to);
                 }
             }
@@ -801,7 +809,7 @@ fn link_into(o: &mut Out, s: &Split, k: usize, prev: Option<&Pass>, ctx: &Contex
         }
     }
     // Sections that rode with the old link stay ahead of the pass.
-    for m in p.link.iter().filter(|m| matches!(m.kind, MoveKind::Section { .. })) {
+    for m in p.link.iter().filter(|m| m.kind.is_marker()) {
         o.item(&Item::Section(m.clone()));
     }
     if p.own_entry || matches!(first, Item::Whole { .. }) {
@@ -847,7 +855,7 @@ fn level_cut_along(moves: &[Move], z: f64, path: &[Seg]) -> bool {
                 _ => {}
             }
         }
-        if !matches!(m.kind, MoveKind::Section { .. }) {
+        if !m.kind.is_marker() {
             at = Some(m.to);
         }
     }

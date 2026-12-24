@@ -18,8 +18,10 @@ use cad_geom::det::DetMath;
 pub mod features;
 pub mod filing;
 pub mod job;
+pub mod job_file;
 pub mod motion;
 pub mod naming;
+pub mod open;
 pub mod part_stock;
 pub mod pictures;
 pub mod tries;
@@ -32,7 +34,7 @@ use solidcraft_cam_model::{
     Vec3, WorkOffset,
 };
 
-pub use job::{JobContext, PlannedMachine, op_folder, take_job_args};
+pub use job::{JobContext, PlannedMachine, PlannedOp, op_folder, take_job_args};
 pub use motion::Motion;
 
 /// The `format` every sheet file carries, so a reader can tell it from any other JSON.
