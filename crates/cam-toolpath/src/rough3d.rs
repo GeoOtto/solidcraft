@@ -14,7 +14,7 @@ use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind};
 use solidcraft_cam_surface::{Stack, SurfaceError, search::Surface, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
-use solidcraft_math::{Loop2Geom, Seg2Geom};
+use solidcraft_math::prelude::*;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1099,7 +1099,7 @@ fn smoothed(regions: Vec<Region2>, take_in: f64) -> Vec<Region2> {
         for seg in &lp.segs {
             let n = match seg {
                 Seg2::Arc { radius, sweep, .. } if *radius > SMOOTH_SAG => {
-                    let step = 2.0 * (1.0 - SMOOTH_SAG / radius).acos();
+                    let step = 2.0 * (1.0 - SMOOTH_SAG / radius).det_acos();
                     (sweep.abs() / step).ceil().clamp(1.0, 4096.0) as usize
                 }
                 _ => 1,
@@ -1887,13 +1887,22 @@ impl<K: Regions + Sync> Job<'_, K> {
             // once it had .02 in to leave, and was cleared in short arcs from a helix in one corner
             // (George's part 6, 2026-12-23: 1,309 in for 232).
             let flutes = self.stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius).fold(0.0, f64::max);
-            let gap = wall_skin_allowed(r.wall_skin(), r.section_spread(self.s.tolerance))
-                + (flutes - self.cutter.radius).max(0.0)
-                + TOL_LINK
-                + self.s.tolerance
-                + ENTRY_JOIN;
-            let strip = crate::remaining::meet(kernel, &crate::remaining::grown(kernel, area, gap)?, &near)?;
+            let (own, spread) = (r.wall_skin(), r.section_spread(self.s.tolerance));
+            let allowed = wall_skin_allowed(own, spread);
+            let gap = allowed + (flutes - self.cutter.radius).max(0.0) + TOL_LINK + self.s.tolerance + ENTRY_JOIN;
+            let mut strip = crate::remaining::meet(kernel, &crate::remaining::grown(kernel, area, gap)?, &near)?;
             stop.check()?;
+            // Past the boundary the area ends there, not a skin short of the stock's reach, and the
+            // stock reads up to that skin wider than it is, whether or not it is allowed for: .007 in
+            // was left between strip and air there, an island as long as the wall, and the stock inside
+            // it was cut as a slot, in little circles with a lift for each (an 8 x 5 in plate in a
+            // blank with rounded corners, 2026-12-24: 2,083 fast moves for 17).
+            if allowed < own + spread {
+                let wide = crate::remaining::meet(kernel, &crate::remaining::grown(kernel, area, gap + own + spread)?, &near)?;
+                let past = crate::remaining::combine(kernel, &wide, self.boundary, BoolOp::Cut)?;
+                strip = crate::remaining::combine(kernel, &strip, &past, BoolOp::Union)?;
+                stop.check()?;
+            }
             let strip = if fixture_cover.is_empty() { strip } else { crate::remaining::combine(kernel, &strip, fixture_cover, BoolOp::Cut)? };
             crate::remaining::combine(kernel, &air, &strip, BoolOp::Union)?
         } else if fixture_cover.is_empty() {

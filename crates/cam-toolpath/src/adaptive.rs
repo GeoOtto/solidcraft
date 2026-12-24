@@ -1028,7 +1028,7 @@ fn alpha_loop(p1: Vec2, p2: Vec2, h: Vec2, c: f64) -> Option<Vec<Seg2>> {
     let sense = if h.cross(u) > 0.0 { 1.0 } else { -1.0 };
     let a = c + d / 2.0;
     let pi = std::f64::consts::PI;
-    let angle = |v: Vec2| v.y.atan2(v.x);
+    let angle = |v: Vec2| v.y.det_atan2(v.x);
     // Over the top, across past `p2`.
     let top_c = p1 + u * a;
     let top = Seg2::Arc { center: top_c, radius: a, start: angle(u * -1.0), sweep: sense * pi };
@@ -1061,7 +1061,7 @@ fn fillet_left(a: Seg2, b: Seg2, rho: f64) -> Option<(Seg2, Seg2, Seg2)> {
         return None;
     }
     let (ta, tb) = (a.end_tangent().normalized()?, b.start_tangent().normalized()?);
-    let turn = ta.cross(tb).atan2(ta.dot(tb));
+    let turn = ta.cross(tb).det_atan2(ta.dot(tb));
     if !(turn > FILLET_TURN.0 && turn < FILLET_TURN.1) {
         return None;
     }
@@ -1088,8 +1088,8 @@ fn fillet_left(a: Seg2, b: Seg2, rho: f64) -> Option<(Seg2, Seg2, Seg2)> {
     }
     let (a2, ta_pt) = cut_end_at(a, c)?;
     let (b2, tb_pt) = cut_start_at(b, c)?;
-    let a0 = (ta_pt - c).y.atan2((ta_pt - c).x);
-    let a1 = (tb_pt - c).y.atan2((tb_pt - c).x);
+    let a0 = (ta_pt - c).y.det_atan2((ta_pt - c).x);
+    let a1 = (tb_pt - c).y.det_atan2((tb_pt - c).x);
     let mut sweep = a1 - a0;
     while sweep <= 0.0 {
         sweep += std::f64::consts::TAU;
@@ -1157,7 +1157,7 @@ fn cut_end_at(s: Seg2, c: Vec2) -> Option<(Seg2, Vec2)> {
         }
         Seg2::Arc { center, radius, start, sweep } => {
             let f = arc_param(c - center, start, sweep)?;
-            let p = center + Vec2::new((start + sweep * f).cos(), (start + sweep * f).sin()) * radius;
+            let p = center + Vec2::new((start + sweep * f).det_cos(), (start + sweep * f).det_sin()) * radius;
             (f > 1e-3).then_some((Seg2::Arc { center, radius, start, sweep: sweep * f }, p))
         }
         _ => None,
@@ -1175,7 +1175,7 @@ fn cut_start_at(s: Seg2, c: Vec2) -> Option<(Seg2, Vec2)> {
         Seg2::Arc { center, radius, start, sweep } => {
             let f = arc_param(c - center, start, sweep)?;
             let a0 = start + sweep * f;
-            let p = center + Vec2::new(a0.cos(), a0.sin()) * radius;
+            let p = center + Vec2::new(a0.det_cos(), a0.det_sin()) * radius;
             (f < 1.0 - 1e-3).then_some((Seg2::Arc { center, radius, start: a0, sweep: sweep * (1.0 - f) }, p))
         }
         _ => None,
@@ -1187,7 +1187,7 @@ fn arc_param(d: Vec2, start: f64, sweep: f64) -> Option<f64> {
     if sweep == 0.0 {
         return None;
     }
-    let ang = d.y.atan2(d.x);
+    let ang = d.y.det_atan2(d.x);
     let mut off = (ang - start) * sweep.signum();
     off = off.rem_euclid(std::f64::consts::TAU);
     let f = off / sweep.abs();
@@ -1223,8 +1223,8 @@ fn long_axis(g: &Region2) -> Axis {
         sxy += d.x * d.y;
         syy += d.y * d.y;
     }
-    let th = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-    let u = Vec2::new(th.cos(), th.sin());
+    let th = 0.5 * (2.0 * sxy).det_atan2(sxx - syy);
+    let u = Vec2::new(th.det_cos(), th.det_sin());
     let across = pts.iter().map(|q| (*q - mu).cross(u).abs()).fold(0.0_f64, f64::max);
     let (lo, hi) = pts.iter().map(|q| (*q - mu).dot(u)).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
     Axis { mu, u, lo, hi, across }
@@ -1393,7 +1393,7 @@ fn with_channels<K: Regions>(
             continue;
         }
         // Counter-clockwise from its back: the stock outside it on the right, a climb cut.
-        let back = u.y.atan2(u.x) + std::f64::consts::PI;
+        let back = u.y.det_atan2(u.x) + std::f64::consts::PI;
         let circle =
             Chain { segs: split_full_circles(vec![Seg2::Arc { center: c, radius: rho, start: back, sweep: std::f64::consts::TAU }]), closed: true };
         let Some(end) = circle.segs.last().map(|s| s.end()) else { continue };
@@ -1467,7 +1467,7 @@ fn by_corridor<K: Regions>(
     }
     let stock = cut(kernel, one, &seed)?;
     // Too little stock for the smallest corridor there is.
-    if area(&stock) < LANE_LONG * (2.0 * (r + ae)).powi(2) {
+    if area(&stock) < LANE_LONG * (2.0 * (r + ae)).det_powi(2) {
         return Ok(None);
     }
     if let [s] = stock.as_slice()
@@ -1593,27 +1593,27 @@ impl Lane {
     /// is: the lane as wide as circles `step` apart leave it clear, from [`Lane::out`], and the
     /// circle's own front. `None` for a circle still out in the air.
     fn circle(&self, at: f64, rho: f64, step: f64) -> Option<(Region2, Chain)> {
-        let turn = self.u.y.atan2(self.u.x);
+        let turn = self.u.y.det_atan2(self.u.x);
         let centre = self.point(at, 0.0);
         let arc = |half: f64| Seg2::Arc { center: centre, radius: rho, start: turn - half, sweep: 2.0 * half };
         let line = |a: Vec2, b: Vec2| Seg2::Line { a, b };
         // How far back of the centre the circle meets the edge the ones before left.
         let back = at - 0.5 * step;
         let (half, mut outline) = if back > self.out + TOL {
-            let half = (-0.5 * step / rho).acos();
-            let b = rho * half.sin();
+            let half = (-0.5 * step / rho).det_acos();
+            let b = rho * half.det_sin();
             (half, vec![line(self.point(self.out, -b), self.point(back, -b))])
         } else {
             let c = (self.out - at) / rho;
             if c >= 1.0 - 1e-6 {
                 return None;
             }
-            (c.max(-1.0).acos(), Vec::new())
+            (c.max(-1.0).det_acos(), Vec::new())
         };
         let front = arc(half);
         outline.extend(split_full_circles(vec![front]));
         if outline.len() > 1 && back > self.out + TOL {
-            let b = rho * half.sin();
+            let b = rho * half.det_sin();
             outline.push(line(front.end(), self.point(self.out, b)));
             outline.push(line(self.point(self.out, b), self.point(self.out, -b)));
         } else {
@@ -1625,7 +1625,7 @@ impl Lane {
             let whole = Seg2::Arc { center: centre, radius: rho, start: turn + std::f64::consts::PI, sweep: std::f64::consts::TAU };
             Chain { segs: split_full_circles(vec![whole]), closed: true }
         } else {
-            Chain { segs: split_full_circles(vec![arc((((self.out - at) / rho).clamp(-1.0, 1.0)).acos())]), closed: false }
+            Chain { segs: split_full_circles(vec![arc((((self.out - at) / rho).clamp(-1.0, 1.0)).det_acos())]), closed: false }
         };
         Some((Region2 { outer: Loop2 { segs: outline }, holes: Vec::new() }, chain))
     }
@@ -2589,9 +2589,9 @@ fn taper_arcs<K: Regions>(
     for turn in [1.0, -1.0] {
         let side = |d: Vec2| Vec2::new(-d.y, d.x) * turn;
         let c0 = end + side(t) * rho;
-        let a0 = (end - c0).y.atan2((end - c0).x);
+        let a0 = (end - c0).y.det_atan2((end - c0).x);
         let c1 = start + side(t1) * rho;
-        let a1 = (start - c1).y.atan2((start - c1).x);
+        let a1 = (start - c1).y.det_atan2((start - c1).x);
         // The link straight between the arcs runs along both (George 2026-12-16: no sharp turn
         // at either end of a link): both arcs turn the same way, so the link is the two circles'
         // outer tangent, and each arc sweeps round to it, up to half a turn; else a set sweep.
@@ -2600,12 +2600,12 @@ fn taper_arcs<K: Regions>(
             let p0 = c0 - side(d) * rho;
             let p1 = c1 - side(d) * rho;
             let sweep_to = |from: f64, to: Vec2, c: Vec2| {
-                let mut s = ((to - c).y.atan2((to - c).x) - from) * turn;
+                let mut s = ((to - c).y.det_atan2((to - c).x) - from) * turn;
                 s = s.rem_euclid(std::f64::consts::TAU);
                 if s > std::f64::consts::TAU - 1e-9 { 0.0 } else { s }
             };
             let s0 = sweep_to(a0, p0, c0);
-            let b1 = (p1 - c1).y.atan2((p1 - c1).x);
+            let b1 = (p1 - c1).y.det_atan2((p1 - c1).x);
             let s1 = sweep_to(b1, start, c1);
             if s0 > 1e-6 && s1 > 1e-6 && s0 <= std::f64::consts::PI && s1 <= std::f64::consts::PI {
                 tries.push((
@@ -2629,7 +2629,7 @@ fn taper_arcs<K: Regions>(
             for sgn in [1.0, -1.0] {
                 let cm = m + Vec2::new(-d.y, d.x) * (h * sgn);
                 let (p0, p1) = ((c0 + cm) * 0.5, (c1 + cm) * 0.5);
-                let ang = |p: Vec2, c: Vec2| (p - c).y.atan2((p - c).x);
+                let ang = |p: Vec2, c: Vec2| (p - c).y.det_atan2((p - c).x);
                 let sweep = |from: f64, to: f64, dir: f64| ((to - from) * dir).rem_euclid(std::f64::consts::TAU);
                 let s0 = sweep(a0, ang(p0, c0), turn);
                 let sm = sweep(ang(p0, cm), ang(p1, cm), -turn);
@@ -3082,7 +3082,7 @@ fn ease_arc<K: Regions>(
     }
     for &turn in turns {
         let c = at + Vec2::new(-t.y, t.x) * (turn * rho);
-        let a = (at - c).y.atan2((at - c).x);
+        let a = (at - c).y.det_atan2((at - c).x);
         let arc = if out {
             Seg2::Arc { center: c, radius: rho, start: a, sweep: turn * EASE_SWEEP }
         } else {
@@ -3351,7 +3351,7 @@ fn over_the_middle(path: &mut Path, piece: &Piece, z: f64, reach: f64, feeds: &F
     // From where the tool stands on its ring (the ramp ends anywhere on it), so it only steps
     // inwards and never straight across the peak (Verify Vera, 2026-12-24).
     let Some(at) = path.pos().map(|p| Vec2::new(p[0], p[1]) - piece.centre).filter(|d| d.length() > TOL) else { return };
-    let start = at.y.atan2(at.x);
+    let start = at.y.det_atan2(at.x);
     while ring > reach {
         ring = (ring - 2.0 * reach).max(0.0);
         if ring <= TOL {
@@ -5801,7 +5801,7 @@ pub fn corners(region: &Region2) -> Vec<(Vec2, f64)> {
         for i in 0..n {
             let (a, b) = (&lp.segs[i], &lp.segs[(i + 1) % n]);
             let (Some(u), Some(v)) = (a.derivative(1.0).normalized(), b.derivative(0.0).normalized()) else { continue };
-            let turn = u.cross(v).atan2(u.dot(v));
+            let turn = u.cross(v).det_atan2(u.dot(v));
             if turn > CORNER_TURN {
                 out.push((b.start(), turn));
             }
@@ -5813,7 +5813,7 @@ pub fn corners(region: &Region2) -> Vec<(Vec2, f64)> {
 /// The area of uncut floor a straight side cut of width `ae` has inside a tool of radius `r`:
 /// `r² acos(1 - ae/r) - (r - ae) sqrt(2 r ae - ae²)` (a circular segment `ae` deep).
 pub fn bound_area(r: f64, ae: f64) -> f64 {
-    r * r * (1.0 - ae / r).clamp(-1.0, 1.0).acos() - (r - ae) * (2.0 * r * ae - ae * ae).max(0.0).sqrt()
+    r * r * (1.0 - ae / r).clamp(-1.0, 1.0).det_acos() - (r - ae) * (2.0 * r * ae - ae * ae).max(0.0).sqrt()
 }
 
 /// What the plan could not do, for a person to see (George's rule: cut what is safe, name the
@@ -5964,7 +5964,7 @@ pub fn across_levels(found: Vec<Finding>) -> Vec<Finding> {
     for f in grouped(found) {
         let same = out.iter_mut().find(|k| {
             std::mem::discriminant(&k.kind) == std::mem::discriminant(&f.kind)
-                && (k.at[0] - f.at[0]).hypot(k.at[1] - f.at[1]) <= SAME_SPOT
+                && (k.at[0] - f.at[0]).det_hypot(k.at[1] - f.at[1]) <= SAME_SPOT
                 && match (&k.kind, &f.kind) {
                     (FindingKind::CornerEngagement { .. }, _) => true,
                     (a @ FindingKind::Note { .. }, b) => a == b,
@@ -6399,7 +6399,7 @@ mod tests {
         let off = Seg2::Arc { center: Vec2::new(10.0, 10.0), radius: 10.0, start: -std::f64::consts::FRAC_PI_2, sweep: 1.0 };
         let wall = Seg2::Line { a: Vec2::new(0.0, 0.0), b: Vec2::new(10.0, 0.0) };
         assert!(fillet_left(wall, off, 1.0).is_none(), "tangent already: no turn to round");
-        let steep = Seg2::Arc { center: Vec2::new(5.0, 10.0), radius: (25.0f64 + 100.0).sqrt(), start: (-10.0f64).atan2(5.0), sweep: 0.8 };
+        let steep = Seg2::Arc { center: Vec2::new(5.0, 10.0), radius: (25.0f64 + 100.0).sqrt(), start: (-10.0f64).det_atan2(5.0), sweep: 0.8 };
         let (w2, arc, s2) = fillet_left(wall, steep, 0.6).unwrap();
         assert!(arc.start().dist(w2.end()) < 1e-9 && arc.end().dist(s2.start()) < 1e-9);
         let (ta, tb) = (arc.end_tangent().normalized().unwrap(), s2.start_tangent().normalized().unwrap());

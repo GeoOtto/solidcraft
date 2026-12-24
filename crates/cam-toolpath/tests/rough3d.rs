@@ -2261,7 +2261,7 @@ fn turned_slot(wide: f64, half: f64, ledge: f64) -> solidcraft_kernel::Body {
         let flat = ok(solidcraft_kernel::box_solid(Vec3::new(at.x - half * i, at.y - 0.5 * d * i, bottom * i), Vec3::new(at.x + half * i, at.y + 0.5 * d * i, top * i)));
         let mut slot = ok(solidcraft_kernel::ops::transform(&flat, Vec3::new(0.0, 0.0, 0.0), at, up, along));
         for end in [-half, half] {
-            let c = Vec3::new(at.x + end * i * along.cos(), at.y + end * i * along.sin(), bottom * i);
+            let c = Vec3::new(at.x + end * i * along.det_cos(), at.y + end * i * along.det_sin(), bottom * i);
             slot = join(&slot, &ok(solidcraft_kernel::cylinder(c, up, 0.5 * d * i, (top - bottom) * i)));
         }
         slot
@@ -2372,5 +2372,86 @@ fn an_opening_a_hair_wider_than_the_tool_is_not_a_way_down_for_the_levels_above(
         let (got, cut) = faced_over(&slot(w, l), 0.0, 0.1016);
         assert!(!got.findings.iter().any(|f| matches!(f.kind, FindingKind::StraightIntoStock { .. })), "{w} x {l}: {:?}", got.findings);
         assert!((cut - whole).abs() < 0.01 * whole, "{w} x {l}: {cut} in, {whole} with none");
+    }
+}
+
+/// A blank with rounded corners, `half` its size each way from zero, as the simulation reads it:
+/// every one of its `cell`s that touches the blank taken whole.
+struct RoundCornered {
+    half: [f64; 2],
+    corner: f64,
+    top: f64,
+    cell: f64,
+}
+
+impl Remaining for RoundCornered {
+    fn floor_skin(&self) -> f64 {
+        0.72 * self.cell
+    }
+    fn wall_skin(&self) -> f64 {
+        1.43 * self.cell
+    }
+    fn section_spread(&self, tol: f64) -> f64 {
+        1.5 * tol
+    }
+    fn section(&self, low: f64, _high: f64, tol: f64) -> Result<Vec<Region2>, String> {
+        let ([x, y], c) = (self.half, self.cell);
+        let mut right = Vec::new();
+        let rows = (y / c).ceil() as i32;
+        for j in -rows..rows {
+            let inner = f64::from(j.max(-1 - j)) * c;
+            let into = (inner - (y - self.corner)).max(0.0);
+            let wide = x - self.corner + (self.corner * self.corner - into * into).max(0.0).sqrt();
+            right.extend([j, j + 1].map(|j| [(wide / c).ceil() * c, f64::from(j) * c]));
+        }
+        let round: Vec<[f64; 2]> = right.iter().copied().chain(right.iter().map(|p| [-p[0], -p[1]])).collect();
+        let outer = solidcraft_cam_toolpath::outline::fit_band(&round, tol, 0.0);
+        Ok(if low < self.top { vec![Region2 { outer, holes: vec![] }] } else { Vec::new() })
+    }
+    fn top(&self) -> Option<f64> {
+        Some(self.top)
+    }
+}
+
+/// A blank that reads a hair bigger than it is (a stock body does, up to a cell) is still open to
+/// the air beside it: an 8 x 5 in plate in a blank .15 bigger a side with .4 rounded corners. Its
+/// walls were cut as closed slots, in little circles with a lift for each: 164 lifts for 1 here,
+/// 2,083 fast moves on small-24 (2026-12-24).
+#[test]
+fn a_blank_with_rounded_corners_is_cut_round_without_a_lift_every_step() {
+    let i = 25.4;
+    let part = ok(solidcraft_kernel::box_solid(Vec3::new(-4.0 * i, -2.5 * i, 0.0), Vec3::new(4.0 * i, 2.5 * i, 1.5 * i)));
+    let part = Part3d::read(&[part.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(0.5 * i);
+    let (stack, cutter) = (Stack::of(&tool, 0.02 * i).unwrap(), Cutter::of(&tool).unwrap());
+    let (half, tolerance) = ([4.15 * i, 2.65 * i], 0.004 * i);
+    let past = cutter.radius + tolerance;
+    for (cell, ae) in [(0.337, 0.1), (0.6, 0.1)] {
+        let stock = RoundCornered { half, corner: 0.4 * i, top: 1.65 * i, cell };
+        let s = Rough3d {
+            top: 1.65 * i,
+            bottom: 1.15 * i,
+            stepdown: 0.5 * i,
+            ae: ae * i,
+            tolerance,
+            ramp_angle: None,
+            retract_height: 1.85 * i,
+            clearance_height: 2.25 * i,
+            style: FrontStyle::Sharp,
+            ..settings()
+        };
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let area = [sides(half[0] + past, half[1] + past)];
+        let got = rough_outside(&K, &part, &stack, cutter, &area, &s, &feeds(), Some(&stock), Stop::NEVER, None, None, Some(outside)).unwrap();
+        let lifts = got.moves.windows(2).filter(|m| m[0].to[2] < 1.2 * i && m[1].to[2] > 1.65 * i).count();
+        assert!(lifts <= 3, "{lifts} lifts at one depth, stock cells of {cell} and a load of {ae}");
+        let wall = 4.02 * i + cutter.radius;
+        let along: f64 = got
+            .moves
+            .windows(2)
+            .filter(|m| [m[0].to, m[1].to].iter().all(|p| (p[0] - wall).abs() < 0.3 && p[2] < 1.2 * i))
+            .map(|m| (m[1].to[1] - m[0].to[1]).abs())
+            .sum();
+        assert!(along > 4.9 * i, "its wall is cut to the stock to leave for {along:.1} mm of 127");
     }
 }
