@@ -6922,19 +6922,11 @@ fn a_bored_or_thread_milled_hole_is_cut_with_a_vise_round_it() {
         let (cut, found) = run(vec![jaw, parallel(-1.0)]);
         assert_eq!((cut, found.len()), (open, 0), "{what}: {found:?}");
         let (cut, found) = run(vec![jaw, parallel(-0.9)]);
-        if what == "bore" {
-            assert_eq!(cut, open, "{what}");
-            assert!(
-                matches!(found.as_slice(), [FindingKind::DrillsIntoFixture { fixture, depth }] if fixture == "parallel" && (depth / IN - 0.1).abs() < 0.004),
-                "{what}: {found:?}"
-            );
-        } else {
-            assert_eq!(cut, 0, "{what}");
-            assert!(
-                matches!(found.as_slice(), [FindingKind::NotMade { why, .. }] if why == "Nothing cut: parallel is in the way"),
-                "{what}: {found:?}"
-            );
-        }
+        assert_eq!(cut, open, "{what}");
+        assert!(
+            matches!(found.as_slice(), [FindingKind::DrillsIntoFixture { fixture, depth }] if fixture == "parallel" && (depth / IN - 0.1).abs() < 0.004),
+            "{what}: {found:?}"
+        );
         let (cut, found) = run(vec![clamp]);
         assert_eq!(cut, 0, "{what}");
         assert!(matches!(found.as_slice(), [FindingKind::NotMade { why, .. }] if why == "Nothing cut: clamp is in the way"), "{what}: {found:?}");

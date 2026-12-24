@@ -79,7 +79,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use solidcraft_cam_model::{
     Compensation, Coolant, CutDirection, FaceEnds, Finding, FindingKind, HeavyBite, Move, MoveKind, MoveRole, Operation, OperationKind, Passes,
-    Setup, Side, Stock, Strategy, TabPlacement, Tool, Toolpath,
+    ProbeLeftOut, Setup, Side, Stock, Strategy, TabPlacement, Tool, Toolpath,
 };
 use solidcraft_kernel_api::regions::Regions;
 
@@ -398,10 +398,28 @@ fn say_nothing_cut(t: &mut Toolpath) {
         [one] => format!("Nothing cut: {one} is in the way"),
         [most @ .., last] => format!("Nothing cut: {} and {last} are in the way", most.join(", ")),
     };
+    let probed = t.findings.iter().find_map(|f| match &f.kind {
+        FindingKind::ProbeCycleLeftOut { why, .. } => Some(*why),
+        _ => None,
+    });
+    let why = probed.map_or(why, |p| nothing_probed(p).to_string());
     // A name's own braces would read as a length.
     let why = why.replace(['{', '}'], "");
     let at = in_the_way.first().map(|(f, _)| f.at).or(t.findings.first().map(|f| f.at)).unwrap_or_default();
     t.findings.insert(0, Finding { at, kind: FindingKind::NotMade { why, lengths: Vec::new() } });
+}
+
+/// Why a probe toolpath with every pick left out measures nothing, from the first one left out.
+fn nothing_probed(why: ProbeLeftOut) -> &'static str {
+    match why {
+        ProbeLeftOut::NoClearApproach => "Nothing probed: something is in the way where the probe comes down. Move what it measures, or the fixture",
+        ProbeLeftOut::WallTooShort => {
+            "Nothing probed: the wall is too short for the probe at this depth. Measure nearer its top, or use a smaller ball"
+        }
+        ProbeLeftOut::Collision => "Nothing probed: the probe would touch something besides what it measures, a jaw or another wall",
+        ProbeLeftOut::TooNarrow => "Nothing probed: the picked feature is too narrow for the probe. Use a smaller ball",
+        ProbeLeftOut::NotSupported => "Nothing probed: this kind of probing can't be posted yet. Pick another",
+    }
 }
 
 /// The empty toolpath of `op` that `e` stopped. It always carries one [`FindingKind::NotMade`]
@@ -1682,8 +1700,8 @@ struct HoleWay {
     at: Vec2,
     /// The radius round `at` that holds every tool center (orbits and lead arcs included).
     reach: f64,
-    /// Where the tool comes down to before it cuts: over the hole, or in it where it rapids
-    /// further down (a thread mill, down the middle of a drilled hole).
+    /// Where the tool comes down to at rapid before it feeds: over the hole, or in it when a
+    /// rapid ever ends further down.
     start: f64,
     /// The hole's top, and the deepest the tool's tip goes.
     top: f64,
