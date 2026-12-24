@@ -3952,6 +3952,7 @@ fn a_tool_too_big_for_the_picks_is_said_on_the_form() {
     for choice in [StrategyChoice::Pocket, StrategyChoice::Adaptive] {
         let mut inside = OperationForm::new(&app.session.doc, &p, &setup, choice);
         inside.bottom = "12 mm".into();
+        inside.radial_stock = "0 mm".into();
         inside.geometry = rim.clone();
         refresh_tool_fit(&app, None, &mut inside);
         assert_eq!(said(&inside), [line.clone()], "{choice:?}");
