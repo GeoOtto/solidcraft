@@ -59,11 +59,9 @@ impl Setup {
     pub fn offset_findings(&self) -> Vec<SetupFinding> {
         match crate::holding_use(&self.workholding) {
             Some(u) => match u.offset {
-                Some(o) if o != self.wcs.offset => vec![SetupFinding::OffsetDiffersFromFixture {
-                    fixture: u.use_id().to_string(),
-                    fixture_offset: o,
-                    setup_offset: self.wcs.offset,
-                }],
+                Some(o) if o != self.wcs.offset => {
+                    vec![SetupFinding::OffsetDiffersFromFixture { fixture: u.use_id().to_string(), fixture_offset: o, setup_offset: self.wcs.offset }]
+                }
                 _ => Vec::new(),
             },
             None => Vec::new(),

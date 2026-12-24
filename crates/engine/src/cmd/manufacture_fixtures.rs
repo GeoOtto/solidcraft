@@ -279,8 +279,11 @@ fn placement(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    let fixtures =
-        placed.fixtures.iter().map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip, "jaw_set": f.jaw_set})).collect::<Vec<_>>();
+    let fixtures = placed
+        .fixtures
+        .iter()
+        .map(|f| json!({"id": f.id, "frame": frame_json(&f.frame), "opening": f.opening, "grip": f.grip, "jaw_set": f.jaw_set}))
+        .collect::<Vec<_>>();
     let bodies = placed
         .bodies
         .iter()

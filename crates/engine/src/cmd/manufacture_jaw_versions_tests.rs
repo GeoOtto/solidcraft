@@ -15,7 +15,11 @@ fn dt_set() -> JawSet {
         name: "DT jaws".into(),
         fixed_bodies: vec!["Fixed".into()],
         moving_bodies: vec!["Moving".into()],
-        seat: Some(Seat { frame: Frame { origin: [0.0, 0.0, 86.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }, jaw_height: 4.0, jaw_width: None }),
+        seat: Some(Seat {
+            frame: Frame { origin: [0.0, 0.0, 86.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
+            jaw_height: 4.0,
+            jaw_width: None,
+        }),
         grips: JawGrip::Dovetail { rule: DovetailRule { angle: 45f64.to_radians(), height: 2.032, width_min: 5.0, width_max: 60.0 } },
         model: None,
         frame: None,

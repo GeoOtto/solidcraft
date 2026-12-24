@@ -32,7 +32,8 @@ fn part_and_vise() -> (Session, tempfile::TempDir, u64) {
     let vise = dir.path().join("vise.step");
     let comp = insert_linked(&mut s, &vise);
     run(&mut s, "cam.setup.create", json!({"name": "OP50", "part_bodies": ["Part"]}));
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_links = vec![FixtureLink { use_id: "vise".into(), component: comp, ..FixtureLink::default() }];
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_links =
+        vec![FixtureLink { use_id: "vise".into(), component: comp, ..FixtureLink::default() }];
     (s, dir, comp)
 }
 

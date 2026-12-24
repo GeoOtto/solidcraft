@@ -15,7 +15,9 @@
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
-use solidcraft_engine::doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawGrip, Mount, Opening, Parallels, QuarterTurn, WorkOffset};
+use solidcraft_engine::doc::manufacture::model::{
+    FixtureConfig, FixtureDef, FixtureUse, Frame, JawGrip, Mount, Opening, Parallels, QuarterTurn, WorkOffset,
+};
 
 use crate::SolveApp;
 use crate::length_input;
@@ -121,7 +123,17 @@ pub struct WorkholdingFields {
 
 /// A fixture as the library saves it untouched: closed on the stock, not turned, on the table.
 fn plain_config() -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip: None, turn: QuarterTurn::R0, on: None, parallels: None }
+    FixtureConfig {
+        name: String::new(),
+        jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
+        opening: Opening::ToStock,
+        grip: None,
+        turn: QuarterTurn::R0,
+        on: None,
+        parallels: None,
+    }
 }
 
 fn turn_index(t: QuarterTurn) -> usize {
@@ -260,7 +272,8 @@ fn config_of(doc: &Document, u: &UseFields) -> Result<FixtureConfig, String> {
     };
     let mut config = FixtureConfig {
         name: String::new(),
-        jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()), plain_jaws: false,
+        jaw_set: u.jaw_set.checked_sub(1).and_then(|i| u.def.jaw_sets.get(i)).map(|j| j.name.clone()),
+        plain_jaws: false,
         gripper: u.gripper && u.def.jaw_sets.iter().any(|j| j.grips == JawGrip::Gripper),
         opening: if u.def.slide.is_some() && u.opening == 1 { Opening::Value { mm: mm(&u.opening_value)? } } else { Opening::ToStock },
         grip: if seat && parallels.is_none() { opt(&u.grip)? } else { None },

@@ -4140,8 +4140,10 @@ impl SolveApp {
             manufacture_print_rows::start(self, id);
             return;
         }
-        if matches!(id, "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import" | "cam.fixtures.library")
-            || manufacture_window::operation_type(id).is_some()
+        if matches!(
+            id,
+            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import" | "cam.fixtures.library"
+        ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);
             return;

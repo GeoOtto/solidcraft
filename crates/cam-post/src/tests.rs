@@ -3503,7 +3503,8 @@ fn a_setup_held_in_the_g55_vise_posts_and_probes_in_g55() {
         probe_at(p(1.0, 1.0, 0.4), ProbeCycle::Surface { axis: ProbeAxis::Z, target: 0.0 }),
         rapid(p(1.0, 1.0, 1.0)),
     ];
-    let text = run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
+    let text =
+        run_setup(&vf2(), &s, &probe_tools(), &[probe_path("Probe top", moves)], PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
     assert_block(&text, &["G00 G90 G55 X1. Y1.", "G43 H24 Z1.", "G55", "G65 P9832", "G65 P9810 X1. Y1. Z0.4 F40.", "G65 P9811 Z0. Q0.4 S2."]);
     for other in ["G54", "G56", "S1.", "S3."] {
         assert!(!text.split_whitespace().any(|w| w == other), "{other} in:\n{text}");

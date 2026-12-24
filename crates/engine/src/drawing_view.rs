@@ -809,12 +809,8 @@ pub fn shown(s: &Session) -> std::result::Result<ShownSet, Unmeasured> {
     let state = s.world_state().map_err(|_| Unmeasured::NotPlaced)?;
     // The world state names each placed body as this walk does, so its name finds its path.
     let fixtures = crate::cmd::manufacture_fixture_design::fixture_components(&s.doc);
-    let mut placed: BTreeMap<String, (Vec<u64>, String, u64)> = s
-        .doc
-        .body_frames_with_source(&s.model.state())
-        .into_iter()
-        .map(|(name, body, component, path, _)| (name, (path, body, component)))
-        .collect();
+    let mut placed: BTreeMap<String, (Vec<u64>, String, u64)> =
+        s.doc.body_frames_with_source(&s.model.state()).into_iter().map(|(name, body, component, path, _)| (name, (path, body, component))).collect();
     let references = s.doc.reference_occurrences();
     // A library fixture shown in the design for a CAM setup is workholding: no view of the design
     // draws it.

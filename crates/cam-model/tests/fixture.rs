@@ -1,8 +1,8 @@
 //! How workholding and dovetail stock are written and read.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, OFFSET_PLACE_MAX, OffsetFrom,
-    OffsetPlace, Opening, Parallels, PartRole, QuarterTurn, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
+    DovetailRule, FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Mount, OFFSET_PLACE_MAX,
+    OffsetFrom, OffsetPlace, Opening, Parallels, PartRole, QuarterTurn, Seat, Setup, SetupFinding, Slide, Stock, StockAxis, Tenon, Wcs, WorkOffset,
 };
 
 fn setup(stock: Stock, workholding: Vec<FixtureUse>) -> Setup {
@@ -45,7 +45,17 @@ fn vise() -> FixtureDef {
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
         slide: Some(Slide { axis: [0.0, -1.0, 0.0], model_opening: 50.0, open_max: 230.0, centering: false }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftA".into()], moving_bodies: vec!["SoftB".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![], grip_inset: None }],
+        jaw_sets: vec![JawSet {
+            name: "soft".into(),
+            fixed_bodies: vec!["SoftA".into()],
+            moving_bodies: vec!["SoftB".into()],
+            seat: None,
+            grips: Default::default(),
+            model: None,
+            frame: None,
+            replaces: vec![],
+            grip_inset: None,
+        }],
         seat: Some(seat),
         mounts: vec![Frame::IDENTITY],
         stations: vec![],
@@ -53,7 +63,8 @@ fn vise() -> FixtureDef {
         dovetail: None,
         configs: vec![FixtureConfig {
             name: "soft, 90".into(),
-            jaw_set: Some("soft".into()), plain_jaws: false,
+            jaw_set: Some("soft".into()),
+            plain_jaws: false,
             gripper: false,
             opening: Opening::ToStock,
             grip: None,
@@ -108,7 +119,8 @@ fn workholding_and_a_tenon_round_trip() {
                 def: plate,
                 config: FixtureConfig {
                     name: String::new(),
-                    jaw_set: None, plain_jaws: false,
+                    jaw_set: None,
+                    plain_jaws: false,
                     gripper: false,
                     opening: Opening::Value { mm: 0.0 },
                     grip: None,
@@ -136,7 +148,8 @@ fn a_config_with_only_a_name_takes_the_defaults() {
         c,
         FixtureConfig {
             name: "plain".into(),
-            jaw_set: None, plain_jaws: false,
+            jaw_set: None,
+            plain_jaws: false,
             gripper: false,
             opening: Opening::ToStock,
             grip: None,
@@ -417,13 +430,10 @@ fn a_frame_turned_keeps_its_z_and_turns_its_x_a_quarter_at_a_time() {
 fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
     // Written at their defaults, the centering, gripper and jaw-set grip fields are left out, so a
     // setup saved before them reads and writes back exactly as it was.
-    let old = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse {
-        id: String::new(),
-        def: vise(),
-        config: vise().configs[0].clone(),
-        at: None,
-        offset: None,
-    }]);
+    let old = setup(
+        Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None },
+        vec![FixtureUse { id: String::new(), def: vise(), config: vise().configs[0].clone(), at: None, offset: None }],
+    );
     let text = serde_json::to_string(&old).unwrap();
     for key in ["centering", "gripper", "grips"] {
         assert!(!text.contains(key), "{key} in {text}");
@@ -444,10 +454,23 @@ fn old_workholding_writes_back_byte_for_byte_and_new_jaw_fields_round_trip() {
         replaces: vec![],
         grip_inset: None,
     });
-    def.jaw_sets.push(JawSet { name: "grip".into(), fixed_bodies: vec![], moving_bodies: vec![], seat: def.seat, grips: JawGrip::Gripper, model: None, frame: None, replaces: vec![], grip_inset: None });
+    def.jaw_sets.push(JawSet {
+        name: "grip".into(),
+        fixed_bodies: vec![],
+        moving_bodies: vec![],
+        seat: def.seat,
+        grips: JawGrip::Gripper,
+        model: None,
+        frame: None,
+        replaces: vec![],
+        grip_inset: None,
+    });
     let mut config = def.configs[0].clone();
     config.gripper = true;
-    let new = setup(Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None }, vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }]);
+    let new = setup(
+        Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None },
+        vec![FixtureUse { id: String::new(), def, config, at: None, offset: None }],
+    );
     let text = serde_json::to_string(&new).unwrap();
     assert!(text.contains(r#""centering":true"#) && text.contains(r#""gripper":true"#), "{text}");
     assert!(text.contains(r#""grips":{"kind":"dovetail","rule":{"#) && text.contains(r#""grips":{"kind":"gripper"}"#), "{text}");

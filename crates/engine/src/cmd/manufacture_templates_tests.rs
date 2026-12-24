@@ -281,7 +281,11 @@ fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
             .collect::<Vec<_>>()
     };
     // Made in the middle vise, with G54 typed: it runs in G55, and the reply says so.
-    let reply = run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": three(1), "wcs": {"offset": g(54)}}));
+    let reply = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": three(1), "wcs": {"offset": g(54)}}),
+    );
     assert_eq!(reply["offset_changed"], "work offset changed from G54 to G55: vise-2 holds the stock");
     let made = reply["setup"].as_str().unwrap().to_string();
     let n = |number| WorkOffset::Standard { number };

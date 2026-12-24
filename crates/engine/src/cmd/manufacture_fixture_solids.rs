@@ -435,13 +435,15 @@ pub(crate) fn jaw_version_fits(
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let name = &set.name;
-    let to_vise = set.frame.as_ref().map_or(frame_matrix(&Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }), frame_matrix);
+    let to_vise =
+        set.frame.as_ref().map_or(frame_matrix(&Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] }), frame_matrix);
     let mut plates = Vec::new();
     for b in set.fixed_bodies.iter().chain(&set.moving_bodies) {
         let Some(found) = jaws.bodies.iter().find(|i| &i.name == b) else {
             return Err(format!("its {name} jaws' model has no body named {b:?}"));
         };
-        let placed = solidcraft_kernel::transform_matrix(&found.body, to_vise).map_err(|e| format!("its {name} jaws: body {b:?} can't be moved into place: {e}"))?;
+        let placed = solidcraft_kernel::transform_matrix(&found.body, to_vise)
+            .map_err(|e| format!("its {name} jaws: body {b:?} can't be moved into place: {e}"))?;
         plates.push((b, placed));
     }
     let boxes = |bodies: &mut dyn Iterator<Item = &Body>| -> Result<Option<([f64; 3], [f64; 3])>, String> {

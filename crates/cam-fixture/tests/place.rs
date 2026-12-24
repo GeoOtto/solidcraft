@@ -33,7 +33,17 @@ fn vise() -> FixtureDef {
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
         slide: Some(Slide { axis: Y, model_opening: 50.0, open_max: 200.0, centering: false }),
-        jaw_sets: vec![JawSet { name: "soft".into(), fixed_bodies: vec!["SoftFixed".into()], moving_bodies: vec!["SoftMoving".into()], seat: None, grips: Default::default(), model: None, frame: None, replaces: vec![], grip_inset: None }],
+        jaw_sets: vec![JawSet {
+            name: "soft".into(),
+            fixed_bodies: vec!["SoftFixed".into()],
+            moving_bodies: vec!["SoftMoving".into()],
+            seat: None,
+            grips: Default::default(),
+            model: None,
+            frame: None,
+            replaces: vec![],
+            grip_inset: None,
+        }],
         seat: Some(Seat { frame: f([0.0, 0.0, 50.0], X, Z), jaw_height: 40.0, jaw_width: None }),
         mounts: vec![],
         stations: vec![],
@@ -93,7 +103,17 @@ fn dovetail() -> FixtureDef {
 }
 
 fn config(turn: QuarterTurn, grip: Option<f64>) -> FixtureConfig {
-    FixtureConfig { name: String::new(), jaw_set: None, plain_jaws: false, gripper: false, opening: Opening::ToStock, grip, turn, on: None, parallels: None }
+    FixtureConfig {
+        name: String::new(),
+        jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
+        opening: Opening::ToStock,
+        grip,
+        turn,
+        on: None,
+        parallels: None,
+    }
 }
 
 fn uses(def: FixtureDef, config: FixtureConfig) -> FixtureUse {
@@ -916,8 +936,13 @@ fn a_centering_vises_jaws_go_past_closed_when_flipped_and_a_plain_vises_never_do
     let q = place(&[uses(centering_vise(), cp)], &stock(), None).unwrap();
     assert!(near(q.parallels[0].min, [0.0, 0.0, -50.0]) && near(q.parallels[1].max, [80.0, 60.0, -30.0]), "{:?}", q.parallels);
     // Standing idle: the same.
-    let idle =
-        FixtureUse { id: String::new(), def: centering_vise(), config: FixtureConfig { grip: None, ..c.clone() }, at: Some(f([0.0; 3], X, Z)), offset: None };
+    let idle = FixtureUse {
+        id: String::new(),
+        def: centering_vise(),
+        config: FixtureConfig { grip: None, ..c.clone() },
+        at: Some(f([0.0; 3], X, Z)),
+        offset: None,
+    };
     let r = place(&[idle], &stock(), None).unwrap();
     assert_frame(body(&r, "Fixed"), [0.0, 35.0, 0.0], X);
     assert_frame(body(&r, "Moving"), [0.0, -35.0, 0.0], X);

@@ -18,7 +18,8 @@
 //! the middle line between them.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock, StockAxis, Tenon,
+    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawSet, ModelRef, Opening, PartRole, QuarterTurn, Seat, SetupFinding, Stock,
+    StockAxis, Tenon,
 };
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
@@ -254,9 +255,12 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             };
             // A fitted set from its own file stands in for the bodies it replaces.
             let replaced = |b: &String| sets[i].is_some_and(|s| s.replaces.contains(b));
-            bodies.extend(
-                part.bodies.iter().filter(|b| !replaced(b)).map(|b| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(&at), model: None }),
-            );
+            bodies.extend(part.bodies.iter().filter(|b| !replaced(b)).map(|b| PlacedBody {
+                fixture: u.use_id().to_string(),
+                body: b.clone(),
+                frame: frame_of(&at),
+                model: None,
+            }));
         }
         if let Some(set) = sets[i] {
             // The set's own file sits at `set.frame` in the fixture model's frame.
@@ -266,7 +270,12 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
             };
             let at = |jaw: &Rigid3| own.map_or(*jaw, |o| o.then(jaw));
             let (fx_set, mv_set) = (at(&fx), at(&mv));
-            let body = |b: &String, frame: &Rigid3| PlacedBody { fixture: u.use_id().to_string(), body: b.clone(), frame: frame_of(frame), model: set.model.clone() };
+            let body = |b: &String, frame: &Rigid3| PlacedBody {
+                fixture: u.use_id().to_string(),
+                body: b.clone(),
+                frame: frame_of(frame),
+                model: set.model.clone(),
+            };
             bodies.extend(set.fixed_bodies.iter().map(|b| body(b, &fx_set)));
             bodies.extend(set.moving_bodies.iter().map(|b| body(b, &mv_set)));
         }

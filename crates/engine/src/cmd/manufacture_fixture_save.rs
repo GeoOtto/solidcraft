@@ -79,7 +79,11 @@ fn check_names(def: &FixtureDef, bodies: &[(String, solidcraft_kernel::Body)]) -
     for name in def.parts.iter().flat_map(|p| &p.bodies).chain(jaw_bodies) {
         match bodies.iter().filter(|(n, _)| n == name).count() {
             1 => {}
-            0 => return Err(format!("the fixture's body {name:?} is no longer in the design: give that body its name back, so the library knows which part it is")),
+            0 => {
+                return Err(format!(
+                    "the fixture's body {name:?} is no longer in the design: give that body its name back, so the library knows which part it is"
+                ));
+            }
             n => return Err(format!("{n} bodies of the fixture are named {name:?}: give each its own name, so the library knows which is which")),
         }
     }
@@ -169,7 +173,10 @@ fn save_from_design(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad(CMD, format!("{} is not shown in the design; show it there and make it the job's own copy first", r.use_id)))?;
     let component = link.component;
     if s.doc.links.contains_key(&component) {
-        return Err(bad(CMD, format!("{} is still the library's model in the design: make it the job's own copy, change it, then save it", r.use_id)));
+        return Err(bad(
+            CMD,
+            format!("{} is still the library's model in the design: make it the job's own copy, change it, then save it", r.use_id),
+        ));
     }
     let bodies = own_bodies(s, component).map_err(|e| bad(CMD, e))?;
     if bodies.is_empty() {
@@ -206,8 +213,8 @@ fn save_from_design(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("list the library again and replace {:?} from there (`was` is its entry as listed)", def.id)));
     }
     same_as_listed(&def.id, now.as_ref(), was).map_err(|e| bad(CMD, e))?;
-    let link = saved::proshop_for_save(r.proshop.as_deref(), if replace { now.as_ref() } else { None }, came_from.as_ref())
-        .map_err(|e| bad(CMD, e))?;
+    let link =
+        saved::proshop_for_save(r.proshop.as_deref(), if replace { now.as_ref() } else { None }, came_from.as_ref()).map_err(|e| bad(CMD, e))?;
     def.proshop.clone_from(&link.link);
     let mut notes = link.notes;
     if def.proshop.is_none() {
@@ -222,14 +229,18 @@ fn save_from_design(s: &mut Session, p: &Value) -> Result<Value> {
             changed.join(", "),
             from.name
         )),
-        None => notes.push(format!("the seat and jaw settings were kept from {}; its model could not be read to compare, so check them in the fixture editor", from.name)),
+        None => notes.push(format!(
+            "the seat and jaw settings were kept from {}; its model could not be read to compare, so check them in the fixture editor",
+            from.name
+        )),
     }
 
     // The model, then the entry naming it.
     let list: Vec<solidcraft_kernel::ExportBody> =
         bodies.iter().map(|(name, body)| solidcraft_kernel::ExportBody { name: name.clone(), body, color: body.color() }).collect();
     let header = solidcraft_kernel::StepHeader { organization: "Millmold".into(), ..Default::default() };
-    let text = solidcraft_kernel::step_export_bodies(&list, &header).map_err(|e| bad(CMD, format!("the fixture's model could not be written: {e}")))?;
+    let text =
+        solidcraft_kernel::step_export_bodies(&list, &header).map_err(|e| bad(CMD, format!("the fixture's model could not be written: {e}")))?;
     if text.len() as u64 > MAX_MODEL_TEXT {
         return Err(bad(CMD, format!("the fixture's model is over {} MB", MAX_MODEL_TEXT >> 20)));
     }

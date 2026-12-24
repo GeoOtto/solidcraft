@@ -81,8 +81,7 @@ fn boxes(dir: &std::path::Path, path: &str) -> Vec<(String, [f64; 3], [f64; 3])>
 }
 
 fn same_boxes(a: &[(String, [f64; 3], [f64; 3])], b: &[(String, [f64; 3], [f64; 3])]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| x.0 == y.0 && (0..3).all(|k| (x.1[k] - y.1[k]).abs() < 1e-6 && (x.2[k] - y.2[k]).abs() < 1e-6))
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.0 == y.0 && (0..3).all(|k| (x.1[k] - y.1[k]).abs() < 1e-6 && (x.2[k] - y.2[k]).abs() < 1e-6))
 }
 
 #[test]
@@ -94,7 +93,11 @@ fn the_jobs_own_copy_is_saved_as_a_new_fixture_with_its_jaws_and_proshop_link() 
     assert!(e.contains("still the library's model"), "{e}");
     run(&mut s, "component.break_link", json!({"component": component}));
 
-    let reply = run(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "new", "id": "vise-own", "name": "Vise, own", "folder": folder}));
+    let reply = run(
+        &mut s,
+        "cam.fixtures.save_from_design",
+        json!({"setup": setup, "use": "vise", "as": "new", "id": "vise-own", "name": "Vise, own", "folder": folder}),
+    );
     assert_eq!(reply["fixture"], "vise-own");
     assert_eq!(reply["replaced"], false);
     assert_eq!(reply["proshop"], LINK, "the link of the fixture it came from is kept");
@@ -126,7 +129,8 @@ fn the_jobs_own_copy_is_saved_as_a_new_fixture_with_its_jaws_and_proshop_link() 
     assert_eq!(records[0]["replaced"], false);
 
     // Saved again in the same second, nothing is written over.
-    let again = run(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "new", "id": "vise-own-2", "folder": folder}));
+    let again =
+        run(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "new", "id": "vise-own-2", "folder": folder}));
     assert_ne!(again["model"], reply["model"]);
     assert_eq!(std::fs::read(dir.path().join(&path)).unwrap(), bytes);
 }
@@ -139,7 +143,11 @@ fn a_replaced_fixture_keeps_its_id_and_is_refused_when_the_library_changed_meanw
     let models = || std::fs::read_dir(dir.path().join(super::MODELS_FOLDER)).map(|r| r.count()).unwrap_or(0);
 
     // Changed by someone else since it was listed: refused, nothing written.
-    let e = refused(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "replace", "was": "0".repeat(64), "folder": folder}));
+    let e = refused(
+        &mut s,
+        "cam.fixtures.save_from_design",
+        json!({"setup": setup, "use": "vise", "as": "replace", "was": "0".repeat(64), "folder": folder}),
+    );
     assert!(e.contains("changed by someone else"), "{e}");
     assert_eq!(models(), 0);
     assert!(pending(dir.path()).is_empty());
@@ -156,7 +164,8 @@ fn a_replaced_fixture_keeps_its_id_and_is_refused_when_the_library_changed_meanw
     let e = refused(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "replace", "folder": folder}));
     assert!(e.contains("list the library again"), "{e}");
     // A replace never takes a new id.
-    let e = refused(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "replace", "id": "other", "folder": folder}));
+    let e =
+        refused(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "replace", "id": "other", "folder": folder}));
     assert!(e.contains("keeps its id"), "{e}");
 }
 
@@ -227,7 +236,8 @@ fn a_turned_vise_closed_on_its_stock_is_saved_as_its_model_is_drawn() {
     let fixed = state.bodies.iter().find(|b| b.definition_name() == "Fixed").map(|b| b.name.clone()).unwrap();
     drop(state);
     run(&mut s, "solid.move", json!({"bodies": [fixed], "translate": [0, 0, 5]}));
-    let reply = run(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "new", "id": "vise-tall", "folder": folder}));
+    let reply =
+        run(&mut s, "cam.fixtures.save_from_design", json!({"setup": setup, "use": "vise", "as": "new", "id": "vise-tall", "folder": folder}));
     let notes = reply["notes"].as_array().unwrap();
     assert_eq!(notes.len(), 1, "{notes:?}");
     let note = notes[0].as_str().unwrap();

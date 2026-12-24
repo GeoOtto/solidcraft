@@ -347,7 +347,10 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         }
         if let Some(m) = &j.model {
             if !model_path_is_valid(&m.path) {
-                return Err(format!("jaw set `{}`: its model's path must be relative to the library folder, with `/` between names and no `..`", j.name));
+                return Err(format!(
+                    "jaw set `{}`: its model's path must be relative to the library folder, with `/` between names and no `..`",
+                    j.name
+                ));
             }
             if !is_sha256(&m.sha256) {
                 return Err(format!("jaw set `{}`: its model's sha256 must be 64 lower-case hex digits", j.name));

@@ -13,8 +13,8 @@ use solidcraft_cam_fixture::StockBox;
 use solidcraft_doc::manufacture::model::{FixtureLink, FixtureUse, ModelRef, Setup, SetupFinding, Stock};
 use solidcraft_doc::{Document, Mat, mat_mul};
 
-use crate::Session;
 use super::CommandSpec;
+use crate::Session;
 use crate::cmd::manufacture_fixture_solids::{MAX_MODEL_TEXT, frame_matrix, sha256_hex};
 use crate::cmd::manufacture_fixture_view::wcs_to_design;
 use crate::params::bad;
@@ -24,18 +24,15 @@ use crate::{EngineError, Result};
 
 const IN_DESIGN: TypedContract<FixturesInDesignParams> = TypedContract::new();
 
-pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(
-    "cam.setup.fixtures_in_design",
-    "Fixtures in Design",
-    crate::checked!("cam.setup.fixtures_in_design", fixtures_in_design),
-)
-.contract(&IN_DESIGN)
-.output(output_schema_for::<FixturesInDesign>)
-.params(
-    "setup: id; folder?: the fixture library folder (default: the session's); stock_box?: [[min], [max]] for a body stock → \
+pub static COMMANDS: &[CommandSpec] =
+    &[CommandSpec::new("cam.setup.fixtures_in_design", "Fixtures in Design", crate::checked!("cam.setup.fixtures_in_design", fixtures_in_design))
+        .contract(&IN_DESIGN)
+        .output(output_schema_for::<FixturesInDesign>)
+        .params(
+            "setup: id; folder?: the fixture library folder (default: the session's); stock_box?: [[min], [max]] for a body stock → \
      fixtures: [{use, jaw_set, component, occurrences}], unshown: [{fixture, reason}]. Shows the setup's library fixtures in the \
      design as linked components placed where the setup puts them (one undo step); run again, they follow the setup",
-)];
+        )];
 
 /// The design components that show a library fixture of any setup.
 pub fn fixture_components(doc: &Document) -> BTreeSet<u64> {
@@ -271,7 +268,9 @@ pub fn find_library_links(doc: &mut Document, folder: Option<&str>) -> Vec<Strin
                     "setup {:?}: fixture {:?}'s model {:?} is not where the fixture library keeps it; looking for it there",
                     setup.name, link.use_id, model.path
                 )),
-                None => lost.push(format!("setup {:?}: fixture {:?}'s model {:?} is not in the fixture library", setup.name, link.use_id, model.path)),
+                None => {
+                    lost.push(format!("setup {:?}: fixture {:?}'s model {:?} is not in the fixture library", setup.name, link.use_id, model.path))
+                }
             }
         }
     }
@@ -387,7 +386,13 @@ fn show_use(
 ) -> std::result::Result<(FixtureLink, Vec<(u64, Vec<String>)>), String> {
     let whole = file.to_string_lossy().into_owned();
     let component = old.map(|l| l.component).or_else(|| {
-        s.doc.manufacture.setups.iter().flat_map(|x| &x.fixture_links).map(|l| l.component).find(|c| s.doc.links.get(c).is_some_and(|d| d.path == whole))
+        s.doc
+            .manufacture
+            .setups
+            .iter()
+            .flat_map(|x| &x.fixture_links)
+            .map(|l| l.component)
+            .find(|c| s.doc.links.get(c).is_some_and(|d| d.path == whole))
     });
     let mut occurrences: Vec<u64> = old.map(|l| l.occurrences.iter().copied().filter(|o| alive(s, *o)).collect()).unwrap_or_default();
     let component = match component {

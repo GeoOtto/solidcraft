@@ -524,11 +524,15 @@ pub enum SetupFinding {
 
 impl SetupFinding {
     /// Whether the person at the machine must act on it before cutting: said in red on Post and
-    /// Simulate. Only a jaw set picked for the stock, which worked, is a plain line (the sheet
-    /// still says to fit those jaws). A kind this build does not know is red.
+    /// Simulate. A jaw set picked for the stock, which worked, is a plain line (the sheet still
+    /// says to fit those jaws), and so are the notes beside it. A kind this build does not know is red.
     pub fn is_red(&self) -> bool {
         match self {
-            SetupFinding::JawSetPicked { .. } | SetupFinding::ParallelsLeftOut { .. } | SetupFinding::PreOpMissing { .. } | SetupFinding::PreOpDiffers { .. } | SetupFinding::ZeroFollowed { .. } => false,
+            SetupFinding::JawSetPicked { .. }
+            | SetupFinding::ParallelsLeftOut { .. }
+            | SetupFinding::PreOpMissing { .. }
+            | SetupFinding::PreOpDiffers { .. }
+            | SetupFinding::ZeroFollowed { .. } => false,
             SetupFinding::GripTooShallow { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }
