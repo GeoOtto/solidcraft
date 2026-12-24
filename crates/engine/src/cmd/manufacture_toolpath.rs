@@ -440,6 +440,8 @@ struct ClearedLoop {
     sides: FloorSides,
     /// The part stands further in over the opening than it does lower down.
     narrower_above: bool,
+    /// The stretches of heights (from, to) over the loop where the part could not be read.
+    unread: Vec<(f64, f64)>,
 }
 
 /// The areas a pocket or adaptive clears inside the closed loop the picked edge `reference` runs
@@ -473,13 +475,15 @@ fn cleared_loop(
             opening = sides != FloorSides::Outline;
         }
         if from_outside && !opening {
-            return Ok(ClearedLoop { regions: area, body: b.name.clone(), sides: FloorSides::Outline, narrower_above: false });
+            return Ok(ClearedLoop { regions: area, body: b.name.clone(), sides: FloorSides::Outline, narrower_above: false, unread: Vec::new() });
         }
     }
     let z = found.heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let cut = |x: &[Region2], y: &[Region2], op| Solidcore.region_boolean(x, y, op, 1e-6).map_err(|e| format!("`{reference}`: {e}"));
     let mut narrower_above = false;
-    for (i, over) in standing_over(frame, b, z.min(depth), tool.map_or(0.0, |t| t.corner_radius))?.into_iter().enumerate() {
+    let level = z.min(depth);
+    let (standing, unread) = standing_over(frame, b, level, tool.map_or(0.0, |t| t.corner_radius))?;
+    for (i, over) in standing.into_iter().enumerate() {
         // A wall straight up from the loop leaves nothing between it and the section.
         let part = cut(&area, &over.regions, solidcraft_kernel_api::BoolOp::Intersect)?;
         if part.is_empty() {
@@ -499,7 +503,9 @@ fn cleared_loop(
             });
         }
     }
-    Ok(ClearedLoop { regions: area, body: b.name.clone(), sides, narrower_above })
+    // Said as heights over the picked edge, as a contour's are.
+    let unread = unread.into_iter().map(|(lo, hi)| (lo - level, hi - level)).collect();
+    Ok(ClearedLoop { regions: area, body: b.name.clone(), sides, narrower_above, unread })
 }
 
 /// Whether `region` is wider somewhere than what two readings of one wall can leave between them.
@@ -2092,6 +2098,7 @@ fn geometry(
                                 let text = "The opening is wider below than the tool can reach from above: only what it reaches is cut";
                                 read_notes.push(Finding { at, kind: FindingKind::note(text, &[]) });
                             }
+                            read_notes.extend(not_read_over(&read.body, &read.unread));
                             g.floors.extend(read.regions.iter().map(|_| read.sides));
                             g.regions.extend(read.regions);
                             used.push(read.body);
