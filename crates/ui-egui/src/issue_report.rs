@@ -4434,6 +4434,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A log whose text has other letters where the look at its start ends, or that names no run, is
+    /// put by like the rest, and never over another; one that can't be moved stays, said so.
+    #[test]
+    fn ticket_report_no_old_log_is_lost_when_it_is_put_by() {
+        use crate::log_file::{DAYS, FILE, KEEP, rotate, run_header};
+        let dir = temp_dir("log-put-by");
+        std::fs::create_dir_all(&dir).unwrap();
+        let next = |text: &str| {
+            let stuck = rotate(&dir);
+            std::fs::write(dir.join(FILE), text).unwrap();
+            stuck
+        };
+        let head = run_header(7, "2026-12-23T10:00:00Z");
+        let (even, odd) = (format!("{head}\n{}", "é".repeat(200)), format!("{head}\nx{}", "é".repeat(200)));
+        for text in [even.as_str(), odd.as_str(), "no run named"] {
+            assert!(next(text).is_empty());
+        }
+        for _ in 0..KEEP + 1 {
+            assert!(next(&run_header(8, "2026-12-24T10:00:00Z")).is_empty());
+        }
+        let day = dir.join(DAYS).join("2026-12-23");
+        assert_eq!(std::fs::read_to_string(day.join("100000Z-7.log")).unwrap(), even);
+        assert_eq!(std::fs::read_to_string(day.join("100000Z-2-7.log")).unwrap(), odd);
+        let texts =
+            |d: &std::path::Path| std::fs::read_dir(d).unwrap().flatten().map(|f| std::fs::read_to_string(f.path()).unwrap()).collect::<Vec<_>>();
+        let all: Vec<String> = std::fs::read_dir(dir.join(DAYS)).unwrap().flatten().flat_map(|d| texts(&d.path())).collect();
+        assert!(all.iter().any(|t| t == "no run named"), "{all:?}");
+        // A file where the days folder goes: nothing can be put by, so nothing moves.
+        std::fs::remove_dir_all(dir.join(DAYS)).unwrap();
+        std::fs::write(dir.join(DAYS), "").unwrap();
+        let last = dir.join(format!("solidcraft.previous.{KEEP}.log"));
+        std::fs::write(&last, "the oldest").unwrap();
+        assert_eq!(next("newest").len(), 1);
+        assert_eq!(std::fs::read_to_string(&last).unwrap(), "the oldest");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A crash report's log is the crashed run's own, found by the run it names, even after more
     /// starts: not this run's, nor the run before's.
     #[test]

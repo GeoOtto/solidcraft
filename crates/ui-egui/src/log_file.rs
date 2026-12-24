@@ -103,30 +103,41 @@ pub fn previous_name(n: usize) -> String {
     if n <= 1 { PREVIOUS.to_string() } else { format!("solidcraft.previous.{n}.log") }
 }
 
-/// The process and start a log's first line names ([`run_header`]).
+/// The process and start a log's first line names ([`run_header`]). Read loosely: the bytes looked
+/// at can end inside a character.
 fn run_of(path: &Path) -> Option<(u32, String)> {
-    let mut head = String::new();
-    File::open(path).ok()?.take(200).read_to_string(&mut head).ok()?;
+    let mut head = Vec::new();
+    File::open(path).ok()?.take(200).read_to_end(&mut head).ok()?;
+    let head = String::from_utf8_lossy(&head);
     let (pid, start) = head.lines().next()?.strip_prefix(RUN_HEADER)?.split_once(", started ")?;
     parse_utc(start)?;
     Some((pid.parse().ok()?, start.trim().to_string()))
 }
 
-/// Put the log `name` in `dir` by in [`DAYS`]. One that doesn't say which run it is, or can't be
-/// moved, is removed.
-fn put_by(dir: &Path, name: &str) {
+/// Move the log `name` in `dir` to [`DAYS`], under the start and process it names, or when it was
+/// last written and process 0. Never over another log there. One that can't be moved stays, and
+/// the first such reason is returned.
+fn put_by(dir: &Path, name: &str) -> Option<String> {
     let from = dir.join(name);
     if !from.is_file() {
-        return;
+        return None;
     }
-    let moved = run_of(&from).is_some_and(|(pid, start)| {
-        let Some((day, time)) = start.split_once('T') else { return false };
-        let folder = dir.join(DAYS).join(day);
-        fs::create_dir_all(&folder).is_ok() && fs::rename(&from, folder.join(format!("{}-{pid}.log", time.replace(':', "")))).is_ok()
+    let written = || {
+        let at = fs::metadata(&from).and_then(|m| m.modified()).ok()?;
+        Some((0, solidcraft_engine::crash::utc(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())))
+    };
+    let (pid, start) = run_of(&from).or_else(written)?;
+    let (day, time) = start.split_once('T')?;
+    let folder = dir.join(DAYS).join(day);
+    let time = time.replace(':', "");
+    let moved = fs::create_dir_all(&folder).and_then(|()| {
+        let free = std::iter::once(format!("{time}-{pid}.log")).chain((2..100).map(|n| format!("{time}-{n}-{pid}.log")));
+        match free.map(|n| folder.join(n)).find(|p| !p.exists()) {
+            Some(to) => fs::rename(&from, to),
+            None => Err(std::io::ErrorKind::AlreadyExists.into()),
+        }
     });
-    if !moved {
-        let _ = fs::remove_file(from);
-    }
+    moved.err().map(|e| format!("an older log, {name}, could not be moved to {DAYS}: {e}"))
 }
 
 /// The logs in [`DAYS`], newest first.
@@ -158,13 +169,15 @@ fn trim_days(dir: &Path) {
 /// Move each earlier run's log one place older (the oldest of [`KEEP`] goes to [`DAYS`]), this
 /// run's last one to [`PREVIOUS`], then the oldest to [`DAYS`] until those older than [`PREVIOUS`]
 /// fit in [`MAX_KEPT_BYTES`]. Another window's process may still hold [`FILE`] (Windows then refuses the
-/// move): this run then adds to the same file, and the others stay as they are.
-pub fn rotate(dir: &Path) {
+/// move): this run then adds to the same file, and the others stay as they are. So too when the
+/// oldest can't be put by, until [`FILE`] is past [`MAX_KEPT_BYTES`]. Returns what couldn't be.
+pub fn rotate(dir: &Path) -> Vec<String> {
     let path = dir.join(FILE);
-    if !path.is_file() {
-        return;
+    let Ok(now) = fs::metadata(&path) else { return Vec::new() };
+    let mut stuck: Vec<String> = put_by(dir, &previous_name(KEEP)).into_iter().collect();
+    if !stuck.is_empty() && now.len() <= MAX_KEPT_BYTES {
+        return stuck;
     }
-    put_by(dir, &previous_name(KEEP));
     for n in (1..KEEP).rev() {
         let from = dir.join(previous_name(n));
         if from.is_file() {
@@ -179,7 +192,7 @@ pub fn rotate(dir: &Path) {
                 let _ = fs::rename(&from, dir.join(previous_name(n - 1)));
             }
         }
-        return;
+        return stuck;
     }
     let mut total = 0;
     for n in 2..=KEEP {
@@ -187,10 +200,11 @@ pub fn rotate(dir: &Path) {
         let Ok(meta) = fs::metadata(&file) else { continue };
         total += meta.len();
         if total > MAX_KEPT_BYTES {
-            put_by(dir, &previous_name(n));
+            stuck.extend(put_by(dir, &previous_name(n)));
         }
     }
     trim_days(dir);
+    stuck
 }
 
 /// The line each run's log starts with: its process and when it started, which a crash report
@@ -205,7 +219,7 @@ pub fn run_header(pid: u32, start: &str) -> String {
 pub fn install(dir: &Path) -> Option<PathBuf> {
     fs::create_dir_all(dir).ok()?;
     let path = dir.join(FILE);
-    rotate(dir);
+    let stuck = rotate(dir);
     let mut file = OpenOptions::new().create(true).append(true).open(&path).ok()?;
     // The crash journal's start, to the second (`crash::install` runs just after this).
     let secs = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -215,6 +229,9 @@ pub fn install(dir: &Path) -> Option<PathBuf> {
     log::set_boxed_logger(Box::new(logger)).ok()?;
     log::set_max_level(LevelFilter::Info);
     let _ = DIR.set(dir.to_path_buf());
+    for why in stuck {
+        log::warn!("{why}");
+    }
     Some(path)
 }
 
