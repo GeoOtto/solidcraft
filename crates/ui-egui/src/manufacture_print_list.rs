@@ -271,6 +271,8 @@ pub(super) fn body(app: &SolveApp, ui: &mut egui::Ui, card: &mut Card) -> Drawn 
     read_units(ui, print, plane, busy, &mut out.ask);
     zero(ui, print, plane, busy, &len, &mut out.ask);
     let rows: Vec<&Value> = print["rows"].as_array().into_iter().flatten().collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::manufacture_print_on_part::section(app, ui, plane);
     ui.horizontal_wrapped(|ui| {
         for filter in Filter::ALL {
             let count = rows.iter().filter(|r| filter.has(r)).count();
