@@ -10657,6 +10657,12 @@ impl Model {
         self.settle_import_checks_under(kernel::heals_tolerance_defects())
     }
 
+    /// Whether parts an import's checks healed are settled and wait for the next evaluation to
+    /// bring them in ([`Self::settle_import_checks`]).
+    pub fn owes_import_heals(&self) -> bool {
+        self.import_heals_owed
+    }
+
     /// Call `wake` once the SMLib check of each import's parts still running ends
     /// ([`kernel::ImportChecks::on_end`]): a window asks for the frame the result needs when it
     /// lands, instead of asking [`Self::checking_imports`] every frame while the checks run.

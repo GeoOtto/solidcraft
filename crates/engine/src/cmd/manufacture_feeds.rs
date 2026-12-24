@@ -99,6 +99,30 @@ impl FolderIs {
     }
 }
 
+/// Whether to look in the shop's folder before filling from it. It is on a shared drive, and the
+/// look alone can take a second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Look {
+    /// See first whether its files changed.
+    Now,
+    /// The caller shows the values as last read: from that reading, without looking again.
+    AsRead,
+    /// The caller found it out of reach and shows what stands in for the shop's values: worked out
+    /// without looking (a drive that hangs would hold the window).
+    Away,
+}
+
+impl Look {
+    /// From a call's `feeds_folder_away` and `feeds_folder_as_read`.
+    pub(super) fn of(away: bool, as_read: bool) -> Look {
+        match (away, as_read) {
+            (true, _) => Look::Away,
+            (false, true) => Look::AsRead,
+            (false, false) => Look::Now,
+        }
+    }
+}
+
 /// The folder and its two files as they were when read.
 type Stamps = (FolderIs, [Stamp; 2]);
 
@@ -128,6 +152,13 @@ fn stamps(folder: &str) -> Stamps {
     (is, files)
 }
 
+/// Reads the shop's speeds and feeds in `folder` when they changed, and keeps them for a command
+/// told `feeds_folder_as_read`; answers whether the folder could be reached. For a form to call
+/// beside the window, so its Save never waits on a shared drive.
+pub fn keep_shop_feeds(folder: &str) -> bool {
+    Shop::kept(folder, true).folder == FolderIs::There
+}
+
 impl Shop {
     /// The folder's files, read again only when one of them changed. `now`: look whether they did,
     /// however lately they were looked at (what is filled in and saved is always the file's).
@@ -146,17 +177,22 @@ impl Shop {
         shop
     }
 
-    /// The shop to fill `fields` of an operation from. `away`: the caller found the folder out of
-    /// reach and shows the values that stand in for the shop's, so they are worked out without
-    /// looking at it (a drive that hangs would hold the window). A folder found gone only now
+    /// The shop found by `look`.
+    fn by(folder: &str, look: Look) -> Arc<Shop> {
+        let as_read = || KEPT.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|k| k.folder == folder).map(|k| k.shop.clone());
+        match look {
+            Look::Away => Arc::new(Shop::read(folder, FolderIs::Unreachable)),
+            Look::AsRead => as_read().unwrap_or_else(|| Shop::kept(folder, true)),
+            Look::Now => Shop::kept(folder, true),
+        }
+    }
+
+    /// The shop to fill `fields` of an operation from, found by `look`. A folder found gone only now
     /// fills no number the call gives: a built-in one never takes the place of the shop's shown on
     /// the form just before. `speeds` and `steps`: whether the call gave those.
-    pub(super) fn to_fill(folder: &str, away: bool, fields: &mut Vec<FeedField>, speeds: [bool; 3], steps: bool) -> Arc<Shop> {
-        if away {
-            return Arc::new(Shop::read(folder, FolderIs::Unreachable));
-        }
-        let shop = Shop::kept(folder, true);
-        if shop.folder == FolderIs::Unreachable {
+    pub(super) fn to_fill(folder: &str, look: Look, fields: &mut Vec<FeedField>, speeds: [bool; 3], steps: bool) -> Arc<Shop> {
+        let shop = Shop::by(folder, look);
+        if look != Look::Away && shop.folder == FolderIs::Unreachable {
             fields.retain(|f| match SPEEDS.iter().position(|s| s == f) {
                 Some(i) => !speeds.get(i).copied().unwrap_or(false),
                 None => !steps,
@@ -338,6 +374,19 @@ fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1e-6)
 }
 
+/// `fresh`, or `was` where the two are one value shown and read back: the call's own number stays, so
+/// what is saved is, to the last digit, what the form's toolpath was made from. Another last digit
+/// would have that toolpath made all over again.
+fn settled(was: f64, fresh: f64) -> f64 {
+    if same(was, fresh) { was } else { fresh }
+}
+
+/// Whether two lengths are one value shown and read back: a box shows an inch to six places.
+fn same_length(a: f64, b: f64) -> bool {
+    const HALF_THE_LAST_PLACE: f64 = 0.51e-6 * 25.4;
+    (a - b).abs() <= HALF_THE_LAST_PLACE || same(a, b)
+}
+
 fn words(text: &str) -> String {
     text.chars().take(mfg::MAX_FEED_WORDS).collect()
 }
@@ -389,22 +438,22 @@ pub(super) fn fill(op: &mut Operation, fields: &[FeedField], keep_coolant: bool,
                 (FeedField::PlungeFeed, &mut op.plunge_feed, plunge * turns),
             ] {
                 if asked(field) {
-                    *at = v;
+                    *at = settled(*at, v);
                     put(&mut op.feeds_filled, field, FeedFrom::ToolPreset { name: p.name.clone() });
                 }
             }
         } else {
             if asked(FeedField::SpindleRpm) {
-                op.spindle_rpm = s.spindle_rpm.value;
+                op.spindle_rpm = settled(op.spindle_rpm, s.spindle_rpm.value);
                 put(&mut op.feeds_filled, FeedField::SpindleRpm, s.spindle_rpm.from.clone());
             }
             if asked(FeedField::CuttingFeed) {
-                op.cutting_feed = op.spindle_rpm * s.feed_per_rev;
+                op.cutting_feed = settled(op.cutting_feed, op.spindle_rpm * s.feed_per_rev);
                 put(&mut op.feeds_filled, FeedField::CuttingFeed, s.cutting_feed.from.clone());
             }
             if asked(FeedField::PlungeFeed) {
                 let share = if s.cutting_feed.value > 0.0 { s.plunge_feed.value / s.cutting_feed.value } else { 1.0 };
-                op.plunge_feed = op.cutting_feed * share;
+                op.plunge_feed = settled(op.plunge_feed, op.cutting_feed * share);
                 put(&mut op.feeds_filled, FeedField::PlungeFeed, s.plunge_feed.from.clone());
             }
         }
@@ -414,7 +463,9 @@ pub(super) fn fill(op: &mut Operation, fields: &[FeedField], keep_coolant: bool,
             continue;
         }
         op.feeds_filled.retain(|x| x.field != field);
-        if let Some(Given { from, .. }) = given.as_ref().filter(|g| set_step(&mut op.kind, field, g.value)) {
+        let was = step(&op.kind, field);
+        let there = |g: &Given| was.is_some_and(|was| same_length(was, g.value));
+        if let Some(Given { from, .. }) = given.as_ref().filter(|g| there(g) || set_step(&mut op.kind, field, g.value)) {
             put(&mut op.feeds_filled, field, from.clone());
         }
     }
@@ -446,8 +497,7 @@ pub(super) struct EditGave<'a> {
     pub kind: bool,
     pub speeds: [Option<f64>; 3],
     pub folder: Option<&'a str>,
-    /// The folder can't be reached.
-    pub away: bool,
+    pub look: Look,
     pub fill: &'a [FillField],
 }
 
@@ -498,7 +548,7 @@ pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGav
             }
         }
         if !fields.is_empty() {
-            let shop = Shop::to_fill(folder, given.away, &mut fields, given.speeds.map(|v| v.is_some()), given.kind);
+            let shop = Shop::to_fill(folder, given.look, &mut fields, given.speeds.map(|v| v.is_some()), given.kind);
             fill(op, &fields, given.coolant, &shop, m, setup);
         }
     }
@@ -507,18 +557,18 @@ pub(super) fn after_edit(before: &Operation, op: &mut Operation, given: &EditGav
 
 /// Fills afresh every value the table filled in the operations of a setup whose material or
 /// machine changed; answers the operations that changed, and those that kept what they had because
-/// their checks refused the new values. While the shop's folder can't be reached (`away`: the caller
+/// their checks refused the new values. While the shop's folder can't be reached (`look` away: the caller
 /// found it so, and it isn't looked at), only a `new_material` changes anything: for another machine
 /// alone nothing better is known than the shop's numbers (Verify Vera, 2026-12-23).
-pub(super) fn after_material(setup: &mut Setup, folder: &str, away: bool, new_material: bool, m: &Manufacture) -> (Vec<String>, Vec<String>) {
+pub(super) fn after_material(setup: &mut Setup, folder: &str, look: Look, new_material: bool, m: &Manufacture) -> (Vec<String>, Vec<String>) {
     let (mut changed, mut kept) = (Vec::new(), Vec::new());
     if setup.operations.iter().all(|o| o.feeds_filled.is_empty()) {
         return (changed, kept);
     }
-    if away && !new_material {
+    if look == Look::Away && !new_material {
         return (changed, kept);
     }
-    let shop = if away { Arc::new(Shop::read(folder, FolderIs::Unreachable)) } else { Shop::kept(folder, true) };
+    let shop = Shop::by(folder, look);
     if shop.folder == FolderIs::Unreachable && !new_material {
         return (changed, kept);
     }

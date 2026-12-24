@@ -17,9 +17,10 @@
 
 use std::path::Path;
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_toolpath::{Loop2, Region2, Seg2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Operation, Setup};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureAvoid, Operation, PartRole, Setup};
 use solidcraft_kernel::Body;
 use solidcraft_math::Vec3;
 
@@ -30,6 +31,8 @@ use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_he
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeepoutBox {
     pub fixture: String,
+    /// What a warning calls it: the fixture's own name and which piece of it, "Kurt DX6 parallels".
+    pub piece: String,
     pub min: [f64; 3],
     pub max: [f64; 3],
 }
@@ -97,6 +100,23 @@ fn box_of(body: &Body, to_frame: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3]),
     Ok(([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
 }
 
+/// What a warning calls `body` of fixture `fixture` of `setup` (`None`: its parallels): the name the
+/// library gives the fixture, never its id, and which jaw it is.
+fn piece_of(setup: &Setup, fixture: &str, body: Option<&str>) -> String {
+    let Some(def) = setup.workholding.iter().find(|u| u.use_id() == fixture).map(|u| &u.def) else { return fixture.to_string() };
+    let name = if def.name.trim().is_empty() { fixture } else { def.name.trim() };
+    let Some(body) = body else { return format!("{name} parallels") };
+    let is = |bodies: &[String]| bodies.iter().any(|b| b == body);
+    let role = def.parts.iter().find(|p| is(&p.bodies)).map(|p| p.role);
+    if role == Some(PartRole::FixedJaw) || def.jaw_sets.iter().any(|j| is(&j.fixed_bodies)) {
+        format!("{name} fixed jaw")
+    } else if role == Some(PartRole::MovingJaw) || def.jaw_sets.iter().any(|j| is(&j.moving_bodies)) {
+        format!("{name} moving jaw")
+    } else {
+        name.to_string()
+    }
+}
+
 /// The fixtures of `setup` for an operation whose frame is `wcs_to_frame` from the setup's WCS
 /// ([`SAME_FRAME`] for a three-axis operation; for a work plane given in the WCS, the inverse of
 /// its frame's matrix). `design` are the design's fixture bodies (`Setup.fixture_bodies`), by
@@ -122,7 +142,9 @@ pub fn fixture_keepout(
                     continue;
                 }
                 match box_of(&s.solid, wcs_to_frame) {
-                    Ok((min, max)) => out.boxes.push(KeepoutBox { fixture: s.fixture.clone(), min, max }),
+                    Ok((min, max)) => {
+                        out.boxes.push(KeepoutBox { fixture: s.fixture.clone(), piece: piece_of(setup, &s.fixture, Some(&s.body)), min, max })
+                    }
                     Err(e) => {
                         // A fixture is checked whole or not at all.
                         out.boxes.retain(|b| b.fixture != s.fixture);
@@ -138,7 +160,7 @@ pub fn fixture_keepout(
                 let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
                 let boxed = solidcraft_kernel::box_solid(v(p.min), v(p.max)).map_err(|e| e.to_string()).and_then(|b| box_of(&b, wcs_to_frame));
                 match boxed {
-                    Ok((min, max)) => out.boxes.push(KeepoutBox { fixture: p.fixture.clone(), min, max }),
+                    Ok((min, max)) => out.boxes.push(KeepoutBox { fixture: p.fixture.clone(), piece: piece_of(setup, &p.fixture, None), min, max }),
                     Err(e) => {
                         out.boxes.retain(|b| b.fixture != p.fixture);
                         out.unchecked.push((p.fixture.clone(), format!("its parallels can't be measured: {e}")));
@@ -162,7 +184,7 @@ pub fn fixture_keepout(
             Some((_, body)) => box_of(body, &design_to_frame),
         };
         match boxed {
-            Ok((min, max)) => out.boxes.push(KeepoutBox { fixture: name.clone(), min, max }),
+            Ok((min, max)) => out.boxes.push(KeepoutBox { fixture: name.clone(), piece: name.clone(), min, max }),
             Err(e) => out.unchecked.push((name.clone(), e)),
         }
     }
@@ -266,6 +288,16 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for FixtureKeepout {
 
     fn avoid(&self) -> FixtureAvoid {
         self.avoid
+    }
+
+    fn piece(&self, name: &str, at: Vec2, reach: f64, low: f64, high: f64) -> Option<String> {
+        let near = |b: &&KeepoutBox| {
+            let (dx, dy) = ((b.min[0] - at.x).max(at.x - b.max[0]).max(0.0), (b.min[1] - at.y).max(at.y - b.max[1]).max(0.0));
+            let slack = solidcraft_cam_toolpath::fixtures::FIXTURE_SECTION_TOL * 2.0;
+            b.fixture == name && dx.det_hypot(dy) <= reach + slack && b.min[2] <= high + slack && b.max[2] >= low - slack
+        };
+        // The highest is the one met first on the way down.
+        self.boxes.iter().filter(near).max_by(|a, b| a.max[2].total_cmp(&b.max[2])).map(|b| b.piece.clone())
     }
 }
 
