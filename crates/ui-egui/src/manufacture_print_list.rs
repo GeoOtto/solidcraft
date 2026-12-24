@@ -393,7 +393,7 @@ fn work(ui: &mut egui::Ui, ask: &mut Option<Ask>) {
                 if tip(stop, tr!("ui.print_rows.work_stop_tip")).clicked() {
                     *ask = Some(Ask::Stop);
                 }
-                ui_kit::text(ui, tr!("ui.print_rows.work_seconds", seconds = &seconds.to_string()), ui_kit::Text::Cell);
+                ui_kit::text(ui, &tr!("ui.print_rows.work_seconds", seconds = &seconds.to_string()), ui_kit::Text::Cell);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(egui::RichText::new(text).color(t.text)).wrap());
                 });

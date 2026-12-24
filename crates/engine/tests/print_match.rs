@@ -1616,7 +1616,7 @@ fn print_work_says_its_step_and_stops() {
 
     // The design changed since: matched again on what is there now.
     reading.run(|| solidcraft_engine::cmd::print_read_ahead_for(s.scratch(), &path, None, None)).unwrap();
-    let body = run(&mut s, "body.list", json!({}))["bodies"][0]["name"].clone();
+    let body = s.world_state().unwrap().bodies[0].name.clone();
     run(&mut s, "solid.move", json!({"bodies": [body], "translate": [5, 0, 0]}));
     placing.run(|| run(&mut s, "print.read", json!({"path": path})));
     assert!(last_match(placing.step()), "{:?}", placing.step());
