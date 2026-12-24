@@ -147,6 +147,15 @@ pub enum FindingKind {
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// A finishing toolpath goes through stock no operation before it has taken: the rapids it
+    /// would have made there (plunges, between passes, up out of a pass) were fed instead, `length` (mm)
+    /// of them in all, from `at`. The roughing is missing or runs after it, so the finishing tool
+    /// cuts the full stock (Verify Vera, 2026-12-10). Red: Post holds the program.
+    UnroughedStock { length: f64 },
+    /// A thread mill comes down in a hole nothing before it has opened: `stands` (mm) of
+    /// material may still stand where it comes down, which it feeds through and can't cut. `at`
+    /// is the hole, at the material's top.
+    HoleNotOpen { stands: f64 },
     /// One of the operation's heights given as a reference (`Passes.height_refs`) could not be
     /// worked out now (`height`: `top`, `bottom`, `clearance` or `retract`; `why`: one plain
     /// sentence, such as a picked face no longer on the part), so the toolpath was made from the
@@ -278,6 +287,8 @@ impl FindingKind {
             | Self::PickLeftOut { .. }
             | Self::CoreLeft { .. }
             | Self::AngleProbeNotFirst { .. }
+            | Self::UnroughedStock { .. }
+            | Self::HoleNotOpen { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }

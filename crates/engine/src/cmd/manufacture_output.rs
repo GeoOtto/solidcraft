@@ -393,7 +393,7 @@ pub(crate) fn iso_utc(seconds: u64) -> String {
 }
 
 /// Now, for the sheet's `created`; `None` when the clock is before 1970.
-fn utc_now() -> Option<String> {
+pub(crate) fn utc_now() -> Option<String> {
     let since = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).ok()?;
     Some(iso_utc(since.as_secs()))
 }
@@ -477,6 +477,14 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
     out.rapid_time = sh.rapid_time;
     out.cycle_time = sh.cycle_time;
     out.warnings = sheet.warnings.clone();
+    // A Manual NC entry moves nothing the simulation can follow: one plain note each (plan
+    // "Manual NC finish").
+    for tp in toolpaths {
+        if let Some(note) = manual_note(tp) {
+            let name = out.operations.iter().find(|o| o.operation == tp.operation).map_or(tp.operation.as_str(), |o| o.name.as_str());
+            out.warnings.push(format!("{name}: {note}"));
+        }
+    }
     for o in out.operations.iter().filter(|o| !o.generated) {
         out.issues.push(SimulationIssue {
             operation: o.operation.clone(),
@@ -500,6 +508,22 @@ pub(crate) fn report(setup: &Setup, sheet: &SetupSheet, toolpaths: &[Toolpath], 
         out.warnings.push("no machine is set for this setup, so rapid and cycle times are unknown".into());
     }
     out
+}
+
+/// What Simulate says of a Manual NC entry's toolpath, which it passes over; `None` for any other
+/// toolpath and for a comment, which changes nothing.
+fn manual_note(tp: &Toolpath) -> Option<&'static str> {
+    use solidcraft_doc::manufacture::model::{ManualAction, MoveKind};
+    tp.moves.iter().find_map(|m| match &m.kind {
+        MoveKind::Manual { action } => match action {
+            ManualAction::Comment { .. } => None,
+            ManualAction::Stop { .. } | ManualAction::OptionalStop => Some("not simulated, the machine stops here"),
+            ManualAction::Dwell { .. } => Some("not simulated, the machine waits here (the wait is in the cycle time)"),
+            ManualAction::PassThrough { .. } => Some("typed lines are not simulated, they run on the machine only"),
+            ManualAction::BreakCheck { .. } => Some("the tool break check is not simulated, the tool goes to the tool setter to be measured"),
+        },
+        _ => None,
+    })
 }
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
@@ -566,6 +590,18 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 }
                 FindingKind::NotMade { why, lengths } => {
                     format!("{op} has no toolpath, so it is left out: {}", model::note_text(why, lengths, |mm| length_in(mm, units)))
+                }
+                FindingKind::UnroughedStock { length } => {
+                    format!(
+                        "{op} cuts stock no roughing has taken: {} of its moves between passes go through it. Check that the roughing runs before it",
+                        length_in(*length, units)
+                    )
+                }
+                FindingKind::HoleNotOpen { stands } => {
+                    format!(
+                        "{op}: a hole is not open, {} of material may still stand in it where the tool comes down: drill it first",
+                        length_in(*stands, units)
+                    )
                 }
                 FindingKind::AngleProbeNotFirst { before } => {
                     format!("{op} measures the part's angle, but {before} runs before it, on the part before its angle is corrected")

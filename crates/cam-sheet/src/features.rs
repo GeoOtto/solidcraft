@@ -182,6 +182,10 @@ pub struct Feature {
     /// The setup (a ProShop op) that checks it, when one is assigned.
     #[serde(default)]
     pub operation: Option<FeatureOp>,
+    /// Checked at final inspection, not on a machining op (`operation` is null then). Added
+    /// within version 1: a reader that does not know it sees a row with no op.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_inspection: bool,
     /// The callout cropped from the print: a plain file name beside this file.
     #[serde(default)]
     pub picture: Option<String>,
@@ -251,8 +255,9 @@ impl FeatureList {
 }
 
 /// The list made safe to write: every non-finite number left out, every picture name that is not
-/// plain left out, and a row read from a scan that no person accepted kept as `needs_review`
-/// however it was marked, each with a warning. A repeated balloon number is warned about, never
+/// plain left out, final inspection left out on a row that names a machining op, and a row read
+/// from a scan that no person accepted kept as `needs_review` however it was marked, each with a
+/// warning. A repeated balloon number is warned about, never
 /// dropped.
 pub fn checked(mut list: FeatureList) -> FeatureList {
     list.format = FEATURE_LIST_FORMAT.to_string();
@@ -337,6 +342,10 @@ pub fn checked(mut list: FeatureList) -> FeatureList {
         {
             warnings.push(format!("{n}: picture {pic:?} is not a plain file name, so it was left out"));
             f.picture = None;
+        }
+        if f.final_inspection && f.operation.is_some() {
+            warnings.push(format!("{n}: both a machining op and final inspection were given, so final inspection was left out"));
+            f.final_inspection = false;
         }
         if f.source == FeatureSource::Scan && !f.accepted_by_person {
             if f.status == FeatureStatus::Confirmed {

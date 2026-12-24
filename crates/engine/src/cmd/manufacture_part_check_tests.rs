@@ -208,6 +208,27 @@ fn the_stock_to_leave_is_read_from_the_passes_negative_kept() {
 }
 
 #[test]
+fn a_3d_operation_checks_with_the_least_stock_any_cut_group_leaves() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let mut p = passes(20.0, 15.0);
+    p["radial_stock_to_leave"] = json!(0.3);
+    p["axial_stock_to_leave"] = json!(0.2);
+    let op = add_op(
+        &mut s,
+        &setup,
+        json!({"kind": "three_axis", "strategy": "parallel3d", "faces": [], "passes": p, "angle": 0.0, "surfaces": [
+            {"faces": [floor], "role": {"role": "cut", "radial_stock_to_leave": 0.1, "axial_stock_to_leave": 0.25}},
+            {"faces": ["part::other"], "role": {"role": "avoid", "clearance": 0.0}}
+        ]}),
+    );
+    let (si, oi) = s.doc.manufacture.find_operation(&op).unwrap();
+    // The cut group's radial 0.1 is stricter than the passes' 0.3; its axial 0.25 is not; the
+    // avoid group's clearance is not a stock to leave.
+    assert_eq!(super::stock_to_leave(&s.doc.manufacture.setups[si].operations[oi]), (0.1, 0.2));
+}
+
+#[test]
 fn moves_the_check_left_out_are_named_one_by_one_counted_from_one_then_counted() {
     use solidcraft_cam_sim::MoveLeftOut;
     let left: Vec<MoveLeftOut> = (0..12).map(|i| MoveLeftOut { move_index: i, why: format!("why {i}") }).collect();

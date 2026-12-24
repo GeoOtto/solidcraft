@@ -731,6 +731,20 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: DisplayUnits) -> Sheet
         FindingKind::FixtureUnchecked { fixture, reason } => {
             ("fixture_unchecked", format!("Fixture {fixture} not checked ({reason}): the toolpath may reach it"))
         }
+        FindingKind::UnroughedStock { length: run } => (
+            "unroughed_stock",
+            format!(
+                "Finishing cuts stock no roughing has taken {place}: {} of plunges or moves between passes go through it at the plunge feed. Check that the roughing runs before it",
+                length(*run, units, true)
+            ),
+        ),
+        FindingKind::HoleNotOpen { stands } => (
+            "hole_not_open",
+            format!(
+                "Hole not open {place}: {} of material may still stand in it where the tool comes down. Drill it first",
+                length(*stands, units, true)
+            ),
+        ),
         FindingKind::HeightUnresolved { height, why } => {
             ("height_unresolved", format!("Operation {height} height not updated ({why}): its last height was used"))
         }
@@ -937,7 +951,7 @@ fn strategy_words(op: &Operation) -> String {
 }
 
 /// A Manual NC entry in shop words: "Stop: FLIP PART", "Optional stop", "Dwell 2 s",
-/// "Comment: ...", "Typed NC lines (3)".
+/// "Comment: ...", "Typed NC lines (3)", "Tool break check".
 fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
     use solidcraft_cam_model::ManualAction as A;
     match a {
@@ -947,6 +961,7 @@ fn manual_name(a: &solidcraft_cam_model::ManualAction) -> String {
         A::OptionalStop => "Optional stop".to_string(),
         A::Dwell { seconds } => format!("Dwell {} s", trim_number(*seconds)),
         A::PassThrough { lines } => format!("Typed NC lines ({})", lines.len()),
+        A::BreakCheck { .. } => "Tool break check".to_string(),
     }
 }
 

@@ -26,7 +26,7 @@ use solidcraft_engine::doc::manufacture::model::operation::{finish_tolerance, ro
 use solidcraft_engine::doc::manufacture::model::probe::{DEFAULT_OVERTRAVEL, DEFAULT_PROBE_CLEARANCE, DEFAULT_PROBE_FEED};
 use solidcraft_engine::doc::manufacture::model::{
     AngleSettings, Boundary3d, Coolant, CutDirection, DrillCycle, Engrave, EngraveContent, HeavyBite, HoleChamfer, Operation, OperationKind, Passes,
-    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadHand, Tool, ToolKind,
+    Probe, ProbeKind, ProbeUpdate, Setup, Side, Stock, Strategy, SurfaceGroup, SurfaceRole, ThreadDirection, ThreadFeed, ThreadHand, Tool, ToolKind,
     TraceChamfer, WorkOffset,
 };
 use solidcraft_engine::doc::thread_forms::{self as threads, ScrewThread};
@@ -200,6 +200,15 @@ pub enum Geometry {
     Surface,
     /// Any faces, at any slope (3D): none picked means every face of the part.
     Surfaces,
+}
+
+/// Steep and Shallow's settings the form keeps as read (see [`OperationForm::steep_extras`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SteepExtras {
+    pub cusp: Option<f64>,
+    pub overlap: Option<f64>,
+    pub shallow_angle: Option<f64>,
+    pub edge_band: f64,
 }
 
 /// A surface group as the form edits it: its role (index into [`ROLES`]), its faces, and the
@@ -429,6 +438,10 @@ pub struct OperationForm {
     pub hole_chamfer: bool,
     pub hole_chamfer_by: usize,
     pub hole_chamfer_size: String,
+    /// Drill: go the tool's point length deeper (carried as the operation has it; no control yet).
+    pub tip_through: bool,
+    /// Drill: extra depth below the hole, mm (carried as the operation has it; no control yet).
+    pub break_through: f64,
     pub chamfer_width: String,
     pub tip_offset: String,
     /// Bore: the helix's drop a turn (blank = 10% of the tool's diameter), the turns at full
@@ -491,6 +504,8 @@ pub struct OperationForm {
     pub radial_passes: String,
     pub spring_pass: bool,
     pub direction: usize,
+    /// Where a thread mill's cutting feed is measured, kept as it was read until it has a row.
+    pub thread_feed_at: ThreadFeed,
     /// 3D: how far the path may stand from the exact one, the finishing direction (index into
     /// [`CUT_DIRECTIONS`]), Parallel's angle, Steep and Shallow's slope (George's 30° from
     /// flat for a new operation).
@@ -498,8 +513,12 @@ pub struct OperationForm {
     pub cut_direction: usize,
     pub parallel_angle: String,
     pub slope: String,
+    /// Steep and Shallow's settings the form has no rows for yet (cusp, overlap, shallow pass
+    /// angle, edge band), kept as read so a save leaves them as they were.
+    pub steep_extras: SteepExtras,
     /// Where the tool's centre may go: 0 the stock outline, 1 the silhouette of
-    /// `boundary_faces`, 2 a drawn region read back (kept as saved; the form draws none yet).
+    /// `boundary_faces`, 2 the part's outline plus a tool width, 3 a drawn region read back
+    /// (kept as saved; the form draws none yet).
     pub boundary: usize,
     pub boundary_faces: Vec<String>,
     pub boundary_region: Option<Vec<Vec<[f64; 2]>>>,
@@ -747,6 +766,8 @@ impl OperationForm {
             hole_chamfer_size: len(0.5),
             contour_tabs: None,
             contour_entry: None,
+            tip_through: false,
+            break_through: 0.0,
             chamfer_width: len(0.5),
             tip_offset: len(0.5),
             rest: false,
@@ -778,10 +799,12 @@ impl OperationForm {
             radial_passes: "1".into(),
             spring_pass: false,
             direction: 0,
+            thread_feed_at: ThreadFeed::default(),
             tolerance: len(strategy.tolerance()),
             cut_direction: 0,
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
+            steep_extras: SteepExtras::default(),
             boundary: 0,
             boundary_faces: Vec::new(),
             boundary_region: None,
@@ -983,7 +1006,9 @@ impl OperationForm {
                 radial_passes,
                 spring_pass,
                 direction,
+                feed_at,
             } => {
+                self.thread_feed_at = *feed_at;
                 let some = |v: &Option<f64>| v.map(len).unwrap_or_default();
                 self.geometry = holes.clone();
                 self.internal = *internal;
@@ -1012,8 +1037,10 @@ impl OperationForm {
                 self.chamfer_width = len(*width);
                 self.tip_offset = len(*tip_offset);
             }
-            Strategy::Drill { holes, cycle, chamfer } => {
+            Strategy::Drill { holes, cycle, chamfer, tip_through, break_through } => {
                 self.geometry = holes.clone();
+                self.tip_through = *tip_through;
+                self.break_through = *break_through;
                 self.hole_chamfer = chamfer.is_some();
                 match *chamfer {
                     Some(HoleChamfer::Width { width }) => (self.hole_chamfer_by, self.hole_chamfer_size) = (0, len(width)),
@@ -1046,8 +1073,9 @@ impl OperationForm {
                 self.parallel_angle = format!("{} deg", trim_number(angle.to_degrees()));
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
-            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction } => {
+            Strategy::SteepShallow3d { faces, passes, slope, tolerance, boundary, surfaces, direction, cusp, overlap, shallow_angle, edge_band } => {
                 self.slope = format!("{} deg", trim_number(slope.to_degrees()));
+                self.steep_extras = SteepExtras { cusp: *cusp, overlap: *overlap, shallow_angle: *shallow_angle, edge_band: *edge_band };
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, Some(*direction));
             }
             Strategy::Probe(probe) => {
@@ -1116,7 +1144,8 @@ impl OperationForm {
         (self.boundary, self.boundary_faces, self.boundary_region) = match boundary {
             Boundary3d::Stock => (0, Vec::new(), None),
             Boundary3d::Faces { faces } => (1, faces.clone(), None),
-            Boundary3d::Region { loops } => (2, Vec::new(), Some(loops.clone())),
+            Boundary3d::Part => (2, Vec::new(), None),
+            Boundary3d::Region { loops } => (3, Vec::new(), Some(loops.clone())),
         };
         self.groups = surfaces
             .iter()
@@ -1471,7 +1500,20 @@ impl OperationForm {
                     .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_slope"), reason = &e.to_string()))?;
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
-                Strategy::SteepShallow3d { faces: geometry, passes: passes()?, slope, tolerance, boundary, surfaces, direction }
+                let SteepExtras { cusp, overlap, shallow_angle, edge_band } = self.steep_extras;
+                Strategy::SteepShallow3d {
+                    faces: geometry,
+                    passes: passes()?,
+                    slope,
+                    tolerance,
+                    boundary,
+                    surfaces,
+                    direction,
+                    cusp,
+                    overlap,
+                    shallow_angle,
+                    edge_band,
+                }
             }
             StrategyChoice::Slot => Strategy::Slot { edges: geometry, passes: passes()? },
             StrategyChoice::Chamfer => Strategy::Chamfer2d {
@@ -1508,7 +1550,7 @@ impl OperationForm {
                 } else {
                     None
                 };
-                Strategy::Drill { holes: geometry, cycle, chamfer }
+                Strategy::Drill { holes: geometry, cycle, chamfer, tip_through: self.tip_through, break_through: self.break_through }
             }
         };
         let kind = match (self.orientation, self.work_plane) {
@@ -1560,7 +1602,8 @@ impl OperationForm {
         let boundary = match (self.boundary, &self.boundary_region) {
             (1, _) if self.boundary_faces.is_empty() => return Err(tr!("ui.cam_op_need_boundary_faces").to_string()),
             (1, _) => Boundary3d::Faces { faces: self.boundary_faces.clone() },
-            (2, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
+            (2, _) => Boundary3d::Part,
+            (3, Some(loops)) => Boundary3d::Region { loops: loops.clone() },
             _ => Boundary3d::Stock,
         };
         let mut surfaces = Vec::new();
@@ -1635,6 +1678,7 @@ impl OperationForm {
             radial_passes: whole(&self.radial_passes, tr!("ui.cam_op_radial_passes"))?,
             spring_pass: self.spring_pass,
             direction: DIRECTIONS.get(self.direction).copied().unwrap_or_default(),
+            feed_at: self.thread_feed_at,
         })
     }
 
@@ -1737,7 +1781,6 @@ impl OperationForm {
     /// the operation open"). `None` while a value doesn't read or no tool is picked. An operation
     /// being edited starts from its saved self (id, edits, preset), so OK keeps the same toolpath
     /// key; a new one is `draft`. Nothing is written to the design.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the window calls it once live toolpaths land (Generate thread)"))]
     pub(crate) fn draft(&self, doc: &Document, program: &Value) -> Option<(String, Operation)> {
         let mut form = self.clone();
         // A depth or size warning that asks again on Save doesn't stop the preview.
@@ -1773,19 +1816,20 @@ impl OperationForm {
         {
             return Err(warning);
         }
-        let rpm = exact("rpm", &self.spindle_rpm)
-            .map_or_else(|| length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless), Ok)
-            .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
         let feed = |text: &str, label: String| eval_feed(doc, text).map_err(|e| tr!("ui.cam_op_bad_value", field = &label, reason = &e.to_string()));
-        let mut cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
-        let mut plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
-        let mut coolant = COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off);
-        let mut rpm = rpm;
-        if self.strategy == StrategyChoice::Probe && self.kept_kind.is_none() {
+        let (rpm, cutting, plunge, coolant) = if self.strategy == StrategyChoice::Probe && self.kept_kind.is_none() {
             // A probe is never spun and never wet (the probing plan): its one feed is the probe's.
+            // The boxes it does not show are not read, or Save would stop on one nobody can see.
             let probe_feed = feed(&self.probe_feed, tr!("ui.cam_op_probe_feed").to_string())?;
-            (rpm, cutting, plunge, coolant) = (0.0, probe_feed, probe_feed, Coolant::Off);
-        }
+            (0.0, probe_feed, probe_feed, Coolant::Off)
+        } else {
+            let rpm = exact("rpm", &self.spindle_rpm)
+                .map_or_else(|| length_input::eval(doc, &self.spindle_rpm, ValueKind::Unitless), Ok)
+                .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_spindle"), reason = &e.to_string()))?;
+            let cutting = feed(&self.cutting_feed, tr!("ui.cam_op_cutting_feed").to_string())?;
+            let plunge = feed(&self.plunge_feed, tr!("ui.cam_op_plunge_feed").to_string())?;
+            (rpm, cutting, plunge, COOLANTS.get(self.coolant).copied().unwrap_or(Coolant::Off))
+        };
         let coolant = serde_json::to_value(coolant).map_err(|e| e.to_string())?;
         let mut p = json!({
             "tool": self.tool,
@@ -1978,7 +2022,7 @@ pub(crate) fn named_thread(text: &str) -> Option<ScrewThread> {
         {
             return read.clone();
         }
-        let read = threads::read_thread(text).ok();
+        let read = threads::read_shop_thread(text).ok();
         *kept = Some((text.to_string(), read.clone()));
         read
     })
@@ -3850,7 +3894,7 @@ fn draw_3d_more(ui: &mut egui::Ui, form: &mut OperationForm) -> Press {
             ui_kit::choice_row(ui, tr!("ui.cam_op_direction"), "cam_op_cut_direction", &mut form.cut_direction, &directions)
         });
     }
-    let mut boundaries = vec![tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces")];
+    let mut boundaries = vec![tr!("ui.cam_op_boundary_stock"), tr!("ui.cam_op_boundary_faces"), tr!("ui.cam_op_boundary_part")];
     if form.boundary_region.is_some() {
         boundaries.push(tr!("ui.cam_op_boundary_region"));
     }
