@@ -296,8 +296,8 @@ pub struct FixtureConfig {
 /// Soft jaws cut to the part they hold. mm.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JawCut {
-    /// How far the stock's side goes into each jaw past its face, 0 and up: the jaw faces stand
-    /// this far inside the stock (as [`JawSet::grip_inset`], which it takes the place of).
+    /// How far the stock's side goes into each jaw past its grip face, 0 and up; a jaw set's own
+    /// [`JawSet::grip_inset`] counts beside it.
     pub into: f64,
     /// Room left all round the part, 0 and up. 0 is an exact cut.
     #[serde(default)]

@@ -157,3 +157,50 @@ fn a_click_on_the_part_is_refused_in_words() {
     assert!(form(&h).stock.casting.error.is_some());
     assert!(form(&h).stock.casting.changes.is_empty());
 }
+
+/// George, 2026-12-23: a small part's casting copy in the self-centering vise, Z along the model's
+/// X. Its gripper jaws picked, the vise must draw with nothing typed: the grip is theirs.
+#[test]
+fn a_castings_vise_draws_with_any_jaws_and_nothing_typed() {
+    use solidcraft_engine::doc::manufacture::model::{JawGrip, JawSet, Seat};
+    let mut h = harness();
+    copy_part(&mut h, Tool::Fill);
+    let mut vise = crate::manufacture_fixture_build::tests::vise();
+    vise.slide = vise.slide.map(|s| solidcraft_engine::doc::manufacture::model::Slide { centering: true, ..s });
+    vise.jaw_sets.push(JawSet {
+        name: "Gripper".into(),
+        fixed_bodies: vec![],
+        moving_bodies: vec!["Jaw".into()],
+        seat: vise.seat.map(|s| Seat { jaw_height: 2.5, ..s }),
+        grips: JawGrip::Gripper,
+        model: None,
+        frame: None,
+        replaces: vec![],
+        grip_inset: Some(2.5),
+    });
+    let doc = h.app.session.doc.clone();
+    change(&mut h, |f| crate::manufacture_fixture_build::add(&doc, &mut f.workholding, &vise));
+    let mut grip = |h: &mut Harness, jaws: usize| {
+        change(h, |f| f.workholding.uses[0].jaw_set = jaws);
+        for _ in 0..200 {
+            h.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let f = form(h);
+        assert_eq!(f.workholding.build.not_drawn, None, "jaws {jaws}");
+        let (_, p) = f.preview.as_ref().expect("a preview");
+        assert!(p.as_ref().is_some_and(|p| p.made.is_some()), "jaws {jaws}: the vise is there to draw");
+        crate::length_input::eval(&h.app.session.doc, &f.workholding.uses[0].grip, solidcraft_engine::doc::expr::Kind::Length).unwrap()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-2;
+    let plain = grip(&mut h, 0);
+    assert!(near(plain, 0.75 * IN), "1 in tall: 1/4 in over the jaws, {plain}");
+    let lips = grip(&mut h, 1);
+    assert!(near(lips, 2.5), "{lips}");
+    // The model's X up: 4 in tall.
+    let dir = |k: &str| crate::manufacture_setup::DIRECTIONS.iter().position(|(key, _)| solidcraft_ui_text::tr_by_id(key) == k);
+    change(&mut h, |f| (f.place.z, f.place.x) = (dir("+X"), dir("+Y")));
+    assert!(near(grip(&mut h, 1), 2.5));
+    assert!(near(grip(&mut h, 0), 40.0), "the plain jaws' full height");
+    assert!(near(grip(&mut h, 1), 2.5));
+}

@@ -1372,3 +1372,16 @@ fn a_ray_says_how_far_along_the_jaws_it_passes() {
     assert!((along_line(line, [150.0, 5.0, 100.0], [-1.0, 0.0, -1.0]).unwrap() - 40.0).abs() < 1e-9);
     assert_eq!(along_line(line, [0.0, 0.0, 9.0], [1.0, 0.0, 0.0]), None, "along the line itself");
 }
+
+/// Soft jaws standing 15 mm forward of the plain jaws (the shop's 5OL1540CM blanks) touch the
+/// stock with their own faces, and cut to the part go in from there.
+#[test]
+fn soft_jaws_standing_forward_are_cut_from_their_own_faces() {
+    let mut v = vise();
+    v.jaw_sets[0].grip_inset = Some(-15.0);
+    let mut c = FixtureConfig { jaw_set: Some("soft".into()), ..config(QuarterTurn::R0, None) };
+    let opening = |c: &FixtureConfig| place(&[uses(v.clone(), c.clone())], &stock(), None).unwrap().fixtures[0].opening.unwrap();
+    assert!((opening(&c) - 90.0).abs() < EPS, "60 wide stock and 15 a side");
+    c.cut = Some(solidcraft_cam_model::JawCut { into: 5.0, clearance: 0.0, to: None });
+    assert!((opening(&c) - 80.0).abs() < EPS, "5 further in on each side");
+}
