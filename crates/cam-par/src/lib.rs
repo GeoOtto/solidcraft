@@ -394,6 +394,8 @@ mod tests {
 
     #[test]
     fn a_polled_map_gives_the_same_answer_and_its_poll_is_heard_while_an_item_runs() {
+        // Held to one thread, the calling thread runs the long item itself and polls nothing.
+        let _alone = HOLDING.lock().unwrap();
         let one = with_threads(1, || map(300, |i| i * 3));
         for t in [1, 2, 5] {
             let mut polls = 0;
