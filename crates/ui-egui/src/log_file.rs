@@ -2,7 +2,9 @@
 //! warnings, one line each, in `<data folder>/logs/solidcraft.log`. Each start moves the last
 //! run's log to `solidcraft.previous.log`, and that one's to `solidcraft.previous.2.log`, keeping
 //! [`KEEP`] earlier runs within [`MAX_KEPT_BYTES`]: a report sent after a crash still has the lines
-//! of the run that crashed, even after a few more starts that failed too. A problem report attaches
+//! of the run that crashed, even after a few more starts that failed too. A log older than those is
+//! not thrown away: it goes to `logs/days/<day>/<start>-<process>.log` ([`DAYS`]), kept for
+//! [`KEEP_DAYS`] days within [`MAX_DAYS_BYTES`]. A problem report attaches
 //! the end of the log ([`tail`]); a crash report's, the end of the crashed run's own ([`run_tail_in`]),
 //! which each log names on its first line ([`run_header`]).
 //!
@@ -25,6 +27,13 @@ pub const PREVIOUS: &str = "solidcraft.previous.log";
 pub const KEEP: usize = 5;
 /// Bytes the logs older than [`PREVIOUS`] may take together: the oldest go first.
 pub const MAX_KEPT_BYTES: u64 = 8 << 20;
+/// Where the logs past those go, a folder a day (UTC) and a file a run, named by when it started
+/// and its process. A window still open keeps writing to its own log there: only its name moved.
+pub const DAYS: &str = "days";
+/// Days of logs kept in [`DAYS`].
+pub const KEEP_DAYS: usize = 30;
+/// Bytes the logs in [`DAYS`] may take together: the oldest go first.
+pub const MAX_DAYS_BYTES: u64 = 64 << 20;
 /// The first line of each run's log says which run it is ([`run_header`]).
 const RUN_HEADER: &str = "SolidCraft log of process ";
 /// A log stops growing at this size; the line that reaches it says so.
@@ -94,16 +103,68 @@ pub fn previous_name(n: usize) -> String {
     if n <= 1 { PREVIOUS.to_string() } else { format!("solidcraft.previous.{n}.log") }
 }
 
-/// Move each earlier run's log one place older (the oldest of [`KEEP`] goes), this run's last
-/// one to [`PREVIOUS`], then drop the oldest until those older than [`PREVIOUS`] fit in
-/// [`MAX_KEPT_BYTES`]. Another window's process may still hold [`FILE`] (Windows then refuses the
+/// The process and start a log's first line names ([`run_header`]).
+fn run_of(path: &Path) -> Option<(u32, String)> {
+    let mut head = String::new();
+    File::open(path).ok()?.take(200).read_to_string(&mut head).ok()?;
+    let (pid, start) = head.lines().next()?.strip_prefix(RUN_HEADER)?.split_once(", started ")?;
+    parse_utc(start)?;
+    Some((pid.parse().ok()?, start.trim().to_string()))
+}
+
+/// Put the log `name` in `dir` by in [`DAYS`]. One that doesn't say which run it is, or can't be
+/// moved, is removed.
+fn put_by(dir: &Path, name: &str) {
+    let from = dir.join(name);
+    if !from.is_file() {
+        return;
+    }
+    let moved = run_of(&from).is_some_and(|(pid, start)| {
+        let Some((day, time)) = start.split_once('T') else { return false };
+        let folder = dir.join(DAYS).join(day);
+        fs::create_dir_all(&folder).is_ok() && fs::rename(&from, folder.join(format!("{}-{pid}.log", time.replace(':', "")))).is_ok()
+    });
+    if !moved {
+        let _ = fs::remove_file(from);
+    }
+}
+
+/// The logs in [`DAYS`], newest first.
+fn put_by_logs(dir: &Path) -> Vec<PathBuf> {
+    let inside = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let mut all: Vec<PathBuf> = inside(&dir.join(DAYS)).iter().flat_map(|day| inside(day)).filter(|p| p.is_file()).collect();
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    all
+}
+
+/// Drop the oldest logs in [`DAYS`] past [`KEEP_DAYS`] days with a log or [`MAX_DAYS_BYTES`].
+fn trim_days(dir: &Path) {
+    let (mut days, mut last, mut total) = (0, None, 0);
+    for file in put_by_logs(dir) {
+        let day = file.parent().map(Path::to_path_buf);
+        if day != last {
+            days += 1;
+            last.clone_from(&day);
+        }
+        total += fs::metadata(&file).map_or(0, |m| m.len());
+        if days > KEEP_DAYS || total > MAX_DAYS_BYTES {
+            let _ = fs::remove_file(&file);
+            // Refused while the day still has a log.
+            let _ = day.map(fs::remove_dir);
+        }
+    }
+}
+
+/// Move each earlier run's log one place older (the oldest of [`KEEP`] goes to [`DAYS`]), this
+/// run's last one to [`PREVIOUS`], then the oldest to [`DAYS`] until those older than [`PREVIOUS`]
+/// fit in [`MAX_KEPT_BYTES`]. Another window's process may still hold [`FILE`] (Windows then refuses the
 /// move): this run then adds to the same file, and the others stay as they are.
 pub fn rotate(dir: &Path) {
     let path = dir.join(FILE);
     if !path.is_file() {
         return;
     }
-    let _ = fs::remove_file(dir.join(previous_name(KEEP)));
+    put_by(dir, &previous_name(KEEP));
     for n in (1..KEEP).rev() {
         let from = dir.join(previous_name(n));
         if from.is_file() {
@@ -126,9 +187,10 @@ pub fn rotate(dir: &Path) {
         let Ok(meta) = fs::metadata(&file) else { continue };
         total += meta.len();
         if total > MAX_KEPT_BYTES {
-            let _ = fs::remove_file(file);
+            put_by(dir, &previous_name(n));
         }
     }
+    trim_days(dir);
 }
 
 /// The line each run's log starts with: its process and when it started, which a crash report
@@ -206,15 +268,17 @@ pub fn tail_in(dir: &Path, max_lines: usize, max_bytes: u64) -> Vec<String> {
 
 /// The last `max_lines` lines, at most `max_bytes`, that the run of process `pid` started at
 /// `start` (a crash report's `run`) wrote, from whichever of the kept logs holds them: this run's
-/// or one of the [`KEEP`] before. The run is found by its [`run_header`]; one started within a
+/// one of the [`KEEP`] before or one in [`DAYS`]. The run is found by its [`run_header`]; one started within a
 /// few minutes of `start` counts (the log starts a moment before the crash journal). None when no
 /// kept log has it.
 pub fn run_tail_in(dir: &Path, pid: u32, start: &str, max_lines: usize, max_bytes: u64) -> Option<Vec<String>> {
     let want = parse_utc(start)?;
     let head = format!("{RUN_HEADER}{pid}, started ");
-    let files = std::iter::once(FILE.to_string()).chain((1..=KEEP).map(previous_name));
+    let own = format!("-{pid}.log");
+    let put_by = put_by_logs(dir).into_iter().filter(|p| p.to_string_lossy().ends_with(&own));
+    let files = std::iter::once(FILE.to_string()).chain((1..=KEEP).map(previous_name)).map(|n| dir.join(n)).chain(put_by);
     for name in files {
-        let Ok(f) = File::open(dir.join(&name)) else { continue };
+        let Ok(f) = File::open(&name) else { continue };
         let mut text = String::new();
         if f.take(MAX_BYTES + (64 << 10)).read_to_string(&mut text).is_err() {
             continue;

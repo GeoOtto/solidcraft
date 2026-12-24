@@ -4396,6 +4396,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A run's log is still there after more starts than `KEEP` (George, 2026-12-23: his own run's log
+    /// was gone after a few timing starts), by day and start, and a report still finds it. The
+    /// oldest go past `KEEP_DAYS` days or `MAX_DAYS_BYTES`.
+    #[test]
+    fn ticket_report_logs_past_the_last_few_runs_are_kept_by_day() {
+        use crate::log_file::{DAYS, FILE, KEEP, KEEP_DAYS, MAX_DAYS_BYTES, rotate, run_header, run_tail_in};
+        let dir = temp_dir("log-days");
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = |run: usize| format!("2026-{:02}-{:02}T10:00:0{}Z", 1 + run / 40, 1 + (run % 40) / 2, run % 2);
+        let write = |run: usize, more: &str| {
+            rotate(&dir);
+            std::fs::write(dir.join(FILE), format!("{}\nline of run {run}\n{more}", run_header(100 + run as u32, &start(run)))).unwrap();
+        };
+        let count = || std::fs::read_dir(dir.join(DAYS)).unwrap().count();
+        for run in 0..KEEP + 3 {
+            write(run, "");
+        }
+        assert!(dir.join(DAYS).join("2026-01-01").join("100000Z-100.log").is_file());
+        for run in 0..KEEP + 3 {
+            assert_eq!(run_tail_in(&dir, 100 + run as u32, &start(run), 9, 1 << 20).unwrap(), [format!("line of run {run}")]);
+        }
+        // Two runs a day: only the last days stay.
+        for run in KEEP + 3..2 * KEEP_DAYS + 16 {
+            write(run, "");
+        }
+        assert_eq!(count(), KEEP_DAYS);
+        assert_eq!(run_tail_in(&dir, 100, &start(0), 9, 1 << 20), None, "the oldest day went");
+        // Long logs: the oldest go until the rest fit.
+        let long = "x".repeat(4 << 20);
+        for run in 2 * KEEP_DAYS + 16..2 * KEEP_DAYS + 40 {
+            write(run, &long);
+        }
+        let bytes = |p: &std::path::Path| std::fs::read_dir(p).unwrap().flatten().map(|e| e.metadata().unwrap().len()).sum::<u64>();
+        let total: u64 = std::fs::read_dir(dir.join(DAYS)).unwrap().flatten().map(|d| bytes(&d.path())).sum();
+        assert!(total <= MAX_DAYS_BYTES && total > MAX_DAYS_BYTES / 2, "{total} bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A crash report's log is the crashed run's own, found by the run it names, even after more
     /// starts: not this run's, nor the run before's.
     #[test]
