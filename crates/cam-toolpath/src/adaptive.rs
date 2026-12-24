@@ -3339,14 +3339,34 @@ fn floor_reach(r: f64, corner: f64) -> f64 {
     r - corner + (corner * corner - rise * rise).max(0.0).sqrt()
 }
 
+/// Half the gap between two passes, as a fraction of the load. A hair over half: at half exactly
+/// the two sides of an ordinary gap just touch.
+const HALF_LOAD: f64 = 0.52;
+
+/// Takes off the peak a ball or a nearly round bull nose leaves in the middle of the ring it came
+/// down on (.67 mm for a 10 mm ball on a 5 mm ring): rings further in, twice `reach` apart, until
+/// the middle is within `reach` (mm) of one. Nothing for a tool whose end covers the middle.
+fn over_the_middle(path: &mut Path, piece: &Piece, z: f64, reach: f64, feeds: &Feeds) {
+    let mut ring = piece.helix;
+    while ring > reach {
+        ring = (ring - 2.0 * reach).max(0.0);
+        if ring <= TOL {
+            path.line(v3(piece.centre, z), feeds.cutting);
+            return;
+        }
+        path.line(v3(piece.centre + Vec2::new(ring, 0.0), z), feeds.cutting);
+        let round = Seg2::Arc { center: piece.centre, radius: ring, start: 0.0, sweep: -std::f64::consts::TAU };
+        path.segs_at_slowed(&split_full_circles(vec![round]), z, &[]);
+    }
+}
+
 /// A point of `p`'s closed-in floor ([`Piece::closed_in`]) where a tool of radius `r` with the corner
 /// radius `corner` leaves a ridge higher than those between two passes at the load `ae` (the floor
 /// ridge note tells those): farther than half the load, and than [`floor_reach`], from where its
 /// centre went, over the last front or along the finish ring. What the kernel can't measure is named.
 fn ridge_left<K: Regions>(kernel: &K, p: &Piece, r: f64, corner: f64, ae: f64, stop: Stop) -> Result<Option<Vec2>, ToolpathError> {
     let Some(last) = p.fronts.get(p.closed_by).filter(|_| corner > 0.0 && !p.closed_in.is_empty()) else { return Ok(None) };
-    // A hair over half: at half exactly the two sides of an ordinary gap just touch.
-    let reach = floor_reach(r, corner).max(0.52 * ae);
+    let reach = floor_reach(r, corner).max(HALF_LOAD * ae);
     let cut = |from: &[Region2], by: &[Region2], op| kernel.region_boolean(from, by, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
     for spot in &p.closed_in {
         let one = std::slice::from_ref(spot);
@@ -4704,6 +4724,7 @@ fn cut_worked<K: Regions>(
             }
             if piece.seed.is_none() {
                 descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
+                over_the_middle(&mut path, piece, z, floor_reach(cutter.radius, cutter.corner).max(HALF_LOAD * ae), feeds);
             }
             // Where the last chain ended at this level, and its direction there.
             let air: &[Region2] = piece.seed.as_deref().unwrap_or(&[]);

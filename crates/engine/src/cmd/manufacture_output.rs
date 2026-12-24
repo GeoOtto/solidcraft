@@ -858,7 +858,7 @@ fn finding_holds_of(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)], units:
                     length_in(*flutes, units)
                 ),
                 FindingKind::StockNotRoughed { depth, length } => {
-                    format!("{op}: cuts stock no roughing operation took, {} deep, over {} of cut: rough there first", length_in(*depth, units), length_in(*length, units))
+                    format!("{op}: cuts stock no roughing took, {} deep, over {} of cut: rough there first", length_in(*depth, units), length_in(*length, units))
                 }
                 FindingKind::StraightIntoStock { depth } => {
                     format!("{op}: comes straight down into stock, {} deep: drill there first, don't run it as it is", length_in(*depth, units))
