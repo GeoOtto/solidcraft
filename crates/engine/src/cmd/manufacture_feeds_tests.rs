@@ -482,7 +482,7 @@ fn a_setup_changed_with_the_folder_away_keeps_the_shops_numbers_for_the_same_mat
         run(
             &mut s,
             "cam.setup.update",
-            json!({"setup": setup.clone(), "machine": "umc-750", "feeds_folder": folder.clone(), "feeds_folder_away": said}),
+            json!({"setup": setup.clone(), "machine": "haas-umc-750", "feeds_folder": folder.clone(), "feeds_folder_away": said}),
         );
         assert_eq!(op(&mut s, &id), shops, "another machine, said: {said}");
         let r = run(
