@@ -18,7 +18,7 @@ use solidcraft_math::{Loop2Geom, Seg2Geom};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::adaptive::{Area, Entry, FrontStyle, Kept, clear_level_kept};
+use crate::adaptive::{Area, Cleared, Entry, FrontStyle, Kept, clear_level_kept};
 use crate::fixtures::{FIXTURE_SECTION_TOL, Fixtures, avoid_of};
 use crate::link::TOL_LINK;
 use crate::offset::offset_regions;
@@ -425,6 +425,16 @@ pub fn rough_outside<K: Regions + Sync>(
     };
     let corner = stack.pieces.iter().filter(|p| p.part == solidcraft_cam_surface::Part::Flutes).map(|p| p.radius - p.flat).fold(0.0, f64::max);
     crate::landing::land_fast(&mut got.moves, cutter.radius, corner, feeds.plunge, crate::adaptive::link_feed(feeds.cutting), stop)?;
+    // Entered by a ramp or a helix, the tool never comes straight down into stock on purpose.
+    if s.ramp_angle.is_some() {
+        let known = remaining.or(outside.map(|o| o.stock));
+        let top = known.and_then(Remaining::top).unwrap_or(s.top);
+        let standing = |z: f64| known.and_then(|r| section_of(r, z.min(top), top, s.tolerance).ok());
+        let skin = known.map_or(0.0, Remaining::floor_skin);
+        if let Some(hit) = crate::landing::into_stock(&got.moves, cutter.radius, top, skin, &standing, stop)? {
+            got.findings.insert(0, Finding { at: hit.at, kind: FindingKind::StraightIntoStock { depth: hit.depth } });
+        }
+    }
     // One warning per toolpath, not one a level.
     let mut seen = std::collections::BTreeSet::new();
     got.findings.retain(|f| match &f.kind {
@@ -901,7 +911,11 @@ impl Outlines {
 /// Which of `pieces` holds `region`, known to lie whole in one of them: the one with a point of its
 /// edge in it, or nearest it (the edges can be shared, and joined a rounding apart).
 fn piece_with(pieces: &[Region2], region: &Region2) -> Option<usize> {
-    let p = region.outer.segs.first()?.mid();
+    piece_at(pieces, region.outer.segs.first()?.mid())
+}
+
+/// Which of `pieces` holds `p`, or is nearest it.
+pub(crate) fn piece_at(pieces: &[Region2], p: solidcraft_math::Vec2) -> Option<usize> {
     let off = |piece: &Region2| {
         let inside = piece.outer.contains(p) && !piece.holes.iter().any(|h| h.contains(p));
         if inside { 0.0 } else { piece.loops().flat_map(|l| &l.segs).map(|s| s.distance_to(p)).fold(f64::INFINITY, f64::min) }
@@ -1341,7 +1355,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 air.as_deref(),
                 kept,
             ) {
-                Ok((moves, findings)) => {
+                Ok(Cleared { moves, findings, uncut }) => {
                     sums.lap(&mut t, "clearing (2D adaptive)");
                     // Every move of the level is proved before it is kept (George: avoided faces
                     // are never touched). A level that fails is tried again with the coarser
@@ -1361,7 +1375,11 @@ impl<K: Regions + Sync> Job<'_, K> {
                     out.findings.extend(findings);
                     out.cut = true;
                     out.done = true;
-                    out.area = Some(full);
+                    // Where stock is left standing here (a pocket too small to get into), the
+                    // step-up levels above may not come down as into cut floor: a 3/8 cutter went
+                    // straight down .107 into the solid block over one (George's part 9,
+                    // 2026-12-24). Refused, none of the level counts as cut.
+                    out.area = if uncut.is_empty() { Some(full) } else { crate::remaining::combine(kernel, &full, &uncut, BoolOp::Cut).ok() };
                     break;
                 }
                 Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled.into()),
