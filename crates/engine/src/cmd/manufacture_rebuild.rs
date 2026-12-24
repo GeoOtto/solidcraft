@@ -11,7 +11,9 @@
 use cad_geom::det::DetMath;
 use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind};
+use solidcraft_doc::manufacture::model::{
+    DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind,
+};
 use solidcraft_kernel::{FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_kernel_api::{Region2, Seg2, Vec2, Vec3};
@@ -139,9 +141,8 @@ fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<
             let Some(curve) = b.body.edge_curve(e) else { continue };
             let [t0, t1] = curve.interval();
             let n = CURVE_SAMPLES - 1;
-            let lies = (0..=n).all(|i| {
-                curve.point(t0 + (t1 - t0) * i as f64 / n as f64).is_some_and(|q| picks.iter().any(|c| distance(of(q), c) <= MATCH_TOL))
-            });
+            let lies = (0..=n)
+                .all(|i| curve.point(t0 + (t1 - t0) * i as f64 / n as f64).is_some_and(|q| picks.iter().any(|c| distance(of(q), c) <= MATCH_TOL)));
             if lies {
                 on.push(e);
                 if let Some(n) = names.get(e) {
@@ -279,9 +280,21 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
 /// that loop in the plane square to the tool axis; it is then inside or outside that loop. Each
 /// loop needs at least [`SIDE_MIN_POINTS`] such points, spread over at least half its length, all
 /// on one side, and every loop the same side. Otherwise `Err` says why.
-fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: &[String], moves: &[Move], offset: f64) -> Result<Side, &'static str> {
+fn side_from_moves(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    edges: &[String],
+    moves: &[Move],
+    offset: f64,
+) -> Result<Side, &'static str> {
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
-    let (regions, _, _) = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges).map_err(|_| "its picked edges don't close into level loops")?;
+    let regions: Vec<_> = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges)
+        .map_err(|_| "its picked edges don't close into level loops")?
+        .loops
+        .into_iter()
+        .map(|(r, _, _)| r)
+        .collect();
     let mut loops = Vec::new();
     for region in regions {
         let length = region.outer.segs.iter().map(seg_length).sum::<Option<f64>>().ok_or("its loops hold curves this check can't measure yet")?;
@@ -375,9 +388,9 @@ fn match_hole(st: &ModelState, bodies: &[String], h: &PickHole) -> Option<(Strin
                 continue;
             }
             let mid = sub(h.at, mul(h.axis, h.depth / 2.0));
-            let on_wall = [side, mul(side, -1.0), other, mul(other, -1.0)].into_iter().any(|u| {
-                b.body.faces_within(vec3(add(mid, mul(u, radius))), MATCH_TOL).is_ok_and(|on| on.iter().any(|(g, _)| *g == f))
-            });
+            let on_wall = [side, mul(side, -1.0), other, mul(other, -1.0)]
+                .into_iter()
+                .any(|u| b.body.faces_within(vec3(add(mid, mul(u, radius))), MATCH_TOL).is_ok_and(|on| on.iter().any(|(g, _)| *g == f)));
             if on_wall {
                 return names.get(f).map(|n| (format_geometry_ref(name, n), radius));
             }
@@ -567,7 +580,9 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
     }
     let kind = match &original.kind {
         OperationKind::ThreeAxis(_) => OperationKind::ThreeAxis(strategy),
-        OperationKind::Positional { origin, x_axis, z_axis, .. } => OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy },
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => {
+            OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy }
+        }
         OperationKind::MultiAxis(_) => return Err("a multi-axis operation is not rebuilt yet".into()),
     };
     Ok(Rebuilt { kind, gaps })
