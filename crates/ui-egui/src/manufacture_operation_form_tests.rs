@@ -2451,6 +2451,61 @@ fn speeds_and_feeds_show_rounded_and_save_exact() {
     assert_eq!(params["spindle_rpm"].as_f64(), Some(3819.718634));
 }
 
+/// Two feeds rounded to the same text each keep their own value, in one form and across forms. A
+/// new 3D Adaptive's feed went back to the rounded one once another tool's looked the same, and
+/// Save made its toolpath again (Bill's screen check, 2026-12-23).
+#[test]
+fn a_feed_that_looks_like_another_keeps_its_own_value() {
+    let (mut app, setup) = job();
+    run(&mut app, "document.units", json!({"units": "in"}));
+    let tool = |id: &str, number: u32, rpm: f64, cutting: f64, plunge: f64| {
+        let mut t = end_mill();
+        (t["id"], t["number"]) = (json!(id), json!(number));
+        let preset = &mut t["presets"][0];
+        (preset["spindle_rpm"], preset["cutting_feed"], preset["plunge_feed"]) = (json!(rpm), json!(cutting * 25.4), json!(plunge * 25.4));
+        t
+    };
+    let tools = [tool("one", 4, 3819.718634, 3.4377, 3.3511), tool("two", 5, 3820.2, 3.4211, 3.44)];
+    run(&mut app, "cam.tools.add", json!({"tools": tools.clone()}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let forms = tools.map(|t| {
+        let tool: Tool = serde_json::from_value(t).unwrap();
+        let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Face);
+        form.take_tool(doc, &tool);
+        (form, tool.presets[0].clone())
+    });
+    for (form, preset) in &forms {
+        assert_eq!([&form.spindle_rpm, &form.cutting_feed, &form.plunge_feed], ["3820", "3.4", "3.4"]);
+        let (_, params) = form.command(doc).unwrap();
+        let got = |k: &str| params[k].as_f64().unwrap();
+        assert_eq!([got("spindle_rpm"), got("cutting_feed"), got("plunge_feed")], [preset.spindle_rpm, preset.cutting_feed, preset.plunge_feed]);
+    }
+}
+
+/// A free-form wall that isn't round says so, not only that a hole is wanted.
+#[test]
+fn a_wall_that_is_not_round_says_so_when_it_is_picked_as_a_hole() {
+    let (mut app, setup) = job();
+    run(&mut app, "sketch.create", json!({"plane": "XY"}));
+    let half = [[1.0, 0.0], [1.0, 0.6], [0.5, 1.2], [-0.5, 1.2], [-1.0, 0.6], [-1.0, 0.0]];
+    for turn in [1.0, -1.0] {
+        let points = half.map(|[a, b]| [8.0 + 4.0 * a * turn, 8.0 + 4.0 * b * turn]);
+        run(&mut app, "sketch.spline.control_point", json!({"points": points}));
+    }
+    run(&mut app, "sketch.finish", json!({}));
+    run(&mut app, "solid.extrude", json!({"distance": 20.0, "operation": "cut"}));
+    let p = program(&mut app);
+    let wall = faces(&app).iter().position(|(_, s)| s.is_none()).expect("a free-form wall");
+    for choice in [StrategyChoice::Drill, StrategyChoice::Bore] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": wall, "point": [0.0, 0.0, 0.0]}]}));
+        live_pick(&mut app, &mut form, false);
+        assert!(form.geometry.is_empty(), "{:?}", form.geometry);
+        assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_why_hole_not_round")));
+    }
+}
+
 #[test]
 fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
     let (mut app, setup) = job();
@@ -3116,6 +3171,21 @@ fn one_click_on_an_open_slot_edge_takes_its_chain_and_a_second_click_takes_it_ou
     assert!(form.contour_open_chain, "one edge alone ticks it");
     let (_, params) = form.command(&app.session.doc).unwrap();
     assert_eq!(params["kind"]["open_chain"], true, "{params}");
+    // A hole's rim is one edge and a whole loop: still cut round (Bill's screen check, 2026-12-23).
+    form.geometry.clear();
+    click_edge(&mut app, |q: &Vec3| ((q.x - 20.0).hypot(q.y - 15.0) - 4.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    refresh_shown(&app, &mut form);
+    assert!(form.shown.rows.iter().all(|r| r.kind == super::RowKind::Ring) && form.geometry.len() == 1, "{:?}", form.geometry);
+    assert!(!form.contour_open_chain, "a rim leaves it off");
+    // The 10 mm tool doesn't go in the 8 mm hole, and the form says so, ticked by hand too.
+    form.side = 1;
+    for open in [false, true] {
+        set_open_chain(&mut form, open);
+        refresh_tool_fit(&app, None, &mut form);
+        let lines = tool_fit_lines(&app.session.doc, &form);
+        assert!(lines.iter().any(|(_, tone)| *tone == crate::ui_kit::StatusTone::Warning), "open chain {open}: {lines:?}");
+    }
     // Set by hand, the picks no longer move it.
     form.open_chain_set = true;
     form.contour_open_chain = true;
@@ -3784,6 +3854,58 @@ fn every_box_keeps_the_cursor_while_the_toolpath_is_made() {
         }
         assert!(!boxes.is_empty(), "{kind:?} has boxes to type in");
     }
+}
+
+/// George's rule: every control explains itself on hover. On 2026-12-23 no box of any toolpath form
+/// did, on its label, its picture or the box, with More open or closed.
+#[test]
+fn every_row_of_every_toolpath_form_explains_itself_on_hover() {
+    use crate::manufacture_window::{Form, form_content, open};
+    let (mut app, setup) = job();
+    open(&mut app);
+    let p = program(&mut app);
+    let mut silent = Vec::new();
+    for kind in StrategyChoice::ALL {
+        let form = OperationForm::new(&app.session.doc, &p, &setup, *kind).seeded(&app.session.doc, &p, Some(ShopDefaults::default()));
+        app.manufacture.as_mut().unwrap().form = Some(Form::Operation(Box::new(form)));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let mut time = 0.0;
+        let mut frame = |app: &mut SolveApp, events: Vec<egui::Event>| {
+            time += 0.5;
+            solidcraft_ui_registry::clear_handles();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), focused: true, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| form_content(app, ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        frame(&mut app, vec![]);
+        let nodes = frame(&mut app, vec![]);
+        let more = nodes.iter().find(|(_, n)| n.label() == Some(tr!("ui.cam_op_more"))).and_then(|(_, n)| n.bounds()).expect("More");
+        let pos = egui::pos2(((more.x0 + more.x1) / 2.0) as f32, ((more.y0 + more.y1) / 2.0) as f32);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(&mut app, vec![button(false), egui::Event::PointerGone]);
+        (0..4).for_each(|_| drop(frame(&mut app, vec![])));
+        let mut places = Vec::new();
+        for part in ["dialog:label:", "dialog:control:", "dialog:widget:"] {
+            places.extend(solidcraft_ui_registry::rects(part).into_iter().filter(|(_, r)| r.is_positive()));
+        }
+        assert!(places.len() > 10, "{kind:?} has rows");
+        for (name, rect) in places {
+            frame(&mut app, vec![egui::Event::PointerGone]);
+            frame(&mut app, vec![egui::Event::PointerMoved(rect.center())]);
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            let shows = ctx.memory(|m| m.layer_ids().any(|l| l.order == egui::Order::Tooltip && m.areas().visible_last_frame(&l)));
+            if !shows {
+                silent.push(format!("{kind:?}: {name}"));
+            }
+        }
+    }
+    assert!(silent.is_empty(), "nothing on hover:\n{}", silent.join("\n"));
 }
 
 /// The wheel turned far enough to reach any form's end.
