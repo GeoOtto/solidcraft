@@ -68,6 +68,9 @@ const LIMIT_SLACK_MM: f64 = 1e-5;
 const MAX_CALLOUTS: usize = 5_000;
 /// The most faces of one body read.
 pub(super) const MAX_FACES: usize = 100_000;
+/// The most faces a size that may be on several places names: one more says the list was cut, so
+/// its places can't be told.
+pub(super) const MAX_NAMED_FACES: usize = 64;
 /// The most flat levels kept along one direction.
 const MAX_LEVELS: usize = 400;
 /// Two directions are one when their cosine is this close to one either way.
@@ -331,7 +334,7 @@ fn push_round(sizes: &mut Vec<Size>, what: &'static str, size: f64, face: FaceRe
     }
     match sizes.iter_mut().find(|s| s.what == what && (s.size - size).abs() <= SAME_MM) {
         Some(s) => {
-            if s.faces.len() < 64 {
+            if s.faces.len() <= MAX_NAMED_FACES {
                 s.faces.push(face);
             }
         }
@@ -423,7 +426,7 @@ fn push_chamfer(sizes: &mut Vec<Size>, chamfer: &Chamfer, again: bool, face: &Fa
         }
         match sizes.iter_mut().find(|s| s.what == "chamfer" && s.degrees.is_some_and(|d| like((s.size, d)))) {
             Some(s) => {
-                if s.faces.len() < 64 {
+                if s.faces.len() <= MAX_NAMED_FACES {
                     s.faces.push(face.clone());
                 }
                 if !again {
@@ -838,15 +841,26 @@ fn major_mm(thread: &str) -> Option<f64> {
 
 /// The unit one callout is in: the print's, unless its own words name the other ("Ø5.0 MM").
 pub(crate) fn callout_scale(c: &crate::schema::print_match::CalloutIn, print_scale: f64) -> f64 {
-    let words: Vec<String> = c
-        .lines
+    said_scale(&c.lines, c.bracketed.is_some(), print_scale)
+}
+
+/// Half the last place a value with no tolerance is written to, in its own unit: 1.050 is read as
+/// anything that rounds to it.
+pub(super) fn as_written(places: Option<i32>, angle: bool) -> f64 {
+    0.5 * cad_geom::det::powi(10.0, -places.unwrap_or(if angle { 0 } else { 3 }))
+}
+
+/// The scale of the unit a callout's words name, else the print's; one with the other unit in
+/// brackets is in the print's.
+pub(super) fn said_scale(lines: &[String], bracketed: bool, print_scale: f64) -> f64 {
+    let words: Vec<String> = lines
         .iter()
         .flat_map(|l| l.split_whitespace())
         .map(|w| w.trim_matches(|ch: char| !ch.is_ascii_alphanumeric()).to_ascii_uppercase())
         .collect();
-    if c.bracketed.is_none() && words.iter().any(|w| w == "MM") {
+    if !bracketed && words.iter().any(|w| w == "MM") {
         1.0
-    } else if c.bracketed.is_none() && words.iter().any(|w| w == "IN" || w == "INCH") {
+    } else if !bracketed && words.iter().any(|w| w == "IN" || w == "INCH") {
         MM_PER_INCH
     } else {
         print_scale
@@ -974,7 +988,7 @@ fn match_one(
                     match default {
                         Some(t) => ([-t * k, t * k], "title_block"),
                         None => {
-                            let half = 0.5 * cad_geom::det::powi(10.0, -i32::from(c.places.unwrap_or(if angle { 0 } else { 3 }))) * k;
+                            let half = as_written(c.places.map(i32::from), angle) * k;
                             ([-half, half], "as_written")
                         }
                     }
@@ -1018,7 +1032,7 @@ fn match_one(
             within,
             count: s.count,
             // One that may be on several places names them all: each gets its sub-number.
-            faces: s.faces.iter().take(if matches!(s.what, "chamfer" | "radius" | "diameter") { 64 } else { 8 }).cloned().collect(),
+            faces: s.faces.iter().take(if matches!(s.what, "chamfer" | "radius" | "diameter") { MAX_NAMED_FACES + 1 } else { 8 }).cloned().collect(),
             at: s.at.clone(),
             degrees: s.degrees,
         };

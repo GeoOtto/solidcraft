@@ -35,11 +35,15 @@ const SHOW_ZOOM: f32 = 8.0;
 const SHOW_SHARE: f32 = 0.22;
 /// How tall it shows that callout, points.
 const SHOW_TEXT: f32 = 20.0;
+/// The room a letter takes on a print, line spacing included, as a share of its height squared.
+const LETTER_ROOM: f32 = 0.75;
 /// The least the page's part of the window drags down to, points.
 const LEAST_PAGE: egui::Vec2 = egui::vec2(320.0, 200.0);
 /// The corner grip's side and how far from the edge a drag still takes it, points.
 const GRIP: f32 = 18.0;
 const EDGE: f32 = 6.0;
+/// Screens whose sides differ by less than about this share the window's kept place, points.
+const SCREEN_STEP: f32 = 160.0;
 /// A tag's radius on screen, points.
 const TAG_RADIUS: f32 = 8.0;
 /// Room between a tag and its callout, points.
@@ -110,7 +114,7 @@ impl Look {
 
     /// The page's size on screen with the whole of it showing in `view`.
     fn fitted(view: egui::Vec2, page: egui::Vec2) -> egui::Vec2 {
-        page * (view.x / page.x.max(1.0)).min(view.y / page.y.max(1.0))
+        page * (view / page.max(egui::Vec2::splat(1.0))).min_elem()
     }
 
     /// Where the page lies on screen.
@@ -139,12 +143,16 @@ impl Look {
         Look { zoom, middle: under + (view.center() - at) / size.max(egui::Vec2::splat(1.0)) }.held(view.size(), page)
     }
 
-    /// Moved to the callout in `area`, and in far enough to read it; never out.
-    fn showing(self, area: [f32; 4], view: egui::Vec2, page: egui::Vec2) -> Look {
+    /// Moved to the callout in `area`, of `letters` characters, and in far enough to read it; never
+    /// out.
+    fn showing(self, area: [f32; 4], letters: usize, view: egui::Vec2, page: egui::Vec2) -> Look {
         let fitted = Self::fitted(view, page);
         let (wide, tall) = ((area[2] - area[0]) * fitted.x, (area[3] - area[1]) * fitted.y);
         // As large as reads easily, with what it is a size of still in sight around it.
-        let read = SHOW_TEXT / wide.min(tall).max(1.0);
+        // The text's height is the box's short side for one line; with several, what that many
+        // letters leave each other in the box.
+        let high = wide.min(tall).min((wide * tall / (LETTER_ROOM * letters.max(1) as f32)).sqrt());
+        let read = SHOW_TEXT / high.max(1.0);
         let zoom = read.min(SHOW_SHARE * view.x / wide.max(tall).max(1.0)).clamp(1.0, SHOW_ZOOM).max(self.zoom);
         Look { zoom, middle: egui::vec2(0.5 * (area[0] + area[2]), 0.5 * (area[1] + area[3])) }.held(view, page)
     }
@@ -286,14 +294,18 @@ pub(crate) fn show(app: &SolveApp, ctx: &egui::Context, prints: &[Value], lit: O
     } else {
         // Until it is dragged, as wide as it first shows and as tall as the page then is.
         let first = VIEW_WIDTH - AROUND.x;
-        view.dragged.or(kept_size).unwrap_or(egui::vec2(first, first * shape.y / shape.x.max(1.0)))
+        view.dragged.or(kept_size).unwrap_or(shape * (first / shape.x.max(1.0)))
     };
     let page_size = page_size.min(most).max(LEAST_PAGE);
-    // Each size keeps the place it was moved to.
-    let (closed, action) = ui_kit::Window::new(egui::Id::unique(("sc_print_view", large)), "measure", title)
-        .placed(egui::Align2::LEFT_TOP, egui::pos2((room.right() - 16.0 - page_size.x - AROUND.x).max(room.left()), room.top() + 16.0))
+    let wide = (page_size + AROUND).x;
+    // Each size keeps the place it was moved to, on each size of screen: a place kept on a large
+    // monitor would put it over the list on a laptop.
+    let screen = ctx.content_rect().size() / SCREEN_STEP;
+    let screen = (screen.x.round() as u32, screen.y.round() as u32);
+    let (closed, action) = ui_kit::Window::new(egui::Id::unique(("sc_print_view", large, screen)), "measure", title)
+        .placed(egui::Align2::LEFT_TOP, egui::pos2((room.right() - 16.0 - wide).max(room.left()), room.top() + 16.0))
         .actions("", tr!("ui.close"), None)
-        .cards((page_size.x + AROUND.x) / Tokens::get().form_card_width)
+        .cards(wide / Tokens::get().form_card_width)
         .show(ctx, true, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let (label, tip) = if large {
@@ -526,9 +538,11 @@ fn page_with_tags(
     };
     let (canvas, response) = ui.allocate_exact_size(egui::vec2(size.x.min(ui.available_width()), size.y), egui::Sense::click_and_drag());
     if let Some(number) = view.follow.take()
-        && let Some(area) = rows.iter().find(|r| r["number"].as_u64() == Some(number)).and_then(|r| area_of(r))
+        && let Some(row) = rows.iter().find(|r| r["number"].as_u64() == Some(number))
+        && let Some(area) = area_of(row)
     {
-        view.look = view.look.showing(area, canvas.size(), sheet);
+        let letters = row["text"].as_str().map_or(1, |t| t.chars().count());
+        view.look = view.look.showing(area, letters, canvas.size(), sheet);
     }
     if response.double_clicked() {
         view.look = Look::WHOLE;
@@ -569,7 +583,7 @@ fn page_with_tags(
         let (mut centre, callout) = tag_place(image, area);
         // Step down past a tag already on the spot, as the tagged copy does.
         for _ in 0..8 {
-            if !placed.iter().any(|(_, c, ..)| (c.x - centre.x).abs() < 2.0 * TAG_RADIUS && (c.y - centre.y).abs() < 2.0 * TAG_RADIUS) {
+            if !placed.iter().any(|(_, c, ..)| (*c - centre).abs().max_elem() < 2.0 * TAG_RADIUS) {
                 break;
             }
             centre.y += 2.0 * TAG_RADIUS + 1.0;
@@ -577,7 +591,8 @@ fn page_with_tags(
         placed.push((number, centre, callout, tag_colour(row)));
     }
     for (number, centre, callout, colour) in &placed {
-        let on = pointer.is_some_and(|p| p.distance(*centre) <= TAG_RADIUS || callout.contains(p));
+        let on =
+            pointer.is_some_and(|p| egui::Rect::from_center_size(*centre, egui::Vec2::splat(2.0 * TAG_RADIUS)).contains(p) || callout.contains(p));
         if on {
             linked.hovered = Some((plane, *number));
             if response.clicked() {
@@ -663,4 +678,27 @@ pub(crate) fn looked() -> (egui::Rect, f32) {
 #[cfg(test)]
 pub(crate) fn error() -> Option<String> {
     VIEW.with(|v| v.borrow().as_ref().and_then(|k| k.picture.as_ref().and_then(|p| p.as_ref().err().cloned())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row opened in the list shows its callout's text at one height, however many lines it has
+    /// (Verify Vera, 2026-12-24), and a short one along the sheet or up it.
+    #[test]
+    fn an_opened_callout_is_shown_large_enough_to_read() {
+        // An 11 x 17 sheet in a large window, text 0.1 in high.
+        let (page, view) = (egui::vec2(1700.0, 1100.0), egui::vec2(1500.0, 1000.0));
+        let fitted = Look::fitted(view, page);
+        let em = 0.1 / 17.0 * fitted.x;
+        for (letters, lines, up) in [(5, 1, false), (5, 1, true), (30, 3, false), (24, 2, false)] {
+            let (along, across) = (0.6 * em * (letters / lines) as f32, em * (1.0 + 1.3 * (lines - 1) as f32));
+            let size = if up { egui::vec2(across, along) } else { egui::vec2(along, across) };
+            let (at, size) = ([0.4, 0.4], [size.x / fitted.x, size.y / fitted.y]);
+            let look = Look::WHOLE.showing([at[0], at[1], at[0] + size[0], at[1] + size[1]], letters, view, page);
+            let high = em * look.zoom;
+            assert!((0.75 * SHOW_TEXT..1.35 * SHOW_TEXT).contains(&high), "{letters} letters on {lines} lines: {high}");
+        }
+    }
 }

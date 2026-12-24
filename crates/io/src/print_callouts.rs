@@ -173,8 +173,8 @@ impl Line {
     }
 }
 
-fn join(pieces: &[Piece]) -> String {
-    let mut sorted: Vec<&Piece> = pieces.iter().collect();
+fn join<'a>(pieces: impl IntoIterator<Item = &'a Piece>) -> String {
+    let mut sorted: Vec<&Piece> = pieces.into_iter().collect();
     sorted.sort_by(|a, b| a.u0.total_cmp(&b.u0));
     let mut out = String::new();
     let mut end = f64::NEG_INFINITY;
@@ -193,7 +193,8 @@ pub fn callouts(page: &PrintPage, first: usize) -> Vec<Callout> {
     // Spans by reading direction, in whole degrees, and by the callout a scan's reader put them
     // in: a numbered group is one callout, whatever lies near it.
     let mut directions: Vec<((i64, Option<u32>), Vec<&TextSpan>)> = Vec::new();
-    for s in &page.spans {
+    let spans = apart_from_title(&page.spans);
+    for s in &spans {
         let key = (s.angle.round() as i64, s.group);
         match directions.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(s),
@@ -630,7 +631,11 @@ fn lines_of(mut singles: Vec<Line>) -> Vec<Line> {
             let s = l.size().max(size);
             // A title block's tolerance line keeps its value across the room a drawn sign leaves.
             let gap = if is_tolerance_note(&l.text()) || is_tolerance_note(&line_text) { TOLERANCE_GAP_EMS } else { LINE_GAP_EMS };
-            (l.v() - line.v()).abs() <= 0.3 * s && line.u0() - l.u1() <= gap * s && l.u0() - line.u1() <= gap * s
+            let near = (l.v() - line.v()).abs() <= 0.3 * s && line.u0() - l.u1() <= gap * s && l.u0() - line.u1() <= gap * s;
+            // A size beside a view's title is not the title's.
+            let of_title = |title: &str, other: &str| title_end(title).is_some() && holds_size(other);
+            near && (!(of_title(&l.text(), &line_text) || of_title(&line_text, &l.text()))
+                || is_view_title(&join(l.pieces.iter().chain(&line.pieces))))
         });
         match joined {
             Some(l) => {
@@ -669,44 +674,132 @@ fn no_value(text: &str) -> bool {
 const COUNT_WORDS: [&str; 8] = ["HOLES", "HOLE", "PLACES", "PLCS", "PL", "TYP", "TYPICAL", "THRU"];
 
 /// A view's title or its scale: `SECTION B-B`, `DETAIL C (2 : 1)`, `VIEW A-A SCALE 1/2`,
-/// `SCALE 1 : 1`. It names what is drawn over it: nothing in it is a size.
+/// `SCALE 1 : 1`. It names what is drawn over it: nothing in it is a size. A size printed after
+/// one (`DETAIL C SCALE 2:1 .250 THRU`) makes it none: [`apart_from_title`] reads the two apart.
 #[must_use]
 pub fn is_view_title(line: &str) -> bool {
-    let upper = line.to_uppercase().replace(['(', ')', '[', ']', ',', '='], " ");
-    let words: Vec<&str> = upper.split_whitespace().collect();
+    title_end(line).is_some_and(|end| !holds_size(line.get(end..).unwrap_or_default()))
+}
+
+/// Where a line's view title ends: its name, then its scale or its turn, word by word. None for a
+/// line that doesn't start with one.
+fn title_end(line: &str) -> Option<usize> {
+    const APART: [char; 6] = ['(', ')', '[', ']', ',', '='];
+    // Each word with where it ends.
+    let mut words: Vec<(String, usize)> = Vec::new();
+    let mut start = None;
+    for (i, c) in line.char_indices().chain([(line.len(), ' ')]) {
+        match (start, c.is_whitespace() || APART.contains(&c)) {
+            (None, false) => start = Some(i),
+            (Some(from), true) => {
+                words.push((line.get(from..i)?.to_uppercase(), i));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    let word = |k: usize| words.get(k).map(|(w, _)| w.as_str());
+    let end = |k: usize| k.checked_sub(1).and_then(|k| words.get(k)).map(|(_, end)| *end);
     let letters =
         |w: &str| (1..=2).contains(&w.len()) && w.starts_with(|c: char| c.is_ascii_alphabetic()) && w.chars().all(|c| c.is_ascii_alphanumeric());
     let twice = |w: &str| w.split_once(['-', '\u{2013}']).is_some_and(|(a, b)| a == b && letters(a));
-    let mut at = 0;
-    let named = words.first().is_some_and(|w| matches!(w.trim_end_matches('.'), "SECTION" | "SECT" | "DETAIL" | "VIEW"));
+    let named = word(0).is_some_and(|w| matches!(w.trim_end_matches('.'), "SECTION" | "SECT" | "DETAIL" | "VIEW"));
     let mut lettered = false;
-    if named {
-        at = 1;
-    }
-    match words.get(at) {
+    let mut at = usize::from(named);
+    match word(at) {
         Some(w) if twice(w.trim_end_matches(':')) => (lettered, at) = (true, at + 1),
         // "B - B".
-        Some(w) if letters(w) && matches!(words.get(at + 1), Some(&("-" | "\u{2013}"))) && words.get(at + 2) == Some(w) => {
-            (lettered, at) = (true, at + 3);
-        }
+        Some(w) if letters(w) && matches!(word(at + 1), Some("-" | "\u{2013}")) && word(at + 2) == Some(w) => (lettered, at) = (true, at + 3),
         Some(w) if named && letters(w.trim_end_matches(':')) => (lettered, at) = (true, at + 1),
         _ => {}
     }
-    let Some(next) = words.get(at) else { return lettered };
-    // "SCALE", "SCALE:" and "SCALE:2:1", then the scale itself.
-    let (scale, first) = match next.strip_prefix("SCALE") {
-        Some(rest) if rest.is_empty() || rest.starts_with([':', '.']) => (true, rest.trim_start_matches([':', '.'])),
-        _ => (false, *next),
-    };
-    let rest = std::iter::once(first).chain(words.get(at + 1..).unwrap_or_default().iter().copied()).collect::<String>();
-    let rest = rest.trim_start_matches(':');
-    let figure = |t: &str| t.parse::<f64>().is_ok_and(|v| v > 0.0);
-    let ratio = rest.split_once([':', '/']).is_some_and(|(a, b)| figure(a) && figure(b));
-    if named || lettered {
-        // Named, whatever stands after the scale ("(2 PLACES)") or the turn is the title's too.
-        return scale || ratio || (lettered && first.starts_with("ROTATED"));
+    if at >= words.len() {
+        return if lettered { end(at) } else { None };
     }
-    scale && (ratio || figure(rest.trim_end_matches('X')) || matches!(rest, "" | "FULL" | "NONE" | "NTS" | "N.T.S."))
+    let turned = lettered && word(at).is_some_and(|w| w.starts_with("ROTATED"));
+    if turned {
+        at += 1;
+        let of_turn = |w: &str| matches!(w, "CW" | "CCW" | "DEG" | "DEG." | "DEGREES") || w.trim_end_matches('\u{00B0}').parse::<u16>().is_ok() || (w.ends_with('\u{00B0}') && !w.contains('X'));
+        while word(at).is_some_and(of_turn) {
+            at += 1;
+        }
+    }
+    // "SCALE", "SCALE:" and "SCALE:2:1", then the scale itself.
+    let after = word(at).and_then(|w| w.strip_prefix("SCALE")).filter(|r| r.is_empty() || r.starts_with([':', '.']));
+    if after.is_none() && !(named || lettered) {
+        return None;
+    }
+    let figure = |t: &str| t.parse::<f64>().is_ok_and(|v| v > 0.0);
+    let ratio = |t: &str| t.trim_start_matches(':').split_once([':', '/']).is_some_and(|(a, b)| figure(a) && figure(b));
+    // The ratio may be printed as one word or as up to four (":", "1", ":", "1"): it ends with the
+    // first word that makes it whole, so a figure printed after it is not its.
+    let first = after.map_or_else(|| word(at).unwrap_or_default(), |r| r.trim_start_matches([':', '.']));
+    let mut said = first.to_owned();
+    for k in at + 1..=at + 5 {
+        if ratio(&said) {
+            return end(k);
+        }
+        let Some(next) = word(k) else { break };
+        said.push_str(next);
+    }
+    if after.is_none() {
+        return if turned { end(at) } else { None };
+    }
+    let one = |w: &str| figure(w.trim_end_matches('X')) || matches!(w, "FULL" | "NONE" | "NTS" | "N.T.S.");
+    if one(first) || (first.is_empty() && at + 1 >= words.len()) {
+        return end(at + 1);
+    }
+    if first.is_empty() && word(at + 1).is_some_and(|w| one(w.trim_start_matches(':'))) {
+        return end(at + 2);
+    }
+    // "SCALE FREE SURFACE" is a note.
+    if named || lettered { end(at + 1) } else { None }
+}
+
+/// Whether a text has a size in it: a decimal, a fraction, a diameter or \u{00B1} sign, an inch mark, or
+/// an R or M with its figure. A scale ("2:1", "(2 PLACES)", "ROTATED 90\u{00B0}") has none.
+fn holds_size(text: &str) -> bool {
+    text.split_whitespace().any(|w| {
+        let w = w.trim_matches(['(', ')', '[', ']']);
+        let chars: Vec<char> = w.chars().collect();
+        let digit = |k: usize| chars.get(k).is_some_and(char::is_ascii_digit);
+        let parted = chars.iter().enumerate().any(|(k, c)| match c {
+            '.' => digit(k + 1),
+            ',' | '/' => k > 0 && digit(k - 1) && digit(k + 1),
+            _ => false,
+        });
+        parted || w.contains(['\u{2300}', '\u{00D8}', '\u{00F8}', '\u{00B1}', '"', '\u{201D}']) || (w.starts_with(['R', 'M']) && digit(1))
+    })
+}
+
+/// A span that holds a view's title and then a size ("SCALE 1 : 1 2.000") as two, each where its
+/// words are: the size was lost with the title (Vera, 2026-12-24).
+fn apart_from_title(spans: &[TextSpan]) -> Vec<TextSpan> {
+    let mut out = Vec::with_capacity(spans.len());
+    for s in spans {
+        let cut = title_end(&s.text).filter(|end| holds_size(s.text.get(*end..).unwrap_or_default()));
+        let Some((title, size)) = cut.and_then(|end| s.text.split_at_checked(end)) else {
+            out.push(s.clone());
+            continue;
+        };
+        let size = size.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | ','));
+        let all = s.text.chars().count().max(1) as f64;
+        let ends = s.length * title.chars().count() as f64 / all;
+        let starts = s.length * (all - size.chars().count() as f64) / all;
+        let (sin, cos) = cad_geom::det::sin_cos(s.angle.to_radians());
+        let part = |text: &str, from: f64, to: f64| {
+            let mut part = TextSpan { text: text.to_owned(), at: [s.at[0] + cos * from, s.at[1] + sin * from], length: to - from, ..s.clone() };
+            for p in &mut part.corners {
+                let run = (p[0] - s.at[0]) * cos + (p[1] - s.at[1]) * sin;
+                let by = run.clamp(from, to) - run;
+                *p = [p[0] + cos * by, p[1] + sin * by];
+            }
+            part
+        };
+        out.push(part(title, 0.0, ends));
+        out.push(part(size, starts, s.length));
+    }
+    out
 }
 
 /// A line just under another continues it when it carries words.

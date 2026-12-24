@@ -302,6 +302,9 @@ pub struct PrintRowListed {
     /// by a build that didn't look for them). None for a row kept by an older build.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub looked: Option<String>,
+    /// The print shows no diameter sign on a size taken for a diameter: it may be a distance.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_sign: bool,
     /// What accepting it with a tolerance makes: a dimension on the model, else its OK'd note.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub makes_dimension: bool,
@@ -371,7 +374,22 @@ pub struct PrintCropListed {
 pub struct PrintSizeListed {
     pub what: String,
     pub model_mm: f64,
+    /// Which way a distance between two round faces was measured: `straight` between their centers,
+    /// or `x`, `y` or `z` along that model axis. None where the ways give one size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
+    /// Another way to read the same faces that is inside the print's limits too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also: Option<PrintAlsoFits>,
     pub faces: Vec<PrintFaceListed>,
+}
+
+/// Another size of the same faces inside the print's limits: a person says which the print means.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PrintAlsoFits {
+    /// `straight`, `x`, `y` or `z`, or `leg` for a chamfer's other leg.
+    pub how: String,
+    pub model_mm: f64,
 }
 
 /// A face by body name and index.
@@ -408,6 +426,12 @@ pub struct PrintMeasuredFaces {
     pub status: String,
     /// Whether accepting it makes a dimension, else its OK'd note.
     pub makes_dimension: bool,
+    /// As on a row's sizes: which way two round faces were measured, and another way inside the
+    /// print's limits too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub also: Option<PrintAlsoFits>,
 }
 
 /// One place of a callout that covers several.
