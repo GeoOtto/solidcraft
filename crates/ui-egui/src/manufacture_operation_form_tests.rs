@@ -2713,8 +2713,8 @@ fn the_button_beside_a_typed_speed_puts_the_shops_back() {
 
 /// Whether the operation just saved cuts what the form's `draft` did, to the last digit: its name and
 /// where its numbers came from don't move the tool.
-fn cuts_as(app: &SolveApp, draft: &Operation) -> bool {
-    let cut = |o: &Operation| {
+fn cuts_as(app: &SolveApp, draft: &solidcraft_engine::doc::manufacture::model::Operation) -> bool {
+    let cut = |o: &solidcraft_engine::doc::manufacture::model::Operation| {
         let mut v = serde_json::to_value(o).unwrap();
         for told in ["id", "name", "preset", "feeds_source", "feeds_filled"] {
             v.as_object_mut().unwrap().remove(told);

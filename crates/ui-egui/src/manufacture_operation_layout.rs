@@ -11,7 +11,7 @@ use solidcraft_engine::doc::manufacture::model::ToolKind;
 
 use crate::length_input;
 use crate::manufacture_cut_figure::{self as figure, Cut, CutDim, Scene};
-use crate::manufacture_operation_form::{OperationForm, SpeedBox, StrategyChoice, tip, trim_number};
+use crate::manufacture_operation_form::{OperationForm, SpeedBox, StrategyChoice, compensation_names, tip, trim_number};
 use crate::manufacture_page as page;
 pub(crate) use crate::manufacture_page::{pair, picture_choice, section, section_with_tip, watch};
 use crate::manufacture_shop_feeds::ShopField;
