@@ -115,6 +115,60 @@ impl solidcraft_cam_toolpath::fixtures::Fixtures for StopAtFixtures {
     }
 }
 
+/// George, 2026-12-24: "When I added a machine to the setup, the spindle straight up collides and
+/// doesn't even show that it's colliding. ... So the machine needs to be part of the generation as
+/// well." A short tool in a holder 3 high: with a machine picked its spindle, 9 over the tip, would
+/// come 1 into the stock at the lowest level.
+#[test]
+fn a_machine_in_the_setup_keeps_its_spindle_off_the_stock() {
+    use solidcraft_doc::manufacture::model::{Holder, HolderSegment};
+    let (mut s, setup) = boss();
+    let id = add_op(&mut s, &setup, adaptive(json!([])));
+    let segment = HolderSegment { height: 3.0, lower_diameter: 6.0, upper_diameter: 6.0 };
+    let holder = Holder { description: "stub".into(), product_id: None, segments: vec![segment] };
+    let change = |s: &mut Session, machine: Option<&str>, stick_out: f64, holder: Option<Holder>| {
+        let m = std::sync::Arc::make_mut(&mut s.doc_mut().manufacture);
+        m.setups.iter_mut().find(|x| x.id == setup).unwrap().machine = machine.map(str::to_string);
+        let tool = m.tools.iter_mut().find(|t| t.id == "T1").unwrap();
+        (tool.body_length, tool.holder) = (stick_out, holder);
+    };
+    let machine = solidcraft_cam_kinematics::vf_2ss();
+    let name = machine.id.clone();
+    let mut unread = machine.clone();
+    unread.id = "bare".into();
+    unread.models.clear();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).machines.extend([machine, unread]);
+    let make = |s: &Session| {
+        let m = &s.doc.manufacture;
+        let (si, oi) = m.find_operation(&id).unwrap();
+        let (setup, op) = (&m.setups[si], &m.setups[si].operations[oi]);
+        let st = s.world_state().unwrap();
+        let machine = machine_of(m, setup);
+        generate_3d_with(&st, &m.setups, setup, op, m.tool("T1").unwrap(), None, None, None, None, machine, Stop::NEVER).unwrap().unwrap().0
+    };
+    let lowest = |t: &Toolpath| t.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+    let red = |t: &Toolpath, says: &str| t.findings.iter().any(|f| matches!(&f.kind, FindingKind::LeftUncut { why, .. } if why.starts_with(says)));
+    change(&mut s, None, 6.0, Some(holder.clone()));
+    let none = make(&s);
+    let before = super::super::manufacture_toolpath::key_of(&s, &id);
+    assert!(lowest(&none) < 11.01 && !red(&none, "The spindle"), "{:?}", none.findings);
+    change(&mut s, Some(&name), 6.0, Some(holder.clone()));
+    let kept = make(&s);
+    assert_ne!(super::super::manufacture_toolpath::key_of(&s, &id), before, "the toolpath is out of date with a machine picked");
+    assert!(lowest(&kept) > 11.5, "the spindle goes into the stock at {}", lowest(&kept));
+    assert!(red(&kept, "The spindle would hit stock still standing"), "{:?}", kept.findings);
+    // Long enough, the same moves as with no machine, and nothing said.
+    change(&mut s, Some(&name), 60.0, Some(holder.clone()));
+    let long = make(&s);
+    assert_eq!(long.moves, none.moves);
+    assert!(!long.findings.iter().any(|f| format!("{:?}", f.kind).contains("spindle")), "{:?}", long.findings);
+    // What can't be told is said.
+    change(&mut s, Some(&name), 6.0, None);
+    assert!(red(&make(&s), "The spindle was not checked: the tool has no holder"));
+    change(&mut s, Some("bare"), 6.0, Some(holder));
+    assert!(red(&make(&s), "The spindle was not checked: the "));
+}
+
 /// A stop is never answered with a toolpath, a finished one or an empty one saying why, also where
 /// nothing looks at it after it is set (2.5D did, 2026-12-23: a boolean stopped halfway came back as
 /// "No toolpath made").
@@ -131,7 +185,7 @@ fn a_stop_in_a_3d_toolpath_is_an_error_not_a_finished_toolpath() {
         let (setup, op) = (&mfg.setups[si], &mfg.setups[si].operations[oi]);
         let make = |ask: bool| {
             let f = StopAtFixtures { ask, flag: std::sync::atomic::AtomicBool::new(false) };
-            let got = generate_3d_with(&st, &mfg.setups, setup, op, mfg.tool(&op.tool).unwrap(), None, None, Some(&f), None, Stop::on(&f.flag));
+            let got = generate_3d_with(&st, &mfg.setups, setup, op, mfg.tool(&op.tool).unwrap(), None, None, Some(&f), None, None, Stop::on(&f.flag));
             (got, f.flag.load(std::sync::atomic::Ordering::Relaxed))
         };
         let (whole, _) = make(false);

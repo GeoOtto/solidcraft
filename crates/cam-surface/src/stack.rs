@@ -38,6 +38,8 @@ pub enum Part {
     Flutes,
     Shank,
     Holder,
+    /// The spindle's nose and head, over the holder.
+    Spindle,
 }
 
 impl Piece {
@@ -174,6 +176,19 @@ impl Stack {
             Ok(bare.iter().map(|p| if p.part == Part::Flutes { p.grown(o.radial, o.axial) } else { p.grown(o.holder, o.holder) }).collect())
         };
         Ok(Stack { pieces: at(&base)?, groups: groups.iter().map(at).collect::<Result<_, _>>()? })
+    }
+
+    /// The stack with the machine's spindle over it: `rings` as heights over the tip and radii, a
+    /// square head's out to its corners, since it does not turn with the tool. `clear` is how far
+    /// the holder keeps off each group's faces, the spindle with it.
+    pub fn under_spindle(mut self, rings: &[(f64, f64)], clear: &[f64]) -> Stack {
+        let ring = |&(lift, radius): &(f64, f64)| Piece::cylinder(radius, lift, Part::Spindle);
+        self.pieces.extend(rings.iter().map(ring));
+        for (k, group) in self.groups.iter_mut().enumerate() {
+            let by = clear.get(k).copied().unwrap_or(0.0);
+            group.extend(rings.iter().map(|r| ring(r).grown(by, by)));
+        }
+        self
     }
 
     /// Every piece widened by `d` across the axis. Dropped `d` lower, this tool holds the tool

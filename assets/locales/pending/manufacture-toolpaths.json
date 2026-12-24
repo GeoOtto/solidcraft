@@ -19,7 +19,7 @@
     "ui.cam.finding.engagement_wide_along": "Cuts {wide} wide along {length}, {worst} at the worst spot, where {load} is typed. The feed is slowed there.",
     "ui.cam.finding.fixture_blocked": "{fixture} is in the way: {length} is not cut here. Move it, or make Clearance to fixtures smaller.",
     "ui.cam.finding.fixture_unchecked": "Fixture {fixture} was not checked ({reason}): this toolpath may reach it.",
-    "ui.cam.finding.holder_limited": "Up to {lift} is left here: the holder or shank would touch. Stick the tool out further.",
+    "ui.cam.finding.holder_limited": "Up to {lift} is left here: the holder, shank or spindle would touch. Stick the tool out further.",
     "ui.cam.finding.no_entry": "Not cut: no room to helix in here (it needs a {diameter} hole). Drill a start hole, or use a smaller tool.",
     "ui.cam.finding.other": "The toolpath reported a problem here.",
     "ui.cam.finding.rest_skipped": "Rest roughing: {operation} could not be made, so what it cuts is not counted. This toolpath may cut air.",

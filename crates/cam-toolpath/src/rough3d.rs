@@ -370,7 +370,8 @@ struct LevelOut {
 struct HeldOff {
     /// A place left, at the level's height.
     at: [f64; 3],
-    /// How long the tool must be below its holder to cut it (mm).
+    /// How long the tool must be below its holder to cut it (mm); for the spindle, how much longer
+    /// the tool must stick out.
     needs: f64,
     /// Which part of the tool is in the way.
     part: solidcraft_cam_surface::Part,
@@ -383,6 +384,11 @@ pub const HOLDER_STOCK_LEFT: &str =
 /// The same where the shank, wider than the cutter, meets it first: more tool below the holder does
 /// not help there.
 pub const SHANK_STOCK_LEFT: &str = "The shank, wider than the cutter, would hit stock still standing, so some stock is left from height {} down. A neck no wider than the cutter for at least {} clears that stock";
+
+/// The red line where stock is left because the machine's spindle would run into stock still
+/// standing: the height it is left from, and how much longer the tool has to stick out.
+pub const SPINDLE_STOCK_LEFT: &str =
+    "The spindle would hit stock still standing, so some stock is left from height {} down. A tool sticking out at least {} more clears that stock";
 
 /// Said once where the holder is kept off standing stock and the passes leave ridges on the floor.
 pub const HOLDER_OVER_RIDGES_NOTE: &str =
@@ -909,7 +915,11 @@ fn rough_with<K: Regions + Sync>(
     if fine.is_some() || !flats.is_empty() {
         job.step_up(&zs, &areas, &floors, fine.unwrap_or(f64::INFINITY), &flats, &mut out, &mut held_off, surface_stop, spread)?;
     }
-    for (part, why) in [(solidcraft_cam_surface::Part::Holder, HOLDER_STOCK_LEFT), (solidcraft_cam_surface::Part::Shank, SHANK_STOCK_LEFT)] {
+    for (part, why) in [
+        (solidcraft_cam_surface::Part::Holder, HOLDER_STOCK_LEFT),
+        (solidcraft_cam_surface::Part::Shank, SHANK_STOCK_LEFT),
+        (solidcraft_cam_surface::Part::Spindle, SPINDLE_STOCK_LEFT),
+    ] {
         let of_it = || held_off.iter().filter(|h| h.part == part);
         if let Some(first) = of_it().max_by(|a, b| a.at[2].total_cmp(&b.at[2])) {
             let needs = of_it().map(|h| h.needs).fold(0.0, f64::max);
@@ -1403,12 +1413,12 @@ impl<K: Regions + Sync> Job<'_, K> {
         }
         let Some(p) = most.outer.segs.first().map(Seg2::start) else { return Ok(None) };
         // Which part is in the way: the lowest one that is, since what is above it may be too.
-        let (mut part, mut radius) = (solidcraft_cam_surface::Part::Holder, 0.0);
-        for (i, (_, r, of)) in self.wide().into_iter().enumerate() {
+        let (mut part, mut radius, mut lift) = (solidcraft_cam_surface::Part::Holder, 0.0, 0.0);
+        for (i, (at, r, of)) in self.wide().into_iter().enumerate() {
             if let PartOff::Off(off) = self.part_off(z, i)?
                 && !crate::remaining::meet(kernel, &off, lost)?.is_empty()
             {
-                (part, radius) = (of, r);
+                (part, radius, lift) = (of, r, at);
                 break;
             }
         }
@@ -1423,7 +1433,9 @@ impl<K: Regions + Sync> Job<'_, K> {
                 break;
             }
         }
-        Ok(Some(HeldOff { at: [p.x, p.y, z], needs: top - z + HOLDER_CLEARANCE, part }))
+        let clears = top - z + HOLDER_CLEARANCE;
+        let needs = if part == solidcraft_cam_surface::Part::Spindle { clears - lift } else { clears };
+        Ok(Some(HeldOff { at: [p.x, p.y, z], needs, part }))
     }
 
     /// The room beside a level's area for the tool to come down outside the stock.

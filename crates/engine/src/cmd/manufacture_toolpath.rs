@@ -4560,6 +4560,11 @@ fn key_with(
     serde_json::to_string(&op).ok()?.hash(&mut h);
     serde_json::to_string(&tool).ok()?.hash(&mut h);
     serde_json::to_string(&bare).ok()?.hash(&mut h);
+    // The machine's spindle, as the toolpath is kept off things by it (which machine is hashed above).
+    if super::manufacture_surface::minds_spindle(&op) {
+        let machine = super::manufacture_surface::machine_of(mfg, setup);
+        format!("{:?}", machine.map(super::manufacture_stock_check::spindle_of)).hash(&mut h);
+    }
     // Rest roughing also depends on every operation before it in the setups it starts from.
     for k in rest_chain(mfg, si, oi).iter().flatten() {
         let su = mfg.setups.get(*k)?;
@@ -6001,6 +6006,7 @@ fn strategy_toolpath(
             body_stock.as_ref().map(|l| l as &dyn Remaining),
             fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)),
             left.is_some().then_some(&filled as super::manufacture_surface::Filled<'_>),
+            super::manufacture_surface::machine_of(mfg, setup),
             inner,
         )?;
         made.map(|(mut t, mut used)| {

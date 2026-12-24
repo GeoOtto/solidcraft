@@ -12,7 +12,8 @@ use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
     BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION,
-    NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, Spread, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SPINDLE_STOCK_LEFT, Spread, WALL_SKIN_NOTE, levels, rough, rough_outside,
+    rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -2679,12 +2680,14 @@ struct Deep<'a> {
     /// Half the width of the square the tool's center may go in.
     half: f64,
     stock_top: f64,
+    /// The machine's spindle there instead of the holder.
+    spindle: bool,
     fixtures: Option<&'a (dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
 }
 
 impl Deep<'_> {
     fn new(lift: f64) -> Self {
-        Deep { tool: flat_tool(10.0), holder: (lift, 15.0), half: 20.0, stock_top: 50.0, fixtures: None }
+        Deep { tool: flat_tool(10.0), holder: (lift, 15.0), half: 20.0, stock_top: 50.0, spindle: false, fixtures: None }
     }
 
     /// 50 deep from height 50, over a flat floor 1 below it.
@@ -2694,7 +2697,11 @@ impl Deep<'_> {
         let stock = BoxStock { half: 50.0, top: self.stock_top };
         let s = Rough3d { top: 50.0, bottom: 0.0, stepdown: 5.0, retract_height: 65.0, clearance_height: 70.0, ..settings() };
         let mut stack = Stack::of(&self.tool, 0.0).unwrap();
-        stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(self.holder.1, self.holder.0, solidcraft_cam_surface::Part::Holder));
+        if self.spindle {
+            stack = stack.under_spindle(&[self.holder], &[]);
+        } else {
+            stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(self.holder.1, self.holder.0, solidcraft_cam_surface::Part::Holder));
+        }
         let outside = Outside { stock: &stock, standing: None, fixtures: self.fixtures, past_boundary: self.fixtures.is_some() };
         let cutter = Cutter::of(&self.tool).unwrap();
         rough_outside(&K, &part, &stack, cutter, &[square(self.half)], &s, &feeds(), None, Stop::NEVER, width, None, Some(outside)).unwrap()
@@ -2771,6 +2778,23 @@ fn stock_a_little_over_the_top_does_not_keep_the_holder_out_of_a_wide_hole() {
     let hit = deep.hit(&got, 0.0);
     assert!(hit < 0.2, "{hit}");
     assert!(!level_cuts(&got.moves).iter().all(|(_, q)| q[2] > 1.0), "the floor is not cut: {:?}", got.findings);
+}
+
+/// George, 2026-12-24: "When I added a machine to the setup, the spindle straight up collides and
+/// doesn't even show that it's colliding." The spindle is kept off standing stock as a holder is,
+/// and named, with how much more the tool must stick out.
+#[test]
+fn the_spindle_stays_off_stock_still_standing_and_is_named() {
+    let deep = Deep { spindle: true, ..Deep::new(20.0) };
+    let got = deep.rough(None);
+    assert_eq!(got.moves, Deep::new(20.0).rough(None).moves);
+    assert!(holder_red(&got).is_none());
+    let more = got.findings.iter().find_map(|f| match &f.kind {
+        FindingKind::LeftUncut { why, lengths } if why == SPINDLE_STOCK_LEFT => Some(lengths.clone()),
+        _ => None,
+    });
+    let more = more.expect("the spindle is named in red");
+    assert!((more[0] - 25.0).abs() < 1e-6 && (more[1] - 30.508).abs() < 1e-6, "{more:?}");
 }
 
 /// More tool below the holder does not help a shank wider than the cutter: it is named itself.
