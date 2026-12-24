@@ -282,8 +282,8 @@ fn a_vise_the_library_changed_is_kept_off_as_drawn_until_its_copy_is_updated() {
         let mid = [0.5 * (jaw.min[0] + jaw.max[0]), 0.5 * (jaw.min[1] + jaw.max[1]), jaw.max[2]];
         let mut into = (*t).clone();
         let Some(last) = into.moves.last().cloned() else { panic!("no moves") };
-        into.moves.push(Move { kind: MoveKind::Rapid, to: Vec3::new(mid[0], mid[1], mid[2] + 50.0), ..last.clone() });
-        into.moves.push(Move { kind: MoveKind::Rapid, to: Vec3::new(mid[0], mid[1], mid[2] - 5.0), ..last });
+        into.moves.push(Move { kind: MoveKind::Rapid, to: [mid[0], mid[1], mid[2] + 50.0], ..last.clone() });
+        into.moves.push(Move { kind: MoveKind::Rapid, to: [mid[0], mid[1], mid[2] - 5.0], ..last });
         let (o, tool) = (setup.operations.iter().find(|o| o.id == op).unwrap(), &s.doc.manufacture.tools[0]);
         let (hits, _, unread) = crate::cmd::manufacture_toolpath::library_fixture_hits(&s, &setup, o, tool, &into, &|| false).unwrap();
         assert!(!hits.is_empty(), "a move into the drawn vise is a hit");
