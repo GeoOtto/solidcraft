@@ -1081,3 +1081,43 @@ fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
     assert_eq!(operation_icon(&json!({"kind": {"kind": "positional", "strategy": {"strategy": "drill"}}})), "cam_drill");
     assert_eq!(operation_icon(&json!({"kind": "garbled"})), "cam_generate");
 }
+
+/// A part that outgrows its typed stock puts a mark on its setup's row, at the end of the row so
+/// the toolpaths under it keep their place; a click on it opens the list with the words
+/// (George, 2026-12-23: warnings in a pop-up, never piled up in the panel).
+#[test]
+fn a_setup_whose_stock_is_off_has_a_mark_that_opens_the_list() {
+    use crate::scenario::{clear_handles, handle_at};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.preferences.default_units = "in".into();
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 12, "width": 4, "height": 1, "body_name": "Part"})).unwrap();
+    let feature = json!(h.app.session.doc.features.last().unwrap().id);
+    let params = json!({"part_bodies": ["Part"], "stock_fixed": {"size": [317.5, 114.3, 31.75], "top": 1.27}});
+    let setup = h.app.run("cam.setup.create", params).unwrap()["setup"].as_str().unwrap().to_string();
+    let next = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 3.175}})).unwrap();
+    h.app.ui.tab = TAB.into();
+    let (mark, below) = (format!("cam:setup-mark:{setup}"), format!("cam:{}", next["setup"].as_str().unwrap()));
+    let drawn = |h: &mut Harness| {
+        clear_handles();
+        h.frames(2);
+        (handle_at(&mark), handle_at(&below).expect("the next setup's row"))
+    };
+    let (none, was) = drawn(&mut h);
+    assert_eq!(none, None, "nothing is off yet: {:?}", setup_warnings(&h.app, &h.ctx));
+    h.app.run("timeline.edit", json!({"feature": feature, "set": {"length": 381.0}})).unwrap();
+    let (at, now) = drawn(&mut h);
+    let pos = at.expect("the setup's row has its mark");
+    assert_eq!(now, was, "nothing under the row moved");
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![egui::Event::PointerMoved(pos)]);
+    h.frame_with(vec![button(true)]);
+    h.frame_with(vec![button(false)]);
+    assert!(ui_kit::Menu::any_open(&h.ctx), "a click opens the list");
+    let lines = setup_warnings(&h.app, &h.ctx);
+    assert!(lines[0].len() == 1 && lines[0][0].1 && lines[0][0].0.contains("2.75"), "{lines:?}");
+    // The part back inside its stock takes the mark away.
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(drawn(&mut h).0, None);
+}
