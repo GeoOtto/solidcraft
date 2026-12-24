@@ -1059,6 +1059,9 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     rate("spindle_rpm", op.spindle_rpm)?;
     rate("cutting_feed", op.cutting_feed)?;
     rate("plunge_feed", op.plunge_feed)?;
+    if let Some(feed) = op.free_feed {
+        rate("free_feed", feed)?;
+    }
     if is_manual_nc(op) {
         check_manual_op(op)?;
     }
@@ -1705,7 +1708,7 @@ mod tests {
     #[test]
     fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
         use solidcraft_cam_model::{HeightFrom as F, HeightRef};
-        let r = |from: F, offset: f64| HeightRef { from, offset };
+        let r = |from: F, offset: f64| HeightRef { from, offset, follows: false };
         let good = HeightRefs {
             top: r(F::ModelTop, 0.0),
             bottom: r(F::Face { face: "Part::f3".into() }, -0.5),

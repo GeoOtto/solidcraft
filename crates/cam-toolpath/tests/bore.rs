@@ -10,7 +10,16 @@ use solidcraft_cam_toolpath::bore::{
 use solidcraft_cam_toolpath::bore_cone::{Cone, DEFAULT_CUSP, SPIRAL_TOLERANCE, cusp_pitch, swept_radius};
 use solidcraft_cam_toolpath::{Feeds, Stop, ToolpathError, Vec2};
 
-const FEEDS: Feeds = Feeds { spindle_rpm: 8000.0, cutting: 500.0, plunge: 150.0, ramp: 250.0, coolant: Coolant::Flood, feed_plane: None };
+const FEEDS: Feeds = Feeds {
+    spindle_rpm: 8000.0,
+    cutting: 500.0,
+    plunge: 150.0,
+    ramp: 250.0,
+    coolant: Coolant::Flood,
+    feed_plane: None,
+    link: 0.0,
+    link_gap: solidcraft_cam_toolpath::FREE_GAP,
+};
 const AT: Vec2 = Vec2 { x: 30.0, y: -12.0 };
 
 fn mill(diameter: f64) -> Tool {
@@ -75,7 +84,7 @@ fn spec(internal: bool) -> BoreSpec {
 }
 
 fn hole(diameter: f64, start: Option<f64>) -> BoreHole {
-    BoreHole { at: AT, diameter, start_diameter: start, start_bottom: None, start_top: None, floor: false, full: true, cone: None }
+    BoreHole { at: AT, diameter, start_diameter: start, start_bottom: None, start_top: None, floor: false, full: true, cone: None, bottom: None }
 }
 
 fn dist(p: [f64; 3]) -> f64 {
@@ -694,7 +703,7 @@ fn an_open_slot_is_entered_from_beside_the_stock_and_bored_out_through_its_mouth
         Seg2::Arc { center: Vec2::new(0.0, c), radius: h, start: std::f64::consts::PI, sweep: -std::f64::consts::PI },
         Seg2::Line { a: Vec2::new(h, c), b: Vec2::new(h, mouth_y) },
     ];
-    let slot = OpenSlot { walls, out: Vec2::new(0.0, -1.0), beyond: 3.175 };
+    let slot = OpenSlot { walls, out: Vec2::new(0.0, -1.0), beyond: 3.175, bottom: None };
     let tool = mill(19.05);
     let r = 19.05 / 2.0;
     let area = slot.opened(r).unwrap();
@@ -723,6 +732,36 @@ fn an_open_slot_is_entered_from_beside_the_stock_and_bored_out_through_its_mouth
         }
     }
     assert!(left.is_empty(), "{} floor points uncut, first {:?}", left.len(), left.first());
+}
+
+/// A .625 x .375 deep counterbore picked with a 1 in through hole (Bill's check, 2026-12-23): each
+/// is bored to its own bottom at the pitch asked for; with one bottom typed, all go to that.
+#[test]
+fn holes_of_one_operation_each_stop_at_their_own_bottom() {
+    const IN: f64 = 25.4;
+    let p = Passes { bottom: -IN, ..passes() };
+    let lowest = |h: BoreHole, p: &Passes| {
+        let (moves, _) = run(&[hole(0.5 * IN, None), h], &spec(true), p, &mill(8.0));
+        let (all, mine) = moves.split_at(moves.iter().rposition(|m| matches!(m.kind, MoveKind::Section { .. })).unwrap());
+        let low = |m: &[Move]| m.iter().map(|m| m.to[2] / IN).fold(f64::INFINITY, f64::min);
+        for w in mine.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Arc { .. })) {
+            assert!(w[0].to[2] - w[1].to[2] <= 0.5 + 1e-9, "more than half the 1 mm pitch in half a turn");
+        }
+        [low(all), low(mine)]
+    };
+    let own = |z: Option<f64>| BoreHole { bottom: z, ..hole(0.625 * IN, None) };
+    let near = |a: [f64; 2], b: [f64; 2]| assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9, "{a:?} not {b:?}");
+    near(lowest(own(Some(-0.375 * IN)), &p), [-1.0, -0.375]);
+    near(lowest(own(None), &p), [-1.0, -1.0]);
+    // The stock to leave stays on each floor.
+    near(lowest(own(Some(-0.375 * IN)), &Passes { axial_stock_to_leave: 0.01 * IN, ..p.clone() }), [-0.99, -0.365]);
+    // One that ends over the operation's top is left out and said; the others are cut.
+    let (moves, found) = run(&[own(Some(IN)), own(Some(-0.375 * IN))], &spec(true), &p, &mill(8.0));
+    let alone = rings(&run(&[own(Some(-0.375 * IN))], &spec(true), &p, &mill(8.0)).0).len();
+    assert!(rings(&moves).len() == alone && found.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{found:?}");
+    // A drilled hole down to the counterbore's own floor counts as through it.
+    let open = BoreHole { start_diameter: Some(12.0), start_bottom: Some(-0.375 * IN), ..own(Some(-0.375 * IN)) };
+    assert!(passes_in(&open, &spec(true), &p, &mill(8.0)) < passes_in(&BoreHole { bottom: None, ..open }, &spec(true), &p, &mill(8.0)));
 }
 
 /// The number a form shows for "All" is the number of rings cut, spring pass left out.

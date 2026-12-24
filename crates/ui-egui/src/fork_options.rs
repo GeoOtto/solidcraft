@@ -277,7 +277,8 @@ mod tests {
         assert_eq!(super::hides("ui.workspace.render"), super::SHOP_BUILD);
         let ws = crate::context_menu::act("ui.workspace.render", "Render", "ws_render");
         assert_eq!(ws.id, "ui.workspace.render");
-        assert!(crate::design_view_ui::plus_menu(false).iter().any(|item| item.id == "plus.render"));
+        let in_menu = crate::design_view_ui::plus_menu(false).iter().any(|item| item.id == "plus.render");
+        assert_eq!(in_menu, super::RENDER_WORKSPACE);
     }
 
     #[test]

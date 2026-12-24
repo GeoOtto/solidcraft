@@ -173,6 +173,13 @@ fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
     assert_eq!(p["setups"][0]["operations"][0]["suppressed"], json!(true));
     assert_eq!(p["setups"][0]["operations"][0]["cutting_feed"], json!(1500.0));
 
+    // Cutter compensation: Computer unless asked for, kept by an update that doesn't name it.
+    assert_eq!(p["setups"][0]["operations"][0]["compensation"], json!("computer"));
+    run(&mut s, "cam.operation.update", json!({"operation": a, "compensation": "wear"}));
+    run(&mut s, "cam.operation.update", json!({"operation": a, "cutting_feed": 1400.0}));
+    assert_eq!(program(&mut s)["setups"][0]["operations"][0]["compensation"], json!("wear"));
+    assert!(s.execute("cam.operation.update", &json!({"operation": a, "compensation": "g41"})).is_err());
+
     // A tool in use can't be removed; once its operations are gone it can.
     assert!(s.execute("cam.tool.remove", &json!({"tool": "em10"})).is_err());
     run(&mut s, "cam.operation.delete", json!({"operation": a}));
@@ -213,6 +220,43 @@ fn an_operation_moves_to_another_setup() {
         let e = s.execute("cam.operation.move", &params).unwrap_err().to_string();
         assert!(e.contains(says), "{params}: {e}");
     }
+    // Several suppressed, then deleted, each in one undo step; a wrong id does nothing at all.
+    let suppressed = |s: &mut Session| -> Vec<bool> {
+        let p = program(s);
+        let setups = p["setups"].as_array().unwrap();
+        setups.iter().flat_map(|x| x["operations"].as_array().unwrap()).map(|o| o["suppressed"] == true).collect()
+    };
+    run(&mut s, "cam.operation.update", json!({"operation": ops[0], "also": [op, ops[2]], "suppressed": true}));
+    assert_eq!(suppressed(&mut s), [true, false, true, true]);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(suppressed(&mut s), [false; 4]);
+    for (params, says) in [
+        (json!({"operation": ops[0], "also": [op], "suppressed": true, "spindle_rpm": 5000.0}), "`suppressed` alone"),
+        (json!({"operation": ops[0], "also": [op]}), "`suppressed` alone"),
+        (json!({"operation": ops[0], "also": [op], "suppressed": false}), "nothing to change"),
+        (json!({"operation": ops[0], "also": ["nope"], "suppressed": true}), "nope"),
+    ] {
+        let e = s.execute("cam.operation.update", &params).unwrap_err().to_string();
+        assert!(e.contains(says), "{params}: {e}");
+    }
+    let e = s.execute("cam.operation.delete", &json!({"operation": ops[0], "also": [op, "nope"]})).unwrap_err().to_string();
+    assert!(e.contains("nope"), "{e}");
+    assert_eq!(ids(&mut s, 0), ops, "nothing deleted");
+    let many = vec![op.clone(); solidcraft_doc::manufacture::MAX_OPERATIONS];
+    for cmd in ["cam.operation.delete", "cam.operation.generate", "cam.operation.move", "cam.operation.update"] {
+        let mut p = json!({"operation": ops[0], "also": many});
+        if cmd == "cam.operation.update" {
+            p["suppressed"] = json!(true);
+        }
+        let e = s.execute(cmd, &p).unwrap_err().to_string();
+        assert!(e.contains("too many"), "{cmd}: {e}");
+    }
+    run(&mut s, "cam.operation.delete", json!({"operation": ops[2], "also": [op, ops[0], ops[2]]}));
+    assert_eq!(ids(&mut s, 0), std::slice::from_ref(&ops[1]));
+    assert!(ids(&mut s, 1).is_empty());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(ids(&mut s, 0), ops);
+    assert_eq!(ids(&mut s, 1), std::slice::from_ref(&op));
 }
 
 #[test]

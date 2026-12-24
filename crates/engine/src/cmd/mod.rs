@@ -105,6 +105,7 @@ mod print_features;
 mod print_find;
 mod print_list;
 mod print_match;
+pub mod print_progress;
 mod print_read;
 mod print_rows;
 mod print_tagged;
@@ -324,6 +325,7 @@ mod manufacture_fixtures;
 mod manufacture_heights;
 mod manufacture_import_compare;
 pub mod manufacture_inspect;
+mod manufacture_job;
 mod manufacture_job_import;
 mod manufacture_machine_check;
 mod manufacture_machines;
@@ -409,7 +411,7 @@ pub use print_accept::fail_next_accept_after_dimension;
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_find::{FindInput as PrintFindInput, find_input as print_find_input, find_print as print_find_ahead};
 #[cfg(not(target_arch = "wasm32"))]
-pub use print_read::read_ahead as print_read_ahead;
+pub use print_read::{read_ahead as print_read_ahead, read_ahead_for as print_read_ahead_for};
 #[cfg(not(target_arch = "wasm32"))]
 pub use print_tagged::{TaggedJob as PrintTaggedJob, in_approved_folder, tagged_job as print_tagged_job};
 pub(crate) use script::step_params;
@@ -1044,6 +1046,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(remove_history::COMMANDS.iter());
     v.extend(notes::COMMANDS.iter());
     v.extend(manufacture::COMMANDS.iter());
+    v.extend(manufacture_job::COMMANDS.iter());
     v.extend(manufacture_output::COMMANDS.iter());
     v.extend(manufacture::TYPED_OPERATIONS.iter());
     v.extend(manufacture_fixtures::COMMANDS.iter());

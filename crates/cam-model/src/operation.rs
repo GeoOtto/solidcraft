@@ -16,6 +16,12 @@ pub struct Operation {
     pub spindle_rpm: f64,
     pub cutting_feed: f64,
     pub plunge_feed: f64,
+    /// The feed when not cutting, mm/min: a 2D adaptive's moves between cuts while the whole
+    /// tool is clear of the stock (George 2026-12-22, beside Fusion). `None`: worked out from the
+    /// cutting feed ([`worked_out_free_feed`]), so it follows a change of that feed. A typed one
+    /// is used as typed, slower than the cut too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_feed: Option<f64>,
     pub coolant: crate::Coolant,
     /// Where cutter radius compensation is done; most strategies use `Computer`.
     #[serde(default)]
@@ -110,6 +116,33 @@ pub struct ImportCompare {
     /// The same for `leaves`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaves_at_least: bool,
+    /// Where the two cuts differ only in air: above the Conservative in-process stock the
+    /// operations before it leave, grown by the larger tool's radius and
+    /// [`ImportedFrom::COMPARE_TOLERANCE`] (leads and links that differ, Verify Vera on #570).
+    /// Not counted in `deeper` or `leaves`; shown as a note, never as a match by itself. `None`
+    /// when they differ nowhere in air, or when air was not told apart (`air_not_known`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_air: Option<ImportInAir>,
+    /// Why air could not be told apart (the stock before the operation could not be made): every
+    /// difference was then counted in `deeper` and `leaves`, air or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_not_known: Option<String>,
+    /// SHA-256 hex of the stock air was read from: each setup its stock comes from (id, stock,
+    /// zero) and each operation before it (id, tool, moves). The compare reads "not yet compared"
+    /// once that stock is made differently. `None` when air was not told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_key: Option<String>,
+}
+
+/// The differences of an [`ImportCompare`] that lie only in air, in the operation's frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportInAir {
+    /// Most the two cuts' heights differ there, mm, and where.
+    pub most: f64,
+    pub at: crate::Vec3,
+    /// The XY box holding every such difference, mm.
+    pub lo: [f64; 2],
+    pub hi: [f64; 2],
 }
 
 /// Where an operation's speeds and feeds came from.
@@ -889,6 +922,11 @@ pub struct HeightRefs {
 pub struct HeightRef {
     pub from: HeightFrom,
     pub offset: f64,
+    /// Nobody typed this height: it was worked out. On a bore's bottom each hole goes to its own,
+    /// and `offset` is the deepest. The height itself is `from` and `offset`. Older files have
+    /// none: typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
 }
 
 /// What a height is measured from.
@@ -1021,6 +1059,16 @@ pub enum HeavyBite {
     SlowFeed,
     EvenBite,
 }
+
+/// The free feed a cutting feed works out to when the operation types none
+/// ([`Operation::free_feed`]): three times as fast, at most 200 in/min, never slower than the cut.
+pub fn worked_out_free_feed(cutting: f64) -> f64 {
+    let fast = cutting * 3.0;
+    if fast.is_finite() { fast.min(MOST_FREE_FEED).max(cutting) } else { cutting }
+}
+
+/// The fastest a free feed is worked out to, mm/min (200 in/min); a typed one may be faster.
+pub const MOST_FREE_FEED: f64 = 5080.0;
 
 /// Cutter radius compensation, as CAM programmers name the choices. `Computer`: the path is
 /// already offset and no G41/G42 is posted. `Control`: the path is the part edge and the control

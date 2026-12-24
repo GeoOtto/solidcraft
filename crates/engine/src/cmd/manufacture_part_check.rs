@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use solidcraft_cam_part::{FacetSolid, PartSolid};
-use solidcraft_cam_sim::{EventKind, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
+use solidcraft_cam_sim::{EventKind, Less, Obstacle, ObstacleError, PartCheckOptions, check_part_on_cores};
 use solidcraft_doc::manufacture::model::{MultiAxisStrategy, Operation, OperationKind, Passes, SetupFinding, Strategy, Toolpath};
 use solidcraft_kernel_api::Vec3;
 
@@ -351,20 +351,32 @@ fn check_inner(
         let frame = toolpath_frame(&wcs, t);
         let placed = Framed { inner: part.as_ref(), frame };
         let fixtures = fixtures.as_ref().map(|f| Framed { inner: f.as_ref(), frame });
+        // A 2D chamfer cuts the corner off on purpose: it is checked against the part less the
+        // chamfer asked for, so only what goes deeper, onto another edge or into a wall or floor
+        // is a gouge. One that can't be read is checked against the part as modelled, and said.
+        let chamfer = match super::manufacture_toolpath::asked_chamfer(&st, su, op, tool) {
+            Some(Ok(c)) => Some(c),
+            Some(Err(why)) => {
+                out.partly.push((
+                    op_id.clone(),
+                    format!("the chamfer asked for could not be read ({why}), so it was checked against the part as modelled"),
+                ));
+                None
+            }
+            None => None,
+        };
+        let less = chamfer.as_ref().map(|c| Less { solid: &placed, cut: c });
+        let part_now: &(dyn Obstacle + Sync) = match &less {
+            Some(l) => l,
+            None => &placed,
+        };
         let (radial, axial) = stock_to_leave(op);
         // `base.flutes_on_feeds` on asks for every operation's flutes; off leaves out only those
         // of an operation made against the part.
         let trusted = !base.flutes_on_feeds && made_against_the_part(op);
         let options = PartCheckOptions { radial_stock_to_leave: radial, axial_stock_to_leave: axial, flutes_on_feeds: !trusted, ..base.clone() };
         // Spread over every core (George's plate sat 15 minutes on one): the same report as one core.
-        match check_part_on_cores(
-            t,
-            tool,
-            Some(&placed as &(dyn Obstacle + Sync)),
-            fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)),
-            &options,
-            cancel,
-        ) {
+        match check_part_on_cores(t, tool, Some(part_now), fixtures.as_ref().map(|f| f as &(dyn Obstacle + Sync)), &options, cancel) {
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).

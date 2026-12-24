@@ -7327,6 +7327,7 @@ version = "0.67.1"
 dependencies = [
  "cad-geom",
  "cad-values",
+ "log",
  "solidcraft-cam-model",
  "solidcraft-cam-surface",
  "solidcraft-kernel",
@@ -8182,6 +8183,7 @@ dependencies = [
  "solidcraft-bookmarks",
  "solidcraft-cam-engrave",
  "solidcraft-cam-library",
+ "solidcraft-cam-sheet",
  "solidcraft-color",
  "solidcraft-control",
  "solidcraft-control-egui",

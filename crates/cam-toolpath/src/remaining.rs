@@ -91,7 +91,7 @@ pub fn grown<K: Regions>(kernel: &K, regions: &[Region2], distance: f64) -> Resu
         if let Some(g) = crate::grow::grow_exactly(regions, distance) {
             return Ok(g);
         }
-        if let Some(g) = crate::dilate::grow_any(regions, distance) {
+        if let Some(g) = crate::dilate::grow_any(regions, distance, crate::Stop::NEVER) {
             return Ok(g);
         }
     }
