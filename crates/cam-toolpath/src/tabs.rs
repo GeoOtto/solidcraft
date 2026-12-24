@@ -68,6 +68,13 @@ impl Profile {
         self.at(0.0, false)
     }
 
+    /// The highest it stands anywhere from `s0` to `s1` of the walk.
+    pub fn highest(&self, s0: f64, s1: f64) -> f64 {
+        let w = self.window(s0, s1);
+        // At its ends only the side inside the stretch counts, which `window` has kept.
+        w.knots.iter().map(|k| k.1.max(k.2)).fold(f64::NEG_INFINITY, f64::max)
+    }
+
     /// The higher of `self` and `other` at every `t` in `0..=len`.
     pub fn max(&self, other: &Profile, len: f64) -> Profile {
         let mut ts: Vec<f64> = self.knots.iter().chain(&other.knots).map(|k| k.0).filter(|&t| t > KNOT_TOL && t < len - KNOT_TOL).collect();

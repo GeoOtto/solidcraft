@@ -708,3 +708,41 @@ fn a_pass_beside_a_wall_keeps_its_ends_over_a_step_lower_down() {
         }
     }
 }
+
+/// A wall over a ledge lower down, .03 to .25 in wide, with a 1/2 in flat, bull and ball, inside a
+/// boundary across the wall and in one past its corners: every pass runs the whole wall there. Such
+/// open passes made nothing at all (Bill on the shop PC, 2026-12-24).
+#[test]
+fn every_pass_runs_the_whole_wall_over_a_ledge_of_any_width() {
+    let r = 6.35;
+    let bounds = |x: f64| vec![vec![[-x, -30.0], [x, -30.0], [x, -9.0], [-x, -9.0]]];
+    for ledge in [0.03, 0.06, 0.12, 0.25].map(|inch| inch * 25.4) {
+        let step = ok(solidcraft_kernel::box_solid(Vec3::new(-15.0 - ledge, -10.0 - ledge, 0.0), Vec3::new(15.0 + ledge, 10.0 + ledge, 6.35)));
+        let block = ok(solidcraft_kernel::box_solid(Vec3::new(-15.0, -10.0, 0.0), Vec3::new(15.0, 10.0, 20.0)));
+        let body = ok(solidcraft_kernel::ops::boolean(&step, &block, solidcraft_kernel::BoolOp::Union)).expect("block on its ledge");
+        let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+        for corner in [0.0, 1.524, r] {
+            let kind = match corner {
+                0.0 => ToolKind::FlatEndMill,
+                c if c < r => ToolKind::BullNoseEndMill,
+                _ => ToolKind::BallEndMill,
+            };
+            let stack = Stack::of(&tool(kind, 2.0 * r, corner), 0.0).unwrap();
+            let s = SteepShallow { top: 20.0, floor: 7.0, stepdown: 4.0, stepover: 4.0, tolerance: 0.05, ..settings() };
+            for (x, reach) in [(8.0, 7.0), (25.0, 14.0)] {
+                let made = steep_shallow(&part, &stack, &bounds(x), &s, Stop::NEVER).unwrap();
+                // How far the passes run along the wall at Y -10 at each height, within `reach`.
+                let mut along: std::collections::BTreeMap<i64, f64> = std::collections::BTreeMap::new();
+                for (a, b) in level_moves(&made.moves) {
+                    let on = |p: [f64; 3]| (p[1] + 10.0 + r).abs() < 0.2;
+                    if on(a) && on(b) && a[2] < 20.0 - corner {
+                        let (x0, x1) = (a[0].min(b[0]).max(-reach), a[0].max(b[0]).min(reach));
+                        *along.entry((a[2] * 1e6).round() as i64).or_default() += (x1 - x0).max(0.0);
+                    }
+                }
+                assert!(along.len() >= 2, "ledge {ledge}, corner {corner}, to {reach}: {along:?}");
+                assert!(along.values().all(|l| *l > 2.0 * reach - 0.2), "ledge {ledge}, corner {corner}, to {reach}: {along:?}");
+            }
+        }
+    }
+}
