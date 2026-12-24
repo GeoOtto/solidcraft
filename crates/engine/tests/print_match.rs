@@ -1171,8 +1171,12 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     let (name, ends) = {
         let st = s.world_state().unwrap();
         let b = &st.bodies[0];
+        // The two faces that look along x, by an edge of each.
         let end = |x: f64| {
-            let at = |k: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *k), Some(solidcraft_kernel::FaceSurface::Plane { origin, normal, .. }) if { let n: solidcraft_kernel::api::record::Vec3 = normal.into(); n.x > 0.999 && (origin.x - x).abs() < 1e-6 });
+            let topology = b.body.topology();
+            let on = |e: u32| b.body.edge_curve(e as usize).and_then(|c| c.point(c.interval()[0])).is_some_and(|p| (p.x - x).abs() < 1e-6);
+            let flat = |k: &usize| matches!(solidcraft_kernel::face_surface(&b.body, *k), Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) if { let n: solidcraft_kernel::api::record::Vec3 = normal.into(); n.x > 0.999 });
+            let at = |k: &usize| flat(k) && topology.face_edge_loops(*k).is_some_and(|l| l.iter().flatten().all(|(e, _)| on(*e)));
             (0..b.body.face_count()).find(at).unwrap()
         };
         (b.name.clone(), [end(40.0), end(60.0)])
