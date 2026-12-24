@@ -1,10 +1,10 @@
 //! Jaws turned end for end on a made-up vise: read off its faces and holes, and placed.
 use solidcraft_cam_fixture::edit::{FlatFace, HoleAxis};
-use solidcraft_cam_fixture::reversed::{JawBody, JawHole, sides, turn_of, words};
+use solidcraft_cam_fixture::reversed::{JawBody, JawHole, sides, turn_of, turned_away, words};
 use solidcraft_cam_fixture::{Placement, jaw_points, place};
 use solidcraft_cam_model::{
-    FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawTurn, JawsTurned, ModelRef, PartRole, ReversedJaws, Seat,
-    SetupFinding, Slide, Stock,
+    DatumKind, FixtureConfig, FixtureDatum, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, JawTurn, JawsTurned, ModelRef, PartRole,
+    ReversedJaws, Seat, SetupFinding, Slide, Stock,
 };
 
 type P = [f64; 3];
@@ -67,6 +67,7 @@ fn vise(centering: bool) -> FixtureDef {
         configs: vec![],
         proshop: None,
         datums: vec![],
+        nickname: None,
     }
 }
 
@@ -174,4 +175,38 @@ fn the_jaws_are_told_apart_by_the_side_they_stand_on() {
     assert_eq!(sides(&uses[0].def, uses[0].config.turn), Some(["+X", "-X"]));
     let (one, _) = held(false, false, true, 60.0);
     assert_eq!(words(&one[0], None).as_deref(), Some("+Y jaw reversed"));
+}
+
+/// A zero named on a jaw's grip face is not where the stock is held once that jaw is turned (Verify
+/// Vera, 2026-12-24); the bed, the middle and the top of a jaw are where they were.
+#[test]
+fn a_zero_on_a_turned_jaws_face_is_known() {
+    let at = |origin: P, z: P, kind: DatumKind, fixed: bool, moving: bool| FixtureDatum {
+        id: "d".into(),
+        name: "d".into(),
+        kind,
+        frame: Frame { origin, x_axis: if z[0] == 0.0 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }, z_axis: z },
+        on_fixed_jaw: fixed,
+        moves_with_jaw: moving,
+    };
+    let (up, out, side) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let said = |centering: bool, (fixed, moving): (bool, bool), d: &FixtureDatum| turned_away(&held(centering, fixed, moving, 60.0).0[0], d);
+    let (fixed_face, moving_face) = (at([0.0; 3], out, DatumKind::Plane, true, false), at([0.0, 50.0, 60.0], out, DatumKind::Plane, false, true));
+    // As the library's older vises say it: with the vise, on the face of its still jaw.
+    let plain_face = at([0.0, 0.0, 50.0], out, DatumKind::Plane, false, false);
+    for (turned, on_fixed, on_moving) in [((false, false), None, None), ((true, false), Some("fixed"), None), ((false, true), None, Some("moving")), ((true, true), Some("fixed"), Some("moving"))] {
+        for centering in [false, true] {
+            assert_eq!(said(centering, turned, &fixed_face), on_fixed, "{turned:?}");
+            assert_eq!(said(centering, turned, &moving_face), on_moving, "{turned:?}");
+        }
+        assert_eq!(said(false, turned, &plain_face), on_fixed, "{turned:?}");
+    }
+    let both = (true, true);
+    assert_eq!(said(false, both, &at([0.0, 0.0, 50.0], out, DatumKind::Point, false, false)), Some("fixed"), "a point on it");
+    assert_eq!(said(true, both, &at([0.0, 25.0, 50.0], out, DatumKind::Plane, false, false)), None, "the middle of a centering vise");
+    for z in [up, side] {
+        assert_eq!(said(false, both, &at([0.0, 0.0, 50.0], z, DatumKind::Plane, false, false)), None, "the bed, the middle along the jaws");
+    }
+    assert_eq!(said(false, both, &at([0.0, 0.0, 90.0], up, DatumKind::Plane, true, false)), None, "the top of the jaw");
+    assert_eq!(said(false, both, &at([50.0, 0.0, 60.0], side, DatumKind::Plane, true, false)), Some("fixed"), "the end of the jaw");
 }

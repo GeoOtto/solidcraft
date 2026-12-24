@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use solidcraft_cam_model::{FixtureDef, FixtureUse, JawSet, JawTurn, QuarterTurn, Seat, SetupFinding, Slide};
+use solidcraft_cam_model::{DatumKind, FixtureDatum, FixtureDef, FixtureUse, JawSet, JawTurn, QuarterTurn, Seat, SetupFinding, Slide};
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
 use crate::edit::{FlatFace, HoleAxis, SQUARE_TOL_DEG};
@@ -206,6 +206,36 @@ pub fn not_turned(u: &FixtureUse, set: Option<&JawSet>) -> Option<SetupFinding> 
     let [fixed, moving] = turns(u, set);
     let missing = (r.fixed && fixed.is_none()) || (r.moving && moving.is_none()) || ((r.fixed || r.moving) && moved(u, set).is_none());
     missing.then(|| SetupFinding::JawsNotReversed { fixture: u.use_id().to_string() })
+}
+
+/// Which jaw ("fixed", "moving") of `u` carries `datum` off when it is turned end for end: the face
+/// it names is at the back now, or at the jaw's other end, and another face holds the stock. `None`
+/// for one that is still where its name says: on a jaw as made, on the vise itself, or on top of a
+/// jaw.
+#[must_use]
+pub fn turned_away(u: &FixtureUse, datum: &FixtureDatum) -> Option<&'static str> {
+    let (r, slide) = (u.config.reversed.as_ref()?, u.def.slide?);
+    let fixed = r.fixed && r.turns.iter().any(|t| t.fixed.is_some());
+    let moving = r.moving && r.turns.iter().any(|t| t.moving.is_some());
+    let own = rigid(&datum.frame, "datum").ok()?;
+    let mut seats = u.def.seat.iter().chain(u.def.jaw_sets.iter().filter_map(|s| s.seat.as_ref())).filter_map(|s| rigid(&s.frame, "seat").ok());
+    let square = 1.0 - (SQUARE_TOL_DEG / 90.0) * (SQUARE_TOL_DEG / 90.0);
+    let along = |d: Vec3| own.z.dot(d).abs() >= square;
+    if datum.moves_with_jaw || datum.on_fixed_jaw {
+        let top = datum.kind == DatumKind::Plane && seats.next().is_some_and(|s| along(s.z));
+        let (turned, which) = if datum.moves_with_jaw { (moving, "moving") } else { (fixed, "fixed") };
+        return (turned && !top).then_some(which);
+    }
+    // Named with the vise, on the face of a fixed jaw that stands still: only what it says along
+    // the slide goes with the jaw. On a centering vise the middle stays the middle.
+    let axis = v(slide.axis);
+    let says = match datum.kind {
+        DatumKind::Plane => own.z.dot(axis).abs() > 1.0 - square,
+        DatumKind::Axis => !along(axis),
+        DatumKind::Point => true,
+    };
+    let on_face = seats.any(|s| (own.shift - s.shift).dot(axis).abs() <= HOLE_TOL);
+    (fixed && !slide.centering && says && on_face).then_some("fixed")
 }
 
 /// The least the jaws close to: 0 as they are made, more once turned.

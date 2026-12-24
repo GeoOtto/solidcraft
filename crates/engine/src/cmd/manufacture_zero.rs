@@ -351,6 +351,12 @@ fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, Str
     let at = c.workholding.iter().position(|u| u.use_id() == fixture).ok_or_else(gone)?;
     let u = &c.workholding[at];
     let d = u.def.datums.iter().find(|d| d.id == datum).ok_or_else(|| format!("fixture {:?} has no datum {datum:?}", u.def.name))?;
+    if let Some(jaw) = solidcraft_cam_fixture::reversed::turned_away(u, d) {
+        return Err(format!(
+            "{:?} is on the {jaw} jaw of {:?}, and that jaw is reversed: another face holds the stock now. Pick the zero again, on the stock, the vise's bed or its center",
+            d.name, u.def.name
+        ));
+    }
     let placed = solidcraft_cam_fixture::place(c.workholding, c.stock, c.stock_box).map_err(|e| e.to_string())?;
     let frame = if d.moves_with_jaw || d.on_fixed_jaw {
         // A body of its jaw carries the datum (the fixed jaw moves too on a centering vise).
