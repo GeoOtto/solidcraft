@@ -386,6 +386,7 @@ pub(crate) fn follows(doc: &Document, form: &OperationForm) -> String {
         (!contour && !matches!(form.strategy, StrategyChoice::Bore) && tooled(3, ShopField::Stepdown), tr!("ui.cam_op_stepdown")),
         (form.strategy != StrategyChoice::Slot && tooled(4, ShopField::Stepover), spacing),
         (form.strategy == StrategyChoice::Bore && own(&form.bore_pitch, &form.filled.bore_pitch), tr!("ui.cam_op_bore_pitch")),
+        (tool_size(doc, form).is_some() && form.strategy == StrategyChoice::Face && form.face_ends.is_none(), tr!("ui.cam_op_face_ends")),
     ];
     let names = |rows: &[(bool, &'static str)]| rows.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect::<Vec<_>>().join(", ");
     let (model, tool) = (names(&model), names(&tool));

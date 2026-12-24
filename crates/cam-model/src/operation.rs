@@ -221,8 +221,12 @@ pub enum OperationKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "strategy", rename_all = "snake_case")]
 pub enum Strategy {
+    /// `ends`: how far each pass runs past the stock and the arcs down onto it and up off it.
+    /// `None` (older files, or not chosen) is [`FaceEnds::for_tool`].
     Face {
         passes: Passes,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<FaceEnds>,
     },
     /// `stepovers`, `finish_passes` and `finish_stepover` decided 2026-12-06 (integrator;
     /// MD995101S match): `stepovers` roughing passes `passes.stepover` apart, working in toward
@@ -973,6 +977,58 @@ impl Leads {
     pub fn for_tool(diameter: f64) -> Self {
         let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
         Self { radius: 0.25 * d, sweep: std::f64::consts::FRAC_PI_2, straight: 0.1 * d, lead_out: true }
+    }
+}
+
+/// The ends of a facing pass, in mm: how far it runs past the stock and the upright arcs it comes
+/// down and goes up on, out in the air past that.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FaceEnds {
+    /// How far the tool's centre runs past the stock (or the picked face) at both ends. Half the
+    /// tool's diameter is the edge of the cutter just leaving it.
+    pub extension: f64,
+    /// Radius of the arc down onto each depth and up off it; 0 goes straight down and up.
+    pub arc_radius: f64,
+}
+
+/// How far past the stock a facing cutter's edge runs, as a share of the tool's diameter.
+pub const FACE_RUN_OUT_OF_DIAMETER: f64 = 0.1;
+
+/// A facing pass's arc radius as a share of the tool's diameter when nobody chose.
+pub const FACE_ARC_OF_DIAMETER: f64 = 0.1;
+
+impl FaceEnds {
+    /// A facing pass's ends for a tool of this diameter, all of them set by it (George
+    /// 2026-12-23: "that should be set by the diameter of the cutter", "Not manually"): the
+    /// cutter runs clear of the stock by [`FACE_RUN_OUT_OF_DIAMETER`] of it, on arcs
+    /// [`FACE_ARC_OF_DIAMETER`] of it. A diameter that isn't finite or above 0 counts as 0.
+    #[must_use]
+    pub fn for_tool(diameter: f64) -> Self {
+        let d = if diameter.is_finite() && diameter > 0.0 { diameter } else { 0.0 };
+        Self { extension: (0.5 + FACE_RUN_OUT_OF_DIAMETER) * d, arc_radius: FACE_ARC_OF_DIAMETER * d }
+    }
+
+    /// The same shares of the diameter with a tool of diameter `new` in place of `old`: kept as
+    /// lengths, a bigger cutter would come down with its edge over the stock. Unchanged unless
+    /// both diameters are finite and above 0.
+    #[must_use]
+    pub fn for_another_tool(self, old: f64, new: f64) -> Self {
+        let sized = |d: f64| d.is_finite() && d > 0.0;
+        if !(sized(old) && sized(new)) || old.total_cmp(&new).is_eq() {
+            return self;
+        }
+        Self { extension: self.extension / old * new, arc_radius: self.arc_radius / old * new }
+    }
+}
+
+impl OperationKind {
+    /// What is saved as lengths worked out from the tool follows a tool of diameter `new` in
+    /// place of `old`: a facing's [`FaceEnds::for_another_tool`].
+    pub fn tool_diameter_changed(&mut self, old: f64, new: f64) {
+        let (Self::ThreeAxis(strategy) | Self::Positional { strategy, .. }) = self else { return };
+        if let Strategy::Face { ends: Some(ends), .. } = strategy {
+            *ends = ends.for_another_tool(old, new);
+        }
     }
 }
 
