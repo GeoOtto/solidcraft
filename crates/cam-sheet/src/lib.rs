@@ -698,6 +698,9 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::OperationsNotFollowed { .. }
         | SetupFinding::ZeroFollowed { .. }
         | SetupFinding::OffsetPlaceDropped { .. }
+        | SetupFinding::PartPastStock { .. }
+        | SetupFinding::StockBehind { .. }
+        | SetupFinding::StockCaughtUp { .. }
         | SetupFinding::Other => {}
     }
     out
