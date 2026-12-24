@@ -125,7 +125,7 @@ This is the source operation in Millmold's own terms, mapped by the exporter. On
 
 | Key | Type | Meaning |
 |---|---|---|
-| `kind` | `"face"`, `"contour2d"`, `"pocket2d"` or `"drill"` | More kinds are added one small PR at a time, in the plan's order (chamfer, bore, 2D adaptive, trace, slot, thread mill, 3D adaptive, parallel, probe, manual NC). |
+| `kind` | `"face"`, `"contour2d"`, `"pocket2d"`, `"drill"` or `"chamfer2d"` | More kinds are added one small PR at a time, in the plan's order (bore, 2D adaptive, trace, slot, thread mill, 3D adaptive, parallel, probe, manual NC). |
 | `source_type` | string | The source's operation type name. Shown only. |
 | `top`, `bottom`, `clearance`, `retract`, `feed_height` | number | Heights along the op's tool axis, in its frame (the same frame as its moves), in the job's units. `bottom` ≤ `top`. `feed_height` is not negative. An out-of-date op **needs** `top` and `bottom`. |
 | `stepdown`, `stepover` | number | Above 0. |
@@ -133,11 +133,30 @@ This is the source operation in Millmold's own terms, mapped by the exporter. On
 | `ramp_angle` | number, degrees from flat | Above 0 and at most 90. To plunge, **leave it out**: 0 refuses the block. |
 | `side` | `"outside"`, `"inside"` or `"on"` | Contour side. If it's missing, Millmold reads it from the moves. With no moves and no side, the op is left out, never guessed. |
 | `cycle` | as in *Moves* | Drill cycle. Here `dwell_s` is 0 to 60. |
+| `chamfer_width` | number | `chamfer2d` only, and **required** there: the chamfer's width on the top face, above 0. |
+| `tip_offset` | number | `chamfer2d` only: how far the tool's point runs below the chamfer's lower edge, 0 or more. Left out: Millmold's default (0.5 mm), named. |
 | `gaps` | [string], ≤ 200 | The exporter's own lines on what it could not map, in shop words. No empty lines, each ≤ 2000 chars. |
 | `source_settings` | object | The source's setting names and values. Shown only. At most 200 entries and 32,000 chars as JSON. |
 | `picks.edges` | list, ≤ 10,000 | Model coordinates. Each is `{"kind":"line","from","to"}` (longer than 0.001 mm) or `{"kind":"arc","from","to","center","normal"}` (anticlockwise about the unit `normal` from `from` to `to`; both ends on one circle within 0.001 mm, in the plane square to `normal`). |
 | `picks.faces` | list, ≤ 10,000 | `{"samples": [[x,y,z], ...]}`: 1 to 1,000 points (empty is refused) the exporter sampled inside each picked face's trim, in model coordinates. |
 | `picks.holes` | list, ≤ 10,000 | `{"at", "axis", "depth", "diameter"?}`: `at` is where the cycle starts on the hole's axis, `axis` is a unit vector pointing out of the hole, and `depth` (above 0) is drilled below `at`. Model coordinates. |
+
+Each kind reads these fields and picks:
+
+| Kind | Picks | Fields it reads |
+|---|---|---|
+| `face` | none (the setup's stock top) | `top`, `bottom`, heights, `stepdown`, `stepover`, `floor_stock` |
+| `contour2d` | `edges`, the chain cut: whole closed loops only for now (an open chain keeps the op as its imported toolpath, with a note, until an open-chain contour is built) | as `face`, plus `side`, `wall_stock`, `ramp_angle` |
+| `pocket2d` | `faces`, the floors | as `face`, plus `wall_stock`, `ramp_angle` |
+| `drill` | `holes` | `cycle` (a hole's own `depth` sets how deep) |
+| `chamfer2d` | `edges`, the top edges chamfered | `chamfer_width`, `tip_offset`. The depth follows from them and the tool's tip angle, so the heights and step-downs don't apply. The tool must have a tip angle (chamfer mill, spot drill, countersink): with any other tool the op stays locked, and the report says why. |
+
+An example `chamfer2d` block, in inches: a 0.008 in edge break round the top of a 14 by 13.75 by 0.75 in plate (only the first of the four top edges is shown):
+
+```json
+{ "kind": "chamfer2d", "source_type": "2D Chamfer", "chamfer_width": 0.008, "tip_offset": 0.03,
+  "picks": { "edges": [ { "kind": "line", "from": [-7, -6.875, 0.75], "to": [7, -6.875, 0.75] } ] } }
+```
 
 The block, `picks`, and each curve, face and hole refuse unknown keys, so a misspelled key is caught rather than ignored. A block that fails any of these rules leaves its operation locked only. An out-of-date operation has no locked moves to fall back on, so it is left out entirely.
 
