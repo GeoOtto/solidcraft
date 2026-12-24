@@ -65,10 +65,10 @@ pub(crate) fn land_fast(moves: &mut Vec<Move>, radius: f64, corner: f64, plunge:
 }
 
 /// A straight stretch fed along: from, to, and the higher end's height.
-type Fed = ([f64; 2], [f64; 2], f64);
+pub(crate) type Fed = ([f64; 2], [f64; 2], f64);
 
 /// Adds the feed move of `kind` from `p` to `to` to `cut`, an arc in chords.
-fn feed_along(kind: &MoveKind, p: [f64; 3], to: [f64; 3], radius: f64, cut: &mut Vec<Fed>) {
+pub(crate) fn feed_along(kind: &MoveKind, p: [f64; 3], to: [f64; 3], radius: f64, cut: &mut Vec<Fed>) {
     match kind {
         MoveKind::Linear => cut.push(([p[0], p[1]], [to[0], to[1]], p[2].max(to[2]))),
         MoveKind::Arc { center, normal, ccw } if normal[0] == 0.0 && normal[1] == 0.0 => {
