@@ -34,6 +34,8 @@ const THREAD: (f64, f64) = (8.526, 19.05);
 const MOST: u32 = 12;
 /// The largest plate, mm.
 const LARGEST: f64 = 5000.0;
+/// What the library says of where a plate made here came from: the start of its `source`.
+pub(crate) const MADE_HERE: &str = "Made in Millmold: ";
 /// The plate's one body.
 const BODY: &str = "Plate";
 
@@ -131,7 +133,7 @@ fn new_plate(_s: &mut Session, p: &Value) -> Result<Value> {
         id: id_for(name, &taken),
         name: name.to_string(),
         kind: FixtureKind::Plate,
-        source: "Made in Millmold: pull stud holes as on the shop's FX 16 plate".into(),
+        source: format!("{MADE_HERE}pull stud holes as on the shop's FX 16 plate"),
         model: ModelRef { path: format!("plates/{file}"), sha256: sha256_hex(text.as_bytes()) },
         parts: vec![FixturePart { name: "plate".into(), bodies: vec![BODY.into()], role: PartRole::Base }],
         slide: None,

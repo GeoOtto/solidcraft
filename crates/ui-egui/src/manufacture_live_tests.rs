@@ -136,12 +136,12 @@ fn an_empty_toolpath_says_why_in_the_form_and_on_its_row_and_never_looks_made() 
     let mut live = Live::default();
     let mut draft = saved;
     if let OperationKind::ThreeAxis(Strategy::Face { passes, .. }) = &mut draft.kind {
-        passes.stepdown = 0.0;
+        passes.stepover = 15.0;
     }
     let mut now = 0.0;
     tick_until(&h, &mut live, &(setup, draft.clone()), &mut now, PAUSE_S, |l| l.shown().is_some_and(|(_, current)| current));
     let said = checks(&live, &h).unwrap();
-    assert!(said.line.starts_with("Nothing cut: ") && said.line.contains("stepdown"), "{}", said.line);
+    assert!(said.line.starts_with("Nothing cut: ") && said.line.contains("stepover"), "{}", said.line);
     assert_eq!((said.tone, said.then), (ui_kit::StatusTone::Error, Then::Show));
     // Saved and made: the same on its row, with no time to generate.
     h.app.run("cam.operation.update", json!({"operation": id, "kind": draft.kind})).unwrap();
@@ -472,7 +472,9 @@ fn stop_ends_a_deaf_generate_and_the_one_behind_it_within_a_second() {
     h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 4.0, "top": 1.0}})).unwrap();
     for _ in 0..400 {
         h.frames_at_rest(0.1, 0.05);
-        if h.app.manufacture.as_ref().unwrap().generating.is_some() {
+        // Being made, or already made between two looks.
+        let made = solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == id);
+        if made || h.app.manufacture.as_ref().unwrap().generating.is_some() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));

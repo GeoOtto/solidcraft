@@ -20,7 +20,7 @@ pub use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::{PlacedParallel, place};
 use solidcraft_cam_part::PartSolid;
 use solidcraft_cam_sim::{BoxSolid, Obstacle};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawSet, ModelRef, Setup, SetupFinding, Stock, Wcs};
+use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureUse, Frame, JawSet, ModelRef, PieceRead, Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
@@ -221,7 +221,7 @@ fn stood_on(workholding: &[FixtureUse], id: &str) -> usize {
 /// toolpaths that keep out of the fixtures): SHA-256 of every fixture's whole definition and
 /// configuration, so any edit to any of them gives another key.
 pub fn workholding_key(setup: &Setup) -> String {
-    sha256_hex(&serde_json::to_vec(&setup.workholding).unwrap_or_default())
+    sha256_hex(&super::manufacture_fixture_piece::uses_text(&setup.workholding))
 }
 
 /// [`fixture_solids`]; with `by_stamp`, a model whose file still has the size and time it had when
@@ -276,17 +276,36 @@ pub(crate) fn solids_where(
             skip(&mut out, format!("it is placed on the same stock as {first}: give it its place on the table"));
             continue;
         }
-        let Some(folder) = folder else {
+        // A component of the design is read from the design, never quietly from the library.
+        if let Some(piece) = &u.piece {
+            match &piece.read {
+                Some(PieceRead::Read { .. } | PieceRead::Jaws { .. }) => {}
+                Some(PieceRead::Lost { why }) => {
+                    skip(&mut out, why.clone());
+                    continue;
+                }
+                None if by_stamp => {}
+                None => {
+                    skip(&mut out, "its component in the design was not read".into());
+                    continue;
+                }
+            }
+        }
+        let in_design = super::manufacture_fixture_piece::is_in_design(&u.def.model);
+        let Some(folder) = folder.or(in_design.then_some(Path::new(""))) else {
             skip(&mut out, "no fixture library folder is set, choose it in Preferences".into());
             continue;
         };
-        if let Some(lib) = &library {
+        // A piece a person changed in the design is theirs, whatever the library has now.
+        if let Some(lib) = &library
+            && let Some(as_added) = super::manufacture_fixture_piece::as_in_library(u)
+        {
             match lib.fixtures.iter().find(|f| f.id == u.def.id) {
                 None => {
                     skip(&mut out, "it was removed from the fixture library; pick a fixture again".into());
                     continue;
                 }
-                Some(now) if !same_fixture(now, &u.def) => {
+                Some(now) if !same_fixture(now, &as_added) => {
                     skip(&mut out, "it was changed in the fixture library since it was added: open the setup and press \"Use the library's copy\" on it".into());
                     continue;
                 }
@@ -361,6 +380,9 @@ pub(crate) fn solids_where(
                 }
             }
         }
+        // Soft jaws a person changed in the design, for the library's blank ones.
+        let place = placed.fixtures.iter().find(|f| &f.id == id);
+        let why = why.or_else(|| place.and_then(|at| super::manufacture_soft_jaw_piece::put_in(&mut mine, u, at, by_stamp).err()));
         match why {
             Some(reason) => skip(&mut out, reason),
             // Nothing of it placed is never "checked and clear".
@@ -400,6 +422,9 @@ impl Miss {
 /// A model of the library folder read and held to its hash (with `by_stamp`, taken from the kept
 /// models while its file keeps its size and time).
 fn read_model(folder: &Path, model: &ModelRef, by_stamp: bool) -> Result<Arc<solidcraft_kernel::StepImport>, Miss> {
+    if let Some(kept) = super::manufacture_fixture_piece::kept(model) {
+        return kept.map_err(Miss::Other);
+    }
     let path = &model.path;
     if !solidcraft_cam_fixture::model_path_is_valid(path) {
         return Err(Miss::Other(format!("path {path:?} is not inside the library folder")));
@@ -739,7 +764,7 @@ pub(crate) fn stock_inside(
     cancel: &dyn Fn() -> bool,
 ) -> Inside {
     let checked = solids.solids.iter().map(|s| (&s.fixture, &s.body)).collect::<Vec<_>>();
-    let key = sha256_hex(&serde_json::to_vec(&(&setup.workholding, &setup.stock, &setup.wcs, checked)).unwrap_or_default());
+    let key = sha256_hex(&serde_json::to_vec(&(super::manufacture_fixture_piece::uses_text(&setup.workholding), &setup.stock, &setup.wcs, checked)).unwrap_or_default());
     let same = |k: &KeptInside| k.key == key && k.stock.len() == bodies.len() && k.stock.iter().zip(bodies).all(|(a, (_, b))| a.same_shape(b));
     if let Some(kept) = INSIDE.lock().ok().and_then(|k| k.iter().find(|k| same(k)).map(|k| k.found.clone())) {
         return kept;

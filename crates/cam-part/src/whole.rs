@@ -369,9 +369,10 @@ impl Seams {
         self.edges.iter().map(|e| e.allow).fold(0.0, f64::max)
     }
 
-    /// Whether every edge stays further from the cylinder than a face's boundary may be from it.
-    pub(crate) fn clear_of(&self, c: &Cylinder) -> bool {
-        self.edges.iter().all(|e| {
+    /// The first edge a boundary of a face on which may be in the cylinder; `None` where every edge
+    /// stays further from it than that.
+    pub(crate) fn beside(&self, c: &Cylinder) -> Option<usize> {
+        let clear = |e: &Seam| {
             let by = Vec3::new(e.allow, e.allow, e.allow);
             if c.box_clear_of(e.lo - by, e.hi + by) {
                 return true;
@@ -390,7 +391,15 @@ impl Seams {
                     })
                 }
             }
-        })
+        };
+        self.edges.iter().position(|e| !clear(e))
+    }
+
+    /// The length of edge `e` and how far it may stand off its faces, for the log.
+    pub(crate) fn words(&self, e: usize) -> Option<String> {
+        let e = self.edges.get(e)?;
+        let long: f64 = e.points.windows(2).map(|w| if let [a, b] = w { (*b - *a).len() } else { 0.0 }).sum();
+        Some(format!("an edge {long:.3} mm long, up to {:.4} mm off its faces", e.allow))
     }
 }
 
@@ -481,7 +490,7 @@ mod tests {
                     [only] => c.clear_of_line(*only, *only, allowance(off)),
                     points => points.windows(2).all(|w| c.clear_of_line(w[0], w[1], allowance(off))),
                 });
-                assert_eq!(seams.clear_of(&c), every, "off {off}, tool {i}");
+                assert_eq!(seams.beside(&c).is_none(), every, "off {off}, tool {i}");
                 *if every { &mut clear } else { &mut near } += 1;
             }
             assert!(clear > 300 && near > 300, "{clear} clear, {near} near");

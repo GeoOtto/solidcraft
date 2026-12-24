@@ -10,7 +10,7 @@ use solidcraft_kernel::FaceSurface;
 
 use solidcraft_cam_sim::PartCheckOptions;
 
-use super::{PartCheck, check_with, part_gouges};
+use super::{PartCheck, check_with, hearing, part_gouges};
 use crate::cmd::manufacture_toolpath::setup_toolpaths;
 use crate::cmd::manufacture_toolpath::tests::{add_op, end_mill, face_named, floor_face, hole_face, mv, passes, plate, run};
 
@@ -291,7 +291,7 @@ fn library_fixtures_are_said_to_be_unchecked() {
         cut: None,
     };
     let i = s.doc.manufacture.setups.iter().position(|x| x.id == setup).unwrap();
-    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None, joined: None });
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[i].workholding.push(FixtureUse { id: String::new(), def, config, at: Some(Frame::IDENTITY), offset: None, idle: false, group: None, joined: None, piece: None, jaws: None });
     // Placed on the table (it has no seat), so what stops the check is the missing folder.
     let check = coarse(&s, &setup, &[(op.clone(), through_the_plate(&op, 0.0))], &never);
     // No library folder: the vise can't be read, which is said (never taken as clear).
@@ -471,7 +471,7 @@ fn a_second_vise_on_the_same_stock_or_left_out_of_a_template_is_never_clear() {
     );
     assert!(super::workholding_notes(&su).is_empty());
     // Two Kurt vises, neither with a place on the table: the second is named.
-    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None, idle: false, group: None, joined: None });
+    su.workholding.push(FixtureUse { id: "vise-2".into(), def: def.clone(), config: plain.clone(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None });
     let notes = super::workholding_notes(&su);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("vise-2") && notes[0].contains("same stock as vise"), "{notes:?}");
@@ -945,4 +945,22 @@ fn a_part_with_loose_corners_says_so_once_and_marks_its_operations_only_past_two
     // No looser than the check: nothing said.
     let (v, _) = simulate_a_block_loose_by(0.005);
     assert!(["warnings", "unchecked", "unchecked_operations"].iter().all(|k| lines(&v, k).is_empty()), "{v}");
+}
+
+/// Reading the bodies hears a stop asked for while it is in the kernel: row 39 of SurfCAM's jobs
+/// read for 112 s with Stop pressed.
+#[test]
+fn a_stop_is_heard_while_the_bodies_are_read() {
+    let began = std::time::Instant::now();
+    let stopped = || solidcraft_kernel::stop_token().is_some_and(|t| t.is_cancelled());
+    let read = || {
+        while !stopped() && began.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        stopped()
+    };
+    let asked = std::cell::Cell::new(0);
+    let cancel = || asked.replace(asked.get() + 1) > 2;
+    assert!(hearing(&cancel, read), "stopped by the third look, {:.1} s", began.elapsed().as_secs_f64());
+    assert_eq!(hearing(&|| false, || 7), 7);
 }

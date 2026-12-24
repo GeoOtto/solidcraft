@@ -7,13 +7,16 @@
 //! the jaws' top, as a cutter makes it: the held shape is carried up through the jaw, so an
 //! undercut, chamfer or radius under its widest place never leaves metal over the part.
 
+use std::sync::Mutex;
+
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{FixtureUse, HeldShape, JawCut, PartRole, Setup, SetupFinding, SoftJawNote, Stock};
+use solidcraft_doc::manufacture::model::{FixtureUse, HeldShape, JawCut, PartRole, Setup, SetupFinding, SoftJawNote, Stock, Wcs};
 use solidcraft_geom::Aabb3;
 use solidcraft_kernel::{Body, BoolOp};
 use solidcraft_math::Vec3;
 
-use super::manufacture_fixture_solids::{FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs};
+use super::manufacture_fixture_piece::PieceNow;
+use super::manufacture_fixture_solids::{FixtureSolid, FixtureSolids, PART_IN_WORKHOLDING_VOLUME, Unchecked, design_to_wcs};
 use crate::Session;
 
 /// Metal behind a pocket thinner than this is said, mm (1/8 in).
@@ -77,8 +80,12 @@ pub(crate) fn remember(setup: &mut Setup, s: &Session) {
         return;
     }
     let now = s.world_state().ok().and_then(|st| shape_of(&in_wcs(setup, &held(setup, &st)).ok()?));
-    for cut in setup.workholding.iter_mut().filter_map(|u| u.config.cut.as_mut()) {
-        cut.to = now;
+    for u in &mut setup.workholding {
+        // Jaws a person changed are not cut again, so what they were cut to stays.
+        let theirs = u.jaws.as_ref().is_some_and(|j| super::manufacture_fixture_piece::piece_now(s, j) != PieceNow::AsInLibrary);
+        if let Some(cut) = u.config.cut.as_mut().filter(|c| !theirs || c.to.is_none()) {
+            cut.to = now;
+        }
     }
 }
 
@@ -90,6 +97,8 @@ fn standing_notes(setup: &Setup, bodies: Option<&[Body]>) -> Vec<SetupFinding> {
         let cut = u.config.cut?;
         let what = if u.idle || u.at.is_some() {
             SoftJawNote::HoldsNothing
+        } else if super::manufacture_soft_jaw_piece::changed(u) && cut.to.zip(now).is_none_or(|(was, now)| now.same(&was)) {
+            SoftJawNote::ChangedInDesign
         } else if cut.to.zip(now).is_some_and(|(was, now)| !now.same(&was)) {
             SoftJawNote::PartChanged
         } else {
@@ -124,7 +133,7 @@ pub(crate) fn keep_set_to(now: &mut [FixtureUse], before: &[FixtureUse]) {
 }
 
 /// The jaw bodies of `u` with `fitted` in it (a jaw version by name, else the fixture's own jaws).
-fn jaws_of<'a>(u: &'a FixtureUse, fitted: Option<&str>) -> Vec<&'a str> {
+pub(super) fn jaws_of<'a>(u: &'a FixtureUse, fitted: Option<&str>) -> Vec<&'a str> {
     match fitted.and_then(|n| u.def.jaw_sets.iter().find(|s| s.name == n)) {
         Some(set) => set.fixed_bodies.iter().chain(&set.moving_bodies).map(String::as_str).collect(),
         None => {
@@ -138,6 +147,17 @@ fn jaws_of<'a>(u: &'a FixtureUse, fitted: Option<&str>) -> Vec<&'a str> {
 /// library model's any more.
 pub(super) fn is_cut(u: &FixtureUse, fitted: Option<&str>, body: &str) -> bool {
     u.config.cut.is_some() && !u.idle && u.at.is_none() && jaws_of(u, fitted).contains(&body)
+}
+
+/// Whether `solid` of `solids` is a soft jaw of `setup`, cut to the part or changed in the design.
+pub(super) fn is_cut_jaw(setup: &Setup, solids: &FixtureSolids, solid: &FixtureSolid) -> bool {
+    let fitted = solids.fitted.iter().find(|(f, _)| *f == solid.fixture).map(|(_, j)| j.as_str());
+    let Some(u) = setup.workholding.iter().find(|u| u.use_id() == solid.fixture) else { return false };
+    if super::manufacture_soft_jaw_piece::changed(u) {
+        super::manufacture_soft_jaw_piece::is_changed_jaw(&solid.body)
+    } else {
+        is_cut(u, fitted, &solid.body)
+    }
 }
 
 /// A cut that failed or left nothing leaves its fixture out of the check and the drawing, with why:
@@ -197,12 +217,29 @@ pub fn cut_to_part(solids: &mut FixtureSolids, setup: &Setup, held: &Held, cance
                 continue;
             }
         };
+        // Changed in the design: they are as they are ([`super::manufacture_soft_jaw_piece`]).
+        if super::manufacture_soft_jaw_piece::changed(u) {
+            out.done.push(id.to_string());
+            continue;
+        }
         let jaws = jaws_of(u, solids.fitted.iter().find(|(f, _)| f == id).map(|(_, j)| j.as_str()));
         let mut notes = Vec::new();
         if held.finished {
             notes.push(SoftJawNote::FinishedPart);
         }
-        match cut_jaws(solids, id, &jaws, bodies, cut, &mut notes, cancel) {
+        let asked = Asked::new(solids, setup, u, held);
+        let done = match asked.as_ref().and_then(Asked::kept) {
+            Some((cut, said)) => {
+                notes = said;
+                Ok(cut)
+            }
+            None => cut_jaws(solids, id, &jaws, bodies, cut, &mut notes, cancel).inspect(|cut| {
+                if let Some(asked) = asked {
+                    asked.keep(cut, &notes);
+                }
+            }),
+        };
+        match done {
             Ok(cut) => {
                 for (k, jaw) in cut {
                     if let Some(s) = solids.solids.get_mut(k) {
@@ -216,6 +253,71 @@ pub fn cut_to_part(solids: &mut FixtureSolids, setup: &Setup, held: &Held, cance
         }
     }
     out
+}
+
+/// Everything a fixture's cut jaws depend on. The picture cuts them on its own thread as the setup
+/// is typed, so saving it finds them done, and so do Simulate and Post.
+struct Asked {
+    /// The whole workholding: what stands on what turns and moves a vise.
+    uses: Vec<FixtureUse>,
+    fixture: String,
+    stock: Stock,
+    wcs: Wcs,
+    held: Held,
+    /// Each body of the fixture where it stands, blank, by its place in the solids.
+    blank: Vec<(usize, String, [f64; 6])>,
+}
+
+/// A [`cut_jaws`] answer: each cut jaw by its place in the solids, and what to know.
+type CutJaws = (Vec<(usize, Body)>, Vec<SoftJawNote>);
+
+/// How many vises' cut jaws are kept.
+const KEPT_CUTS: usize = 8;
+static CUTS: Mutex<Vec<(Asked, CutJaws)>> = Mutex::new(Vec::new());
+
+impl Asked {
+    /// `None` when a jaw can't be measured, so nothing is kept.
+    fn new(solids: &FixtureSolids, setup: &Setup, u: &FixtureUse, held: &Held) -> Option<Asked> {
+        let mut uses = setup.workholding.clone();
+        for u in &mut uses {
+            // Not what the blank jaws or the cut hang on.
+            u.jaws = None;
+            if let Some(cut) = u.config.cut.as_mut() {
+                cut.to = None;
+            }
+        }
+        let fixture = u.use_id().to_string();
+        let mut blank = Vec::new();
+        for (k, s) in solids.solids.iter().enumerate().filter(|(_, s)| s.fixture == fixture) {
+            let b = s.solid.exact_bounds().ok()?;
+            blank.push((k, s.body.clone(), [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]));
+        }
+        Some(Asked { uses, fixture, stock: setup.stock.clone(), wcs: setup.wcs.clone(), held: held.clone(), blank })
+    }
+
+    fn same(&self, o: &Asked) -> bool {
+        let bodies = |a: &Held, b: &Held| a.bodies.len() == b.bodies.len() && a.bodies.iter().zip(&b.bodies).all(|((_, a), (_, b))| a.same_shape(b));
+        self.fixture == o.fixture
+            && self.blank == o.blank
+            && self.stock == o.stock
+            && self.wcs == o.wcs
+            && self.uses == o.uses
+            && self.held.finished == o.held.finished
+            && bodies(&self.held, &o.held)
+    }
+
+    fn kept(&self) -> Option<CutJaws> {
+        CUTS.lock().ok()?.iter().find(|(asked, _)| asked.same(self)).map(|(_, cut)| cut.clone())
+    }
+
+    fn keep(self, cut: &[(usize, Body)], notes: &[SoftJawNote]) {
+        if let Ok(mut kept) = CUTS.lock() {
+            kept.push((self, (cut.to_vec(), notes.to_vec())));
+            if kept.len() > KEPT_CUTS {
+                kept.remove(0);
+            }
+        }
+    }
 }
 
 /// What is held as the jaws are cut to it: `held` with the clearance round it.
@@ -244,21 +346,28 @@ pub(super) fn pockets(solids: &FixtureSolids, setup: &Setup, held: &Held, cancel
     let Ok(bodies) = in_wcs(setup, held) else { return out };
     for u in &setup.workholding {
         let id = u.use_id();
-        let fitted = solids.fitted.iter().find(|(f, _)| f == id).map(|(_, j)| j.as_str());
         let Some(Ok(tools)) = u.config.cut.map(|cut| cutters(&bodies, cut)) else { continue };
-        for s in solids.solids.iter().filter(|s| s.fixture == id && is_cut(u, fitted, &s.body)) {
+        let changed = super::manufacture_soft_jaw_piece::changed(u);
+        for s in solids.solids.iter().filter(|s| s.fixture == id && is_cut_jaw(setup, solids, s)) {
             if cancel() {
                 return out;
             }
             let Ok(bounds) = s.solid.exact_bounds() else { continue };
             let cut: Result<Vec<_>, String> = tools.iter().filter_map(|t| pocket(t, &bounds).transpose()).collect();
             let Ok(cut) = cut else { continue };
-            if !cut.is_empty() && cut.iter().all(|(_, why)| why.is_none()) {
+            // A person who changed them may have left metal there, and then it is no pocket.
+            let open = |p: &Body| matches!(metal_shared(&s.solid, p), Some(v) if v <= PART_IN_WORKHOLDING_VOLUME);
+            if !cut.is_empty() && cut.iter().all(|(p, why)| why.is_none() && (!changed || open(p))) {
                 out.push(Pockets { fixture: id.to_string(), jaw: s.body.clone(), bodies: cut.into_iter().map(|(b, _)| b).collect() });
             }
         }
     }
     out
+}
+
+/// How much metal `a` and `b` share, mm3; `None` when the kernel can't tell.
+fn metal_shared(a: &Body, b: &Body) -> Option<f64> {
+    solidcraft_kernel::boolean(a, b, BoolOp::Intersect).ok()?.map_or(Some(0.0), |both| both.volume_at(0.0))
 }
 
 /// The cut jaws of fixture `id`, by where they are in `solids`.

@@ -1,0 +1,42 @@
+{
+  "en": {
+    "ui.cam.fix_jaws_again": "Cut the jaws again",
+    "ui.cam.fix_jaws_again_tip": "Cuts new jaws to the part from the blank ones. The ones you changed stay in the design as a component.",
+    "ui.cam.fix_jaws_edited": "These jaws were changed in this design, and are used as they are here."
+  },
+  "ar": {
+    "ui.cam.fix_jaws_again": "قص الفكين من جديد",
+    "ui.cam.fix_jaws_again_tip": "يقص فكين جديدين على شكل القطعة من الفكين الخام. يبقى الفكان اللذان غيّرتهما في التصميم كمكوّن.",
+    "ui.cam.fix_jaws_edited": "تم تغيير هذين الفكين في هذا التصميم، ويُستخدمان كما هما هنا."
+  },
+  "de": {
+    "ui.cam.fix_jaws_again": "Backen neu schneiden",
+    "ui.cam.fix_jaws_again_tip": "Schneidet aus den Rohlingen neue Backen passend zum Teil. Die geänderten bleiben als Komponente in der Konstruktion.",
+    "ui.cam.fix_jaws_edited": "Diese Backen wurden in dieser Konstruktion geändert und werden so verwendet, wie sie hier sind."
+  },
+  "he": {
+    "ui.cam.fix_jaws_again": "חיתוך הלסתות מחדש",
+    "ui.cam.fix_jaws_again_tip": "חותך לסתות חדשות לפי החלק מהלסתות הגולמיות. הלסתות ששינית נשארות בתכנון כרכיב.",
+    "ui.cam.fix_jaws_edited": "הלסתות האלה שונו בתכנון הזה, ומשמשות כפי שהן כאן."
+  },
+  "ja": {
+    "ui.cam.fix_jaws_again": "口金を加工し直す",
+    "ui.cam.fix_jaws_again_tip": "未加工の口金から、部品に合わせて新しい口金を作ります。変更した口金はコンポーネントとしてデザインに残ります。",
+    "ui.cam.fix_jaws_edited": "この口金はこのデザインで変更されており、ここでの形状のまま使用されます。"
+  },
+  "ko": {
+    "ui.cam.fix_jaws_again": "조를 다시 깎기",
+    "ui.cam.fix_jaws_again_tip": "소재 조에서 부품에 맞춰 새 조를 만듭니다. 변경한 조는 디자인에 컴포넌트로 남습니다.",
+    "ui.cam.fix_jaws_edited": "이 조는 이 디자인에서 변경되었으며 여기 있는 그대로 사용됩니다."
+  },
+  "vi": {
+    "ui.cam.fix_jaws_again": "Cắt lại má kẹp",
+    "ui.cam.fix_jaws_again_tip": "Cắt má kẹp mới theo chi tiết từ má phôi. Má bạn đã sửa vẫn ở trong thiết kế dưới dạng thành phần.",
+    "ui.cam.fix_jaws_edited": "Má kẹp này đã được sửa trong thiết kế này và được dùng đúng như ở đây."
+  },
+  "zh": {
+    "ui.cam.fix_jaws_again": "重新加工钳口",
+    "ui.cam.fix_jaws_again_tip": "用毛坯钳口按零件重新加工新钳口。您修改过的钳口作为组件保留在设计中。",
+    "ui.cam.fix_jaws_edited": "这副钳口已在此设计中修改，并按此处的形状使用。"
+  }
+}

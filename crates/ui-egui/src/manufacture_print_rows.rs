@@ -180,7 +180,7 @@ pub(crate) fn end_work_stopped(app: &mut SolveApp) -> bool {
 }
 
 /// Whether print work is running.
-fn working() -> bool {
+pub(crate) fn working() -> bool {
     WORK.with(|w| w.borrow().is_some())
 }
 

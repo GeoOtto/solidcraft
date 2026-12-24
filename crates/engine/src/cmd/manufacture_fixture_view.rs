@@ -19,6 +19,8 @@ pub const MAX_SHOWN_TRIANGLES: usize = 1_500_000;
 #[derive(Clone, Debug, Default)]
 pub struct ShownFixtures {
     pub meshes: Vec<(String, solidcraft_geom::Mesh)>,
+    /// Which of `meshes` are soft jaws cut to the part, by their place in it.
+    pub cut_jaws: Vec<usize>,
     /// The parallels' boxes in the WCS, by their low and high corners: placed with `to_design`.
     pub boxes: Vec<(String, [f64; 3], [f64; 3])>,
     /// The WCS-to-design matrix (by columns) the boxes are placed with.
@@ -68,6 +70,7 @@ pub fn shown_with_part(
     let to_design = wcs_to_design(&setup.wcs);
     let mut out = ShownFixtures {
         meshes: Vec::new(),
+        cut_jaws: Vec::new(),
         boxes: Vec::new(),
         to_design,
         unchecked: solids.unchecked.iter().map(|u| Unchecked { fixture: fixture_name(&u.fixture, &setup.workholding), ..u.clone() }).collect(),
@@ -92,6 +95,9 @@ pub fn shown_with_part(
         if triangles > MAX_SHOWN_TRIANGLES {
             out.cut_short = true;
             break;
+        }
+        if cut.done.contains(&s.fixture) && super::manufacture_soft_jaws::is_cut_jaw(setup, &solids, s) {
+            out.cut_jaws.push(out.meshes.len());
         }
         out.meshes.push((s.fixture.clone(), mesh));
     }
