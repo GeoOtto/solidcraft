@@ -10,12 +10,14 @@
 //! (`cam.saw_cut.plane`) turns it into the model's plane in design coordinates and reads a stored
 //! one back, so this file does no geometry.
 
+use cad_geom::det::DetMath as _;
 use serde_json::{Value, json};
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::doc::expr::Kind;
 
 use crate::SolveApp;
 use crate::length_input;
+use crate::manufacture_part_stock::Given;
 use crate::ui_kit;
 
 /// The stock types, in the picker's order, with their label ids.
@@ -57,6 +59,16 @@ impl StockType {
         matches!(self, StockType::RelativeDovetail | StockType::FixedDovetail)
     }
 
+    /// The stock around the part whose size a fixed-size stock of this type starts at: a box for
+    /// a box or dovetail blank, a cylinder for a round bar or tube.
+    pub(crate) fn around(self) -> Option<StockType> {
+        match self {
+            StockType::FixedBox | StockType::FixedDovetail | StockType::RelativeDovetail => Some(StockType::RelativeBox),
+            StockType::FixedCylinder | StockType::FixedTube | StockType::RelativeTube => Some(StockType::RelativeCylinder),
+            _ => None,
+        }
+    }
+
     fn boxed(self) -> bool {
         matches!(self, StockType::FixedBox | StockType::FixedDovetail)
     }
@@ -86,15 +98,20 @@ pub struct StockFields {
     pub inner_diameter: String,
     /// A fixed stock's top above the part's top.
     pub fixed_top: String,
+    /// What the form put in the sizes above itself.
+    pub filled: FilledSizes,
+    /// The stock sizes ProShop has for the part.
+    pub proshop: crate::manufacture_part_stock::PartStockFields,
     /// A dovetail blank's tenon: its width at the top, height, flank angle from vertical, and
     /// the axis it runs along (0 X, 1 Y).
     pub tenon_width: String,
     pub tenon_height: String,
     pub tenon_angle: String,
     pub tenon_along: usize,
-    /// The design's bodies, and the picked one for a stock from a body.
+    /// The design's bodies, and the ones picked for a stock from a selection, in that order. One
+    /// that is gone from the design stays picked, so an edit doesn't change the stock by itself.
     pub bodies: Vec<String>,
-    pub body: usize,
+    pub picked: Vec<String>,
     /// The other setups `(id, name)`, and the picked one for a stock from an earlier setup.
     pub setups: Vec<(String, String)>,
     pub from_setup: usize,
@@ -112,6 +129,35 @@ pub struct StockFields {
     /// The parameter the fields made when the form opened: an edit sends the stock only when it
     /// differs.
     pub loaded: Option<(String, Value)>,
+}
+
+/// The sizes the form filled in itself, as it wrote them. A box that still holds its own follows
+/// the part; one typed over, or cleared to type again, is left alone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FilledSizes {
+    size: [String; 3],
+    diameter: String,
+    length: String,
+    inner_diameter: String,
+    tenon_width: String,
+    /// Which boxes have held a size, whoever put it there, in [`StockFields::size_boxes`]' order:
+    /// one of these left blank was cleared to type again.
+    held: [bool; 7],
+    /// The row of ProShop's that was last put in the boxes ([`PartStockFields::picked`]).
+    ///
+    /// [`PartStockFields::picked`]: crate::manufacture_part_stock::PartStockFields::picked
+    picked: usize,
+    /// The top above the part as it was before the extra on top went in it, and with it in.
+    top: Option<(String, String)>,
+    /// The sizes ProShop gave (mm).
+    given: Given,
+    /// The part's own size along the setup's X, Y and Z (mm), nothing added; round stock's
+    /// diameter twice.
+    pub part: Option<[f64; 3]>,
+    /// What `part` was last read from: not again at each key in an extra.
+    pub part_from: Option<Value>,
+    /// What the sizes were last worked out from, so an unchanged form does not do it again.
+    pub from: Option<Value>,
 }
 
 /// One saw cut as the model stores it (a plane in design coordinates, its normal into the
@@ -149,12 +195,112 @@ impl StockFields {
         self
     }
 
+    /// Whether the picked type has a size left blank that [`fill_blanks`] fills.
+    #[cfg(test)]
+    pub fn has_blank_size(&self) -> bool {
+        let t = self.stock_type();
+        let blank = |v: &String| v.trim().is_empty();
+        let fixed = !t.relative() && t.around().is_some();
+        (fixed && t.boxed() && self.size.iter().any(blank))
+            || (fixed && !t.boxed() && (blank(&self.diameter) || blank(&self.length)))
+            || (matches!(t, StockType::FixedTube | StockType::RelativeTube) && blank(&self.inner_diameter))
+            || (t.dovetail() && blank(&self.tenon_width))
+    }
+
+    /// Each size box a fixed stock, a tube or a tenon can have, with what the form last filled in it.
+    fn size_boxes(&mut self) -> [(&mut String, &mut String); 7] {
+        let [x, y, z] = &mut self.size;
+        let was = &mut self.filled;
+        let [wx, wy, wz] = &mut was.size;
+        [
+            (x, wx),
+            (y, wy),
+            (z, wz),
+            (&mut self.diameter, &mut was.diameter),
+            (&mut self.length, &mut was.length),
+            (&mut self.inner_diameter, &mut was.inner_diameter),
+            (&mut self.tenon_width, &mut was.tenon_width),
+        ]
+    }
+
+    /// Another type picked: a box cleared earlier is filled again like any blank one.
+    pub fn forget_cleared(&mut self) {
+        let mut held = self.filled.held;
+        for ((text, was), held) in self.size_boxes().into_iter().zip(&mut held) {
+            if text.trim().is_empty() {
+                was.clear();
+                *held = false;
+            }
+        }
+        self.filled.held = held;
+        self.filled.from = None;
+    }
+
+    /// Remembers which boxes hold a size, so that one cleared to type again stays clear.
+    pub fn note_held(&mut self) {
+        let mut held = self.filled.held;
+        for ((text, _), held) in self.size_boxes().into_iter().zip(&mut held) {
+            *held |= !text.trim().is_empty();
+        }
+        self.filled.held = held;
+    }
+
+    /// Another of ProShop's rows picked: it is asked for, so it goes in every box it has a size
+    /// for, typed or not.
+    fn make_room_for_the_picked_row(&mut self, doc: &Document) {
+        if self.filled.picked == self.proshop.picked {
+            return;
+        }
+        self.filled.picked = self.proshop.picked;
+        if self.proshop.picked == 0 {
+            return;
+        }
+        let given = given(doc, self);
+        let mut held = self.filled.held;
+        let sizes = [given.size[0], given.size[1], given.size[2], given.diameter, given.length, given.inner_diameter];
+        for (((text, _), held), size) in self.size_boxes().into_iter().zip(&mut held).zip(sizes) {
+            if size.is_some() {
+                text.clear();
+                *held = false;
+            }
+        }
+        self.filled.held = held;
+    }
+
+    /// Adds `bodies` (one body, or a component's) to the picked stock, or takes them out when
+    /// every one is in it already.
+    pub fn toggle_picked(&mut self, bodies: &[String]) {
+        if bodies.iter().all(|b| self.picked.contains(b)) {
+            self.picked.retain(|b| !bodies.contains(b));
+            return;
+        }
+        for b in bodies {
+            if self.bodies.contains(b) && !self.picked.contains(b) {
+                self.picked.push(b.clone());
+            }
+        }
+        let all = &self.bodies;
+        self.picked.sort_by_key(|b| all.iter().position(|x| x == b).unwrap_or(usize::MAX));
+    }
+
+    /// The bodies the tick list shows: the design's, then the picked ones that are no longer in
+    /// it (`true`), so one that is gone can be unticked and the setup saved.
+    pub fn body_rows(&self) -> Vec<(String, bool)> {
+        let gone = self.picked.iter().filter(|b| !self.bodies.contains(b)).map(|b| (b.clone(), true));
+        self.bodies.iter().map(|b| (b.clone(), false)).chain(gone).collect()
+    }
+
+    /// The bodies the stock is made of: empty unless the stock is a selection.
+    pub fn stock_bodies(&self) -> &[String] {
+        if self.stock_type() == StockType::Body { &self.picked } else { &[] }
+    }
+
     pub fn stock_type(&self) -> StockType {
         STOCK_TYPES.get(self.kind).map_or(StockType::RelativeBox, |(t, _)| *t)
     }
 }
 
-fn index_of(t: StockType) -> usize {
+pub(crate) fn index_of(t: StockType) -> usize {
     STOCK_TYPES.iter().position(|(x, _)| *x == t).unwrap_or(0)
 }
 
@@ -229,7 +375,10 @@ pub fn edit_fields(doc: &Document, s: &Value, bodies: Vec<String>, setups: Vec<(
             f.inner_diameter = length_input::shown(doc, 2.0 * num("inner_radius"));
             f.length = length_input::shown(doc, num("z_max") - num("z_min"));
         }
-        Some("body") => f.body = f.bodies.iter().position(|b| stock["body"] == **b).unwrap_or(0),
+        Some("body") => {
+            let also = stock["also"].as_array().into_iter().flatten();
+            f.picked = std::iter::once(&stock["body"]).chain(also).filter_map(|b| b.as_str().map(str::to_owned)).collect();
+        }
         Some("from_setup") => {
             f.from_setup = f.setups.iter().position(|(id, _)| stock["setup"] == **id).unwrap_or(0);
             f.cuts = stock["cuts"].as_array().into_iter().flatten().filter_map(cut_row).collect();
@@ -250,8 +399,12 @@ pub fn stock_param(doc: &Document, f: &StockFields) -> Result<Option<(String, Va
     let t = f.stock_type();
     let param = match t {
         StockType::Body => {
-            let body = f.bodies.get(f.body).ok_or_else(|| tr!("ui.cam.stock_no_body").to_string())?;
-            ("stock".to_string(), json!({ "kind": "body", "body": body }))
+            let (body, also) = f.picked.split_first().ok_or_else(|| tr!("ui.cam.stock_no_body").to_string())?;
+            let mut p = json!({ "kind": "body", "body": body });
+            if !also.is_empty() {
+                p["also"] = json!(also);
+            }
+            ("stock".to_string(), p)
         }
         StockType::FromSetup => {
             let (setup, _) = f.setups.get(f.from_setup).ok_or_else(|| tr!("ui.cam.stock_no_setup").to_string())?;
@@ -485,6 +638,163 @@ fn selected_face(app: &SolveApp) -> Result<String, String> {
     }
 }
 
+/// Of a dovetail blank's width across its tenon, the share the tenon takes at its root (George,
+/// 2026-12-09: two thirds, editable).
+const TENON_SHARE: f64 = 2.0 / 3.0;
+
+/// The part's size along X, Y and Z in `around` (a stock parameter with nothing added), mm.
+pub fn part_size(around: &Value) -> Option<[f64; 3]> {
+    let span = |lo: &Value, hi: &Value| lo.as_f64().zip(hi.as_f64()).map(|(lo, hi)| hi - lo).filter(|v| v.is_finite());
+    if around["kind"] == "box" {
+        let side = |i: usize| span(&around["min"][i], &around["max"][i]);
+        return Some([side(0)?, side(1)?, side(2)?]);
+    }
+    let across = 2.0 * around["radius"].as_f64().filter(|r| r.is_finite())?;
+    Some([across, across, span(&around["z_min"], &around["z_max"])?])
+}
+
+/// What the part takes of a fixed stock along X, Y and Z: its size, and the tenon under it.
+fn needed(doc: &Document, f: &StockFields) -> Option<[f64; 3]> {
+    let [x, y, z] = f.filled.part?;
+    let tenon = length_input::eval(doc, &f.tenon_height, Kind::Length).ok().filter(|mm| mm.is_finite() && *mm > 0.0);
+    Some([x, y, z + if f.stock_type().dovetail() { tenon.unwrap_or(TENON_HEIGHT_MM) } else { 0.0 }])
+}
+
+/// What ProShop's row gives the boxes of the picked type.
+fn given(doc: &Document, f: &StockFields) -> Given {
+    let t = f.stock_type();
+    let row = f.proshop.row(t).filter(|_| !t.relative());
+    row.zip(needed(doc, f)).map(|(row, part)| crate::manufacture_part_stock::given(row, part)).unwrap_or_default()
+}
+
+/// Which sizes of a fixed stock are smaller than the part, in the boxes' own names; `None` when it
+/// is big enough, or a size doesn't read yet.
+pub(crate) fn smaller_than_part(doc: &Document, f: &StockFields) -> Option<String> {
+    let t = f.stock_type();
+    let [x, y, z] = needed(doc, f)?;
+    let boxes: Vec<(&str, &String, f64)> = if t.boxed() {
+        let [sx, sy, sz] = &f.size;
+        vec![(tr!("ui.cam.stock_size_x"), sx, x), (tr!("ui.cam.stock_size_y"), sy, y), (tr!("ui.cam.stock_size_z"), sz, z)]
+    } else {
+        vec![(tr!("ui.cam.stock_diameter"), &f.diameter, x), (tr!("ui.cam.stock_length"), &f.length, z)]
+    };
+    let short = |(name, text, part): (&str, &String, f64)| {
+        let mm = length_input::eval(doc, text, Kind::Length).ok()?;
+        // Less than half a thousandth is the box's own rounding.
+        let less = part - mm;
+        // To the ten-thousandth of an inch: the last digits of a size worked out mean nothing.
+        let shown = length_input::shown(doc, (less / 0.00254).round() * 0.00254);
+        (less > 0.0127).then(|| tr!("ui.cam.stock_smaller_by", size = name, by = &shown).to_string())
+    };
+    let short: Vec<String> = boxes.into_iter().filter_map(short).collect();
+    (!short.is_empty()).then(|| tr!("ui.cam.stock_smaller", sizes = &short.join(", ")).to_string())
+}
+
+/// The sizes the form filled in, worked out again from `around` (see [`fill_blanks`]): the ones
+/// typed over and the ones cleared to type again stay as they are.
+pub fn refill(doc: &Document, f: &mut StockFields, around: &Value) {
+    f.make_room_for_the_picked_row(doc);
+    let held = f.filled.held;
+    let blank = f.size_boxes().map(|(text, _)| text.trim().is_empty());
+    for (text, was) in f.size_boxes() {
+        if *text == *was {
+            text.clear();
+        }
+    }
+    if let Some((before, with)) = f.filled.top.take()
+        && f.fixed_top == with
+    {
+        f.fixed_top = before;
+    }
+    fill_blanks(doc, f, around);
+    for (((text, _), blank), held) in f.size_boxes().into_iter().zip(blank).zip(held) {
+        if blank && held {
+            text.clear();
+        }
+    }
+}
+
+/// Fills the sizes `f` leaves blank from `around`, the stock (as saved, in the setup's WCS) that a
+/// box or cylinder around the part would be: a fixed-size stock starts at that size, a tube's
+/// bore at half its outside, a tenon at two thirds of the blank across it, kept clear of the
+/// blank's edges by its flanks (George, 2026-12-17: nothing starts blank). A dovetail blank's
+/// height has its tenon under the part, and what was added on top around the part stays on top
+/// (Verify Vera on #682). A typed size stays.
+pub fn fill_blanks(doc: &Document, f: &mut StockFields, around: &Value) {
+    let blank = f.size_boxes().map(|(text, _)| text.trim().is_empty());
+    let top = f.fixed_top.clone();
+    fill_from(doc, f, around);
+    for ((text, was), blank) in f.size_boxes().into_iter().zip(blank) {
+        if blank {
+            was.clone_from(text);
+        }
+    }
+    if f.fixed_top != top {
+        f.filled.top = Some((top, f.fixed_top.clone()));
+    }
+}
+
+fn fill_from(doc: &Document, f: &mut StockFields, around: &Value) {
+    let t = f.stock_type();
+    let num = |k: &str| around[k].as_f64().filter(|v| v.is_finite());
+    let fill = |v: &mut String, mm: Option<f64>| {
+        if v.trim().is_empty()
+            && let Some(mm) = mm.filter(|mm| *mm > 0.0)
+        {
+            *v = length_input::shown(doc, mm);
+        }
+    };
+    let extents: Option<[f64; 3]> = (around["kind"] == "box").then(|| {
+        let side = |i: usize| around["min"][i].as_f64().zip(around["max"][i].as_f64()).map_or(0.0, |(lo, hi)| hi - lo);
+        [side(0), side(1), side(2)]
+    });
+    let round = (around["kind"] == "cylinder").then(|| (num("radius").map(|r| 2.0 * r), num("z_max").zip(num("z_min")).map(|(hi, lo)| hi - lo)));
+    let read = |v: &str, kind: Kind| length_input::eval(doc, v, kind).ok().filter(|n| n.is_finite());
+    let tenon_height = read(&f.tenon_height, Kind::Length).filter(|mm| *mm > 0.0).unwrap_or(TENON_HEIGHT_MM);
+    let given = given(doc, f);
+    f.filled.given = given;
+    if !t.relative() {
+        // The height filled here has the extra on top in it: the stock's top goes up by that, not
+        // its bottom down. A top typed over stays.
+        let height = if t.boxed() { &f.size[2] } else { &f.length };
+        let top_untouched = f.fixed_top.trim().is_empty() || read(&f.fixed_top, Kind::Length) == Some(0.0);
+        if height.trim().is_empty() && top_untouched && read(&f.top, Kind::Length).is_some_and(|mm| mm > 0.0) {
+            f.fixed_top = f.top.clone();
+            // ProShop's height is what it is: no more goes on top than it leaves over the part.
+            let height = if t.boxed() { given.size[2] } else { given.length };
+            if let Some(spare) = height.zip(needed(doc, f)).map(|(h, [_, _, part])| (h - part).max(0.0))
+                && read(&f.top, Kind::Length).is_some_and(|top| top > spare)
+            {
+                f.fixed_top = length_input::shown(doc, spare);
+            }
+        }
+        if let Some(mut e) = extents.filter(|_| t.boxed()) {
+            if t.dovetail() {
+                e[2] += tenon_height;
+            }
+            for ((v, mm), given) in f.size.iter_mut().zip(e).zip(given.size) {
+                fill(v, given.or(Some(mm)));
+            }
+        }
+        if let Some((diameter, length)) = round.filter(|_| !t.boxed()) {
+            fill(&mut f.diameter, given.diameter.or(diameter));
+            fill(&mut f.length, given.length.or(length));
+        }
+    }
+    let typed = |v: &str| length_input::eval(doc, v, Kind::Length).ok().filter(|mm| mm.is_finite() && *mm > 0.0);
+    if matches!(t, StockType::FixedTube | StockType::RelativeTube) {
+        let outside = if t.relative() { round.and_then(|(d, _)| d) } else { typed(&f.diameter) };
+        fill(&mut f.inner_diameter, given.inner_diameter.or(outside.map(|d| d / 2.0)));
+    }
+    if t.dovetail() {
+        let across_at = usize::from(f.tenon_along == 0);
+        let across = if t.relative() { extents.map(|e| e[across_at]) } else { f.size.get(across_at).and_then(|v| typed(v)) };
+        let angle = read(&f.tenon_angle, Kind::Angle).unwrap_or(TENON_ANGLE_DEG.to_radians());
+        let width = across.map(|a| (a * TENON_SHARE).min(a - 2.0 * tenon_height * angle.det_tan()));
+        fill(&mut f.tenon_width, width);
+    }
+}
+
 /// A dovetail blank's tenon parameter: lengths in mm, the angle in radians.
 fn tenon(doc: &Document, f: &StockFields) -> Result<Value, String> {
     let mm = |v: &str| length_input::eval(doc, v, Kind::Length).map_err(|e| e.to_string());
@@ -516,12 +826,24 @@ fn tenon_rows(ui: &mut egui::Ui, f: &mut StockFields) {
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
     let names: Vec<String> = STOCK_TYPES.iter().map(|(_, key)| solidcraft_ui_text::tr_by_id(key).to_string()).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let before = f.stock_type();
     ui_kit::choice_row(ui, tr!("ui.cam.stock_type"), "cam_stock_type", &mut f.kind, &names);
     let t = f.stock_type();
+    // Its rows are of another shape: the row picked before is not among them.
+    if before.boxed() != t.boxed() || (before == StockType::FixedTube) != (t == StockType::FixedTube) {
+        f.proshop.picked = 0;
+    }
     match t {
         StockType::Body => {
-            let bodies: Vec<&str> = f.bodies.iter().map(String::as_str).collect();
-            ui_kit::choice_row(ui, tr!("ui.cam.stock_body_pick"), "cam_stock_body", &mut f.body, &bodies);
+            for (body, gone) in f.body_rows() {
+                let mut on = f.picked.contains(&body);
+                let label = if gone { tr!("ui.cam.stock_body_gone", body = &body).to_string() } else { body.clone() };
+                ui.push_id(("cam_stock_body", body.as_str()), |ui| {
+                    if ui_kit::checkbox(ui, &label, &mut on).changed() {
+                        f.toggle_picked(std::slice::from_ref(&body));
+                    }
+                });
+            }
         }
         StockType::FromSetup => {
             let setups: Vec<&str> = f.setups.iter().map(|(_, name)| name.as_str()).collect();
@@ -543,16 +865,43 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut StockFields) {
         }
         _ => {
             ui_kit::text(ui, tr!("ui.cam.stock_fixed_note"), ui_kit::Text::Note("cam_stock_fixed_note"));
+            // Several of ProShop's rows fit, or it isn't sure of the one: the programmer says.
+            let rows: Vec<String> = f.proshop.rows(t).iter().map(|r| r.words()).collect();
+            if f.proshop.asks(t) {
+                let none = tr!("ui.cam.stock_proshop_pick").to_string();
+                let names: Vec<&str> = std::iter::once(&none).chain(&rows).map(String::as_str).collect();
+                f.proshop.picked = f.proshop.picked.min(rows.len());
+                ui_kit::choice_row(ui, tr!("ui.cam.stock_proshop"), "cam_stock_proshop", &mut f.proshop.picked, &names);
+            }
+            // Where a size came from is in its hover, not a line of its own (George, 2026-12-23:
+            // "we dont need the extra text").
+            let from_proshop = f.proshop.source(t);
+            let around = match f.proshop.error() {
+                Some(why) => format!("{}\n{}", tr!("ui.cam.stock_from_part"), tr!("ui.cam.stock_proshop_error", why = why)),
+                None => tr!("ui.cam.stock_from_part").to_string(),
+            };
+            let given = f.filled.given;
+            let mut size_row = |label: &str, text: &mut String, was: &str, given: Option<f64>| {
+                let filled = !text.trim().is_empty() && text.as_str() == was;
+                match from_proshop.as_ref().filter(|_| given.is_some()).or(Some(&around)).filter(|_| filled) {
+                    Some(tip) => ui_kit::with_row_label_tooltip(ui, tip, |ui| ui_kit::expr_row(ui, label, text)),
+                    None => ui_kit::expr_row(ui, label, text),
+                };
+            };
+            let was = &f.filled;
             if t.boxed() {
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_size_x"), &mut f.size[0]);
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_size_y"), &mut f.size[1]);
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_size_z"), &mut f.size[2]);
+                size_row(tr!("ui.cam.stock_size_x"), &mut f.size[0], &was.size[0], given.size[0]);
+                size_row(tr!("ui.cam.stock_size_y"), &mut f.size[1], &was.size[1], given.size[1]);
+                size_row(tr!("ui.cam.stock_size_z"), &mut f.size[2], &was.size[2], given.size[2]);
             } else {
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_diameter"), &mut f.diameter);
+                size_row(tr!("ui.cam.stock_diameter"), &mut f.diameter, &was.diameter, given.diameter);
                 if t == StockType::FixedTube {
-                    ui_kit::expr_row(ui, tr!("ui.cam.stock_inner_diameter"), &mut f.inner_diameter);
+                    size_row(tr!("ui.cam.stock_inner_diameter"), &mut f.inner_diameter, &was.inner_diameter, given.inner_diameter);
                 }
-                ui_kit::expr_row(ui, tr!("ui.cam.stock_length"), &mut f.length);
+                size_row(tr!("ui.cam.stock_length"), &mut f.length, &was.length, given.length);
+            }
+            if let Some(why) = smaller_than_part(&app.session.doc, f) {
+                ui_kit::text(ui, &why, ui_kit::Text::Error("cam_stock_smaller"));
             }
             ui_kit::expr_row(ui, tr!("ui.cam.stock_fixed_top"), &mut f.fixed_top);
             if t.dovetail() {

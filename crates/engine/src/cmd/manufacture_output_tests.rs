@@ -211,11 +211,11 @@ fn posting_files_the_program_by_the_shop_standard_in_the_ops_folder_and_the_shee
 fn a_setups_named_ending_is_kept() {
     let (mut s, setup, _) = session_with_setup("OP50-2B finish");
     with_machine(&mut s, &setup);
-    let gcode = scratch("ending").join("7501-201.a").join("G-Code");
+    let gcode = scratch("ending").join("1234-501.a").join("G-Code");
     std::fs::create_dir_all(&gcode).unwrap();
     run(&mut s, "cam.job.set", json!({"sheet_folder": gcode.to_string_lossy()}));
     let r = run(&mut s, "cam.post", json!({"setup": setup}));
-    let program = gcode.join("OP50").join("7501-201.a_OP50-2B.nc");
+    let program = gcode.join("OP50").join("1234-501.a_OP50-2B.nc");
     assert_eq!(r["program"], json!(program.to_string_lossy()), "{r}");
     assert!(std::fs::read_to_string(&program).unwrap().contains("O05002"));
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
@@ -508,9 +508,45 @@ fn a_setup_with_nothing_to_cut_is_not_posted() {
     run(&mut s, "cam.operation.update", json!({"operation": op, "suppressed": true}));
     let dir = scratch("suppressed");
     let e = refused(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("a.nc").to_string_lossy()}));
-    assert!(e.contains("no operations"), "{e}");
+    assert!(e.contains("no toolpaths"), "{e}");
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing written");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// George, 2026-12-24: the main machining op always starts at 50, sometimes a pre-op at 40.
+#[test]
+fn a_new_setup_starts_at_op_50_and_goes_on_from_the_last_one() {
+    let mut s = Session::default();
+    s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let add = |s: &mut Session, params: Value| s.execute("cam.setup.create", &params).unwrap();
+    assert_eq!(next_op_number(&s, 50), 50);
+    assert_eq!(next_op_number(&s, 10), 10, "a shop that starts at 10");
+    add(&mut s, json!({"op_number": 40}));
+    assert_eq!(next_op_number(&s, 50), 50, "after a pre-op comes the main op");
+    add(&mut s, json!({"op_number": 50}));
+    assert_eq!(next_op_number(&s, 50), 60);
+    // A number typed in between goes on at the next ten, and one in the name counts too.
+    add(&mut s, json!({"name": "OP65 back"}));
+    assert_eq!(next_op_number(&s, 50), 70);
+    // A pre-op made last does not give the main op's number twice.
+    add(&mut s, json!({"op_number": 45}));
+    assert_eq!(next_op_number(&s, 50), 60);
+}
+
+/// With a Work Order loaded its own op numbers come first.
+#[test]
+fn a_new_setup_takes_the_work_orders_op_numbers() {
+    let mut s = Session::default();
+    s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    let plan = |op: u32| solidcraft_cam_sheet::PlannedMachine { op: Some(op), resource: "VF-2SS".into() };
+    s.cam_job.machines = vec![plan(75), plan(40), plan(50)];
+    assert_eq!(next_op_number(&s, 50), 40);
+    s.cam_job.op_number = Some(50);
+    assert_eq!(next_op_number(&s, 50), 50, "the op the Work Order was opened on");
+    s.execute("cam.setup.create", &json!({"op_number": 50})).unwrap();
+    assert_eq!(next_op_number(&s, 50), 75);
+    s.execute("cam.setup.create", &json!({"op_number": 75})).unwrap();
+    assert_eq!(next_op_number(&s, 50), 80);
 }
 
 #[test]
@@ -595,7 +631,7 @@ fn simulating_finds_a_rapid_through_the_stock() {
     let found = stock_of(&s, &setup, fine.clone());
     assert!(found.issues.iter().all(|i| i.kind != "rapid_into_stock"), "{found:?}");
     // A stock body that is not in the design: nothing is claimed checked.
-    setup.stock = Stock::Body { body: "Gone".into() };
+    setup.stock = Stock::Body { body: "Gone".into(), also: Vec::new() };
     put_setup(&mut s, &setup);
     let found = stock_of(&s, &setup, fine);
     assert!(found.unchecked.iter().any(|w| w.contains("Gone")), "{found:?}");
@@ -794,27 +830,30 @@ fn a_gouge_is_said_in_red_and_the_program_is_written() {
 #[test]
 fn rapids_down_over_cut_floor_are_said_clear_by_simulate_and_post() {
     // SurfCAM row 18 (2026-12-23): a contour in several depths is entered at rapid down to just
-    // over the depth before, which the stock check must find empty.
+    // over the depth before, which the stock check must find empty. With a lead it doesn't lift: it
+    // goes round and down between depths, and that is clear too.
     use crate::cmd::manufacture_toolpath::tests::{add_op, part_edge, passes, plate};
-    let (mut s, setup) = plate();
-    let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
-    let mut p = passes(20.0, 15.0);
-    (p["stepdown"], p["lead_radius"]) = (json!(1.0), json!(2.0));
-    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
-    with_machine(&mut s, &setup);
-    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
-    let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
-    let moves: Vec<Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
-    let low = moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 20.0).count();
-    assert!(low >= 3, "{low} rapids down below the top of the stock");
-    let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
-    let issues = r["issues"].as_array().unwrap();
-    assert!(!issues.iter().any(|i| i["kind"] == "rapid_into_stock" || i["message"].as_str().is_some_and(|m| m.contains("may touch"))), "{r}");
-    let dir = scratch("rapids_down");
-    let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("OP10.nc").to_string_lossy()}));
-    let said = posted["alerts"].to_string();
-    assert!(!said.contains("may touch") && !said.contains("rapid"), "{said}");
-    let _ = std::fs::remove_dir_all(&dir);
+    for (lead, left_on, lifts) in [(0.0, 0.3, true), (2.0, 0.0, false)] {
+        let (mut s, setup) = plate();
+        let edge = part_edge(&s, |p| p.y.abs() < 1e-9 && (p.z - 20.0).abs() < 1e-9);
+        let mut p = passes(20.0, 15.0);
+        (p["stepdown"], p["lead_radius"], p["radial_stock_to_leave"]) = (json!(1.0), json!(lead), json!(left_on));
+        let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "contour2d", "edges": [edge], "passes": p, "side": "outside"}));
+        with_machine(&mut s, &setup);
+        run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+        let t = run(&mut s, "cam.toolpath", json!({"operation": op}));
+        let moves: Vec<Move> = serde_json::from_value(t["toolpath"]["moves"].clone()).unwrap();
+        let low = moves.windows(2).filter(|w| w[1].kind == MoveKind::Rapid && w[1].to[2] < w[0].to[2] && w[1].to[2] < 20.0).count();
+        assert_eq!(low >= 3, lifts, "lead {lead}: {low} rapids down below the top of the stock");
+        let r = run(&mut s, "cam.simulate", json!({"setup": setup}));
+        let issues = r["issues"].as_array().unwrap();
+        assert!(!issues.iter().any(|i| i["kind"] == "rapid_into_stock" || i["message"].as_str().is_some_and(|m| m.contains("may touch"))), "{r}");
+        let dir = scratch("rapids_down");
+        let posted = run(&mut s, "cam.post", json!({"setup": setup, "path": dir.join("OP10.nc").to_string_lossy()}));
+        let said = posted["alerts"].to_string();
+        assert!(!said.contains("may touch") && !said.contains("rapid"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
@@ -978,7 +1017,7 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     // A program of nothing but LEFT OUT comments is not filed as the proven one.
     assert_eq!(r["programs"], json!([]), "{r}");
-    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
+    assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
     let there = files_in(&op);
     assert_eq!(there, ["102936_OP50-1A.nc", "102936_OP50-1BR1.nc", "Setup sheet"]);
     // The same with an operation whose toolpath can't be made.
@@ -986,7 +1025,7 @@ fn a_post_that_cuts_nothing_archives_nothing() {
     std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].operations[0].tool = "gone".into();
     let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": "proven"}));
     assert_eq!(r["programs"], json!([]), "{r}");
-    assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
+    assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
     assert_eq!(files_in(&op), there);
     let _ = std::fs::remove_dir_all(gcode.parent().unwrap().parent().unwrap());
 }
@@ -1048,7 +1087,7 @@ fn a_refused_operation_and_one_left_out_leave_the_folder_as_it_is() {
         let r = run(&mut s, "cam.post", json!({"setup": setup, "post_as": post_as}));
         assert_eq!(r["programs"], json!([]), "{r}");
         assert!(says(&r, "alerts", "Side face is left out of the program"), "{r}");
-        assert!(says(&r, "alerts", "no operation was posted, so no program was written"), "{r}");
+        assert!(says(&r, "alerts", "no toolpath was posted, so no program was written"), "{r}");
         assert_eq!(files_in(&op), there);
         assert_eq!(texts(), before);
         assert!(!gcode.join("Archive G-code").exists(), "{r}");
@@ -1704,11 +1743,11 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
     assert!(!before.1.is_empty(), "the job makes a toolpath");
     let changed = json!({
         "clearance_above": 30.0, "retract_above": 20.0, "lead_radius": 3.0, "ramp_angle": 10.0, "finish_stepover": 1.0,
-        "chamfer_tip_offset": 1.0, "chamfer_cusp": 0.05, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
+        "chamfer_tip_offset": 1.0, "chamfer_cusp": 0.05, "drill_feed_above": 9.0, "drill_dwell": 2.0, "rigid_tap": false, "heavy_bite": 1, "bore_finish_turns": 3,
         "spring_pass": true, "steep_angle": 45.0, "probe_clearance": 9.0, "engrave_height": 6.0, "engrave_depth": 0.5,
         "engrave_clearance": 5.0, "engrave_feed": 900.0, "engrave_plunge": 500.0, "stock_round_to": 3.0,
         "tenon_height": 4.0, "parallels_height": 25.0, "lead_radius_of_diameter": 0.4,
-        "free_feed": 3000.0
+        "free_feed": 3000.0, "first_op": 10
     });
     let (mut s, _, _) = session_with_setup("OP20");
     run(&mut s, "cam.shop_defaults.save", json!({"folder": folder, "defaults": changed, "base": null}));
@@ -1717,6 +1756,32 @@ fn changing_every_shop_default_leaves_a_saved_jobs_toolpaths_and_program_the_sam
     assert_eq!(before.0, after.0, "generated");
     assert_eq!(before.1, after.1, "toolpath moves");
     assert_eq!(before.2, after.2, "G-code");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Integrator Iggy, 2026-12-23: a job saved with T5 renumbered to T9 and still on H5 and D5 posts as
+/// it stands, in red in the answer, on the setup sheet and at the top of the program.
+#[test]
+fn a_tool_on_another_tools_offsets_is_red_in_post_on_the_sheet_and_in_the_program() {
+    let (mut s, setup, _) = session_with_setup("OP20");
+    with_machine(&mut s, &setup);
+    let dir = scratch("offsets");
+    let path = dir.join("a.nc");
+    let mut post = |h: u32| {
+        let t = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).tools[0];
+        (t.number, t.length_offset, t.diameter_offset) = (9, h, h);
+        let r = run(&mut s, "cam.post", json!({"setup": setup, "path": path.to_string_lossy()}));
+        let red = |lines: Vec<String>| lines.iter().filter(|a| a.contains("H5 and D5 are not T9's own offsets")).count();
+        let alerts = r["alerts"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_string).collect();
+        let sheet = solidcraft_cam_sheet::from_json(&std::fs::read_to_string(dir.join("Setup sheet").join("a.sheet.json")).unwrap()).unwrap();
+        (red(alerts), red(sheet.warnings), std::fs::read_to_string(&path).unwrap())
+    };
+    let (alerts, sheet, text) = post(5);
+    assert_eq!((alerts, sheet), (1, 1));
+    assert!(text.contains("T9 M06") && text.contains("G43 H5 ") && text.contains("(WARNING: T9 "), "{text}");
+    let (alerts, sheet, text) = post(9);
+    assert_eq!((alerts, sheet), (0, 0));
+    assert!(text.contains("G43 H9 ") && !text.contains("OWN OFFSET"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

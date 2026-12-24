@@ -221,6 +221,20 @@ fn another_mode_finishes_assemble_mode_first() {
     assert!(s.assembling() && !s.annotating());
 }
 
+/// What is kept by the design's revision (a setup's mark, a checked toolpath) is worked out again
+/// for the design Cancel puts back (Verify Vera, 2026-12-24).
+#[test]
+fn assemble_cancel_moves_the_designs_revision() {
+    let (mut s, _) = two_parts();
+    let was = s.doc.clone();
+    run(&mut s, "assemble.begin", json!({}));
+    run(&mut s, "component.create", json!({"name": "Extra"}));
+    let changed = s.doc_revision();
+    run(&mut s, "assemble.cancel", json!({}));
+    assert!(std::sync::Arc::ptr_eq(&s.doc, &was), "the design is back");
+    assert!(s.doc_revision() > changed);
+}
+
 /// Cancel also puts back the placements not captured yet: a part moved without capture in the
 /// mode goes back to where it was shown when the mode began.
 #[test]

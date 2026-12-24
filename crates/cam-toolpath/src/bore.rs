@@ -29,6 +29,7 @@ use cad_values::{Seg2, Vec2};
 use solidcraft_cam_model::{Finding, FindingKind, ManualAction, Move, MoveKind, Passes, Tool, ToolKind};
 use std::f64::consts::PI;
 
+use crate::bore_cone::{Cone, Setting, bore_cone};
 use crate::build::Path;
 use crate::{Feeds, Stop, ToolpathError};
 
@@ -65,6 +66,21 @@ pub struct BoreHole {
     pub floor: bool,
     /// Whether the picked face is a whole cylinder. A half hole or a slot end is not bored.
     pub full: bool,
+    /// Inside: the wall is this cone (a countersink, a chamfer round the hole's edge), cut by the
+    /// point where a ball or bull nose touches it ([`crate::bore_cone`]); `diameter` is its top's.
+    pub cone: Option<Cone>,
+    /// Where this hole's (or boss's) own wall ends (absolute Z, before the axial stock to leave):
+    /// it is bored to there. `None`: to the operation's bottom, one depth for every hole.
+    pub bottom: Option<f64>,
+}
+
+impl BoreHole {
+    /// How deep it is bored (absolute Z), the axial stock to leave on it: its own bottom, else the
+    /// operation's.
+    #[must_use]
+    pub fn down_to(&self, passes: &Passes) -> f64 {
+        self.bottom.unwrap_or(passes.bottom) + passes.axial_stock_to_leave
+    }
 }
 
 /// Whether a cutter of radius `cutter` following `moves` gets as low as `at[2]` within `radius` of
@@ -271,7 +287,7 @@ pub fn passes_in(hole: &BoreHole, spec: &BoreSpec, passes: &Passes, tool: &Tool)
     if !spec.internal || !hole.full || spec.finishing_passes == 0 || spec.radial_passes == Some(0) {
         return None;
     }
-    let pilot = open_through(hole, passes.top, passes.bottom + passes.axial_stock_to_leave).filter(|s| *s >= d / 2.0 + MIN_ORBIT);
+    let pilot = open_through(hole, passes.top, hole.down_to(passes)).filter(|s| *s >= d / 2.0 + MIN_ORBIT);
     inside_edges(end, pilot, spec, tool, ring_step(passes, d)).ok()?.map(|e| e.len())
 }
 
@@ -303,8 +319,10 @@ pub fn bore(
         return Err(ToolpathError::Parameter { name: "number of passes", value: 0.0 });
     }
     let top = finite("top", passes.top)?;
-    let bottom = finite("bottom", passes.bottom)? + finite("axial stock to leave", passes.axial_stock_to_leave)?;
-    if bottom >= top {
+    finite("bottom", passes.bottom)?;
+    finite("axial stock to leave", passes.axial_stock_to_leave)?;
+    // Asked of the operation's own bottom only where a hole goes to it.
+    if holes.iter().any(|h| h.bottom.is_none()) && passes.bottom + passes.axial_stock_to_leave >= top {
         return Err(ToolpathError::Parameter { name: "bottom (not below the top)", value: passes.bottom });
     }
     let stock = finite("radial stock to leave", passes.radial_stock_to_leave)?;
@@ -316,11 +334,6 @@ pub fn bore(
         Some(a) => positive("radial width limit", a)?,
         None => step,
     };
-    let turns = ((top - bottom) / pitch - 1e-9).ceil().max(1.0);
-    if turns > MAX_RINGS as f64 {
-        return Err(ToolpathError::TooManyPasses);
-    }
-    let turns = turns as usize;
     let ccw = orbit_ccw(spec.internal, spec.climb);
     let mut path = Path::new(*feeds);
     let mut findings = Vec::new();
@@ -333,6 +346,24 @@ pub fn bore(
             findings.push(Finding { at: at3, kind: FindingKind::Unreached });
             continue;
         }
+        if let Some(cone) = &hole.cone {
+            if !spec.internal {
+                findings.push(Finding { at: at3, kind: FindingKind::note("A cone is bored inside a hole only: it is left uncut", &[]) });
+                continue;
+            }
+            bore_cone(&mut path, hole, cone, spec, passes, tool, Setting { step, ae_limit, retract, clearance }, &mut findings, stop)?;
+            continue;
+        }
+        let bottom = finite("hole bottom", hole.down_to(passes))?;
+        if bottom >= top {
+            findings.push(Finding { at: at3, kind: FindingKind::note("The heights leave none of this hole to cut", &[]) });
+            continue;
+        }
+        let turns = ((top - bottom) / pitch - 1e-9).ceil().max(1.0);
+        if !(turns <= MAX_RINGS as f64) {
+            return Err(ToolpathError::TooManyPasses);
+        }
+        let turns = turns as usize;
         // The holder must stay above the top.
         if tool.body_length > 0.0 && bottom + tool.body_length < top {
             findings.push(Finding { at: [hole.at.x, hole.at.y, top - tool.body_length], kind: FindingKind::Unreached });
@@ -580,6 +611,8 @@ pub struct OpenSlot {
     pub out: Vec2,
     /// How far past the mouth the stock reaches along `out` (mm, 0 or more).
     pub beyond: f64,
+    /// Where its own walls end (absolute Z), as [`BoreHole::bottom`].
+    pub bottom: Option<f64>,
 }
 
 /// How far past the stock's edge an open slot's loop runs out into the air, beyond the tool's

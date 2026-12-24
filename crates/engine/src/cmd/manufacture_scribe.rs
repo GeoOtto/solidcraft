@@ -78,7 +78,7 @@ fn stock_top(
     setup: &Setup,
     frame: &Frame,
     surface: &solidcraft_cam_surface::Frame,
-) -> Result<(f64, Option<String>), String> {
+) -> Result<(f64, Vec<String>), String> {
     let mut of = setup;
     // A chain can be no longer than the setups there are: more is a ring.
     for _ in 0..=program.setups.len() {
@@ -87,9 +87,10 @@ fn stock_top(
             Stock::Cylinder { center, radius, z_min, z_max } | Stock::Tube { center, outer_radius: radius, z_min, z_max, .. } => {
                 ([center[0] - radius, center[1] - radius, *z_min], [center[0] + radius, center[1] + radius, *z_max])
             }
-            Stock::Body { body } => {
-                let top = bodies_top(st, std::slice::from_ref(body), surface, "stock body")?;
-                return top.map(|z| (z, Some(body.clone()))).ok_or_else(|| format!("the setup's stock body {body:?} has no faces"));
+            stock @ Stock::Body { .. } => {
+                let bodies = stock.bodies();
+                let top = bodies_top(st, &bodies, surface, "stock body")?;
+                return top.map(|z| (z, bodies)).ok_or_else(|| "the setup's stock bodies have no faces".to_string());
             }
             Stock::FromSetup { setup: earlier, .. } => {
                 of = program
@@ -100,7 +101,7 @@ fn stock_top(
                 continue;
             }
         };
-        return shape_top(min, max, &Frame::of_wcs(&of.wcs)?, frame).map(|z| (z, None));
+        return shape_top(min, max, &Frame::of_wcs(&of.wcs)?, frame).map(|z| (z, Vec::new()));
     }
     Err(format!("setup {:?} takes its stock from itself through other setups", setup.id))
 }
@@ -152,10 +153,20 @@ pub(crate) fn curve_key(s: &Session, op: &Operation) -> Option<u64> {
 /// refuses (George, 2026-12-08: "I want things to go through by default"): a line that is gone is
 /// left out and named in a finding, and when nothing at all can be scribed the toolpath has no
 /// moves and one finding that says why, in the person's words.
-pub(crate) fn toolpath(s: &Session, st: &ModelState, setup: &Setup, op: &Operation, tool: &Tool, frame: &Frame) -> Option<(Toolpath, Vec<String>)> {
+/// `stop` ends it early: what comes back then is not a toolpath, and the caller, whose stop it is,
+/// keeps none of it.
+pub(crate) fn toolpath(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    tool: &Tool,
+    frame: &Frame,
+    stop: Stop<'_>,
+) -> Option<(Toolpath, Vec<String>)> {
     let references = curves_of(op)?;
     let mut left_out = Vec::new();
-    let made = made(s, st, setup, op, tool, frame, references, &mut left_out);
+    let made = made(s, st, setup, op, tool, frame, references, &mut left_out, stop);
     let (mut toolpath, read) = match made {
         Ok(made) => made,
         Err(why) => (nothing_scribed(op, &why), Vec::new()),
@@ -189,6 +200,7 @@ fn made(
     frame: &Frame,
     references: &[String],
     left_out: &mut Vec<Finding>,
+    stop: Stop<'_>,
 ) -> Result<(Toolpath, Vec<String>), String> {
     if references.is_empty() {
         return Err("pick the lines to scribe".into());
@@ -206,7 +218,7 @@ fn made(
             Ok(Some(c)) => c,
             // At the frame's origin: a line that can't be read has no start to point at.
             Ok(None) => {
-                let why = "it is no longer in the design: pick it again, or take it off the operation".to_owned();
+                let why = "it is no longer in the design: pick it again, or take it off the toolpath".to_owned();
                 left_out.push(Finding { at: [0.0; 3], kind: FindingKind::ScribeLineLeftOut { line: reference.clone(), why } });
                 continue;
             }
@@ -245,5 +257,5 @@ fn made(
     let part = Part3d::read(&bodies, &surface).map_err(|e| format!("the part could not be read: {e}"))?;
     let part_top = part.bounds().map(|b| b.max[2]).ok_or("the part has no faces to scribe on")?;
     let (ceiling, read) = ceiling(&s.doc.manufacture, st, setup, frame, part_top)?;
-    solidcraft_cam_scribe::generate(&Solidcore, &part, tool, op, &curves, ceiling, Stop::NEVER).map(|t| (t, read)).map_err(|e| e.to_string())
+    solidcraft_cam_scribe::generate(&Solidcore, &part, tool, op, &curves, ceiling, stop).map(|t| (t, read)).map_err(|e| e.to_string())
 }

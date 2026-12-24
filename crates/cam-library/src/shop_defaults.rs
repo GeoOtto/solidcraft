@@ -22,6 +22,9 @@ const MAX_LENGTH: f64 = 254.0;
 /// The fastest feed any default may be, mm/min.
 const MAX_FEED: f64 = 100_000.0;
 
+/// The highest op number a design's first setup may start with.
+pub const MAX_FIRST_OP: u32 = 990;
+
 /// What a new operation starts with.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShopDefaults {
@@ -41,6 +44,8 @@ pub struct ShopDefaults {
     /// The largest ridge a stepped 2D chamfer or edge radius leaves between steps (0.001 in,
     /// George 2026-12-21).
     pub chamfer_cusp: f64,
+    /// A drilling cycle's feed height (its R plane) above each hole's top (0.3 in).
+    pub drill_feed_above: f64,
     /// Seconds a plain drilling cycle waits at the bottom.
     pub drill_dwell: f64,
     /// Tapping cycles tap rigid.
@@ -77,6 +82,9 @@ pub struct ShopDefaults {
     /// A new 2D adaptive's feed when not cutting, mm/min; 0: worked out from its cutting feed
     /// (three times it, at most 200 in/min).
     pub free_feed: f64,
+    /// The op number a design's first setup starts with; the next ones go on in tens (50, the main
+    /// machining op, George 2026-12-24).
+    pub first_op: u32,
 }
 
 impl Default for ShopDefaults {
@@ -90,6 +98,7 @@ impl Default for ShopDefaults {
             finish_stepover: 0.254,
             chamfer_tip_offset: 0.5,
             chamfer_cusp: solidcraft_cam_model::DEFAULT_CHAMFER_CUSP,
+            drill_feed_above: 0.3 * 25.4,
             drill_dwell: 0.0,
             rigid_tap: true,
             heavy_bite: 0,
@@ -107,6 +116,7 @@ impl Default for ShopDefaults {
             parallels_height: 0.0,
             lead_radius_of_diameter: 0.25,
             free_feed: 0.0,
+            first_op: 50,
         }
     }
 }
@@ -156,6 +166,7 @@ impl ShopDefaults {
         check("finish_stepover", self.finish_stepover, 0.0, true, MAX_LENGTH);
         check("chamfer_tip_offset", self.chamfer_tip_offset, 0.0, false, MAX_LENGTH);
         check("chamfer_cusp", self.chamfer_cusp, 0.0, true, MAX_LENGTH);
+        check("drill_feed_above", self.drill_feed_above, 0.0, true, MAX_LENGTH);
         check("drill_dwell", self.drill_dwell, 0.0, false, 60.0);
         check("steep_angle", self.steep_angle, 0.0, true, 89.999);
         check("probe_clearance", self.probe_clearance, 0.0, true, MAX_LENGTH);
@@ -169,6 +180,9 @@ impl ShopDefaults {
         check("parallels_height", self.parallels_height, 0.0, false, MAX_LENGTH);
         check("lead_radius_of_diameter", self.lead_radius_of_diameter, 0.05, false, 1.0);
         check("free_feed", self.free_feed, 0.0, false, MAX_FEED);
+        if !(1..=MAX_FIRST_OP).contains(&self.first_op) {
+            bad.push(Bad { field: "first_op", why: format!("{} is outside 1 to {MAX_FIRST_OP}", self.first_op) });
+        }
         if self.heavy_bite > 1 {
             bad.push(Bad { field: "heavy_bite", why: format!("{} is not 0 (slow the feed) or 1 (keep the bite even)", self.heavy_bite) });
         }
@@ -216,6 +230,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
         finish_stepover,
         chamfer_tip_offset,
         chamfer_cusp,
+        drill_feed_above,
         drill_dwell,
         steep_angle,
         probe_clearance,
@@ -233,6 +248,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, String> {
     take("rigid_tap", &mut |v| v.as_bool().map(|x| d.rigid_tap = x).is_some());
     take("spring_pass", &mut |v| v.as_bool().map(|x| d.spring_pass = x).is_some());
     take("heavy_bite", &mut |v| v.as_u64().and_then(|x| u8::try_from(x).ok()).map(|x| d.heavy_bite = x).is_some());
+    take("first_op", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.first_op = x).is_some());
     take("bore_finish_turns", &mut |v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(|x| d.bore_finish_turns = x).is_some());
     for b in d.problems() {
         stand_back(&mut d, &built_in, b.field);
@@ -266,10 +282,12 @@ fn stand_back(d: &mut ShopDefaults, built_in: &ShopDefaults, field: &str) {
         finish_stepover,
         chamfer_tip_offset,
         chamfer_cusp,
+        drill_feed_above,
         drill_dwell,
         rigid_tap,
         heavy_bite,
         bore_finish_turns,
+        first_op,
         spring_pass,
         steep_angle,
         probe_clearance,

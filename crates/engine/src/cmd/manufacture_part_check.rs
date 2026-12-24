@@ -356,7 +356,7 @@ fn check_inner(
             break;
         }
         let Some((si, oi)) = s.doc.manufacture.find_operation(op_id) else {
-            out.unchecked.push((op_id.clone(), "the operation is gone".into()));
+            out.unchecked.push((op_id.clone(), "the toolpath is gone".into()));
             continue;
         };
         let Some(op) = s.doc.manufacture.setups.get(si).and_then(|x| x.operations.get(oi)) else { continue };
@@ -401,7 +401,7 @@ fn check_inner(
             Ok(report) if report.cancelled => {
                 // Stopped inside this operation: what it found so far is not the whole answer,
                 // so the operation reads as not checked (a post holds on it).
-                out.partly.push((op_id.clone(), "the part check was stopped partway through this operation".into()));
+                out.partly.push((op_id.clone(), "the part check was stopped partway through this toolpath".into()));
                 out.cancelled = true;
                 break;
             }

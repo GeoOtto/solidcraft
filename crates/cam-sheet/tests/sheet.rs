@@ -74,6 +74,7 @@ fn op(id: &str, name: &str, tool: &str, strategy: Strategy) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
         imported: None,
     }
 }
@@ -398,9 +399,10 @@ fn sample() -> (Vec<Setup>, Vec<Tool>, Vec<Toolpath>, Vec<Machine>) {
                 finish_stepover: 0.0,
                 tabs: None,
                 entry: None,
+                open_chain: false,
             },
         ),
-        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0 }),
+        op("drill", "Drill holes", "t9", Strategy::Drill { holes: vec!["h1".into()], cycle: DrillCycle::Peck { peck: 2.0 }, chamfer: None, tip_through: false, break_through: 0.0, to_stock_bottom: false, feed_height: None }),
     ];
     let line = |z: f64| {
         vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0), mv(MoveKind::Linear, [0.0, 0.0, z], 600.0), mv(MoveKind::Linear, [60.0, 0.0, z], 600.0)]
@@ -664,7 +666,7 @@ fn stock_boxes_for_every_kind() {
     assert_eq!(s.stock_size, Some([30.0, 30.0, 42.0]));
     assert!(s.first && s.index == 0);
 
-    setups[0].stock = Stock::Body { body: "casting".into() };
+    setups[0].stock = Stock::Body { body: "casting".into(), also: Vec::new() };
     assert_eq!(input(&setups, &none).setups[0].stock_box, None);
     let given = BoxWcs { min: [0.0; 3], max: [80.0, 40.0, 25.0] };
     let extras = BTreeMap::from([("s1".to_string(), SetupExtras { stock_box: Some(given), ..SetupExtras::default() })]);
@@ -700,7 +702,7 @@ fn caller_extras_are_checked() {
     )]);
     let tool_pictures = BTreeMap::from([("t1".to_string(), r"C:\x.png".to_string()), ("t2".to_string(), "T2.png".to_string())]);
     let mut stock_body = setups.clone();
-    stock_body[0].stock = Stock::Body { body: "casting".into() };
+    stock_body[0].stock = Stock::Body { body: "casting".into(), also: Vec::new() };
     let sheet = build(&SheetInput {
         generator: "t",
         display_units: DisplayUnits::Millimetres,

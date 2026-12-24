@@ -24,4 +24,8 @@ pub struct ImportCompared {
     pub cell: f64,
     /// Both within the tolerance, on a grid finer than it.
     pub within_tolerance: bool,
+    /// How the stock before it was read, when there is something to say (a body read slowly on
+    /// its exact faces).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }

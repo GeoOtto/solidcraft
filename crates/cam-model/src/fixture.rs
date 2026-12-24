@@ -494,6 +494,11 @@ pub enum SetupFinding {
     /// Parallels were typed for `fixture`, but the stock is a dovetail blank: it sits on its
     /// dovetail step, so no parallels are placed under it.
     ParallelsLeftOut { fixture: String },
+    /// The setup's template sets its zero on fixtures' named places, and it could not (`why`: a
+    /// place the library's fixture no longer has, or fixtures that could not be placed): the setup
+    /// was made with the default zero, which nobody has set for this job. Cleared once the zero is
+    /// set (typed, moved or picked).
+    ZeroNotFromTemplate { why: String },
     /// The setup's stock is made by another setup (`Setup::made_by`, the dovetail pre-op) that is
     /// not in the design. Worked out each time ([`crate::pre_op_findings`]), never stored.
     PreOpMissing { pre_op: String },
@@ -517,6 +522,19 @@ pub enum SetupFinding {
     /// how a machinist names that setup ("OP 50"). A note, not a warning; saving this setup again
     /// takes it off.
     ZeroFollowed { from: String, by: f64 },
+    /// The part reaches `by` mm past the setup's stock: a typed size smaller than the part, or one
+    /// the part has outgrown. Worked out each time, never stored.
+    PartPastStock { by: f64 },
+    /// The stock is an amount added to the part, but it is not that size now: `has` and `wants` are
+    /// its sizes (mm; length, width and height, or diameter and length), and `why` says what keeps
+    /// it from the new size (the fixtures can't hold it, a feature of the part failed); empty where
+    /// nothing does, in a design whose part changed before stock followed it. Worked out each
+    /// time, never stored.
+    StockBehind { has: Vec<f64>, wants: Vec<f64>, why: String },
+    /// The stock had fallen behind the part before this build opened the design, and went from
+    /// size `from` to `to` (as in `StockBehind`) with the first change to the part. A note, not
+    /// red; saving the setup again takes it off.
+    StockCaughtUp { from: Vec<f64>, to: Vec<f64> },
     /// A kind this build does not know; read so an older build keeps the finding.
     #[serde(other)]
     Other,
@@ -532,7 +550,8 @@ impl SetupFinding {
             | SetupFinding::ParallelsLeftOut { .. }
             | SetupFinding::PreOpMissing { .. }
             | SetupFinding::PreOpDiffers { .. }
-            | SetupFinding::ZeroFollowed { .. } => false,
+            | SetupFinding::ZeroFollowed { .. }
+            | SetupFinding::StockCaughtUp { .. } => false,
             SetupFinding::GripTooShallow { .. }
             | SetupFinding::OpeningOutOfRange { .. }
             | SetupFinding::TenonDoesNotFit { .. }
@@ -546,6 +565,9 @@ impl SetupFinding {
             | SetupFinding::OpeningNotOnStock { .. }
             | SetupFinding::OperationsNotFollowed { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
+            | SetupFinding::ZeroNotFromTemplate { .. }
+            | SetupFinding::PartPastStock { .. }
+            | SetupFinding::StockBehind { .. }
             | SetupFinding::Other => true,
         }
     }

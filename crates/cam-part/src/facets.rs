@@ -104,8 +104,16 @@ impl FacetSolid {
         if !(chord.is_finite() && chord > 0.0 && gate.is_finite() && gate >= 0.0) {
             return Err((Box::new(exact), format!("facets of {chord} mm, gate {gate} mm")));
         }
+        FacetSolid::read(exact, chord, gate, false)
+    }
+
+    /// [`FacetSolid::from_part`]; `meshes` takes a mesh body on its own triangles too.
+    fn read(exact: PartSolid, chord: f64, gate: f64, meshes: bool) -> Result<FacetSolid, (Box<PartSolid>, String)> {
         let mut bodies = Vec::with_capacity(exact.members.len());
         for m in &exact.members {
+            if m.body.is_mesh() && !meshes {
+                return Err((Box::new(exact), "a mesh body is measured as it is".into()));
+            }
             match Facets::of(&m.body, chord, m.tolerance, (m.hi - m.lo).len()) {
                 Ok(f) => bodies.push(f),
                 Err(why) => return Err((Box::new(exact), why)),
@@ -114,10 +122,39 @@ impl FacetSolid {
         Ok(FacetSolid { exact, bodies, gate })
     }
 
+    /// The part `exact` measured on its facets alone, for a stock read off a body: the value is
+    /// never above the true one, so the stock is never smaller than the body, and at most twice
+    /// the slack below it (2 × (`chord` + the body's tolerance) each). The exact part is not
+    /// asked anywhere: a stock's columns cross the surface in steps of a hundredth of a cell, and
+    /// asking it at each took hours on an imported body (George, 2026-12-22). A mesh body (an
+    /// STL) is read on its own triangles.
+    ///
+    /// # Errors
+    /// As [`FacetSolid::from_part`].
+    pub fn for_stock(exact: PartSolid, chord: f64) -> Result<FacetSolid, (Box<PartSolid>, String)> {
+        if !(chord.is_finite() && chord > 0.0) {
+            return Err((Box::new(exact), format!("facets of {chord} mm")));
+        }
+        FacetSolid::read(exact, chord, f64::MAX, true)
+    }
+
+    /// The most a solid read by [`FacetSolid::for_stock`] stands outside the body, mm.
+    #[must_use]
+    pub fn proud(&self) -> f64 {
+        2.0 * self.slack()
+    }
+
     /// The exact part behind the facets.
     #[must_use]
     pub fn exact(&self) -> &PartSolid {
         &self.exact
+    }
+
+    /// How far (mm) a distance given may lie under the true one: never above it, so a test at
+    /// `want` less this passes everything that truly clears `want`.
+    #[must_use]
+    pub fn under(&self) -> f64 {
+        2.0 * self.slack()
     }
 
     /// How many triangles the part is measured on.
@@ -182,9 +219,6 @@ impl Facets {
     /// `body`'s mesh at `chord`, closed and consistently turned, or why not. `diagonal` is the
     /// body's exact box's.
     fn of(body: &Body, chord: f64, tolerance: f64, diagonal: f64) -> Result<Facets, String> {
-        if body.is_mesh() {
-            return Err("a mesh body is measured as it is".into());
-        }
         let mesh = body.mesh(&MeshTolerance::chord(chord)).map_err(|e| format!("the part's facets: {e}"))?;
         if body.unmeshed_faces() > 0 {
             return Err(format!("{} face(s) could not be made into facets", body.unmeshed_faces()));

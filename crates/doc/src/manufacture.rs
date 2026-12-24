@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub use solidcraft_cam_model as model;
 use solidcraft_cam_model::{
-    Boundary3d, CutDirection, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
+    Boundary3d, CutDirection, FeedFrom, FeedsSource, HeightFrom, HeightRefs, HoleChamfer, Machine, Operation, OperationKind, Passes, Setup, Stock,
     StockRule, Strategy, SurfaceGroup, SurfaceRole, Tool, Wcs,
 };
 
@@ -324,7 +324,15 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
                 return Err("a tube stock needs `inner_radius` above 0 and below `outer_radius`, and `z_max` above `z_min`".into());
             }
         }
-        Stock::Body { body } if body.trim().is_empty() => return Err("`stock.body` must name a body".into()),
+        Stock::Body { .. } => {
+            let bodies = stock.bodies();
+            if bodies.iter().any(|b| b.trim().is_empty()) {
+                return Err("`stock.body` and `stock.also` must name bodies".into());
+            }
+            if let Some(twice) = bodies.iter().enumerate().find(|(i, b)| bodies[..*i].contains(b)).map(|(_, b)| b) {
+                return Err(format!("the stock names the body {twice:?} twice"));
+            }
+        }
         Stock::FromSetup { setup, .. } if setup.trim().is_empty() => return Err("`stock.setup` must name a setup".into()),
         Stock::FromSetup { cuts, .. } => {
             if cuts.len() > MAX_SAW_CUTS {
@@ -341,7 +349,6 @@ pub fn check_stock(stock: &Stock) -> Result<(), Refusal> {
                 }
             }
         }
-        Stock::Body { .. } => {}
     }
     Ok(())
 }
@@ -352,12 +359,43 @@ pub const MAX_SAW_CUTS: usize = 20;
 /// The most fixtures one operation may ignore (`Operation.fixtures_ignored`).
 pub const MAX_FIXTURES_IGNORED: usize = 50;
 
+/// The longest text saying where one filled speed or feed came from.
+pub const MAX_FEED_WORDS: usize = 400;
+
 /// Checks fixture avoid distances (`Setup.fixture_avoid`, `Operation.fixture_avoid`): each a
 /// finite length of at least zero. `None` is fine (it follows the setup, then the shop default).
 pub fn check_fixture_avoid(name: &str, avoid: Option<&solidcraft_cam_model::FixtureAvoid>) -> Result<(), Refusal> {
     let Some(a) = avoid else { return Ok(()) };
     if !a.is_valid() || a.radial > MAX_LENGTH || a.axial > MAX_LENGTH {
         return Err(format!("`{name}` must hold `radial` and `axial` lengths of at least 0 and at most {MAX_LENGTH} mm"));
+    }
+    Ok(())
+}
+
+/// Checks where an operation's filled speeds and feeds came from: each value once, in few words.
+fn check_feeds_filled(op: &Operation) -> Result<(), Refusal> {
+    if !op.feeds_filled.is_empty() && is_manual_nc(op) {
+        return Err("a Manual NC entry has no speeds or feeds: `feeds_filled` must be empty".into());
+    }
+    for (i, f) in op.feeds_filled.iter().enumerate() {
+        if op.feeds_filled[..i].iter().any(|g| g.field == f.field) {
+            return Err(format!("`feeds_filled[{i}]` names a value twice"));
+        }
+        let words = match &f.from {
+            FeedFrom::ShopRow { row } => row,
+            FeedFrom::NearestDiameter { row, row_diameter } => {
+                if !row_diameter.is_finite() || *row_diameter <= 0.0 {
+                    return Err(format!("`feeds_filled[{i}]`: `row_diameter` must be above 0"));
+                }
+                row
+            }
+            FeedFrom::ToolPreset { name } => name,
+            FeedFrom::MaterialsFile { material } => material,
+            FeedFrom::BuiltIn { why } => why,
+        };
+        if words.chars().count() > MAX_FEED_WORDS {
+            return Err(format!("`feeds_filled[{i}]` says more than {MAX_FEED_WORDS} characters"));
+        }
     }
     Ok(())
 }
@@ -586,9 +624,9 @@ pub fn check_operation_tool(op: &Operation, tool: &Tool) -> Result<(), Refusal> 
     let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
     if probing != (tool.kind == solidcraft_cam_model::ToolKind::Probe) {
         return Err(if probing {
-            format!("a probing operation needs a probe; tool {} is not one", tool.id)
+            format!("a probing toolpath needs a probe; tool {} is not one", tool.id)
         } else {
-            format!("tool {} is a probe; it can only be used by a probing operation", tool.id)
+            format!("tool {} is a probe; it can only be used by a probing toolpath", tool.id)
         });
     }
     if let Some(d) = passes_of(&op.kind).and_then(|p| p.helix_diameter)
@@ -681,9 +719,12 @@ fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
                 None => Ok(()),
             }
         }
-        Strategy::Drill { holes, cycle, chamfer, break_through, .. } => {
+        Strategy::Drill { holes, cycle, chamfer, break_through, feed_height, .. } => {
             refs("holes", holes)?;
             non_negative_length("break_through", *break_through)?;
+            if let Some(h) = feed_height {
+                positive_length("feed_height", *h)?;
+            }
             match chamfer {
                 Some(HoleChamfer::Width { width }) => positive_length("chamfer width", *width)?,
                 Some(HoleChamfer::TopDiameter { diameter }) => positive_length("chamfer top diameter", *diameter)?,
@@ -911,7 +952,7 @@ pub fn is_manual_nc(op: &Operation) -> bool {
 /// no coolant, no hand edits and no work plane.
 fn check_manual_op(op: &Operation) -> Result<(), Refusal> {
     if matches!(op.kind, OperationKind::Positional { .. }) {
-        return Err("a Manual NC entry has no work plane: make it a 3-axis operation".into());
+        return Err("a Manual NC entry has no work plane: make it a 3-axis toolpath".into());
     }
     if !op.tool.trim().is_empty() || op.preset.is_some() {
         return Err("a Manual NC entry has no tool: leave `tool` empty and `preset` unset".into());
@@ -1111,6 +1152,7 @@ pub fn check_operation(op: &mut Operation) -> Result<(), Refusal> {
     check_edits(&op.edits)?;
     check_fixture_avoid("fixture_avoid", op.fixture_avoid.as_ref())?;
     check_fixtures_ignored(&op.fixtures_ignored)?;
+    check_feeds_filled(op)?;
     if let Some(i) = &op.imported {
         check_imported(i)?;
     }
@@ -1187,7 +1229,7 @@ fn seg_end(s: &solidcraft_cam_model::BoundarySeg) -> [f64; 2] {
 pub fn check_edits(edits: &[solidcraft_cam_model::ToolpathEdit]) -> Result<(), Refusal> {
     use solidcraft_cam_model::{Boundary, BoundarySeg, EditKind, Lead, LinkKind};
     if edits.len() > MAX_EDITS {
-        return Err(format!("an operation can hold at most {MAX_EDITS} toolpath edits"));
+        return Err(format!("a toolpath can hold at most {MAX_EDITS} toolpath edits"));
     }
     for (i, e) in edits.iter().enumerate() {
         if !name_is_valid(&e.id) {
@@ -1741,6 +1783,7 @@ mod tests {
             finish_stepover: 0.0,
             tabs: None,
             entry,
+            open_chain: false,
         };
         assert_eq!(check_strategy(&c(None)), Ok(()));
         assert_eq!(check_strategy(&c(Some([1.0, 2.0, 3.0]))), Ok(()));
@@ -1751,7 +1794,7 @@ mod tests {
     #[test]
     fn height_refs_need_finite_offsets_named_faces_and_a_top_not_from_itself() {
         use solidcraft_cam_model::{HeightFrom as F, HeightRef};
-        let r = |from: F, offset: f64| HeightRef { from, offset };
+        let r = |from: F, offset: f64| HeightRef { from, offset, follows: false };
         let good = HeightRefs {
             top: r(F::ModelTop, 0.0),
             bottom: r(F::Face { face: "Part::f3".into() }, -0.5),
@@ -1868,7 +1911,11 @@ mod tests {
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [10.0, 0.0, 10.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Box { min: [0.0; 3], max: [f64::INFINITY, 1.0, 1.0], tenon: None }).is_err());
         assert!(check_stock(&Stock::Cylinder { center: [0.0; 3], radius: 0.0, z_min: 0.0, z_max: 1.0 }).is_err());
-        assert!(check_stock(&Stock::Body { body: " ".into() }).is_err());
+        let bodies = |also: &[&str]| Stock::Body { body: "Blank".into(), also: also.iter().map(|b| (*b).to_string()).collect() };
+        assert!(check_stock(&Stock::Body { body: " ".into(), also: Vec::new() }).is_err());
+        assert!(check_stock(&bodies(&["Tab"])).is_ok());
+        assert!(check_stock(&bodies(&[""])).is_err());
+        assert!(check_stock(&bodies(&["Tab", "Blank"])).is_err(), "a body is named once");
         // Saw cuts between setups: a zero or non-finite direction, a point that is not, too many,
         // and a long note are refused; a plain cut is fine.
         let cut = |point: [f64; 3], normal: [f64; 3]| solidcraft_cam_model::SawCut { point, normal, note: String::new() };
@@ -1990,7 +2037,7 @@ mod tests {
             .collect();
         assert!(check_workholding(&three, &stock).is_ok());
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
-        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into() }).is_ok());
+        assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into(), also: Vec::new() }).is_ok());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
         let far_at = Frame { origin: [f64::NAN, 0.0, 0.0], ..Frame::IDENTITY };
         for bad in [
