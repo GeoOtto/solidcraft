@@ -201,12 +201,16 @@ pub const MAX_PLACES: usize = 64;
 pub const MAX_PLACE_FACES: usize = 16;
 
 impl PrintRow {
-    /// The print says TYP and gives no number of places, and nobody has said it yet: it can't be
-    /// accepted until a person does.
+    /// It can't be accepted until a person says how many places it covers.
     pub fn asks_count(&self) -> bool {
+        !self.accepted && self.count_unknown()
+    }
+
+    /// The print says TYP and gives no number of places, and nobody has said it.
+    pub fn count_unknown(&self) -> bool {
         let typical = |w: &str| w.eq_ignore_ascii_case("TYP") || w.eq_ignore_ascii_case("TYPICAL");
         let one = self.listed.as_ref().map_or(1, |f| f.count).max(self.size.as_ref().map_or(1, |z| z.count)) <= 1;
-        self.count_said.is_none() && !self.accepted && one && !self.never_looked_for() && self.text.split(|c: char| !c.is_alphanumeric()).any(typical)
+        self.count_said.is_none() && one && !self.never_looked_for() && self.text.split(|c: char| !c.is_alphanumeric()).any(typical)
     }
 
     /// Nothing was found for it because nothing on the model is ever looked for: a note, a GD&T

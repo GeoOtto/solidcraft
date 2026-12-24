@@ -360,6 +360,7 @@ pub(super) fn feature_list(s: &mut Session, p: &Value, cmd: &str) -> Result<List
             number,
             kind,
             count: c.count.unwrap_or(1).max(1),
+            places_list: Vec::new(),
             nominal_text: text.clone(),
             tolerance_text: None,
             nominal: nominal.map(|v| tidy(v * to_print)),
