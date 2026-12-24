@@ -5152,7 +5152,7 @@ fn surface_toolpath(
     };
     let fixtures = match strategy {
         Some(Strategy::Adaptive3d { .. } | Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } | Strategy::Contour3d { .. }) => {
-            fixtures_of(s, st, setup, op)
+            fixtures_of(s, st, setup, op, stop)
         }
         _ => None,
     };
