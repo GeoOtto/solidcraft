@@ -728,6 +728,46 @@ fn a_typ_asks_how_many_and_a_distance_is_measured_between_two_faces_clicked() {
     close(&mut h.app);
 }
 
+/// A hole's size that two holes have, on a print that isn't laid on the part: after Accept the
+/// status line says to look, and the row says it is on one of the two and how to move it.
+#[test]
+fn a_size_in_two_places_says_it_went_on_one_of_them() {
+    let mut h = crate::scenario::Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 60, "width": 40, "height": 20})).unwrap();
+    for x in [15.0, 45.0] {
+        h.app.run("solid.cylinder", json!({"radius": 5, "height": 20, "base": [x, 20, 0], "axis": [0, 0, 1], "operation": "cut"})).unwrap();
+    }
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "hole", "value": 10.0, "places": 1, "diameter_sign": true, "deviations": [0.1, -0.1], "lines": ["\u{00D8}10.0 \u{00B1}.1"]},
+            {"number": 2, "page": 1, "kind": "dimension", "value": 60.0, "places": 1, "deviations": [0.1, -0.1], "lines": ["60.0 \u{00B1}.1"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99996", "revision": "A"},
+        "print": {"file": "2-99996_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let plane = h.app.run("print.to_model", params).unwrap()["plane"].as_u64().unwrap();
+    start(&mut h.app, PRINT_ROWS);
+    h.frames(2);
+    let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+    for number in [1, 2] {
+        h.app.status = None;
+        run_ask(&mut h.app, &mut card, Ask::Accept { plane, row: json!({"number": number}) });
+        let status = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+        assert_eq!(status.contains("Check where 1 went"), number == 1, "{status}");
+    }
+    CARD.with(|c| *c.borrow_mut() = Some(card));
+    for number in [1, 2] {
+        CARD.with(|c| c.borrow_mut().as_mut().unwrap().scroll_to = Some((plane, number)));
+        h.frames(3);
+        let shown = said(&h);
+        assert_eq!(shown.contains("On 1 of 2 places with this size"), number == 1, "row {number}: {shown}");
+    }
+    close(&mut h.app);
+}
+
 /// Several model sizes: each shown once, the ones outside the print's limits apart; one left
 /// inside is accepted by the check with its own place in the list.
 #[test]

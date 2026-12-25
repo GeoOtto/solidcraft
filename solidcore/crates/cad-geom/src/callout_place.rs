@@ -19,6 +19,10 @@ const OFF_MM: f64 = 0.05;
 /// How much worse than standing off to the side of what it measures a callout standing past its
 /// ends is: a dimension's number is between its extension lines unless there is no room.
 const PAST_ENDS: f64 = 10.0;
+/// How near a leader's end is to the round it points at, as a share of the letters' height.
+const AT_RIM: f64 = 0.5;
+/// A direction's part smaller than this is none.
+const NO_PART: f64 = 1e-6;
 /// Most points given for one thing to be seen by.
 const MAX_SEEN: usize = 24;
 /// Points round a rim it is seen by, and a bolt circle is drawn with.
@@ -98,6 +102,17 @@ impl Sheet {
             middle: bl.lerp(tr, 0.5),
             wide: br.dist(bl),
             high: tl.dist(bl),
+        })
+    }
+
+    /// The top, front and side views, for looking at what each could show and not where.
+    pub fn standard() -> [Self; 3] {
+        [(Vec3::X, Vec3::Y), (Vec3::X, Vec3::Z), (Vec3::Y, Vec3::Z)].map(|(right, up)| Self {
+            right,
+            up,
+            middle: Vec3::ZERO,
+            wide: 1.0,
+            high: 1.0,
         })
     }
 
@@ -309,17 +324,65 @@ fn leader(place: &mut Place, center: Vec3, radius: f64) {
     }
 }
 
-/// The place of a round's size, its rims given: at the one its callout stands nearest to on the
-/// print, on its end toward the reader, with a leader.
-pub fn round_place(rims: &[Rim], sheet: Sheet) -> Option<Place> {
+/// How far `p` is outside a circle as the sheet sees it; less than 0 inside.
+fn outside(rim: &Rim, p: Vec3, n: Vec3) -> f64 {
+    let across = p - rim.center;
+    (across - n * across.dot(n)).len() - rim.radius
+}
+
+/// The rim one of a callout's leader's ends is at, or inside, of those the sheet sees end on.
+pub fn rim_pointed_at(rims: &[Rim], sheet: &Sheet, leader: &[Vec3]) -> Option<Rim> {
     let n = sheet.toward();
-    let near = |r: &Rim| {
-        let across = sheet.middle - r.center;
-        (across - n * across.dot(n)).len()
+    let near = sheet.wide.min(sheet.high) * AT_RIM;
+    let gap = |r: &Rim| {
+        leader
+            .iter()
+            .map(|p| outside(r, *p, n))
+            .filter(|d| *d <= near)
+            .map(f64::abs)
+            .min_by(f64::total_cmp)
     };
+    rims.iter()
+        .filter(|r| parallel(r.axis, n))
+        .filter_map(|r| Some((*r, gap(r)?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(r, _)| r)
+}
+
+/// The rim a callout stands nearest to, of those the sheet sees end on. `plainly`: none when
+/// another is about as near.
+pub fn nearest_rim(rims: &[Rim], sheet: &Sheet, plainly: bool) -> Option<Rim> {
+    let n = sheet.toward();
+    let near = |r: &Rim| outside(r, sheet.middle, n).max(0.0);
     let own = || rims.iter().copied().filter(|r| parallel(r.axis, n));
     let nearest = own().min_by(|a, b| near(a).total_cmp(&near(b)))?;
-    let rim = outermost(own().filter(|r| on_line(r.center, nearest.center, n)), n)?;
+    let far = near(&nearest) * 1.5 + sheet.wide.min(sheet.high) * 0.5;
+    let unsure = plainly && own().any(|r| !on_line(r.center, nearest.center, n) && near(&r) < far);
+    (!unsure).then_some(nearest)
+}
+
+/// How many rounds these rims are of: the ones on one line are one.
+pub fn count_rounds(rims: &[Rim]) -> usize {
+    let mut apart: Vec<&Rim> = Vec::new();
+    for rim in rims {
+        if !apart
+            .iter()
+            .any(|h| parallel(h.axis, rim.axis) && on_line(rim.center, h.center, h.axis))
+        {
+            apart.push(rim);
+        }
+    }
+    apart.len()
+}
+
+/// The place of a round's size, its rims given: at the one its callout's `leader` ends at on the
+/// print, else the one it stands nearest to, on its end toward the reader, with a leader.
+pub fn round_place(rims: &[Rim], sheet: Sheet, leader_ends: &[Vec3]) -> Option<Place> {
+    let n = sheet.toward();
+    let nearest =
+        rim_pointed_at(rims, &sheet, leader_ends).or_else(|| nearest_rim(rims, &sheet, false))?;
+    let own = rims.iter().copied().filter(|r| parallel(r.axis, n));
+    let rim = outermost(own.filter(|r| on_line(r.center, nearest.center, n)), n)?;
     let mut place = Place::on(&sheet, rim.center);
     leader(&mut place, rim.center, rim.radius);
     place.seen.push(round_points(
@@ -401,6 +464,20 @@ pub fn along_which(sheet: &Sheet, a: Vec3, b: Vec3, size: f64) -> Option<Vec3> {
 }
 
 impl Span {
+    /// What tells it from the others of its size: the way it goes and where its two ends stand along
+    /// that. Two holes in line across it are one place: one dimension is for both.
+    fn stand(&self) -> (Vec3, [f64; 2]) {
+        // One way for both senses: its first part plainly not 0 is positive.
+        let back = <[f64; 3]>::from(self.along)
+            .into_iter()
+            .find(|v| v.abs() > NO_PART)
+            .is_some_and(|v| v < 0.0);
+        let along = if back { -self.along } else { self.along };
+        let at = |e: &End| e.from.first().map_or(0.0, |p| p.dot(along));
+        let (a, b) = (at(&self.a), at(&self.b));
+        (along, [a.min(b), a.max(b)])
+    }
+
     /// Where its ends stand along it from the callout, and how far off to the side they are.
     fn stands(&self, sheet: &Sheet) -> (f64, f64, f64) {
         let across = sheet.toward().cross(self.along);
@@ -417,6 +494,20 @@ impl Span {
         let ((a, off_a), (b, off_b)) = (end(&self.a), end(&self.b));
         (a.min(b), a.max(b), (off_a + off_b) * 0.5)
     }
+}
+
+/// How many places these spans are, one told twice or either way round being one.
+pub fn count_spans(spans: &[Span]) -> usize {
+    let mut apart: Vec<(Vec3, [f64; 2])> = Vec::new();
+    for (along, at) in spans.iter().map(Span::stand) {
+        let same = |(way, stood): &(Vec3, [f64; 2])| {
+            parallel(*way, along) && at.iter().zip(stood).all(|(x, y)| (x - y).abs() <= SAME_MM)
+        };
+        if !apart.iter().any(same) {
+            apart.push((along, at));
+        }
+    }
+    apart.len()
 }
 
 /// The span the callout stands at on the print: between its ends, or nearest to that. None when
@@ -587,7 +678,7 @@ mod tests {
             axis: Vec3::Z,
             radius: 5.0,
         };
-        let place = round_place(&[rim(0.0), rim(12.0)], callout(30.0, 0.0)).unwrap();
+        let place = round_place(&[rim(0.0), rim(12.0)], callout(30.0, 0.0), &[]).unwrap();
         // On the end toward the reader; from the rim to a little short of the words.
         assert_eq!(place.sheet.middle, Vec3::new(30.0, 0.0, 12.0));
         assert_eq!(
@@ -612,6 +703,67 @@ mod tests {
             far_end([rim(12.0)].into_iter(), rim(12.0).center, Vec3::Z),
             None
         );
+    }
+
+    #[test]
+    fn a_leader_tells_a_round_from_the_one_its_words_stand_nearer_to() {
+        let rim = |x: f64, z: f64| Rim {
+            center: Vec3::new(x, 0.0, z),
+            axis: Vec3::Z,
+            radius: 5.0,
+        };
+        // Two holes, each with both its ends.
+        let two = [
+            rim(0.0, 0.0),
+            rim(0.0, 12.0),
+            rim(60.0, 0.0),
+            rim(60.0, 12.0),
+        ];
+        assert_eq!(count_rounds(&two), 2);
+        // The words by the second, the leader's far end on the first one's rim.
+        let sheet = callout(50.0, 12.0);
+        let ends = [Vec3::new(45.0, 12.0, 0.0), Vec3::new(3.0, 4.0, 0.0)];
+        let at = |r: Option<Rim>| r.map(|r| r.center.x);
+        assert_eq!(at(rim_pointed_at(&two, &sheet, &ends)), Some(0.0));
+        assert_eq!(at(rim_pointed_at(&two, &sheet, &ends[..1])), None);
+        assert_eq!(at(nearest_rim(&two, &sheet, true)), Some(60.0));
+        assert_eq!(at(nearest_rim(&two, &callout(30.0, 12.0), true)), None);
+        assert!(nearest_rim(&two, &callout(30.0, 12.0), false).is_some());
+        let tip = |leader: &[Vec3]| round_place(&two, sheet, leader).unwrap().arrows[0][0].x;
+        assert!(tip(&ends) < 10.0 && tip(&[]) > 50.0);
+    }
+
+    #[test]
+    fn one_place_told_twice_or_the_other_way_round_is_counted_once() {
+        let back = |s: Span| Span {
+            along: -s.along,
+            a: s.b,
+            b: s.a,
+        };
+        let tilted = |shift: f64| {
+            let along = Vec3::new(1.0, -2.0, 0.0).normalized().unwrap();
+            let end = |far: f64| End {
+                from: vec![along * far],
+                seen: Vec::new(),
+            };
+            Span {
+                along,
+                a: end(shift),
+                b: end(shift + 10.0),
+            }
+        };
+        let one = [
+            span(0.0, 40.0, 0.0),
+            span(0.0, 40.0, 25.0),
+            back(span(0.0, 40.0, 0.0)),
+        ];
+        assert_eq!(count_spans(&one), 1, "in line across it, and told back");
+        assert_eq!(
+            count_spans(&[span(0.0, 40.0, 0.0), span(60.0, 100.0, 0.0)]),
+            2
+        );
+        assert_eq!(count_spans(&[tilted(0.0), back(tilted(0.0))]), 1);
+        assert_eq!(count_spans(&[tilted(0.0), tilted(30.0)]), 2);
     }
 
     #[test]

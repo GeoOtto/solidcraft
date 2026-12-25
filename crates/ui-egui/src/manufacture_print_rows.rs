@@ -1002,6 +1002,12 @@ fn run_ask(app: &mut SolveApp, card: &mut Card, ask: Ask) {
                 let text =
                     tr!("ui.print_rows.kept_as_note", number = &kept["number"].to_string(), why = kept["kept_as_note"].as_str().unwrap_or_default());
                 app.set_status(text, true);
+            } else {
+                let unsure = v["accepted"].as_array().into_iter().flatten().filter(|r| r["one_of"].is_u64());
+                let numbers: Vec<String> = unsure.map(|r| r["number"].to_string()).collect();
+                if !numbers.is_empty() {
+                    app.set_status(tr!("ui.print_rows.one_of_said", numbers = &numbers.join(", ")), true);
+                }
             }
         }
     }

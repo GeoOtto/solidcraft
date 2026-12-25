@@ -751,6 +751,9 @@ fn more(
         ui_kit::text(ui, tr!("ui.print_rows.scan"), ui_kit::Text::Note("print_rows_scan"));
         scan_picture(app, ui, card, print, row, plane, out);
     }
+    if let Some(places) = row["one_of"].as_u64() {
+        ui_kit::text(ui, &tr!("ui.print_rows.one_of", places = &places.to_string()), ui_kit::Text::Note("print_rows_one_of"));
+    }
     let typed = typed_mm(&card.typed, key, unit);
     let asks = row["asks_count"] == true;
     if state == "waiting" && !(asks && row["looked"] == "found") {
