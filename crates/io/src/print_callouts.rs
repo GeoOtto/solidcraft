@@ -1152,9 +1152,14 @@ fn read_block(page: u32, angle: f64, lines: &[Line]) -> Callout {
         CalloutKind::Note
     };
     if matches!(c.kind, CalloutKind::Hole | CalloutKind::Thread | CalloutKind::Dimension) {
-        let (own, frame) = joined.split_at(frame_at.unwrap_or(joined.len()));
-        c.tolerances_left.extend(within_said(own));
-        c.tolerances_left.extend((!frame.is_empty()).then(|| frame.trim().to_owned()));
+        c.tolerances_left.extend(within_said(joined.get(..frame_at.unwrap_or(joined.len())).unwrap_or_default()));
+        // The frame may run on to more lines; a counterbore or countersink under it is the hole's.
+        if let Some(first) = texts.iter().position(|t| t.contains(is_frame_symbol)) {
+            let on = texts.iter().enumerate().skip(first).filter(|(i, t)| t.contains(is_frame_symbol) || !cbore_line(t) && !csk_line(*i, t));
+            let frame = on.map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" ");
+            let from = frame.find(is_frame_symbol).unwrap_or_default();
+            c.tolerances_left.extend(frame.get(from..).map(|f| f.trim().to_owned()));
+        }
     }
     c
 }

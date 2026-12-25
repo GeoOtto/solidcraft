@@ -3201,6 +3201,68 @@ fn sizes_across_the_view_from_their_zero_go_to_the_holes_their_lines_stand_at() 
     }
 }
 
+/// A view with no 0 of its own (tags 30 and 31 of the same print) has the print's, where nothing on
+/// the view speaks against it: a middle hole is as far from both edges, and the size beside it tells
+/// which edge the draftsman counted from.
+#[test]
+fn a_view_with_no_zero_has_the_prints_unless_its_own_sizes_say_another() {
+    const IN: f64 = 25.4;
+    let pt = |v: f64| v * 36.0;
+    // The view from the back has the middle hole's size and that of the hole .5 from the bottom.
+    for (low, counted) in [(".500", [0.0, 1.2]), ("1.900", [1.2, 2.4])] {
+        let holes = [(1.0, 0.5, 0.1), (3.0, 1.2, 0.1), (5.0, 1.8, 0.1), (6.5, 2.1, 0.1)];
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 2.4 * IN, "height": 0.5 * IN}));
+        // The front view with its 0 at the bottom edge, and the back one, turned over, right of it.
+        let (front, back, up) = (150.0, 650.0, 400.0);
+        let mut drawn = String::from("1 w ");
+        for x in [front, back] {
+            drawn += &format!("{x} {up} {} {} re S ", pt(8.0), pt(2.4));
+        }
+        for (at, high, r) in holes {
+            run(
+                &mut s,
+                "solid.cylinder",
+                json!({"radius": r * IN, "height": 0.5 * IN, "base": [at * IN, high * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"}),
+            );
+            drawn += &circle([front + pt(at), up + pt(high)], pt(r));
+            drawn += &circle([back + pt(8.0 - at), up + pt(high)], pt(r));
+        }
+        let mut words = Vec::new();
+        for (at, high, text) in [(0.0, 0.0, ".000"), (1.0, 0.5, ".500"), (3.0, 1.2, "1.200"), (5.0, 1.8, "1.800"), (6.5, 2.1, "2.100")] {
+            words.push(((front - 60.0) as f32, (up + pt(high) - 3.5) as f32, text));
+            drawn += &format!("0.5 w {} {1} m {2} {1} l S ", front - 34.0, up + pt(high), front + pt(at));
+        }
+        let right = back + pt(8.0) + 40.0;
+        for (at, high, text) in [(1.0, 0.5, low), (3.0, 1.2, "1.200")] {
+            words.push((right as f32, (up + pt(high) - 3.5) as f32, text));
+            drawn += &format!("0.5 w {} {1} m {2} {1} l S ", right - 4.0, up + pt(high), back + pt(8.0 - at));
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let print = folder.path().join("2-99992_Rev_A.pdf");
+        std::fs::write(&print, drawn_print(&words, &drawn)).unwrap();
+        let pdf = print.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+        assert!(!listed["prints"][0]["zero"].is_null(), "{listed}");
+        let rows = listed["prints"][0]["rows"].as_array().unwrap();
+        let here = |r: &&Value| r["text"].as_str().is_some_and(|t| t.contains("1.200")) && r["area"][0].as_f64().unwrap() > 0.7;
+        let number = &rows.iter().find(here).unwrap_or_else(|| panic!("no size on the back view: {listed}"))["number"];
+        let before = reach(&s);
+        let asked = json!([{"number": number, "plus_mm": 0.127, "minus_mm": 0.127}, {"number": 999}]);
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": asked}));
+        let new = reach(&s).into_iter().filter(|c| !before.contains(c));
+        let got = new.fold([f64::MAX, f64::MIN], |e, (_, c)| [e[0].min(c[2]), e[1].max(c[3])]);
+        if counted == [0.0, 1.2] {
+            assert_eq!(done["accepted"].as_array().map(Vec::len), Some(1), "{low}: {done} {laid}");
+            assert!((got[0] - counted[0]).abs() < 1e-6 && (got[1] - counted[1]).abs() < 1e-6, "{low}: {got:?}");
+        } else {
+            assert_eq!(done["accepted"].as_array().map(Vec::len), Some(0), "{low}: {done} {laid}");
+        }
+    }
+}
+
 /// A dimension as `print-callouts` reads it, its text around `x`, `y` on page 1 (mm).
 fn ordinate(number: u32, text: &str, x: f64, y: f64) -> Value {
     json!({"number": number, "page": 1, "kind": "dimension", "value": text.parse::<f64>().unwrap(), "places": 3, "lines": [text],

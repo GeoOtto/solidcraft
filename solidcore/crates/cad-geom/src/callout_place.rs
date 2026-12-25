@@ -800,12 +800,22 @@ fn drawn_to(sheet: &Sheet, lines: &[Vec3], along: Vec3, end: &End) -> Option<f64
         .min_by(f64::total_cmp)
 }
 
-/// The places an ordinate could be counted from, each a model axis and where along it: the other
-/// end of every span its own line stands at one end of. Empty for a callout with a dimension line
-/// of its own, or no line by its words.
-pub fn counted_from(sheet: &Sheet, spans: &[Span], lines: &[Vec3]) -> Vec<(usize, f64)> {
+/// A place an ordinate could be counted from, by the span its own line stands at one end of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Counted {
+    /// The model axis it counts along.
+    pub axis: usize,
+    /// Where along it the count starts.
+    pub from: f64,
+    /// Where along it what it is for is.
+    pub to: f64,
+}
+
+/// The places an ordinate could be counted from: the other end of every span its own line stands at
+/// one end of. Empty for a callout with a dimension line of its own, or no line by its words.
+pub fn counted_from(sheet: &Sheet, spans: &[Span], lines: &[Vec3]) -> Vec<Counted> {
     let near = by_words(sheet, lines);
-    let mut out: Vec<(usize, f64)> = Vec::new();
+    let mut out: Vec<Counted> = Vec::new();
     if !measures_along(sheet, lines).is_empty() {
         return out;
     }
@@ -817,18 +827,57 @@ pub fn counted_from(sheet: &Sheet, spans: &[Span], lines: &[Vec3]) -> Vec<(usize
         else {
             continue;
         };
+        let at = |end: &End| end.from.first().map(|p| <[f64; 3]>::from(*p)[axis]);
         for (end, other) in [(&s.a, &s.b), (&s.b, &s.a)] {
-            let from = other.from.first().map(|p| <[f64; 3]>::from(*p)[axis]);
-            if let Some(from) = from.filter(|_| drawn_to(sheet, lines, s.along, end).is_some())
-                && !out
-                    .iter()
-                    .any(|(k, at)| *k == axis && (at - from).abs() <= SAME_MM)
+            if let (Some(from), Some(to)) = (at(other), at(end))
+                && drawn_to(sheet, lines, s.along, end).is_some()
             {
-                out.push((axis, from));
+                out.push(Counted { axis, from, to });
             }
         }
     }
     out
+}
+
+/// How many sizes to different places must count from one place for it to be what they are counted
+/// from.
+const MIN_COUNTED: usize = 3;
+
+/// What the sizes of one view are counted from along each axis, by what each could be: the place
+/// more of them agree on than on any other. `print` is the print's own zero: it holds for a view
+/// too few sizes tell of, and only where no other place has more of them. Sizes to one place agree
+/// on every place that far off, so they count once.
+pub fn view_zero(counted: &[Counted], print: [Option<f64>; 3]) -> [Option<f64>; 3] {
+    let same = |a: f64, b: f64| (a - b).abs() <= SAME_MM;
+    [0, 1, 2].map(|axis| {
+        // Each place counted from, with the different places counted to.
+        let mut on: Vec<(f64, Vec<f64>)> = Vec::new();
+        for c in counted.iter().filter(|c| c.axis == axis) {
+            let k = on
+                .iter()
+                .position(|(from, _)| same(*from, c.from))
+                .unwrap_or_else(|| {
+                    on.push((c.from, Vec::new()));
+                    on.len() - 1
+                });
+            if let Some((_, ends)) = on.get_mut(k)
+                && !ends.iter().any(|to| same(*to, c.to))
+            {
+                ends.push(c.to);
+            }
+        }
+        let most = on.iter().map(|(_, ends)| ends.len()).max().unwrap_or(0);
+        let mut top = on.iter().filter(|(_, ends)| ends.len() == most);
+        match (top.next(), top.next()) {
+            (Some((from, _)), None) if most >= MIN_COUNTED => Some(*from),
+            _ => print[axis].filter(|zero| {
+                most == 0
+                    || on
+                        .iter()
+                        .any(|(from, ends)| ends.len() == most && same(*from, *zero))
+            }),
+        }
+    })
 }
 
 /// The span counted from the print's zero: the one with an end there and the other on the side the
@@ -1327,7 +1376,11 @@ mod tests {
         ];
         let over = small(32.0, 40.0);
         let to_it = line([32.0, 38.0], [32.0, 1.0]);
-        assert_eq!(counted_from(&over, &spans, &to_it), [(0, 20.0)]);
+        let counted = |axis, from, to| Counted { axis, from, to };
+        assert_eq!(
+            counted_from(&over, &spans, &to_it),
+            [counted(0, 20.0, 32.0)]
+        );
         assert!(counted_from(&over, &spans, &[]).is_empty());
         let level = line([20.0, 40.0], [44.0, 40.0]);
         assert!(
@@ -1342,6 +1395,36 @@ mod tests {
         };
         let to = |lines: &[Vec3]| span_from_zero(&over, &spans[1..], lines, &zero).is_some();
         assert!(to(&to_it) && !to(&[]) && !to(&line([26.0, 38.0], [26.0, 1.0])));
+    }
+
+    #[test]
+    fn a_views_sizes_agree_on_what_they_are_counted_from() {
+        // Each size to a place, from either side of it.
+        let sizes = |to: &[(f64, f64)]| -> Vec<Counted> {
+            let both = |&(to, size): &(f64, f64)| {
+                [to - size, to + size].map(|from| Counted { axis: 1, from, to })
+            };
+            to.iter().flat_map(both).collect()
+        };
+        let told =
+            |to: &[(f64, f64)], print: Option<f64>| view_zero(&sizes(to), [None, print, None])[1];
+        // Three places counted from 10, whatever the print's own zero is.
+        let three = [(15.0, 5.0), (18.0, 8.0), (3.0, 7.0)];
+        assert_eq!(told(&three, None), Some(10.0));
+        assert_eq!(told(&three, Some(0.0)), Some(10.0));
+        // Three sizes to one place agree on both sides of it: that is one, not three.
+        let column = [(15.0, 5.0); 3];
+        assert_eq!(told(&column, None), None);
+        assert_eq!(told(&[&column[..], &three[1..2]].concat(), None), None);
+        assert_eq!(told(&column, Some(20.0)), Some(20.0));
+        // Two from the edge at 24, one of them to the middle: as far from the print's zero at 0,
+        // which the other one speaks against.
+        assert_eq!(told(&[(12.0, 12.0), (5.0, 19.0)], Some(0.0)), None);
+        assert_eq!(told(&[(12.0, 12.0), (5.0, 5.0)], Some(0.0)), Some(0.0));
+        // As many for another place as for the print's zero: the print's; two others over it: none.
+        assert_eq!(told(&[(12.0, 12.0)], Some(0.0)), Some(0.0));
+        assert_eq!(told(&[(15.0, 5.0)], Some(0.0)), None);
+        assert_eq!(told(&[], Some(0.0)), Some(0.0));
     }
 
     #[test]

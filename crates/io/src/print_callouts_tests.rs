@@ -149,6 +149,13 @@ fn a_frame_with_a_holes_size_leaves_it_a_size() {
         assert!(one(text).tolerances_left.is_empty(), "{text}");
     }
     assert!(one("\u{2300}.250 WITHIN THE POCKET").tolerances_left.is_empty());
+    // A counterbore under the frame is the hole's, and no part of it.
+    let under = |k: f64, text: &str| span(text, 100.0, 200.0 - 4.5 * k, 3.0, 0.0);
+    let c =
+        read(vec![under(0.0, "4X \u{2300}.281 THRU"), under(1.0, "\u{2316} \u{2300}.014 A B C"), under(2.0, "\u{2334} \u{2300}.438 \u{21A7}.250")]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!(c[0].tolerances_left, ["\u{2316} \u{2300}.014 A B C"]);
+    assert_eq!(c[0].counterbore, Some([Some(0.438), Some(0.25)]));
 }
 
 /// A printed tolerance that is not the size's own is kept as printed, so the row can say so.
