@@ -49,6 +49,10 @@ pub struct Level {
     pub unsettled: Vec<[f64; 2]>,
     /// How many drops were asked, for budgets.
     pub drops: usize,
+    /// Read from every cell at once ([`level_quick`]): what its cells hash to, so that two heights
+    /// can be told to have the same cells. A height's allowed cells are among those of every
+    /// height above it, so all the heights between two such have them too.
+    pub cells: Option<u64>,
 }
 
 /// A grid of `n × m` square cells of side `cell` from `origin`.
@@ -161,6 +165,7 @@ fn level_with(
         // Every cell is settled this way and no drop is asked, so `unsettled` stays empty and
         // `drops` 0.
         grid.allowed = cells;
+        out.cells = Some(hash_of(&grid.allowed));
         out.loops = trace(&grid).into_iter().map(|lp| straighten(&grid, lp)).filter(|lp| lp.len() >= 3).collect();
         return Ok(out);
     }
@@ -196,6 +201,26 @@ fn level_with(
     }
     out.loops = trace(&grid).into_iter().map(|lp| straighten(&grid, lp)).filter(|lp| lp.len() >= 3).collect();
     Ok(out)
+}
+
+/// A hash of `cells`, the same on every run and every number of cores.
+fn hash_of(cells: &[bool]) -> u64 {
+    let lines: Vec<u64> = solidcraft_cam_par::map(cells.len().div_ceil(HASHED), |k| {
+        let line = &cells[k * HASHED..((k + 1) * HASHED).min(cells.len())];
+        line.chunks(64).fold(0xcbf2_9ce4_8422_2325_u64, |h, c| mixed(h ^ c.iter().fold(0, |w, &b| w << 1 | u64::from(b))))
+    });
+    lines.iter().fold(cells.len() as u64, |h, &l| mixed(h ^ l))
+}
+
+/// How many cells [`hash_of`] takes in one go.
+const HASHED: usize = 1 << 16;
+
+/// Every bit of `h` spread over all of it, one to one (the finish of splitmix64).
+fn mixed(h: u64) -> u64 {
+    let h = h.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
 }
 
 /// How many blocks a side the top of a level's quadtree is cut into for the cores (so up to its

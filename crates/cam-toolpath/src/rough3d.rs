@@ -318,6 +318,9 @@ pub fn rough_outside<K: Regions + Sync>(
     let flag = surface_stop.flag();
     let outlines = Outlines::new();
     let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, outside, extent, outlines: &outlines };
+    if let (None, Some(spread)) = (remaining, spread) {
+        job.read_ahead(&zs, spread, flag);
+    }
 
     let mut out = Roughed::default();
     let mut from = s.top;
@@ -541,6 +544,25 @@ impl Outlines {
     fn get(&self, key: [u64; 6]) -> Option<std::sync::Arc<waterline::Level>> {
         self.held.lock().ok()?.get(&key).cloned()
     }
+    /// The outline at a height nobody read, where the nearest ones read above and below it (with
+    /// the same slack and area) have the same cells: every height between them has those cells
+    /// too ([`waterline::Level::cells`]).
+    fn between(&self, key: [u64; 6]) -> Option<std::sync::Arc<waterline::Level>> {
+        let z = f64::from_bits(key[0]);
+        let held = self.held.lock().ok()?;
+        let (mut low, mut high): (Option<(f64, &std::sync::Arc<waterline::Level>)>, Option<(f64, &std::sync::Arc<waterline::Level>)>) = (None, None);
+        for (k, level) in held.iter().filter(|(k, _)| k[1..] == key[1..]) {
+            let at = f64::from_bits(k[0]);
+            if at <= z && low.is_none_or(|(l, _)| at > l) {
+                low = Some((at, level));
+            }
+            if at >= z && high.is_none_or(|(h, _)| at < h) {
+                high = Some((at, level));
+            }
+        }
+        let ((_, low), (_, high)) = (low?, high?);
+        (low.cells.is_some() && low.cells == high.cells).then(|| low.clone())
+    }
     fn keep(&self, key: [u64; 6], level: waterline::Level) -> std::sync::Arc<waterline::Level> {
         let level = std::sync::Arc::new(level);
         if let Ok(mut held) = self.held.lock() {
@@ -680,6 +702,73 @@ impl<K: Regions + Sync> Job<'_, K> {
         let reach = self.beside_reach();
         let (lo, hi) = extent_of(bounds).unwrap_or(self.extent);
         ([lo[0] - reach, lo[1] - reach], [hi[0] + reach, hi[1] + reach])
+    }
+
+    /// The outline of where the tool, widened by `slack` and the margin, may stand at `z` over
+    /// the area `at`. It depends only on those, not on what the levels above did: one worked out
+    /// for a guess serves the level again, and one height's serves another with the same cells.
+    fn outline(
+        &self,
+        z: f64,
+        slack: f64,
+        at: ([f64; 2], [f64; 2]),
+        surface_stop: solidcraft_cam_surface::Stop<'_>,
+    ) -> Result<std::sync::Arc<waterline::Level>, Rough3dError> {
+        let (lo, hi) = at;
+        let key = [z, slack, lo[0], lo[1], hi[0], hi[1]].map(f64::to_bits);
+        if let Some(level) = self.outlines.get(key).or_else(|| self.outlines.between(key)) {
+            return Ok(level);
+        }
+        let margin = 0.5 * self.s.tolerance;
+        let cell = waterline::cell_for(lo, hi, self.s.tolerance.max(waterline::MIN_SEGMENT));
+        let grown = self.stack.widened(margin + slack);
+        let cells = (hi[0] - lo[0]) / cell * ((hi[1] - lo[1]) / cell);
+        let read = || waterline::level_quick(self.part, &grown, z - margin - slack, lo, hi, cell, self.s.tolerance, surface_stop);
+        Ok(self.outlines.keep(key, self.outlines.read(cells, read)?))
+    }
+
+    /// Reads the outlines at `zs` (from the top down) ahead, only as many as it takes to know
+    /// them all: the two ends, then the middle of every stretch whose ends differ. Beside
+    /// straight walls most heights have the outline of the one above (George's 30 in part,
+    /// 2026-12-23: 218 heights, a handful of outlines). What fails here fails again, and is
+    /// said, at its own level.
+    fn read_ahead(&self, zs: &[f64], spread: Spread<'_>, flag: Option<&std::sync::atomic::AtomicBool>) {
+        let at = self.looked_at(self.boundary);
+        let read = |k: usize| {
+            let quiet = flag.map_or(solidcraft_cam_surface::Stop::NEVER, solidcraft_cam_surface::Stop::on);
+            zs.get(k).and_then(|&z| self.outline(z, self.s.tolerance, at, quiet).ok()).and_then(|level| level.cells)
+        };
+        let mut ends = vec![0, zs.len().saturating_sub(1)];
+        ends.dedup();
+        let mut known: Vec<Option<Option<u64>>> = vec![None; zs.len()];
+        while !ends.is_empty() {
+            let got: Vec<std::sync::Mutex<Option<u64>>> = ends.iter().map(|_| std::sync::Mutex::new(None)).collect();
+            spread(
+                ends.len(),
+                &|i| {
+                    if let (Some(&k), Some(slot)) = (ends.get(i), got.get(i))
+                        && let Ok(mut slot) = slot.lock()
+                    {
+                        *slot = read(k);
+                    }
+                    LevelDone(Ok(LevelOut::default()))
+                },
+                &mut || {},
+            );
+            for (&k, slot) in ends.iter().zip(got) {
+                if let Some(known) = known.get_mut(k) {
+                    *known = Some(slot.into_inner().unwrap_or(None));
+                }
+            }
+            let read: Vec<(usize, Option<u64>)> = known.iter().enumerate().filter_map(|(k, c)| c.map(|c| (k, c))).collect();
+            // A height whose cells are not known (a part read place by place) says nothing about
+            // the others: each is then read at its own level, as before.
+            ends = read
+                .windows(2)
+                .filter(|w| w[1].0 - w[0].0 > 1 && w[0].1.is_some() && w[1].1.is_some() && w[0].1 != w[1].1)
+                .map(|w| w[0].0.midpoint(w[1].0))
+                .collect();
+        }
     }
 
     /// What [`Job::air`] works from that is the same for every outline tried at a level: what the
@@ -935,18 +1024,7 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut left_at = None;
         let mut unsafe_at = None;
         for (k, &slack) in slacks.iter().enumerate() {
-            let grown = stack.widened(margin + slack);
-            // The outline depends only on the height, the slack and the area looked at, not on
-            // what the levels above did: one worked out for a guess serves the level again.
-            let key = [z, slack, at_lo[0], at_lo[1], at_hi[0], at_hi[1]].map(f64::to_bits);
-            let level = match outlines.get(key) {
-                Some(level) => level,
-                None => {
-                    let cells = (at_hi[0] - at_lo[0]) / cell * ((at_hi[1] - at_lo[1]) / cell);
-                    let read = || waterline::level_quick(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop);
-                    outlines.keep(key, outlines.read(cells, read)?)
-                }
-            };
+            let level = self.outline(z, slack, (at_lo, at_hi), surface_stop)?;
             if k == 0
                 && let Some(&p) = level.unsettled.first()
             {
@@ -1093,5 +1171,24 @@ mod tests {
         assert!(fell.is_err());
         assert_eq!(read(CELLS_AT_ONCE), CELLS_AT_ONCE as u64);
         read(f64::NAN);
+    }
+
+    /// An outline stands for the heights between it and another with the same cells, for the
+    /// same slack and area only, and one whose cells are not known stands for none.
+    #[test]
+    fn an_outline_stands_for_the_heights_between_two_with_the_same_cells() {
+        let outlines = Outlines::new();
+        let key = |z: f64, slack: f64| [z, slack, 0.0, 0.0, 9.0, 9.0].map(f64::to_bits);
+        let level = |cells: Option<u64>| waterline::Level { cells, ..waterline::Level::default() };
+        for (z, cells) in [(-10.0, Some(7)), (-4.0, Some(7)), (-2.0, Some(8)), (1.0, None), (3.0, None)] {
+            outlines.keep(key(z, 0.1), level(cells));
+        }
+        let stands = |z: f64, slack: f64| outlines.between(key(z, slack)).and_then(|l| l.cells);
+        assert_eq!(stands(-7.0, 0.1), Some(7));
+        assert_eq!(stands(-4.0, 0.1), Some(7));
+        assert_eq!(stands(-3.0, 0.1), None, "its neighbours differ");
+        assert!(outlines.between(key(2.0, 0.1)).is_none(), "not known");
+        assert_eq!(stands(-7.0, 0.2), None, "another slack");
+        assert_eq!(stands(-11.0, 0.1), None, "past the lowest read");
     }
 }
