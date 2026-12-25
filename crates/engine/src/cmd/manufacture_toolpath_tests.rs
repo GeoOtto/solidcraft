@@ -1194,9 +1194,10 @@ fn engraving_is_made_by_its_own_crate_and_counted_by_its_strokes() {
     let op = add_op(&mut s, &setup, engrave);
     let g = run(&mut s, "cam.operation.generate", json!({"operation": op}));
     let stats = &g["generated"][0]["stats"];
-    // An "I" is cut at 0.2 deep below the face at 20, from the retract plane 2 above it.
+    // An "I" is cut at 0.2 deep below the face at 20. The stock left stands 1 over that face, and
+    // the heights are lifted over it: the retract .2 in (26.08), the clearance .2 in more.
     assert!((stats["z_min"].as_f64().unwrap() - 19.8).abs() < 1e-9, "{stats}");
-    assert!((stats["z_max"].as_f64().unwrap() - 22.0).abs() < 1e-9, "{stats}");
+    assert!((stats["z_max"].as_f64().unwrap() - (21.0 + 2.0 * 5.08)).abs() < 1e-9, "{stats}");
     assert!(stats["cutting_length"].as_f64().unwrap() > 0.2);
     assert!(shown_toolpaths(&s).iter().any(|t| t.operation == op && t.paths.iter().any(|p| !p.rapid)));
 }
@@ -3691,7 +3692,11 @@ fn a_thread_mill_reads_the_picked_hole_by_its_wall_or_top_edge() {
             if text.contains("center feeds at") && (lengths[0] - 900.0 / 7.0).abs() < 1e-9 && (lengths[1] - 300.0).abs() < 1e-9)
     });
     let closed = findings.iter().any(|f| matches!(f.kind, FindingKind::HoleNotOpen { .. }));
-    assert!(findings.len() == 2 && center && closed, "{findings:?}");
+    // And the retract is lifted .2 in over the stock left, whose top is at 21.
+    let lifted = findings.iter().any(
+        |f| matches!(&f.kind, FindingKind::Note { text, lengths } if text.starts_with("Retract raised to") && (lengths[0] - 26.08).abs() < 1e-9),
+    );
+    assert!(findings.len() == 3 && center && closed && lifted, "{findings:?}");
     assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Arc { .. }) && (m.to[0] - 45.0).det_hypot(m.to[1] - 20.0) < 3.0), "{moves:?}");
     let (_, findings) = threaded(&mut s, None);
     let assumed: Vec<f64> = findings

@@ -306,6 +306,9 @@ pub enum FindingKind {
     /// (Verify Vera on #330), so what runs before it measures or cuts the part unturned. `at` is
     /// the toolpath's first point. Shown red; it still posts (George, 2026-12-08).
     AngleProbeNotFirst { before: String },
+    /// Stock no operation before has cut (`over` mm of it) stands over this one's top, so its first
+    /// pass takes that and its own depth in one bite, `depth` mm. Shown red; it still posts.
+    DeepFirstCut { over: f64, depth: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -362,6 +365,7 @@ impl FindingKind {
             | Self::LeftUncut { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
+            | Self::DeepFirstCut { .. }
             | Self::UnroughedStock { .. }
             | Self::DrillsIntoFixture { .. }
             | Self::HoleNotOpen { .. }
