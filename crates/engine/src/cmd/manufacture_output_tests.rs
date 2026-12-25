@@ -609,7 +609,7 @@ fn the_sheet_is_stamped_in_utc() {
 }
 
 /// A Haas VF-2SS as the post's own tests describe it (three linear axes, `haas-ngc`).
-fn vf2() -> solidcraft_doc::manufacture::model::Machine {
+pub(crate) fn vf2() -> solidcraft_doc::manufacture::model::Machine {
     use solidcraft_doc::manufacture::model::{Axis, AxisKind, Machine, RotaryLimits};
     let axis = |address, direction| Axis {
         address,

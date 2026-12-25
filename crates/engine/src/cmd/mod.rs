@@ -349,6 +349,7 @@ pub mod manufacture_part_check;
 pub mod manufacture_pick;
 mod manufacture_pictures;
 pub mod manufacture_plane;
+pub mod manufacture_play_program;
 pub mod manufacture_playback;
 mod manufacture_program_names;
 mod manufacture_rebuild;

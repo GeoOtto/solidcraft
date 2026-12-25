@@ -78,7 +78,7 @@ pub(crate) fn floor_face(s: &Session) -> String {
     face_named(s, |f| matches!(f, FaceSurface::Plane { normal, point } if normal.z > 0.99 && (point.z - 15.0).abs() < 1e-9))
 }
 
-fn hole_face(s: &Session) -> String {
+pub(crate) fn hole_face(s: &Session) -> String {
     face_named(s, |f| matches!(f, FaceSurface::Cylinder { radius, .. } if (radius - 3.0).abs() < 1e-9))
 }
 

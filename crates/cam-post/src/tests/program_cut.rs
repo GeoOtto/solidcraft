@@ -204,3 +204,27 @@ fn a_cut_from_a_place_the_program_does_not_give_is_listed_and_never_cut_at_the_o
     let (ends, list) = moves("G54 G43 H1\nG01 X3.\n");
     assert!(ends.len() == 3 && list.is_empty(), "{ends:?} {list:?}");
 }
+
+/// A line not read that moves the coordinates under the moves after it: full moves after it are
+/// not known either, until it is taken off.
+#[test]
+fn moves_under_a_shift_that_is_not_read_are_listed_until_it_is_taken_off() {
+    let head = "G20\n(CUT)\nT1 M06\nG90 G54 G00 X0. Y0.\nG43 H1 Z.1\n";
+    let cut = "G00 X3. Y1. Z.1\nG01 Z-.1 F10.\n";
+    let runs = |typed: &str| {
+        let read = read_back(&format!("{head}{typed}"), &vf2(), &["CUT"]);
+        let m = program_moves(&read, RapidMode::PerAxis);
+        let left = m.not_followed.iter().flat_map(|n| n.from..=n.to).collect::<Vec<usize>>();
+        (m.runs.iter().map(|r| r.moves.len()).sum::<usize>(), left)
+    };
+    for (on, off) in [("G52 X1.", "G52 X0. Y0. Z0."), ("G51 P2.", "G50"), ("G101 X0.", "G100 X0."), ("G16", "G15")] {
+        let (moves, left) = runs(&format!("{on}\n{cut}"));
+        assert!(moves == 1 && left.contains(&6) && left.contains(&8), "{on}: {moves} {left:?}");
+        let (moves, left) = runs(&format!("{on}\n{off}\n{cut}"));
+        assert!(moves == 3 && left == [6, 7], "{on} {off}: {moves} {left:?}");
+    }
+    for on in ["G92 X1.", "G10 L2 P1 X1. Y1."] {
+        let (moves, left) = runs(&format!("{on}\n{cut}"));
+        assert!(moves == 1 && left.contains(&8), "{on}: {moves} {left:?}");
+    }
+}

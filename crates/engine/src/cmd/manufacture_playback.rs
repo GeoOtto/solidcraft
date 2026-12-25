@@ -20,6 +20,7 @@ use solidcraft_doc::manufacture::model::{Machine, Vec3};
 use solidcraft_math::Rigid3;
 
 use super::manufacture_part_check::{Runs, post_visit};
+use super::manufacture_play_program::{PlayedText, ProgramLine, ProgramRuns};
 use super::manufacture_stock_view::{STOPPED, ShownStock, Toolpaths, gather, joined, moved_stock, shown};
 use super::manufacture_toolpath::Frame;
 use crate::Session;
@@ -75,6 +76,8 @@ pub struct ToolOutline {
 pub struct PlaybackJob {
     session: Session,
     setup: String,
+    /// Whether to play the posted program.
+    program: bool,
 }
 
 /// Starts the playback of `setup`: refused at once when there is no such setup or it has no
@@ -87,10 +90,17 @@ pub fn begin_playback(s: &Session, setup: &str) -> Result<PlaybackJob, String> {
     if !found.operations.iter().any(|o| !o.suppressed) {
         return Err("this setup has no toolpath to play".into());
     }
-    Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string() })
+    Ok(PlaybackJob { session: s.scratch(), setup: setup.to_string(), program: false })
 }
 
 impl PlaybackJob {
+    /// Plays the program the setup posts, not its toolpaths, as far as it can be read back
+    /// ([`super::manufacture_play_program`]).
+    #[must_use]
+    pub fn from_program(self) -> PlaybackJob {
+        PlaybackJob { program: true, ..self }
+    }
+
     /// The setup it is for.
     pub fn setup(&self) -> &str {
         &self.setup
@@ -108,13 +118,29 @@ impl PlaybackJob {
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
         let gathered = gather(s, &st, si, None, Toolpaths::Made, &cancel)?;
-        let (runs, bodies) = (gathered.runs(), gathered.bodies());
+        let (mut runs, bodies) = (gathered.runs(), gathered.bodies());
         let mut notes = gathered.notes.clone();
         if runs.last().is_none_or(|r| r.operations.is_empty()) {
             return Err(match notes.first() {
                 Some(first) => format!("nothing to play: {first}"),
                 None => "nothing to play: no toolpath in this setup is generated".into(),
             });
+        }
+        // Several parts per run (plan #608): every vise's copy, in the order the post cuts them.
+        let Some(setup) = mfg.setups.get(si) else { return Err(format!("no setup {:?}", self.setup)) };
+        let setup = &solidcraft_doc::manufacture::setup_for_readers(&mfg.setups, setup);
+        let program = if self.program {
+            ProgramRuns::of(s, &st, setup, &mut notes).map_err(|why| notes.push(format!("The toolpaths are played, not the program: {why}"))).ok()
+        } else {
+            None
+        };
+        if let (Some(p), Some(played)) = (&program, runs.last_mut()) {
+            for op in &mut played.operations {
+                op.toolpath = p.toolpath(&op.toolpath.operation).unwrap_or(op.toolpath);
+            }
+        }
+        if cancel() {
+            return Err(STOPPED.into());
         }
         // At the machine's own rapid rate the timeline reads what the toolpaths' rows say.
         let rapid_rate = super::manufacture_toolpath::rapid_rate(mfg, &self.setup).unwrap_or(RAPID_RATE);
@@ -160,9 +186,6 @@ impl PlaybackJob {
                     }
                 })
                 .collect();
-            let Some(setup) = mfg.setups.get(si) else { return Err(format!("no setup {:?}", self.setup)) };
-            // Several parts per run (plan #608): every vise's copy, in the order the post cuts them.
-            let setup = &solidcraft_doc::manufacture::setup_for_readers(&mfg.setups, setup);
             let copies = Copies::of(s, &st, setup, &playback, &ops, &mut notes);
             let ops = match &copies {
                 Some(c) => c.operations(&ops),
@@ -170,7 +193,7 @@ impl PlaybackJob {
             };
             let skipped = skipped(&setup.operations, &ops);
             let machine = played_machine(mfg, setup, &ops, copies.as_ref(), &mut notes);
-            return Ok(Player { playback, ops, skipped, notes, cell: used, machine, copies });
+            return Ok(Player { playback, ops, skipped, notes, cell: used, machine, copies, program });
         }
         Err("the stock has too much detail to play".into())
     }
@@ -294,6 +317,8 @@ pub struct Player {
     machine: Option<PlayedMachine>,
     /// Every vise's copy, when the setup is cut in more than one (plan #608).
     copies: Option<Copies>,
+    /// The posted program, when it is what is played.
+    program: Option<ProgramRuns>,
 }
 
 impl Player {
@@ -326,7 +351,8 @@ impl Player {
     /// that move is marked); `None` when the operation is not played. See [`Playback::time_of`].
     #[must_use]
     pub fn time_of(&self, operation: &str, move_index: usize) -> Option<f64> {
-        let t = self.playback.time_of(operation, move_index)?;
+        let played = self.program.as_ref().map_or(move_index, |p| p.played_move(operation, move_index));
+        let t = self.playback.time_of(operation, played)?;
         match &self.copies {
             Some(c) => c.time_of(&self.playback, operation, t),
             None => Some(t),
@@ -368,6 +394,27 @@ impl Player {
             Some(_) => Some(PlayedPose { operation: v, pose: solidcraft_cam_sim::Pose { rapid: true, ..pose }, feed: 0.0 }),
             None => Some(PlayedPose { operation: v, pose, ..played }),
         }
+    }
+
+    /// The programs played, in the order they run; empty when the toolpaths are.
+    #[must_use]
+    pub fn programs(&self) -> &[PlayedText] {
+        self.program.as_ref().map_or(&[], |p| &p.texts)
+    }
+
+    /// The program line being run at `t`. `None` when the toolpaths are played, in an operation
+    /// that is played from its toolpath, and in a copy in another vise (it runs lines of its own).
+    /// Cheap.
+    #[must_use]
+    pub fn line(&self, t: f64) -> Option<ProgramLine> {
+        let program = self.program.as_ref()?;
+        let pose = self.pose(t)?;
+        if let Some(c) = &self.copies
+            && (c.moving(t).is_some() || c.visits.get(pose.operation)?.run != 0)
+        {
+            return None;
+        }
+        program.line(&self.ops.get(pose.operation)?.id, pose.pose.move_index)
     }
 
     /// The operation being run at `t`.

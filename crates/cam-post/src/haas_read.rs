@@ -175,6 +175,9 @@ struct Reader {
     /// A `G68` the reader can't follow is in force: X and Y stay unknown until `G69`, so the
     /// moves under it are left out of the check rather than checked unturned.
     turned_unknown: bool,
+    /// The codes in force that move the coordinates in a way the reader doesn't follow
+    /// ([`Reader::shift`]): X Y Z stay unknown under them.
+    shifts: Vec<u32>,
     /// The operations whose `G41`/`G42` moves are the tool's centre ([`read_back_posted`]).
     centre_comp: Vec<String>,
     /// `G41`/`G42` is in force on a part edge: X and Y stay unknown until `G40`.
@@ -246,6 +249,7 @@ impl Reader {
             units_named: false,
             guards: Vec::new(),
             turned_unknown: false,
+            shifts: Vec::new(),
             centre_comp: Vec::new(),
             comp_edge: false,
             probed: Vec::new(),
@@ -267,7 +271,28 @@ impl Reader {
         // (Not a rotary the machine doesn't have: a three-axis program would never write it again.)
         let moved: Vec<char> = moved_axes(text).into_iter().filter(|l| self.axes.contains(l)).collect();
         self.lose(&moved);
+        self.shift(text);
         self.out.findings.push(NcFinding::Unread { line: self.line, text: text.to_string(), why: why.into() });
+    }
+
+    /// A line not read that shifts, scales, mirrors or turns the coordinates of the moves after it:
+    /// X Y Z written after it are not where they say, so they stay not known until it is taken off
+    /// (`G52` at zero, `G50`, `G100`, `G15`). A `G10` or `G92` holds to the end of the program.
+    fn shift(&mut self, text: &str) {
+        let Ok(ws) = words(text) else { return };
+        let zero = ws.iter().all(|w| !matches!(w.letter, 'X' | 'Y' | 'Z') || w.number == Some(0.0));
+        for g in ws.iter().filter(|w| w.letter == 'G').filter_map(|w| w.number.and_then(whole)) {
+            let (on, off) = match g {
+                52 => (Some(52), Some(52)),
+                10 | 92 | 51 | 101 | 16 => (Some(g), None),
+                50 => (None, Some(51)),
+                100 => (None, Some(101)),
+                15 => (None, Some(16)),
+                _ => continue,
+            };
+            self.shifts.retain(|s| Some(*s) != off);
+            self.shifts.extend(on.filter(|_| g != 52 || !zero));
+        }
     }
 
     /// `axes` are somewhere the reader can't know until the program writes them again.
@@ -282,11 +307,11 @@ impl Reader {
 
     /// The program goes on in other coordinates where these differ from the ones in force: the
     /// places written so far say nothing about where the axes are in them.
-    fn in_coordinates(&mut self, offset: WorkOffset, dwo: bool) {
-        if (offset, dwo) != (self.offset, self.dwo) {
+    fn in_coordinates(&mut self, offset: WorkOffset, dwo: bool, tcpc: bool) {
+        if (offset, dwo, tcpc) != (self.offset, self.dwo, self.tcpc) {
             (self.at.x, self.at.y, self.at.z) = (None, None, None);
         }
-        (self.offset, self.dwo) = (offset, dwo);
+        (self.offset, self.dwo, self.tcpc) = (offset, dwo, tcpc);
     }
 
     /// Another length offset (or none): the tip is at another Z with the machine where it was.
@@ -350,6 +375,11 @@ impl Reader {
         }
         if self.turned_unknown || self.comp_edge {
             self.lose_xy(&mut to);
+        }
+        if !self.shifts.is_empty() {
+            self.lose_xy(&mut to);
+            to.z = None;
+            self.lose(&['Z']);
         }
         self.at = to;
         let mode = self.mode();
@@ -500,14 +530,14 @@ impl Reader {
                 47 => engrave = true,
                 49 => {
                     self.length_offset(None);
-                    self.tcpc = false;
+                    self.in_coordinates(self.offset, self.dwo, false);
                 }
                 53 => machine = true,
-                54..=59 => self.in_coordinates(WorkOffset::Standard { number: g as u8 }, self.dwo),
-                110..=129 => self.in_coordinates(WorkOffset::Extended { p: (g - 109) as u8 }, self.dwo),
+                54..=59 => self.in_coordinates(WorkOffset::Standard { number: g as u8 }, self.dwo, self.tcpc),
+                110..=129 => self.in_coordinates(WorkOffset::Extended { p: (g - 109) as u8 }, self.dwo, self.tcpc),
                 154 => {
                     let p = b.get('P').and_then(whole).filter(|p| (1..=99).contains(p)).ok_or("G154 needs P1 to P99")?;
-                    self.in_coordinates(WorkOffset::Extended { p: p as u8 }, self.dwo);
+                    self.in_coordinates(WorkOffset::Extended { p: p as u8 }, self.dwo, self.tcpc);
                 }
                 80 => {
                     self.cycle = None;
@@ -522,10 +552,10 @@ impl Reader {
                 234 => {
                     let h = b.get('H').and_then(whole).ok_or("G234 has no H word")?;
                     self.length_offset(Some(h));
-                    self.tcpc = true;
+                    self.in_coordinates(self.offset, self.dwo, true);
                 }
-                254 => self.in_coordinates(self.offset, true),
-                255 => self.in_coordinates(self.offset, false),
+                254 => self.in_coordinates(self.offset, true, self.tcpc),
+                255 => self.in_coordinates(self.offset, false, self.tcpc),
                 93 => return Err("inverse time feed (G93) is not read yet".into()),
                 g => return Err(format!("G{g} is not a code this reader knows")),
             }
