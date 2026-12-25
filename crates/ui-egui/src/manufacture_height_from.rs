@@ -1,0 +1,365 @@
+//! What each of a toolpath's heights is measured from (George, 2026-12-25: "i would like selection
+//! options in the heights menus. like stock top model top stock bottom model bottom fixture top and
+//! so on"): a list at the top, bottom, clearance and retract, and an offset from what was chosen.
+//!
+//! The height's own box goes on showing the height itself, so all that reads it still does: typed or
+//! dragged, the offset follows it; the offset typed or the level moved, the height follows them.
+//! What was chosen is saved with the toolpath, which measures it again before every generate.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use solidcraft_engine::cmd::manufacture_height_levels::{HeightLevelsNow, face_level};
+use solidcraft_engine::cmd::manufacture_height_pick::begin_height_look;
+use solidcraft_engine::doc::Document;
+use solidcraft_engine::doc::expr::Kind as ValueKind;
+use solidcraft_engine::doc::manufacture::model::{HeightFrom, HeightRef, HeightRefs, Passes};
+
+use crate::manufacture_height_view::Height;
+use crate::manufacture_operation_form::{OperationForm, tip};
+use crate::{SolveApp, length_input, ui_kit};
+
+/// A height this close (mm) to its level and offset is still at them: boxes show less.
+const SAME: f64 = 1e-3;
+
+/// The heights in the order a toolpath saves them; the top first, as the others may be measured
+/// from it.
+const ORDER: [Height; 4] = [Height::Top, Height::Bottom, Height::Clearance, Height::Retract];
+
+/// What one height is measured from.
+#[derive(Clone, Debug, PartialEq)]
+struct Measured {
+    from: HeightFrom,
+    /// The offset's box.
+    offset: String,
+    /// Where `from` is (mm), as last read; from the saved height until it is.
+    level: Option<f64>,
+    /// The offset and the level the height's box was last set by, and what it was set to.
+    set_by: Option<(String, f64)>,
+    set_to: String,
+    /// The design a picked face's level was read in.
+    read_in: Option<u64>,
+    /// The picked face was not found there.
+    lost: bool,
+}
+
+impl Default for Measured {
+    fn default() -> Self {
+        Self { from: HeightFrom::Absolute, offset: String::new(), level: None, set_by: None, set_to: String::new(), read_in: None, lost: false }
+    }
+}
+
+/// What each height of a form is measured from, in [`ORDER`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeightsFrom([Measured; 4]);
+
+impl HeightsFrom {
+    fn of(&self, height: Height) -> &Measured {
+        let [top, bottom, clearance, retract] = &self.0;
+        match height {
+            Height::Top => top,
+            Height::Bottom => bottom,
+            Height::Clearance => clearance,
+            Height::Retract => retract,
+        }
+    }
+
+    fn of_mut(&mut self, height: Height) -> &mut Measured {
+        let [top, bottom, clearance, retract] = &mut self.0;
+        match height {
+            Height::Top => top,
+            Height::Bottom => bottom,
+            Height::Clearance => clearance,
+            Height::Retract => retract,
+        }
+    }
+
+    /// As `p` was saved.
+    pub(crate) fn saved(doc: &Document, p: &Passes) -> Self {
+        let Some(r) = p.height_refs.as_deref() else { return Self::default() };
+        let one = |r: &HeightRef, z: f64| {
+            if r.from == HeightFrom::Absolute {
+                return Measured::default();
+            }
+            let (offset, level) = (length_input::shown(doc, r.offset), z - r.offset);
+            let set_by = Some((offset.clone(), level));
+            Measured { from: r.from.clone(), offset, level: Some(level), set_by, set_to: length_input::shown(doc, z), read_in: None, lost: false }
+        };
+        Self([one(&r.top, p.top), one(&r.bottom, p.bottom), one(&r.clearance, p.clearance_height), one(&r.retract, p.retract_height)])
+    }
+
+    /// Whether `height` is measured from something, not typed or filled in.
+    pub(crate) fn chosen(&self, height: Height) -> bool {
+        self.of(height).from != HeightFrom::Absolute
+    }
+
+    /// `height` is a plain one again: typed, or filled in by the form.
+    pub(crate) fn forget(&mut self, height: Height) {
+        *self.of_mut(height) = Measured::default();
+    }
+
+    /// The heights were set anew in another work plane: what they are measured from is read again there.
+    pub(crate) fn read_again(&mut self) {
+        for m in &mut self.0 {
+            (m.level, m.set_by, m.read_in) = (None, None, None);
+        }
+    }
+
+    /// Whether a height waits for its level to be read.
+    pub(crate) fn waits(&self) -> bool {
+        self.0.iter().any(|m| m.from != HeightFrom::Absolute && m.set_by.is_none())
+    }
+}
+
+/// The height references saved with `now`, the top, bottom, clearance and retract in mm: what each
+/// is measured from, or, with a mark, which of the last three the form filled in (`follows`).
+/// `None` when there is neither: plain heights.
+pub(crate) fn refs(doc: &Document, form: &OperationForm, now: [f64; 4], follows: [bool; 3]) -> Option<Box<HeightRefs>> {
+    let [bottom, clearance, retract] = follows;
+    let one = |height: Height, now: f64, follows: bool| {
+        let m = form.heights_from.of(height);
+        let typed = HeightRef { from: HeightFrom::Absolute, offset: now, follows };
+        let Some(level) = m.level.filter(|_| m.from != HeightFrom::Absolute) else { return typed };
+        // A height typed since moves the offset, not what it is measured from.
+        let offset = form.eval(doc, &m.offset, ValueKind::Length).ok().filter(|o| (level + o - now).abs() < SAME).unwrap_or(now - level);
+        HeightRef { from: m.from.clone(), offset, follows: false }
+    };
+    let [t, b, c, r] = now;
+    let made = HeightRefs {
+        top: one(Height::Top, t, false),
+        bottom: one(Height::Bottom, b, bottom),
+        clearance: one(Height::Clearance, c, clearance),
+        retract: one(Height::Retract, r, retract),
+    };
+    let plain = [&made.top, &made.bottom, &made.clearance, &made.retract].iter().all(|r| r.from == HeightFrom::Absolute && !r.follows);
+    (!plain).then(|| Box::new(made))
+}
+
+/// Reads the picked faces' levels again when the design changed: a fixture's on a worker thread with
+/// `ctx`, for its model may have to come from the shop drive.
+pub(crate) fn read_faces(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    read_fixture_faces(app, ctx, form);
+    let now = app.session.work_revision();
+    for height in ORDER {
+        let m = form.heights_from.of(height);
+        let HeightFrom::Face { face } = &m.from else { continue };
+        if m.read_in == Some(now) {
+            continue;
+        }
+        // One that is gone keeps the last height, as the toolpath does; both say so.
+        let level = face_level(&app.session, &form.setup, form.plane(), face);
+        let m = form.heights_from.of_mut(height);
+        (m.level, m.read_in, m.lost) = (level.or(m.level), Some(now), level.is_none());
+    }
+}
+
+fn read_fixture_faces(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    let on_fixture = |h: Height| Some(&form.heights_from.of(h).from).filter(|f| matches!(f, HeightFrom::FixtureFace { .. })).cloned();
+    let faces: Vec<HeightFrom> = ORDER.into_iter().filter_map(on_fixture).collect();
+    if faces.is_empty() {
+        return;
+    }
+    let of = serde_json::json!({"faces": faces, "plane": form.plane(), "folder": app.session.cam_fixture_folder});
+    let key = (app.session.uid, app.session.work_revision(), form.setup.clone(), of);
+    let mut read = std::mem::take(&mut form.fixture_faces);
+    read.follow(ctx, key, || {
+        let look = begin_height_look(&app.session, app.session.doc.manufacture.setup(&form.setup)?, form.plane().copied()).ok()?;
+        Some(move |stop: &AtomicBool| {
+            let level = |from: HeightFrom| look.level(&from, true, &|| stop.load(Ordering::Relaxed)).map(|z| (from, z));
+            Some(faces.into_iter().filter_map(level).collect::<Vec<_>>())
+        })
+    });
+    form.fixture_faces = read;
+}
+
+/// Every height measured from something goes with it; a height typed or dragged since sets its
+/// offset. While someone is `typing`, a blank box stays blank.
+pub(crate) fn settle(doc: &Document, form: &mut OperationForm, typing: bool) {
+    let levels = form.clear.levels().copied();
+    for height in ORDER {
+        if !form.heights_from.chosen(height) {
+            continue;
+        }
+        // The form fills it in no more.
+        *height.filled_mut(form) = None;
+        let from = form.heights_from.of(height).from.clone();
+        let level = match &from {
+            HeightFrom::Top => form.eval(doc, &form.top, ValueKind::Length).ok(),
+            HeightFrom::FixtureFace { .. } => form.fixture_faces.read.as_ref().and_then(|all| all.iter().find(|(f, _)| *f == from)).map(|(_, z)| *z),
+            from => levels.and_then(|l| l.of(from)),
+        };
+        let text = height.text(form).to_string();
+        let m = form.heights_from.of(height);
+        let Some(level) = level.or(m.level) else { continue };
+        let mut m = Measured { level: Some(level), ..m.clone() };
+        let blank = text.trim().is_empty();
+        if m.offset.trim().is_empty() && !typing {
+            m.offset = length_input::shown(doc, 0.0);
+        }
+        let mut put = None;
+        if m.set_by.is_some() && text != m.set_to && !blank {
+            if let Ok(z) = form.eval(doc, &text, ValueKind::Length) {
+                m.offset = length_input::shown(doc, z - level);
+                (m.set_by, m.set_to) = (Some((m.offset.clone(), level)), text);
+            }
+        } else if (m.set_by.as_ref() != Some(&(m.offset.clone(), level)) || blank && !typing)
+            && let Ok(offset) = form.eval(doc, &m.offset, ValueKind::Length)
+        {
+            let shown = length_input::shown(doc, level + offset);
+            (m.set_by, m.set_to) = (Some((m.offset.clone(), level)), shown.clone());
+            put = Some(shown);
+        }
+        *form.heights_from.of_mut(height) = m;
+        if let Some(shown) = put {
+            *height.text_mut(form) = shown;
+        }
+    }
+}
+
+/// Whether what `height` is measured from was looked for and is not there, or can't be read: the
+/// height stays where it last was.
+fn is_lost(form: &OperationForm, height: Height) -> bool {
+    let m = form.heights_from.of(height);
+    match &m.from {
+        HeightFrom::Absolute | HeightFrom::Top => false,
+        HeightFrom::Face { .. } => m.lost,
+        from @ HeightFrom::FixtureFace { .. } => form.fixture_faces.ended() && !form.fixture_faces.read.iter().flatten().any(|(f, _)| f == from),
+        from => form.clear.levels().is_some_and(|l| l.of(from).is_none()),
+    }
+}
+
+/// How far (mm) over what it is measured from `height` starts: the clearance and the retract as far
+/// as they start over what stands highest, for a rapid never goes at the thing itself.
+fn starts_over(doc: &Document, form: &OperationForm, height: Height) -> f64 {
+    let (clearance, retract) = form.above(doc);
+    match height {
+        Height::Clearance => clearance,
+        Height::Retract => retract,
+        Height::Top | Height::Bottom => 0.0,
+    }
+}
+
+/// `height` was picked at `z` mm: measured from the flat face it was picked on, or a plain height.
+/// The clearance and the retract stand over what was picked.
+pub(crate) fn picked(doc: &Document, form: &mut OperationForm, height: Height, z: f64, from: Option<HeightFrom>) {
+    let up = starts_over(doc, form, height);
+    let shown = length_input::shown(doc, z + up);
+    height.text_mut(form).clone_from(&shown);
+    form.heights_from.forget(height);
+    if let Some(from) = from {
+        let offset = length_input::shown(doc, up);
+        let set_by = Some((offset.clone(), z));
+        *form.heights_from.of_mut(height) = Measured { from, offset, level: Some(z), set_by, set_to: shown, read_in: None, lost: false };
+        *height.filled_mut(form) = None;
+    }
+}
+
+/// One line of the list.
+#[derive(Clone, Debug, PartialEq)]
+enum Choice {
+    /// The form fills it in.
+    Automatic,
+    /// Typed, from the setup's zero.
+    Typed,
+    From(HeightFrom),
+}
+
+impl Choice {
+    fn name(&self) -> &'static str {
+        match self {
+            Choice::Automatic => tr!("ui.cam_op_from_automatic"),
+            Choice::Typed | Choice::From(HeightFrom::Absolute) => tr!("ui.cam_op_from_typed"),
+            Choice::From(HeightFrom::StockTop) => tr!("ui.cam_op_from_stock_top"),
+            Choice::From(HeightFrom::ModelTop) => tr!("ui.cam_op_from_model_top"),
+            Choice::From(HeightFrom::StockBottom) => tr!("ui.cam_op_from_stock_bottom"),
+            Choice::From(HeightFrom::ModelBottom) => tr!("ui.cam_op_from_model_bottom"),
+            Choice::From(HeightFrom::FixtureTop) => tr!("ui.cam_op_from_fixture_top"),
+            Choice::From(HeightFrom::Top) => tr!("ui.cam_op_from_cut_top"),
+            Choice::From(HeightFrom::Face { .. } | HeightFrom::FixtureFace { .. }) => tr!("ui.cam_op_from_face"),
+        }
+    }
+}
+
+/// What `height` is measured from now.
+fn chosen_now(form: &OperationForm, height: Height) -> Choice {
+    match &form.heights_from.of(height).from {
+        HeightFrom::Absolute if height.is_filled(form) => Choice::Automatic,
+        HeightFrom::Absolute => Choice::Typed,
+        from => Choice::From(from.clone()),
+    }
+}
+
+/// The list for `height`: what the setup has, and what it is measured from now.
+fn choices(form: &OperationForm, height: Height) -> Vec<Choice> {
+    let levels = form.clear.levels().copied().unwrap_or_else(HeightLevelsNow::default);
+    let now = chosen_now(form, height);
+    let named = [HeightFrom::StockTop, HeightFrom::ModelTop, HeightFrom::StockBottom, HeightFrom::ModelBottom, HeightFrom::FixtureTop];
+    let mut out = vec![Choice::Automatic, Choice::Typed];
+    out.extend(named.into_iter().filter(|f| levels.of(f).is_some()).map(Choice::From));
+    if height != Height::Top {
+        out.push(Choice::From(HeightFrom::Top));
+    }
+    if !out.contains(&now) {
+        out.push(now);
+    }
+    out
+}
+
+/// Measures `height` from `choice`: at it, or for the clearance and the retract, as far over it as
+/// they start over what stands highest.
+fn choose(doc: &Document, form: &mut OperationForm, height: Height, choice: Choice) {
+    let was = height.text(form).to_string();
+    form.heights_from.forget(height);
+    *height.filled_mut(form) = None;
+    match choice {
+        Choice::Typed | Choice::From(HeightFrom::Absolute) => height.text_mut(form).clone_from(&was),
+        Choice::Automatic => {
+            height.text_mut(form).clear();
+            form.drive_defaults(doc);
+            // Nothing to fill it from: never blank.
+            if height.text(form).trim().is_empty() {
+                *height.text_mut(form) = was;
+            }
+        }
+        Choice::From(from) => {
+            let up = starts_over(doc, form, height);
+            // The top of the cut as the bottom is no depth at all: the one it has stays.
+            let deep = |f: &OperationForm| Some(f.eval(doc, &was, ValueKind::Length).ok()? - f.eval(doc, &f.top, ValueKind::Length).ok()?);
+            let offset = if height == Height::Bottom && from == HeightFrom::Top { deep(form).unwrap_or(up) } else { up };
+            *form.heights_from.of_mut(height) = Measured { from, offset: length_input::shown(doc, offset), ..Measured::default() };
+            settle(doc, form, false);
+        }
+    }
+}
+
+/// The rows under a height's box: what it is measured from, and how far from that.
+pub(crate) fn rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, height: Height) {
+    let (label, offset_label, id) = match height {
+        Height::Top => (tr!("ui.cam_op_top_from"), tr!("ui.cam_op_top_offset"), "cam_op_top_from"),
+        Height::Bottom => (tr!("ui.cam_op_bottom_from"), tr!("ui.cam_op_bottom_offset"), "cam_op_bottom_from"),
+        Height::Clearance => (tr!("ui.cam_op_clearance_from"), tr!("ui.cam_op_clearance_offset"), "cam_op_clearance_from"),
+        Height::Retract => (tr!("ui.cam_op_retract_from"), tr!("ui.cam_op_retract_offset"), "cam_op_retract_from"),
+    };
+    let list = choices(form, height);
+    let now = chosen_now(form, height);
+    let names: Vec<&str> = list.iter().map(Choice::name).collect();
+    let was = list.iter().position(|c| *c == now).unwrap_or(0);
+    let mut at = was;
+    tip(ui, tr!("ui.cam_op_tip_height_from"), |ui| ui_kit::choice_row(ui, label, id, &mut at, &names));
+    if at != was
+        && let Some(choice) = list.get(at)
+    {
+        choose(doc, form, height, choice.clone());
+    }
+    if form.heights_from.chosen(height) {
+        let offset = &mut form.heights_from.of_mut(height).offset;
+        tip(ui, tr!("ui.cam_op_tip_height_offset"), |ui| ui_kit::expr_row(ui, offset_label, offset));
+        if is_lost(form, height) {
+            let line = tr!("ui.cam_op_height_from_lost", what = now.name());
+            ui_kit::status_line(ui, line.as_str(), ui_kit::StatusTone::Warning);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "manufacture_height_from_tests.rs"]
+mod tests;

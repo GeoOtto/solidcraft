@@ -15,6 +15,7 @@ use solidcraft_doc::manufacture::model::{
 };
 
 use super::CommandSpec;
+use super::manufacture_clear_top::WorkPlane;
 use super::manufacture_toolpath::{Frame, measure_one, parse_geometry_ref};
 use crate::params::bad;
 use crate::schema::manufacture_toolpath::{HeightsResolved, ResolveHeightsParams, UnresolvedHeightItem};
@@ -107,10 +108,22 @@ pub(crate) struct Unresolved {
     pub(crate) why: String,
 }
 
+/// The level of a [`HeightFrom::FixtureTop`] or [`HeightFrom::FixtureFace`]
+/// ([`super::manufacture_height_levels::fixture_level`]), asked only for a height measured from one.
+pub(crate) type FixtureLevel<'a> = &'a dyn Fn(&HeightFrom) -> Option<f64>;
+
+/// Where the fixtures' models aren't at hand: a height from them keeps its last number.
+pub(crate) const NO_FIXTURES: FixtureLevel<'static> = &|_| None;
+
 /// What `op`'s height references give now: `None` when it has none (its typed heights stand).
-pub(crate) fn resolve(st: &ModelState, setup: &Setup, op: &Operation) -> Option<std::result::Result<ResolvedHeights, Unresolved>> {
+pub(crate) fn resolve(
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    fixtures: FixtureLevel<'_>,
+) -> Option<std::result::Result<ResolvedHeights, Unresolved>> {
     let refs = passes_of(&op.kind)?.height_refs.as_deref()?;
-    Some(resolve_refs(st, setup, op, refs))
+    Some(resolve_refs(st, setup, op, refs, fixtures))
 }
 
 /// Whether one of `op`'s heights is measured from the bottom of the stock.
@@ -120,8 +133,13 @@ pub(crate) fn from_stock_bottom(op: &Operation) -> bool {
 }
 
 /// `op` with its heights resolved, and the height that could not be (the typed heights kept).
-pub(crate) fn resolved_operation(st: &ModelState, setup: &Setup, op: &Operation) -> (Option<Operation>, Option<Unresolved>) {
-    match resolve(st, setup, op) {
+pub(crate) fn resolved_operation(
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    fixtures: FixtureLevel<'_>,
+) -> (Option<Operation>, Option<Unresolved>) {
+    match resolve(st, setup, op, fixtures) {
         None => (None, None),
         Some(Err(u)) => (None, Some(u)),
         Some(Ok(h)) => {
@@ -141,18 +159,29 @@ fn set_heights(p: &mut Passes, h: ResolvedHeights) {
     p.retract_height = h.retract;
 }
 
-fn resolve_refs(st: &ModelState, setup: &Setup, op: &Operation, refs: &HeightRefs) -> std::result::Result<ResolvedHeights, Unresolved> {
+fn resolve_refs(
+    st: &ModelState,
+    setup: &Setup,
+    op: &Operation,
+    refs: &HeightRefs,
+    fixtures: FixtureLevel<'_>,
+) -> std::result::Result<ResolvedHeights, Unresolved> {
     let frame = Frame::of_operation(&setup.wcs, op).map_err(|why| Unresolved { height: "top", why })?;
     let froms = [&refs.top.from, &refs.bottom.from, &refs.clearance.from, &refs.retract.from];
     let needs = |f: fn(&HeightFrom) -> bool| froms.iter().any(|from| f(from));
     let model = if needs(|f| matches!(f, HeightFrom::ModelTop | HeightFrom::ModelBottom)) { span_of(st, &setup.part_bodies, &frame) } else { None };
-    let stock = if needs(|f| matches!(f, HeightFrom::StockTop | HeightFrom::StockBottom)) { stock_span(st, setup, op, &frame) } else { None };
+    let stock = if needs(|f| matches!(f, HeightFrom::StockTop | HeightFrom::StockBottom)) {
+        stock_span(st, setup, plane_of(op).as_ref(), &frame)
+    } else {
+        None
+    };
     let face = |reference: &str| measure_one(st, setup, &frame, reference).ok().map(|m| m.z_max);
     let levels = HeightLevels {
         model_top: model.map(|(_, hi)| hi),
         model_bottom: model.map(|(lo, _)| lo),
         stock_top: stock.map(|(_, hi)| hi),
         stock_bottom: stock.map(|(lo, _)| lo),
+        fixture: fixtures,
         face: &face,
     };
     let got = refs.resolve(&levels).map_err(|u| Unresolved { height: u.height, why: why_unresolved(&u.from, setup) })?;
@@ -187,13 +216,15 @@ fn why_unresolved(from: &HeightFrom, setup: &Setup) -> String {
             Stock::FromSetup { .. } => "the stock comes from an earlier setup that can't be measured".into(),
             _ => "the stock can't be measured".into(),
         },
+        HeightFrom::FixtureTop => "nothing holds the part in this setup, or a fixture can't be read".into(),
+        HeightFrom::FixtureFace { .. } => "the fixture face it is measured from is not in this setup now, or can't be read".into(),
         HeightFrom::Face { face } => format!("the face `{face}` is not on the part any more"),
     }
 }
 
 /// The lowest and highest points of the named bodies along `frame`'s Z, measured exactly: each
 /// body moved into the frame, then its exact box. `None` with no body, or one not found.
-fn span_of(st: &ModelState, names: &[String], frame: &Frame) -> Option<(f64, f64)> {
+pub(super) fn span_of(st: &ModelState, names: &[String], frame: &Frame) -> Option<(f64, f64)> {
     let t = frame.point_in([0.0; 3]);
     let m = [
         [frame.x[0], frame.y[0], frame.z[0], 0.0],
@@ -248,7 +279,10 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
     let mut operations = std::mem::take(&mut now.operations);
     for op in &mut operations {
         let Ok(frame) = Frame::of_operation(&was.wcs, op) else { continue };
-        let (Some(stock_was), Some(stock_now)) = (stock_span(st, was, op, &frame), stock_span(st, now, op, &frame)) else { continue };
+        let plane = plane_of(op);
+        let (Some(stock_was), Some(stock_now)) = (stock_span(st, was, plane.as_ref(), &frame), stock_span(st, now, plane.as_ref(), &frame)) else {
+            continue;
+        };
         let (tilted, face, over_stock) = match &op.kind {
             OperationKind::ThreeAxis(k) => (false, matches!(k, Strategy::Face { .. }), starts_on_stock(k)),
             OperationKind::Positional { strategy: k, .. } => (true, matches!(k, Strategy::Face { .. }), starts_on_stock(k)),
@@ -292,7 +326,7 @@ pub(super) fn follow_stock(st: &ModelState, before: Option<&ModelState>, was: &S
             }
         }
         // The saved heights are what the references give, as Update Heights leaves them.
-        if let Some(Ok(h)) = resolve(st, now, op)
+        if let Some(Ok(h)) = resolve(st, now, op, NO_FIXTURES)
             && let Some(p) = passes_mut(&mut op.kind)
         {
             set_heights(p, h);
@@ -337,7 +371,7 @@ pub(super) fn follow_first_stock(st: &ModelState, was: &Setup, now: &Setup, late
                 }
             }
         }
-        if let Some(Ok(h)) = resolve(st, later, op)
+        if let Some(Ok(h)) = resolve(st, later, op, NO_FIXTURES)
             && let Some(p) = passes_mut(&mut op.kind)
         {
             set_heights(p, h);
@@ -376,17 +410,21 @@ fn starts_on_stock(kind: &Strategy) -> bool {
     )
 }
 
-/// The stock's lowest and highest points along the operation's tool axis.
-fn stock_span(st: &ModelState, setup: &Setup, op: &Operation, frame: &Frame) -> Option<(f64, f64)> {
+/// A 3+2 operation's work plane (its origin, X and Z in the WCS).
+pub(super) fn plane_of(op: &Operation) -> Option<WorkPlane> {
+    match &op.kind {
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
+        _ => None,
+    }
+}
+
+/// The stock's lowest and highest points along `frame`'s Z, the frame of `plane` or the WCS.
+pub(super) fn stock_span(st: &ModelState, setup: &Setup, plane: Option<&WorkPlane>, frame: &Frame) -> Option<(f64, f64)> {
     match &setup.stock {
         stock @ Stock::Body { .. } => span_of(st, &stock.bodies(), frame),
         Stock::FromSetup { .. } => None,
         stock => {
-            let plane = match &op.kind {
-                OperationKind::Positional { origin, x_axis, z_axis, .. } => Some((*origin, *x_axis, *z_axis)),
-                _ => None,
-            };
-            let (lo, hi) = solidcraft_cam_toolpath::face::stock_extent(stock, plane.as_ref()).ok()?;
+            let (lo, hi) = solidcraft_cam_toolpath::face::stock_extent(stock, plane).ok()?;
             Some((lo[2], hi[2]))
         }
     }
@@ -432,7 +470,7 @@ fn resolve_command(s: &mut Session, p: &Value) -> Result<Value> {
             if r.operation.as_ref().is_some_and(|id| *id != op.id) {
                 continue;
             }
-            match resolve(&st, &measurable(s, su), op) {
+            match resolve(&st, &measurable(s, su), op, &|from| super::manufacture_height_levels::fixture_level(s, &st, su, op, from)) {
                 None => {}
                 Some(Err(u)) => unresolved.push(UnresolvedHeightItem { operation: op.id.clone(), height: u.height.to_string(), why: u.why }),
                 Some(Ok(h)) => {

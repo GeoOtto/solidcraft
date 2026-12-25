@@ -713,10 +713,36 @@ fn a_vise_on_what_an_earlier_setup_left_closes_on_the_part() {
     assert!(use_fields(&doc, vise(), &c, None).typed_on_part);
     let saved = FixtureConfig { opening: Opening::Value { mm: 25.4 }, ..plain_config() };
     assert_eq!(config_of(&doc, &use_fields(&doc, vise(), &saved, None)).unwrap().opening, saved.opening);
-    // A setup saved closed on the stock stays so.
-    let mut saved = WorkholdingFields { last_stock: true, uses: vec![use_fields(&doc, vise(), &plain_config(), None)], ..Default::default() };
+    // A setup saved closed on the stock stays so while nothing is known of what is left.
+    let opened = |config: FixtureConfig| UseFields { opening_saved: Some(config.opening), ..use_fields(&doc, vise(), &config, None) };
+    let mut saved = WorkholdingFields { last_stock: true, uses: vec![opened(plain_config())], ..Default::default() };
     follow_stock(&doc, &mut saved);
+    assert!(!closes_elsewhere(&saved.uses[0]));
     assert_eq!(config_of(&doc, &saved.uses[0]).unwrap().opening, Opening::ToStock);
+    // Once the first side has narrowed the bar it closes on that, and opens so again.
+    let past = [0.0, 0.762, 0.0, 10.0];
+    (saved.sides_cut, saved.on_sides_left) = (Some(false), Some(Some(past)));
+    follow_stock(&doc, &mut saved);
+    let c = config_of(&doc, &saved.uses[0]).unwrap();
+    assert_eq!(c.opening, Opening::ToLeft { past });
+    // That moves the vise on OK, so the card says it; opened again it stands there.
+    let again = opened(c.clone());
+    assert!(closes_elsewhere(&saved.uses[0]) && !closes_elsewhere(&again));
+    assert!(closes_elsewhere(&UseFields { stock_left: Some([0.0, 0.5, 0.0, 10.0]), ..again.clone() }), "the first side changed since");
+    assert!(!closes_elsewhere(&UseFields { opening: 2, ..saved.uses[0].clone() }), "picked by hand");
+    assert_eq!((again.opening, config_of(&doc, &again).unwrap().opening), (0, c.opening));
+    // It stays there while that is read again, and goes back on the bar once nothing is cut, or
+    // on another kind of stock.
+    saved.on_sides_left = None;
+    follow_stock(&doc, &mut saved);
+    assert_eq!(config_of(&doc, &saved.uses[0]).unwrap().opening, Opening::ToLeft { past });
+    let mut other = saved.clone();
+    saved.on_sides_left = Some(None);
+    other.last_stock = false;
+    for f in [&mut saved, &mut other] {
+        follow_stock(&doc, f);
+        assert_eq!(config_of(&doc, &f.uses[0]).unwrap().opening, Opening::ToStock);
+    }
 }
 
 #[test]

@@ -64,7 +64,7 @@ pub struct SetupForm {
     pub preview: Option<(Value, Option<solidcraft_engine::cmd::manufacture_pick::Preview>)>,
     /// What the last setup leaves where the vise is placed on the finished part, read beside the
     /// window: the last setup's toolpaths can be long.
-    pub(crate) left_read: crate::manufacture_operation_form::PartRead<Vec<solidcraft_engine::doc::manufacture::model::SetupFinding>>,
+    pub(crate) left_read: crate::manufacture_operation_form::PartRead<solidcraft_engine::cmd::manufacture_stock_holding::LeftRead>,
     /// What the engine makes of the zero picks as they stand: the setup parameters and picks it
     /// read, and its reading (`None` when the parameters make no setup).
     pub zero_read: Option<(Value, Vec<Value>, Option<solidcraft_engine::cmd::manufacture_zero::ZeroRead>)>,
@@ -2978,11 +2978,12 @@ fn refresh_left(app: &SolveApp, ctx: &egui::Context, f: &mut SetupForm) {
         }
         None => left_read.clear(),
     }
-    workholding.left_on = left_read.read.clone().unwrap_or_default();
+    workholding.left_on = left_read.read.as_ref().map(|left| left.findings.clone()).unwrap_or_default();
+    workholding.on_sides_left = left_read.read.as_ref().filter(|left| left.whole || left.narrower).map(|left| left.narrower.then_some(left.past));
     // Only an answer says so: a setup that doesn't read, or a read that failed, tells nothing of
     // the sides (Verify Vera, 2026-12-25).
     let on_sides = |f: &SetupFinding| matches!(f, SetupFinding::StockLeftWhereHeld { on_bed: false, .. });
-    workholding.sides_cut = left_read.read.as_ref().map(|left| !left.iter().any(on_sides));
+    workholding.sides_cut = left_read.read.as_ref().map(|left| !left.findings.iter().any(on_sides));
 }
 
 /// Works the drawn setup out again when the form's parameters changed.

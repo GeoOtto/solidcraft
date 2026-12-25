@@ -9,8 +9,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use solidcraft_cam_fixture::holding::{HoldNote, StockHolding, stock_holding as holding_of};
-use solidcraft_cam_fixture::left_on::{CUT_TO_SIZE, Spot, left, take_off};
+use solidcraft_cam_fixture::holding::{BAR_TO_HOLD, HoldNote, StockHolding, stock_holding as holding_of};
+pub use solidcraft_cam_fixture::left_on::CUT_TO_SIZE;
+use solidcraft_cam_fixture::left_on::{Spot, left, take_off};
 use solidcraft_cam_fixture::{StockBox, place, stock_bounds};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{FixtureUse, Opening, PartRole, Setup, SetupFinding, Stock, Tool, Toolpath, Wcs, holding_use};
@@ -76,8 +77,25 @@ pub(crate) fn with_heights(s: &Session, mut setup: Setup) -> Setup {
     let part = part_bounds("cam.setup.placement", s, &setup.wcs, &setup.part_bodies).ok();
     let held = holding_of(&setup.workholding, &setup.stock, boxed, &placed);
     setup.findings.extend(held.height_findings(&setup.workholding, &stock, part.as_ref()));
-    let left = begin_left(s, &setup, &held, current_toolpath_in).and_then(|job| job.run(&AtomicBool::new(false)));
-    setup.findings.extend(left.into_iter().flatten());
+    let opening = holding_use(&setup.workholding).map(|u| (u.use_id().to_string(), u.config.opening));
+    if let Some((fixture, opening)) = opening.filter(|(_, o)| !matches!(o, Opening::Value { .. }))
+        && let Some(left) = begin_on_part(s, &setup, current_toolpath_in).and_then(|job| job.run(&AtomicBool::new(false)))
+    {
+        let on_bed = |f: &SetupFinding| matches!(f, SetupFinding::StockLeftWhereHeld { on_bed: true, .. });
+        match opening {
+            Opening::ToPart | Opening::ValueOnPart { .. } => setup.findings.extend(left.findings),
+            Opening::ToLeft { .. } => {
+                // A toolpath that is out of date may have cut what is missing: only less than was
+                // saved is sure then.
+                let moved = |(now, was): (f64, f64)| was - now > CUT_TO_SIZE || left.whole && now - was > CUT_TO_SIZE;
+                let moved = left.past.into_iter().zip(opening.past_part()).any(moved);
+                setup.findings.extend(moved.then_some(SetupFinding::JawsNotOnStockLeft { fixture }));
+                setup.findings.extend(left.findings.into_iter().filter(on_bed));
+            }
+            // Closed on the bar's own box.
+            _ => setup.findings.extend(left.narrower.then_some(SetupFinding::JawsNotOnStockLeft { fixture })),
+        }
+    }
     setup
 }
 
@@ -93,31 +111,62 @@ pub struct LeftWhereHeld {
     fixture: String,
     wcs: Wcs,
     part_bodies: Vec<String>,
-    /// The sides of the part it touches that the bar stood past: whether it is the bottom, which
-    /// way it faces, and places on it, in the setup.
-    sides: Vec<(bool, [f64; 3], Vec<[f64; 3]>)>,
+    sides: Vec<HeldSide>,
+    /// How far the bar stood past the part's four sides, as [`Opening::ToLeft`] holds it.
+    bar: [f64; 4],
     /// The toolpaths that are up to date of the setups the stock comes from, with their setup's
     /// zero and their tool.
     cuts: Vec<(Wcs, Arc<Toolpath>, Tool)>,
+    /// Every toolpath of those setups is up to date.
+    whole: bool,
+}
+
+/// A side of the part the vise touches that the bar stood past.
+struct HeldSide {
+    /// Which of [`Opening::past_part`]'s sides it is; `None` for the bottom.
+    at: Option<usize>,
+    /// Which way it faces, and places on it, in the setup.
+    out: [f64; 3],
+    places: Vec<[f64; 3]>,
+}
+
+/// What [`LeftWhereHeld::run`] read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeftRead {
+    /// What the toolpaths leave where a vise closed on the finished part is placed.
+    pub findings: Vec<SetupFinding>,
+    /// How far what they leave stands past the part, as [`Opening::ToLeft`] holds it: the bar's own
+    /// where none cuts it, and at the ends of the jaws, where nobody looks (the vise stays where it
+    /// is along them).
+    pub past: [f64; 4],
+    /// They cut the bar narrower between the jaws.
+    pub narrower: bool,
+    /// Every toolpath of the setups the stock comes from is up to date, so none is missing here.
+    pub whole: bool,
 }
 
 /// [`LeftWhereHeld`] for `setup` as the setup form draws it, asked on the window's thread: by the
-/// toolpaths as held, never waiting for the drive fixtures are on or for a Generate. A vise closed
-/// on the bar is asked as if it closed on the part, so the form can tell which to start on.
+/// toolpaths as held, never waiting for the drive fixtures are on or for a Generate.
 pub fn begin_left_in_view(s: &Session, setup: &Setup) -> Option<LeftWhereHeld> {
+    begin_on_part(s, setup, held_for_view)
+}
+
+/// [`begin_left`] with the vise as if it closed on the part, wherever it closes: what is left is
+/// measured from there. One typed round the part stays as it is.
+fn begin_on_part(s: &Session, setup: &Setup, kept: impl Fn(&Session, &ModelState, &str) -> Option<Arc<Toolpath>>) -> Option<LeftWhereHeld> {
     if !matches!(setup.stock, Stock::FromSetup { .. }) {
         return None;
     }
     let mut setup = setup.clone();
     let holder = holding_use(&setup.workholding)?.use_id().to_string();
     let config = &mut setup.workholding.iter_mut().find(|u| u.use_id() == holder)?.config;
-    if !config.opening.on_part() {
+    if !matches!(config.opening, Opening::ValueOnPart { .. }) {
         config.opening = Opening::ToPart;
     }
     let setup = &setup;
     let boxed = Some(held_box("cam.setup.placement", s, setup).ok()?);
     let placed = place(&setup.workholding, &setup.stock, boxed).ok()?;
-    begin_left(s, setup, &holding_of(&setup.workholding, &setup.stock, boxed, &placed), held_for_view)
+    begin_left(s, setup, &holding_of(&setup.workholding, &setup.stock, boxed, &placed), kept)
 }
 
 /// `kept` finds a toolpath that is up to date. `None` when the vise is not placed on the finished
@@ -151,26 +200,28 @@ fn begin_left(
             out[k] = if high { 1.0 } else { -1.0 };
             let spots = cells(ALONG, part.0[a], part.1[a])
                 .flat_map(|x| cells(UP, part.0[2], part.0[2] + grip).map(move |z| if k == 1 { [x, at, z] } else { [at, x, z] }));
-            sides.push((false, out, spots.collect::<Vec<_>>()));
+            sides.push(HeldSide { at: Some(k + 2 * usize::from(high)), out, places: spots.collect() });
         }
     }
     if (bar.0[2] - part.0[2]).abs() > CUT_TO_SIZE {
         let spots = cells(ALONG, part.0[0], part.1[0]).flat_map(|x| cells(ALONG, part.0[1], part.1[1]).map(move |y| [x, y, part.0[2]]));
-        sides.push((true, [0.0, 0.0, -1.0], spots.collect()));
+        sides.push(HeldSide { at: None, out: [0.0, 0.0, -1.0], places: spots.collect() });
     }
-    let cuts = if sides.is_empty() { Vec::new() } else { earlier_cuts(s, &st, setup, kept) };
-    Some(LeftWhereHeld { st, fixture: u.use_id().to_string(), wcs: setup.wcs.clone(), part_bodies: setup.part_bodies.clone(), sides, cuts })
+    let bar = [part.0[0] - bar.0[0], part.0[1] - bar.0[1], bar.1[0] - part.1[0], bar.1[1] - part.1[1]].map(|by| by.max(0.0));
+    let (cuts, whole) = if sides.is_empty() { (Vec::new(), true) } else { earlier_cuts(s, &st, setup, kept) };
+    Some(LeftWhereHeld { st, fixture: u.use_id().to_string(), wcs: setup.wcs.clone(), part_bodies: setup.part_bodies.clone(), sides, bar, cuts, whole })
 }
 
 impl LeftWhereHeld {
     /// What the earlier setups' toolpaths leave on the sides of the part the vise that holds it is
     /// placed on, and on its bottom: the jaws, and a zero taken off the vise, stand where the
     /// finished part is, so stock left there puts them off by that much. `None` once stopped.
-    pub fn run(&self, stop: &AtomicBool) -> Option<Vec<SetupFinding>> {
+    pub fn run(&self, stop: &AtomicBool) -> Option<LeftRead> {
         let bodies: Vec<_> = self.part_bodies.iter().filter_map(|n| self.st.body(n)).filter(|b| !b.body.is_mesh()).collect();
         let design = |p: [f64; 3]| Vec3::from(from_wcs(&self.wcs, p));
         let mut worst: [Option<Option<f64>>; 2] = [None, None];
-        for (bottom, out, places) in &self.sides {
+        let (mut past, mut narrower) = (self.bar, false);
+        for HeldSide { at, out, places } in &self.sides {
             let out = design(*out) - design([0.0; 3]);
             // Only where the part really has that side: a round one touches its box along a line.
             let places: Vec<Vec3> = places.iter().map(|p| design(*p)).collect();
@@ -186,11 +237,17 @@ impl LeftWhereHeld {
                 cut_in(&mut spots, out, wcs, path, tool);
             }
             let by = if round { spots.iter().map(|s| s.left).min_by(f64::total_cmp).filter(|l| l.is_finite()) } else { left(&spots) };
-            if by.is_some_and(|by| by <= CUT_TO_SIZE) {
+            let cut = by.is_some_and(|by| by <= CUT_TO_SIZE);
+            if let Some(at) = at.and_then(|at| past.get_mut(at)) {
+                let bar = *at;
+                *at = if cut { 0.0 } else { by.map_or(bar, |by| by.min(bar)) };
+                narrower |= bar - *at > CUT_TO_SIZE;
+            }
+            if cut {
                 continue;
             }
             // Of the two sides, the one that says more is wrong.
-            let was = &mut worst[usize::from(*bottom)];
+            let was = &mut worst[usize::from(at.is_none())];
             *was = Some(match *was {
                 Some(other) => by.zip(other).map(|(a, b)| a.max(b)),
                 None => by,
@@ -198,32 +255,41 @@ impl LeftWhereHeld {
         }
         let said =
             |(on_bed, by): (bool, Option<Option<f64>>)| Some(SetupFinding::StockLeftWhereHeld { fixture: self.fixture.clone(), on_bed, by: by? });
-        Some([(false, worst[0]), (true, worst[1])].into_iter().filter_map(said).collect())
+        // With bar still under the part the jaws hold that, not the sides looked at.
+        if worst[1].is_some_and(|under| under.is_none_or(|by| by >= BAR_TO_HOLD)) {
+            (past, narrower) = (self.bar, false);
+        }
+        let findings = [(false, worst[0]), (true, worst[1])].into_iter().filter_map(said).collect();
+        Some(LeftRead { findings, past, narrower, whole: self.whole })
     }
 }
 
-/// The toolpaths `kept` has of the setups `setup`'s stock comes from.
+/// The toolpaths `kept` has of the setups `setup`'s stock comes from, and whether that is all of
+/// them.
 fn earlier_cuts(
     s: &Session,
     st: &ModelState,
     setup: &Setup,
     kept: impl Fn(&Session, &ModelState, &str) -> Option<Arc<Toolpath>>,
-) -> Vec<(Wcs, Arc<Toolpath>, Tool)> {
+) -> (Vec<(Wcs, Arc<Toolpath>, Tool)>, bool) {
     let m = &s.doc.manufacture;
-    let mut out = Vec::new();
+    let (mut out, mut whole) = (Vec::new(), true);
     let mut stock = &setup.stock;
     // No further back than there are setups, should they go round.
     for _ in 0..m.setups.len() {
         let Stock::FromSetup { setup: earlier, .. } = stock else { break };
         let Some(earlier) = m.setup(earlier) else { break };
         for op in earlier.operations.iter().filter(|o| !o.suppressed) {
-            if let (Some(path), Some(tool)) = (kept(s, st, &op.id), m.tool(&op.tool)) {
-                out.push((earlier.wcs.clone(), path, tool.clone()));
+            match (kept(s, st, &op.id), m.tool(&op.tool)) {
+                (Some(path), Some(tool)) => out.push((earlier.wcs.clone(), path, tool.clone())),
+                // One with no tool cuts nothing.
+                (None, Some(_)) => whole = false,
+                _ => {}
             }
         }
         stock = &earlier.stock;
     }
-    out
+    (out, whole)
 }
 
 /// Lowers what is left on `spots`, places in the design on a side facing `out`, by `path`, made in

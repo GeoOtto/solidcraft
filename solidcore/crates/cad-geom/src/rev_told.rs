@@ -292,17 +292,32 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
     // One more or one fewer is another shape, not another depth.
     let sorted = !unlike(&sorts(&mine), &sorts(&left), same);
     let gone = went.iter().all(|d| d.abs() > same);
-    let all = mine.into_iter().all(|[kind, at]| {
+    let mut stray: Vec<[f64; 2]> = Vec::new();
+    for [kind, at] in mine {
         let found = left.iter().position(|[k, to]| {
             let d = to - at;
             let may = gone || stands.iter().any(|e| !differ(at, *e, same));
             !differ(kind, *k, same)
                 && (d.abs() <= same || may && went.iter().any(|e| !differ(d, *e, same)))
         });
-        found.map(|i| left.swap_remove(i)).is_some()
-    });
+        if found.map(|i| left.swap_remove(i)).is_none() {
+            stray.push([kind, at]);
+        }
+    }
     out.shape |= !sorted;
-    out.depth |= sorted && !all;
+    // Nothing but the one flat, a keyway's end say, went elsewhere in a hole that goes through.
+    let one = match (stray.as_slice(), left.as_slice()) {
+        ([[side, at]], [[_, to]])
+            if hole && *side < 2.0 && ends == [false; 2] && longer.is_empty() && !out.depth =>
+        {
+            Some((side * (at - to), way * (to - at)))
+        }
+        _ => None,
+    };
+    out.depth |= sorted && one.is_none() && !stray.is_empty();
+    if sorted && let Some(one) = one {
+        longer.push(one);
+    }
     match longer.as_slice() {
         [] => {}
         _ if !hole => out.shape = true,

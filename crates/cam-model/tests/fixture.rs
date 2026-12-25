@@ -854,6 +854,9 @@ fn an_opening_on_the_part_is_saved_so_that_an_older_build_opens_it() {
     let json = |o: Opening| serde_json::to_string(&o).unwrap();
     assert_eq!(json(Opening::ToStock), r#"{"kind":"to_stock"}"#);
     assert_eq!(json(Opening::ToPart), r#"{"kind":"to_stock","on_part":true}"#);
+    let left = Opening::ToLeft { past: [0.0, 0.762, 0.0, 1.5] };
+    assert_eq!(json(left), r#"{"kind":"to_stock","on_part":true,"past":[0.0,0.762,0.0,1.5]}"#);
+    assert_eq!(serde_json::from_str::<Opening>(&json(left)).unwrap(), left);
     assert_eq!(json(Opening::Value { mm: 25.4 }), r#"{"kind":"value","mm":25.4}"#);
     assert_eq!(json(Opening::ValueOnPart { mm: 25.4 }), r#"{"kind":"value","mm":25.4,"on_part":true}"#);
     for o in [Opening::ToStock, Opening::ToPart, Opening::Value { mm: -3.0 }, Opening::ValueOnPart { mm: 1.0 }] {

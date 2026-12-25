@@ -5143,7 +5143,9 @@ fn key_with(
         // A jaw a probe touches or passes stands where the stock's box puts it, also for stock from
         // an earlier setup or a body, which the setup's own text doesn't tell (Verify Vera).
         let probing = matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. });
-        let stock_box = if probing { fixture_stock_box(s, setup) } else { None };
+        // So does a height measured from what holds the part.
+        let placed = probing || super::manufacture_height_levels::from_fixtures(&op);
+        let stock_box = if placed { fixture_stock_box(s, setup) } else { None };
         let setup = &*super::manufacture_stock_joint::follow(s, setup);
         // Both or neither: there are files whenever a folder is set and a setup holds a fixture.
         super::manufacture_fixture_keepout::fixture_keepout_key_from(setup, folder.zip(files), stock_box, &frame).hash(&mut h);
@@ -6411,7 +6413,10 @@ fn make_and_keep(s: &Session, st: &ModelState, op_id: &str, stop: Stop<'_>) -> s
     // Heights given as references are worked out again now; one that can't be keeps the last
     // absolute heights and becomes a finding.
     let mut clock = solidcraft_cam_surface::stage_times::Clock::new("generate (whole)");
-    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, &super::manufacture_heights::measurable(s, setup), op);
+    let (resolved, unresolved) = {
+        let fixtures = |from: &_| super::manufacture_height_levels::fixture_level(s, st, setup, op, from);
+        super::manufacture_heights::resolved_operation(st, &super::manufacture_heights::measurable(s, setup), op, &fixtures)
+    };
     clock.lap("heights read from the model");
     let op = resolved.as_ref().unwrap_or(op);
     // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
