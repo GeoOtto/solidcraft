@@ -997,3 +997,32 @@ fn a_hole_with_part_over_it_is_told_from_one_a_tool_gets_to() {
     let over = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
     assert_eq!(covered(Some(&over)), [[16.0, 6.0, 14.0], [33.0, 33.0, 15.0]]);
 }
+
+/// The way passes run by what is clicked (George, 2026-12-25): along the edge, the wall or the hole.
+#[test]
+fn passes_run_along_the_edge_or_face_clicked() {
+    let (mut s, setup) = plate();
+    let degrees = |s: &Session, body: &str, plane: Option<&Plane>, pick: RunsAlong| {
+        pass_angle(&s.world_state().unwrap(), s, &setup, plane, body, pick).map(|a| a.to_degrees())
+    };
+    let is = |got: Option<f64>, want: f64| assert!(got.is_some_and(|g| (g - want).abs() < 1e-6), "{got:?}, not {want}");
+    // The plate's edges along X and Y; the one standing up and a hole's rim give none.
+    let edge = |s: &Session, on: fn(&Vec3) -> bool| RunsAlong::Edge(edge_where(s, on).1);
+    is(degrees(&s, "Part", None, edge(&s, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 0.0);
+    is(degrees(&s, "Part", None, edge(&s, |q| q.x.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 90.0);
+    assert_eq!(degrees(&s, "Part", None, edge(&s, |q| q.x.abs() < 1e-9 && q.y.abs() < 1e-9)), None);
+    let rim = edge(&s, |q| ((q.x - 45.0).hypot(q.y - 20.0) - 3.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-9);
+    assert_eq!(degrees(&s, "Part", None, rim), None);
+    // A wall: along it. The top: along its longest side. The hole lying down: along it; the one standing: none.
+    let face = |s: &Session, pick: &dyn Fn(&FaceSurface) -> bool| RunsAlong::Face(face_index(s, pick));
+    is(degrees(&s, "Part", None, face(&s, &plane_facing([1.0, 0.0, 0.0]))), 90.0);
+    is(degrees(&s, "Part", None, face(&s, &plane_facing([0.0, 0.0, 1.0]))), 0.0);
+    is(degrees(&s, "Part", None, face(&s, &|f| matches!(f, FaceSurface::Cylinder { axis, .. } if axis.x.abs() > 0.9))), 0.0);
+    assert_eq!(degrees(&s, "Part", None, face(&s, &|f| matches!(f, FaceSurface::Cylinder { axis, .. } if axis.z.abs() > 0.9))), None);
+    // On a plane looking along X, with Y for its X: the top's edge along Y is at 0.
+    let side = ([60.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    is(degrees(&s, "Part", Some(&side), edge(&s, |q| q.x.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 0.0);
+    // A zero turned a quarter: X runs along the design's Y.
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].wcs.x_axis = [0.0, 1.0, 0.0];
+    is(degrees(&s, "Part", None, edge(&s, |q| q.x.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9)), 0.0);
+}
