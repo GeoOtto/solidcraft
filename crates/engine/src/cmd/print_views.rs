@@ -270,10 +270,6 @@ struct Zeros {
     views: std::collections::HashMap<u64, cad_geom::callout_place::Zero>,
 }
 
-/// How many sizes of a view must stand by their own lines a size from one place for it to be what
-/// they are counted from.
-const MIN_AT_LINES: usize = 3;
-
 /// A print with no 0 has none. A 0 is often on one side of its view only, with sizes counted from it
 /// on the other too, or in a view beside it: those tell by where their own lines stand.
 fn zeros_told(s: &Session, st: &solidcraft_doc::ModelState, rims: &super::print_faces::Rims, record: &PrintRecord, views: &[ViewOn]) -> Zeros {
@@ -281,30 +277,15 @@ fn zeros_told(s: &Session, st: &solidcraft_doc::ModelState, rims: &super::print_
         return Zeros::default();
     }
     let print = super::print_zero::zero_of(s, record).map_or([None; 3], |z| z.zero_mm);
-    // Each view's places, with how many of its sizes they are for.
-    let mut votes: std::collections::HashMap<u64, Vec<(usize, f64, usize)>> = Default::default();
+    let mut views_count: std::collections::HashMap<u64, Vec<cad_geom::callout_place::Counted>> = Default::default();
     for row in &record.rows {
         let Some((view, corners)) = box_on(views, row) else { continue };
-        let on = votes.entry(view.0.canvas).or_default();
-        for (axis, mm) in super::print_faces::counted_from(st, rims, row, corners, &leader_on(view, row.number)) {
-            match on.iter_mut().find(|(k, at, _)| *k == axis && (at - mm).abs() <= cad_geom::callout_place::SAME_MM) {
-                Some((_, _, n)) => *n += 1,
-                None => on.push((axis, mm, 1)),
-            }
-        }
+        let counted = super::print_faces::counted_from(st, rims, row, corners, &leader_on(view, row.number));
+        views_count.entry(view.0.canvas).or_default().extend(counted);
     }
-    let told = |on: &[(usize, f64, usize)], axis: usize| {
-        let here = || on.iter().filter(|(k, _, n)| *k == axis && *n >= MIN_AT_LINES);
-        let (_, mm, most) = here().max_by_key(|(_, _, n)| *n)?;
-        // Two as good as each other tell nothing.
-        (here().filter(|(_, _, n)| n == most).count() == 1).then_some(*mm)
-    };
-    let zero = |on: Vec<(usize, f64, usize)>| cad_geom::callout_place::Zero {
-        at: [0, 1, 2].map(|axis| told(&on, axis).or(print[axis])),
-        at_line: true,
-        ..Default::default()
-    };
-    Zeros { rows: super::print_zero::of_rows(s, record), views: votes.into_iter().map(|(canvas, on)| (canvas, zero(on))).collect() }
+    let zero =
+        |counted: &[_]| cad_geom::callout_place::Zero { at: cad_geom::callout_place::view_zero(counted, print), at_line: true, ..Default::default() };
+    Zeros { rows: super::print_zero::of_rows(s, record), views: views_count.iter().map(|(canvas, on)| (*canvas, zero(on))).collect() }
 }
 
 /// What a laid view says of where a row's callout is.

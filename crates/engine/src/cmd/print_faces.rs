@@ -193,9 +193,9 @@ impl Told {
     }
 }
 
-/// What a row's length could be counted from, by where its own line stands on its view: each a model
-/// axis and where along it. Empty where that doesn't tell, or a place meant may be one not listed.
-pub(super) fn counted_from(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], lines: &[Vec3]) -> Vec<(usize, f64)> {
+/// What a row's length could be counted from, by where its own line stands on its view. Empty where
+/// that doesn't tell, or a place meant may be one not listed.
+pub(super) fn counted_from(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], lines: &[Vec3]) -> Vec<place::Counted> {
     let size = row.size.as_ref().filter(|z| !z.by_hand && !row.left_off);
     let (Some(sheet), Some(size)) = (Sheet::of(corners.map(Vec3::from)), size) else { return Vec::new() };
     if lines.is_empty() {
