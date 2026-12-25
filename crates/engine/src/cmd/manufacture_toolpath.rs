@@ -7143,6 +7143,8 @@ pub struct GenerateJob {
     operations: Vec<String>,
     /// The operation made before the others ([`GenerateJob::first`]).
     first: Option<String>,
+    /// Whether another generate is running at the same time ([`GenerateJob::beside`]).
+    beside: bool,
 }
 
 /// What a [`GenerateJob`] made.
@@ -7160,7 +7162,7 @@ pub fn begin_generate(s: &Session, params: &Value) -> Result<GenerateJob> {
     let r: GenerateParams = crate::schema::read(CMD, params)?;
     let operations = operations_asked(s, &r)?;
     let state = s.world_state()?;
-    Ok(GenerateJob { session: s.scratch(), state, params: r, operations, first: None })
+    Ok(GenerateJob { session: s.scratch(), state, params: r, operations, first: None, beside: false })
 }
 
 impl GenerateJob {
@@ -7169,6 +7171,19 @@ impl GenerateJob {
     pub fn first(mut self, operation: Option<&str>) -> Self {
         self.first = operation.map(str::to_string);
         self
+    }
+
+    /// Made while another generate runs: takes half the cores CAM work may take, so the two
+    /// together don't starve the window.
+    #[must_use]
+    pub fn beside(mut self, another: bool) -> Self {
+        self.beside = another;
+        self
+    }
+
+    fn cores<R>(&self, make: impl FnOnce() -> R) -> R {
+        let _easy = super::manufacture_memory::watch();
+        if self.beside { solidcraft_cam_par::with_threads((solidcraft_cam_par::threads() / 2).max(1), make) } else { make() }
     }
 
     /// The operations it makes, in the order it lists them.
@@ -7180,8 +7195,7 @@ impl GenerateJob {
     /// pieces of work) once `stop` is set, and tells `progress` when each operation starts and is
     /// done (its index in [`Self::operations`], and 0.0, then 1.0). `progress` is called from several threads at once.
     pub fn run(self, stop: &AtomicBool, progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
-        let _easy = super::manufacture_memory::watch();
-        let made = make_all(&self.session, &self.state, &self.operations, self.first.as_deref(), Flags::All(stop), progress);
+        let made = self.cores(|| make_all(&self.session, &self.state, &self.operations, self.first.as_deref(), Flags::All(stop), progress));
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
     }
@@ -7190,8 +7204,7 @@ impl GenerateJob {
     /// deleted or changed while it is being made is stopped alone, the others go on. An index
     /// past `stops` is never stopped.
     pub fn run_each(self, stops: &[AtomicBool], progress: &(dyn Fn(usize, f64) + Sync)) -> GenerateDone {
-        let _easy = super::manufacture_memory::watch();
-        let made = make_all(&self.session, &self.state, &self.operations, self.first.as_deref(), Flags::Each(stops), progress);
+        let made = self.cores(|| make_all(&self.session, &self.state, &self.operations, self.first.as_deref(), Flags::Each(stops), progress));
         let stopped = made.stopped.clone();
         GenerateDone { answer: answer(&self.session, &self.params, made), stopped }
     }
@@ -7289,7 +7302,7 @@ pub fn begin_generate_operations(s: &Session, ops: &[String]) -> Result<Generate
     }
     let state = s.world_state()?;
     let params = GenerateParams { operation: None, setup: None, also: Vec::new() };
-    Ok(GenerateJob { session: s.scratch(), state, params, operations, first: None })
+    Ok(GenerateJob { session: s.scratch(), state, params, operations, first: None, beside: false })
 }
 
 /// The program with an open form's unsaved operation in it: in place of the saved operation of
@@ -7324,7 +7337,7 @@ pub fn begin_generate_draft(s: &Session, setup: &str, draft: &Operation) -> Resu
     // Counted down from the top: [`is_draft`] tells a draft's session by it.
     session.doc_generation = DRAFT_REVISION.fetch_sub(1, Ordering::Relaxed);
     let params = GenerateParams { operation: Some(draft.id.clone()), setup: None, also: Vec::new() };
-    Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()], first: None })
+    Ok(GenerateJob { session, state, params, operations: vec![draft.id.clone()], first: None, beside: false })
 }
 
 /// The id an open form gives a new operation, which has none until it is saved.

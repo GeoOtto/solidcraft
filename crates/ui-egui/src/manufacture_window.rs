@@ -89,8 +89,12 @@ pub struct ManufactureWindow {
     pub feed_colours: bool,
     /// A Generate being made off the window's thread, with its progress and Stop.
     pub(crate) generating: Option<crate::manufacture_generate::Generating>,
-    /// How many operations the last Generate's Stop left unmade.
-    stopped: usize,
+    /// The operations the last Generate's Stop left unmade.
+    pub(crate) stopped: Vec<String>,
+    /// The design and its revision when Stop was last pressed on a toolpath being made: nothing is
+    /// made by itself until the design changes or a Generate is asked for (a toolpath started
+    /// again 26 s after George's Stop, 2026-12-23).
+    pub(crate) stop_held: Option<(u64, u64)>,
     /// A Generate asked from a menu, started on the worker once none is being made.
     pub(crate) queued_generate: Option<Value>,
     /// The open operation form's toolpath, made while it is open.
@@ -175,7 +179,8 @@ pub fn open(app: &mut SolveApp) {
         sweep: None,
         generating: None,
         opened: false,
-        stopped: 0,
+        stopped: Vec::new(),
+        stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: app.preferences.cam_live_toolpaths,
         live_saved: crate::manufacture_live::Saved::default(),
@@ -885,12 +890,22 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     // An operation deleted or changed while it is being made stops at once.
     if let Some(job) = w.generating.as_mut() {
         job.stop_changed(app);
+        // Stop is for the Generate waiting behind this one too, not just the one in hand.
+        if job.take_press() {
+            w.queued_generate = None;
+            w.stop_held = Some((app.session.uid, app.session.doc_revision()));
+        }
+        if job.stopping() {
+            // Looked at again soon, so one that doesn't hear the Stop is let go on time.
+            ctx.request_repaint_after(crate::manufacture_generate::PROGRESS_REPAINT);
+        }
     }
+    let pressed = w.generating.as_ref().is_some_and(|job| job.pressed());
     if let Some((params, result, stopped)) = crate::manufacture_generate::tick(&mut w.generating) {
         crate::manufacture_toolpath_view::note_generate(ctx, &params, &result);
         // A live update stopped by a newer edit is started again; nothing to report.
         if std::mem::take(&mut w.live_generating) {
-            w.stopped = 0;
+            w.stopped = if pressed { stopped.clone() } else { Vec::new() };
             // The toolpath a saved form was making: its own now, before a Generate waiting for it
             // is run. Whatever else the save made out of date is looked for next, unless this was
             // stopped: then nothing starts again until the next change.
@@ -901,7 +916,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
                 }
             }
         } else {
-            w.stopped = stopped.len();
+            w.stopped = stopped;
             w.error = result.err();
         }
     }
@@ -936,9 +951,22 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
     match draft {
         Some(draft) => {
             let now = ctx.input(|i| i.time);
-            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.is_some());
+            crate::manufacture_live::tick(app, ctx, &mut w.live, draft, now, w.generating.as_ref());
         }
         None => {
+            // The form stopped a Generate's work on its operation and is closed: looked at again.
+            // With live updates off nothing would, so that Generate's share of it is asked again
+            // (Verify Vera): one a person asked for is never left out with nothing said.
+            // One waiting behind another Generate stays until that one has started.
+            let asks = !w.live_on;
+            let held = w.stop_held == Some((app.session.uid, app.session.doc_revision()));
+            if let Some(op) = w.live.took_over.take_if(|_| !(held || asks && w.queued_generate.is_some())) {
+                w.live_saved = crate::manufacture_live::Saved::default();
+                if asks && app.session.doc.manufacture.find_operation(&op).is_some() {
+                    w.queued_generate = Some(json!({"operation": op}));
+                    ctx.request_repaint();
+                }
+            }
             // Saved as it stood: the toolpath made for the form, or still being made, is the
             // operation's. Live updates' own run gives way to it and is looked at again after;
             // one a person asked for goes on, and this is made again after it.
@@ -953,7 +981,9 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
                     w.live_saved = crate::manufacture_live::Saved::made_for(app.session.doc_revision(), ctx.input(|i| i.time));
                 }
             }
+            let waits = w.live.took_over.take();
             w.live.clear();
+            w.live.took_over = waits;
         }
     }
     let in_use = w.live.generating() || w.live.shown().is_some_and(|(_, current)| current);
@@ -978,6 +1008,7 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
         // The open form's own toolpath first: the two made at once are both slower.
         && !w.live.generating()
         && !w.live.about_to(ctx, ctx.input(|i| i.time))
+        && w.stop_held != Some((app.session.uid, revision))
         && fixture_files_ready(&app.session)
         && crate::manufacture_live::saved_due(ctx, &mut w.live_saved, revision, ctx.input(|i| i.time))
     {
@@ -990,8 +1021,12 @@ fn show_in_unit(app: &mut SolveApp, ctx: &egui::Context) {
             .filter(|o| open.as_deref() != Some(o.as_str()))
             .collect();
         if !ops.is_empty()
-            && let Some(job) = crate::manufacture_generate::start_operations(app, ctx, &ops)
+            && let Some(job) = crate::manufacture_generate::start_operations(app, ctx, &ops, picked_id(&w).as_deref())
         {
+            log::info!(
+                "Generate started by itself (live updates, design revision {revision}, not made yet or out of date): {}",
+                crate::manufacture_generate::names(app, &ops)
+            );
             w.generating = Some(job);
             w.live_generating = true;
         }
@@ -1095,7 +1130,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
         let saved = saved
             .and_then(|op| solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&app.session).into_iter().find(|t| t.operation == op))
             .map(|t| t.cut_time);
-        Some(Checks { cut_time: Some(w.live.cut_time(saved)), ..w.live.checks(&app.session.doc).unwrap_or_default() })
+        Some(Checks { cut_time: Some(w.live.cut_time(saved)), ..w.live.checks(ui.ctx(), &app.session.doc).unwrap_or_default() })
     } else {
         None
     };
@@ -1199,6 +1234,35 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The picked operation: a Generate makes it before the others.
+fn picked_id(w: &ManufactureWindow) -> Option<String> {
+    match &w.pick {
+        Some(Pick::Operation(id)) => Some(id.clone()),
+        _ => None,
+    }
+}
+
+/// What the row of a toolpath that is waiting to generate says: which one it waits for, when it
+/// needs another's stock (George, 2026-12-24: "i dont know why i am waiting").
+fn waiting_text(app: &SolveApp, w: &ManufactureWindow, program: &Value, op: &str) -> String {
+    let left: Vec<String> = operations(program)
+        .filter_map(|(_, o)| o["id"].as_str())
+        .filter(|id| w.generating.as_ref().and_then(|job| job.row(id)).is_some_and(|at| at.is_none_or(|f| f < 1.0)))
+        .map(str::to_string)
+        .collect();
+    let for_what = solidcraft_engine::cmd::manufacture_generate_order::waits_for(&app.session, op, &left)
+        .and_then(|id| operations(program).find(|(_, o)| o["id"] == id.as_str()).map(|(_, o)| text(&o["name"]).to_string()));
+    match for_what {
+        Some(name) => tr!("ui.cam.generate_waiting_for", name = &name).to_string(),
+        None => tr!("ui.cam.generate_waiting").to_string(),
+    }
+}
+
+/// How many of the operations a Stop left unmade are still in the design's `program`.
+pub(crate) fn left_unmade(stopped: &[String], program: &Value) -> usize {
+    stopped.iter().filter(|id| operations(program).any(|(_, o)| o["id"] == id.as_str())).count()
+}
+
 /// Run a form's or the tree's command; on success the form closes and what it made is picked.
 fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run: Option<(&'static str, Value)>) {
     let Some((id, params)) = run else { return };
@@ -1209,8 +1273,9 @@ fn apply(app: &mut SolveApp, ctx: &egui::Context, w: &mut ManufactureWindow, run
         if w.generating.is_some() {
             return;
         }
-        w.stopped = 0;
-        match crate::manufacture_generate::start(app, ctx, params.clone()) {
+        w.stopped.clear();
+        w.stop_held = None;
+        match crate::manufacture_generate::start(app, ctx, params.clone(), picked_id(w).as_deref()) {
             crate::manufacture_generate::Started::Working(job) => {
                 w.generating = Some(job);
                 w.error = None;
@@ -1912,8 +1977,12 @@ fn program_view(
             // While Generate makes it, how far along.
             if let Some(state) = w.generating.as_ref().and_then(|job| job.row(&oid)) {
                 let line = match state {
-                    Some(done) => tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string(),
-                    None => tr!("ui.cam.generate_waiting").to_string(),
+                    Some(done) => {
+                        let line = tr!("ui.cam.generating_row", percent = &crate::manufacture_generate::percent(done)).to_string();
+                        let seconds = w.generating.as_ref().and_then(|job| job.seconds(&oid));
+                        crate::manufacture_generate::with_seconds(ui.ctx(), &line, seconds)
+                    }
+                    None => waiting_text(app, w, program, &oid),
                 };
                 ui.horizontal(|ui| {
                     ui.add_space(indent * 2.0);
@@ -1974,19 +2043,29 @@ fn program_view(
             let stop = crate::ui_kit::button(ui, tr!("ui.cam.stop_generate"), crate::ui_kit::Button::Enabled(!job.stopping()));
             crate::scenario::publish_target("cam:generate-stop", stop.rect);
             if stop.clicked() {
-                job.stop();
+                job.press_stop();
             }
             if job.stopping() {
-                // Stop is between pieces of work: say so, so a long piece doesn't read as a hang.
+                // For the moment it takes the worker to hear it, or the window to let it go.
                 ui_kit::text(ui, tr!("ui.cam.generate_stopping"), ui_kit::Text::Note("cam_generating"));
+            } else if job.held() {
+                // Not "0%": it says what it waits for.
+                ui_kit::text(ui, tr!("ui.cam.generate_held"), ui_kit::Text::Note("cam_generating"));
             } else if !now.working.is_empty() {
                 let line = crate::manufacture_generate::progress_text(&now, name);
                 let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
                 ui_kit::text(ui, &line, ui_kit::Text::Note("cam_generating"));
             }
         });
-    } else if w.stopped > 0 {
-        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &w.stopped.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    } else if let count @ 1.. = left_unmade(&w.stopped, program) {
+        ui_kit::text(ui, &tr!("ui.cam.generate_stopped", count = &count.to_string()), ui_kit::Text::Note("cam_generate_stopped"));
+    }
+    if crate::manufacture_stopping::any() {
+        if let Some(s) = crate::manufacture_stopping::still() {
+            let line = tr!("ui.cam.still_ending", time = &crate::manufacture_toolpath_view::time_text(s.floor()));
+            ui_kit::text(ui, &line, ui_kit::Text::Note("cam_still_ending"));
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     }
     if w.live_on
         && let Some(line) = crate::manufacture_fixture_read::away_line(&app.session)
