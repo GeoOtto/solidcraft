@@ -297,6 +297,21 @@ fn told(view: &ViewOn, number: u32, zeros: &Zeros) -> super::print_faces::Told {
     }
 }
 
+/// Every place each row's size could be, with the view its callout is on; none for a row with no
+/// size told a place this way, or left off. Ends early when a person presses Stop: the caller asks.
+pub(super) fn could_be(s: &Session, record: &PrintRecord) -> Vec<(u32, Option<u64>, super::print_faces::Could)> {
+    let views = views_on(s, record);
+    let Ok(st) = s.world_state() else { return Vec::new() };
+    let rims = super::print_faces::Rims::of(&st);
+    let zero = zeros_told(s, &st, &rims, record, &views);
+    let of = |row: &PrintRow| {
+        let on = box_on(&views, row).map(|(view, corners)| (view.0.canvas, corners, told(view, row.number, &zero)));
+        let could = super::print_faces::could_be(&st, &rims, row, on.as_ref().map(|(_, corners, told)| (*corners, told)))?;
+        Some((row.number, on.map(|(canvas, ..)| canvas), could))
+    };
+    record.rows.iter().filter(|r| !r.left_off).take_while(|_| !super::print_progress::stopped()).filter_map(of).collect()
+}
+
 /// Where a row's dimension goes, and what else it could be: the place its callout stands at on the
 /// views laid over the part, when that tells, and how many places on the part have its size.
 #[derive(Default)]

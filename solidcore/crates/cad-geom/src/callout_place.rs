@@ -595,7 +595,7 @@ impl Levels {
 impl Span {
     /// What tells it from the others of its size: the way it goes and where its two ends stand along
     /// that. Two holes in line across it are one place: one dimension is for both.
-    fn stand(&self) -> (Vec3, [f64; 2]) {
+    pub fn stand(&self) -> (Vec3, [f64; 2]) {
         // One way for both senses: its first part plainly not 0 is positive.
         let back = <[f64; 3]>::from(self.along)
             .into_iter()
@@ -643,8 +643,8 @@ impl Span {
     }
 }
 
-/// Whether two spans stand at one place on the part.
-fn same_place((a, at): &(Vec3, [f64; 2]), (b, stood): &(Vec3, [f64; 2])) -> bool {
+/// Whether two spans stand at one place on the part, by what [`Span::stand`] says of each.
+pub fn same_place((a, at): &(Vec3, [f64; 2]), (b, stood): &(Vec3, [f64; 2])) -> bool {
     parallel(*a, *b) && at.iter().zip(stood).all(|(x, y)| (x - y).abs() <= SAME_MM)
 }
 

@@ -111,6 +111,7 @@ mod print_places;
 pub mod print_progress;
 mod print_read;
 mod print_rows;
+mod print_settle;
 mod print_tagged;
 mod print_to_model;
 mod print_views;
@@ -1062,6 +1063,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(print_match::COMMANDS.iter());
     v.extend(print_read::COMMANDS.iter());
     v.extend(print_rows::COMMANDS.iter());
+    v.extend(print_settle::COMMANDS.iter());
     v.extend(print_tagged::COMMANDS.iter());
     v.extend(print_to_model::COMMANDS.iter());
     v.extend(print_views::COMMANDS.iter());

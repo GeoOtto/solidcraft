@@ -3087,6 +3087,68 @@ fn a_countersinks_wide_rim_and_its_cone_stand_for_the_hole() {
     }
 }
 
+/// What a cone in a hole stands for goes by where it is: a chamfered step's is the small hole's under
+/// it and leaves the counterbore its own rim, a drill's point is nothing, and a countersink on the
+/// far side counts in the setup it faces (Vera, 2026-12-25).
+#[test]
+fn a_cone_in_a_hole_stands_for_the_wall_under_it_alone() {
+    let (mut app, first) = job();
+    let drill = |app: &mut SolveApp, x: f64, r: f64, from: f64| {
+        run(app, "solid.cylinder", json!({"radius": r, "height": 20.0 - from, "base": [x, 8, from], "operation": "cut", "targets": ["Part"]}));
+    };
+    drill(&mut app, 8.0, 1.5, 0.0);
+    drill(&mut app, 8.0, 3.5, 12.0);
+    run(&mut app, "solid.chamfer", json!({"edges": [[9.5, 8, 12]], "distance": 1, "body": "Part"}));
+    drill(&mut app, 32.0, 2.0, 10.0);
+    run(
+        &mut app,
+        "solid.cone",
+        json!({"radius": 2, "height": 1.2, "base": [32, 8, 10], "axis": [0, 0, -1], "operation": "cut", "targets": ["Part"]}),
+    );
+    run(&mut app, "solid.chamfer", json!({"edges": [[24, 15, 0]], "distance": 1, "body": "Part"}));
+    let over = json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0},
+        "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]}});
+    let flipped = run(&mut app, "cam.setup.create", over)["setup"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let cone = |app: &SolveApp, x: f64| {
+        let is = |s: &Option<FaceSurface>| matches!(s, Some(FaceSurface::Cone { apex, .. }) if (apex.x - x).abs() < 1e-6);
+        json!({"type": "face", "body": "Part", "index": faces(app).iter().position(|(_, s)| is(s)).unwrap(), "point": [0.0, 0.0, 0.0]})
+    };
+    // The radius of each wall the form lists.
+    let walls = |app: &SolveApp, form: &OperationForm| -> Vec<f64> {
+        let st = app.session.world_state().unwrap();
+        let names = solidcraft_engine::doc::naming::face_names(st.body("Part").unwrap());
+        let radius = |(n, (_, s)): (&String, (Sel, Option<FaceSurface>))| match s {
+            Some(FaceSurface::Cylinder { radius, .. }) if form.geometry.contains(&format_geometry_ref("Part", n)) => {
+                Some((radius * 1e3).round() / 1e3)
+            }
+            _ => None,
+        };
+        names.iter().zip(faces(app)).filter_map(radius).collect()
+    };
+    let taken = |app: &mut SolveApp, setup: &str| {
+        let mut form = OperationForm::new(&app.session.doc, &p, setup, StrategyChoice::Drill);
+        live_pick(app, &mut form, false);
+        (form.geometry.len(), walls(app, &form))
+    };
+    let ring = |x: f64, y: f64, r: f64, z: f64| move |q: &Vec3| ((q.x - x).hypot(q.y - y) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6;
+    let click = |app: &mut SolveApp, item: Value| run(app, "select.set", json!({"items": [item]}));
+
+    let step = cone(&app, 8.0);
+    click(&mut app, step);
+    assert_eq!(taken(&mut app, &first), (1, vec![1.5]), "the step's cone");
+    click_edge(&mut app, ring(8.0, 8.0, 3.5, 12.0));
+    assert_eq!(taken(&mut app, &first), (1, vec![3.5]), "the counterbore's own rim");
+    let point = cone(&app, 32.0);
+    click(&mut app, point);
+    assert_eq!(taken(&mut app, &first).0, 0, "a drill's point");
+    let far = cone(&app, 20.0);
+    click(&mut app, far);
+    assert_eq!(taken(&mut app, &flipped), (1, vec![4.0]), "a countersink the turned setup faces");
+    click_edge(&mut app, ring(20.0, 15.0, 5.0, 0.0));
+    assert_eq!(taken(&mut app, &flipped), (1, vec![4.0]), "its wide rim");
+}
+
 #[test]
 fn a_new_3d_operation_cuts_to_the_parts_bottom_and_inch_heights_start_round() {
     let (mut app, setup) = job();
