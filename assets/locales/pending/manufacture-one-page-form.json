@@ -2,7 +2,7 @@
   "en": {
     "ui.cam_op_about_adaptive": "Roughs pockets and open areas at full depth with a steady, light cut.",
     "ui.cam_op_about_adaptive3d": "Roughs a whole 3D part level by level with a steady, light cut.",
-    "ui.cam_op_about_blend": "Finishes picked faces in passes that step in from their outline, or between two curves.",
+    "ui.cam_op_about_blend": "Finishes picked faces in passes from one edge to the opposite one, evenly spaced on the surface.",
     "ui.cam_op_about_bore": "Opens a hole or turns a boss to size with an end mill going around it. Also called helical or circle mill.",
     "ui.cam_op_about_chamfer": "Breaks or chamfers edges with a pointed tool. Also for deburring.",
     "ui.cam_op_about_contour": "Runs the side of the tool along a wall or edge, outside or inside. Also called profile.",
@@ -57,7 +57,7 @@
   "ar": {
     "ui.cam_op_about_adaptive": "يخشّن الجيوب والمناطق المفتوحة بالعمق الكامل بقطع خفيف منتظم.",
     "ui.cam_op_about_adaptive3d": "يخشّن قطعة ثلاثية الأبعاد كاملة مستوى بعد مستوى بقطع خفيف منتظم.",
-    "ui.cam_op_about_blend": "يشطّب الأوجه المختارة بمسارات تتدرج من حدودها إلى الداخل أو بين منحنيين.",
+    "ui.cam_op_about_blend": "ينهي الأوجه المختارة بمرورات من حافة إلى الحافة المقابلة، بتباعد متساوٍ على السطح.",
     "ui.cam_op_about_bore": "يوسّع ثقبًا أو يضبط نتوءًا بمطحنة طرفية تدور حوله. يُسمى أيضًا التفريز الحلزوني.",
     "ui.cam_op_about_chamfer": "يشطف الحواف بأداة مدببة. يُستخدم أيضًا لإزالة الرايش.",
     "ui.cam_op_about_contour": "يمرّر جانب الأداة على طول جدار أو حافة من الخارج أو الداخل. يُسمى أيضًا الكفاف.",
@@ -112,7 +112,7 @@
   "de": {
     "ui.cam_op_about_adaptive": "Schruppt Taschen und offene Bereiche in voller Tiefe mit gleichmäßig leichtem Schnitt.",
     "ui.cam_op_about_adaptive3d": "Schruppt ein ganzes 3D-Teil Ebene für Ebene mit gleichmäßig leichtem Schnitt.",
-    "ui.cam_op_about_blend": "Schlichtet gewählte Flächen in Bahnen vom Umriss nach innen oder zwischen zwei Kurven.",
+    "ui.cam_op_about_blend": "Schlichtet gewählte Flächen in Bahnen von einer Kante zur gegenüberliegenden, gleichmäßig auf der Fläche verteilt.",
     "ui.cam_op_about_bore": "Bringt eine Bohrung oder einen Zapfen mit einem umlaufenden Schaftfräser auf Maß. Auch Helixfräsen genannt.",
     "ui.cam_op_about_chamfer": "Bricht oder fast Kanten mit einem spitzen Werkzeug. Auch zum Entgraten.",
     "ui.cam_op_about_contour": "Führt die Seite des Werkzeugs außen oder innen an einer Wand oder Kante entlang. Auch Profil genannt.",
@@ -167,7 +167,7 @@
   "he": {
     "ui.cam_op_about_adaptive": "חיספוס כיסים ואזורים פתוחים בעומק מלא בחיתוך קל ואחיד.",
     "ui.cam_op_about_adaptive3d": "מחספס חלק תלת-ממדי שלם, מפלס אחר מפלס, בחיתוך קל ואחיד.",
-    "ui.cam_op_about_blend": "מחליק פאות שנבחרו במעברים מקו המתאר פנימה, או בין שתי עקומות.",
+    "ui.cam_op_about_blend": "מגמר פאות שנבחרו במעברים מקצה אחד לקצה שממול, במרווח אחיד על המשטח.",
     "ui.cam_op_about_bore": "מרחיב חור או מביא בליטה למידה בכרסום היקפי. נקרא גם כרסום לולייני.",
     "ui.cam_op_about_chamfer": "שובר או מקטם קצוות בכלי מחודד. גם להסרת שבבים.",
     "ui.cam_op_about_contour": "מעביר את צד הכלי לאורך דופן או קצה, מבחוץ או מבפנים. נקרא גם פרופיל.",
@@ -222,7 +222,7 @@
   "ja": {
     "ui.cam_op_about_adaptive": "ポケットや開いた部分を、一定の軽い切込みで全深さ荒加工します。",
     "ui.cam_op_about_adaptive3d": "3D部品全体を一定の軽い切込みで段ごとに荒加工します。",
-    "ui.cam_op_about_blend": "選んだ面を、輪郭から内側へ、または2本の曲線の間で仕上げます。",
+    "ui.cam_op_about_blend": "選んだ面を、一方のエッジから反対側のエッジまで、面の上で均等な間隔のパスで仕上げます。",
     "ui.cam_op_about_bore": "エンドミルを回して穴やボスを寸法に仕上げます。ヘリカル加工とも言います。",
     "ui.cam_op_about_chamfer": "先のとがった工具で縁を面取りします。バリ取りにも使います。",
     "ui.cam_op_about_contour": "工具の側面を壁や縁に沿って外側または内側に走らせます。輪郭加工とも言います。",
@@ -277,7 +277,7 @@
   "ko": {
     "ui.cam_op_about_adaptive": "포켓과 열린 영역을 일정하고 가벼운 절삭으로 전체 깊이까지 황삭합니다.",
     "ui.cam_op_about_adaptive3d": "3D 부품 전체를 일정하고 가벼운 절삭으로 층층이 황삭합니다.",
-    "ui.cam_op_about_blend": "고른 면을 윤곽에서 안쪽으로, 또는 두 곡선 사이로 정삭합니다.",
+    "ui.cam_op_about_blend": "선택한 면을 한쪽 모서리에서 맞은편 모서리까지 면 위에서 고른 간격의 패스로 다듬질합니다.",
     "ui.cam_op_about_bore": "엔드밀이 원을 돌며 구멍이나 보스를 치수로 가공합니다. 헬리컬 밀링이라고도 합니다.",
     "ui.cam_op_about_chamfer": "뾰족한 공구로 모서리를 모따기합니다. 버 제거에도 씁니다.",
     "ui.cam_op_about_contour": "공구 옆날을 벽이나 모서리를 따라 바깥쪽 또는 안쪽으로 움직입니다. 프로파일이라고도 합니다.",
@@ -332,7 +332,7 @@
   "vi": {
     "ui.cam_op_about_adaptive": "Phá thô hốc và vùng hở ở toàn bộ chiều sâu với lát cắt nhẹ, đều.",
     "ui.cam_op_about_adaptive3d": "Phá thô toàn bộ chi tiết 3D theo từng lớp với lát cắt nhẹ, đều.",
-    "ui.cam_op_about_blend": "Gia công tinh các mặt đã chọn theo lượt lùi dần từ đường bao vào, hoặc giữa hai đường cong.",
+    "ui.cam_op_about_blend": "Gia công tinh các mặt đã chọn bằng các lượt chạy từ một cạnh sang cạnh đối diện, cách đều trên bề mặt.",
     "ui.cam_op_about_bore": "Mở rộng lỗ hoặc phay trụ đúng kích thước bằng dao phay ngón chạy vòng. Còn gọi là phay xoắn ốc.",
     "ui.cam_op_about_chamfer": "Vát hoặc làm tù cạnh bằng dao nhọn. Dùng cả để khử ba via.",
     "ui.cam_op_about_contour": "Cho cạnh dao chạy dọc theo thành hoặc cạnh, phía ngoài hoặc trong. Còn gọi là phay biên dạng.",
@@ -387,7 +387,7 @@
   "zh": {
     "ui.cam_op_about_adaptive": "以稳定的轻切削全深粗铣型腔和开放区域。",
     "ui.cam_op_about_adaptive3d": "以稳定的轻切削逐层粗铣整个 3D 零件。",
-    "ui.cam_op_about_blend": "从轮廓向内或在两条曲线之间走刀，精铣所选面。",
+    "ui.cam_op_about_blend": "从所选面的一条边到相对的另一条边进行精加工，走刀在曲面上间距均匀。",
     "ui.cam_op_about_bore": "立铣刀绕圈把孔或凸台加工到尺寸，也叫螺旋铣。",
     "ui.cam_op_about_chamfer": "用尖头刀具给棱边倒角，也用于去毛刺。",
     "ui.cam_op_about_contour": "刀具侧刃沿壁或边的外侧或内侧走刀，也叫外形铣削。",

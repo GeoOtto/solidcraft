@@ -554,7 +554,7 @@ fn flow_and_blend_cut_a_picked_face_that_a_group_keeps_more_stock_on() {
     }
 }
 
-/// Flow's extension (George, 2026-12-25: "can we get tangential exetention in flow?"):
+/// Flow's and Blend's extension (George, 2026-12-25: "can we get tangential exetention in flow?"):
 /// past the boss's top the passes go on level over the plate, keep off a clamp in their way by the
 /// setup's clearance, and what they run into of a blank no roughing has been over is named.
 fn passes_carried_on_keep_off_a_clamp_and_name_the_stock_they_run_into(strategy: &str) {
@@ -611,6 +611,11 @@ fn passes_carried_on_keep_off_a_clamp_and_name_the_stock_they_run_into(strategy:
 #[test]
 fn flow_carried_on_past_a_face_keeps_off_a_clamp_and_names_uncut_stock() {
     passes_carried_on_keep_off_a_clamp_and_name_the_stock_they_run_into("flow3d");
+}
+
+#[test]
+fn blend_carried_on_past_a_face_keeps_off_a_clamp_and_names_uncut_stock() {
+    passes_carried_on_keep_off_a_clamp_and_name_the_stock_they_run_into("blend3d");
 }
 
 /// Blend between two curves reads the picked edges: from the boss top's low-X edge to its high-X

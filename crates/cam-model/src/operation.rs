@@ -561,9 +561,10 @@ pub enum Strategy {
         #[serde(default)]
         direction: CutDirection,
     },
-    /// Blend finishing (Fusion's 3D Blend offsetting from the surface boundary; not the Blend band
-    /// inside Steep and Shallow): passes that follow the outline of the picked faces and step in
-    /// from it, no more than `passes.stepover` apart measured on the faces, each dropped onto the
+    /// Blend finishing (Fusion's 3D Blend between two curves; not the Blend band inside Steep and
+    /// Shallow): passes that run along one edge of the picked faces and turn evenly into the shape
+    /// of the edge on the other side (George, 2026-12-25: "i want one edge to the next"), no more
+    /// than `passes.stepover` apart measured on the faces, each dropped onto the
     /// whole part so nothing else is cut into. The faces are the boundary.
     Blend3d {
         faces: Vec<String>,
@@ -574,11 +575,14 @@ pub enum Strategy {
         #[serde(default)]
         extension: f64,
         /// Two curves along the picked faces' edges for the passes to run between, from `start` to
-        /// `end`. `None`: they step in from the faces' outline.
+        /// `end`. `None`: Blend finds two opposite edges of the faces itself.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         curves: Option<BlendCurves>,
         #[serde(default)]
         order: BlendOrder,
+        /// Without `curves`: between the other two edges instead of the two Blend finds.
+        #[serde(default)]
+        turned: bool,
         /// The scallop height to leave (mm), as Flow's: `None` uses `passes.stepover`.
         #[serde(default)]
         cusp: Option<f64>,
@@ -878,13 +882,15 @@ pub struct BlendCurves {
     pub end: Vec<String>,
 }
 
-/// Which of Blend's passes are cut first.
+/// Which of Blend's two picked curves is cut first. The names are from when Blend stepped in from
+/// the faces' outline too (until 2026-12-25); without picked curves this is not looked at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlendOrder {
-    /// From the faces' outline to the middle, or from the start curve to the end curve.
+    /// From the start curve to the end curve.
     #[default]
     OutsideIn,
+    /// From the end curve to the start curve.
     InsideOut,
 }
 

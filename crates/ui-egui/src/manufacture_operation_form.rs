@@ -791,10 +791,13 @@ pub struct OperationForm {
     pub flow_along: usize,
     /// Flow and Blend: how far the passes carry on past the picked faces, in line with them.
     pub blend_extension: String,
-    /// Blend: which passes come first (index into [`BLEND_ORDERS`]).
+    /// Blend between two picked curves: which comes first (index into [`BLEND_ORDERS`]).
     pub blend_order: usize,
-    /// Blend: what the passes are laid from: 0 the picked faces' outline, 1 the two curves.
+    /// Blend: what the passes run between: 0 two edges it finds on the picked faces, 1 the two picked
+    /// curves.
     pub blend_from: usize,
+    /// Blend finding its own edges: the other two of them.
+    pub blend_turned: bool,
     /// Blend: the start curve's edges and the end curve's.
     pub blend_curves: [Vec<String>; 2],
     /// 3D finishing: ride over openings in the part's top no wider than `cap_width`.
@@ -1293,6 +1296,7 @@ impl OperationForm {
             blend_extension: len(0.0),
             blend_order: 0,
             blend_from: 0,
+            blend_turned: false,
             blend_curves: Default::default(),
             cap_holes: false,
             cap_width: len(25.4),
@@ -1713,7 +1717,8 @@ impl OperationForm {
                 }
                 self.read_3d(doc, faces, passes, *tolerance, &Boundary3d::Part, surfaces, Some(*direction));
             }
-            Strategy::Blend3d { faces, passes, extension, curves, order, cusp, tolerance, surfaces, direction } => {
+            Strategy::Blend3d { faces, passes, extension, curves, order, turned, cusp, tolerance, surfaces, direction } => {
+                self.blend_turned = *turned;
                 self.blend_from = usize::from(curves.is_some());
                 self.blend_curves = curves.as_ref().map(|c| [c.start.clone(), c.end.clone()]).unwrap_or_default();
                 self.blend_extension = len(*extension);
@@ -2915,7 +2920,7 @@ impl OperationForm {
                 }
                 let (tolerance, _, surfaces) = self.surfaces(doc)?;
                 let direction = CUT_DIRECTIONS.get(self.cut_direction).copied().unwrap_or_default();
-                let order = BLEND_ORDERS.get(self.blend_order).copied().unwrap_or_default();
+                let order = BLEND_ORDERS.get(if self.blend_from == 1 { self.blend_order } else { 0 }).copied().unwrap_or_default();
                 let extension = len(&self.blend_extension, tr!("ui.cam_op_blend_extension").to_string())?;
                 let cusp =
                     if self.cusp_typed && !self.cusp.trim().is_empty() { Some(len(&self.cusp, tr!("ui.cam_op_cusp").to_string())?) } else { None };
@@ -2926,7 +2931,18 @@ impl OperationForm {
                     _ if end.is_empty() => return Err(tr!("ui.cam_op_need_blend_end").to_string()),
                     _ => Some(BlendCurves { start: start.clone(), end: end.clone() }),
                 };
-                Strategy::Blend3d { faces: geometry, passes: passes()?, extension, curves, order, cusp, tolerance, surfaces, direction }
+                Strategy::Blend3d {
+                    faces: geometry,
+                    passes: passes()?,
+                    extension,
+                    turned: self.blend_turned && curves.is_none(),
+                    curves,
+                    order,
+                    cusp,
+                    tolerance,
+                    surfaces,
+                    direction,
+                }
             }
             StrategyChoice::SteepShallow => {
                 if self.slope.trim().is_empty() {
@@ -6898,7 +6914,7 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
         }
         // George, 2026-12-22: the extension stays in sight, not in the fold.
         StrategyChoice::Blend => {
-            let from = [tr!("ui.cam_op_blend_from_boundary"), tr!("ui.cam_op_blend_from_curves")];
+            let from = [tr!("ui.cam_op_blend_from_edges"), tr!("ui.cam_op_blend_from_curves")];
             let before = form.blend_from;
             tip(ui, tr!("ui.cam_op_tip_blend_from"), |ui| {
                 ui_kit::choice_row(ui, tr!("ui.cam_op_blend_from"), "cam_op_blend_from", &mut form.blend_from, &from)
@@ -6921,13 +6937,16 @@ fn draw_strategy(app: &SolveApp, ui: &mut egui::Ui, p: &Manufacture, form: &mut 
                     }
                 }
             }
+            if form.blend_from == 0 {
+                tip(ui, tr!("ui.cam_op_tip_blend_turned"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_blend_turned"), &mut form.blend_turned));
+            }
             draw_extension(doc, ui, form);
-            let orders = match form.blend_from {
-                0 => [tr!("ui.cam_op_blend_outside_in"), tr!("ui.cam_op_blend_inside_out")],
-                _ => [tr!("ui.cam_op_blend_start_to_end"), tr!("ui.cam_op_blend_end_to_start")],
-            };
-            let help = if form.blend_from == 0 { tr!("ui.cam_op_tip_blend_order") } else { tr!("ui.cam_op_tip_blend_order_curves") };
-            tip(ui, help, |ui| ui_kit::choice_row(ui, tr!("ui.cam_op_blend_order"), "cam_op_blend_order", &mut form.blend_order, &orders));
+            if form.blend_from == 1 {
+                let orders = [tr!("ui.cam_op_blend_start_to_end"), tr!("ui.cam_op_blend_end_to_start")];
+                tip(ui, tr!("ui.cam_op_tip_blend_order_curves"), |ui| {
+                    ui_kit::choice_row(ui, tr!("ui.cam_op_blend_order"), "cam_op_blend_order", &mut form.blend_order, &orders)
+                });
+            }
         }
         StrategyChoice::SteepShallow | StrategyChoice::Contour3d => {
             my_defaults::row(doc, ui, form, Own::Slope, |ui, form| {

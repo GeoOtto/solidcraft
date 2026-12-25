@@ -322,8 +322,9 @@ fn a_flow_saves_and_reads_back() {
 }
 
 /// Blend (George, 2026-12-22: "I like to use the surface offset settings" and the tangent
-/// extension): the picked faces, the extension and the order save and read back; a new one stops
-/// at the faces' outline and has no ramp.
+/// extension; 2026-12-25: "i want one edge to the next"): the picked faces and the extension save
+/// and read back; a new one finds its two edges itself, stops at them and has no ramp, and an order
+/// left over from picked curves is not saved without them.
 #[test]
 fn a_blend_saves_and_reads_back() {
     let (mut app, setup) = job();
@@ -347,10 +348,19 @@ fn a_blend_saves_and_reads_back() {
     let p = program(&mut app);
     assert_eq!(p["setups"][0]["operations"][0]["kind"]["extension"], 6.35);
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
-    assert_eq!((back.strategy, back.blend_order), (StrategyChoice::Blend, 1));
+    assert_eq!((back.strategy, back.blend_from, back.blend_order), (StrategyChoice::Blend, 0, 0));
     assert_eq!(back.geometry, floors);
     let (_, again) = back.command(&app.session.doc).unwrap();
     assert_eq!(again["kind"]["extension"], 6.35);
+    // A tick for the other two edges.
+    assert_eq!(again["kind"]["turned"], false);
+    let mut other = back.clone();
+    other.blend_turned = true;
+    let (id, params) = other.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(back.blend_turned);
 }
 
 /// Blend between two curves (Fusion's "Offset Passes Using: Curve Selection"): each curve takes
@@ -388,7 +398,7 @@ fn a_blend_between_two_curves_picks_each_and_reads_back() {
     let p = program(&mut app);
     let back = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
     assert_eq!((back.blend_from, &back.blend_curves), (1, &form.blend_curves));
-    // Back to the surface boundary, no curve is saved.
+    // Back to the faces alone, no curve is saved.
     form.blend_from = 0;
     let (_, params) = form.command(&app.session.doc).unwrap();
     assert!(params["kind"]["curves"].is_null());

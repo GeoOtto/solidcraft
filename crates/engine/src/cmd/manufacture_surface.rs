@@ -663,7 +663,7 @@ fn make_3d(
             let got = parallel::parallel(part, &stack, &region, &s, stop).map_err(|e| e.to_string())?;
             (got.moves, got.findings)
         }
-        Strategy::Blend3d { extension, curves, order, cusp, direction, .. } => {
+        Strategy::Blend3d { extension, curves, order, turned, cusp, direction, .. } => {
             if follow.is_empty() {
                 return Err("none of the faces picked for Blend could be read".into());
             }
@@ -684,9 +684,10 @@ fn make_3d(
                 between,
                 extension: *extension,
                 order: match order {
-                    BlendOrder::OutsideIn => blend::BlendOrder::OutsideIn,
-                    BlendOrder::InsideOut => blend::BlendOrder::InsideOut,
+                    BlendOrder::OutsideIn => blend::BlendOrder::StartToEnd,
+                    BlendOrder::InsideOut => blend::BlendOrder::EndToStart,
                 },
+                turned: *turned,
                 floor: passes.bottom,
                 tolerance: tolerance - smoothing,
                 link_z,
@@ -1718,11 +1719,7 @@ impl<'a> StockLeft<'a> {
         let steps = across as usize;
         let at = |i: usize| r * (2.0 * i as f64 / across - 1.0);
         let foil = |(dx, dy): (f64, f64)| self.upright(x + dx, y + dy).iter().all(|&(a, b)| b.min(high) - a.max(low) <= FOIL);
-        (0..=steps)
-            .flat_map(|i| (0..=steps).map(move |j| (i, j)))
-            .map(|(i, j)| (at(i), at(j)))
-            .filter(|(dx, dy)| dx * dx + dy * dy <= r * r)
-            .all(foil)
+        (0..=steps).flat_map(|i| (0..=steps).map(move |j| (i, j))).map(|(i, j)| (at(i), at(j))).filter(|(dx, dy)| dx * dx + dy * dy <= r * r).all(foil)
     }
 
     /// [`Remaining::section`], worked out.
