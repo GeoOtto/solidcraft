@@ -682,15 +682,20 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
     let tool = s.doc.manufacture.tool(&op.tool).cloned().ok_or_else(|| bad(CMD, format!("its tool {:?} is not in the program", op.tool)))?;
     let original_tool = s.doc.manufacture.tool(&original.tool).cloned().ok_or_else(|| bad(CMD, "its original's tool is not in the program"))?;
     let st = s.world_state()?;
-    let (rebuilt, _, _) = super::manufacture_toolpath::toolpath_of(s, &st, &op.id).map_err(|e| bad(CMD, e))?;
+    let stop = s.stop_token();
+    let stopped = || stop.is_stopped() || solidcraft_doc::progress::cancelled();
+    let ended = || EngineError::Other("the compare was stopped".into());
+    // The toolpaths that have to be made first hear the same Stop, not only the compare after them.
+    let watch = solidcraft_doc::progress::current();
+    let flag = watch.as_deref().map(|p| p.cancelled_flag());
+    let (rebuilt, _, _) =
+        super::manufacture_toolpath::toolpath_with(s, &st, &op.id, flag).map_err(|e| if stopped() { ended() } else { bad(CMD, e) })?;
     let theirs = locked::toolpath(&s.doc.plugin_data, &setup, &original, &original_tool, None)
         .ok_or_else(|| bad(CMD, "its original is not an imported toolpath"))?;
     if theirs.moves.is_empty() {
         return Err(bad(CMD, "its original imported toolpath's moves are missing or damaged"));
     }
-    let stop = s.stop_token();
-    let stopped = || stop.is_stopped() || solidcraft_doc::progress::cancelled();
-    let chain = chain_toolpaths(s, &st, &setup, &op, None);
+    let chain = chain_toolpaths(s, &st, &setup, &op, flag);
     let mut notes = Vec::new();
     let before = chain.as_ref().map_err(|e| e.clone()).and_then(|chain| stock_before(s, &st, chain, &setup, &rebuilt, &mut notes, &stopped));
     let air = before.as_ref().map_err(|e| e.clone()).and_then(|b| {
@@ -698,7 +703,6 @@ fn compare_import(s: &mut Session, p: &Value) -> Result<Value> {
         b.air_map(lo, hi, &stopped)
     });
     // A stock left half made is not one that can't be worked out.
-    let ended = || EngineError::Other("the compare was stopped".into());
     if stopped() {
         return Err(ended());
     }
