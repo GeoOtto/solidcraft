@@ -3104,6 +3104,7 @@ fn walking_a_whole_program_the_table_never_turns_braked_and_a_fast_tool_change_n
 
 mod haas_read;
 mod mazak;
+mod program_cut;
 
 /// [`TestTable`] with C kept on the turn nearest the previous angle, as the shop's kinematics
 /// keep a continuous rotary through a wrapped cut, so C winds past 360 degrees.

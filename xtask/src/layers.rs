@@ -218,6 +218,8 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["cam-engrave", "cam-post"],
     // the edit crate's tests simulate edited toolpaths (a dev-dependency)
     &["cam-sim", "cam-edit"],
+    // the post's tests cut the program they read back beside its toolpaths (a dev-dependency)
+    &["cam-sim", "cam-post"],
     // an imported job's tools are checked by the tool library's own rules
     &["cam-library", "cam-import"],
     &["kernel-services", "geom"],
