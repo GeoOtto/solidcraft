@@ -812,6 +812,21 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
         c.running.is_none() && c.done.as_ref().is_some_and(|d| d.setup == setup)
     });
     assert_eq!(crate::manufacture_playback_view::phase(&h.ctx), "playing", "the check's answer leaves the playback open");
+    // Played from the G-code, and back from the toolpaths.
+    h.app.run("cam.machine.add", json!({"machine": "haas-umc-750"})).unwrap();
+    h.app.run("cam.setup.update", json!({"setup": setup, "machine": "haas-umc-750"})).unwrap();
+    h.frames(2);
+    h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
+    wait(&mut h, "playing on the machine", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    assert_eq!(crate::manufacture_playback_view::played_line(&h.ctx), None, "it starts on the toolpaths");
+    for (pick, from_program) in [("G-code", true), ("Toolpath", false)] {
+        h.step(&json!({"click": {"handle": "dialog:Plays"}})).unwrap();
+        h.step(&json!({"click": {"handle": format!("dialog:Plays:{pick}")}})).unwrap();
+        wait(&mut h, pick, &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+        h.frames(2);
+        let line = crate::manufacture_playback_view::played_line(&h.ctx);
+        assert_eq!(line.is_some(), from_program, "{pick}: {line:?}");
+    }
 }
 
 /// Why Save was refused shows right over Save and Cancel, in view however long the form is and

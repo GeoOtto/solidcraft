@@ -261,13 +261,18 @@ impl ProgramOp {
 
 /// For each move of a toolpath, the program's move that ends where it does, going forward only. A
 /// move with none (left out as too short, or a cycle the control runs in strokes) is where the one
-/// before it was.
+/// before it was, and so is one whose place comes only after the next move's: that is another pass
+/// over it, and every move after it would be looked for too late.
 fn matched(own: &[Move], program: &[Move]) -> Vec<usize> {
     let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= SAME_PLACE);
+    let find = |from: usize, m: &Move, within: usize| program.iter().skip(from).take(within).position(|p| same(p.to, m.to));
     let mut at = 0;
     own.iter()
-        .map(|m| {
-            if let Some(k) = program.iter().skip(at).take(LOOK_AHEAD).position(|p| same(p.to, m.to)) {
+        .enumerate()
+        .map(|(i, m)| {
+            if let Some(k) = find(at, m, LOOK_AHEAD)
+                && own.get(i + 1).and_then(|next| find(at + 1, next, k.saturating_sub(1))).is_none()
+            {
                 at += k;
             }
             at

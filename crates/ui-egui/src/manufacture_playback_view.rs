@@ -32,6 +32,9 @@ const FIRST_RUN_SECONDS: f64 = 30.0;
 /// The least time between two stocks asked for while playing, seconds.
 const STOCK_EVERY: f64 = 0.1;
 
+/// How many lines of the program are shown while it plays.
+const LINES_SHOWN: usize = 5;
+
 /// Sides of the tool drawn round its axis.
 const TOOL_SIDES: usize = 24;
 
@@ -100,6 +103,11 @@ struct State {
     marks: Option<Marks>,
     /// The operation the playback starts at once it is read (Simulate on an operation's row).
     start_at: Option<String>,
+    /// Whether the posted program is played, not the toolpaths. Kept when the playback closes.
+    program: bool,
+    /// Where a playback read again for [`State::program`] goes on: the operation, how far through
+    /// it, and whether it was playing.
+    go_on: Option<(String, f64, bool)>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -132,7 +140,7 @@ fn close(st: &mut State) {
     if let Some(c) = st.cutting.take() {
         c.stop.store(true, Ordering::Relaxed);
     }
-    *st = State { speed: st.speed, marks: st.marks.take(), ..State::default() };
+    *st = State { speed: st.speed, marks: st.marks.take(), program: st.program, ..State::default() };
 }
 
 /// Hands the playback what Simulate found in `setup`, replacing what it had. An empty list says
@@ -188,12 +196,22 @@ pub(crate) fn phase(ctx: &egui::Context) -> String {
     )
 }
 
+/// The program line played now, for tests; `None` when the toolpaths are.
+#[cfg(test)]
+pub(crate) fn played_line(ctx: &egui::Context) -> Option<usize> {
+    let shared = state(ctx);
+    let st = shared.lock().ok()?;
+    let (_, player) = st.player.as_ref()?;
+    Some(player.line(st.at)?.line)
+}
+
 /// Opens the playback of `setup` and starts reading it.
 fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
     close(st);
     st.on = true;
     let key = (app.session.uid, app.session.doc_revision(), setup.to_string());
     let job = match begin_playback(&app.session, setup) {
+        Ok(job) if st.program => job.from_program(),
         Ok(job) => job,
         Err(e) => {
             st.failed = Some(e);
@@ -220,10 +238,51 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
     }
 }
 
+/// Reads the setup again to play the program it posts, or its toolpaths, from the same place on.
+fn play_program(app: &SolveApp, ctx: &egui::Context, st: &mut State, program: bool) {
+    let Some((key, player)) = st.player.clone() else { return };
+    let (at, playing, speed) = (st.at, st.playing, st.speed);
+    let go_on = player.operation(at).map(|o| {
+        let long = o.end - o.start;
+        (o.id.clone(), if long > 0.0 { ((at - o.start) / long).clamp(0.0, 1.0) } else { 0.0 }, playing)
+    });
+    st.program = program;
+    open(app, ctx, st, &key.2);
+    st.speed = speed;
+    // Read in place (the browser): the player is already there.
+    if let (Some((operation, part, playing)), Some((_, player))) = (&go_on, &st.player) {
+        if let Some(o) = player.operations().iter().find(|o| o.id == *operation) {
+            st.at = o.start + (o.end - o.start) * part;
+        }
+        st.playing = *playing;
+        return;
+    }
+    st.go_on = go_on;
+}
+
+/// The lines of `program` round `line` (from 1), the one being run marked with an arrow: what the
+/// control's screen shows. Always [`LINES_SHOWN`] of them, so the panel under it holds still.
+pub(crate) fn lines_round(program: &str, line: usize) -> String {
+    let before = LINES_SHOWN / 2;
+    let mut text = program.lines().zip(1usize..).skip(line.saturating_sub(before + 1)).peekable();
+    let rows = (0..LINES_SHOWN).map(|k| {
+        let at = line.checked_add(k)?.checked_sub(before).filter(|_| line > 0)?;
+        let (row, _) = text.next_if(|(_, n)| *n == at)?;
+        Some(format!("{} {at:>5}  {row}", if at == line { '>' } else { ' ' }))
+    });
+    rows.map(Option::unwrap_or_default).collect::<Vec<_>>().join("\n")
+}
+
 fn ready(st: &mut State, key: Key, player: Player) {
     st.speed = first_speed(player.duration());
     st.at = st.start_at.take().and_then(|op| player.time_of(&op, 0)).unwrap_or(0.0);
     st.playing = true;
+    if let Some((operation, part, playing)) = st.go_on.take()
+        && let Some(o) = player.operations().iter().find(|o| o.id == operation)
+    {
+        st.at = o.start + (o.end - o.start) * part;
+        st.playing = playing;
+    }
     st.moved = None;
     st.player = Some((key, Arc::new(player)));
 }
@@ -357,7 +416,10 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>, butt
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((key, player)) = st.player.clone() {
         let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(<[PlayMark]>::to_vec);
-        controls(ui, &mut st, &player, marks.as_deref());
+        if controls(ui, &mut st, &player, marks.as_deref()) {
+            let program = !st.program;
+            play_program(app, ui.ctx(), &mut st, program);
+        }
     } else {
         ui_kit::text(ui, tr!("ui.cam.playback_getting_ready"), ui_kit::Text::Note("cam_playback_getting_ready"));
     }
@@ -368,7 +430,8 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>, butt
     }
 }
 
-fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[PlayMark]>) {
+/// The open playback's controls. True when the other of the toolpaths and the program was picked.
+fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[PlayMark]>) -> bool {
     let duration = player.duration();
     // The same five controls as History, so they read the same: to the start, back one move,
     // play or pause, on one move, to the end.
@@ -402,6 +465,20 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
     let names: Vec<String> = SPEEDS.iter().map(|s| format!("{s}x")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     ui_kit::choice_row(ui, tr!("ui.cam.playback_speed"), "cam_playback_speed", &mut st.speed, &names).on_hover_text(tr!("help.cam.playback_speed"));
+    let mut plays = usize::from(st.program);
+    ui_kit::choice_row(
+        ui,
+        tr!("ui.cam.playback_plays"),
+        "cam_playback_plays",
+        &mut plays,
+        &[tr!("ui.cam.playback_toolpath"), tr!("ui.cam.playback_program")],
+    )
+    .on_hover_text(tr!("help.cam.playback_plays"));
+    if !player.programs().is_empty() {
+        let run = player.line(st.at).and_then(|l| Some((l.line, player.programs().get(l.program)?)));
+        let lines = run.map_or_else(|| lines_round("", 0), |(line, p)| lines_round(&p.text, line));
+        ui_kit::text(ui, &lines, ui_kit::Text::MonoNote("cam_playback_lines")).on_hover_text(tr!("help.cam.playback_lines"));
+    }
     // Nothing here looks for trouble: until Simulate has, the panel says so where it is read.
     match marks {
         None => {
@@ -440,6 +517,7 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
     for (k, note) in player.notes().iter().enumerate() {
         ui_kit::text(ui, note, ui_kit::Text::Note(&format!("cam_playback_note_{k}")));
     }
+    plays != usize::from(st.program)
 }
 
 /// What one of the five controls does to a playback `duration` seconds long; `step` is the
