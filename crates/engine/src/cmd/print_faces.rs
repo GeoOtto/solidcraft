@@ -400,7 +400,8 @@ pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Op
     if cand.what == BOLT_CIRCLE {
         let circles = bolt_circles(size, &alike);
         let circles = if alike.cut { circles.max(2) } else { circles };
-        // "2X" on one is how many holes it has, or how many circles there are.
+        // "2X" on one is how many holes it has, or how many circles there are. "3X" on three circles
+        // of three holes is taken for the circles: the size is the same on each.
         return if u32::try_from(circles).is_ok_and(|n| n == size.count) { 1 } else { circles };
     }
     let round = radius_of(cand).is_some();
