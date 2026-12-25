@@ -125,12 +125,16 @@ pub(crate) fn lifts_off_the_walls(moves: Vec<Move>, f: &Feet<'_>) -> Vec<Move> {
             out.push(m);
             continue;
         };
-        // Down again in the same place: over it first.
+        // Down again in the same place: over it first, among the feet at the cutting feed.
         if let Some([x, y]) = from.take()
             && [to[0], to[1]] == [x, y]
         {
             p = [x, y, p[2]];
-            out.push(Move { kind: MoveKind::Rapid, to: p, ..m.clone() });
+            out.push(if p[2] < f.top {
+                Move { kind: MoveKind::Linear, to: p, feed: f.cutting, role: MoveRole::Link, ..m.clone() }
+            } else {
+                Move { kind: MoveKind::Rapid, to: p, ..m.clone() }
+            });
         }
         let upright = p[0] == to[0] && p[1] == to[1];
         let here = Vec2::new(p[0], p[1]);
@@ -384,6 +388,30 @@ mod tests {
         }
         // A ball leaves ridges between its passes, not a floor.
         assert_eq!(landed(20.0, 4.0, 5.0).len(), 1);
+    }
+
+    /// Stepped off the wall for a lift and down again where it was: back over that place at the
+    /// cutting feed while the tool is still among the feet, fast only over them (asked by Vera).
+    #[test]
+    fn back_to_a_wall_among_its_feet_is_fed() {
+        use solidcraft_math::{Loop2, Seg2};
+        let c = [[0.0, -50.0], [60.0, -50.0], [60.0, 50.0], [0.0, 50.0]].map(|p| Vec2::new(p[0], p[1]));
+        let room = [Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: Vec::new() }];
+        let feet =
+            Feet { z: -5.0, top: -2.0, radius: 5.0, corner: 1.0, slack: 0.1, here: &room, area: &room, stock: None, cutting: 500.0, plunge: 100.0 };
+        for (up, fed) in [(-3.5, true), (10.0, false)] {
+            let mut moves = vec![mv(MoveKind::Rapid, [8.0, -20.0, 10.0], 0.0), mv(MoveKind::Linear, [8.0, -20.0, -5.0], 100.0)];
+            for (x, y) in [(8.0, 20.0), (4.0, 20.0), (4.0, -20.0), (0.0, -20.0), (0.0, 20.0), (0.0, 0.0)] {
+                moves.push(mv(MoveKind::Linear, [x, y, -5.0], 500.0));
+            }
+            moves.push(mv(MoveKind::Rapid, [0.0, 0.0, up], 0.0));
+            moves.push(mv(MoveKind::Linear, [0.0, 0.0, -5.0], 100.0));
+            let made = lifts_off_the_walls(moves, &feet);
+            let [.., off, lift, back, down] = made.as_slice() else { panic!("{made:?}") };
+            assert!(off.role == MoveRole::LeadOut && off.to[0] >= 1.1 && lift.to == [off.to[0], off.to[1], up], "{made:?}");
+            assert!(back.to == [0.0, 0.0, up] && down.to == [0.0, 0.0, -5.0], "{made:?}");
+            assert_eq!(matches!(back.kind, MoveKind::Linear) && back.feed == 500.0, fed, "{back:?}");
+        }
     }
 
     /// Floor cut higher than the way down ends is stock below: fed all the way.
