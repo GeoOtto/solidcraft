@@ -196,8 +196,7 @@ enum SectionOf {
 fn section_operations(programs: &[Vec<(usize, String)>], posted: &[(&str, String)], one_run: bool) -> Vec<Vec<Section>> {
     // (In several vises a comment has the vise's offset after the name, so `FACE - G55` is one name
     // with `FACE`.)
-    let in_a_vise = |a: &str, b: &str| !one_run && a.strip_prefix(b).is_some_and(|rest| rest.starts_with(" - G"));
-    let one_name = |a: &str, b: &str| a == b || in_a_vise(a, b) || in_a_vise(b, a);
+    let one_name = |a: &str, b: &str| if one_run { a == b } else { solidcraft_cam_post::haas::one_name_in_vises(a, b) };
     let ids = |name: &str| -> Vec<String> { posted.iter().filter(|(_, c)| one_name(c, name)).map(|(id, _)| (*id).to_string()).collect() };
     programs
         .iter()

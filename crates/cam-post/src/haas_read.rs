@@ -84,13 +84,14 @@ pub fn operation_comment(name: &str) -> String {
 
 /// [`read_back`], told each operation's cutter compensation, so the moves under `G41`/`G42` in one
 /// posted with Wear or Inverse wear are followed. Two operations of one name read as one: they are
-/// followed only when both write the tool's centre.
+/// followed only when both write the tool's centre, and so are two of
+/// [`one_name_in_vises`].
 pub fn read_back_posted(text: &str, machine: &Machine, operations: &[(&str, Compensation)]) -> NcReadBack {
     let names: Vec<&str> = operations.iter().map(|(name, _)| *name).collect();
     let mut r = Reader::new(machine, &names);
     let centre = |name: &String| {
         // Not Computer: its post writes no G41, so one there was typed (Manual NC).
-        let mut same = operations.iter().filter(|(o, _)| comment_text(o) == *name).peekable();
+        let mut same = operations.iter().filter(|(o, _)| one_name_in_vises(&comment_text(o), name)).peekable();
         same.peek().is_some() && same.all(|(_, comp)| matches!(comp, Compensation::Wear | Compensation::InverseWear))
     };
     r.centre_comp = r.sections.iter().filter(|name| centre(name)).cloned().collect();
@@ -216,20 +217,33 @@ fn whole(v: f64) -> Option<u32> {
     (v >= 0.0 && v.fract() == 0.0 && v < 10_000.0).then_some(v as u32)
 }
 
-/// The one of `names` a comment starts: the name itself, or in a setup cut in several vises the
-/// name with the vise's work offset after it (`FACE - G55`), as much of it as the line keeps.
+/// The one of `names` a comment starts: the name itself, or [`in_a_vise`].
 fn section_of<'n>(names: &'n [String], text: &str) -> Option<&'n String> {
-    let in_a_vise = |name: &&String| {
-        let Some(rest) = text.strip_prefix(name.as_str()) else { return false };
-        // (A cut comment may have lost a space at its end too.)
-        let cut = text.len() + 1 >= COMMENT_WIDTH && " - G".starts_with(rest);
-        cut || rest.strip_prefix(" - G").is_some_and(|offset| {
-            let (number, p) = offset.split_once(" P").map_or((offset, None), |(n, p)| (n, Some(p)));
-            let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
-            digits(number) && p.is_none_or(digits)
-        })
-    };
-    names.iter().find(|name| *name == text).or_else(|| names.iter().filter(in_a_vise).max_by_key(|name| name.len()))
+    names.iter().find(|name| *name == text).or_else(|| names.iter().filter(|name| in_a_vise(text, name)).max_by_key(|name| name.len()))
+}
+
+/// Whether `text` is `name` as a setup cut in several vises writes it: with the vise's work offset
+/// after it (`FACE - G55`), as much of it as the line keeps.
+fn in_a_vise(text: &str, name: &str) -> bool {
+    let Some(rest) = text.strip_prefix(name) else { return false };
+    // (A cut comment may have lost a space at its end too.)
+    let full = text.len() + 1 >= COMMENT_WIDTH;
+    if full && " - G".starts_with(rest) {
+        return true;
+    }
+    rest.strip_prefix(" - G").is_some_and(|offset| {
+        let (number, p) = offset.split_once(" P").map_or((offset, None), |(n, p)| (n, Some(p)));
+        let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
+        !number.is_empty() && digits(number) && p.is_none_or(|p| digits(p) && (full || !p.is_empty()))
+    })
+}
+
+/// Whether the comments of two operations ([`operation_comment`]) can't be told apart in a setup
+/// cut in several vises: the same name, or one written as the other is in a vise (`FACE - G55`
+/// beside `FACE`).
+#[must_use]
+pub fn one_name_in_vises(a: &str, b: &str) -> bool {
+    a == b || in_a_vise(a, b) || in_a_vise(b, a)
 }
 
 impl Reader {

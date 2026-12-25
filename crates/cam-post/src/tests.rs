@@ -2400,11 +2400,13 @@ fn a_wear_comp_program_reads_back_to_its_moves_and_a_control_one_is_named() {
             assert!(read.any(|at| near(at, end)), "{end:?} is not read\n{text}");
         }
         assert!(r.motions.iter().any(|m| matches!(m.kind, NcMotionKind::Arc { .. })), "{text}");
-        // Not told which operations write the centre, or two of one name that differ: not followed.
+        // Not told which operations write the centre, or two of one name that differ (in a vise, G55,
+        // one is written as the other): not followed.
         for r in [
             read_back(&text, &vf2(), &["Contour name"]),
             read_back_posted(&text, &vf2(), &[("Contour name", comp), ("Contour name", Compensation::Control)]),
             read_back_posted(&text, &vf2(), &[("Contour name", comp), ("Contour name", Compensation::Computer)]),
+            read_back_posted(&text, &vf2(), &[("Contour name", comp), ("Contour name - G55", Compensation::Control)]),
         ] {
             assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
         }

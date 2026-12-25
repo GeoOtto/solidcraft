@@ -433,6 +433,8 @@ fn what_the_program_cannot_be_followed_in_is_played_from_its_toolpath_and_a_prob
 fn toolpaths_of_one_name_are_never_played_with_each_others_moves() {
     use solidcraft_kernel::FaceSurface;
 
+    use solidcraft_doc::manufacture::model::{NcTime, NcTimeParts, NcTimeSection};
+
     use crate::cmd::manufacture_toolpath::tests::{face_named, positional};
     let go = AtomicBool::new(false);
     // The first of two is refused by the post (a tilted plane on a vertical): the name in the
@@ -474,4 +476,14 @@ fn toolpaths_of_one_name_are_never_played_with_each_others_moves() {
     assert_eq!(player.notes().iter().filter(|n| n.contains("2 toolpaths have this name")).count(), 2, "{:?}", player.notes());
     let own = player.operations().iter().find(|o| o.id == ops[2]).unwrap();
     assert!(player.line((own.start + own.end) / 2.0).is_some(), "{:?}", player.notes());
+
+    // Nor does one get the time of another that is written as it is in a vise.
+    for (op, name) in [(&ops[0], "Face"), (&ops[1], "Face - G55")] {
+        run(&mut s, "cam.operation.update", json!({"operation": op, "name": name}));
+    }
+    let section = |name: &&str| NcTimeSection { name: Some((*name).to_string()), operation: None, parts: NcTimeParts::default() };
+    let mut time = NcTime { sections: ["FACE", "FACE - G55", "ITS OWN"].iter().map(section).collect(), ..NcTime::default() };
+    crate::cmd::manufacture_machine_check::name_operations(&mut time, s.doc.manufacture.setup(&setup).unwrap(), &|_| true);
+    let timed: Vec<Option<&str>> = time.sections.iter().map(|s| s.operation.as_deref()).collect();
+    assert_eq!(timed, [None, None, Some(ops[2].as_str())]);
 }
