@@ -105,7 +105,101 @@ pub fn level(
     tolerance: f64,
     stop: Stop,
 ) -> Result<Level, SurfaceError> {
-    level_with(part, stack, z, min, max, cell, tolerance, stop, false)
+    level_with(part, stack, z, min, max, cell, tolerance, stop, false, None)
+}
+
+/// [`level`] where the tool's height is known at places on the way (`known`, on the same cells):
+/// the same outline, with nothing asked where one of them already stands over `z`. A long holder
+/// low over a tall part is held by thousands of faces wherever it is asked, and all of the solid
+/// ground under it was (a 1/16 in ball's Steep and Shallow took minutes, 2026-12-25).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn level_over(
+    part: &dyn Surface,
+    stack: &Stack,
+    z: f64,
+    min: [f64; 2],
+    max: [f64; 2],
+    cell: f64,
+    tolerance: f64,
+    known: &Heights,
+    stop: Stop,
+) -> Result<Level, SurfaceError> {
+    level_with(part, stack, z, min, max, cell, tolerance, stop, false, Some(known))
+}
+
+/// How high the tool rests, or a smaller one, at the corners of a grid of cells: `rows[i][j]` at
+/// `origin + (i, j) cell`, to within `within`; minus infinity where it isn't known.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Heights {
+    pub(crate) origin: [f64; 2],
+    pub(crate) cell: f64,
+    pub(crate) rows: Vec<Vec<f64>>,
+    pub(crate) within: f64,
+}
+
+impl Heights {
+    /// About how high the tip rests at `p`: the lowest of the corners round it, `None` where one of
+    /// them isn't known. A guess to start looking from, never an answer.
+    pub(crate) fn about(&self, p: [f64; 2]) -> Option<f64> {
+        let at = |k: usize| {
+            let v = ((p[k] - self.origin[k]) / self.cell).floor();
+            (v >= 0.0).then_some(v as usize)
+        };
+        let (i, j) = (at(0)?, at(1)?);
+        let mut low = f64::INFINITY;
+        for row in self.rows.get(i..i.checked_add(2)?)? {
+            for &z in row.get(j..j.checked_add(2)?)? {
+                low = low.min(z);
+            }
+        }
+        low.is_finite().then_some(low)
+    }
+}
+
+/// Which blocks of a level's cells may have an allowed one: sums over the cells before each.
+struct Open {
+    m: usize,
+    sums: Vec<u32>,
+}
+
+impl Open {
+    /// `None` when the heights stand on other corners than the level's cells (`n × m` from `min`).
+    fn of(known: &Heights, z: f64, min: [f64; 2], cell: f64, n: usize, m: usize) -> Option<Open> {
+        if !(known.cell == cell && known.within.is_finite()) {
+            return None;
+        }
+        let off = [0, 1].map(|k| (min[k] - known.origin[k]) / cell);
+        if off.iter().any(|o| !((o - o.round()).abs() < 1e-6 && o.abs() < 1e9)) {
+            return None;
+        }
+        let off = off.map(|o| o.round() as i64);
+        // A cell is allowed when the tool may stand anywhere in it, its corners too.
+        let held = |i: usize, j: usize| {
+            let at = |v: usize, o: i64| usize::try_from(v as i64 + o).ok();
+            let height = at(i, off[0]).and_then(|i| known.rows.get(i)).zip(at(j, off[1])).and_then(|(row, j)| row.get(j));
+            height.is_some_and(|h| *h > z + 2.0 * known.within)
+        };
+        let over: Vec<Vec<bool>> = (0..=n).map(|i| (0..=m).map(|j| held(i, j)).collect()).collect();
+        let mut sums = vec![0u32; (n + 1) * (m + 1)];
+        for (i, two) in over.windows(2).enumerate() {
+            let [low, high] = two else { continue };
+            let mut row = 0u32;
+            for (j, (a, b)) in low.windows(2).zip(high.windows(2)).enumerate() {
+                row += u32::from(!a.iter().chain(b).any(|held| *held));
+                let before = sums.get(i * (m + 1) + j + 1).copied().unwrap_or(0);
+                if let Some(sum) = sums.get_mut((i + 1) * (m + 1) + j + 1) {
+                    *sum = before + row;
+                }
+            }
+        }
+        Some(Open { m, sums })
+    }
+
+    /// Whether any cell of `i0..i1` by `j0..j1` may be allowed.
+    fn any(&self, [i0, i1]: [usize; 2], [j0, j1]: [usize; 2]) -> bool {
+        let at = |i: usize, j: usize| u64::from(self.sums.get(i * (self.m + 1) + j).copied().unwrap_or(0));
+        at(i1, j1) + at(i0, j0) > at(i0, j1) + at(i1, j0)
+    }
 }
 
 /// [`level`] for roughing: where the surface can say every cell at once
@@ -123,7 +217,7 @@ pub fn level_quick(
     tolerance: f64,
     stop: Stop,
 ) -> Result<Level, SurfaceError> {
-    level_with(part, stack, z, min, max, cell, tolerance, stop, true)
+    level_with(part, stack, z, min, max, cell, tolerance, stop, true, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,6 +231,7 @@ fn level_with(
     tolerance: f64,
     stop: Stop,
     quick: bool,
+    known: Option<&Heights>,
 ) -> Result<Level, SurfaceError> {
     for (name, v) in [("height", z), ("cell size", cell), ("tolerance", tolerance)] {
         if !v.is_finite() {
@@ -173,16 +268,18 @@ fn level_with(
     // of `SPREAD` cells a side or less is then worked through on its own, on every core at once
     // (a block's answer depends on nothing outside it), and the blocks' answers are put together
     // in the order one walk of the whole tree meets them.
+    let open = known.and_then(|known| Open::of(known, z, min, cell, n, m));
+    let open = open.as_ref();
     let side = n.max(m).next_power_of_two();
     let spread = (side / SPREAD_BLOCKS).max(1);
     let flag = stop.flag();
     let mut top = Walk::default();
     let mut blocks: Vec<(usize, usize, usize)> = Vec::new();
-    walk(part, stack, z, min, cell, n, m, tolerance, (0, 0, side), spread, &mut top, Some(&mut blocks), stop)?;
+    walk(part, stack, z, min, cell, n, m, tolerance, (0, 0, side), spread, open, &mut top, Some(&mut blocks), stop)?;
     let walked = solidcraft_cam_par::try_map(blocks.len(), |k| {
         let mut w = Walk::default();
         if let Some(&block) = blocks.get(k) {
-            walk(part, stack, z, min, cell, n, m, tolerance, block, 0, &mut w, None, Stop::quiet(flag))?;
+            walk(part, stack, z, min, cell, n, m, tolerance, block, 0, open, &mut w, None, Stop::quiet(flag))?;
         }
         Ok(w)
     })?;
@@ -262,6 +359,7 @@ fn walk(
     tolerance: f64,
     root: (usize, usize, usize),
     defer: usize,
+    open: Option<&Open>,
     out: &mut Walk,
     mut deferred: Option<&mut Vec<(usize, usize, usize)>>,
     stop: Stop,
@@ -270,7 +368,7 @@ fn walk(
     let pin = pin(stack);
     let mut widened_cache: HashMap<usize, Stack> = HashMap::new();
     while let Some((i, j, s)) = work.pop() {
-        if i >= n || j >= m {
+        if i >= n || j >= m || open.is_some_and(|open| !open.any([i, (i + s).min(n)], [j, (j + s).min(m)])) {
             continue;
         }
         if s <= defer
@@ -497,6 +595,7 @@ fn straighten(g: &Grid, lp: Vec<[i64; 2]>) -> Vec<[f64; 2]> {
 mod tests {
     use super::*;
     use crate::stack::Part;
+    use solidcraft_math::prelude::*;
 
     /// The outline is the one looking at every cell by itself gives, on a grid longer than 8192
     /// cells, in the same order, with cells alike for long stretches and single odd ones between.
@@ -538,6 +637,51 @@ mod tests {
     /// A block's solid inside is ruled out in large blocks of cells, not cell by cell (a deep bowl
     /// asked some 1.4 million questions at 12 heights, 119 thousand now), and the outline round it
     /// still stands off its walls by the tool's radius, inside the allowed set.
+    /// Heights known at the cells' corners change nothing about the outline and spare the questions
+    /// over ground that stands higher than the level.
+    #[test]
+    fn known_heights_give_the_same_outline_in_fewer_looks() {
+        // Hills 0 to 6 high.
+        let at = |i: usize, j: usize| {
+            let (x, y) = (0.5 * i as f64, 0.5 * j as f64);
+            [x, y, 3.0 + 1.5 * (0.7 * x).det_sin() + 1.5 * (0.9 * y).det_cos()]
+        };
+        let mut mesh = Vec::new();
+        for i in 0..80 {
+            for j in 0..80 {
+                mesh.push(([at(i, j), at(i + 1, j), at(i + 1, j + 1)], 0usize));
+                mesh.push(([at(i, j), at(i + 1, j + 1), at(i, j + 1)], 0));
+            }
+        }
+        let part = crate::facets::Facets::new(mesh, 0.001).unwrap();
+        let piece = |lift: f64, flat: f64, corner: f64, radius: f64, part: Part| Piece { lift, flat, corner, slope: 0.0, radius, part };
+        let v = vec![piece(0.0, 0.0, 0.5, 0.5, Part::Flutes), piece(3.0, 5.0, 0.0, 5.0, Part::Holder)];
+        let stack = Stack { pieces: v.clone(), groups: vec![v] };
+        let (min, max, cell) = ([-2.0, -2.0], [42.0, 42.0], 0.25);
+        let rows: Vec<Vec<f64>> = (0..=176)
+            .map(|i| {
+                let z = |j: i32| part.drop_at(&stack, min[0] + cell * f64::from(i), min[1] + cell * f64::from(j)).unwrap().z;
+                (0..=176).map(|j| z(j).unwrap_or(f64::NEG_INFINITY)).collect()
+            })
+            .collect();
+        let known = Heights { origin: min, cell, rows, within: 0.005 };
+        for z in [3.1, 3.6, 4.4, 5.2] {
+            let plain = level(&part, &stack, z, min, max, cell, 0.005, Stop::NEVER).unwrap();
+            let quicker = level_over(&part, &stack, z, min, max, cell, 0.005, &known, Stop::NEVER).unwrap();
+            assert!(!plain.loops.is_empty());
+            assert_eq!(quicker.loops, plain.loops, "at {z}");
+            assert!(quicker.drops < plain.drops, "{} looks, {} without at {z}", quicker.drops, plain.drops);
+        }
+        // Heights on other corners are of no use, and do no harm.
+        let off = Heights { origin: [-2.1, -2.0], ..known.clone() };
+        let plain = level(&part, &stack, 3.6, min, max, cell, 0.005, Stop::NEVER).unwrap();
+        assert_eq!(level_over(&part, &stack, 3.6, min, max, cell, 0.005, &off, Stop::NEVER).unwrap().loops, plain.loops);
+        // A guess is the lowest corner round a place, and none outside them.
+        assert_eq!(known.about([10.1, 10.1]), Some(known.rows[48][48].min(known.rows[49][48]).min(known.rows[48][49]).min(known.rows[49][49])));
+        assert_eq!(known.about([-2.1, 5.0]), None);
+        assert_eq!(known.about([42.1, 5.0]), None);
+    }
+
     #[test]
     fn solid_ground_is_ruled_out_in_large_blocks() {
         // A 40 x 40 block's top, 5 above the level, in small triangles, as a curved face gives.

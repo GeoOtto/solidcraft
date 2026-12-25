@@ -124,11 +124,27 @@ fn misses_move(pc: &Piece, lo: [f64; 2], hi: [f64; 2], top: f64, a: P3, b: P3, h
     misses_move(pc, lo, hi, top, a, m, halvings - 1) && misses_move(pc, lo, hi, top, m, b, halvings - 1)
 }
 
-/// A body's faces as facets, indexed by a grid in the toolpath frame's XY.
+/// A body's faces as facets, indexed by grids in the toolpath frame's XY.
 #[derive(Clone, Debug)]
 pub struct Facets {
     tris: Vec<Tri>,
     bound: f64,
+    /// Each facet is in one of these: the first holds the small ones, the next, in larger cells,
+    /// those that reach over many cells of the one before. In one grid a part with fine threads
+    /// and a flat top had that top in every cell under it, and a holder beside it was asked about
+    /// some 100 thousand of them each time (a 1/16 in ball's finish, 2026-12-25).
+    grids: Vec<Grid>,
+    bounds: Option<Box3>,
+}
+
+/// The most grids a part's facets are shared out over.
+const MAX_GRIDS: usize = 4;
+/// How many facets reaching over many cells are worth a grid of their own.
+const WORTH_A_GRID: usize = 64;
+
+/// Some of the facets by the cells they lie in.
+#[derive(Clone, Debug)]
+struct Grid {
     origin: [f64; 2],
     cell: f64,
     nx: usize,
@@ -148,7 +164,6 @@ pub struct Facets {
     long_run_extent: Vec<Extent>,
     /// The same of every triangle.
     all: Extent,
-    bounds: Option<Box3>,
 }
 
 fn sub(a: P3, b: P3) -> P3 {
@@ -498,6 +513,102 @@ struct Found {
     by: Part,
 }
 
+impl Grid {
+    /// The grid of `these` of `tris` over the area `(origin, width, height)`, and those of them left
+    /// for the next grid, when one `may_leave` some.
+    fn new(tris: &mut [Tri], these: &[u32], (origin, w, h): ([f64; 2], f64, f64), may_leave: bool) -> (Grid, Vec<u32>) {
+        // About one cell per triangle, never more than the cap.
+        let want = these.len().clamp(1, MAX_CELLS) as f64;
+        let cell = ((w * h / want).sqrt()).max(w.max(h) / 2048.0).max(1e-6);
+        let nx = ((w / cell).floor() as usize + 1).max(1);
+        let ny = ((h / cell).floor() as usize + 1).max(1);
+        let ix = |v: f64, o: f64, n: usize| (((v - o) / cell).floor().max(0.0) as usize).min(n - 1);
+        let span = |t: &Tri| (ix(t.lo[0], origin[0], nx), ix(t.hi[0], origin[0], nx), ix(t.lo[1], origin[1], ny), ix(t.hi[1], origin[1], ny));
+        let over_many = |t: &Tri| {
+            let (i0, i1, j0, j1) = span(t);
+            (i1 - i0).max(j1 - j0) >= BLOCK
+        };
+        let mut wide: Vec<u32> = if may_leave { these.iter().copied().filter(|&k| over_many(&tris[k as usize])).collect() } else { Vec::new() };
+        // A few stay, and so does what would only be the same grid again.
+        if wide.len() < WORTH_A_GRID || 2 * wide.len() > these.len() {
+            wide.clear();
+        }
+        let kept: Vec<u32> =
+            if wide.is_empty() { these.to_vec() } else { these.iter().copied().filter(|&k| !over_many(&tris[k as usize])).collect() };
+        for &k in &kept {
+            let t = &mut tris[k as usize];
+            t.first = [ix(t.lo[0], origin[0], nx) as u32, ix(t.lo[1], origin[1], ny) as u32];
+        }
+        let mut counts = vec![0u32; nx * ny + 1];
+        for t in kept.iter().map(|&k| &tris[k as usize]) {
+            let (i0, i1, j0, j1) = span(t);
+            for i in i0..=i1 {
+                for j in j0..=j1 {
+                    counts[i * ny + j + 1] += 1;
+                }
+            }
+        }
+        for k in 1..counts.len() {
+            counts[k] += counts[k - 1];
+        }
+        let starts = counts;
+        let mut fill = starts.clone();
+        let mut items = vec![0u32; starts.last().copied().unwrap_or(0) as usize];
+        let mut extent = vec![Extent::NONE; nx * ny];
+        let mut run_extent = vec![Extent::NONE; items.len().div_ceil(RUN)];
+        for (k, t) in kept.iter().map(|&k| (k, &tris[k as usize])) {
+            let (i0, i1, j0, j1) = span(t);
+            let own = if (i1 - i0).max(j1 - j0) >= BLOCK {
+                Extent { wide_top: t.zmax, ..Extent::NONE }
+            } else {
+                Extent { lo: t.lo, hi: t.hi, top: t.zmax, ..Extent::NONE }
+            };
+            for i in i0..=i1 {
+                for j in j0..=j1 {
+                    let c = i * ny + j;
+                    items[fill[c] as usize] = k;
+                    run_extent[fill[c] as usize / RUN].join(&own);
+                    fill[c] += 1;
+                    extent[c].join(&own);
+                }
+            }
+        }
+        let (bx, by, qy) = (nx.div_ceil(BLOCK), ny.div_ceil(BLOCK), ny.div_ceil(QUARTER));
+        let mut block_extent = vec![Extent::NONE; bx * by];
+        let mut quarter_extent = vec![Extent::NONE; nx.div_ceil(QUARTER) * qy];
+        for i in 0..nx {
+            for j in 0..ny {
+                let b = (i / BLOCK) * by + j / BLOCK;
+                block_extent[b].join(&extent[i * ny + j]);
+                quarter_extent[(i / QUARTER) * qy + j / QUARTER].join(&extent[i * ny + j]);
+            }
+        }
+        let mut long_run_extent = vec![Extent::NONE; run_extent.len().div_ceil(RUN)];
+        for (r, e) in run_extent.iter().enumerate() {
+            long_run_extent[r / RUN].join(e);
+        }
+        let mut all = Extent::NONE;
+        for e in &block_extent {
+            all.join(e);
+        }
+        let grid = Grid { origin, cell, nx, ny, starts, items, extent, block_extent, quarter_extent, run_extent, long_run_extent, all };
+        (grid, wide)
+    }
+
+    fn cells(&self, b: Box3, lo: [f64; 2], hi: [f64; 2]) -> Option<(usize, usize, usize, usize)> {
+        if hi[0] < b.min[0] || hi[1] < b.min[1] || lo[0] > b.max[0] || lo[1] > b.max[1] {
+            return None;
+        }
+        let ix = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
+        Some((
+            ix(lo[0], self.origin[0], self.nx),
+            ix(hi[0], self.origin[0], self.nx),
+            ix(lo[1], self.origin[1], self.ny),
+            ix(hi[1], self.origin[1], self.ny),
+        ))
+    }
+}
+
 impl Facets {
     /// The facets `triangles` (corners in the toolpath frame, mm, with each one's surface group),
     /// which stand no further than `bound` (mm, not negative) from the true faces: every point of
@@ -529,85 +640,14 @@ impl Facets {
             Some(b) => ([b.min[0], b.min[1]], b.max[0] - b.min[0], b.max[1] - b.min[1]),
             None => ([0.0, 0.0], 0.0, 0.0),
         };
-        // About one cell per triangle, never more than the cap.
-        let want = tris.len().clamp(1, MAX_CELLS) as f64;
-        let cell = ((w * h / want).sqrt()).max(w.max(h) / 2048.0).max(1e-6);
-        let nx = ((w / cell).floor() as usize + 1).max(1);
-        let ny = ((h / cell).floor() as usize + 1).max(1);
-        let ix = |v: f64, o: f64, n: usize| (((v - o) / cell).floor().max(0.0) as usize).min(n - 1);
-        for t in &mut tris {
-            t.first = [ix(t.lo[0], origin[0], nx) as u32, ix(t.lo[1], origin[1], ny) as u32];
+        let mut grids = Vec::new();
+        let mut left: Vec<u32> = (0..tris.len() as u32).collect();
+        while grids.is_empty() || !left.is_empty() {
+            let (grid, wide) = Grid::new(&mut tris, &left, (origin, w, h), grids.len() + 1 < MAX_GRIDS);
+            grids.push(grid);
+            left = wide;
         }
-        let mut counts = vec![0u32; nx * ny + 1];
-        let span = |t: &Tri| (ix(t.lo[0], origin[0], nx), ix(t.hi[0], origin[0], nx), ix(t.lo[1], origin[1], ny), ix(t.hi[1], origin[1], ny));
-        for t in &tris {
-            let (i0, i1, j0, j1) = span(t);
-            for i in i0..=i1 {
-                for j in j0..=j1 {
-                    counts[i * ny + j + 1] += 1;
-                }
-            }
-        }
-        for k in 1..counts.len() {
-            counts[k] += counts[k - 1];
-        }
-        let starts = counts;
-        let mut fill = starts.clone();
-        let mut items = vec![0u32; starts.last().copied().unwrap_or(0) as usize];
-        let mut extent = vec![Extent::NONE; nx * ny];
-        let mut run_extent = vec![Extent::NONE; items.len().div_ceil(RUN)];
-        for (k, t) in tris.iter().enumerate() {
-            let (i0, i1, j0, j1) = span(t);
-            let own = if (i1 - i0).max(j1 - j0) >= BLOCK {
-                Extent { wide_top: t.zmax, ..Extent::NONE }
-            } else {
-                Extent { lo: t.lo, hi: t.hi, top: t.zmax, ..Extent::NONE }
-            };
-            for i in i0..=i1 {
-                for j in j0..=j1 {
-                    let c = i * ny + j;
-                    items[fill[c] as usize] = k as u32;
-                    run_extent[fill[c] as usize / RUN].join(&own);
-                    fill[c] += 1;
-                    extent[c].join(&own);
-                }
-            }
-        }
-        let (bx, by, qy) = (nx.div_ceil(BLOCK), ny.div_ceil(BLOCK), ny.div_ceil(QUARTER));
-        let mut block_extent = vec![Extent::NONE; bx * by];
-        let mut quarter_extent = vec![Extent::NONE; nx.div_ceil(QUARTER) * qy];
-        for i in 0..nx {
-            for j in 0..ny {
-                let b = (i / BLOCK) * by + j / BLOCK;
-                block_extent[b].join(&extent[i * ny + j]);
-                quarter_extent[(i / QUARTER) * qy + j / QUARTER].join(&extent[i * ny + j]);
-            }
-        }
-        let mut long_run_extent = vec![Extent::NONE; run_extent.len().div_ceil(RUN)];
-        for (r, e) in run_extent.iter().enumerate() {
-            long_run_extent[r / RUN].join(e);
-        }
-        let mut all = Extent::NONE;
-        for e in &block_extent {
-            all.join(e);
-        }
-        Ok(Facets {
-            tris,
-            bound,
-            origin,
-            cell,
-            nx,
-            ny,
-            starts,
-            items,
-            extent,
-            block_extent,
-            quarter_extent,
-            run_extent,
-            long_run_extent,
-            all,
-            bounds,
-        })
+        Ok(Facets { tris, bound, grids, bounds })
     }
 
     /// The cells of a level's grid (`n × m` of side `cell` from `origin`, cell `(i, j)` at
@@ -637,34 +677,25 @@ impl Facets {
         self.bounds.map(|b| Box3 { min: [b.min[0] - e, b.min[1] - e, b.min[2] - e], max: [b.max[0] + e, b.max[1] + e, b.max[2] + e] })
     }
 
-    fn cells(&self, lo: [f64; 2], hi: [f64; 2]) -> Option<(usize, usize, usize, usize)> {
-        let b = self.bounds?;
-        if hi[0] < b.min[0] || hi[1] < b.min[1] || lo[0] > b.max[0] || lo[1] > b.max[1] {
-            return None;
-        }
-        let ix = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n - 1);
-        Some((
-            ix(lo[0], self.origin[0], self.nx),
-            ix(hi[0], self.origin[0], self.nx),
-            ix(lo[1], self.origin[1], self.ny),
-            ix(hi[1], self.origin[1], self.ny),
-        ))
-    }
-
     /// Every triangle whose box meets `lo..hi`, each once, in the index's order; `f` answers
     /// false to stop (and so does this). A cell or a block of cells whose triangles' box and
     /// highest point `skip` turns down is passed over whole: a tool piece high above the part (a
     /// holder) then costs a few looks, however wide it is, and so does a face of very many small
     /// triangles that falls away from the tool faster than the tool's own shape.
     fn scan(&self, lo: [f64; 2], hi: [f64; 2], skip: impl Fn(&Extent) -> bool, mut f: impl FnMut(&Tri) -> bool) -> bool {
-        let Some((i0, i1, j0, j1)) = self.cells(lo, hi) else { return true };
-        let (by, qy) = (self.ny.div_ceil(BLOCK), self.ny.div_ceil(QUARTER));
-        if skip(&self.all) {
+        self.grids.iter().all(|grid| self.scan_grid(grid, lo, hi, &skip, &mut f))
+    }
+
+    /// [`Self::scan`] of one of the grids.
+    fn scan_grid(&self, grid: &Grid, lo: [f64; 2], hi: [f64; 2], skip: &impl Fn(&Extent) -> bool, f: &mut impl FnMut(&Tri) -> bool) -> bool {
+        let Some((i0, i1, j0, j1)) = self.bounds.and_then(|b| grid.cells(b, lo, hi)) else { return true };
+        let (by, qy) = (grid.ny.div_ceil(BLOCK), grid.ny.div_ceil(QUARTER));
+        if skip(&grid.all) {
             return true;
         }
         for bi in i0 / BLOCK..=i1 / BLOCK {
             for bj in j0 / BLOCK..=j1 / BLOCK {
-                if skip(&self.block_extent[bi * by + bj]) {
+                if skip(&grid.block_extent[bi * by + bj]) {
                     continue;
                 }
                 // The block's quarters worth going into: asked once each, and the cells still
@@ -672,32 +703,32 @@ impl Facets {
                 let mut worth = [[false; 2]; 2];
                 for (qi, row) in worth.iter_mut().enumerate() {
                     for (qj, w) in row.iter_mut().enumerate() {
-                        *w = self.quarter_extent.get((2 * bi + qi) * qy + 2 * bj + qj).is_some_and(|e| 2 * bj + qj < qy && !skip(e));
+                        *w = grid.quarter_extent.get((2 * bi + qi) * qy + 2 * bj + qj).is_some_and(|e| 2 * bj + qj < qy && !skip(e));
                     }
                 }
                 for i in i0.max(bi * BLOCK)..=i1.min(bi * BLOCK + BLOCK - 1) {
                     for j in j0.max(bj * BLOCK)..=j1.min(bj * BLOCK + BLOCK - 1) {
-                        let c = i * self.ny + j;
-                        if !worth[(i % BLOCK) / QUARTER][(j % BLOCK) / QUARTER] || skip(&self.extent[c]) {
+                        let c = i * grid.ny + j;
+                        if !worth[(i % BLOCK) / QUARTER][(j % BLOCK) / QUARTER] || skip(&grid.extent[c]) {
                             continue;
                         }
-                        let (mut at, end) = (self.starts[c] as usize, self.starts[c + 1] as usize);
+                        let (mut at, end) = (grid.starts[c] as usize, grid.starts[c + 1] as usize);
                         // Few enough are asked one by one.
                         let runs = end - at > 2 * RUN;
                         let mut asked = usize::MAX;
                         while at < end {
                             if runs && at / RUN != asked {
                                 asked = at / RUN;
-                                if (at.is_multiple_of(RUN * RUN) || at == self.starts[c] as usize) && skip(&self.long_run_extent[asked / RUN]) {
+                                if (at.is_multiple_of(RUN * RUN) || at == grid.starts[c] as usize) && skip(&grid.long_run_extent[asked / RUN]) {
                                     at = (asked / RUN + 1) * RUN * RUN;
                                     continue;
                                 }
-                                if skip(&self.run_extent[asked]) {
+                                if skip(&grid.run_extent[asked]) {
                                     at = (asked + 1) * RUN;
                                     continue;
                                 }
                             }
-                            let t = &self.tris[self.items[at] as usize];
+                            let t = &self.tris[grid.items[at] as usize];
                             at += 1;
                             // A triangle in several cells is taken in the first of them asked
                             // about (a cell passed over is no higher than its triangles).
@@ -727,10 +758,14 @@ impl Facets {
         let groups = stack.groups.len() + 1;
         let mut at = [x, y];
         for _ in 0..FIRST_LOOKS {
-            let Some((i, _, j, _)) = self.cells(at, at) else { break };
+            let Some(b) = self.bounds else { break };
             let mut up: Option<(f64, [f64; 2])> = None;
-            let c = i * self.ny + j;
-            for &k in self.items[self.starts[c] as usize..self.starts[c + 1] as usize].iter().take(FIRST_LOOK_FACETS) {
+            let under = self.grids.iter().filter_map(|grid| {
+                let (i, _, j, _) = grid.cells(b, at, at)?;
+                let c = i * grid.ny + j;
+                Some(grid.items[grid.starts[c] as usize..grid.starts[c + 1] as usize].iter().take(FIRST_LOOK_FACETS))
+            });
+            for &k in under.flatten() {
                 let t = &self.tris[k as usize];
                 let group = if (t.group as usize) < groups { t.group as usize } else { 0 };
                 let Some(raw) = stack.group(group).first() else { continue };
@@ -1163,6 +1198,68 @@ mod tests {
         best
     }
 
+    /// Fine threads beside a flat top made of long thin triangles (a 1/16 in ball's finish that
+    /// took minutes, 2026-12-25): the long ones get larger cells of their own, so no facet
+    /// is listed under very many cells, and every answer is the one all the facets give.
+    #[test]
+    fn long_facets_over_small_ones_are_not_listed_in_every_cell() {
+        let mut mesh: Vec<([P3; 3], usize)> = Vec::new();
+        // Small bumps, 40 by 40.
+        let at = |i: usize, j: usize| [0.25 * i as f64, 0.25 * j as f64, 0.2 * ((i * 7 + j * 3) % 5) as f64];
+        for i in 0..160 {
+            for j in 0..160 {
+                mesh.push(([at(i, j), at(i + 1, j), at(i + 1, j + 1)], 0));
+                mesh.push(([at(i, j), at(i + 1, j + 1), at(i, j + 1)], 0));
+            }
+        }
+        let small = mesh.len();
+        // A flat top 12 over them beside the bumps, in slivers right across it.
+        let edge = |x: f64, k: usize| [x, 0.02 * k as f64, 12.0];
+        for k in 0..2000 {
+            mesh.push(([edge(40.0, k), edge(80.0, k), edge(80.0, k + 1)], 0));
+            mesh.push(([edge(40.0, k), edge(80.0, k + 1), edge(40.0, k + 1)], 0));
+        }
+        let facets = Facets::new(mesh, 0.00125).unwrap();
+        assert!(facets.grids.len() > 1);
+        let listed: usize = facets.grids.iter().map(|g| g.items.len()).sum();
+        let mut tris = facets.tris.clone();
+        let every: Vec<u32> = (0..tris.len() as u32).collect();
+        let first = &facets.grids[0];
+        let (w, h) = (first.nx as f64 * first.cell, first.ny as f64 * first.cell);
+        let (one, left) = Grid::new(&mut tris, &every, (first.origin, w, h), false);
+        assert!(left.is_empty());
+        assert!(2 * listed < one.items.len(), "listed {listed} times, {} in one grid", one.items.len());
+        // Every facet is in one of the grids only, the small ones in the first.
+        let mut held = vec![0; facets.len()];
+        for grid in &facets.grids {
+            let mut its = grid.items.clone();
+            its.sort_unstable();
+            its.dedup();
+            its.iter().for_each(|&k| held[k as usize] += 1);
+        }
+        assert!(held.iter().all(|&n| n == 1));
+        assert!(facets.grids[0].items.iter().all(|&k| (k as usize) < small));
+        // A 1/16 ball under a shank and a holder that hangs over the top's edge.
+        let piece = |lift: f64, flat: f64, corner: f64, radius: f64, part: Part| Piece { lift, flat, corner, slope: 0.0, radius, part };
+        let v = vec![piece(0.0, 0.0, 0.8, 0.8, Part::Flutes), piece(5.0, 1.6, 0.0, 1.6, Part::Shank), piece(9.0, 12.0, 0.0, 12.0, Part::Holder)];
+        let stack = Stack { pieces: v.clone(), groups: vec![v] };
+        let mut by_holder = 0;
+        for k in 0..40 {
+            let p = [22.0 + 0.61 * k as f64, 3.0 + 0.83 * k as f64];
+            let want = of_every_facet(&facets, &stack, p[0], p[1], [0.0; 3]).unwrap();
+            let got = facets.touching(&stack, p[0], p[1]).unwrap().drop;
+            assert_eq!(got.z.map(f64::to_bits), Some(want.0.to_bits()), "height at {p:?}");
+            by_holder += usize::from(got.by == Part::Holder);
+            for near in [want.0 - 3.0, want.0, want.0 + 0.7] {
+                assert_eq!(facets.drop_near_at(&stack, p[0], p[1], near, 0.02).unwrap().z, got.z, "looked for from {near}");
+            }
+            for off in [-0.01, 0.01] {
+                assert_eq!(facets.fits_at(&stack, p[0], p[1], want.0 + off).unwrap() == Fit::Proved, off > 0.0);
+            }
+        }
+        assert!(by_holder > 5, "the holder was held {by_holder} times");
+    }
+
     /// A small countersink in a big plate puts hundreds of long thin triangles in one cell of the
     /// index. What is passed over there (runs of a cell's list, triangles whose plane the tool
     /// clears) changes no height and no move, along the cone just off it, on it and in it.
@@ -1181,7 +1278,7 @@ mod tests {
             }
         }
         let facets = Facets::new(mesh, 0.00125).unwrap();
-        let most = facets.starts.windows(2).map(|w| w[1] - w[0]).max().unwrap() as usize;
+        let most = facets.grids[0].starts.windows(2).map(|w| w[1] - w[0]).max().unwrap() as usize;
         assert!(most > 4 * RUN, "the fullest cell holds {most}");
         let v = vec![Piece { lift: 0.0, flat: 0.0, corner: 3.0, slope: 0.0, radius: 3.0, part: Part::Flutes }];
         let stack = Stack { pieces: v.clone(), groups: vec![v] };
