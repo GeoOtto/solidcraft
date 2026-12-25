@@ -34,8 +34,8 @@ pub mod zero;
 
 pub use edit::{Boundary, BoundarySeg, EditKind, Keep, Lead, LinkKind, PassRef, SkipReason, ToolpathEdit};
 pub use fixture::{
-    DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawSet, ModelRef, Mount,
-    Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon,
+    DovetailRule, FixtureAvoid, FixtureConfig, FixtureDef, FixtureKind, FixtureLibrary, FixturePart, FixtureUse, Frame, JawGrip, JawSet, ModelRef,
+    Mount, Opening, Parallels, PartRole, QuarterTurn, Seat, SetupFinding, Slide, StockAxis, Tenon, holding_use,
 };
 pub use machine::{
     Axis, AxisKind, BodyMount, BodyRole, BodyShape, Machine, MachineBody, MachineTiming, Primitive, RapidMode, RotaryLimits, TABLE_TOP_MAX, TableTop,
@@ -46,10 +46,10 @@ pub use nc::{NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSe
 pub use nc_time::{NcTime, NcTimeParts, NcTimeSection, NotTimed, NotTimedKind};
 pub use operation::{
     Boundary3d, Compensation, CutDirection, DEFAULT_CHAMFER_CUSP, DEFAULT_DRILL_FEED_HEIGHT, DrillCycle, EdgeProfile, Engrave, EngraveContent,
-    FeedField, FeedFrom, FeedsSource, FilledFeed, HeavyBite, HeightFrom, HeightLevels, HeightRef, HeightRefs, HoleChamfer, ImportCompare,
-    ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_EDGE_BAND, MAX_TABS, MOST_FREE_FEED, MultiAxisStrategy,
-    Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole, TabPlacement, Tabs, ThreadDirection, ThreadFeed,
-    ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width, worked_out_free_feed,
+    FACE_ARC_OF_DIAMETER, FACE_RUN_OUT_OF_DIAMETER, FaceEnds, FeedField, FeedFrom, FeedsSource, FilledFeed, HeavyBite, HeightFrom, HeightLevels,
+    HeightRef, HeightRefs, HoleChamfer, ImportCompare, ImportInAir, ImportedFrom, Leads, LockedCheckKey, LockedModel, LockedToolpath, MAX_EDGE_BAND,
+    MAX_TABS, MOST_FREE_FEED, MultiAxisStrategy, Operation, OperationKind, Passes, ResolvedHeights, Side, Strategy, SurfaceGroup, SurfaceRole,
+    TabPlacement, Tabs, ThreadDirection, ThreadFeed, ThreadHand, TraceChamfer, UnresolvedHeight, chamfer_whole_width, worked_out_free_feed,
 };
 pub use post::{ControlSmoothing, ParkAtEnd, PostOptions, Units};
 pub use pre_op::{PRE_OP_ANGLE_TOL, PRE_OP_LENGTH_TOL, pre_op_findings};
@@ -57,7 +57,10 @@ pub use probe::{
     AngleSettings, AngleUse, DEFAULT_ANGLE_TOLERANCE, DEFAULT_CORRECTION_LIMIT, DEFAULT_SIZE_TOLERANCE, Probe, ProbeAxis, ProbeCycle, ProbeKind,
     ProbeLeftOut, ProbePrint, ProbeUpdate, angle_probe_not_first,
 };
-pub use setup::{OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, SawCut, Setup, Stock, StockRule, Wcs, WorkOffset};
+pub use setup::{
+    FixtureLink, OFFSET_PLACE_MAX, OffsetFrom, OffsetPlace, PostLeftOut, Run, RunOn, RunOrder, SawCut, Setup, Stock, StockRule, Visit, Wcs,
+    WorkOffset, post_slot, run_visits,
+};
 pub use tool::{Holder, HolderSegment, Preset, Tool, ToolDrift, ToolKind, ToolLibrary, ToolSource};
 pub use toolpath::{
     CompSide, CompSpan, Coolant, Finding, FindingKind, LeftOutChar, Move, MoveKind, MoveRole, ShownMove, Toolpath, check_control_profile,

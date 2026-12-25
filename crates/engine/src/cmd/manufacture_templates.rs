@@ -61,7 +61,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_template")
         .contract(&FROM)
         .output(output_schema_for::<SetupFromTemplate>)
-        .params("folder; template: id; setup?: cam.setup.create parameters that win over the template's → setup: id, findings: [text] (what the template named that was left out)"),
+        .params("folder; template: id; setup?: cam.setup.create parameters that win over the template's → setup: id, findings: [text] (what the template named that was left out), offset_changed?: text (the work offset followed the fixture holding the stock)"),
     CommandSpec::new("cam.setup.save_template", "Save as Template", crate::checked!("cam.setup.save_template", save))
         .icon("cam_template")
         .contract(&SAVE)
@@ -86,6 +86,10 @@ pub struct TemplateFixture {
     pub config: FixtureConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Frame>,
+    /// The work offset this fixture's parts run in (`FixtureUse::offset`): a VF-2SS template
+    /// with three vises keeps G54, G55 and G56, one per vise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<WorkOffset>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -232,6 +236,7 @@ fn list(_s: &mut Session, p: &Value) -> Result<Value> {
 fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Value, Vec<String>, Left) {
     let mut findings = Vec::new();
     let mut missing = Vec::new();
+    let mut twice = Vec::new();
     let mut params = Map::new();
     let machine = match &t.machine {
         Some(m) if super::manufacture_machines::known(s, m) => Some(m.clone()),
@@ -267,13 +272,32 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             continue;
         };
         if let Some(on) = &w.config.on
-            && !uses.iter().any(|u| u.def.id == on.fixture)
+            && !uses.iter().any(|u| u.use_id() == on.fixture)
         {
             findings.push(format!("fixture {:?} stands on {:?}, which is not there: the setup is made without it", w.fixture, on.fixture));
             missing.push(w.fixture.clone());
             continue;
         }
-        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at });
+        let known_as = if w.id.is_empty() { w.fixture.as_str() } else { w.id.as_str() };
+        if uses.iter().any(|u| u.use_id() == known_as) {
+            findings.push(format!("fixture {known_as:?} is in the template twice: the setup is made with the first"));
+            twice.push(known_as.to_string());
+            continue;
+        }
+        // An offset that does not exist, or one an earlier fixture already runs in, is left off
+        // this fixture (said), so the setup is still made.
+        let offset = match w.offset {
+            Some(o) if !o.is_valid() => {
+                findings.push(format!("fixture {known_as:?} names a work offset that does not exist: it is left without one"));
+                None
+            }
+            Some(o) if uses.iter().any(|u| u.offset == Some(o)) => {
+                findings.push(format!("fixture {known_as:?} has the same work offset as another fixture: it is left without one"));
+                None
+            }
+            o => o,
+        };
+        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at, offset });
     }
     if !uses.is_empty() {
         params.insert("workholding".into(), json!(uses));
@@ -305,13 +329,14 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
         "workholding": uses,
         "zero_from": zero_from,
     });
-    (params, preview, findings, Left { fixtures: missing, zero: zero_gone })
+    (params, preview, findings, Left { fixtures: missing, twice, zero: zero_gone })
 }
 
-/// What a template named that the setup is made without: fixtures the library lacks, by id, and
-/// why its zero on the fixtures' named places could not be set.
+/// What a template named that the setup is made without: fixtures the library lacks (or that
+/// stand on one it lacks), by id, use ids it names a second time, and why its zero on the fixtures' named places could not be set.
 struct Left {
     fixtures: Vec<String>,
+    twice: Vec<String>,
     zero: Option<String>,
 }
 
@@ -449,14 +474,20 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
         && let Some(setup) = super::manufacture::manufacture(s).setups.iter_mut().find(|x| x.id == id)
     {
         let zero = left.zero.map(|why| SetupFinding::ZeroNotFromTemplate { why });
-        for f in left.fixtures.into_iter().map(|fixture| SetupFinding::FixtureMissing { fixture }).chain(zero) {
+        let missing = left.fixtures.into_iter().map(|fixture| SetupFinding::FixtureMissing { fixture });
+        let twice = left.twice.into_iter().map(|fixture| SetupFinding::FixtureTwiceInTemplate { fixture });
+        for f in missing.chain(twice).chain(zero) {
             if !setup.findings.contains(&f) {
                 setup.findings.push(f);
             }
         }
         setup.clear_settled_findings();
     }
-    Ok(json!({ "setup": made["setup"], "findings": findings }))
+    let mut reply = json!({ "setup": made["setup"], "findings": findings });
+    if let Some(said) = made.get("offset_changed") {
+        reply["offset_changed"] = said.clone();
+    }
+    Ok(reply)
 }
 
 /// The template a setup's choices make.
@@ -480,7 +511,14 @@ fn template_of(setup: &solidcraft_doc::manufacture::model::Setup, id: String, na
         workholding: setup
             .workholding
             .iter()
-            .map(|u| TemplateFixture { fixture: u.def.id.clone(), id: u.id.clone(), config: u.config.clone(), at: u.at, extra: Map::new() })
+            .map(|u| TemplateFixture {
+                fixture: u.def.id.clone(),
+                id: u.id.clone(),
+                config: u.config.clone(),
+                at: u.at,
+                offset: u.offset,
+                extra: Map::new(),
+            })
             .collect(),
         zero_from: match &setup.zero_from {
             Some(picks) if picks.iter().all(|p| matches!(p, ZeroPick::Datum { .. })) => picks.clone(),

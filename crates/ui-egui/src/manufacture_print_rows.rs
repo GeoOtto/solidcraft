@@ -38,8 +38,7 @@ use crate::{SolveApp, ui_kit};
 
 #[path = "manufacture_print_list.rs"]
 mod list;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use list::tag_colour;
+pub(crate) use list::{state_colour, tag_colour};
 
 /// The ribbon command this file answers.
 pub const PRINT_ROWS: &str = "print.rows";
@@ -370,9 +369,24 @@ pub(crate) fn keep_print_pdf(app: &SolveApp, plane: u64, path: String) {
 }
 
 /// The (plane, balloon) under the pointer in the list or on the print beside it.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn row_under_pointer(app: &SolveApp) -> Option<(u64, u64)> {
     CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.row.or(k.linked)))
+}
+
+/// Whether the list waits for a face of the model: a note to move, or a size to measure.
+pub(crate) fn pointing(app: &SolveApp) -> bool {
+    CARD.with(|c| c.borrow().as_ref().is_some_and(|k| k.document == app.session.document_id && (k.pointing.is_some() || k.measuring.is_some())))
+}
+
+/// The (plane, balloon) whose line is open in the list.
+pub(crate) fn row_open(app: &SolveApp) -> Option<(u64, u64)> {
+    CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.open))
+}
+
+/// The place picked of a callout with several: its callout and sub-number.
+pub(crate) fn place_open(app: &SolveApp) -> Option<((u64, u64), u32)> {
+    let place = CARD.with(|c| c.borrow().as_ref().filter(|k| k.document == app.session.document_id).and_then(|k| k.place));
+    place.and_then(|(row, sub)| Some((row, u32::try_from(sub).ok()?)))
 }
 
 /// Reads a print in the unit a person picked.
@@ -752,7 +766,15 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
         card.measuring = None;
         card.row = None;
     }
-    // The print beside the list, its tags linked both ways with the rows.
+    // The callouts on the part, linked both ways with the rows, then the print beside the list.
+    let mut linked = crate::manufacture_print_dims::hovered().map(|(row, _)| row);
+    if let Some((row, sub)) = crate::manufacture_print_dims::clicked() {
+        card.print = Some(row.0);
+        card.scroll_to = Some(row);
+        // One place's tag lights that place; the callout itself, all of them.
+        card.place = sub.map(|sub| (row, u64::from(sub)));
+        ctx.request_repaint();
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let prints = card.reply.as_ref().ok().and_then(|r| r["prints"].as_array().cloned()).unwrap_or_default();
@@ -764,20 +786,12 @@ fn tick(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
             card.print = Some(plane);
             card.scroll_to = from_print.clicked;
         }
-        let mut linked = from_print.hovered.or(from_print.clicked);
-        // The print laid over the part, linked the same way.
-        if let Some((row, clicked)) = crate::manufacture_print_on_part::hovered() {
-            linked = linked.or(Some(row));
-            if clicked {
-                card.print = Some(row.0);
-                card.scroll_to = Some(row);
-            }
-        }
-        if linked != card.linked {
-            ctx.request_repaint();
-        }
-        card.linked = linked;
+        linked = from_print.hovered.or(from_print.clicked).or(linked);
     }
+    if linked != card.linked {
+        ctx.request_repaint();
+    }
+    card.linked = linked;
     if !card.hovered.is_empty() {
         ctx.request_repaint();
     }

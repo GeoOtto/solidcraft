@@ -75,6 +75,25 @@ pub enum Implicit {
 }
 
 impl Implicit {
+    /// A cone's apex, its unit axis from the apex into the cone and its half angle (radians).
+    /// `None` for a cylinder (`tan_angle = 0`) and for every other kind.
+    #[must_use]
+    pub fn cone_from_apex(&self) -> Option<(Vec3, Vec3, f64)> {
+        match *self {
+            Self::Cone {
+                origin,
+                axis,
+                radius,
+                tan_angle,
+            } if tan_angle != 0.0 => Some((
+                origin - axis * (radius / tan_angle),
+                axis * tan_angle.signum(),
+                det::atan(tan_angle.abs()),
+            )),
+            _ => None,
+        }
+    }
+
     /// How far `x` is from this surface: the whole surface, not a bounded patch of it
     /// (`offset_faces::on_target`).
     #[must_use]

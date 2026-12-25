@@ -15,7 +15,7 @@ fn held_in_a_vise(name: &str) -> (Session, std::path::PathBuf) {
     let mut s = Session::default();
     s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
     s.execute("cam.setup.create", &json!({})).unwrap();
-    let held = FixtureUse { id: String::new(), def: vise("0"), config: plain(), at: None };
+    let held = FixtureUse { id: String::new(), def: vise("0"), config: plain(), at: None, offset: None };
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding = vec![held];
     s.cam_fixture_folder = Some(dir.to_string_lossy().into_owned());
     (s, dir)
@@ -225,9 +225,30 @@ fn a_file_that_cannot_be_read_has_a_stamp_of_its_own() {
     let dir = std::env::temp_dir().join(format!("solidcraft-fixture-files-stamp-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("folder.step")).unwrap();
     std::fs::write(dir.join("vise.step"), b"one").unwrap();
-    let read = Stamps::read(&dir, ["vise.step", "gone.step", "folder.step"]);
+    let model = |path: &str, holds: &[u8]| ModelRef { path: path.into(), sha256: sha256_hex(holds) };
+    let models = [model("vise.step", b"one"), model("gone.step", b"none"), model("folder.step", b"none")];
+    let read = Stamps::read(&dir, &models);
     assert_eq!(read.model("gone.step"), MISSING);
     assert_eq!(read.model("folder.step"), UNREADABLE, "a folder is there and can't be read as a file");
     assert!(![MISSING, UNREADABLE].contains(&read.model("vise.step")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A model moved in the library is known by the file a search found (what the checks then keep
+/// clear of), so a toolpath made while it was missing is out of date.
+#[test]
+fn a_model_moved_in_the_library_is_known_by_where_it_was_found() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-fixture-files-moved-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("moved")).unwrap();
+    std::fs::write(dir.join("moved/vise.step"), b"the moved vise").unwrap();
+    let model = ModelRef { path: "vise.step".into(), sha256: sha256_hex(b"the moved vise") };
+    let read = || Stamps::read(&dir, std::slice::from_ref(&model)).model("vise.step").to_string();
+    // With no library to read (the folder is away) nothing is looked for.
+    assert_eq!(read(), MISSING);
+    assert!(!super::super::manufacture_fixture_design::seeking(&dir, &model));
+    std::fs::write(dir.join(solidcraft_cam_fixture::LIBRARY_FILE), b"{}").unwrap();
+    assert_eq!(read(), MISSING, "the search is running");
+    super::super::manufacture_fixture_design::wait_for_searches();
+    assert!(read().contains("moved"), "{}", read());
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -307,7 +307,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let mut hits: Vec<(bool, super::manufacture_part_check::PartHit)> = check.hits.into_iter().map(|h| (on_rapid(&h), h)).collect();
     hits.sort_by(|(ra, a), (rb, b)| rb.cmp(ra).then(b.depth.total_cmp(&a.depth)));
     let total = hits.len();
-    // Past the most listed, still each operation's worst of each kind, so none goes unsaid: a
+    // Past the most listed, still each operation's worst of each kind in each vise, so none goes unsaid: a
     // fixture hit or a gouge never behind fifty deeper hits of the holder.
     let kind_of = |k: &cam_sim::EventKind| match k {
         cam_sim::EventKind::Gouge => 0u8,
@@ -318,7 +318,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let issues: Vec<SimulationIssue> = hits
         .iter()
         .enumerate()
-        .filter(|(k, (rapid, h))| said.insert((h.operation.as_str(), *rapid, kind_of(&h.kind))) || *k < MAX_PART_HITS)
+        .filter(|(k, (rapid, h))| said.insert((h.operation.as_str(), h.run.as_deref(), *rapid, kind_of(&h.kind))) || *k < MAX_PART_HITS)
         .map(|(_, (rapid, h))| {
             let design = [h.at.x, h.at.y, h.at.z];
             let event = cam_sim::SimEvent {
@@ -329,7 +329,20 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 within_erosion: false,
                 in_cut_skin: false,
             };
-            let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
+            // In a setup cut in several vises, the run it happens in ("Face 1 in vise-2 (G55)"),
+            // and another run's stock said as such, never as the part.
+            let name = match &h.run {
+                Some(run) => format!("{} {run}", name_of(&h.operation)),
+                None => name_of(&h.operation),
+            };
+            let mut issue = issue_on(&h.operation, &name, &event, *rapid, units);
+            if let Some(met) = &h.met {
+                let said = issue.message.replace("hits the part", &format!("hits {met}"));
+                issue.message = match said.strip_prefix(RAPID).and_then(|l| l.strip_prefix("into the part")) {
+                    Some(rest) => format!("{RAPID}into {met}{rest}"),
+                    None => said,
+                };
+            }
             issue.design_at = design.iter().all(|v| v.is_finite()).then_some(design);
             issue
         })
@@ -353,6 +366,14 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     }
     if check.cancelled {
         unchecked.push("the part check was stopped before every toolpath was checked".into());
+    }
+    // Several vises: the height the moves between them were checked at, said (Verify Vera).
+    if let Some(h) = check.link_height {
+        let offset = check.link_offset.as_deref().unwrap_or("G54");
+        warnings.push(format!(
+            "the moves between vises were checked going over at {} on the work Z ({offset}), just over every vise, stock and pass; the program goes higher, to machine Z home (G53 Z0.)",
+            length_words(h, display_units(s))
+        ));
     }
     // A plain note: nothing was left unchecked that could have gone wrong (George, 2026-12-10).
     for op in &check.made_against_part {
@@ -527,7 +548,7 @@ fn build_sheet_with(
 ) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let mut setup_extras = sheet::SetupExtras { program_time, ..Default::default() };
+    let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup) };
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
         setup_extras.picture = p.setup.clone();
@@ -554,6 +575,28 @@ fn build_sheet_with(
         extras: &extras,
         tool_pictures: &tool_pictures,
     })
+}
+
+/// The setup's workholding as the sheet shows it: each fixture with the jaws it takes, and what
+/// placing it found (jaws picked or missing, a shallow grip, an opening that does not hold). Nothing when it can't be placed here (a body stock needs its
+/// box; the setup's own findings and the part check say the rest).
+fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
+    let Ok(placed) = solidcraft_cam_fixture::place_setup(setup, None) else { return sheet::SetupExtras::default() };
+    let workholding = setup
+        .workholding
+        .iter()
+        .zip(&placed.fixtures)
+        .map(|(u, f)| sheet::SheetFixture {
+            id: f.id.clone(),
+            name: u.def.name.clone(),
+            jaws: f.jaw_set.clone(),
+            offset: u.offset.and_then(sheet::work_offset_code),
+            // Only a link the library would keep (George, proshop-project #26: every fixture links
+            // to its ProShop record page).
+            proshop: u.def.proshop.clone().filter(|l| solidcraft_cam_fixture::edit::proshop_link_is_valid(l)),
+        })
+        .collect();
+    sheet::SetupExtras { workholding, placement_findings: placed.findings, ..sheet::SetupExtras::default() }
 }
 
 /// The simulation report from the setup's sheet numbers and the stock check.
@@ -637,10 +680,12 @@ fn manual_note(tp: &Toolpath) -> Option<&'static str> {
 }
 
 fn the_setup(cmd: &str, s: &Session, id: &str) -> Result<Setup> {
-    // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings.
+    // With what its pre-op link says (`Setup::made_by`), for the sheet and the red warnings, and
+    // the vises it also runs on checked against the workholding as it is now (Verify Vera, #616):
+    // one edited since, say turned, is left out of the runs and named.
     let m = &s.doc.manufacture;
     let setup = m.setup(id).ok_or_else(|| bad(cmd, format!("no setup {id:?}")))?;
-    let mut setup = setup.with_pre_op_findings(&m.setups);
+    let mut setup = solidcraft_doc::manufacture::setup_for_readers(&m.setups, setup);
     setup.findings.extend(super::manufacture_stock_follow::stock_finding(s, &setup));
     Ok(setup)
 }
@@ -784,10 +829,14 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 
 /// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
+/// With them, what placing the workholding finds (jaws wanted but missing, a typed opening that
+/// does not hold the stock). Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
+/// stock is a plain sheet line, never red on every post.
 pub(crate) fn setup_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
     let units = units.into();
     let mut out: Vec<String> = Vec::new();
-    for f in &setup.findings {
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None).map(|p| p.findings).unwrap_or_default();
+    for f in setup.findings.iter().chain(&placed).filter(|f| f.is_red()) {
         let line = sheet::setup_finding(f, units).text;
         if !line.is_empty() && !out.contains(&line) {
             out.push(line);
@@ -1214,6 +1263,8 @@ fn post_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock_hits = worst_first(stock.holding().cloned().collect());
     unchecked.extend(stock.unchecked);
     unchecked.extend(on_machine.unchecked);
+    // A vise's typed offset place that disagrees with where it stands (several parts per run).
+    unchecked.extend(super::manufacture_machine_check::places_off_spacing(s, &setup, units));
     unchecked.extend(finding_holds(&setup, &shared, units));
     unchecked.extend(setup_lines(&setup, units));
     // The zero asked again now: a kept toolpath says nothing about a part, stock or fixture

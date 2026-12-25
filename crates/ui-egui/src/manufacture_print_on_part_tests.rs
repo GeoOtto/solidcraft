@@ -30,7 +30,7 @@ fn pdf(content: &str) -> Vec<u8> {
 
 /// The app with a 3.000 x 2.000 x .750 plate and its print read: the top and front views at 1:1,
 /// a size beside each.
-fn plate_with_print(name: &str) -> (Harness, u64, std::path::PathBuf) {
+pub(crate) fn plate_with_print(name: &str) -> (Harness, u64, std::path::PathBuf) {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 76.2, "width": 50.8, "height": 19.05})).unwrap();
@@ -47,12 +47,12 @@ fn plate_with_print(name: &str) -> (Harness, u64, std::path::PathBuf) {
 }
 
 /// One test lays a print at a time: the views found ahead are kept in one place for the program.
-fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static LAYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LAYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn settle(h: &mut Harness) {
+pub(crate) fn settle(h: &mut Harness) {
     for _ in 0..600 {
         h.frames(1);
         if LAYING.with(|l| l.borrow().is_none()) {
@@ -95,37 +95,6 @@ fn the_button_lays_the_views_and_the_slider_moves_them_before_it_lets_go() {
     assert!(laid(&h.app, plane).is_empty());
     let _ = std::fs::remove_dir_all(folder);
     manufacture_print_rows::close(&mut h.app);
-}
-
-#[test]
-fn a_callout_on_the_part_and_its_row_point_at_each_other() {
-    let _one = one_at_a_time();
-    let (mut h, plane, folder) = plate_with_print("link");
-    manufacture_print_rows::start(&mut h.app, manufacture_print_rows::PRINT_ROWS);
-    h.frames(2);
-    ask(Ask::Lay { plane });
-    settle(&mut h);
-    h.frames(2);
-    let rows: Vec<(u64, u64)> = ROWS_AT.with(|r| r.borrow().as_ref().map(|k| k.at.iter().map(|(p, n, _)| (*p, *n)).collect())).unwrap_or_default();
-    assert_eq!(rows.len(), 2, "both sizes lie on a view: {rows:?}");
-    // The callout under the pointer lights its row.
-    HOVERED.with(|v| *v.borrow_mut() = Some((rows[0], true)));
-    assert_eq!(hovered(), Some((rows[0], true)));
-    assert_eq!(hovered(), Some((rows[0], false)), "a click is told once");
-    // The panel shut, nothing is linked and nothing is worked out.
-    manufacture_print_rows::close(&mut h.app);
-    h.frames(1);
-    assert!(ROWS_AT.with(|r| r.borrow().is_none()) && hovered().is_none());
-    let _ = std::fs::remove_dir_all(folder);
-}
-
-#[test]
-fn a_box_faces_us_only_as_its_reader_sees_it() {
-    let q = [[10.0, 40.0], [50.0, 40.0], [50.0, 20.0], [10.0, 20.0]].map(|[x, y]| egui::pos2(x, y));
-    assert!(toward_us(&q) && holds(&q, egui::pos2(30.0, 30.0)) && !holds(&q, egui::pos2(60.0, 30.0)));
-    let mut behind = q;
-    behind.reverse();
-    assert!(!toward_us(&behind));
 }
 
 #[test]
