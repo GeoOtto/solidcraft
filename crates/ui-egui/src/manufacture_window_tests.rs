@@ -1250,3 +1250,153 @@ fn proshops_size_reaches_the_forms_boxes() {
     follow_stock_sizes(&h.app, &mut f);
     assert_eq!(f.stock.size, [inch(8.0), inch(5.625), inch(0.75)]);
 }
+
+/// A part with two faces to mill, their toolpaths not made yet.
+fn two_listed_faces() -> Harness {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.frames(2);
+    let setup = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tool = json!({"id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null, "presets": []});
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    for bottom in [20.5, 20.0] {
+        add_face(&mut h, &setup, bottom);
+    }
+    h
+}
+
+/// A Face down to `bottom` on [`two_faces`]' part, its tool the setup's only one.
+fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
+    let passes = json!({"top": 21.0, "bottom": bottom, "stepdown": 0.5, "stepover": 7.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    h.app
+        .run(
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "em10", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+                "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )
+        .unwrap();
+}
+
+/// Simulate and Post stand above the part of the panel that scrolls: a program longer than the
+/// screen, a refusal's words and all that a check found never push them out of sight (George's
+/// laptop, 2026-12-23).
+#[test]
+fn simulate_and_post_stay_in_sight_above_a_long_list() {
+    let mut h = two_listed_faces();
+    let at = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        crate::scenario::handle_at("cam:simulate").expect("Simulate is drawn")
+    };
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.live_on = false;
+    }
+    h.frames(2);
+    let still = at(&mut h);
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    for _ in 0..40 {
+        add_face(&mut h, &setup, 20.0);
+    }
+    let window = h.app.manufacture.as_mut().unwrap();
+    window.error = Some("it broke".into());
+    window.live_on = false;
+    let hit = |n: usize| json!({"kind": "gouge", "message": format!("Face, move {n}: the tool cuts into the part"), "at": [1.0, 2.0, 3.0]});
+    let hits: Vec<Value> = (1..=200).map(hit).collect();
+    h.app.manufacture_actions.last = Some(crate::manufacture_actions::posted(&setup, &json!({"program": "a.nc", "sheet": "a", "part_hits": hits})));
+    h.frames(2);
+    assert_eq!(at(&mut h), still);
+    let last = h.app.session.doc.manufacture.setups[0].operations.last().unwrap().id.clone();
+    let row = crate::scenario::handle_at(&format!("cam:{last}")).unwrap();
+    assert!(row.y > still.y, "the toolpaths are under it");
+}
+
+/// What a check finds in a toolpath is counted in its own row, so the rows under it stay put when
+/// the check ends; a click on the count opens the list.
+#[test]
+fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
+    use crate::manufacture_actions as actions;
+    use crate::manufacture_warnings::{Of, opened};
+    let mut h = two_listed_faces();
+    let setup = h.app.session.doc.manufacture.setups[0].clone();
+    let (first, second) = (setup.operations[0].id.clone(), setup.operations[1].id.clone());
+    h.app.manufacture.as_mut().unwrap().live_on = false;
+    h.app.manufacture_actions.check.off = true;
+    h.app.run("cam.operation.generate", json!({"setup": setup.id})).unwrap();
+    h.frames(2);
+    let place = |h: &mut Harness| {
+        crate::scenario::clear_handles();
+        h.frames(1);
+        [format!("cam:problems:{first}"), format!("cam:{first}"), format!("cam:{second}")].map(|id| crate::scenario::handle_at(&id))
+    };
+    let before = place(&mut h);
+    assert_eq!(before[0], None, "nothing found yet");
+    let done = actions::Checked {
+        setup: setup.id.clone(),
+        revision: (h.app.session.uid, h.app.session.doc_revision()),
+        toolpaths: h.app.manufacture_actions.check.now.clone(),
+        outcome: actions::simulated(&setup.id, &json!({"issues": [], "checked": true, "alerts": ["Face 1, move 3: the tool cuts into the part"]})),
+        problems: vec![(first.clone(), 1)],
+        marks: Vec::new(),
+        marked_on: 0,
+        every: h.app.manufacture_actions.check.every,
+    };
+    h.app.manufacture_actions.check.done = Some(done);
+    let [count, row, under] = place(&mut h);
+    let pos = count.expect("the count is drawn");
+    assert!((pos.y - row.unwrap().y).abs() < 1.0, "in the toolpath's own row");
+    assert_eq!(under, before[2], "nothing under it moved");
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.frame_with(vec![egui::Event::PointerMoved(pos)]);
+    h.frame_with(vec![button(true)]);
+    h.frame_with(vec![button(false)]);
+    assert_eq!(opened(&h.ctx), Some(Of::Output(setup.id.clone())));
+    assert_eq!(crate::manufacture_actions::found_lines(&h.app, &setup.id).len(), 1);
+}
+
+/// Problems are red and warnings yellow, each only when there are some, and a long name gives way
+/// to them instead of running under them.
+#[test]
+fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave() {
+    use crate::manufacture_warnings::Counts;
+    let marks = |found, red, other| Marks { found, own: Counts { red, other } };
+    let drawn = |m: &Marks| {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 200.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let room = m.room(ui);
+            // One word: a cut falls between two words where it can, which hides a few points.
+            let row = tree_row(ui, "op", "cam_setup", "Roughingtheoutsideoftheplatealltheway", false, false, 0.0, room);
+            m.show(ui, row.rect, "op");
+        });
+        out.textures_delta.clear();
+        let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) => {
+                let at = t.visual_bounding_rect();
+                Some((at.left(), at.right(), t.galley.job.text.clone(), t.fallback_color))
+            }
+            _ => None,
+        };
+        let mut texts: Vec<(f32, f32, String, egui::Color32)> = out.shapes.iter().filter_map(text).collect();
+        texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        texts
+    };
+    let t = solidcraft_theme::Tokens::get();
+    let some = drawn(&marks(0, 1, 8));
+    assert_eq!(some.iter().skip(1).map(|x| (x.2.as_str(), x.3)).collect::<Vec<_>>(), [("8", t.warning), ("1", t.error)], "{some:?}");
+    let most = drawn(&marks(200, 0, 200));
+    assert_eq!(most.iter().skip(1).map(|x| x.2.as_str()).collect::<Vec<_>>(), ["99+", "99+"], "{most:?}");
+    for texts in [&some, &most] {
+        assert!(texts.windows(2).all(|w| w[0].1 <= w[1].0), "none runs under the next: {texts:?}");
+    }
+    let clear = drawn(&marks(0, 0, 0));
+    assert!(clear.len() == 1 && clear[0].1 > some[0].1 && some[0].1 > most[0].1, "{clear:?} {some:?} {most:?}");
+}
