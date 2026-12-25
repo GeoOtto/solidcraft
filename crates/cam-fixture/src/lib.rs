@@ -16,6 +16,7 @@ pub mod answers;
 pub mod built;
 pub mod edit;
 pub mod holding;
+pub mod left_on;
 pub mod number;
 pub mod place;
 pub mod reversed;
@@ -415,7 +416,7 @@ pub fn check_fixture(def: &FixtureDef) -> Result<(), String> {
         if let Some(r) = &c.reversed {
             check_reversed(r)?;
         }
-        if let solidcraft_cam_model::Opening::Value { mm } = c.opening {
+        if let Some(mm) = c.opening.typed() {
             length("opening", mm)?;
             if mm < 0.0 && !def.slide.is_some_and(|s| s.centering) {
                 return Err("`opening` below 0 (jaws flipped past closed) is only for a centering vise".into());

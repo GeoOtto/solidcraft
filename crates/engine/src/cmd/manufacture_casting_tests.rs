@@ -429,6 +429,54 @@ fn a_bore_closes_with_the_hole_that_opens_into_it() {
     assert!(done["notes"][0].as_str().unwrap().starts_with("a 6.000 mm hole that opens into it was closed with it"), "{done}");
 }
 
+/// A blind hole drilled from inside the bore is part of the bore's hollow and closes with it at
+/// the first try: that is said too, and so are two sizes, each once.
+#[test]
+fn a_blind_cross_hole_that_goes_with_its_bore_is_named() {
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    let at = |x: f64, y: f64, z: f64| [x * IN, y * IN, z * IN];
+    run(&mut s, "solid.box", json!({"length": "6 in", "width": "4 in", "height": "2 in", "corner": [0, 0, 0], "body_name": "Part"}));
+    let mut drill = |radius: &str, height: &str, base: [f64; 3], axis: [i32; 3]| {
+        run(&mut s, "solid.cylinder", json!({"radius": radius, "height": height, "base": base, "axis": axis, "operation": "cut", "targets": ["Part"]}));
+    };
+    drill("0.5 in", "3 in", at(3.0, 2.0, -0.5), [0, 0, 1]);
+    drill("0.125 in", "1.5 in", at(3.0, 2.0, 1.0), [1, 0, 0]);
+    drill("0.125 in", "1.5 in", at(3.0, 2.0, 1.0), [-1, 0, 0]);
+    drill("0.1 in", "1 in", at(3.0, 2.0, 0.5), [0, 1, 0]);
+    let copy = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part"]}))["bodies"][0].as_str().unwrap().to_string();
+    let bore = face(&s, &copy, round(0.5));
+    let done = run(&mut s, "cam.stock.fill_holes", json!({"faces": [bore]}));
+    close(volume(&s, &copy), 48.0);
+    assert_eq!(done["notes"], json!(["what opens into it was closed with it, holes of 0.250 in, 0.200 in: look it over"]), "{done}");
+}
+
+/// A clevis: the hole clicked is the one in the near ear, and the one in line with it through the
+/// far ear is another hole, named when it is gone too.
+#[test]
+fn a_hole_in_line_with_the_one_clicked_is_named() {
+    let mut s = Session::default();
+    run(&mut s, "document.units", json!({"units": "in"}));
+    run(&mut s, "solid.box", json!({"length": "3 in", "width": "3 in", "height": "3 in", "corner": [0, 0, 0], "body_name": "Part"}));
+    let gap = json!({"length": "1 in", "width": "4 in", "height": "3 in", "corner": [IN, -0.5 * IN, IN], "operation": "cut", "targets": ["Part"]});
+    run(&mut s, "solid.box", gap);
+    let base = [-0.5 * IN, 1.5 * IN, 2.0 * IN];
+    run(&mut s, "solid.cylinder", json!({"radius": "0.25 in", "height": "4 in", "base": base, "axis": [1, 0, 0], "operation": "cut", "targets": ["Part"]}));
+    let copy = run(&mut s, "cam.stock.copy_part", json!({"bodies": ["Part"]}))["bodies"][0].as_str().unwrap().to_string();
+    let st = s.model.state();
+    let b = st.body(&copy).unwrap();
+    let ears: Vec<super::Gone> = (0..b.body.face_count()).filter_map(|f| super::hole_wall(&st, b, f).map(|(o, a, r)| super::hole(&st, b, (f, o, a, r)))).collect();
+    assert_eq!(ears.len(), 2);
+    let mut both = super::workbench(&s, Some(&copy), "test").unwrap();
+    let faces = ears.iter().flat_map(|g| &g.faces).filter_map(|f| super::face_of(&st, b, *f));
+    let faces: Vec<[f64; 3]> = faces.map(|p| [p.point.x, p.point.y, p.point.z]).collect();
+    run(&mut both, "face.delete", json!({"faces": faces, "body": copy}));
+    let map = super::FeatureMap::of(&b.body);
+    let lost = super::gone_along(&st, b, &both, &ears[..1], Some(&map));
+    assert!(lost.len() == 1 && (lost[0] - 0.5 * IN).abs() < 1e-6, "{lost:?}");
+    assert_eq!(super::gone_along(&st, b, &both, &ears, Some(&map)), Vec::<f64>::new(), "both clicked");
+}
+
 /// A pocket with many small pockets in its floor is one feature; a casting's ribs, whose rounds link
 /// more faces up than any feature has, are its own shape.
 #[test]

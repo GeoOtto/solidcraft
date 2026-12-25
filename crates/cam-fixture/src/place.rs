@@ -19,7 +19,7 @@
 //! the middle line between them.
 
 use solidcraft_cam_model::{
-    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, Opening, PartRole, QuarterTurn, Seat,
+    DovetailRule, FixtureDef, FixtureKind, FixtureUse, Frame, JawGrip, JawPoint, JawSet, JointMiss, ModelRef, PartRole, QuarterTurn, Seat,
     SetupFinding, SoftJawNote, Stock, StockAxis, StockJoint, Tenon,
 };
 use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
@@ -308,9 +308,9 @@ pub fn place(workholding: &[FixtureUse], stock: &Stock, stock_box: Option<StockB
         let (Some(_), true, Some(fixture)) = (seat_of(u)?, u.at.is_some() || u.idle, placed[i]) else { continue };
         if let Some(sl) = u.def.slide {
             check_slide(u, &sl)?;
-            let used = match u.config.opening {
-                Opening::ToStock => sl.model_opening,
-                Opening::Value { mm } => typed_opening(u.use_id(), &sl, mm)?,
+            let used = match u.config.opening.typed() {
+                None => sl.model_opening,
+                Some(mm) => typed_opening(u.use_id(), &sl, mm)?,
             };
             let (mv, fx) = jaw_moves(&sl, used, &fixture)?;
             moving[i] = Some(mv);
@@ -580,7 +580,7 @@ fn by_stock(
         Some(line) => {
             let (held, miss) = held_across(line, (lo, hi), centering, solid);
             // A typed opening on a body says where self-centering jaws close, on what is there.
-            let typed = centering && !solid && matches!(u.config.opening, Opening::Value { .. });
+            let typed = centering && !solid && u.config.opening.typed().is_some();
             findings.extend(miss.filter(|_| !typed).map(|miss| SetupFinding::JointMisses { fixture: id.to_string(), miss }));
             held
         }
@@ -686,14 +686,14 @@ fn by_stock(
         None => (None, None, None),
         Some(sl) => {
             check_slide(u, &sl)?;
-            let needed = match u.config.opening {
-                Opening::ToStock => hi - lo - 2.0 * inset,
-                Opening::Value { mm } => typed_opening(id, &sl, mm)?,
+            let needed = match u.config.opening.typed() {
+                None => hi - lo - 2.0 * inset,
+                Some(mm) => typed_opening(id, &sl, mm)?,
             };
             // A typed opening must hold the stock: never narrower (the jaws inside it), never
             // wider by more than the clamp margin (nothing grips it). Below 0 the jaws are flipped
             // past closed: their grip is the programmer's, so nothing is said.
-            if let Opening::Value { mm } = u.config.opening
+            if let Some(mm) = u.config.opening.typed()
                 && mm >= 0.0
             {
                 let width = hi - lo - 2.0 * inset;

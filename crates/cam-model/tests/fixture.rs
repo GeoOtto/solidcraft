@@ -164,7 +164,8 @@ fn a_setup_finding_of_an_unknown_kind_is_kept_as_other() {
     let f: SetupFinding = serde_json::from_str(r#"{"kind":"clamp_too_loose","fixture":"v","torque":3.0}"#).unwrap();
     assert_eq!(f, SetupFinding::Other);
     let g = SetupFinding::GripTooShallow { fixture: "vise-6".into(), grip: 2.0, min: 3.0 };
-    assert!(!g.is_red(), "a guide from the library, not a limit");
+    let red = |grip: f64| SetupFinding::GripTooShallow { fixture: "vise-6".into(), grip: grip * 25.4, min: 3.0 }.is_red();
+    assert!(!red(0.0964) && !red(0.040) && red(0.039), "the library's guide is no limit, .040 is");
     assert_eq!(serde_json::from_str::<SetupFinding>(&serde_json::to_string(&g).unwrap()).unwrap(), g);
 }
 
@@ -843,4 +844,26 @@ fn a_nickname_comes_first_and_is_left_out_where_there_is_none() {
     assert_eq!(back, def);
     def.nickname = Some("  ".into());
     assert_eq!(def.called(), "6 in vise");
+}
+
+/// Closed on the part is read by an older build as closed on the stock.
+#[test]
+fn an_opening_on_the_part_is_saved_so_that_an_older_build_opens_it() {
+    let json = |o: Opening| serde_json::to_string(&o).unwrap();
+    assert_eq!(json(Opening::ToStock), r#"{"kind":"to_stock"}"#);
+    assert_eq!(json(Opening::ToPart), r#"{"kind":"to_stock","on_part":true}"#);
+    assert_eq!(json(Opening::Value { mm: 25.4 }), r#"{"kind":"value","mm":25.4}"#);
+    assert_eq!(json(Opening::ValueOnPart { mm: 25.4 }), r#"{"kind":"value","mm":25.4,"on_part":true}"#);
+    for o in [Opening::ToStock, Opening::ToPart, Opening::Value { mm: -3.0 }, Opening::ValueOnPart { mm: 1.0 }] {
+        assert_eq!(serde_json::from_str::<Opening>(&json(o)).unwrap(), o);
+    }
+    // As the builds before it read an opening: the key is passed over, not refused.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Before {
+        ToStock,
+        Value { mm: f64 },
+    }
+    assert_eq!(serde_json::from_str::<Before>(&json(Opening::ToPart)).unwrap(), Before::ToStock);
+    assert_eq!(serde_json::from_str::<Before>(&json(Opening::ValueOnPart { mm: 25.4 })).unwrap(), Before::Value { mm: 25.4 });
 }

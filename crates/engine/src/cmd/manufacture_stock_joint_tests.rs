@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{DatumKind, FixtureConfig, FixtureDatum, FixtureDef, FixtureUse, Frame, JawPoint, JointMiss, StockJoint};
+use solidcraft_doc::manufacture::model::{DatumKind, FixtureConfig, FixtureDatum, FixtureDef, FixtureUse, Frame, JawPoint, JointMiss, Opening, StockJoint};
 
 use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
 use super::super::manufacture_zero::{ZeroCheck, check_setup};
@@ -82,6 +82,14 @@ fn a_click_takes_the_corner_the_hole_or_the_spot_it_is_on() {
     let down = |x: f64, y: f64| click(&later, [x, y, 100.0], [x, y, 0.0]);
     assert!(matches!(down(20.0, 15.0).unwrap().unwrap().to, ZeroPick::Part { .. }));
     assert_eq!(down(5.0, 40.0).unwrap_err(), NO_FACES_LEFT);
+    // From the side the top is edge-on, so a click on its edge runs just over it: the edge takes
+    // the vise where it was clicked, and its corner when that is what is under the click.
+    let side = |x: f64, z: f64| click(&later, [x, -100.0, z], [x, 0.0, z]);
+    let t = side(22.0, -4.5).unwrap().unwrap();
+    assert!(matches!(&t.to, ZeroPick::Part { geometry: ZeroGeometry::OnFace { .. }, .. }) && same(t.at, [22.0, 10.0, -5.0]), "{t:?}");
+    let t = side(10.3, -4.7).unwrap().unwrap();
+    assert!(matches!(&t.to, ZeroPick::Part { geometry: ZeroGeometry::Point { .. }, .. }) && same(t.at, [10.0, 10.0, -5.0]), "{t:?}");
+    assert_eq!(side(22.0, -3.0).unwrap_err(), NO_FACES_LEFT);
 }
 
 #[test]
@@ -431,4 +439,114 @@ fn clearance_goes_over_a_joined_vise_where_the_part_took_it() {
     let block = s.doc.features[0].id;
     run(&mut s, "timeline.edit", json!({"feature": block, "set": {"height": 24}}));
     assert!((top(&s) - before - 4.0).abs() < 1e-6, "{} then {}", before, top(&s));
+}
+
+#[test]
+fn a_vise_on_what_an_earlier_setup_left_closes_on_the_part() {
+    let dir = folder();
+    let hash = write_vise(dir.path());
+    let boxed = |opening: Value| {
+        let mut s = job();
+        let first = setup(&s).id.clone();
+        let mut config = serde_json::to_value(plain()).unwrap();
+        config["opening"] = opening;
+        let u = json!({"def": vise(&hash), "config": config});
+        run(&mut s, "cam.setup.create", json!({"stock": {"kind": "from_setup", "setup": first}, "workholding": [u]}));
+        let later = &s.doc.manufacture.setups[1];
+        super::super::manufacture_toolpath::fixture_stock_box(&s, later).unwrap()
+    };
+    let wide = |(min, max): StockBox| (max[0] - min[0], max[1] - min[1]);
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6;
+    assert!(near(wide(boxed(json!({"kind": "to_stock"}))), (60.0, 50.0)));
+    assert!(near(wide(boxed(json!({"kind": "to_stock", "on_part": true}))), (40.0, 30.0)));
+    // So is one typed round the part; one saved before that stays on the bar.
+    assert!(near(wide(boxed(json!({"kind": "value", "mm": 30.0, "on_part": true}))), (40.0, 30.0)));
+    assert!(near(wide(boxed(json!({"kind": "value", "mm": 30.0}))), (60.0, 50.0)));
+}
+
+/// A flipped plate in a vise closed on the part: nothing is said once the first side's toolpaths
+/// cut the sides the jaws hold and what is now the bottom to size; stock they leave on either is.
+#[test]
+fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
+    use super::super::manufacture_toolpath::tests::{add_op, end_mill};
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    let mut s = job();
+    let mut tool = end_mill("T1");
+    tool["flute_length"] = json!(30.0);
+    (tool["shoulder_length"], tool["body_length"]) = (json!(32.0), json!(45.0));
+    run(&mut s, "cam.tools.add", json!({"tools": [tool]}));
+    let first = setup(&s).id.clone();
+    let edges: Vec<String> = {
+        let st = s.world_state().unwrap();
+        let b = st.body("Part").unwrap();
+        let names = solidcraft_doc::naming::edge_names(b);
+        let bottom = b.body.edge_faces_and_points().into_iter().enumerate().filter(|(_, (_, p))| p.len() == 2 && p.iter().all(|p| (p.z + 25.0).abs() < 1e-9));
+        bottom.map(|(i, _)| super::super::manufacture_toolpath::format_geometry_ref("Part", &names[i])).collect()
+    };
+    assert_eq!(edges.len(), 4);
+    let passes = |top: f64, bottom: f64, walls: f64, floors: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": 30.0, "stepover": 4.0, "radial_stock_to_leave": walls, "axial_stock_to_leave": floors,
+               "clearance_height": 15.0, "retract_height": 5.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    let sides = |leave: f64| json!({"kind": "three_axis", "strategy": "contour2d", "edges": edges, "side": "outside", "passes": passes(0.0, -25.0, leave, 0.0)});
+    let top = |leave: f64| json!({"kind": "three_axis", "strategy": "face", "passes": passes(0.0, -5.0, 0.0, leave)});
+    let face = add_op(&mut s, &first, top(0.0));
+    let round = add_op(&mut s, &first, sides(0.0));
+
+    let mut later = setup(&s).clone();
+    later.id = "flipped".into();
+    later.operations.clear();
+    later.stock = Stock::FromSetup { setup: first, cuts: vec![] };
+    (later.wcs.origin, later.wcs.z_axis) = ([10.0, 10.0, -25.0], [0.0, 0.0, -1.0]);
+    let config = FixtureConfig { opening: Opening::ToPart, grip: Some(5.0), ..plain() };
+    later.workholding = vec![FixtureUse { id: String::new(), def, config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
+    // (on the bottom, how much) of each line, and the lines as Post and the sheet say them.
+    let said = |s: &Session, later: &Setup| {
+        let now = crate::cmd::manufacture_stock_holding::with_heights(s, later.clone());
+        let found: Vec<(bool, Option<f64>)> = now
+            .findings
+            .iter()
+            .filter_map(|f| if let SetupFinding::StockLeftWhereHeld { on_bed, by, .. } = f { Some((*on_bed, by.map(|by| (by * 1e3).round() / 1e3))) } else { None })
+            .collect();
+        assert!(now.findings.iter().filter(|f| matches!(f, SetupFinding::StockLeftWhereHeld { .. })).all(|f| !f.is_red()));
+        let stock_box = crate::cmd::manufacture_toolpath::fixture_stock_box(s, &now);
+        let placed = solidcraft_cam_fixture::place(&now.workholding, &now.stock, stock_box).unwrap().findings;
+        let line = |f: &SetupFinding| {
+            use solidcraft_cam_sheet::{DisplayUnits, by_name, setup_finding};
+            setup_finding(&by_name(f, &now.workholding), DisplayUnits::Inches).text
+        };
+        (found, now.findings.iter().chain(&placed).map(line).collect::<Vec<String>>())
+    };
+    let generate = |s: &mut Session, op: &str| run(s, "cam.operation.generate", json!({"operation": op}));
+
+    // No toolpath made yet: which sides are not cut is said without an amount.
+    assert_eq!(said(&s, &later).0, [(false, None), (true, None)]);
+    generate(&mut s, &face);
+    assert_eq!(said(&s, &later).0, [(false, None)]);
+    generate(&mut s, &round);
+    let (found, lines) = said(&s, &later);
+    assert!(found.is_empty(), "{lines:?}");
+
+    // .030 left on the sides, then on the bottom.
+    run(&mut s, "cam.operation.update", json!({"operation": round, "kind": sides(0.762)}));
+    // Out of date: as if it were not there.
+    assert_eq!(said(&s, &later).0, [(false, None)]);
+    generate(&mut s, &round);
+    let (found, lines) = said(&s, &later);
+    assert_eq!(found, [(false, Some(0.762))]);
+    assert!(lines.iter().any(|l| l.contains("finished sides, but the last setup leaves 0.0300\" on them")), "{lines:?}");
+    run(&mut s, "cam.operation.update", json!({"operation": round, "kind": sides(0.0)}));
+    run(&mut s, "cam.operation.update", json!({"operation": face, "kind": top(0.762)}));
+    generate(&mut s, &round);
+    generate(&mut s, &face);
+    assert_eq!(said(&s, &later).0, [(true, Some(0.762))]);
+
+    // Closed on the stock, as a setup saved before this is, it is not placed on the part.
+    later.workholding[0].config.opening = Opening::ToStock;
+    assert!(said(&s, &later).0.is_empty());
+    // Opened to a typed width between the part and the bar: loose by the difference.
+    later.workholding[0].config.opening = Opening::ValueOnPart { mm: 31.27 };
+    let (_, lines) = said(&s, &later);
+    assert!(lines.iter().any(|l| l.contains("so it is loose by 0.0500\"")), "{lines:?}");
 }

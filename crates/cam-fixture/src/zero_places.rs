@@ -4,7 +4,6 @@
 //! ([`VisePlace::id`]) where it would name one of the library's own datums.
 
 use solidcraft_cam_model::{FixtureDef, FixtureUse};
-use solidcraft_math::Vec3Geom;
 
 use crate::place::{Placement, rigid, seat_now};
 
@@ -108,5 +107,5 @@ pub fn at(workholding: &[FixtureUse], placement: &Placement, use_id: &str, place
             (now.shift - opens * back, now.y)
         }
     };
-    (point.is_finite() && normal.is_finite()).then(|| PlaneAt { point: [point.x, point.y, point.z], normal: [normal.x, normal.y, normal.z] })
+    (point.is_finite() && normal.is_finite()).then_some(PlaneAt { point: [point.x, point.y, point.z], normal: [normal.x, normal.y, normal.z] })
 }
