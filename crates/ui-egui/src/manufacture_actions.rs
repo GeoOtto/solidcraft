@@ -9,7 +9,8 @@
 //! counted under each operation in the tree. An edit while it runs stops it; the next quiet moment
 //! starts it again. It waits until every operation's toolpath is made, so it never makes one beside
 //! Generate, and what it found in an operation holds only while that operation's toolpath is the
-//! one it checked.
+//! one it checked. Each setup keeps its own last check, by what that check read of the design
+//! ([`crate::manufacture_check_reads`]), so work on a later setup leaves it standing.
 //!
 //! Post files into the job's sheet folder (`cam.job`: the part's `G-Code` folder, each setup in its
 //! `OP<n>` folder) when the design was opened for a job; otherwise it asks where to save the
@@ -28,6 +29,7 @@ use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_output::OutputStep;
 use solidcraft_engine::cmd::manufacture_toolpath::DisplayPath;
 
+use crate::manufacture_check_reads::Reads;
 use crate::manufacture_playback_view::PlayMark;
 use crate::manufacture_stopping::{Ends, Work};
 use crate::{SolveApp, tr, ui_kit};
@@ -74,13 +76,20 @@ pub(crate) struct Check {
     /// A person asked for that one (Simulate, Check now): it goes on with the switch off, and
     /// beside a toolpath being made.
     pub(crate) asked: bool,
-    /// The last check that ended.
+    /// The last check that ended, of the setup shown when it is of one.
     pub(crate) done: Option<Checked>,
+    /// The last check of each other setup: it holds while what it read is as it was, whichever
+    /// setup is shown (George, 2026-12-25: saving OP60 took the green off all of OP50).
+    pub(crate) others: Vec<Checked>,
+    /// Since when what each setup's check reads has been as it is.
+    pub(crate) reads: Reads,
     /// The design and its toolpaths last seen (revision, a fingerprint of the toolpaths), and the
     /// frame time they were first seen at.
     pub(crate) seen: Option<((Revision, u64), f64)>,
     /// The shown setup's current toolpaths, as of this frame.
     pub(crate) now: Toolpaths,
+    /// The other setups' current toolpaths, as of this frame.
+    pub(crate) rest: Vec<(String, Toolpaths)>,
     /// Every operation of the shown setup that is not suppressed has a current toolpath.
     pub(crate) all_made: bool,
     /// Preferences' "check every operation", as of this frame.
@@ -88,6 +97,58 @@ pub(crate) struct Check {
     /// The next check waits for memory, and when (frame time) that was last looked at: on a
     /// computer low on it the check would take what the window and the toolpaths need.
     pub(crate) waits: Option<f64>,
+}
+
+impl Check {
+    /// The current toolpath of `operation`, of whichever setup, as of this frame.
+    fn path_now(&self, operation: &str) -> Option<&Paths> {
+        path_of(&self.now, operation).or_else(|| self.rest.iter().find_map(|(_, list)| path_of(list, operation)))
+    }
+
+    /// The current toolpaths of `setup`, as of this frame.
+    fn now_of(&self, setup: &str) -> &Toolpaths {
+        self.rest.iter().find(|(id, _)| id == setup).map_or(&self.now, |(_, list)| list)
+    }
+
+    /// The last check of `setup`.
+    fn last_of(&self, setup: &str) -> Option<&Checked> {
+        self.all_done().find(|d| d.setup == setup)
+    }
+
+    /// The last check of each setup.
+    fn all_done(&self) -> impl Iterator<Item = &Checked> {
+        self.done.iter().chain(&self.others)
+    }
+
+    /// Whether `operation`'s toolpath is still the one `done` checked.
+    fn holds_for(&self, done: &Checked, operation: &str) -> bool {
+        matches!((path_of(&done.toolpaths, operation), self.path_now(operation)), (Some(x), Some(y)) if Arc::ptr_eq(x, y))
+    }
+
+    /// Makes `done` the last check of its setup, keeping another setup's beside it.
+    fn put(&mut self, done: Checked) {
+        self.others.retain(|d| d.setup != done.setup);
+        if let Some(before) = self.done.replace(done)
+            && self.done.as_ref().is_some_and(|d| d.setup != before.setup)
+        {
+            self.others.push(before);
+        }
+    }
+
+    /// Takes out `setup`'s check as the one shown, its marks to be handed in again: the playback
+    /// may hold another setup's.
+    fn show(&mut self, setup: &str) {
+        if self.done.as_ref().is_some_and(|d| d.setup == setup) {
+            return;
+        }
+        if let Some(i) = self.others.iter().position(|d| d.setup == setup) {
+            let mut done = self.others.swap_remove(i);
+            if done.finished {
+                done.marked_on = fingerprint(&self.now).wrapping_add(1);
+            }
+            self.put(done);
+        }
+    }
 }
 
 /// How often, s, a check waiting for memory looks again.
@@ -107,7 +168,7 @@ pub(crate) struct Started {
 #[derive(Clone, Debug)]
 pub(crate) struct Checked {
     pub(crate) setup: String,
-    /// The design it checked.
+    /// The design it checked, by what it reads of it ([`revision`]).
     pub(crate) revision: Revision,
     /// The toolpaths it checked: what it found in an operation holds only while that operation's
     /// toolpath is still this one (Verify Vera: a toolpath can change with no edit to the design,
@@ -384,7 +445,9 @@ pub(crate) fn hits_of(issues: Option<&Value>) -> Vec<Hit> {
         .filter(|i| {
             matches!(
                 i.get("kind").and_then(Value::as_str),
-                Some("gouge" | "part_collision" | "fixture" | "rapid_into_stock" | "holder_hits_stock" | "spindle_hits_stock")
+                Some(
+                    "gouge" | "part_collision" | "fixture" | "drills_into_fixture" | "rapid_into_stock" | "holder_hits_stock" | "spindle_hits_stock"
+                )
             )
         })
         .map(|i| {
@@ -658,7 +721,7 @@ pub(crate) fn marks_of(v: &Value) -> Vec<PlayMark> {
             let kind = i.get("kind").and_then(Value::as_str);
             let may = i.get("may_touch").and_then(Value::as_bool).unwrap_or(false);
             // The holder or a rapid sure to go into the stock is as red here as in the list.
-            let red = matches!(kind, Some("gouge" | "part_collision" | "fixture"))
+            let red = matches!(kind, Some("gouge" | "part_collision" | "fixture" | "drills_into_fixture"))
                 || (!may && matches!(kind, Some("rapid_into_stock" | "holder_hits_stock" | "spindle_hits_stock")));
             let also = i.get("also_at").and_then(Value::as_array).into_iter().flatten();
             let moves = i.get("move_index").into_iter().chain(also).filter_map(|m| usize::try_from(m.as_u64()?).ok());
@@ -682,7 +745,8 @@ pub(crate) fn problems_of(v: &Value) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     for i in v.get("issues").and_then(Value::as_array).into_iter().flatten() {
         let op = text(i, "operation");
-        if op.is_empty() {
+        // What the toolpath's own making found is in its row's count already.
+        if op.is_empty() || i.get("kind").and_then(Value::as_str) == Some("drills_into_fixture") {
             continue;
         }
         match out.iter_mut().find(|(o, _)| *o == op) {
@@ -735,8 +799,8 @@ pub(crate) fn marks_holding(marks: &[PlayMark], checked: &Toolpaths, now: &Toolp
 
 /// Whether `done` is a check of `setup` as it is now: the same design and the same toolpaths.
 ///
-/// What `cam.simulate` reads besides the toolpaths is all in the design, so the design's revision
-/// covers it: the machine, the tools and their holders, the stock (a stock body is a design body)
+/// What `cam.simulate` reads besides the toolpaths is all in the design, so the revision since when
+/// that is as it is ([`Reads`]) covers it: the machine, the tools and their holders, the stock (a stock body is a design body)
 /// and the setup's zero. The library fixtures are read from the library folder: the folder
 /// setting, the library file and each model file are in every toolpath's key in a setup with
 /// workholding (`fixture_keepout_key`), so a changed or restored model, or another folder, makes
@@ -769,23 +833,32 @@ pub(crate) fn should_start(check: &Check, setup: Option<&str>, has_operations: b
         && check.seen.is_some_and(|(s, t)| s == seen && time - t >= CHECK_AFTER)
 }
 
-/// The design as the window sees it now.
-fn revision(app: &SolveApp) -> Revision {
-    (app.session.uid, app.session.work_revision())
+/// The design as a check of `setup` reads it now: another revision once any of that changed, and
+/// the same one over a change to anything else, such as a later setup.
+pub(crate) fn revision(app: &SolveApp, setup: &str) -> Revision {
+    app.manufacture_actions.check.reads.of(&app.session, setup)
 }
 
-/// The current toolpaths of `setup`'s operations, and whether every operation that is not
-/// suppressed has one.
-fn toolpaths_of(app: &SolveApp, setup: &str) -> (Toolpaths, bool) {
+/// Every setup's current toolpaths: those of `setup`, and each other one's.
+fn all_toolpaths(app: &SolveApp, setup: Option<&str>) -> (Toolpaths, Vec<(String, Toolpaths)>) {
     use solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths;
-    let now: Toolpaths = shown_toolpaths(&app.session).into_iter().filter(|t| t.setup == setup).map(|t| (t.operation, t.paths)).collect();
-    let all = app
-        .session
-        .doc
-        .manufacture
-        .setup(setup)
-        .is_some_and(|s| s.operations.iter().filter(|o| !o.suppressed).all(|o| path_of(&now, &o.id).is_some()));
-    (now, all)
+    let mut own = Toolpaths::new();
+    let others = app.session.doc.manufacture.setups.iter().map(|s| s.id.as_str()).filter(|id| Some(*id) != setup);
+    let mut rest: Vec<(String, Toolpaths)> = others.map(|id| (id.to_string(), Toolpaths::new())).collect();
+    for t in shown_toolpaths(&app.session) {
+        if Some(t.setup.as_str()) == setup {
+            own.push((t.operation, t.paths));
+        } else if let Some((_, list)) = rest.iter_mut().find(|(id, _)| *id == t.setup) {
+            list.push((t.operation, t.paths));
+        }
+    }
+    (own, rest)
+}
+
+/// Whether every operation of `setup` that is not suppressed has a toolpath in `now`.
+fn all_have_one(app: &SolveApp, setup: &str, now: &Toolpaths) -> bool {
+    let found = app.session.doc.manufacture.setup(setup);
+    found.is_some_and(|s| s.operations.iter().filter(|o| !o.suppressed).all(|o| path_of(now, &o.id).is_some()))
 }
 
 /// A check of `setup` ended with `answer`: it becomes the last check when the design is still the
@@ -793,11 +866,11 @@ fn toolpaths_of(app: &SolveApp, setup: &str) -> (Toolpaths, bool) {
 /// on, and whether it checked every operation.
 fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, start: (&Toolpaths, bool), answer: Result<Value, String>) {
     let (start, every) = start;
-    if at != revision(app) {
-        // The design changed while it ran: its findings are of another design.
+    if at != revision(app, setup) {
+        // What it reads changed while it ran: its findings are of another design.
         return;
     }
-    let (end, _) = toolpaths_of(app, setup);
+    let (end, _) = all_toolpaths(app, Some(setup));
     let toolpaths = checked_toolpaths(start, &end);
     let ok = answer.is_ok();
     let (marks, problems) = match &answer {
@@ -812,7 +885,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
     let reasons = left.reasons();
     let outcome = outcome_of(setup, "cam.simulate", answer);
     let marked_on = fingerprint(&end);
-    app.manufacture_actions.check.done = Some(Checked {
+    app.manufacture_actions.check.put(Checked {
         setup: setup.into(),
         revision: at,
         toolpaths,
@@ -837,7 +910,7 @@ fn checked_so_far(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(started) = app.manufacture_actions.check.running.as_ref() else { return };
     let Some(found) = started.run.found.lock().ok().and_then(|mut f| f.take()) else { return };
     let (setup, at, start, every) = (started.run.setup.clone(), started.revision, started.toolpaths.clone(), started.every);
-    if at != revision(app) {
+    if at != revision(app, &setup) {
         return;
     }
     checked(app, ctx, &setup, at, (&start, every), Ok(found));
@@ -858,8 +931,9 @@ fn left_so_far(app: &mut SolveApp, ctx: &egui::Context, left: LeftUnchecked, so_
 /// moment after an edit). In the browser it runs at once. A person asked for it, unless the
 /// caller then says not ([`Check::asked`]).
 pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
-    let at = revision(app);
-    let (toolpaths, _) = toolpaths_of(app, setup);
+    app.manufacture_actions.check.reads.look(&app.session);
+    let at = revision(app, setup);
+    let (toolpaths, _) = all_toolpaths(app, Some(setup));
     let every = app.preferences.cam_check_every_operation;
     let params = json!({ "setup": setup, "check_every_operation": every });
     app.manufacture_actions.check.running = None;
@@ -878,12 +952,12 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
 /// is no longer the one shown, takes back the marks of an operation whose toolpath changed, and
 /// starts a check after a quiet moment.
 pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<&str>, has_operations: bool) {
-    let at = revision(app);
+    app.manufacture_actions.check.reads.look(&app.session);
+    let at = setup.map_or_else(|| (app.session.uid, app.session.work_revision()), |id| revision(app, id));
     let time = ctx.input(|i| i.time);
-    let (now, all_made) = match setup {
-        Some(id) => toolpaths_of(app, id),
-        None => (Vec::new(), false),
-    };
+    let (now, rest) = all_toolpaths(app, setup);
+    let all_made = setup.is_some_and(|id| all_have_one(app, id, &now));
+    let program = app.session.doc.manufacture.clone();
     let every = app.preferences.cam_check_every_operation;
     let making = crate::manufacture_generate::making_any(app);
     let c = &mut app.manufacture_actions.check;
@@ -892,8 +966,19 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     if c.seen.map(|(s, _)| s) != Some(seen) {
         c.seen = Some((seen, time));
     }
-    c.now = now;
+    (c.now, c.rest) = (now, rest);
     c.all_made = all_made;
+    if let Some(id) = setup {
+        c.show(id);
+    }
+    // A setup that is gone, and the moves of a check that no longer holds, are let go; how many
+    // problems it found stays, for the rows ([`problems_before`]).
+    c.others.retain(|d| program.setup(&d.setup).is_some());
+    for d in &mut c.others {
+        if d.revision != c.reads.of(&app.session, &d.setup) {
+            (d.toolpaths, d.marks) = (Vec::new(), Vec::new());
+        }
+    }
     let mut finished = None;
     if let Some(started) = c.running.as_ref() {
         let r = &started.run;
@@ -978,11 +1063,11 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
 /// Stop pressed on the background check: it ends, and starts again only after the next change. What
 /// it had found by then stays.
 pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
-    let at = revision(app);
-    let c = &mut app.manufacture_actions.check;
-    let Some(started) = c.running.take() else { return };
+    let Some(started) = app.manufacture_actions.check.running.take() else { return };
     started.run.work.asked("Stop pressed");
     let (setup, every) = (started.run.setup.clone(), started.every);
+    let at = revision(app, &setup);
+    let c = &mut app.manufacture_actions.check;
     let outcome = Outcome { tone: Tone::Warning, ..failed(&setup, tr!("manufacture.output.check_stopped").to_string()) };
     let toolpaths = c.now.clone();
     let marked_on = fingerprint(&toolpaths);
@@ -992,7 +1077,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
         left_so_far(app, ctx, left, false);
         return;
     }
-    c.done = Some(Checked {
+    c.put(Checked {
         setup,
         revision: at,
         toolpaths,
@@ -1011,7 +1096,7 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
 /// 2026-12-08: the check runs in the background all the time, with a status mark per operation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OpCheck {
-    /// Not checked as it is now (changed since, another setup shown, or the check is off).
+    /// Not checked as it is now (changed since, its setup not shown since, or the check is off).
     NotChecked,
     /// Checked as it is now, but not wholly: why.
     Unchecked(String),
@@ -1026,9 +1111,9 @@ pub(crate) enum OpCheck {
 /// The background check's mark for `operation`: what the last check found in it while the design
 /// and its toolpath are still the ones checked, else whether the check running now covers it.
 pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
-    let at = revision(app);
     let c = &app.manufacture_actions.check;
-    if let Some(d) = c.done.as_ref().filter(|d| d.revision == at && (d.every || !c.every) && same_toolpath(&d.toolpaths, &c.now, operation)) {
+    let holds = |d: &&Checked| (d.every || !c.every) && c.holds_for(d, operation) && d.revision == revision(app, &d.setup);
+    if let Some(d) = c.all_done().find(holds) {
         let n = d.problems.iter().find(|(o, _)| o == operation).map_or(0, |(_, n)| *n);
         if n > 0 {
             return OpCheck::Problems(n);
@@ -1049,7 +1134,8 @@ pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
         return OpCheck::Clear;
     }
     let covered = c.running.as_ref().is_some_and(|r| {
-        r.revision == at && path_of(&c.now, operation).is_some_and(|p| path_of(&r.toolpaths, operation).is_none_or(|q| Arc::ptr_eq(p, q)))
+        r.revision == revision(app, &r.run.setup)
+            && path_of(&c.now, operation).is_some_and(|p| path_of(&r.toolpaths, operation).is_none_or(|q| Arc::ptr_eq(p, q)))
     });
     if covered { OpCheck::Checking } else { OpCheck::NotChecked }
 }
@@ -1057,11 +1143,9 @@ pub(crate) fn operation_check(app: &SolveApp, operation: &str) -> OpCheck {
 /// How many problems the last background check found in `operation`, while the design and that
 /// operation's toolpath are still the ones it checked.
 pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
-    let at = revision(app);
     let c = &app.manufacture_actions.check;
-    c.done
-        .as_ref()
-        .filter(|d| d.revision == at && same_toolpath(&d.toolpaths, &c.now, operation))
+    c.all_done()
+        .find(|d| c.holds_for(d, operation) && d.revision == revision(app, &d.setup))
         .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
         .map_or(0, |(_, n)| *n)
 }
@@ -1075,10 +1159,9 @@ pub(crate) fn problems_before(app: &SolveApp, operation: &str) -> usize {
         return 0;
     }
     let c = &app.manufacture_actions.check;
-    c.done
-        .as_ref()
+    c.all_done()
         .filter(|d| !c.off && d.revision.0 == app.session.uid)
-        .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
+        .find_map(|d| d.problems.iter().find(|(o, _)| o == operation))
         .map_or(0, |(_, n)| *n)
 }
 
@@ -1126,10 +1209,10 @@ fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
 /// The red lines the background check found on `setup` as it is now, or `None` when no check that
 /// ran to its end holds for its current design and toolpaths (one stopped or failed says nothing).
 pub(crate) fn found_for_post(app: &SolveApp, setup: &str) -> Option<Vec<String>> {
-    let at = revision(app);
+    let at = revision(app, setup);
     let c = &app.manufacture_actions.check;
     let every = app.preferences.cam_check_every_operation;
-    c.done.as_ref().filter(|d| d.finished && is_current(d, setup, at, &c.now, every)).map(|d| d.outcome.alerts.clone())
+    c.last_of(setup).filter(|d| d.finished && is_current(d, setup, at, c.now_of(setup), every)).map(|d| d.outcome.alerts.clone())
 }
 
 /// The line under a running Simulate or Post, seen from `setup`'s buttons: what it does and the
@@ -1278,11 +1361,11 @@ pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str
     // Opened through `start`: while toolpaths are still being generated it waits for them,
     // and plays as soon as they are read.
     crate::manufacture_playback_view::start(ctx, setup, operation);
-    let at = revision(app);
+    let at = revision(app, setup);
     let c = &app.manufacture_actions.check;
     let every = app.preferences.cam_check_every_operation;
     // One that was stopped or failed is not done: it starts again.
-    let checked = c.done.as_ref().is_some_and(|d| d.finished && is_current(d, setup, at, &c.now, every));
+    let checked = c.last_of(setup).is_some_and(|d| d.finished && is_current(d, setup, at, c.now_of(setup), every));
     let running = c.running.as_ref().is_some_and(|r| r.run.setup == setup && r.revision == at);
     if !checked && !running {
         // Started by `check_tick` once the playback is read, even with the switch off.
@@ -1373,7 +1456,9 @@ fn checked_now<'a>(app: &'a SolveApp, setup: &str) -> Option<&'a Outcome> {
     if c.running.as_ref().is_some_and(|r| r.run.setup == setup) {
         return None;
     }
-    c.done.as_ref().filter(|d| is_current(d, setup, revision(app), &c.now, app.preferences.cam_check_every_operation)).map(|d| &d.outcome)
+    c.last_of(setup)
+        .filter(|d| is_current(d, setup, revision(app, setup), c.now_of(setup), app.preferences.cam_check_every_operation))
+        .map(|d| &d.outcome)
 }
 
 /// An answer in one line: the cycle time, the program written, or why it failed.
@@ -1439,7 +1524,7 @@ impl<'a> Found<'a> {
 fn found<'a>(app: &'a SolveApp, setup: &str) -> [Found<'a>; 2] {
     let c = &app.manufacture_actions.check;
     let every = app.preferences.cam_check_every_operation;
-    let so_far = || c.done.as_ref().filter(|d| d.so_far && still_holds(d, setup, revision(app), &c.now, every)).map(|d| &d.outcome);
+    let so_far = || c.last_of(setup).filter(|d| d.so_far && still_holds(d, setup, revision(app, setup), c.now_of(setup), every)).map(|d| &d.outcome);
     let checked = checked_now(app, setup).or_else(so_far);
     let last = app.manufacture_actions.last.as_ref().filter(|o| o.setup == setup);
     [checked.map(|o| Found::new(o, None)), last.map(|o| Found::new(o, checked))].map(Option::unwrap_or_default)

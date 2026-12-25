@@ -546,6 +546,18 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
     assert!(!should_start(&c, Some("s"), true, rev, 30.0), "one at a time");
 }
 
+/// What a toolpath's own making found is in its row's count already: in the check's answer it is a
+/// hit in the list and red on the playback, never a second problem of the row.
+#[test]
+fn a_drill_into_a_fixture_is_listed_as_a_hit_and_counted_once() {
+    let v = json!({"issues": [{"operation": "op1", "kind": "drills_into_fixture", "depth": 0.4, "design_at": [1.0, 2.0, 3.0],
+        "message": "Drill: the tool goes 0.0171\" into Vise: stop it higher or move the fixture"}]});
+    let hits = hits_of(v.get("issues"));
+    assert_eq!((hits.len(), hits[0].design_at), (1, Some([1.0, 2.0, 3.0])));
+    assert!(marks_of(&v).iter().all(|m| m.red));
+    assert!(problems_of(&v).is_empty());
+}
+
 #[test]
 fn marks_hold_only_while_their_operations_toolpath_is_the_one_checked() {
     let (a, b) = (path(), path());
@@ -713,7 +725,7 @@ fn the_stocks_hits_show_while_the_part_is_still_being_checked() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let line = "F1, move 3: the holder rubs material on a feed move, 0.5000 in deep";
     let hit = json!({"operation": "", "kind": "holder_hits_stock", "message": line, "move_index": 2});
     let (run, _tx) = waiting("cam.simulate");
@@ -759,7 +771,7 @@ fn simulate_checks_again_after_a_check_that_was_stopped() {
     crate::i18n::install();
     let mut h = crate::scenario::Harness::new();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": [], "checked": true, "unchecked_whole": false}))).unwrap();
@@ -781,7 +793,7 @@ fn undo_puts_the_design_out_of_date_for_a_finished_check() {
     let mut h = crate::scenario::Harness::new();
     h.app.session.execute("solid.box", &json!({"length": 10, "width": 10, "height": 10})).unwrap();
     let ctx = egui::Context::default();
-    let at = revision(&h.app);
+    let at = revision(&h.app, "s");
     let (run, tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
     tx.send(Ok(json!({"issues": [], "checked": true}))).unwrap();
@@ -789,7 +801,7 @@ fn undo_puts_the_design_out_of_date_for_a_finished_check() {
     assert_eq!(h.app.manufacture_actions.check.done.as_ref().map(|d| d.revision), Some(at));
     assert!(checked_now(&h.app, "s").is_some(), "it holds for the design it checked");
     h.app.session.execute("edit.undo", &json!({})).unwrap();
-    assert_ne!(revision(&h.app), at);
+    assert_ne!(revision(&h.app, "s"), at);
     assert!(checked_now(&h.app, "s").is_none(), "and not for the one undo put back");
 }
 

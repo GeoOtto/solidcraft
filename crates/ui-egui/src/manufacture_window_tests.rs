@@ -1191,6 +1191,94 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
     assert!(seen > 3, "the change was made and checked again: {seen}");
 }
 
+/// Each setup keeps its own check while what that check read is as it was: saving a second setup
+/// took the green off every toolpath of the first, and nothing checked them again while the second
+/// was shown (George's first part, 2026-12-25).
+#[test]
+fn a_second_setup_leaves_the_first_ones_checks_standing() {
+    use crate::manufacture_actions::{OpCheck, found_for_post, operation_check};
+    let mut h = two_faces();
+    let first = h.app.session.doc.manufacture.setups[0].clone();
+    let ops: Vec<String> = first.operations.iter().map(|o| o.id.clone()).collect();
+    let checked = |h: &Harness, ids: &[String]| ids.iter().all(|o| !matches!(operation_check(&h.app, o), OpCheck::NotChecked | OpCheck::Checking));
+    wait_for(&mut h, "the first setup's check", &|h| checked(h, &ops));
+    let marks = |h: &Harness| ops.iter().map(|o| operation_check(&h.app, o)).collect::<Vec<_>>();
+    let was = marks(&h);
+    let lines = found_for_post(&h.app, &first.id);
+    assert!(lines.is_some());
+    // The second setup is made, picked, given a tool of its own and a toolpath, and checked.
+    let second = h.app.run("cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0}})).unwrap()["setup"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(marks(&h), was, "before the window has drawn the new setup");
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Setup(second.clone()));
+    h.frames(2);
+    assert_eq!(marks(&h), was);
+    let mut tool = serde_json::to_value(&h.app.session.doc.manufacture.tools[0]).unwrap();
+    for (key, value) in [("id", json!("em12")), ("number", json!(12)), ("length_offset", json!(12)), ("diameter_offset", json!(12))] {
+        tool[key] = value;
+    }
+    h.app.run("cam.tools.add", json!({"tools": [tool]})).unwrap();
+    add_face(&mut h, &second, 20.5);
+    let third = h.app.session.doc.manufacture.setups[1].operations[0].id.clone();
+    wait_for(&mut h, "the second setup's check", &|h| {
+        assert_eq!(marks(h), was, "while the second setup is made and checked");
+        checked(h, std::slice::from_ref(&third))
+    });
+    // What the first one's check said is listed and posted from while the second is shown.
+    assert_eq!(found_for_post(&h.app, &first.id), lines);
+    // The first one picked again is not checked again, and a post takes its lines.
+    h.app.manufacture.as_mut().unwrap().pick = Some(Pick::Setup(first.id.clone()));
+    h.frames_at_rest(3.0, 0.1);
+    assert!(h.app.manufacture_actions.check.running.is_none() && checked(&h, std::slice::from_ref(&third)));
+    assert_eq!((marks(&h), found_for_post(&h.app, &first.id)), (was.clone(), lines));
+    // A change to the first is a change for both: the second is cut after it.
+    h.app.run("cam.operation.update", json!({"operation": ops[0], "cutting_feed": 1500.0})).unwrap();
+    let now: Vec<OpCheck> = ops.iter().chain([&third]).map(|o| operation_check(&h.app, o)).collect();
+    assert!(now.iter().all(|c| *c == OpCheck::NotChecked), "{now:?}");
+    wait_for(&mut h, "the first setup checked again", &|h| checked(h, &ops));
+    assert_eq!(operation_check(&h.app, &third), OpCheck::NotChecked, "not shown, so not checked yet");
+    // And so is a tool that shares another's number, or the part itself.
+    let before = crate::manufacture_actions::revision(&h.app, &first.id);
+    let mut same_number = serde_json::to_value(&h.app.session.doc.manufacture.tools[0]).unwrap();
+    same_number["id"] = json!("other");
+    h.app.run("cam.tools.add", json!({"tools": [same_number]})).unwrap();
+    let clash = crate::manufacture_actions::revision(&h.app, &first.id);
+    assert_ne!(clash, before);
+    h.app.run("solid.box", json!({"length": 5, "width": 5, "height": 5, "body_name": "Stop"})).unwrap();
+    let mut last = crate::manufacture_actions::revision(&h.app, &first.id);
+    assert_ne!(last, clash);
+    // The first setup's stock, a fixture body, a vise and its opening: each takes its checks away,
+    // and the second's with them (Vera, 2026-12-25). The second's own stock leaves the first's.
+    let vise = |opening: f64| {
+        let def = json!({"id": "vise", "name": "Vise", "kind": "vise", "source": "test", "model": {"path": "vise.step", "sha256": "0".repeat(64)},
+            "parts": [{"name": "base", "bodies": ["Body"], "role": "base"}, {"name": "moving", "bodies": ["Moving"], "role": "moving_jaw"}],
+            "slide": {"axis": [0.0, 1.0, 0.0], "model_opening": 50.0, "open_max": 200.0}, "jaw_sets": [],
+            "seat": {"frame": {"origin": [0.0, 0.0, 50.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}, "jaw_height": 40.0},
+            "mounts": [], "stations": [], "configs": []});
+        json!({"workholding": [{"def": def, "config": {"opening": {"kind": "value", "mm": opening}}}]})
+    };
+    let stock = json!({"stock_around": {"side": 3.0, "top": 1.0}});
+    for change in [&stock, &json!({"fixture_bodies": ["Stop"]}), &vise(30.0), &vise(31.0)] {
+        let mut p = change.clone();
+        p["setup"] = json!(first.id);
+        let after = crate::manufacture_actions::revision(&h.app, &second);
+        h.app.run("cam.setup.update", p).unwrap();
+        let now = crate::manufacture_actions::revision(&h.app, &first.id);
+        assert_ne!(now, last, "{change}");
+        assert_ne!(crate::manufacture_actions::revision(&h.app, &second), after, "{change}");
+        last = now;
+    }
+    let mut p = stock;
+    p["setup"] = json!(second);
+    let after = crate::manufacture_actions::revision(&h.app, &second);
+    h.frames(1);
+    h.app.run("cam.setup.update", p).unwrap();
+    assert_eq!(crate::manufacture_actions::revision(&h.app, &first.id), last);
+    assert_ne!(crate::manufacture_actions::revision(&h.app, &second), after);
+}
+
 /// A toolpath's own warnings are counted in its row, so a Generate that ends with some moves
 /// nothing (Vera, 2026-12-24); why a toolpath cuts nothing is said under its row, and keeps its
 /// place while it is made again.

@@ -94,8 +94,9 @@ pub(crate) struct PlayMark {
     pub text: String,
 }
 
-/// The marks for a setup, and the design they were found on (session and revision when they
-/// were handed in): an edit after that makes them out of date and they are dropped.
+/// The marks for a setup, and the design they were found on
+/// ([`crate::manufacture_actions::revision`]): an edit of what the check read makes them out of
+/// date and they are dropped.
 struct Marks {
     setup: String,
     revision: (u64, u64),
@@ -227,9 +228,9 @@ fn close(st: &mut State) {
 
 /// Hands the playback what Simulate found in `setup`, and why any of it was `left` unchecked,
 /// replacing what it had. With nothing left, an empty list says Simulate looked and found nothing.
-/// The marks hold until the design changes or new ones come.
+/// The marks hold until what the check read of the design changes or new ones come.
 pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Vec<PlayMark>, left: Vec<String>) {
-    let revision = (app.session.uid, app.session.work_revision());
+    let revision = crate::manufacture_actions::revision(app, setup);
     if let Ok(mut st) = state(ctx).lock() {
         st.marks = Some(Marks { setup: setup.to_string(), revision, list: marks, left });
     }
@@ -584,7 +585,7 @@ pub(crate) fn panel(app: &mut SolveApp, ui: &mut egui::Ui, generating: bool) {
     if let Some(why) = st.failed.clone() {
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((key, player)) = st.player.clone() {
-        let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(|m| (m.list.clone(), m.left.clone()));
+        let marks = marks_for(&mut st, &key.2, crate::manufacture_actions::revision(app, &key.2)).map(|m| (m.list.clone(), m.left.clone()));
         controls(ui, &mut st, &player, &mut app.preferences.cam_play_lines, marks.as_ref().map(|(list, left)| (list.as_slice(), left.as_slice())));
         machine_lines(app, ui, &mut st, &key.2);
     } else {
