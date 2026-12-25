@@ -157,10 +157,28 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
         out.shape = true;
         return out;
     }
-    let radii = |l: &[(Vec3, Vec3, f64, bool, f64)]| -> Vec<[f64; 2]> {
-        l.iter().map(|r| [r.2, f64::from(r.3)]).collect()
+    // A keyway's or a flat's corners, and its walls: where they lie round the hole's own axis.
+    let beside = |l: &[(Vec3, Vec3, f64, bool, f64)], o: Vec3| -> Vec<[f64; 5]> {
+        let place = |r: &(Vec3, Vec3, f64, bool, f64)| {
+            let off = r.0 - o;
+            let off = off - r.1 * off.dot(r.1);
+            [r.2, f64::from(r.3), off.x, off.y, off.z]
+        };
+        l.iter().map(place).collect()
     };
-    out.shape |= unlike(&radii(&others), &radii(&theirs), same);
+    out.shape |= unlike(&beside(&others, origin), &beside(&theirs, second.0), same);
+    let along = |s: &Side<'_>, faces: &[usize], o: Vec3| -> Vec<[f64; 4]> {
+        planes(s, faces, same)
+            .into_iter()
+            .filter(|(n, _)| n.dot(way).abs() <= 0.01)
+            .map(|(n, at)| {
+                // A turn as far as it goes at the part's own size.
+                let turn = n * (high - low + first.2);
+                [turn.x, turn.y, turn.z, at - o.dot(n)]
+            })
+            .collect()
+    };
+    out.shape |= unlike(&along(a, x, origin), &along(b, y, second.0), same);
     let off = second.0 - origin;
     let across = off - way * off.dot(way);
     if across.len() > same {
@@ -179,6 +197,24 @@ fn round(a: &Side<'_>, x: &[usize], b: &Side<'_>, y: &[usize], same: f64, hole: 
             out.sizes.push([2.0 * first.2, 2.0 * second.2]);
         }
         out.shape = true;
+        return out;
+    }
+    // Nothing in it to stop at: it is as deep as the part is thick there.
+    let stops = |s: &Side<'_>, faces: &[usize], o: Vec3| {
+        let forms = faces.iter().filter_map(|f| s.shape.faces.get(*f));
+        closed(s, faces, o)
+            || forms.map(|f| &f.form).any(|f| match f {
+                Form::Plane { normal, .. } => s.to.vector(*normal).dot(way).abs() >= PARALLEL,
+                Form::Cone { .. } => true,
+                _ => false,
+            })
+    };
+    if hole && !stops(a, x, origin) && !stops(b, y, second.0) {
+        for (m, n) in p.iter().zip(&q) {
+            if differ(m.2, n.2, same) {
+                out.sizes.push([2.0 * m.2, 2.0 * n.2]);
+            }
+        }
         return out;
     }
     // How much longer each wall is, and where its ends went.
@@ -230,8 +266,11 @@ fn closes(s: &Side<'_>, f: usize, origin: Vec3, way: Vec3, same: f64) -> bool {
     let Some(face) = s.shape.faces.get(f) else {
         return false;
     };
-    if matches!(face.form, Form::Cylinder { .. } | Form::Torus { .. }) {
-        return false;
+    match face.form {
+        Form::Cylinder { .. } | Form::Torus { .. } => return false,
+        // A keyway's own floor lies along the hole.
+        Form::Plane { normal, .. } if s.to.vector(normal).dot(way).abs() < 0.1 => return false,
+        _ => {}
     }
     let (_, [near, ring]) = reach(&s.points(&[f]), origin, way);
     ring > same && (near <= same || !differ(near, ring, 0.01 * ring))

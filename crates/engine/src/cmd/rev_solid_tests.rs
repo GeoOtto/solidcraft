@@ -849,3 +849,79 @@ fn whatever_changes_on_a_feature_is_said_and_nothing_else() {
         check(&told(&b, &a), &new, &old);
     }
 }
+
+/// A keyway or a flat in a bore, changed alone or with the bore, is told; one that only went
+/// along with its bore is not told as another shape.
+#[test]
+fn a_keyway_or_a_flat_that_changed_is_told() {
+    // The bore's place and size, the keyway's width, its depth past the bore, and whether it is on
+    // the side.
+    let keyed = |x: f64, d: f64, wide: f64, deep: f64, side: bool| {
+        let (r, half) = (0.5 * d, 0.5 * wide);
+        let (size, corner) = if side { ([r + deep, wide], [x, 2.0 - half]) } else { ([wide, r + deep], [x - half, 2.0]) };
+        with_cuts(&[drilled(x, 2.0, d, 2.0), cut_box([size[0] * IN, size[1] * IN, 3.0 * IN], [corner[0] * IN, corner[1] * IN, -IN])])
+    };
+    let a = keyed(2.0, 1.0, 0.25, 0.1, false);
+    let row = |b: &Body| {
+        let l = lines(&a, b);
+        assert!(l.len() == 1 && l[0].starts_with("hole 1.0000 > hole 1.0"), "{l:?}");
+        l[0].clone()
+    };
+    for (said, b) in [
+        ("reshaped", keyed(2.0, 1.0, 0.25, 0.15, false)),
+        ("reshaped", keyed(2.0, 1.0, 0.3125, 0.1, false)),
+        ("reshaped", keyed(2.0, 1.0, 0.25, 0.1, true)),
+        ("1.0000 to 1.0050, shape", keyed(2.0, 1.005, 0.25, 0.15, false)),
+        ("moved 0.0500 0.0000 0.0000, shape", keyed(2.05, 1.0, 0.3125, 0.1, false)),
+        ("moved 0.0500 0.0000 0.0000, shape", keyed(2.05, 1.0, 0.25, 0.1, true)),
+    ] {
+        let l = row(&b);
+        assert!(l.ends_with(&format!(": {said}")), "{said}: {l}");
+    }
+    let l = row(&keyed(2.05, 1.0, 0.25, 0.1, false));
+    assert!(l.ends_with("moved 0.0500 0.0000 0.0000"), "{l}");
+    // A bore with a flat, as for a D shaft.
+    let flat = |x: f64, d: f64, off: f64| {
+        let mut steps = vec![boxed(3.0 * IN, 3.0 * IN, IN), hole(2.7 * IN, 2.5 * IN, 0.1 * IN), drilled(x, 1.5, d, 2.0)];
+        steps.push(("solid.box", json!({"length": d * IN, "width": 0.5 * IN, "height": IN, "corner": [(x - 0.5 * d) * IN, (1.5 + off) * IN, 0.0], "operation": "join", "targets": ["Part"]})));
+        made(&steps)
+    };
+    let a = flat(1.5, 1.0, 0.4);
+    let row = |b: &Body| lines(&a, b);
+    assert_eq!(row(&flat(1.5, 1.0, 0.35)), ["hole 1.0000 > hole 1.0000: reshaped"]);
+    assert_eq!(row(&flat(1.55, 1.0, 0.35)), ["hole 1.0000 > hole 1.0000: moved 0.0500 0.0000 0.0000, shape"]);
+    let l = row(&flat(1.55, 1.0, 0.4));
+    assert!(matches!(l.as_slice(), [l] if l.ends_with("moved 0.0500 0.0000 0.0000")), "{l:?}");
+}
+
+/// A plate turned end for end that keeps its outside is lined up by its holes; the same block with
+/// quite other holes is told by them.
+#[test]
+fn a_block_that_holds_its_outside_two_ways_is_lined_up_by_what_is_in_it() {
+    let block = |holes: &[[f64; 2]], half: bool| {
+        let mut steps = vec![boxed(6.0 * IN, 4.0 * IN, IN)];
+        steps.extend(holes.iter().map(|[x, y]| hole(x * IN, y * IN, 0.1875 * IN)));
+        if half {
+            steps.push(moved([0.0, 0.0, 1.0], 180.0, [6.0 * IN, 4.0 * IN, 0.0]));
+        }
+        made(&steps)
+    };
+    let six = [[1.0, 1.0], [2.2, 0.8], [3.7, 1.1], [1.4, 2.6], [2.9, 3.2], [5.1, 2.9]];
+    let mut other = six;
+    other[3][0] += 0.0625;
+    let l = lines(&block(&six, false), &block(&other, true));
+    assert!(matches!(l.as_slice(), [l] if l.contains("moved -0.0625 0.0000 0.0000")), "{l:?}");
+    let others = [[0.6, 3.4], [4.6, 0.5], [5.4, 1.6], [4.3, 2.2]];
+    let l = lines(&block(&six, false), &block(&others, false));
+    // One of a size may stand for another.
+    let count = |s: &str| l.iter().filter(|l| l.contains(s)).count();
+    assert_eq!((count("gone") + count("moved"), count("new") + count("moved")), (6, 4), "{l:?}");
+}
+
+/// A through hole is as deep as the part is thick: a thinner plate is not told on each hole.
+#[test]
+fn a_moved_hole_in_a_thinner_plate_is_only_moved() {
+    let plate = |thick: f64, x: f64| made(&[boxed(150.0, 100.0, thick), hole(x, 30.0, 5.0), hole(120.0, 80.0, 4.0), hole(20.0, 70.0, 3.0)]);
+    let l = lines(&plate(20.0, 50.0), &plate(18.73, 52.54));
+    assert_eq!(l, ["flat > flat: out -0.0500", "hole 0.3937 > hole 0.3937: moved 0.1000 0.0000 0.0000"]);
+}
