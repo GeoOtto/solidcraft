@@ -18,7 +18,7 @@ use std::collections::BinaryHeap;
 use std::f64::consts::TAU;
 
 use cad_values::{Region2, Seg2, Vec2};
-use solidcraft_cam_model::{Finding, FindingKind, MoveRole};
+use solidcraft_cam_model::{Finding, FindingKind, Move, MoveKind, MoveRole};
 use solidcraft_cam_smooth::{Arc, Fitted, Guard, fit_run};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_math::prelude::*;
@@ -43,6 +43,10 @@ const SQUARES_PER_LOAD: f64 = 6.0;
 const SQUARES_PER_RADIUS: f64 = 10.0;
 /// The most squares a level is laid out in; a bigger one is laid out coarser.
 const MOST_SQUARES: f64 = 4.0e6;
+/// A level of up to so many squares is worked out both ways, straight at it and with a slot down the
+/// middle first; the slot's middle lies up to this share of the tool's radius to either side.
+const MOST_FOR_TWO: f64 = 4.0e5;
+const SLOT: f64 = 0.4;
 /// How far (mm) a pass keeps inside the area, so that its fitted arcs do not leave it.
 const KEEP_IN: f64 = 0.006;
 /// How far (mm) the fitted lines and arcs may lie from the steps.
@@ -199,6 +203,8 @@ const AIR: u16 = 1 << 10;
 const FOR_NOW: u16 = 1 << 11;
 /// Floor the tool stands clear on beside stock: held in [`Level::front`].
 const FRONT: u16 = 1 << 12;
+/// Still to cut, but out of the tool's reach while it is kept in a part of the area.
+const LATER: u16 = 1 << 13;
 
 impl Marks {
     /// Whether `k` has any of `what`.
@@ -501,6 +507,17 @@ struct Run {
     points: Vec<Vec2>,
 }
 
+/// The squares `area` is laid out in: the lowest corner, how wide and high, and the size of one.
+fn laid_out(area: &[Region2], r: f64, ae: f64) -> Option<(Vec2, Vec2, f64)> {
+    let mut bounds = area.iter().flat_map(|g| &g.outer.segs).map(|s| s.bounds());
+    let first = bounds.next()?;
+    let (low, high) = bounds
+        .fold((first.min, first.max), |(a, b), c| (Vec2::new(a.x.min(c.min.x), a.y.min(c.min.y)), Vec2::new(b.x.max(c.max.x), b.y.max(c.max.y))));
+    let rim = Vec2::new(r + 1.0, r + 1.0);
+    let (low, wide) = (low - rim, high - low + rim * 2.0);
+    Some((low, wide, (ae / SQUARES_PER_LOAD).min(r / SQUARES_PER_RADIUS).max((wide.x * wide.y / MOST_SQUARES).sqrt())))
+}
+
 /// One level being cleared.
 struct Level<'a, K> {
     kernel: &'a K,
@@ -546,14 +563,7 @@ impl<'a, K: Regions> Level<'a, K> {
         gap: f64,
         stop: Stop,
     ) -> Result<Level<'a, K>, ToolpathError> {
-        let mut bounds = area.iter().flat_map(|g| &g.outer.segs).map(|s| s.bounds());
-        let Some(first) = bounds.next() else { return Err(ToolpathError::NoGeometry) };
-        let (low, high) = bounds
-            .fold((first.min, first.max), |(a, b), c| (Vec2::new(a.x.min(c.min.x), a.y.min(c.min.y)), Vec2::new(b.x.max(c.max.x), b.y.max(c.max.y))));
-        let rim = Vec2::new(r + 1.0, r + 1.0);
-        let (low, high) = (low - rim, high + rim);
-        let wide = high - low;
-        let size = (ae / SQUARES_PER_LOAD).min(r / SQUARES_PER_RADIUS).max((wide.x * wide.y / MOST_SQUARES).sqrt());
+        let Some((low, wide, size)) = laid_out(area, r, ae) else { return Err(ToolpathError::NoGeometry) };
         let sq = Squares { size, low, nx: (wide.x / size) as usize + 2, ny: (wide.y / size) as usize + 2 };
         stop.check()?;
         let n = sq.nx * sq.ny;
@@ -596,7 +606,7 @@ impl<'a, K: Regions> Level<'a, K> {
             off: vec![0.0; n],
             taken: 0,
             far,
-            been: Been::new(low, high, r / 3.0),
+            been: Been::new(low, low + wide, r / 3.0),
             steps: Vec::new(),
             front: Default::default(),
             sq,
@@ -604,7 +614,29 @@ impl<'a, K: Regions> Level<'a, K> {
     }
 }
 
-impl<K: Regions> Level<'_, K> {
+impl<'a, K: Regions> Level<'a, K> {
+    /// Keeps the tool's centre in `area` from here on.
+    fn keep_in(&mut self, area: &'a [Region2]) {
+        for m in &mut self.marks.0 {
+            *m &= !(MAY | SIDE);
+        }
+        self.sq.fill(area, &mut self.marks, MAY);
+        self.sq.near_sides(area, KEEP_IN + self.sq.size, &mut self.marks, SIDE);
+        let (r, size) = (self.r, self.sq.size);
+        self.marks.set_by_distance(&self.sq, (MAY, false), r, FOR_NOW, &|d| d <= r - size);
+        for m in &mut self.marks.0 {
+            if *m & (LEFT | LATER) != 0 {
+                *m = *m & !(LEFT | LATER) | if *m & FOR_NOW != 0 { LEFT } else { LATER };
+            }
+        }
+        self.room = area.iter().map(Places::new).collect();
+        self.room_sides = SegGrid::new(self.r);
+        for s in area.iter().flat_map(|g| g.loops()).flat_map(|l| &l.segs) {
+            self.room_sides.push(*s);
+        }
+        self.refresh_all();
+    }
+
     /// Whether the tool's centre may stand at `p`, `keep` inside the area's sides.
     fn may_stand(&self, p: Vec2, keep: f64) -> Result<bool, ToolpathError> {
         if self.marks.0[self.sq.of(p)] & (MAY | SIDE) == MAY {
@@ -764,8 +796,8 @@ impl<K: Regions> Level<'_, K> {
                     if d2 <= r2[0] {
                         now |= CUT;
                     }
-                    if was & LEFT != 0 && d2 <= if was & SLIVER != 0 { r2[0] } else { r2[1] } {
-                        now &= !LEFT;
+                    if was & (LEFT | LATER) != 0 && d2 <= if was & SLIVER != 0 { r2[0] } else { r2[1] } {
+                        now &= !(LEFT | LATER);
                         self.taken += 1;
                     }
                     if was != now {
@@ -785,7 +817,7 @@ impl<K: Regions> Level<'_, K> {
             self.been.drop_last(c);
             for (k, was) in were {
                 let k = k as usize;
-                self.taken -= usize::from(was & LEFT != 0 && !self.marks.has(k, LEFT));
+                self.taken -= usize::from(was & (LEFT | LATER) != 0 && !self.marks.has(k, LEFT | LATER));
                 self.marks.0[k] = was;
             }
         }
@@ -1830,6 +1862,10 @@ pub struct Told {
 
 /// One level cleared: the tool's centre stays in `area`, `material` is the stock at `z` (which may
 /// be more than really stands, never less), and `air` where the tool may come straight down.
+///
+/// Going straight at it, a pocket open at one side is crossed with a way back for every pass. With a
+/// slot opened down its middle first, each pass after that goes in along one side and out along the
+/// other. A level is worked out both ways, and the quicker one kept.
 #[allow(clippy::too_many_arguments)]
 pub fn clear_level<K: Regions>(
     kernel: &K,
@@ -1842,6 +1878,75 @@ pub fn clear_level<K: Regions>(
     entry: &Entry,
     stop: Stop,
     air: &[Region2],
+) -> Result<(Cleared, Told), ToolpathError> {
+    let straight = || cleared(kernel, area, material, cutter, z, ae, feeds, entry, stop, air, &[]);
+    let middle = || -> Result<Option<(Cleared, Told)>, ToolpathError> {
+        let r = cutter.radius;
+        let good = [r, ae].iter().all(|v| v.is_finite() && *v > 0.0) && ae <= 2.0 * r;
+        // On a big level the slot saves little, and looking twice takes its time and memory.
+        if !good || laid_out(area, r, ae).is_none_or(|(_, wide, size)| wide.x * wide.y / (size * size) > MOST_FOR_TWO) {
+            return Ok(None);
+        }
+        check_regions(area)?;
+        check_regions(material)?;
+        let slot = match middle_strip(kernel, area, material, r, SLOT * r, stop) {
+            Ok(s) if !s.is_empty() => s,
+            Err(ToolpathError::Cancelled) => return Err(ToolpathError::Cancelled),
+            // No middle to speak of, or none that can be worked out.
+            _ => return Ok(None),
+        };
+        cleared(kernel, area, material, cutter, z, ae, feeds, entry, stop, air, &slot).map(Some)
+    };
+    let mut both = solidcraft_cam_par::map(2, |i| if i == 0 { straight().map(Some) } else { middle() }).into_iter();
+    let (Some(first), other) = (both.next().transpose()?.flatten(), both.next()) else { return Err(ToolpathError::NoGeometry) };
+    Ok(match other {
+        Some(Err(ToolpathError::Cancelled)) => return Err(ToolpathError::Cancelled),
+        Some(Ok(Some(o))) if o.0.uncut.len() <= first.0.uncut.len() && minutes(&o.0.moves) < minutes(&first.0.moves) => o,
+        _ => first,
+    })
+}
+
+/// How long `moves` take, the rapids at 1000 in/min.
+fn minutes(moves: &[Move]) -> f64 {
+    let mut from: Option<[f64; 3]> = None;
+    let mut out = 0.0;
+    for m in moves {
+        let feed = if m.kind == MoveKind::Rapid { 25_400.0 } else { m.feed };
+        if let Some(from) = from
+            && feed > 0.0
+        {
+            let (a, b) = (Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1]));
+            let flat = match m.kind {
+                MoveKind::Rapid | MoveKind::Linear => a.dist(b),
+                MoveKind::Arc { center, ccw, .. } => {
+                    let c = Vec2::new(center[0], center[1]);
+                    let turn = (b - c).angle() - (a - c).angle();
+                    let turn = (if ccw { turn } else { -turn }).rem_euclid(TAU);
+                    a.dist(c) * if turn < 1e-9 { TAU } else { turn }
+                }
+                _ => 0.0,
+            };
+            out += flat.det_hypot(m.to[2] - from[2]) / feed;
+        }
+        from = Some(m.to);
+    }
+    out
+}
+
+/// [`clear_level`] gone at one way: `first` is the part of the area cleared before the rest, if any.
+#[allow(clippy::too_many_arguments)]
+fn cleared<K: Regions>(
+    kernel: &K,
+    area: &[Region2],
+    material: &[Region2],
+    cutter: Cutter,
+    z: f64,
+    ae: f64,
+    feeds: &Feeds,
+    entry: &Entry,
+    stop: Stop,
+    air: &[Region2],
+    first: &[Region2],
 ) -> Result<(Cleared, Told), ToolpathError> {
     let r = cutter.radius;
     if !(r.is_finite() && r > 0.0) {
@@ -1865,6 +1970,10 @@ pub fn clear_level<K: Regions>(
     let mut level = Level::new(kernel, area, material, air, r, ae, feeds.link_gap, stop)?;
     let size = level.sq.size;
     level.refresh_all();
+    if !first.is_empty() {
+        level.keep_in(first);
+    }
+    let mut early = !first.is_empty();
     let limit = side_cut_angle(ae, r);
     let holds = [
         Hold { aim: limit, most: limit * 1.1, bend: BEND * r },
@@ -1890,10 +1999,33 @@ pub fn clear_level<K: Regions>(
                 vain.clear();
                 continue;
             }
+            if early && !cut.is_empty() {
+                early = false;
+                level.keep_in(area);
+                vain.clear();
+                hard = 0;
+                continue;
+            }
             // Nowhere to begin from: down into the stock, once in each piece that has any left.
-            let Some(g) = area.iter().enumerate().position(|(i, _)| !entered[i] && level.stands_in(i, ae * ae)) else { break };
-            entered[g] = true;
-            let Ok((c, h)) = crate::adaptive::entry(&area[g], r, &radii, stop) else { continue };
+            let pieces = if early { first } else { area };
+            let Some(g) = pieces.iter().enumerate().position(|(i, _)| (early || !entered[i]) && level.stands_in(i, ae * ae)) else {
+                if early {
+                    early = false;
+                    level.keep_in(area);
+                    continue;
+                }
+                break;
+            };
+            if !early {
+                entered[g] = true;
+            }
+            let Ok((c, h)) = crate::adaptive::entry(&pieces[g], r, &radii, stop) else {
+                if early {
+                    early = false;
+                    level.keep_in(area);
+                }
+                continue;
+            };
             let n = (TAU * h / (STEP * r)).ceil().max(1.0) as usize;
             let points: Vec<Vec2> = (0..=n).map(|i| c + Vec2::from_angle(TAU * i as f64 / n as f64) * h).collect();
             for p in &points {
@@ -2068,6 +2200,42 @@ pub fn clear_level<K: Regions>(
         uncut.push(boxed(lo - Vec2::new(r, r), hi + Vec2::new(r, r)));
     }
     Ok((Cleared { moves: path.finish(entry.clearance_height), findings, unreached: uncut.clone(), uncut }, told))
+}
+
+/// The part of `area` farthest from the walls stock stands along: up to `half` to either side of
+/// its middle. Empty where no wall is, or no middle that far from one.
+fn middle_strip<K: Regions>(
+    kernel: &K,
+    area: &[Region2],
+    material: &[Region2],
+    r: f64,
+    half: f64,
+    stop: Stop,
+) -> Result<Vec<Region2>, ToolpathError> {
+    use crate::adaptive::{cut, grow};
+    // Where the tool is in stock; and of that, where it may not stand.
+    let near = grow(kernel, material, r, stop)?;
+    let walls = cut(kernel, &near, area)?;
+    if walls.is_empty() {
+        return Ok(Vec::new());
+    }
+    let within = |d: f64| cut(kernel, area, &grow(kernel, &walls, d, stop)?);
+    let in_stock = |g: &[Region2]| -> Result<bool, ToolpathError> {
+        let clear = cut(kernel, g, &near)?;
+        Ok(!g.is_empty() && (clear.is_empty() || !cut(kernel, g, &clear)?.is_empty()))
+    };
+    let (mut low, mut high) = (0.0, half);
+    for _ in 0..40 {
+        if !in_stock(&within(high)?)? {
+            break;
+        }
+        (low, high) = (high, 2.0 * high);
+    }
+    while high - low > 0.02 * half {
+        let m = 0.5 * (low + high);
+        if in_stock(&within(m)?)? { low = m } else { high = m }
+    }
+    if low <= half { Ok(Vec::new()) } else { within(low - half) }
 }
 
 /// The squares still to cut, those that touch together.

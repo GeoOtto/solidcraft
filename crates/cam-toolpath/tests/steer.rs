@@ -16,15 +16,20 @@ fn v(x: f64, y: f64) -> Vec2 {
     Vec2::new(x, y)
 }
 
+/// The cutting feed in in/min, for the comparisons: `STEER_CUT`.
+fn cut() -> f64 {
+    std::env::var("STEER_CUT").ok().and_then(|f| f.parse().ok()).unwrap_or(100.0) * IN
+}
+
 fn feeds() -> Feeds {
     Feeds {
         spindle_rpm: 8000.0,
-        cutting: 100.0 * IN,
+        cutting: cut(),
         plunge: 20.0 * IN,
         ramp: 50.0 * IN,
         coolant: Coolant::Flood,
         feed_plane: None,
-        link: 300.0 * IN,
+        link: solidcraft_cam_model::operation::worked_out_free_feed(cut()),
         link_gap: FREE_GAP,
         both_ways: false,
     }
