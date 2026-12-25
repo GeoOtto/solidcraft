@@ -266,16 +266,17 @@ pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Op
         }
         return holes.len().max(1);
     }
-    if !LINEAR.contains(&cand.what.as_str()) {
+    // Holes one distance from a round part's axis are one place: turning the part takes one to the next.
+    if !LINEAR.contains(&cand.what.as_str()) || cand.what == "hole_from_axis" {
         return 1;
     }
     // Each view sees the ones along it; one seen by two views is one place.
     let views = [(Vec3::X, Vec3::Y), (Vec3::X, Vec3::Z), (Vec3::Y, Vec3::Z)];
-    let mut found: Vec<(Vec3, [f64; 3])> = Vec::new();
+    let mut found: Vec<(Vec3, [f64; 2])> = Vec::new();
     for (right, up) in views {
         let sheet = Sheet { right, up, middle: Vec3::ZERO, wide: 1.0, high: 1.0 };
         for span in spans_of(st, rims, &size.candidates, cand.size, pick, &sheet) {
-            let (along, at) = span.place(&sheet);
+            let (along, at) = span.place();
             if !found.iter().any(|(a, b)| parallel(*a, along) && at.iter().zip(b).all(|(x, y)| (x - y).abs() <= SAME_MM)) {
                 found.push((along, at));
             }
@@ -529,15 +530,13 @@ struct SpanOf {
 }
 
 impl Span {
-    /// What tells it from the others of its size: the way it goes, where its two ends stand along
-    /// that, and how far to the side its hole is (two faces are the same anywhere along them).
-    fn place(&self, sheet: &Sheet) -> (Vec3, [f64; 3]) {
+    /// What tells it from the others of its size: the way it goes and where its two ends stand along
+    /// that. Two holes in line across it are one place: one dimension is for both.
+    fn place(&self) -> (Vec3, [f64; 2]) {
         let along = if self.along.x + self.along.y * 0.5 + self.along.z * 0.25 < 0.0 { -self.along } else { self.along };
-        let across = sheet.toward().cross(along);
-        let at = |e: &End, d: Vec3| e.from.first().map_or(0.0, |p| p.dot(d));
-        let (a, b) = (at(&self.a, along), at(&self.b, along));
-        let side = [&self.a, &self.b].into_iter().find(|e| e.from.len() == 1).map_or(0.0, |e| at(e, across));
-        (along, [a.min(b), a.max(b), side])
+        let at = |e: &End| e.from.first().map_or(0.0, |p| p.dot(along));
+        let (a, b) = (at(&self.a), at(&self.b));
+        (along, [a.min(b), a.max(b)])
     }
 
     /// Where its ends stand along it from the callout, and how far off to the side they are.
