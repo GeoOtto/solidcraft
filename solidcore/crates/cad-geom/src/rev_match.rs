@@ -847,6 +847,10 @@ fn pass<A: Measured, B: Measured>(
             continue;
         };
         for j in (0..nb).filter(|j| left.1.get(*j) == Some(&true)) {
+            // One face of the new version can mean proving a blend again.
+            if stop() {
+                return None;
+            }
             let (Some(other), Some(theirs), Some(within)) =
                 (b.forms.get(j), b.points.get(j), b.inside.get(j))
             else {

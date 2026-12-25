@@ -9,7 +9,6 @@ use cad_geom::vec_geom::Vec3Geom;
 use serde_json::{Value, json};
 use solidcraft_kernel::query::Query;
 use solidcraft_kernel::{Body, FaceSurface, face_surface};
-use solidcraft_kernel_api::Vec3;
 
 use super::manufacture_casting_feature::FeatureMap;
 use super::rev_solid::{RevSolid, face_reads};
@@ -32,7 +31,7 @@ fn made(steps: &[(&str, Value)]) -> Body {
 }
 
 fn solid(b: &Body) -> Option<RevSolid<'_>> {
-    RevSolid::of(b, face_reads(b))
+    RevSolid::of(b, face_reads(b, &|| false).unwrap())
 }
 
 fn boxed(l: f64, w: f64, h: f64) -> (&'static str, Value) {
@@ -612,4 +611,19 @@ fn a_blend_round_a_tilted_boss_is_told_as_it_is() {
     assert!(!l.is_empty() && l.iter().all(|l| l.contains("moved 0.1500 0.0000 0.0000")), "{l:?}");
     let l = lines(&a, &part(100.0, 3.0));
     assert!(!l.is_empty() && l.iter().all(|l| l.contains("reshaped")), "{l:?}");
+}
+
+#[test]
+fn a_stop_is_heard_at_the_next_face() {
+    let a = made(&[boxed(60.0, 40.0, 20.0), hole(20.0, 20.0, 3.0)]);
+    let asked = std::cell::Cell::new(0);
+    let third = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 2
+    };
+    assert!(face_reads(&a, &third).is_none());
+    assert_eq!(asked.get(), 3);
+    assert!(face_reads(&a, &|| false).is_some_and(|r| r.len() == a.face_count()));
+    // Asked at once, nothing is compared; the caller's own answer is heard on the other threads.
+    assert!(matches!(super::rev_compare::compare_rev_bodies(&a, &a, &|| true), Ok(None)));
 }
