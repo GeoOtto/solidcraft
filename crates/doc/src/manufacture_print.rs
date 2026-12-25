@@ -202,6 +202,10 @@ pub struct PrintRow {
     /// has more or fewer than the print calls out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<PrintPlace>,
+    /// An accepted dimension that went on one of this many places with its size, when neither the
+    /// print nor a person said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<u32>,
 }
 
 /// One place of a callout that covers several.

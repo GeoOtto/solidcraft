@@ -12,7 +12,8 @@
 //! (`{"kind": "note", "id": ...}`; a kind this build does not know is read as nothing on the
 //! model, so the row asks to be accepted again: never a failed open), and a note on the print sits on the print's top view plane; a face a person pointed a row's
 //! note at (`pointed`: body, index, name); whether the print shows a diameter sign (`diameter_sign`)
-//! and whether its size was measured between faces a person picked (`size.by_hand`); the rows of ordinate dimensions counted from a printed 0
+//! and whether its size was measured between faces a person picked (`size.by_hand`); how many places have an accepted size
+//! when nothing said which is meant (`one_of`); the rows of ordinate dimensions counted from a printed 0
 //! (`ordinates`: balloon numbers `before` and `after` the 0; none saved means no zero is known); plus any planes made for
 //! accepted sizes seen from the top or right. An older design has none and opens
 //! unchanged. The last release does not know the key: it warns about the newer format, opens the

@@ -102,7 +102,7 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
     let picks: Vec<(u32, Option<usize>)> = asked.iter().map(|a| (a.number, a.pick)).collect();
     let mut standing = super::print_views::standing_at(s, &record, &picks);
     for ask in &asked {
-        match accept_one(s, &mut record, ask, standing.remove(&ask.number), alone) {
+        match accept_one(s, &mut record, ask, standing.remove(&ask.number).unwrap_or_default(), alone) {
             Ok(done) => accepted.push(done),
             Err(why) => left.push(PrintLeftOff { number: ask.number, why }),
         }
@@ -112,13 +112,13 @@ fn print_accept(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// Accepts one row, or says why not (nothing changed then). `stands` is the size its callout stands
-/// at on the part, that place's faces first.
+/// Accepts one row, or says why not (nothing changed then). `stands` is where its callout stands on
+/// the part.
 fn accept_one(
     s: &mut Session,
     record: &mut PrintRecord,
     ask: &AcceptRow,
-    stands: Option<(usize, PrintCandidate)>,
+    stands: super::print_views::Standing,
     alone: bool,
 ) -> std::result::Result<AcceptedRow, String> {
     let i = record.rows.iter().position(|r| r.number == ask.number).ok_or("not a row of this print")?;
@@ -146,7 +146,7 @@ fn accept_one(
     let pick = match (size.status.as_str(), ask.pick) {
         ("several", None) => return Err("more than one size of the model fits: pick one".into()),
         (_, Some(k)) => k,
-        _ => stands.as_ref().map_or(0, |(k, _)| *k),
+        _ => stands.spot.as_ref().map_or(0, |at| at.index),
     };
     let cand = size.candidates.get(pick).ok_or("no such size to pick")?.clone();
     // Whatever is picked, a size outside the print's limits is accepted only alone; the same for one
@@ -191,9 +191,11 @@ fn accept_one(
     solidcraft_sketch::tolerance::check_annotation(solidcraft_sketch::DimensionRole::Normal, Some(&tolerance), count, false)?;
 
     // Where it goes on the model, from the exact faces it was measured on: the ones the callout
-    // stands at first, then any other of the same size a view can show.
-    let there = stands.map_or_else(|| cand.clone(), |(_, there)| there);
-    let placed = match place(s, &size.kind, &there) {
+    // stands at, else any of the same size a view can show.
+    let there = stands.spot.as_ref().and_then(|at| place(s, &size.kind, &at.here).ok());
+    // On one of several places and nothing said which: told, so a person looks.
+    let one_of = u32::try_from(stands.places).ok().filter(|n| there.is_none() && *n > size.count.max(1));
+    let placed = match there.map_or_else(|| place(s, &size.kind, &cand), Ok) {
         Ok(placed) => placed,
         Err(why) => return as_note(s, record, i, Some(&cand), size.nominal, why, alone),
     };
@@ -217,6 +219,7 @@ fn accept_one(
     kept.note = None;
     kept.annotation = Some(PrintAnnotation::Dimension { plane, constraint: dimension.clone() });
     kept.tolerance_from = Some(from);
+    kept.one_of = one_of;
     first_goes(kept, &cand);
     kept.accepted = true;
     super::print_places::settle(kept, &[]);
@@ -228,6 +231,7 @@ fn accept_one(
         tolerance_from: word(from).into(),
         model_mm: cand.size,
         print_mm: size.nominal,
+        one_of,
         kept_as_note: None,
     })
 }
@@ -276,6 +280,7 @@ fn as_note(
     let kept = &mut record.rows[i];
     kept.note = None;
     kept.annotation = Some(PrintAnnotation::Note { id });
+    kept.one_of = None;
     if let Some(cand) = cand {
         first_goes(kept, cand);
     }
@@ -289,6 +294,7 @@ fn as_note(
         tolerance_from,
         model_mm: cand.map_or(0.0, |c| c.size),
         print_mm,
+        one_of: None,
         kept_as_note: Some(format!("kept as an OK'd note, not a dimension: {why}")),
     })
 }

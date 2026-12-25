@@ -1312,6 +1312,11 @@ fn accept_puts_a_size_in_two_spots_where_the_print_points() {
             let at = |w: [f64; 2]| (ends[0] - w[0]).abs() < 1e-6 && (ends[1] - w[1]).abs() < 1e-6;
             let put_right = if laid { at(spots[spot]) } else { spots.into_iter().any(at) };
             assert!(put_right, "spot {spot}, laid {laid}: {text} at {ends:?}: {put} {row:?}");
+            // Not told where, it says so, in the reply and on the row.
+            let said = if laid { serde_json::Value::Null } else { json!(2) };
+            let rows = run(&mut s, "print.rows", json!({"plane": plane}));
+            let row = rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == json!(row.number)).unwrap().clone();
+            assert!(put["one_of"] == said && row["one_of"] == said, "laid {laid}: {text}: {put} {row}");
         }
     }
 }
