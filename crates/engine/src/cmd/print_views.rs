@@ -225,14 +225,27 @@ fn views_on<'a>(s: &Session, record: &'a PrintRecord) -> Vec<ViewOn<'a>> {
     record.laid.iter().filter_map(on).collect()
 }
 
+/// Whether a callout's middle is on the piece of the sheet a laid view shows.
+fn holds(v: &LaidView, page: u32, [x0, y0, x1, y1]: [f64; 4]) -> bool {
+    let (cx, cy, a) = (f64::midpoint(x0, x1), f64::midpoint(y0, y1), v.area);
+    v.page == page && cx >= a[0] && cx <= a[2] && cy >= a[1] && cy <= a[3]
+}
+
+/// Whether one of the views `laid` on the part shows a row's callout; `None` when none is laid, or
+/// the row has no place on the sheet.
+pub(super) fn on_view(s: &Session, laid: &[LaidView], row: &PrintRow) -> Option<bool> {
+    let (page, area) = (row.page?, row.area?);
+    let mut there = laid.iter().filter(|v| s.doc.canvases.iter().any(|c| c.id.number() == Some(v.canvas))).peekable();
+    there.peek()?;
+    Some(there.any(|v| holds(v, page, area)))
+}
+
 /// The view a callout is on, and its box over the model, cornered as the view is.
 fn box_on<'v, 'a>(views: &'v [ViewOn<'a>], row: &PrintRow) -> Option<(&'v ViewOn<'a>, [[f64; 3]; 4])> {
     let (page, [x0, y0, x1, y1]) = (row.page?, row.area?);
-    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     // A callout in two pieces' reach is the smaller one's: the view it sits closest round.
     let size = |a: &[f64; 4]| (a[2] - a[0]) * (a[3] - a[1]);
-    let holds = |a: &[f64; 4]| cx >= a[0] && cx <= a[2] && cy >= a[1] && cy <= a[3];
-    let view = views.iter().filter(|(v, _, _)| v.page == page && holds(&v.area)).min_by(|a, b| size(&a.0.area).total_cmp(&size(&b.0.area)))?;
+    let view = views.iter().filter(|(v, _, _)| holds(v, page, [x0, y0, x1, y1])).min_by(|a, b| size(&a.0.area).total_cmp(&size(&b.0.area)))?;
     let (a, corners) = (view.0.area, view.2);
     let at = |x: f64, y: f64| {
         let (u, w) = ((x - a[0]) / (a[2] - a[0]), (a[3] - y) / (a[3] - a[1]));
