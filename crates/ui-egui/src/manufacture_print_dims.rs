@@ -585,7 +585,7 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
             let picked = Some(dim.key) == open;
             let own = manufacture_print_rows::state_colour(Some(dim.state), dim.status.as_deref());
             if picked {
-                painter.add(egui::Shape::convex_polygon(q.to_vec(), t.accent.gamma_multiply(0.18), Stroke::new(2.0, t.accent)));
+                filled_box(painter, q, t.accent);
             } else if wrong || Some(dim.key) == lit {
                 painter.add(egui::Shape::closed_line(q.to_vec(), Stroke::new(1.2, if wrong { t.error } else { own })));
             }
@@ -612,6 +612,11 @@ pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
         });
     });
     sight.keep();
+}
+
+/// The box round the callout picked in the list: tinted, with a thicker line.
+fn filled_box(painter: &egui::Painter, corners: &[Pos2; 4], color: Color32) {
+    painter.add(egui::Shape::convex_polygon(corners.to_vec(), color.gamma_multiply(0.18), Stroke::new(2.0, color)));
 }
 
 /// A click in the view with no tool running: true when it was on a callout, which its line in the
