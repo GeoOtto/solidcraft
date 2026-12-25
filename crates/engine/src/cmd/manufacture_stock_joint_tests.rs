@@ -512,7 +512,10 @@ fn stock_the_first_side_leaves_where_the_vise_holds_is_said() {
         assert!(now.findings.iter().filter(|f| matches!(f, SetupFinding::StockLeftWhereHeld { .. })).all(|f| !f.is_red()));
         let stock_box = crate::cmd::manufacture_toolpath::fixture_stock_box(s, &now);
         let placed = solidcraft_cam_fixture::place(&now.workholding, &now.stock, stock_box).unwrap().findings;
-        let line = |f: &SetupFinding| solidcraft_cam_sheet::setup_finding(&solidcraft_cam_sheet::by_name(f, &now.workholding), solidcraft_cam_sheet::DisplayUnits::Inches.into()).text;
+        let line = |f: &SetupFinding| {
+            use solidcraft_cam_sheet::{DisplayUnits, by_name, setup_finding};
+            setup_finding(&by_name(f, &now.workholding), DisplayUnits::Inches).text
+        };
         (found, now.findings.iter().chain(&placed).map(line).collect::<Vec<String>>())
     };
     let generate = |s: &mut Session, op: &str| run(s, "cam.operation.generate", json!({"operation": op}));
