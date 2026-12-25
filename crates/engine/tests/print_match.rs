@@ -1332,6 +1332,59 @@ fn accept_puts_a_size_in_two_spots_where_the_print_points() {
     }
 }
 
+/// Not told which place is meant, a size still isn't in doubt when one dimension is for all of them
+/// (holes in line across it) or a person picked its faces. And a print's plane stays where it is once
+/// a dimension is on it, whatever is accepted next.
+#[test]
+fn a_size_is_in_one_place_for_holes_in_line_and_for_faces_picked_by_hand() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 40, "height": 15}));
+    for from in [10.0, 62.0] {
+        run(&mut s, "solid.box", json!({"length": 20, "width": 40, "height": 5, "corner": [from, 0, 10], "operation": "cut"}));
+    }
+    // Two holes 46 from the left end, one behind the other.
+    for y in [10.0, 30.0] {
+        run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 15, "base": [46, y, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    }
+    let dim = |n: u64, v: f64| json!({"number": n, "page": 1, "kind": "dimension", "value": v, "places": 1, "deviations": [0.1, -0.1], "lines": [format!("{v:.1} \u{00B1}.1")]});
+    let params = json!({
+        "callouts": [dim(1, 46.0), dim(2, 20.0), dim(3, 100.0)],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99994", "revision": "A"},
+        "print": {"file": "2-99994_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    let accept = |s: &mut Session, number: u64| {
+        let done = run(s, "print.accept", json!({"plane": plane, "rows": [{"number": number}]}));
+        assert!(done["left"] == json!([]) && done["accepted"][0]["kept_as_note"].is_null(), "{done}");
+        done["accepted"][0].clone()
+    };
+    let in_line = accept(&mut s, 1);
+    assert!(in_line["one_of"].is_null(), "{in_line}");
+
+    // The second slot's two sides, picked by hand.
+    let body = s.model.state().bodies[0].name.clone();
+    let sides: Vec<Value> = [62.0, 82.0]
+        .iter()
+        .map(|x| {
+            let b = &s.model.state().bodies[0].body;
+            let at = |k: &usize| matches!(solidcraft_kernel::face_surface(b, *k), Some(solidcraft_kernel::FaceSurface::Plane { normal, point }) if normal.x.abs() > 0.999 && (point.x - x).abs() < 1e-6);
+            json!({"body": body, "index": (0..b.face_count()).find(at).unwrap()})
+        })
+        .collect();
+    run(&mut s, "print.measure_faces", json!({"plane": plane, "row": 2, "faces": sides}));
+    let by_hand = accept(&mut s, 2);
+    assert!(by_hand["one_of"].is_null(), "{by_hand}");
+
+    let on = by_hand["plane"].as_u64().unwrap();
+    let stood = s.doc.annotations.plane(on).unwrap().on.clone();
+    run(&mut s, "solid.box", json!({"length": 100, "width": 10, "height": 30, "corner": [0, -10, 0], "operation": "join"}));
+    let next = accept(&mut s, 3);
+    assert_eq!(next["plane"].as_u64(), Some(on), "{next}");
+    assert_eq!(s.doc.annotations.plane(on).unwrap().on, stood, "a plane with a dimension on it stays");
+}
+
 /// The print's section is laid on a cut through the part where its cutting line is (George,
 /// 2026-12-23): shown, it cuts the part there; hidden or taken off, the part is whole again.
 #[test]
