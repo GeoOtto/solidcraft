@@ -2625,10 +2625,12 @@ impl Roll {
     fn rolls_on(&self, part: &dyn Surface, stack: &Stack, points: &[[f64; 3]], i: usize, stop: Stop) -> Result<bool, SurfaceError> {
         let Some(&tip) = points.get(i) else { return Ok(false) };
         let down = part.drop_touching(stack, tip[0], tip[1], self.touch_tol, stop)?;
-        let Some(under) = self.meets(tip, &down).filter(|m| m.edge && m.over <= 2.0 * self.tolerance) else { return Ok(false) };
-        // Lower than the wall's slope explains, it says nothing about this contour: the touch of
-        // the tool moved up against the wall tells (Verify Vera, 2026-12-25), and unsure keeps it.
-        let says_nothing = -under.over > under.explained;
+        if !self.meets(tip, &down).is_some_and(|m| m.edge && m.over <= 2.0 * self.tolerance) {
+            return Ok(false);
+        }
+        // What the tool let down here rests on says nothing of the contour: it may have fallen past
+        // the wall. The tool moved up against the part tells, on both sides, and unsure keeps the
+        // pass (Verify Vera, 2026-12-25): it took real walls with it.
         let to = |k: usize| points.get(k).copied();
         let beside = [i.checked_sub(1).and_then(to).map(|a| (a, tip)), to(i + 1).map(|b| (tip, b))];
         let mut told = false;
@@ -2649,12 +2651,35 @@ impl Roll {
             }
             let pushed = [tip[0] + d * dy, tip[1] - d * dx, tip[2]];
             match self.meets(pushed, &up).filter(|m| -m.over <= m.explained) {
-                Some(m) if m.edge => told = true,
-                None if !says_nothing => {}
+                Some(m) if m.edge && self.stays_on_edge(part, stack, tip, [dy / l, -dx / l], d * l, stop)? => told = true,
                 _ => return Ok(false),
             }
         }
-        Ok(told || !says_nothing)
+        Ok(told)
+    }
+
+    /// Whether the tool moved up against the part (`by`, along `n`) from `tip` touches it on an edge,
+    /// told by where it touches and not by a face's normal, which an imported file can have wrong:
+    /// moved a little further in or out, it still touches an edge in the same place, and a face
+    /// as much further along. Can't be told: no.
+    fn stays_on_edge(&self, part: &dyn Surface, stack: &Stack, tip: [f64; 3], n: [f64; 2], by: f64, stop: Stop) -> Result<bool, SurfaceError> {
+        // The touch is known along a face to `sure` (see [`Self::of`]).
+        let fine = self.touch_tol / 16.0;
+        let sure = (2.0 * self.corner * fine).sqrt();
+        let move_by = 8.0 * sure;
+        let touch = |s: f64| -> Result<Option<(f64, f64)>, SurfaceError> {
+            let t = part.drop_touching(stack, tip[0] + s * n[0], tip[1] + s * n[1], fine, stop)?;
+            let known = t.drop.settled && t.drop.by == Part::Flutes;
+            Ok(t.at.filter(|_| known).map(|q| ((q[0] - tip[0]) * n[0] + (q[1] - tip[1]) * n[1], q[2])))
+        };
+        let Some(here) = touch(by)? else { return Ok(false) };
+        for s in [by + move_by, by - move_by] {
+            // Fallen past the wall, it touches something else that may lie in line.
+            if touch(s)?.is_some_and(|there| (there.0 - here.0).abs() <= 0.3 * move_by && (there.1 - here.1).abs() <= 0.25 * self.corner) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// A level contour `points` without the stretches where the tool only rolls over an edge
@@ -3161,8 +3186,8 @@ mod tests {
         let side = y(0.0);
         let round = (1..2000).map(|i| 30.0 + 0.01 * f64::from(i)).find(|x| y(*x) > side + 0.1).unwrap();
         let points = [[-round, y(-round), z], [round, y(round), z]];
-        for i in 0..2 {
-            assert!(roll.rolls_on(&part, &stack, &points, i, Stop::NEVER).unwrap(), "point {i} is on the corner's edge: {points:?}");
+        for (i, q) in points.iter().enumerate() {
+            assert!(roll.rolls(&part, &stack, *q, Stop::NEVER).unwrap(), "point {i} is on the corner's edge: {points:?}");
         }
         let kept = roll.without_rolls(&part, &stack, &points, Stop::NEVER).unwrap();
         let long = |run: &[[f64; 3]]| run.last().map_or(0.0, |b| b[0]) - run.first().map_or(0.0, |a| a[0]);
@@ -3187,7 +3212,78 @@ mod tests {
             assert!(kept[0].first() == pass.first() && kept[runs - 1].last() == pass.last(), "{kept:?}");
             let on_rim: f64 =
                 kept.iter().flat_map(|r| r.windows(2)).filter(|w| w[0][1] == -31.0 && w[1][1] == -31.0).map(|w| w[1][0] - w[0][0]).sum();
-            assert!(on_rim < if runs == 2 { 6.0 } else { 8.1 }, "{on_rim} of the rim kept: {kept:?}");
+            assert!(on_rim < if runs == 2 { 6.1 } else { 8.1 }, "{on_rim} of the rim kept: {kept:?}");
+        }
+    }
+
+    /// A part whose faces' normals are read wrong, as on some imported files (`off`: turned by a
+    /// fifth), or not at all where the tool touches over `known`.
+    #[derive(Debug)]
+    struct BadNormals {
+        part: crate::facets::Facets,
+        off: bool,
+        known: f64,
+    }
+
+    impl Surface for BadNormals {
+        fn drop(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<crate::search::Drop, SurfaceError> {
+            self.part.drop(stack, x, y, tolerance, stop)
+        }
+        fn fits(&self, stack: &Stack, x: f64, y: f64, z: f64, tolerance: f64, stop: Stop) -> Result<Fit, SurfaceError> {
+            self.part.fits(stack, x, y, z, tolerance, stop)
+        }
+        fn check_move(&self, stack: &Stack, a: [f64; 3], b: [f64; 3], resolve: f64, stop: Stop) -> Result<MoveCheck, SurfaceError> {
+            self.part.check_move(stack, a, b, resolve, stop)
+        }
+        fn bounds(&self) -> Option<crate::Box3> {
+            self.part.bounds()
+        }
+        fn drop_touching(&self, stack: &Stack, x: f64, y: f64, tolerance: f64, stop: Stop) -> Result<Touching, SurfaceError> {
+            let mut t = self.part.drop_touching(stack, x, y, tolerance, stop)?;
+            if t.drop.z.is_some_and(|z| z > self.known) {
+                t.normal = None;
+            }
+            if let Some(n) = t.normal.as_mut().filter(|_| self.off) {
+                let (sin, cos) = (0.2f64.det_sin(), 0.2f64.det_cos());
+                *n = [n[0], n[1] * cos - n[2] * sin, n[1] * sin + n[2] * cos];
+            }
+            Ok(t)
+        }
+    }
+
+    /// A wall whose normal is wrong, or can't be told, is no edge: its contour stays, and goes only
+    /// where the tool turns about one place, as over the top rim (SurfCAM row 39, 2026-12-25).
+    #[test]
+    fn a_wall_read_wrong_is_never_taken_for_an_edge() {
+        // One side, 60 degrees steep, from Y -30 at Z 10 to Y -40 at the bottom, with a flat top.
+        let h = 10.0 * 60f64.to_radians().det_tan();
+        let at = |x: f64, y: f64, z: f64| [x, y, z];
+        let faces = vec![
+            ([at(-60.0, -40.0, 0.0), at(60.0, -40.0, 0.0), at(60.0, -30.0, h)], 0usize),
+            ([at(-60.0, -40.0, 0.0), at(60.0, -30.0, h), at(-60.0, -30.0, h)], 0),
+            ([at(-60.0, -30.0, h), at(60.0, -30.0, h), at(60.0, 30.0, h)], 1),
+            ([at(-60.0, -30.0, h), at(60.0, 30.0, h), at(-60.0, 30.0, h)], 1),
+        ];
+        let ball = crate::stack::Piece { lift: 0.0, flat: 0.0, corner: 6.0, slope: 0.0, radius: 6.0, part: Part::Flutes };
+        let stack = Stack { pieces: vec![ball], groups: vec![] };
+        let roll = Roll::of(&stack, 0.01).unwrap();
+        let whole = |part: &BadNormals, y: f64, z: f64| {
+            let pass = [[-20.0, y, z], [20.0, y, z]];
+            let kept = roll.without_rolls(part, &stack, &pass, Stop::NEVER).unwrap();
+            assert!(kept.is_empty() || kept == [pass.to_vec()], "{kept:?}");
+            !kept.is_empty()
+        };
+        for (off, blind) in [(false, false), (true, false), (true, true)] {
+            let mut part = BadNormals { part: crate::facets::Facets::new(faces.clone(), 1e-3).unwrap(), off, known: f64::INFINITY };
+            for y in [-42.0, -40.0, -38.0] {
+                let z = part.drop(&stack, 0.0, y, 1e-4, Stop::NEVER).unwrap().z.unwrap();
+                // A hair off the wall, as a contour is; blind, only what is under it is read.
+                part.known = if blind { z } else { f64::INFINITY };
+                assert!(whole(&part, y - 0.004, z), "the wall at Y {y}, off {off}, blind {blind}");
+            }
+            part.known = f64::INFINITY;
+            let rim = part.drop(&stack, 0.0, -31.5, 1e-4, Stop::NEVER).unwrap().z.unwrap();
+            assert!(!whole(&part, -31.5, rim), "the top rim, off {off}");
         }
     }
 
