@@ -255,6 +255,7 @@ fn accept_one(
     kept.one_of = one_of;
     if let Some(z) = kept.size.as_mut() {
         z.kind.clone_from(&size.kind);
+        z.picked = ask.pick.is_some();
     }
     first_goes(kept, &cand);
     // The row then lights the faces it is really between.

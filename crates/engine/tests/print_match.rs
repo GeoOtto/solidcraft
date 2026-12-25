@@ -1774,7 +1774,8 @@ fn a_full_list_of_sizes_that_read_as_printed_is_in_doubt() {
 /// nearer to the number; and one accepted on the other before says so once the print is laid.
 #[test]
 fn the_prints_line_tells_two_sizes_that_read_the_same_apart() {
-    for before in [false, true] {
+    // Accepted before the print was laid, by an older build or by a person who picked the size.
+    for (before, picked) in [(false, false), (true, false), (true, true)] {
         let slots = [[0.2, 1.13], [2.0, 1.125]];
         let mut s = slotted(4.0, &slots);
         let (x, y, z) = (|v: f64| 200.0 + v * 72.0, |v: f64| 420.0 + v * 72.0, |v: f64| 200.0 + v * 72.0);
@@ -1811,12 +1812,15 @@ fn the_prints_line_tells_two_sizes_that_read_the_same_apart() {
             ask["pick"] = json!(0);
             let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [ask]}));
             assert!((done["accepted"][0]["model_mm"].as_f64().unwrap() - 1.13 * 25.4).abs() < 1e-6, "{done}");
-            assert_eq!(row(&s).one_of, None);
+            assert_eq!((row(&s).one_of, row(&s).size.unwrap().picked), (None, true));
+            let rows = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints[0].rows;
+            rows.iter_mut().find(|r| r.text.trim() == "1.13").unwrap().size.as_mut().unwrap().picked = picked;
         }
         let laid = lay(&mut s);
         assert_eq!(laid["views"].as_array().unwrap().len(), 2, "{laid}");
         if before {
-            assert_eq!(row(&s).one_of, Some(2), "{:?}", row(&s));
+            // A person's own pick isn't asked about again.
+            assert_eq!(row(&s).one_of, (!picked).then_some(2), "{:?}", row(&s));
             continue;
         }
         let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [ask, {"number": 999}]}));
