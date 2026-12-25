@@ -4833,6 +4833,37 @@ fn a_short_bores_probe_says_when_stock_still_stands_under_its_wall() {
     assert!(said(&g).is_empty(), "{g}");
 }
 
+/// The bar's bottom is on top after the flip, over a hole the first side cut only to the part's
+/// own bottom: a bore probed there goes into metal, and says so until the skin is faced off.
+#[test]
+fn a_bore_probed_after_the_flip_says_the_skin_still_covers_it() {
+    let (mut s, first) = holed_plate(&[]);
+    let bar = json!({"kind": "box", "min": [-2, -2, -3], "max": [62, 62, 20]});
+    run(&mut s, "cam.setup.update", json!({"setup": first, "stock": bar}));
+    let mut mill = end_mill("M");
+    mill["number"] = json!(3);
+    run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
+    let bore = wall_of_radius(&s, 10.0);
+    let heights = |top: f64, bottom: f64| {
+        json!({"top": top, "bottom": bottom, "stepdown": 5.0, "stepover": 2.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0})
+    };
+    add_op_with(&mut s, &first, "M", json!({"kind": "three_axis", "strategy": "bore", "holes": [bore], "passes": heights(20.0, 0.0)}));
+    let wcs = json!({"origin": [0.0, 60.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, -1.0]});
+    let second = json!({"part_bodies": ["Part"], "wcs": wcs, "stock": {"kind": "from_setup", "setup": first}});
+    let second = run(&mut s, "cam.setup.create", second)["setup"].as_str().unwrap().to_string();
+    let kind = json!({"kind": "three_axis", "strategy": "probe", "probe": "bore", "target": [bore]});
+    let probed = |s: &mut Session| {
+        let op = add_op_with(s, &second, "P", kind.clone());
+        let g = run(s, "cam.operation.generate", json!({"operation": op}));
+        assert!(moves_of(s, &op).iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })), "{g}");
+        g.to_string().matches("Stock may still stand over this one").count()
+    };
+    assert_eq!(probed(&mut s), 1);
+    add_op_with(&mut s, &second, "M", json!({"kind": "three_axis", "strategy": "face", "passes": heights(3.0, 0.0)}));
+    assert_eq!(probed(&mut s), 0);
+}
+
 #[test]
 fn a_probe_operation_measures_a_picked_wall_and_leaves_out_a_pocket_too_shallow() {
     let (mut s, setup) = plate();

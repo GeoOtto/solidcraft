@@ -394,6 +394,9 @@ pub const MAX_FIXTURE_USE_ID: usize = 64;
 /// The longest id or name of the built fixture a use came in with, in characters.
 pub const MAX_GROUP_TEXT: usize = 500;
 
+/// The sides of the box a workholding is checked around when the stock's own size isn't known, mm.
+const STAND_IN: f64 = 1000.0;
+
 /// A setup's workholding: each fixture's definition checked as a library entry would be
 /// (`solidcraft_cam_fixture::check_fixture`), each id once (the definition's and the use's own), and every reference it makes (jaw
 /// sets, the fixture and station it stands on, a place for one nothing stands on) found, each work
@@ -456,8 +459,10 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
     if workholding.is_empty() {
         return Ok(());
     }
+    // Wide enough that nothing meant for the real stock, such as the parallels under it, is refused
+    // for want of room; what doesn't fit the real one is said where it is placed.
     let stand_in = match stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -1.0], [1.0, 1.0, 0.0])),
+        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -STAND_IN], [STAND_IN, STAND_IN, 0.0])),
         _ => None,
     };
     solidcraft_cam_fixture::place(workholding, stock, stand_in).map(|_| ()).map_err(|e| format!("`workholding`: {e}"))
@@ -2168,6 +2173,12 @@ mod tests {
         assert!(check_workholding(&[FixtureUse { group: Some(group("https://shop", "Two vises")), ..held(plain(), None).remove(0) }], &stock).is_ok());
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
         assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into(), also: Vec::new() }).is_ok());
+        // Parallels under what an earlier setup leaves: its width isn't known, so they are not
+        // refused as too thick for it.
+        let parallels = Some(solidcraft_cam_model::Parallels { height: 25.0, fixed_thickness: 3.0, moving_thickness: 6.0, length: None });
+        let left = Stock::FromSetup { setup: "setup-1".into(), cuts: Vec::new() };
+        assert!(check_workholding(&held(FixtureConfig { parallels, ..plain() }, None), &left).is_ok());
+        assert!(check_workholding(&held(FixtureConfig { grip: Some(5.0), parallels, ..plain() }, None), &left).is_err());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
         let far_at = Frame { origin: [f64::NAN, 0.0, 0.0], ..Frame::IDENTITY };
         for bad in [

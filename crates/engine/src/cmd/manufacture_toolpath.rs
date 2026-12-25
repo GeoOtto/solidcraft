@@ -4345,12 +4345,16 @@ const FREE_FORM_POINTS: usize = 96;
 /// Whether operation `oi` of `setup` reads what earlier operations left: an inside thread mill
 /// asks whether they opened its holes ([`opened_before`]), an inside bore starts
 /// from the holes earlier drilling cycles made, in this setup and in those its stock comes from
-/// ([`bore_starts`]), and a probed bore may put its ball past the wall's foot, where they may have
-/// left stock ([`under_short_walls`]).
+/// ([`bore_starts`]), a probed bore may put its ball past the wall's foot, where they may have
+/// left stock ([`under_short_walls`]), and one on the stock an earlier setup left touches it only
+/// where they left it (`manufacture_probe_picks`).
 fn reads_earlier(setup: &Setup, oi: usize) -> bool {
+    use solidcraft_doc::manufacture::model::ProbeKind;
     setup.operations.get(oi).and_then(strategy_of).is_some_and(|s| {
         matches!(s, Strategy::Bore { internal: true, .. } | Strategy::ThreadMill { internal: true, .. })
-            || matches!(s, Strategy::Probe(p) if p.probe == solidcraft_doc::manufacture::model::ProbeKind::Bore)
+            || matches!(s, Strategy::Probe(p) if p.probe == ProbeKind::Bore
+                || (matches!(setup.stock, Stock::FromSetup { .. })
+                    && (p.on_stock() || matches!(p.probe, ProbeKind::PocketX | ProbeKind::PocketY | ProbeKind::RectPocket))))
     })
 }
 
@@ -5423,6 +5427,21 @@ fn stock_before(
     stock_of(s, st, chain, &asked, &made, &skipped, stop).map(|ends| (ends, skipped))
 }
 
+/// [`stock_before`] operation `oi` of `setup`, for a toolpath that is made again whenever an
+/// operation before it changes ([`reads_earlier`]).
+#[allow(clippy::type_complexity)]
+pub(super) fn stock_before_operation(
+    s: &Session,
+    st: &ModelState,
+    setup: &Setup,
+    oi: usize,
+    stop: Stop<'_>,
+) -> std::result::Result<(Arc<ProcessEnds>, Vec<(String, String)>), String> {
+    let mfg = &s.doc.manufacture;
+    let si = mfg.setups.iter().position(|x| x.id == setup.id).ok_or("the setup is not in the program")?;
+    stock_before(s, st, &stock_chain(mfg, si), si, oi, only_flag(stop))
+}
+
 /// The conservative stock at the end of what is `made` of `chain`'s setups, up to setup `asked`
 /// ([`kept_process`]).
 fn stock_of(
@@ -6472,6 +6491,8 @@ fn strategy_toolpath(
     {
         return Ok((Arc::new(t), Vec::new(), None, StockUse::default()));
     }
+    let sided = super::manufacture_probe_picks::by_sides(setup, op);
+    let op = &*sided;
     let strategy = match &op.kind {
         OperationKind::ThreeAxis(s) | OperationKind::Positional { strategy: s, .. } => s,
         OperationKind::MultiAxis(_) => return Err("simultaneous multi-axis strategies are not written yet".into()),
@@ -6697,7 +6718,7 @@ fn strategy_toolpath(
                     return Err(STOPPED.into());
                 }
                 let probed = match strategy {
-                    Strategy::Probe(p) => super::manufacture_probe_picks::read(s, st, setup, frame, p, tool, &mut geometry, &mut used, stop)?,
+                    Strategy::Probe(p) => super::manufacture_probe_picks::read(s, st, setup, (oi, work_plane), frame, p, tool, &mut geometry, &mut used, stop)?,
                     _ => Vec::new(),
                 };
                 if let Strategy::Bore { passes, .. } = strategy {
@@ -7031,7 +7052,8 @@ fn opened_before(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: 
 /// still stand there, or can't be read. The ball touches it before the wall. The stock is the
 /// conservative copy: its own skin round the wall and off the foot is not counted, up to `RING`
 /// round the wall; past that it can't be told. A bore whose wall reaches the tip reads no stock at
-/// all. Errs only when `stop` stopped it.
+/// all. On the stock an earlier setup left, a bore or pocket still covered where the ball comes
+/// down is said instead (the skin the first side stood on). Errs only when `stop` stopped it.
 #[allow(clippy::too_many_arguments)]
 fn under_short_walls(
     s: &Session,
@@ -7052,14 +7074,14 @@ fn under_short_walls(
     const RING: f64 = 0.508;
     let Ok(bands) = tool_bands(tool) else { return Ok(Vec::new()) };
     let past = past_the_foot(&Solidcore, probe, targets, &bands, moves);
-    if past.is_empty() {
+    let into: Vec<([f64; 3], f64)> = match setup.stock {
+        Stock::FromSetup { .. } => moves.iter().filter_map(goes_into).collect(),
+        _ => Vec::new(),
+    };
+    if past.is_empty() && into.is_empty() {
         return Ok(Vec::new());
     }
-    let mfg = &s.doc.manufacture;
-    let ends = match mfg.setups.iter().position(|x| x.id == setup.id) {
-        Some(si) => stock_before(s, st, &stock_chain(mfg, si), si, oi, only_flag(stop)),
-        None => Err("the setup is not in the program".into()),
-    };
+    let ends = stock_before_operation(s, st, setup, oi, stop);
     if stopped(stop) {
         return Err(STOPPED.into());
     }
@@ -7082,8 +7104,26 @@ fn under_short_walls(
         // Clear inside, but the ring next to the wall is not looked at: too wide a one is no answer.
         (stands || p.radius - radius <= RING).then_some(stands)
     };
+    // Any stock at the ball's own height or above it, in the ball's way down.
+    let covered = |(at, ball): &([f64; 3], f64)| -> bool {
+        let Some(left) = &left else { return false };
+        let radius = ball - left.wall_skin() - left.section_spread(SQUARE);
+        if radius <= 0.0 {
+            return false;
+        }
+        let low = at[2] + ball;
+        let Some(high) = Remaining::top(left).filter(|t| *t > low) else { return false };
+        let Ok(there) = Remaining::section(left, low, high, SQUARE) else { return false };
+        let way = Region2 { outer: Loop2::circle(Vec2::new(at[0], at[1]), radius), holes: Vec::new() };
+        there.iter().any(|r| Solidcore.regions_overlap(r, &way, 1e-6) != Some(false))
+    };
     let mut said = Vec::new();
-    for p in &past {
+    let covered: Vec<[f64; 3]> = into.iter().filter(|i| covered(i)).map(|(at, _)| *at).collect();
+    for at in &covered {
+        let text = "Stock may still stand over this one, where the probe comes down. Cut it before probing.";
+        said.push(Finding { at: *at, kind: FindingKind::note(text, &[]) });
+    }
+    for p in past.iter().filter(|p| !covered.iter().any(|c| (c[0] - p.center.x).hypot(c[1] - p.center.y) < 1e-3)) {
         let text = match stands(p) {
             Some(false) => continue,
             Some(true) => "Stock may still stand under this hole's wall, where the probe goes ({} past it). Cut it before probing.",
@@ -7092,6 +7132,15 @@ fn under_short_walls(
         said.push(Finding { at: [p.center.x, p.center.y, p.tip], kind: FindingKind::note(text, &[p.foot - p.tip]) });
     }
     if stopped(stop) { Err(STOPPED.into()) } else { Ok(said) }
+}
+
+/// Where a probe's cycle down inside a bore or pocket starts (the tip), with its ball's radius.
+fn goes_into(m: &solidcraft_doc::manufacture::model::Move) -> Option<([f64; 3], f64)> {
+    use solidcraft_doc::manufacture::model::ProbeCycle;
+    match &m.kind {
+        MoveKind::Probe { cycle: ProbeCycle::Bore { .. } | ProbeCycle::Pocket { .. }, stylus_radius, .. } => Some((m.to, *stylus_radius)),
+        _ => None,
+    }
 }
 
 /// What to say where an outside thread mill or bore comes down at a rapid `through` stock that may
