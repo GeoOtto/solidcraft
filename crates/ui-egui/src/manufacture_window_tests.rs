@@ -789,7 +789,6 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     let params = json!({ "setup": setup });
     let made = h.app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params.clone());
     assert!(made.is_ok(), "{made:?}");
-    crate::manufacture_toolpath_view::note_generate(&h.ctx, &params, &made);
     let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
         for _ in 0..1200 {
             h.frames(1);

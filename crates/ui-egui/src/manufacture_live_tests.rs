@@ -123,7 +123,7 @@ fn a_form_that_cannot_be_made_says_why_and_waits_for_a_change() {
     bad.tool = "T9".into();
     let bad = (setup, bad);
     let mut now = 0.0;
-    tick_until(&h, &mut live, &bad, &mut now, PAUSE_S, |l| l.job.is_none() && (l.failed.is_some() || l.shown().is_some()));
+    tick_until(&h, &mut live, &bad, &mut now, PAUSE_S, |l| l.job.is_none() && (l.ended.is_some() || l.shown().is_some()));
     // Generate never refuses: the toolpath is made empty and says why, or the form says why.
     let said = live.checks(&h.ctx, &h.app.session.doc).expect("something to say");
     assert!(!said.items.is_empty() && !said.busy, "{said:?}");
@@ -134,6 +134,20 @@ fn a_form_that_cannot_be_made_says_why_and_waits_for_a_change() {
     // Live updates off (or the form closed): everything is forgotten.
     live.clear();
     assert!(live.shown().is_none() && live.checks(&h.ctx, &h.app.session.doc).is_none());
+}
+
+/// Its setup deleted while the form is open: the form says that no toolpath can be made, and why,
+/// where it stayed empty with nothing said.
+#[test]
+fn a_form_whose_toolpath_cannot_start_says_why() {
+    let mut h = Harness::new();
+    let (_, saved) = faced(&mut h);
+    let mut live = Live::default();
+    let gone = ("gone".to_string(), saved);
+    tick(&h.app, &h.ctx, &mut live, Some(gone.clone()), 0.0);
+    tick(&h.app, &h.ctx, &mut live, Some(gone), PAUSE_S);
+    let said = live.checks(&h.ctx, &h.app.session.doc).expect("something to say");
+    assert!(said.bad && !said.busy && !said.items.is_empty(), "{said:?}");
 }
 
 #[test]
@@ -453,7 +467,7 @@ fn the_saved_toolpaths_wait_for_a_form_being_typed_in_and_never_for_good() {
         match how {
             "stopped" | "failed" => {
                 let seen = w.live.seen.as_ref().unwrap().0.clone();
-                w.live.failed = Some((seen, if how == "stopped" { tr!("ui.cam.draft_stopped").to_string() } else { "no".into() }));
+                w.live.ended = Some((seen, if how == "stopped" { Ended::Stopped } else { Ended::Failed("no".into()) }));
             }
             "unread" => retype(&mut h, "fast"),
             "closed" => w.form = None,

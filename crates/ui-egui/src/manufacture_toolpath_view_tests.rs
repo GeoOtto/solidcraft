@@ -115,20 +115,6 @@ fn generated_toolpaths_draw_rapids_and_cuts_and_the_picked_one_highlighted() {
 }
 
 #[test]
-fn the_last_generate_marks_the_operations_it_could_not_make() {
-    let ctx = egui::Context::default();
-    let failed = Ok(json!({"generated": [{"operation": "op-1"}], "failed": [{"operation": "op-2", "error": "pick the holes"}]}));
-    note_generate(&ctx, &json!({"setup": "setup-1"}), &failed);
-    assert_eq!(failure(&ctx, "op-2").as_deref(), Some("pick the holes"));
-    assert_eq!(failure(&ctx, "op-1"), None);
-    note_generate(&ctx, &json!({"operation": "op-1"}), &Err("its tool is not in the program".into()));
-    assert_eq!(failure(&ctx, "op-1").as_deref(), Some("its tool is not in the program"));
-    note_generate(&ctx, &json!({"operation": "op-2"}), &Ok(json!({"generated": [{"operation": "op-2"}], "failed": []})));
-    assert_eq!(failure(&ctx, "op-2"), None);
-    assert!(failure(&ctx, "op-1").is_some());
-}
-
-#[test]
 fn every_kind_of_finding_reads_in_words_with_its_numbers() {
     use solidcraft_engine::doc::manufacture::model::FindingKind;
     // Angles in whole degrees, lengths in millimetres to two places.

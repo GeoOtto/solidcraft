@@ -14,6 +14,7 @@ use crate::SolveApp;
 use crate::manufacture_generate::Generating;
 use crate::manufacture_operation_form::StrategyChoice;
 use crate::manufacture_window::{Checks, CutTimeNow};
+use crate::manufacture_work::Ended;
 
 /// How long the form must stay unchanged before its toolpath is made, s: typing "0.25" starts
 /// one, not three.
@@ -29,9 +30,9 @@ pub(crate) struct Live {
     shown: Option<(ShownToolpath, bool)>,
     /// Being made, for the `seen` text it was started on.
     job: Option<DraftJob>,
-    /// Why the form as it is now could not be made (its `seen` text, the reason): not tried again
-    /// until the form or the design changes.
-    failed: Option<(String, String)>,
+    /// How the making of the form as it is now ended without a toolpath (its `seen` text, and how):
+    /// not tried again until the form or the design changes.
+    ended: Option<(String, Ended)>,
     /// The `seen` text a toolpath made already was last looked for, how many had been made then,
     /// whether a Generate was running, and how often the fixture files had changed: looked for again
     /// only when one of those does.
@@ -111,14 +112,16 @@ impl Live {
             let line = crate::manufacture_generate::with_memory(line, solidcraft_engine::cmd::manufacture_memory::slowed());
             return Some(Checks { line, busy: true, ..Checks::default() });
         }
-        if let Some((seen, why)) = &self.failed
+        if let Some((seen, how)) = &self.ended
             && self.seen.as_ref().map(|s| &s.0) == Some(seen)
         {
-            if *why == *tr!("ui.cam.draft_stopped") {
-                return Some(Checks { line: why.clone(), ..Checks::default() });
-            }
-            let items = vec![why.clone()];
-            return Some(Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), items, bad: true, ..Checks::default() });
+            return match how {
+                Ended::Failed(why) => {
+                    let items = vec![why.clone()];
+                    Some(Checks { line: tr!("ui.cam_op_no_toolpath").to_string(), items, bad: true, ..Checks::default() })
+                }
+                Ended::Stopped | Ended::Made => Some(Checks { line: tr!("ui.cam.draft_stopped").to_string(), ..Checks::default() }),
+            };
         }
         if let Some(line) = &self.away
             && !self.shown.as_ref().is_some_and(|(_, current)| *current)
@@ -170,7 +173,7 @@ impl Live {
     /// Stops the form's toolpath being made: not started again until a value changes.
     pub(crate) fn stop(&mut self) {
         if let Some(job) = self.job.take() {
-            self.failed = Some((job.for_seen.clone(), tr!("ui.cam.draft_stopped").to_string()));
+            self.ended = Some((job.for_seen.clone(), Ended::Stopped));
         }
     }
 
@@ -221,11 +224,11 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
         match done {
             Some(done) if done.stopped.is_empty() => {
                 if let Err(e) = done.answer {
-                    live.failed = Some((for_seen, crate::manufacture_window::shop_error(&e.to_string()).to_string()));
+                    live.ended = Some((for_seen, failed(&e.to_string())));
                 }
             }
             Some(_) => {}
-            None => live.failed = Some((for_seen, tr!("ui.cam.generate_lost").to_string())),
+            None => live.ended = Some((for_seen, Ended::Failed(tr!("ui.cam.generate_lost").to_string()))),
         }
     }
     // A value that doesn't read keeps the last toolpath, faded.
@@ -266,7 +269,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
     }
     // Not tried again until something changes (looked for before the store, which every repaint
     // would otherwise copy the program to search).
-    if live.failed.as_ref().is_some_and(|(f, _)| *f == seen) {
+    if live.ended.as_ref().is_some_and(|(f, _)| *f == seen) {
         return;
     }
     // Made already (or saved unchanged): shown without making it again. Looked for once, and
@@ -279,7 +282,7 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
         live.looked = Some(look);
         if let Some(t) = solidcraft_engine::cmd::manufacture_toolpath::shown_draft(&app.session, &setup, &op) {
             live.shown = Some((t, true));
-            live.failed = None;
+            live.ended = None;
             return;
         }
     }
@@ -305,23 +308,33 @@ pub(crate) fn tick(app: &SolveApp, ctx: &egui::Context, live: &mut Live, draft: 
         }
         live.took_over = Some(op.id.clone());
     }
-    live.failed = None;
-    live.job = start(app, ctx, &setup, &op, seen, crate::manufacture_making::busy(app));
+    match start(app, ctx, &setup, &op, seen.clone(), crate::manufacture_making::busy(app)) {
+        Ok(job) => (live.job, live.ended) = (job, None),
+        // Said on the form's line, and not tried again on every frame.
+        Err(why) => live.ended = Some((seen, failed(&why))),
+    }
 }
 
-/// Makes `op` (in `setup`) on a worker thread. `None` in the browser, or when no thread starts:
-/// the form then waits for OK and Generate, as before.
-fn start(app: &SolveApp, ctx: &egui::Context, setup: &str, op: &Operation, for_seen: String, beside: bool) -> Option<DraftJob> {
+/// `why` in shop words.
+fn failed(why: &str) -> Ended {
+    Ended::Failed(crate::manufacture_window::shop_error(why).to_string())
+}
+
+/// Makes `op` (in `setup`) on a worker thread, or says why it can't. `None` in the browser: the form
+/// then waits for OK and Generate.
+fn start(app: &SolveApp, ctx: &egui::Context, setup: &str, op: &Operation, for_seen: String, beside: bool) -> Result<Option<DraftJob>, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let job = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_draft(&app.session, setup, op).ok()?.beside(beside);
-        let work = crate::manufacture_generate::spawn(app, job, serde_json::json!({"operation": op.id}), ctx)?;
-        Some(DraftJob { for_seen, work })
+        let job =
+            solidcraft_engine::cmd::manufacture_toolpath::begin_generate_draft(&app.session, setup, op).map_err(|e| e.to_string())?.beside(beside);
+        let work = crate::manufacture_generate::spawn(app, job, ctx);
+        let work = work.ok_or_else(|| tr!("ui.cam.generate_lost").to_string())?;
+        Ok(Some(DraftJob { for_seen, work }))
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (app, ctx, setup, op, for_seen, beside);
-        None
+        Ok(None)
     }
 }
 

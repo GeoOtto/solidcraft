@@ -103,6 +103,14 @@ pub(crate) fn stopped(app: &SolveApp, operation: &str) -> bool {
     design(app).is_some_and(|d| matches!(d.work.of(operation), Some(Doing::Stopped { .. })))
 }
 
+/// Why `operation`'s toolpath could not be made of its values as they are.
+pub(crate) fn failed<'a>(app: &'a SolveApp, operation: &str) -> Option<&'a str> {
+    match design(app)?.work.of(operation)? {
+        Doing::Failed { why, .. } => Some(why),
+        _ => None,
+    }
+}
+
 /// The toolpaths a Stop left unmade (its worker may still have finished one).
 pub(crate) fn left_unmade(app: &SolveApp) -> Vec<String> {
     let Some(d) = design(app) else { return Vec::new() };
@@ -208,7 +216,7 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) -> Option<String> {
     making.retain(|uid, _| crate::documents::render_owner(app, *uid).is_some());
     app.manufacture_actions.making.designs = making;
     look(app, ctx);
-    let (events, refused) = news(app, ctx);
+    let (events, refused) = news(app);
     for event in events {
         tell(app, ctx, event);
     }
@@ -232,7 +240,7 @@ fn look(app: &mut SolveApp, ctx: &egui::Context) {
 }
 
 /// What the workers have done since the last look, and what a person's Generate was refused with.
-fn news(app: &mut SolveApp, ctx: &egui::Context) -> (Vec<Event<MadeFrom>>, Option<String>) {
+fn news(app: &mut SolveApp) -> (Vec<Event<MadeFrom>>, Option<String>) {
     let (mut events, mut refused) = (Vec::new(), None);
     let Some(d) = app.manufacture_actions.making.designs.get_mut(&app.session.uid) else { return (events, refused) };
     let mut at = 0;
@@ -263,7 +271,6 @@ fn news(app: &mut SolveApp, ctx: &egui::Context) -> (Vec<Event<MadeFrom>>, Optio
             Some(done) => done.answer.map(|v| (v, done.stopped)).map_err(|e| e.to_string()),
             None => Err(tr!("ui.cam.generate_lost").to_string()),
         };
-        crate::manufacture_toolpath_view::note_generate(ctx, job.work.params(), &answer.as_ref().map(|(v, _)| v.clone()).map_err(Clone::clone));
         match answer {
             Ok((answer, stopped)) => {
                 for operation in operations {
@@ -346,10 +353,9 @@ fn start(app: &mut SolveApp, ctx: &egui::Context, job: Number, who: Who, toolpat
     #[cfg(not(target_arch = "wasm32"))]
     {
         let begun = solidcraft_engine::cmd::manufacture_toolpath::begin_generate_operations(&app.session, toolpaths);
-        let params = serde_json::json!({ "operations": toolpaths });
         match begun {
             Ok(begun) => {
-                if let Some(work) = crate::manufacture_generate::spawn(app, begun.first(first).beside(drafting(app)), params, ctx) {
+                if let Some(work) = crate::manufacture_generate::spawn(app, begun.first(first).beside(drafting(app)), ctx) {
                     design_mut(app).jobs.push(InHand { number: job, person: who == Who::Person, from_form: false, work });
                     return Vec::new();
                 }
@@ -360,9 +366,7 @@ fn start(app: &mut SolveApp, ctx: &egui::Context, job: Number, who: Who, toolpat
     let _ = first;
     let Some((one, also)) = toolpaths.split_first() else { return Vec::new() };
     let params = serde_json::json!({ "operation": one, "also": also });
-    let answer = app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params.clone());
-    crate::manufacture_toolpath_view::note_generate(ctx, &params, &answer);
-    match answer {
+    match app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params) {
         Ok(v) => {
             let how = |o: &String| why_not(&v, o).map_or(Ended::Made, Ended::Failed);
             toolpaths.iter().map(|o| Event::Ended { job, operation: o.clone(), how: how(o) }).collect()

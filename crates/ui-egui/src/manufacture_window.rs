@@ -1902,7 +1902,10 @@ fn program_view(
                 });
             }
             // Why it could not be made, once it is not being made again.
-            if !making && crate::manufacture_toolpath_view::failure_line(ui, &oid, indent * 3.0) {
+            if !made.has(&oid)
+                && let Some(why) = crate::manufacture_making::failed(app, &oid)
+                && crate::manufacture_toolpath_view::failure_line(ui, &oid, why, indent * 3.0)
+            {
                 w.pick = Some(Pick::Operation(oid.clone()));
             }
         }

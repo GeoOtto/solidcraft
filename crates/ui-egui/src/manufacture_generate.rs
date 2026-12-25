@@ -6,7 +6,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use serde_json::Value;
 use solidcraft_engine::cmd::manufacture_toolpath::GenerateDone;
 
 use crate::SolveApp;
@@ -21,8 +20,6 @@ pub(crate) const PROGRESS_REPAINT: std::time::Duration = std::time::Duration::fr
 /// worker, which is followed to its end; what it finished before is kept.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Generating {
-    /// What the generate was asked with, for the window's note of what failed.
-    params: Value,
     operations: Vec<String>,
     /// Stop was pressed (or the window closed): every operation stops.
     stop: Arc<AtomicBool>,
@@ -64,12 +61,7 @@ pub(crate) fn names(app: &SolveApp, operations: &[String]) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn spawn(
-    app: &SolveApp,
-    job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob,
-    params: Value,
-    ctx: &egui::Context,
-) -> Option<Generating> {
+pub(crate) fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, ctx: &egui::Context) -> Option<Generating> {
     let operations = job.operations().to_vec();
     let stop = Arc::new(AtomicBool::new(false));
     let each: Arc<Vec<AtomicBool>> = Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect());
@@ -108,7 +100,7 @@ pub(crate) fn spawn(
             worker_ctx.request_repaint();
         })
         .ok()?;
-    Some(Generating { params, operations, stop, work, session: app.session.uid, each, at, began, asked: web_time::Instant::now(), done: rx })
+    Some(Generating { operations, stop, work, session: app.session.uid, each, at, began, asked: web_time::Instant::now(), done: rx })
 }
 
 /// Workers making toolpaths, each by its operations' stops.
@@ -171,7 +163,6 @@ impl Generating {
     pub(crate) fn pretend(operations: &[&str], at: f64) -> (mpsc::Sender<GenerateDone>, Self) {
         let (tx, done) = mpsc::channel();
         let g = Generating {
-            params: Value::Null,
             operations: operations.iter().map(|o| o.to_string()).collect(),
             stop: Arc::default(),
             work: Work::new("a pretended Generate".into()),
@@ -183,11 +174,6 @@ impl Generating {
             done,
         };
         (tx, g)
-    }
-
-    /// What it was asked with.
-    pub(crate) fn params(&self) -> &Value {
-        &self.params
     }
 
     /// The operations it makes.
@@ -249,7 +235,6 @@ impl Generating {
     /// An open form's one toolpath, going on as the saved operation `id`.
     pub(crate) fn saved_as(mut self, id: &str) -> Self {
         self.operations = vec![id.to_string()];
-        self.params = serde_json::json!({"operation": id});
         self
     }
 
@@ -350,7 +335,7 @@ pub(crate) fn percent(f: f64) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::manufacture_making as making;
@@ -735,6 +720,33 @@ pub(crate) mod tests {
         drop(making::pretend(&mut h.app, &[&op], 0.4));
         assert_eq!(making::tick(&mut h.app, &ctx), Some(tr!("ui.cam.generate_lost").to_string()));
         assert!(!making::busy(&h.app) && !making::stopped(&h.app, &op), "never left as being made");
+    }
+
+    /// Why a toolpath could not be made stays on its row while its values do, and no longer; a
+    /// Generate that makes it takes it back too.
+    #[test]
+    fn a_reason_holds_for_the_values_it_was_given_for() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        let other = another(&mut h, &setup);
+        let ctx = h.ctx.clone();
+        let fail = |h: &mut Harness| {
+            let tx = making::pretend(&mut h.app, &[&op, &other], 0.4);
+            let answer = json!({"generated": [{"operation": other}], "failed": [{"operation": op, "error": "pick the holes"}]});
+            tx.send(GenerateDone { answer: Ok(answer), stopped: Vec::new() }).unwrap();
+            making::tick(&mut h.app, &ctx);
+            assert_eq!((making::failed(&h.app, &op), making::failed(&h.app, &other)), (Some("pick the holes"), None));
+        };
+        fail(&mut h);
+        h.app.run("cam.operation.update", json!({"operation": other, "cutting_feed": 1234.0})).unwrap();
+        making::tick(&mut h.app, &ctx);
+        assert!(making::failed(&h.app, &op).is_some(), "another's edit says nothing of it");
+        h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 1234.0})).unwrap();
+        making::tick(&mut h.app, &ctx);
+        assert_eq!(making::failed(&h.app, &op), None);
+        fail(&mut h);
+        assert_eq!(ask_and_finish(&mut h, &json!({"operation": op})), None);
+        assert_eq!(making::failed(&h.app, &op), None);
     }
 
     #[test]
