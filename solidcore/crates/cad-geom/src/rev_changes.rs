@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::det;
 use crate::rev_match::{FaceMatch, Form, Limits, Matches, Shape, State};
 use crate::rigid::Rigid3;
 use crate::vec_geom::Vec3Geom;
@@ -174,7 +175,7 @@ impl Side<'_> {
     /// The round walls among `faces`: axis point, axis, radius, whether hollow, and how much of
     /// a full turn all the faces on that wall cover.
     fn rounds(&self, faces: &[usize]) -> Vec<(Vec3, Vec3, f64, bool, f64)> {
-        let mut out: Vec<(Vec3, Vec3, f64, bool, f64)> = Vec::new();
+        let mut out: Vec<(Vec3, Vec3, f64, bool, Vec<Vec3>)> = Vec::new();
         for f in faces.iter().filter_map(|f| self.shape.faces.get(*f)) {
             let Form::Cylinder {
                 origin,
@@ -188,32 +189,26 @@ impl Side<'_> {
                 continue;
             };
             let hollow = f.form.side(inside) < 0.0;
-            let own: Vec<f64> = f
+            let points = f
                 .edges
                 .iter()
                 .filter_map(|e| self.shape.edges.get(*e))
-                .flat_map(|e| &e.points)
-                .map(|p| (*p - origin).dot(axis))
-                .collect();
-            let long = own.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-                - own.iter().copied().fold(f64::INFINITY, f64::min);
-            let turn = if long > 0.0 && radius > 0.0 {
-                f.area / (std::f64::consts::TAU * radius * long)
-            } else {
-                0.0
-            };
+                .flat_map(|e| &e.points);
+            let own: Vec<Vec3> = points.map(|p| self.to.point(*p)).collect();
             let (o, a) = (self.to.point(origin), self.to.vector(axis));
             if let Some(r) = out.iter_mut().find(|r| {
                 r.3 == hollow
                     && (r.2 - radius).abs() <= 1e-9 * (1.0 + radius)
                     && one_axis((r.0, r.1), (o, a), 1e-6 * (1.0 + radius))
             }) {
-                r.4 += turn;
+                r.4.extend(own);
             } else {
-                out.push((o, a, radius, hollow, turn));
+                out.push((o, a, radius, hollow, own));
             }
         }
-        out
+        out.into_iter()
+            .map(|(o, a, radius, hollow, rims)| (o, a, radius, hollow, turn(o, a, &rims)))
+            .collect()
     }
 
     /// Where the round wall of `radius` among `faces` starts and ends along `axis` from `origin`.
@@ -388,6 +383,29 @@ impl Side<'_> {
     }
 }
 
+/// How much of a full turn the outlines `rims` of a round wall go about its axis: a wall cut off
+/// at a slant or broken into by a cross hole still goes all the way.
+fn turn(origin: Vec3, axis: Vec3, rims: &[Vec3]) -> f64 {
+    let Some(x) = rims.iter().find_map(|p| {
+        let off = *p - origin;
+        (off - axis * off.dot(axis)).normalized()
+    }) else {
+        return 0.0;
+    };
+    let y = axis.cross(x);
+    let angle = |p: &Vec3| det::atan2((*p - origin).dot(y), (*p - origin).dot(x));
+    let mut angles: Vec<f64> = rims.iter().map(angle).collect();
+    angles.sort_by(f64::total_cmp);
+    let round = angles.first().map(|a| a + std::f64::consts::TAU);
+    let next = angles.iter().skip(1).copied().chain(round);
+    let widest = angles
+        .iter()
+        .zip(next)
+        .map(|(a, b)| b - a)
+        .fold(0.0, f64::max);
+    1.0 - widest / std::f64::consts::TAU
+}
+
 fn one_axis(a: (Vec3, Vec3), b: (Vec3, Vec3), within: f64) -> bool {
     let off = b.0 - a.0;
     a.1.dot(b.1).abs() >= PARALLEL && (off - a.1 * off.dot(a.1)).len() <= within
@@ -416,6 +434,9 @@ fn groups(
             .filter(|g| is(*g) && !done.contains(g))
             .collect();
         done.extend(main.iter().copied());
+        // The face a hole breaks out through can come with the hole, a sloped one say: it is no
+        // part of it where it has not changed and the hole does not come with it.
+        whole.retain(|g| main.contains(g) || feature(*g).iter().any(|h| main.contains(h)));
         out.push(Group { main, whole });
     }
     out

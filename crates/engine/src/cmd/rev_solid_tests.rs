@@ -592,3 +592,24 @@ fn the_command_tells_two_revisions_apart() {
         assert!(s.execute("inspect.compare_revs", &p).is_err(), "{p}");
     }
 }
+
+/// A blend round the foot of a tilted boss is a free-form face that runs all round and meets
+/// itself, as many a casting has.
+#[test]
+fn a_blend_round_a_tilted_boss_is_told_as_it_is() {
+    let part = |x: f64, r: f64| {
+        // The foot of a boss tilted along Y: its two sides on the plate are 8 mm out along X.
+        let boss = |x: f64| {
+            ("solid.cylinder", json!({"radius": 8, "height": 25, "base": [x, 20, 35], "axis": [0, 0.2, 1], "operation": "join", "targets": ["Part"]}))
+        };
+        let blend = |x: f64, r: f64| ("solid.fillet", json!({"edges": [[x + 8.0, 21.0, 40.0]], "radius": r}));
+        made(&[boxed(150.0, 60.0, 40.0), hole(140.0, 50.0, 3.0), boss(20.0), blend(20.0, 2.0), boss(60.0), blend(60.0, r), boss(x), blend(x, 2.0)])
+    };
+    let a = part(100.0, 2.0);
+    assert!(faces_of(&a, |s| matches!(s, FaceSurface::Torus { .. })).is_empty());
+    assert!(lines(&a, &part(100.0, 2.0)).is_empty());
+    let l = lines(&a, &part(103.81, 2.0));
+    assert!(!l.is_empty() && l.iter().all(|l| l.contains("moved 0.1500 0.0000 0.0000")), "{l:?}");
+    let l = lines(&a, &part(100.0, 3.0));
+    assert!(!l.is_empty() && l.iter().all(|l| l.contains("reshaped")), "{l:?}");
+}

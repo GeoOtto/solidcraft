@@ -162,7 +162,15 @@ pub fn placings<A: Measured, B: Measured>(
             .then(turn(p).total_cmp(&turn(q)))
             .then(p.motion.shift.len().total_cmp(&q.motion.shift.len()))
     });
-    Some(out)
+    // Two that lie within `same` of each other are one fit, offered once: the better of them.
+    let mut apart: Vec<Placing> = Vec::new();
+    for p in out {
+        let known = |q: &Placing| moves(&q.motion, &p.motion, reach) <= limits.same;
+        if !apart.iter().any(known) {
+            apart.push(p);
+        }
+    }
+    Some(apart)
 }
 
 /// A face as a landmark: its kind and size, and a place that goes with it.
