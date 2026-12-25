@@ -1,13 +1,13 @@
 //! 2D chamfer: a pointed tool (chamfer mill, spot drill, countersink) runs round the top edges
 //! of a region and cuts a chamfer of a given width into them.
 //!
-//! The tool is a cone of half angle `a` (half its included tip angle) from a sharp tip. With its
-//! tip `h` below the top face and its axis `d` from an edge, the cone meets the top face on a
-//! circle of radius `h tan a`, so it cuts `h tan a - d` into the part there, and it meets the
-//! edge's wall `d / tan a` above its tip. For a chamfer `w` wide whose wall leg ends `tip_offset`
-//! above the tip (so the tip never rides the corner):
+//! The tool is a cone of half angle `a` (half its included tip angle) from a flat of radius `f` at
+//! its tip (0 for a sharp one). With its tip `h` below the top face and its axis `d` from an edge,
+//! the cone meets the top face on a circle of radius `f + h tan a`, so it cuts `f + h tan a - d`
+//! into the part there, and it meets the edge's wall `(d - f) / tan a` above its tip. For a chamfer
+//! `w` wide whose wall leg ends `tip_offset` above the tip (so the tip never rides the corner):
 //!
-//! - `h = w / tan a + tip_offset` and `d = tip_offset * tan a`,
+//! - `h = w / tan a + tip_offset` and `d = f + tip_offset * tan a`,
 //!
 //! so the tool centre runs on the region grown by `d` (exact, through [`crate::offset`]). Every
 //! loop of the region is chamfered: the outer one from outside, each hole from inside it. A hole
@@ -23,8 +23,9 @@
 //!
 //! The tip goes `w / tan a + tip_offset` below the top face. The model carries no wall heights
 //! yet, so an edge whose wall is shorter than that (a shallow step, thin sheet) has its floor cut
-//! by the tip; check the depth against the part until it does. Each loop is entered with a plunge
-//! beside its edge (a lead-in arc is a later addition).
+//! by the tip; check the depth against the part until it does. Each loop is entered straight down
+//! at the start of its lead, a little off its edge, and led on and off by an arc where there is room
+//! ([`crate::comp::leads_at`]), else straight down beside the edge.
 
 use cad_geom::det::DetMath;
 use cad_values::{Region2, Seg2, Vec2};
@@ -58,8 +59,8 @@ pub struct ChamferHeights {
 
 /// The tip depth below the top and the tool-centre offset from the edges for a chamfer `width`
 /// wide with the tip `tip_offset` below the chamfer's wall leg, for a tool of half angle
-/// `half_angle` and cutting radius `radius`.
-pub fn chamfer_geometry(width: f64, tip_offset: f64, half_angle: f64, radius: f64) -> Result<(f64, f64), ToolpathError> {
+/// `half_angle` and cutting radius `radius` whose tip is a flat of radius `flat` ([`tip_flat`]).
+pub fn chamfer_geometry(width: f64, tip_offset: f64, half_angle: f64, radius: f64, flat: f64) -> Result<(f64, f64), ToolpathError> {
     if !(width.is_finite() && width > 0.0) {
         return Err(ToolpathError::Parameter { name: "chamfer width", value: width });
     }
@@ -69,14 +70,22 @@ pub fn chamfer_geometry(width: f64, tip_offset: f64, half_angle: f64, radius: f6
     if !(half_angle.is_finite() && half_angle > 1e-3 && half_angle < std::f64::consts::FRAC_PI_2 - 1e-3) {
         return Err(ToolpathError::Parameter { name: "tool tip angle", value: 2.0 * half_angle });
     }
+    if !(flat.is_finite() && flat >= 0.0) {
+        return Err(ToolpathError::Parameter { name: "tool tip flat", value: flat });
+    }
     let t = half_angle.det_tan();
     let depth = width / t + tip_offset;
-    let offset = tip_offset * t;
+    let offset = flat + tip_offset * t;
     // The cone must still be cutting where it meets the top face.
-    if depth * t > radius + 1e-9 {
+    if flat + depth * t > radius + 1e-9 {
         return Err(ToolpathError::ToolDoesNotFit);
     }
     Ok((depth, offset))
+}
+
+/// The radius of the flat at `tool`'s tip, 0 for a sharp one.
+pub fn tip_flat(tool: &Tool) -> f64 {
+    tool.tip_diameter.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(0.0) / 2.0
 }
 
 /// Chamfer moves round every loop of `regions` with `tool` (which needs a tip angle), and a
@@ -111,15 +120,17 @@ pub fn chamfer_with_openings<K: Regions>(
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
-    chamfer_around(kernel, regions, openings, &[], tool, width, tip_offset, heights, None, None, feeds, stop)
+    chamfer_around(kernel, regions, openings, &[], tool, width, tip_offset, heights, None, (None, None), feeds, stop)
 }
 
 /// [`chamfer_with_openings`] among fixtures (cam-plan "Plan - Fixture keep-out", path
 /// following): with `keep` (whose bands reach up to `heights.retract`, raised over the fixtures
-/// by the caller), each loop is cut where it leaves `K` at the chamfer's depth, entered straight
-/// down as every chamfer loop is, and each stretch left out is named by one
+/// by the caller), a loop clear of `K` at the chamfer's depth all the way round, its leads too, is cut
+/// on them; any other is cut where it leaves `K`, entered straight down, and each stretch left out is named by one
 /// [`FindingKind::FixtureBlocked`] with its length. `chains` are edges picked on their own, each
-/// cut from its first end to its last from its air side ([`open_chain::edge_path`]).
+/// cut from its first end to its last from its air side ([`open_chain::edge_path`]). `comp` is the
+/// compensation at the control; `leads` the way on and off each loop where that is off
+/// ([`crate::comp::plain_leads`]).
 #[allow(clippy::too_many_arguments)]
 pub fn chamfer_around<K: Regions>(
     kernel: &K,
@@ -131,7 +142,7 @@ pub fn chamfer_around<K: Regions>(
     tip_offset: f64,
     heights: ChamferHeights,
     keep: Option<&crate::fixtures::KeepOut>,
-    comp: Option<&crate::comp::Comp>,
+    (comp, leads): (Option<&crate::comp::Comp>, Option<&crate::comp::Comp>),
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -147,7 +158,7 @@ pub fn chamfer_around<K: Regions>(
     if !(top.is_finite() && retract.is_finite() && clearance.is_finite() && retract > top && clearance >= retract) {
         return Err(ToolpathError::Parameter { name: "chamfer heights", value: retract });
     }
-    let (depth, offset) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0)?;
+    let (depth, offset) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0, tip_flat(tool))?;
     let mut findings = Vec::new();
     let (paths, centres) = centre_paths(kernel, regions, openings, chains, (offset, width + offset), top, &mut findings, stop)?;
     end_round_notes(chains, past_end(width + offset, offset), top, &mut findings);
@@ -159,13 +170,29 @@ pub fn chamfer_around<K: Regions>(
     let mut blocked = Vec::new();
     let mut path = Path::new(*feeds);
     path.section("chamfer", true);
-    // With comp at the control, each loop is also kept, with its leads, on the side the tool
-    // centre may go: outside the grown regions, inside each shrunk opening.
+    let mut log = crate::comp::CompLog::default();
+    // Each loop is also kept, with its leads, on the side the tool centre may go: outside the
+    // grown regions, inside each shrunk opening. Off the control, out of what the fence holds too.
+    let mut lead_outer = centres.around.clone();
+    lead_outer.extend(fence.iter().flat_map(|(_, regions)| regions.iter().cloned()));
+    let lead_outer = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((lead_outer, RegionPlace::Outside)), entry: None };
+    let lead_within = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.inside.clone(), RegionPlace::Inside)), entry: None };
     let outer = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.around, RegionPlace::Outside)), entry: None };
     let within = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.inside, RegionPlace::Inside)), entry: None };
-    let mut log = crate::comp::CompLog::default();
     for cp in paths {
         stop.check()?;
+        if let (None, Some(l), CentrePath::Round(lp, place)) = (comp, leads, &cp) {
+            let kept = if *place == RegionPlace::Inside { &lead_within } else { &lead_outer };
+            if let Some((segs, on)) = crate::contour::comp_start(kernel, lp, kept, l, l.tool_radius)? {
+                let mut all = crate::comp::pieces(&segs, &on);
+                all.extend(segs.iter().copied());
+                let clear = fence.is_empty() || crate::clip::runs(kernel, &all, false, &fence, stop)?.iter().all(|r| r.kept());
+                if clear {
+                    crate::comp::cut_plain(&mut path, &segs, &on, z, (retract, clearance));
+                    continue;
+                }
+            }
+        }
         let segs = cp.segs(None);
         if !fence.is_empty() {
             if comp.is_some() {

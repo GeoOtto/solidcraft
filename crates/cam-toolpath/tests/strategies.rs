@@ -6,8 +6,8 @@ use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, SQRT_2, TAU};
 
 use solidcraft_cam_model::{
     Compensation, Coolant, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, Finding, FindingKind, HeavyBite, Holder,
-    HolderSegment, HoleChamfer, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind,
-    Toolpath, Wcs, WorkOffset,
+    HolderSegment, HoleChamfer, Leads, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs,
+    Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
@@ -727,6 +727,73 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
     assert_eq!(tp.moves, plain.moves);
     assert!(tp.control_profile.is_none());
     assert!(matches!(tp.findings.as_slice(), [f] if format!("{:?}", f.kind).contains("Control comp isn't offered")), "{:?}", tp.findings);
+}
+
+/// The way on and off a chamfer's loops with no comp at the control: an arc and a straight, down at
+/// their start and up at their end, in the air beside the edge (George, 2026-12-07).
+#[test]
+fn a_chamfer_leads_on_and_off_each_loop_and_goes_straight_down_only_where_there_is_no_room() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let leads = Leads::for_tool(6.35);
+    let make = |leads: Option<Leads>, hole: f64, clamp: Option<Region2>| {
+        let s = Strategy::Chamfer2d {
+            edges: vec![],
+            width: 0.254,
+            tip_offset: 1.016,
+            leads,
+            profile: EdgeProfile::Chamfer,
+            cusp: 0.0254,
+            past_model: true,
+            open_chain: false,
+        };
+        let geo = Geometry {
+            regions: vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])],
+            openings: vec![region(circle(v(-27.0, 0.0), hole), vec![])],
+            top: Some(0.0),
+            own_part: clamp.map(|c| OwnSection { name: "Part".into(), regions: vec![c], bottom: -10.0, top: 5.0, over: None }).into_iter().collect(),
+            ..Default::default()
+        };
+        generate(&K, &setup(), &op(s), &t, &geo).unwrap()
+    };
+    let z = -(0.254 + 1.016);
+    // Where the tool goes down, and how far off the edge it cuts there.
+    let downs = |tp: &Toolpath| -> Vec<Vec2> {
+        let down = |w: &&[Move]| w[0].to[2] > z + 1.0 && (w[1].to[2] - z).abs() < 1e-9;
+        tp.moves.windows(2).filter(down).map(|w| v(w[1].to[0], w[1].to[1])).collect()
+    };
+    let off_the_plate = |p: Vec2| v((p.x.abs() - 47.0).max(0.0), (p.y.abs() - 25.5).max(0.0)).length();
+    let in_the_hole = |p: Vec2| p.dist(v(-27.0, 0.0));
+    let led = make(Some(leads), 9.5, None);
+    assert!(led.findings.is_empty(), "{:?}", led.findings);
+    let at = downs(&led);
+    assert_eq!(at.len(), 2, "{at:?}");
+    // The arc's own radius farther off the edge than the cut (1.016 off it), a quarter turn on.
+    assert!(at.iter().any(|p| off_the_plate(*p) > 1.016 + leads.radius - 1e-6), "{at:?}");
+    assert!(at.iter().any(|p| in_the_hole(*p) < 9.5 - 1.016 - leads.radius), "{at:?}");
+    for role in [MoveRole::LeadIn, MoveRole::LeadOut] {
+        assert_eq!(led.moves.iter().filter(|m| m.role == role && matches!(m.kind, MoveKind::Arc { .. })).count(), 2, "{role:?}");
+    }
+    // Nothing the leads add comes nearer an edge than the cut itself.
+    for q in cut_points_at(&led.moves, z, 0.05) {
+        let clear = if in_the_hole(q) < 12.0 { in_the_hole(q) <= 9.5 - 1.016 + 1e-6 } else { off_the_plate(q) >= 1.016 - 1e-6 };
+        assert!(clear, "{q:?}");
+    }
+    // Saved with no leads: straight down on the cut, as before.
+    let plain = make(None, 9.5, None);
+    assert!(downs(&plain).iter().all(|p| (off_the_plate(*p) - 1.016).abs() < 1e-6 || (in_the_hole(*p) - (9.5 - 1.016)).abs() < 1e-6));
+    // A 3 mm hole has room only for a smaller arc: it is still led on, inside the hole.
+    let small = make(Some(leads), 1.5, None);
+    assert!(small.findings.is_empty() && downs(&small).len() == 2, "{:?}", small.findings);
+    assert!(cut_points_at(&small.moves, z, 0.05).iter().all(|q| in_the_hole(*q) <= 1.5 - 1.016 + 1e-6 || off_the_plate(*q) >= 1.016 - 1e-6));
+    // A wall standing over one end: the loop is cut where it is clear of it, straight down, and the
+    // hole still leads on.
+    let walled = make(Some(leads), 9.5, Some(region(rect(44.0, -30.0, 60.0, 30.0), vec![])));
+    assert!(walled.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. })), "{:?}", walled.findings);
+    assert!(cut_points_at(&walled.moves, z, 0.05).iter().all(|q| q.x <= 44.0));
+    assert!(downs(&walled).iter().any(|p| in_the_hole(*p) < 9.5 - 1.016 - 0.5));
 }
 
 #[test]
@@ -2663,14 +2730,73 @@ fn a_broken_slot_chain_is_refused() {
 #[test]
 fn chamfer_depth_and_offset_follow_the_tool_angle() {
     // 90 degree tool: a 1 mm chamfer, tip 0.5 below it: tip 1.5 down, centre 0.5 off the edge.
-    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0).unwrap();
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0, 0.0).unwrap();
     assert!((h - 1.5).abs() < 1e-12 && (d - 0.5).abs() < 1e-12);
     // 60 degree tool (half angle 30): tip 1/tan30 + 0.2 down, centre 0.2 tan30 off.
     let t = (PI / 6.0).det_tan();
-    let (h, d) = chamfer::chamfer_geometry(1.0, 0.2, PI / 6.0, 5.0).unwrap();
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.2, PI / 6.0, 5.0, 0.0).unwrap();
     assert!((h - (1.0 / t + 0.2)).abs() < 1e-12 && (d - 0.2 * t).abs() < 1e-12);
     // A cone of radius 1 can't reach a chamfer that needs 1.5 at the top face.
-    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.0, 0.0).unwrap_err(), ToolpathError::ToolDoesNotFit);
+    // A flat of radius 0.2 at the tip: as deep, and 0.2 farther off the edge. 1.7 at the top face,
+    // so a tool of 1.6 can't.
+    let (h, d) = chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0, 0.2).unwrap();
+    assert!((h - 1.5).abs() < 1e-12 && (d - 0.7).abs() < 1e-12);
+    assert_eq!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 1.6, 0.2).unwrap_err(), ToolpathError::ToolDoesNotFit);
+    assert!(chamfer::chamfer_geometry(1.0, 0.5, PI / 4.0, 5.0, -0.2).is_err());
+}
+
+/// A chamfer mill with a flat at its tip cuts the width asked for, not half the flat more: at the
+/// top face its cone reaches just the chamfer's width into the part, outside and in a hole.
+#[test]
+fn a_chamfer_mill_with_a_flat_tip_cuts_the_width_asked_for() {
+    let geo = Geometry {
+        regions: vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])],
+        openings: vec![region(circle(v(-27.0, 0.0), 9.5), vec![])],
+        top: Some(0.0),
+        ..Default::default()
+    };
+    let make = |flat: Option<f64>, leads: Option<Leads>, geo: &Geometry| {
+        let mut t = tool();
+        t.kind = ToolKind::ChamferMill;
+        t.tip_angle = Some(PI / 2.0);
+        t.tip_diameter = flat;
+        t.diameter = 6.35;
+        let s = Strategy::Chamfer2d {
+            edges: vec![],
+            width: 0.5,
+            tip_offset: 0.3,
+            leads,
+            profile: EdgeProfile::Chamfer,
+            cusp: 0.0254,
+            past_model: true,
+            open_chain: false,
+        };
+        generate(&K, &setup(), &op(s), &t, geo).unwrap()
+    };
+    let led = Some(Leads::for_tool(6.35));
+    // No flat and a flat of 0 are the same tool.
+    assert_eq!(make(None, led, &geo).moves, make(Some(0.0), led, &geo).moves);
+    for (flat, leads) in [(None, None), (Some(0.8), None), (None, led), (Some(0.8), led)] {
+        let tp = make(flat, leads, &geo);
+        assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+        let at = cut_points_at(&tp.moves, -0.8, 0.05);
+        let reach = flat.unwrap_or(0.0) / 2.0 + 0.8;
+        let outside = at.iter().map(|q| v((q.x.abs() - 47.0).max(0.0), (q.y.abs() - 25.5).max(0.0)).length()).filter(|d| *d > 0.0);
+        let nearest = outside.fold(f64::INFINITY, f64::min);
+        assert!((reach - nearest - 0.5).abs() < 1e-6, "{flat:?}: {} wide outside", reach - nearest);
+        let hole = at.iter().map(|q| q.dist(v(-27.0, 0.0))).filter(|d| *d < 9.5).fold(0.0, f64::max);
+        assert!((hole + reach - 9.5 - 0.5).abs() < 1e-6, "{flat:?}: {} wide in the hole", hole + reach - 9.5);
+    }
+    // A hole of radius 0.6 takes the sharp tip (0.3 off its edge) and not the flat one (0.7): that
+    // hole is named, and the plate's own edge is still cut.
+    let small = Geometry { openings: vec![region(circle(v(-27.0, 0.0), 0.6), vec![])], ..geo };
+    assert!(make(None, led, &small).findings.is_empty());
+    let tp = make(Some(0.8), led, &small);
+    let narrow = |f: &&Finding| matches!(f.kind, FindingKind::TooNarrow { needs } if (needs - 1.4).abs() < 1e-9);
+    let named: Vec<&Finding> = tp.findings.iter().filter(narrow).collect();
+    assert!(named.len() == 1 && v(named[0].at[0], named[0].at[1]).dist(v(-27.0, 0.0)) < 1.0, "{:?}", tp.findings);
+    assert!(cut_points_at(&tp.moves, -0.8, 0.05).iter().all(|q| q.x.abs() > 47.0 || q.y.abs() > 25.5));
 }
 
 /// Many notches along an edge, each .02 mm wider than the tool center needs: all are chamfered, and
@@ -3436,7 +3562,7 @@ fn hostile_params_never_panic() {
             let _ = adaptive::adaptive(&K, &r, c, &p, 0.3, &feeds(), Stop::NEVER);
         }
         let _ = pocket::pocket(&K, &r, Cutter { radius: x, centre_cutting: None }, &passes(0.0, -1.0, 1.0, 1.0), &feeds(), Stop::NEVER);
-        let _ = chamfer::chamfer_geometry(x, x, x, x);
+        let _ = chamfer::chamfer_geometry(x, x, x, x, x);
         let _ = adaptive::adaptive(&K, &r, c, &passes(0.0, -1.0, 1.0, 1.0), x, &feeds(), Stop::NEVER);
         let _ = adaptive::adaptive(&K, &r, Cutter { radius: x, centre_cutting: None }, &passes(0.0, -1.0, 1.0, 1.0), 0.3, &feeds(), Stop::NEVER);
         let _ = drill::drill(
@@ -4637,10 +4763,8 @@ fn a_contour_inside_a_slot_open_at_both_ends_runs_the_walls_out_past_the_stock()
     // It comes down out on a run-out, in the air past the stock (Verify Vera on #541).
     let down = tp.moves.iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 0.0).unwrap();
     assert!(down.to[1] < 0.0 || down.to[1] > 50.0, "first cut down at {:?}", down.to);
-    // No workholding modelled: the run-outs beside the stock are named red, once.
-    let unchecked =
-        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).count();
-    assert_eq!(unchecked, 1, "{:?}", tp.findings);
+    // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+    assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
     // Without the open sides, the loop runs round the floor's ends, short of them by r.
     let (lo, hi) = span(&contour(Vec::new(), Vec::new()), 20.0 + r);
     assert!(lo >= r - 1e-6 && hi <= 40.0 - r + 1e-6, "{lo} {hi}");
@@ -5391,6 +5515,43 @@ fn a_chamfer_by_a_clamp_leaves_out_the_edge_under_it_and_lifts_over_it() {
     }
     assert!(tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureBlocked { fixture, length } if fixture == "clamp" && *length > 40.0)));
     assert!(!tp.findings.iter().any(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { .. })));
+}
+
+/// With a flat at the tip the tool runs half of it farther out, so a clamp beside the edge must stand
+/// that much farther off for the edge to be cut, and the cuts keep as clear of it.
+#[test]
+fn a_chamfer_with_a_flat_tip_keeps_clear_of_a_clamp_from_where_it_really_runs() {
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 40.0, 40.0), vec![])], top: Some(0.0), ..Default::default() };
+    let made = |flat: Option<f64>, from: f64| {
+        let t = Tool { kind: ToolKind::ChamferMill, tip_angle: Some(PI / 2.0), tip_diameter: flat, ..tool() };
+        let s = Strategy::Chamfer2d {
+            past_model: true,
+            edges: vec![],
+            width: 0.5,
+            tip_offset: 1.0,
+            leads: None,
+            profile: EdgeProfile::Chamfer,
+            cusp: DEFAULT_CHAMFER_CUSP,
+            open_chain: false,
+        };
+        let fx = Boxes(vec![("clamp", [-20.0, from, -50.0], [60.0, 70.0, 0.5])], vec![]);
+        generate_with(&K, &setup(), &op(s), &t, &geo, None, Some(&fx), Stop::NEVER).unwrap()
+    };
+    let far_side = |tp: &Toolpath| {
+        let cuts = tp.moves.iter().filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && m.to[2] < 0.0);
+        cuts.map(|m| m.to[1]).fold(f64::NEG_INFINITY, f64::max)
+    };
+    // The nearest a clamp may stand with the edge at Y 40 still cut, and how far out that cut runs.
+    let nearest = |flat: Option<f64>| {
+        (0..400).map(|i| 41.0 + 0.05 * f64::from(i)).find_map(|from| {
+            let tp = made(flat, from);
+            let whole = !tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureBlocked { .. }));
+            whole.then(|| (from, far_side(&tp)))
+        })
+    };
+    let (sharp, flat) = (nearest(None).unwrap(), nearest(Some(1.0)).unwrap());
+    assert!((flat.1 - sharp.1 - 0.5).abs() < 0.01, "the cut runs {sharp:?} sharp, {flat:?} flat");
+    assert!((flat.0 - sharp.0 - 0.5).abs() < 0.11, "the clamp may stand {sharp:?} sharp, {flat:?} flat");
 }
 
 /// A 40 mm square held in a vise whose jaws (top -3) stand 2 mm off its -Y and +Y sides.
@@ -7289,11 +7450,8 @@ fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part()
             assert!(off < 5.0, "an arc in the air from {:?} to {:?}", w[0].to, w[1].to);
         }
     }
-    // Nothing modelled holding it: one red warning to check the open sides.
-    let red: Vec<_> =
-        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).collect();
-    assert_eq!(red.len(), 1, "{:?}", tp.findings);
-    assert!(red[0].kind.holds_post());
+    // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+    assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
 }
 
 #[test]
@@ -8222,8 +8380,8 @@ fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
             let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
             assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{name}: {:?}", tp.findings);
             assert_eq!(uncut(&K, &floor, &tp.moves, r, -5.0), None, "{name}");
-            // No vise in the setup: one red line about the open sides.
-            assert_eq!(tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })).count(), 1, "{name}: {:?}", tp.findings);
+            // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+            assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{name}: {:?}", tp.findings);
             // Arcs sampled as well: the tool's center never nearer a wall than its radius.
             for w in &boxes {
                 let near = nearest_below(&tp, [w[0], w[1], -5.0], [w[2], w[3], 0.0]);
@@ -9558,7 +9716,8 @@ mod open_chains {
             let mut oc = front(true, false);
             oc.chain = vec![Seg2::Line { a: v(0.0, 0.0), b: v(to, 0.0) }];
             let (_, found) =
-                chamfer::chamfer_around(&K, &[], &[], &[oc], &t, 0.03 * 25.4, 0.05 * 25.4, heights, None, None, &feeds(), Stop::NEVER).unwrap();
+                chamfer::chamfer_around(&K, &[], &[], &[oc], &t, 0.03 * 25.4, 0.05 * 25.4, heights, None, (None, None), &feeds(), Stop::NEVER)
+                    .unwrap();
             found
         };
         assert!(notes(100.0).is_empty());

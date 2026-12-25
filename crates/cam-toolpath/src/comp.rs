@@ -87,6 +87,15 @@ impl Comp {
     }
 }
 
+/// `leads` as typed, for a loop cut with no compensation: the arc may be smaller than the tool and
+/// the straight as short as asked. `None` when they come to nothing.
+pub(crate) fn plain_leads(leads: LeadsSetting) -> Option<Comp> {
+    let finite = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    let (radius, straight) = (finite(leads.radius), finite(leads.straight));
+    let asked = Comp::with_leads(Compensation::Wear, Some(leads), 0.0, 0.0)?;
+    (radius.max(straight) > TOL).then_some(Comp { straight, radius, ..asked })
+}
+
 /// A loop's compensation leads at its start `p`: in from `start` along a straight to the arc
 /// (or to `p` with no arc), out along the arc off (if any) and a straight to `end`.
 #[derive(Clone, Copy, Debug)]
@@ -135,6 +144,8 @@ pub fn leads_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: 
 fn shape(p: Vec2, free: Vec2, rho: f64, comp: &Comp) -> Leads {
     let len = comp.straight;
     if rho <= 0.0 {
+        // Too tight for the arc and no straight asked: one as long as the arc's radius.
+        let len = if len > TOL { len } else { comp.radius };
         let out = p + free * len;
         return Leads { start: out, arc_in: None, arc_out: None, end: out };
     }
@@ -246,6 +257,27 @@ pub(crate) fn cut(
         path.line([leads.end.x, leads.end.y, z], cutting);
     });
     Ok(())
+}
+
+/// One pass round `segs` at `z` on `leads` with no compensation: straight down at the lead's start,
+/// in on the straight and arc, the loop, and off the same way.
+pub(crate) fn cut_plain(path: &mut Path, segs: &[Seg2], leads: &Leads, z: f64, (retract, clearance): (f64, f64)) {
+    let Some(p) = segs.first().map(|s| s.start()) else { return };
+    path.retract_and_enter(leads.start, z, retract, clearance);
+    let to = |path: &mut Path, from: Vec2, q: Vec2| {
+        if from.dist(q) > TOL {
+            path.line([q.x, q.y, z], path.feeds().cutting);
+        }
+    };
+    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |path| {
+        to(path, leads.start, leads.lead_in_end(p));
+        path.segs_at(leads.arc_in.as_slice(), z);
+    });
+    path.segs_at(segs, z);
+    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |path| {
+        path.segs_at(leads.arc_out.as_slice(), z);
+        to(path, leads.arc_out.map_or(p, |a| a.end()), leads.end);
+    });
 }
 
 /// Down from `z_from` to `z_to` back and forth along the straight `q`-`p`, starting and ending at

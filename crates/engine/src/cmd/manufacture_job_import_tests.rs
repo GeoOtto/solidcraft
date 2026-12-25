@@ -607,6 +607,12 @@ fn a_compare_reads_air_from_the_stock_before_it_and_a_toolpath_before_it_made_ag
     ]);
     let r = run(&mut s, "cam.job.import", json!({"path": dir.path().to_string_lossy()}));
     let op = r["rebuilt"][0].as_str().unwrap().to_string();
+    // Stopped before anything is made: it says so, and makes neither toolpath first.
+    let progress = std::sync::Arc::new(solidcraft_doc::progress::Progress::default());
+    progress.cancel();
+    let why = solidcraft_doc::progress::watch(progress, || s.execute("cam.operation.compare_import", &json!({"operation": op}))).unwrap_err();
+    assert!(why.to_string().contains("was cancelled"), "{why}");
+    assert!(s.execute("cam.toolpath", &json!({"operation": op})).is_err());
     let kinds = |s: &mut Session| -> Vec<String> {
         run(s, "cam.operation.generate", json!({"operation": op}));
         let t = run(s, "cam.toolpath", json!({"operation": op}));

@@ -2,7 +2,8 @@
 //! axis, measured from the tip (`h`, mm) with a radius at each height.
 //!
 //! Tip shapes follow general practice: flat, ball and bull-nose end mills; a cone of the tool's
-//! included tip angle for drills, spot drills, centre drills, countersinks and chamfer mills; a
+//! included tip angle for drills, spot drills, centre drills, countersinks and chamfer mills, cut
+//! off at the flat of its `tip_diameter` when it has one; a
 //! lollipop's ball; a dovetail mill's cone, widest at its tip and narrowing at its `taper_angle`
 //! from the axis up the flute length, then its neck (`neck_diameter` up to `shoulder_length`)
 //! and shank. A bull nose's corner (and a dovetail's tip corner) is a torus, kept here as frustums
@@ -243,6 +244,16 @@ fn default_tip_angle(kind: ToolKind) -> f64 {
     degrees.to_radians()
 }
 
+/// The radius of the flat at a pointed tool's tip, never past its flutes: 0 for a sharp one. On a
+/// center drill the tip diameter is the pilot's, no flat: a cone as wide as that at the very tip
+/// would take away stock the tool leaves.
+fn point_flat(tool: &Tool) -> f64 {
+    if tool.kind == ToolKind::CenterDrill {
+        return 0.0;
+    }
+    tool.tip_diameter.filter(|d| d.is_finite() && *d > 0.0).map_or(0.0, |d| d.min(tool.diameter) / 2.0)
+}
+
 impl Cutter {
     /// The solid of a model tool: its tip shape and flutes, its shank up to the stick-out, and its
     /// holder's segments stacked up from the holder face (bottom segment first).
@@ -284,11 +295,12 @@ impl Cutter {
         if pointed {
             let angle =
                 tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
-            let cone = r / (angle / 2.0).det_tan();
+            let flat = point_flat(tool);
+            let cone = (r - flat) / (angle / 2.0).det_tan();
             if cone >= flute {
-                flutes.push(Piece::Frustum { h0: 0.0, h1: flute, r0: 0.0, r1: flute * (angle / 2.0).det_tan() });
-            } else {
-                flutes.push(Piece::Frustum { h0: 0.0, h1: cone, r0: 0.0, r1: r });
+                flutes.push(Piece::Frustum { h0: 0.0, h1: flute, r0: flat, r1: flat + flute * (angle / 2.0).det_tan() });
+            } else if cone > 0.0 {
+                flutes.push(Piece::Frustum { h0: 0.0, h1: cone, r0: flat, r1: r });
             }
         } else if tool.kind == ToolKind::LollipopMill {
             let neck = shank_r.min(r);
@@ -491,12 +503,17 @@ impl Cutter {
         }
         let pointed =
             matches!(tool.kind, ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill | ToolKind::CounterSink | ToolKind::ChamferMill);
-        let shift = if pointed {
+        // A point goes up the axis by δ / sin a. A flat one goes up by δ and narrows as its side comes
+        // in, until its two sides meet and it goes up as a point again.
+        let (shift, flat) = if pointed {
             let angle =
                 tool.tip_angle.filter(|a| a.is_finite() && *a > 0.0 && *a < std::f64::consts::PI).unwrap_or_else(|| default_tip_angle(tool.kind));
-            delta / (angle / 2.0).det_sin()
+            let (sin, cos) = ((angle / 2.0).det_sin(), (angle / 2.0).det_cos());
+            let flat = point_flat(tool);
+            let left = flat - delta * (1.0 - sin) / cos;
+            if left > 0.0 { (delta, left) } else { (delta / sin - flat * cos / sin, 0.0) }
         } else {
-            delta
+            (delta, 0.0)
         };
         let length = full.flute_length - delta - shift;
         if length <= 0.0 {
@@ -510,6 +527,7 @@ impl Cutter {
             flute_length: length,
             body_length: length,
             shaft_diameter: 2.0 * (shank - delta).max(1e-9),
+            tip_diameter: pointed.then_some(2.0 * flat),
             holder: None,
             ..tool.clone()
         };

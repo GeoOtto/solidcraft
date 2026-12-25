@@ -2100,11 +2100,13 @@ fn prisms_read(
     let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
     let mut levels = vec![lo, hi];
     // Faces that are neither flat (a level) nor upright (a wall the end sections already hold):
-    // each one's box in the frame, as a rectangle over its heights.
+    // each one's box in the frame, as a rectangle over its heights, and the way it looks.
     let mut sloped: Vec<(f64, f64, Region2)> = Vec::new();
+    let mut looks: Vec<(Looks, [f64; 3], [f64; 3])> = Vec::new();
     let mut flat: Vec<(f64, usize)> = Vec::new();
     for face in 0..b.body.face_count() {
-        match true_shape::face_surface(&b.body, face) {
+        let surface = true_shape::face_surface(&b.body, face);
+        match surface {
             Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
                 levels.push(frame.height(point));
                 if dot(arr(normal.vec()), frame.z) > 0.0 {
@@ -2121,6 +2123,7 @@ fn prisms_read(
         let (z0, z1) = (min[2].max(lo), max[2].min(hi));
         levels.extend([z0, z1]);
         sloped.push((z0, z1, rectangle(min, max)));
+        looks.push((Looks::of(&b.body, face, surface.as_ref(), frame.z), min, max));
     }
     levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
@@ -2173,7 +2176,24 @@ fn prisms_read(
                 Err(_) => return Some((bottom, top, None)),
             }
         }
-        regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
+        // What stands inside the slab and at neither end lies between a face that looks down and
+        // one that looks up. So with both ends read, a countersink's cone on its own is held by
+        // them, and its box is not: that box closed an open slot beside it (2026-12-25).
+        let here = |k: usize| sloped.get(k).is_some_and(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9);
+        let over = |min: &[f64; 3], max: &[f64; 3]| {
+            let apart = |a: &[f64; 3], b: &[f64; 3]| (0..2).any(|i| min[i] > b[i] || max[i] < a[i]);
+            looks.iter().enumerate().any(|(k, (l, a, b))| *l == Looks::Up && !apart(a, b) && here(k))
+        };
+        for (k, (_, _, r)) in sloped.iter().enumerate().filter(|(k, _)| here(*k)) {
+            let held = match looks.get(k) {
+                Some((Looks::Up, ..)) => !refused,
+                Some((Looks::Down, min, max)) => !refused && !over(min, max),
+                _ => false,
+            };
+            if !held {
+                regions.push(r.clone());
+            }
+        }
         Some((bottom, top, Some(regions)))
     });
     // From the top down, so the slab over an unread one is known; nothing stands over the top one.
@@ -2206,6 +2226,38 @@ fn prisms_read(
     }
     out.reverse();
     Ok(out)
+}
+
+/// Which way a slanted face looks along the tool axis, all over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Looks {
+    Up,
+    Down,
+    /// Both ways (a round face), or it can't be told.
+    Either,
+}
+
+impl Looks {
+    /// How `face` of `body`, lying on `surface`, looks along `up`.
+    fn of(body: &solidcraft_kernel::Body, face: usize, surface: Option<&FaceSurface>, up: [f64; 3]) -> Looks {
+        let along = match surface {
+            Some(FaceSurface::Plane { normal, .. }) => Some(dot(arr(normal.vec()), up)),
+            // A cone's own normal leans back from the way it opens, all round by its half angle:
+            // one way along `up` while its axis leans less than that. A free-form face that is only
+            // nearly a cone has no side of its own to go by.
+            Some(FaceSurface::Cone { axis, half_angle, .. }) if solidcraft_kernel::face_surface(body, face).is_some() => {
+                let opens = dot(arr(axis.vec()), up);
+                let steady = opens.abs() > half_angle.det_cos() + 1e-6;
+                body.face_sense(face).filter(|_| steady).map(|out| if out { -opens } else { opens })
+            }
+            _ => None,
+        };
+        match along {
+            Some(a) if a > 1e-9 => Looks::Up,
+            Some(a) if a < -1e-9 => Looks::Down,
+            _ => Looks::Either,
+        }
+    }
 }
 
 /// The lowest and highest corner in `frame` of a box in the world.
@@ -4517,8 +4569,8 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
     for named in super::manufacture_zero::setups_named(setup.zero_from.as_deref().unwrap_or_default()) {
         serde_json::to_string(&mfg.setup(named).map(|o| o.wcs.origin)).ok()?.hash(&mut h);
     }
-    // 3D finishing and hole work also depend on every operation before them in the setups their
-    // stock comes from (those toolpaths make the stock their rapids keep out of), and on those setups.
+    // 3D finishing, rest roughing and hole work also depend on every operation before them in the setups their
+    // stock comes from (those toolpaths make the stock they read or keep out of), and on those setups.
     for k in rest_chain(mfg, si, oi).iter().flatten() {
         let su = mfg.setups.get(*k)?;
         let ops = if *k == si { su.operations.get(..oi)? } else { &su.operations[..] };
@@ -4939,20 +4991,26 @@ fn starts_over_stock(strategy: &Strategy) -> bool {
     matches!(strategy, Strategy::Drill { .. } | Strategy::ThreadMill { .. } | Strategy::Bore { .. })
 }
 
-/// For a 3D finishing operation (`oi` of setup `si`: Parallel, Steep and shallow; their rapids
-/// keep out of the stock left, see [`super::manufacture_surface::FinishFrom`]) or one that comes
-/// down over holes ([`starts_over_stock`]), the setups whose
-/// operations make the stock it starts from, first to run first: its own, and before it each
-/// setup whose leftover stock that one starts from. `None` for any other operation.
+/// For an operation that reads the stock the operations before it leave (`oi` of setup `si`):
+/// 3D finishing (Parallel, Steep and shallow; their rapids keep out of it, see
+/// [`super::manufacture_surface::FinishFrom`]), 3D Adaptive with rest on (it cuts only where that
+/// stock is) and one that comes down over holes ([`starts_over_stock`]), the setups whose
+/// operations make that stock, first to run first: its own, and before it each setup whose
+/// leftover stock that one starts from. `None` for any other operation.
 fn rest_chain(mfg: &solidcraft_doc::manufacture::Manufacture, si: usize, oi: usize) -> Option<Vec<usize>> {
     let op = mfg.setups.get(si)?.operations.get(oi)?;
-    let finish = match &op.kind {
-        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => {
-            matches!(st, Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. }) || starts_over_stock(st)
-        }
+    let reads = match &op.kind {
+        OperationKind::ThreeAxis(st) | OperationKind::Positional { strategy: st, .. } => match st {
+            Strategy::Parallel3d { .. } | Strategy::SteepShallow3d { .. } => true,
+            // Rest roughing first in a setup that starts from its own stock clears that stock
+            // as ordinary roughing: the raw stock read as a rest area only adds little circles
+            // round its edge skin.
+            Strategy::Adaptive3d { rest, .. } => *rest && (oi > 0 || matches!(mfg.setups.get(si).map(|su| &su.stock), Some(Stock::FromSetup { .. }))),
+            _ => starts_over_stock(st),
+        },
         OperationKind::MultiAxis(_) => false,
     };
-    if !finish {
+    if !reads {
         return None;
     }
     Some(stock_chain(mfg, si))
@@ -6041,8 +6099,7 @@ fn fed_through_stock(strategy: &Strategy, over: &Over<'_>, moves: &[solidcraft_d
 /// bottom typed as a reference is the one cut). `None` for every other strategy. A finishing
 /// operation's rapids keep out of the conservative in-process stock the operations before it
 /// leave ([`stock_before`]); one whose stock can't be made still goes ahead from the raw stock's
-/// top, said in a note. Rest roughing (3D adaptive reading that stock) comes with the 3D
-/// adaptive's rest switch (#100); until then 3D adaptive clears everything inside its boundary.
+/// top, said in a note. 3D Adaptive with its rest switch on cuts only what that stock still has.
 #[allow(clippy::type_complexity)]
 fn surface_toolpath(
     s: &Session,
@@ -6067,7 +6124,7 @@ fn surface_toolpath(
         _ => None,
     };
     let keep = fixtures.as_ref().map(|(f, _, _)| f as &(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync));
-    // The stock the operations before leave, for a finishing operation's rapids.
+    // The stock the operations before leave, for rest roughing and a finishing operation's rapids.
     let mfg = &s.doc.manufacture;
     // Hole work reads it for itself ([`holes_over_stock`]).
     let chain =
@@ -6088,13 +6145,30 @@ fn surface_toolpath(
         let stock = ends.after_setup(&setup.id).ok_or_else(|| "the simulation did not reach this setup".to_string())?;
         super::manufacture_surface::StockLeft::new(stock, setup, work_plane).map(|l| (l, *leftover))
     });
+    // 3D Adaptive with rest on cuts only where that stock is; the finishing strategies keep
+    // their rapids out of it.
+    let rough = matches!(strategy, Some(Strategy::Adaptive3d { .. }));
+    let mut unread = None;
+    let rest: Option<&dyn solidcraft_cam_toolpath::remaining::Remaining> = match (&chain, &left) {
+        (Some(_), Ok(Ok((stock, _)))) if rough => Some(stock),
+        (Some(_), Ok(Err(why))) if rough => {
+            unread = Some(why.clone());
+            None
+        }
+        (Some(_), Err(why)) if rough => {
+            unread = Some((*why).clone());
+            None
+        }
+        _ => None,
+    };
     let finish = match (&chain, &left) {
         (None, _) => None,
+        _ if rough => None,
         (Some(_), Ok(Ok((stock, leftover)))) => Some(super::manufacture_surface::FinishFrom::Left { stock, leftover: *leftover }),
         (Some(_), Ok(Err(why))) => Some(super::manufacture_surface::FinishFrom::Unread(why.clone())),
         (Some(_), Err(why)) => Some(super::manufacture_surface::FinishFrom::Unread((*why).clone())),
     };
-    let made = super::manufacture_surface::generate_3d_with(st, &mfg.setups, setup, op, tool, None, keep, finish, surface_stop)?;
+    let made = super::manufacture_surface::generate_3d_with(st, &mfg.setups, setup, op, tool, rest, keep, finish, surface_stop)?;
     if stopped(stop) {
         return Err(STOPPED.into());
     }
@@ -6106,6 +6180,15 @@ fn surface_toolpath(
         }
         // An operation before that could not be made counts as cutting nothing: said.
         let at = toolpath.moves.first().map_or([0.0; 3], |m| m.to);
+        if let Some(why) = unread {
+            toolpath.findings.push(Finding {
+                at,
+                kind: FindingKind::note(
+                    format!("Rest roughing could not read the stock left before it, so it clears everything inside the boundary ({why})"),
+                    &[],
+                ),
+            });
+        }
         toolpath.findings.extend(cut_nothing(skipped, at));
         used.extend(chain.iter().flat_map(|(_, _, c)| chain_bodies(mfg, c)));
         used.sort();
@@ -6277,13 +6360,14 @@ pub(crate) fn asked_chamfer(
             use solidcraft_cam_toolpath::chamfer;
             let radius = tool.diameter / 2.0;
             let half_angle = tool.tip_angle.filter(|_| profile.is_chamfer()).map(|a| a / 2.0);
+            let flat = chamfer::tip_flat(tool);
             let passes = match half_angle {
-                Some(half) => chamfer::chamfer_geometry(whole, *tip_offset, half, radius).map(|(depth, offset)| vec![(offset, depth)]),
+                Some(half) => chamfer::chamfer_geometry(whole, *tip_offset, half, radius, flat).map(|(depth, offset)| vec![(offset, depth)]),
                 None => chamfer::edge_steps(*profile, whole, *cusp, radius, tool.corner_radius)
                     .map(|(steps, _)| steps.iter().map(|s| (s.offset, s.depth)).collect()),
             };
             let run_tool =
-                passes.ok().map(|passes| solidcraft_cam_sim::RunTool { radius, corner: tool.corner_radius.min(radius), half_angle, passes });
+                passes.ok().map(|passes| solidcraft_cam_sim::RunTool { radius, corner: tool.corner_radius.min(radius), half_angle, flat, passes });
             let c = EdgeChamfer::along(&oc.area, &oc.chain, oc.outside_area, z, whole, down, round, run_tool.as_ref()).map_err(|e| e.to_string())?;
             all = Some(match all {
                 Some(a) => a.join(c).map_err(|e| e.to_string())?,

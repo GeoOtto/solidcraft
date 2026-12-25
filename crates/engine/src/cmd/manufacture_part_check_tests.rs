@@ -499,6 +499,7 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
     mill["number"] = json!(2);
     mill["kind"] = json!("chamfer_mill");
     mill["tip_angle"] = json!(std::f64::consts::FRAC_PI_2);
+    let mut blunt = mill.clone();
     run(&mut s, "cam.tools.add", json!({"tools": [mill]}));
     // The plate's four top outside edges and the hole's top edge, all at Z20.
     let edges: Vec<String> = {
@@ -539,6 +540,30 @@ fn a_chamfer_on_sharp_edges_is_no_gouge_but_one_at_twice_the_width_is() {
     }
     let check = coarse(&s, &setup, &[(op.clone(), Arc::new(lower))], &never);
     assert!(gouges(&check) > 0, "{check:?}");
+    // The same mill with a 0.020 in flat at its tip: its own toolpath is no gouge, and the sharp
+    // one's, half the flat nearer the edges, is (2D Chamfer left the flat out until 2026-12-25).
+    blunt["id"] = json!("T3");
+    blunt["number"] = json!(3);
+    blunt["tip_diameter"] = json!(0.508);
+    run(&mut s, "cam.tools.add", json!({"tools": [blunt]}));
+    let flat = run(
+        &mut s,
+        "cam.operation.create",
+        json!({"setup": setup, "tool": "T3", "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0,
+               "kind": {"kind": "three_axis", "strategy": "chamfer2d", "edges": edges, "width": 2.0, "tip_offset": 0.5}}),
+    )["operation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sharp = Arc::clone(t);
+    let toolpaths = setup_toolpaths(&mut s, &setup).unwrap();
+    let (_, own) = toolpaths.iter().find(|(o, _)| *o == flat).expect("the flat one's toolpath");
+    let gouges = |t: &Arc<Toolpath>| {
+        let check = coarse(&s, &setup, &[(flat.clone(), Arc::clone(t))], &never);
+        check.hits.iter().filter(|h| h.operation == flat && h.kind == EventKind::Gouge).count()
+    };
+    assert_eq!(gouges(own), 0);
+    assert!(gouges(&sharp) > 0);
 }
 
 /// A 0.010 in break on sharp edges is no gouge anywhere round the part (Iggy, 2026-12-22:

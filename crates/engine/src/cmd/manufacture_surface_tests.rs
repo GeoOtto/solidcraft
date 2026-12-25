@@ -663,3 +663,46 @@ fn an_edge_listed_backwards_measures_no_gap() {
     }
     assert_eq!(uses, 24, "a box's 12 edges, each used by two faces");
 }
+
+/// How far a toolpath feeds (mm), cuts and plunges alike.
+fn fed_length(t: &Toolpath) -> f64 {
+    let mut at: Option<[f64; 3]> = None;
+    let mut sum = 0.0;
+    for m in &t.moves {
+        if let Some(p) = at
+            && m.kind != MoveKind::Rapid
+        {
+            sum += ((m.to[0] - p[0]).det_powi(2) + (m.to[1] - p[1]).det_powi(2) + (m.to[2] - p[2]).det_powi(2)).sqrt();
+        }
+        at = Some(m.to);
+    }
+    sum
+}
+
+#[test]
+fn a_3d_adaptive_with_rest_on_cuts_only_what_the_roughing_before_it_left() {
+    use crate::cmd::manufacture_toolpath::toolpath_of;
+    let rest = |on: bool| {
+        let mut a = adaptive(json!([]));
+        a["rest"] = json!(on);
+        a
+    };
+    // First in a setup on its own stock, rest on is ordinary roughing.
+    let (mut s, setup) = boss();
+    let first = add_op(&mut s, &setup, rest(true));
+    let again = add_op(&mut s, &setup, rest(false));
+    let after = add_op(&mut s, &setup, rest(true));
+    let st = s.world_state().unwrap();
+    let (first, _, _) = toolpath_of(&s, &st, &first).unwrap();
+    let (again, _, _) = toolpath_of(&s, &st, &again).unwrap();
+    let (after, _, _) = toolpath_of(&s, &st, &after).unwrap();
+    assert_eq!(first.moves, again.moves, "rest on, first on the setup's own stock, clears it all as rest off does");
+    let (whole, left) = (fed_length(&again), fed_length(&after));
+    assert!(whole > 0.0);
+    assert!(left < 0.5 * whole, "after the same roughing, rest roughing still feeds {left} of {whole} mm");
+    assert!(
+        !after.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("could not read"))),
+        "{:?}",
+        after.findings
+    );
+}

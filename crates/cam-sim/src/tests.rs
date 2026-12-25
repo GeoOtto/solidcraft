@@ -1403,6 +1403,114 @@ fn a_section_holds_all_the_models_material_and_little_else() {
     assert!(v.section_at(10.0, f64::NAN).is_err());
 }
 
+/// Seen straight down the stock's Z the section works out once which columns have material in
+/// the band; any other view asks each column's intervals for every square. The two ways give the
+/// same regions, on one core and on many, in views square to the stock, turned about Z, shifted
+/// and turned over.
+#[test]
+fn a_section_straight_down_is_the_same_worked_out_the_quick_way_and_the_plain_way() {
+    use solidcraft_cam_par::with_threads;
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let (c, sn) = ((PI / 6.0).det_cos(), (PI / 6.0).det_sin());
+    let about_z = Rigid3::frame(Vec3::new(7.0, -3.0, 2.5), Vec3::new(c, sn, 0.0), Vec3::new(-sn, c, 0.0)).unwrap();
+    let quarter = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)).unwrap();
+    let over = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(c, sn, 0.0), Vec3::new(sn, -c, 0.0)).unwrap();
+    // Straight up to within 1e-13 but not exactly: the plain way is taken (the quick one asks
+    // for an exactly straight view), and the answer must still be the same.
+    let all_but_square = Rigid3::frame(Vec3::new(2.0, -1.0, 0.5), Vec3::new(1.0, 0.0, 1e-13), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    for (name, frame) in
+        [("square", Rigid3::IDENTITY), ("about z", about_z), ("quarter turn", quarter), ("turned over", over), ("all but square", all_but_square)]
+    {
+        let v = stock.view(&frame);
+        let up = frame.inverse();
+        for (lo, hi) in [(12.0, 17.5), (16.0, 19.0), (15.0, 15.0), (0.5, 0.5), (19.99, 30.0)] {
+            let (a, b) = (up.point(Vec3::new(0.0, 0.0, lo)).z, up.point(Vec3::new(0.0, 0.0, hi)).z);
+            for tol in [0.5, 0.13] {
+                let plain = v.section_between_with(a.min(b), a.max(b), tol, false).unwrap();
+                for cores in [1, 4] {
+                    let quick = with_threads(cores, || v.section_between_with(a.min(b), a.max(b), tol, true)).unwrap();
+                    assert!(quick == plain, "{name}, band {lo}..{hi}, squares of {tol}, {cores} cores: the quick section is not the plain one");
+                }
+                assert_eq!(v.section_between(a.min(b), a.max(b), tol).unwrap(), plain);
+            }
+        }
+    }
+}
+
+/// A flipped setup looks straight up the stock's Z: its columns stand along the view all the
+/// same, so a Conservative stock reads as tight as straight down (half a cell across, nothing
+/// along), not grown as for a tilted view (a cell and a half across, a cell along). With the
+/// tilted growth a flipped rest roughing saw every wall the first side cut as uncut and went
+/// round them all again (MD995101S, 2026-12-22).
+#[test]
+fn a_flipped_view_reads_the_stock_as_tight_as_straight_down() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    // Flipped about X through (50, 20, 10): view (x, y, z) is design (50 + x, 20 − y, 10 − z).
+    let over = Rigid3::frame(Vec3::new(50.0, 20.0, 10.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)).unwrap();
+    for (name, frame) in [("straight down", Rigid3::IDENTITY), ("flipped", over)] {
+        let v = stock.view(&frame);
+        let up = frame.inverse();
+        let z = up.point(Vec3::new(0.0, 0.0, 17.5)).z;
+        let sec = v.section_at(z, 0.1).unwrap();
+        // The slot's wall is at y = 15 (to the grid: the last column cut is centred at 15.25):
+        // material at 14.5 is in, a point 0.6 into the slot is out (half a cell and a square of
+        // 0.1 reach under 0.4; a cell and a half reached 0.75).
+        let wall = up.point(Vec3::new(50.0, 14.5, 17.5));
+        let gap = up.point(Vec3::new(50.0, 15.6, 17.5));
+        assert!(in_regions(&sec, wall.x, wall.y), "{name}: the wall's material is in");
+        assert!(!in_regions(&sec, gap.x, gap.y), "{name}: 0.6 into the slot is out");
+        // The far side of the stock along the view's Z is exact: the block's top straight down,
+        // its bottom (design z 0, view z 10) flipped.
+        let t = v.top().unwrap();
+        assert!(near(t, 10.0, 1e-6) || name == "straight down", "{name}: top {t}");
+        assert!(near(t, 20.0, 1e-6) || name == "flipped", "{name}: top {t}");
+    }
+}
+
+/// A flipped view a hair (under 1e-12) off straight up the stock's Z is not read the quick way
+/// but gets the same tight growth: its section still holds every column with material in the
+/// band, out to the corners of its square. (Beside the material the two ways may differ by a
+/// sample square, where a square and a column share an edge and rounding decides.)
+#[test]
+fn a_view_a_hair_off_flipped_still_holds_all_the_material() {
+    let mut s = block();
+    simulate(&slot("op", 20.0, 15.0), &flat(10.0), &mut s, &SimOptions::default()).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let at = Vec3::new(50.0, 20.0, 10.0);
+    let mut held = 0;
+    for off in [5e-13, -5e-13, 9e-13] {
+        let hair = Rigid3::frame(at, Vec3::X, Vec3::new(0.0, -1.0, off)).unwrap();
+        assert!(hair.z != Vec3::new(0.0, 0.0, -1.0) && (hair.z + Vec3::Z).len() < 1e-12, "{:?}", hair.z);
+        let (v, up) = (stock.view(&hair), hair.inverse());
+        // Design heights: through the slot, over its floor (15), under it, up to the top.
+        for (lo, hi) in [(16.0_f64, 17.5_f64), (12.0, 17.5), (15.0, 15.0), (19.99, 20.0), (0.0, 0.5)] {
+            for tol in [0.5, 0.13] {
+                let sec = v.section_between(10.0 - hi, 10.0 - lo, tol).unwrap();
+                let (nx, ny) = stock.dexels.dims();
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let (cx, cy) = stock.dexels.center(i, j);
+                        let solid = stock.dexels.column(i, j).iter().any(|&(a, b)| a < hi.max(lo + 1e-6) && b > lo);
+                        if !solid {
+                            continue;
+                        }
+                        for (dx, dy) in [(0.0, 0.0), (-0.249, -0.249), (0.249, -0.249), (-0.249, 0.249), (0.249, 0.249)] {
+                            let q = up.point(Vec3::new(cx + dx, cy + dy, lo));
+                            assert!(in_regions(&sec, q.x, q.y), "off {off}, band {lo}..{hi}, squares of {tol}: material at ({cx}, {cy}) is out");
+                            held += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(held > 100_000, "{held}");
+}
+
 #[test]
 fn a_band_section_holds_the_material_at_every_height_in_it() {
     // The block with a slot cut down to 15 (its middle at x 50, y 20): from 12 to 17.5 the slot's
@@ -1569,22 +1677,61 @@ fn eroded_flutes_are_the_tools_exact_inward_offset() {
     let s = 2.0_f64.sqrt();
     assert!(near(c.flute_bottom(0.0).unwrap(), s, 1e-12) && near(c.flute_radius_at(s + 2.0), 2.0, 1e-12));
     assert!(near(c.flute_radius_at(15.0), 4.0, 1e-12));
+    // The same with a flat 4 across at its tip: 1 up, narrower by tan 22.5°, the side in by 1.
+    let mut blunt = spot.clone();
+    blunt.tip_diameter = Some(4.0);
+    let c = Cutter::eroded_flutes(&blunt, d).unwrap().unwrap();
+    let left = 2.0 - (s - 1.0);
+    assert!(near(c.flute_bottom(left - 1e-9).unwrap(), 1.0, 1e-12) && near(c.flute_radius_at(2.0), left + 1.0, 1e-12));
+    // One the erosion takes whole comes to a point, where its two sides meet.
+    let mut nick = spot.clone();
+    nick.tip_diameter = Some(0.4);
+    let c = Cutter::eroded_flutes(&nick, d).unwrap().unwrap();
+    assert!(near(c.flute_bottom(0.0).unwrap(), s - 0.2, 1e-12) && near(c.flute_radius_at(s + 1.8), 2.0, 1e-12));
     // Every point of an eroded tool is at least δ inside the tool: its surface at a radius ρ and
     // height h, pushed out by δ, is still within the whole flutes.
-    let full = Cutter::from_tool(&bull).unwrap();
-    let e = Cutter::eroded_flutes(&bull, d).unwrap().unwrap();
-    for k in 0..=200 {
-        let h = 1.0 + 18.0 * k as f64 / 200.0;
-        let rho = e.flute_radius_at(h);
-        for m in 0..=16 {
-            let a = PI * m as f64 / 16.0;
-            let (ph, pr) = (h + d * a.det_cos(), rho + d * a.det_sin());
-            assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
+    for t in [&bull, &spot, &blunt, &nick] {
+        let full = Cutter::from_tool(t).unwrap();
+        let e = Cutter::eroded_flutes(t, d).unwrap().unwrap();
+        let bottom = e.flute_bottom(0.0).unwrap();
+        for k in 0..=200 {
+            let h = bottom + (19.0 - bottom) * k as f64 / 200.0;
+            let rho = e.flute_radius_at(h);
+            for m in 0..=16 {
+                let a = PI * m as f64 / 16.0;
+                let (ph, pr) = (h + d * a.det_cos(), rho + d * a.det_sin());
+                assert!(pr <= full.flute_radius_at(ph) + 2e-3, "h {h} angle {a}: {pr} vs {}", full.flute_radius_at(ph));
+            }
         }
     }
     // Nothing left.
     assert!(Cutter::eroded_flutes(&flat(1.5), d).unwrap().is_none());
     assert!(Cutter::eroded_flutes(&flat(10.0), f64::NAN).is_err());
+}
+
+#[test]
+fn a_flat_at_a_chamfer_mills_tip_is_drawn_and_none_or_zero_is_a_sharp_point() {
+    let sharp = chamfer_mill();
+    let mut t = sharp.clone();
+    t.tip_diameter = Some(0.0);
+    assert_eq!(Cutter::from_tool(&t).unwrap().pieces(), Cutter::from_tool(&sharp).unwrap().pieces());
+    assert_eq!(Cutter::eroded_flutes(&t, 0.5).unwrap().unwrap().pieces(), Cutter::eroded_flutes(&sharp, 0.5).unwrap().unwrap().pieces());
+    // 0.020 in: 0.254 wide at the tip, and as much wider than the sharp one up to the full diameter.
+    t.tip_diameter = Some(0.508);
+    let c = Cutter::from_tool(&t).unwrap();
+    assert!(near(c.flute_radius_at(0.0), 0.254, 1e-12) && near(c.flute_radius_at(1.0), 1.254, 1e-12));
+    assert!(near(c.flute_radius_at(3.0), 3.175, 1e-12));
+    // Past the flutes' own diameter (no saved tool has it) it is a cylinder, never wider.
+    t.tip_diameter = Some(50.0);
+    let c = Cutter::from_tool(&t).unwrap();
+    assert!(near(c.flute_radius_at(0.0), 3.175, 1e-12) && near(c.flute_radius_at(5.0), 3.175, 1e-12));
+    // A center drill's is its pilot, which goes ahead of the cone: no flat, or more stock would go
+    // than the tool cuts.
+    t.kind = ToolKind::CenterDrill;
+    t.tip_diameter = Some(0.508);
+    let sharp = Tool { tip_diameter: None, ..t.clone() };
+    assert_eq!(Cutter::from_tool(&t).unwrap().pieces(), Cutter::from_tool(&sharp).unwrap().pieces());
+    assert_eq!(Cutter::eroded_flutes(&t, 0.5).unwrap().unwrap().pieces(), Cutter::eroded_flutes(&sharp, 0.5).unwrap().unwrap().pieces());
 }
 
 /// Two 10 mm slots 10 deep along X leave a fin 0.4 thick (y 20.55 to 20.95) between them, which
@@ -3672,6 +3819,22 @@ fn a_run_refuses_to_go_on_from_a_run_of_another_job() {
 }
 
 #[test]
+#[ignore = "timing"]
+fn time_a_plate_section_the_quick_way_and_the_plain_way() {
+    let s = DexelStock::boxed([0.0, 0.0, 0.0], [152.4, 101.6, 19.05], 0.2489).unwrap();
+    let stock = InProcessStock { dexels: s, frame: Rigid3::IDENTITY };
+    let v = stock.view(&Rigid3::IDENTITY);
+    for quick in [false, true] {
+        let t = std::time::Instant::now();
+        let sec = v.section_between_with(5.0, 9.0, 0.1, quick).unwrap();
+        eprintln!("quick {quick}: {:.3} s, {} regions", t.elapsed().as_secs_f64(), sec.len());
+    }
+    let t = std::time::Instant::now();
+    let top = v.top();
+    eprintln!("top {top:?}: {:.3} s", t.elapsed().as_secs_f64());
+}
+
+#[test]
 fn a_drill_cycles_way_back_out_of_its_own_hole_is_not_a_rapid_into_stock() {
     // Finn's UMC-750 3+2 run (2026-12-19): on Conservative stock each drill's retract from the
     // hole bottom read "a rapid move takes the flutes through material, 17.597 mm deep", upright
@@ -4186,7 +4349,8 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     // A tool that stops there leaves its own round past the end, which is let through; the rest of
     // the edge is not.
     let half_angle = Some(std::f64::consts::FRAC_PI_4);
-    let mill = RunTool { radius: chamfer_mill().diameter / 2.0, corner: 0.0, half_angle, passes: vec![(CHAMFER_TIP, CHAMFER_W + CHAMFER_TIP)] };
+    let passes = vec![(CHAMFER_TIP, CHAMFER_W + CHAMFER_TIP)];
+    let mill = RunTool { radius: chamfer_mill().diameter / 2.0, corner: 0.0, half_angle, flat: 0.0, passes };
     let half = EdgeChamfer::along(&outline, &[front(0.0, 25.0)], true, 20.0, w, w, false, Some(&mill)).unwrap();
     let less = Less { solid: &block, cut: &half };
     let (y, z) = (-CHAMFER_TIP, 20.0 - CHAMFER_W - CHAMFER_TIP);
@@ -4195,6 +4359,22 @@ fn a_chamfer_along_one_edge_exempts_only_that_edge() {
     assert!(gouges(&r).is_empty(), "{:?}", r.events);
     let r = check_part(&stops(26.0), &chamfer_mill(), Some(&less), None, &opts).unwrap();
     assert!(!gouges(&r).is_empty(), "a tool that runs on past its end");
+    // So is one with a flat at its tip, its axis half the flat farther off the edge: the round is let
+    // through, and a tool that runs on past the end, or along the edge half the flat nearer, is not.
+    let (flat, mut blunt) = (0.254, chamfer_mill());
+    blunt.tip_diameter = Some(2.0 * flat);
+    let passes = vec![(CHAMFER_TIP + flat, CHAMFER_W + CHAMFER_TIP)];
+    let mill = RunTool { radius: blunt.diameter / 2.0, corner: 0.0, half_angle, flat, passes };
+    let half = EdgeChamfer::along(&outline, &[front(0.0, 25.0)], true, 20.0, w, w, false, Some(&mill)).unwrap();
+    let less = Less { solid: &block, cut: &half };
+    for (off, x, red) in [(flat, 25.0, false), (flat, 26.0, true), (0.0, 25.0, true)] {
+        let mut t = stops(x);
+        for m in &mut t.moves {
+            m.to[1] -= off;
+        }
+        let r = check_part(&t, &blunt, Some(&less), None, &opts).unwrap();
+        assert_eq!(!gouges(&r).is_empty(), red, "{off} farther off, to X {x}: {:?}", r.events);
+    }
     // Past an open corner the face runs on until it leaves the part: a side leaning 45 degrees out.
     let pts = [(0.0, 0.0), (50.0, 0.0), (70.0, 20.0), (0.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
     let leaning = Region2 { outer: Loop2 { segs: (0..4).map(|i| Seg2::Line { a: pts[i], b: pts[(i + 1) % 4] }).collect() }, holes: vec![] };

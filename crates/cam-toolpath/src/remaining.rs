@@ -14,7 +14,7 @@
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
-use crate::{Region2, ToolpathError};
+use crate::{Loop2, Region2, Seg2, ToolpathError};
 
 /// The material left before an operation, in the operation's frame (the setup's WCS, or the work
 /// plane for 3+2).
@@ -36,6 +36,23 @@ pub trait Remaining: Sync {
     /// leave is a layer no thicker than this, for the finishing that follows. 0, the default,
     /// reads the band from the level itself.
     fn floor_skin(&self) -> f64 {
+        0.0
+    }
+    /// How far out from a wall an earlier tool cut a section may still show material where none
+    /// is left (mm, not negative): the reader's own excess beside a cut wall, as
+    /// [`Remaining::floor_skin`] is above a cut floor. Rest roughing counts the cutter as
+    /// reaching material only where it overlaps a section by more than this, so a wall the
+    /// operation before finished is not gone round again in the air; what it may leave on a wall
+    /// is a layer no thicker than this. 0, the default: any touch counts.
+    /// The reader's own skin only: what its sections add on top is [`Remaining::section_spread`].
+    fn wall_skin(&self) -> f64 {
+        0.0
+    }
+    /// How much farther out than [`Remaining::wall_skin`] a section asked at `tol` may show
+    /// material (mm, not negative): a reader whose section takes each sample square of `tol`
+    /// whole where it touches material says how far that reaches. 0, the default: nothing more.
+    fn section_spread(&self, tol: f64) -> f64 {
+        let _ = tol;
         0.0
     }
 }
@@ -71,7 +88,116 @@ pub fn to_clear<K: Regions>(kernel: &K, area: &[Region2], section: &[Region2], r
     if reach.is_empty() {
         return Ok(Vec::new());
     }
-    kernel.region_boolean(area, &reach, BoolOp::Intersect, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+    meet(kernel, area, &reach)
+}
+
+/// How far apart the boundaries of two sets of regions must stay for [`meet_apart`] to answer:
+/// well over the fineness loops are read at to tell inside from outside (a thousandth).
+const MEET_CLEAR: f64 = 0.01;
+
+/// What `a` and `b` share (`a` ∩ `b`), without the kernel where it can be read off: where no
+/// boundary of one comes near a boundary of the other ([`meet_apart`]), each region of one is
+/// wholly inside or wholly outside each of the other. A rest level asks this three or four
+/// times, mostly of a level's outline that the material left lies clear of, or wholly inside;
+/// the kernel's answer took a few hundredths of a second each time whatever the shapes.
+/// Anywhere the boundaries cross or run close, the kernel's boolean, as before.
+///
+/// # Errors
+/// The kernel refused the region operation.
+pub fn meet<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<Vec<Region2>, ToolpathError> {
+    if let Some(shared) = meet_apart(a, b) {
+        return Ok(shared);
+    }
+    combine(kernel, a, b, BoolOp::Intersect)
+}
+
+/// `a` and `b` combined (shared, joined, or `a` less `b`): without the kernel where
+/// [`crate::dilate::combine`] is sure of its answer, by the kernel's boolean wherever it is not.
+///
+/// # Errors
+/// The kernel refused the region operation.
+pub fn combine<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2], op: BoolOp) -> Result<Vec<Region2>, ToolpathError> {
+    if let Some(quick) = crate::dilate::combine(a, b, op) {
+        return Ok(quick);
+    }
+    kernel.region_boolean(a, b, op, crate::offset::BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel)
+}
+
+/// `a` ∩ `b` where every boundary of `a` stays more than [`MEET_CLEAR`] from every boundary of
+/// `b`; `None` where one comes nearer, where a region is not lines and arcs, and where the
+/// answer is not one of the regions as it stands or with the other's holes in it (a hole of
+/// one around a hole of the other).
+///
+/// With the boundaries apart, two regions' outlines are side by side or one is inside the
+/// other, and the same holds for every hole, so a point of each boundary tells which. For an
+/// outline inside the other region's outline: inside one of its holes, nothing is shared;
+/// otherwise the inner region is shared, less the outer one's holes that lie in its material.
+pub fn meet_apart(a: &[Region2], b: &[Region2]) -> Option<Vec<Region2>> {
+    use solidcraft_math::prelude::*;
+    if a.is_empty() || b.is_empty() {
+        return Some(Vec::new());
+    }
+    if crate::geom2::check_regions(a).is_err() || crate::geom2::check_regions(b).is_err() {
+        return None;
+    }
+    let plain = |r: &Region2| r.loops().all(|l| !l.segs.is_empty() && l.segs.iter().all(|s| matches!(s, Seg2::Line { .. } | Seg2::Arc { .. })));
+    if !a.iter().chain(b).all(plain) {
+        return None;
+    }
+    // Boundaries apart: every piece of one against every piece of the other whose boxes come
+    // near each other.
+    let boxes = |rs: &[Region2]| -> Vec<(Seg2, solidcraft_math::Aabb2)> {
+        rs.iter().flat_map(|r| r.loops()).flat_map(|l| l.segs.iter()).map(|s| (*s, s.bounds())).collect()
+    };
+    let (sa, sb) = (boxes(a), boxes(b));
+    for (s, sbox) in &sa {
+        for (t, tbox) in &sb {
+            let far = tbox.min.x > sbox.max.x + MEET_CLEAR
+                || sbox.min.x > tbox.max.x + MEET_CLEAR
+                || tbox.min.y > sbox.max.y + MEET_CLEAR
+                || sbox.min.y > tbox.max.y + MEET_CLEAR;
+            if !far && !(crate::grow::seg_gap(s, t) > MEET_CLEAR) {
+                return None;
+            }
+        }
+    }
+    let at = |l: &Loop2| l.segs.first().map(|s| s.start());
+    // The inner region `x` inside the outline of `y`: what they share, `None` when unsure.
+    let inner = |x: &Region2, y: &Region2| -> Option<Option<Region2>> {
+        let px = at(&x.outer)?;
+        let mut holes = x.holes.clone();
+        for h in &y.holes {
+            if h.contains(px) {
+                return Some(None);
+            }
+            let ph = at(h)?;
+            if !x.outer.contains(ph) || x.holes.iter().any(|g| g.contains(ph)) {
+                continue;
+            }
+            // In the inner region's material: a hole of the answer, unless it holds a hole of
+            // the inner region (then the two would have to be joined).
+            for g in &x.holes {
+                if h.contains(at(g)?) {
+                    return None;
+                }
+            }
+            holes.push(h.clone());
+        }
+        Some(Some(Region2 { outer: x.outer.clone(), holes }))
+    };
+    let mut shared = Vec::new();
+    for x in a {
+        for y in b {
+            let (px, py) = (at(&x.outer)?, at(&y.outer)?);
+            match (y.outer.contains(px), x.outer.contains(py)) {
+                (false, false) => {}
+                (true, false) => shared.extend(inner(x, y)?),
+                (false, true) => shared.extend(inner(y, x)?),
+                (true, true) => return None,
+            }
+        }
+    }
+    Some(shared)
 }
 
 /// `regions` grown by `distance` (> 0): the points within `distance` of them, the region
@@ -96,6 +222,14 @@ pub fn grown<K: Regions>(kernel: &K, regions: &[Region2], distance: f64) -> Resu
         }
     }
     crate::offset::offset_regions(kernel, regions, distance)
+}
+
+/// [`grown`] only where it needs no booleans; `None` where it would.
+pub fn grown_quick(regions: &[Region2], distance: f64) -> Option<Vec<Region2>> {
+    if !(distance.is_finite() && distance > 0.0) || crate::geom2::check_regions(regions).is_err() {
+        return None;
+    }
+    crate::grow::grow_exactly(regions, distance).or_else(|| crate::dilate::grow_any(regions, distance, crate::Stop::NEVER))
 }
 
 /// [`Remaining::section`] for the band `low..=high`, its refusal as a [`ToolpathError`] that

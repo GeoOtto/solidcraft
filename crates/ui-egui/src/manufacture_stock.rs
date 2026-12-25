@@ -714,6 +714,15 @@ pub fn refill(doc: &Document, f: &mut StockFields, around: &Value) {
     }
 }
 
+/// A block's or bar's size (as saved, in the setup's WCS) in the design's unit: `4 x 3 x 1 in`,
+/// or `⌀2 x 6 in` for a bar or tube.
+pub(crate) fn size_words(doc: &Document, stock: &Value) -> Option<String> {
+    let [x, y, z] = part_size(stock)?;
+    let (x, y, z) = (length_input::shown(doc, x), length_input::shown(doc, y), length_input::shown(doc, z));
+    let bare = |v: &str| v.split_once(' ').map_or(v, |(n, _)| n).to_string();
+    Some(if stock["kind"] == "box" { format!("{} x {} x {z}", bare(&x), bare(&y)) } else { format!("⌀{} x {z}", bare(&x)) })
+}
+
 /// Fills the sizes `f` leaves blank from `around`, the stock (as saved, in the setup's WCS) that a
 /// box or cylinder around the part would be: a fixed-size stock starts at that size, a tube's
 /// bore at half its outside, a tenon at two thirds of the blank across it, kept clear of the
