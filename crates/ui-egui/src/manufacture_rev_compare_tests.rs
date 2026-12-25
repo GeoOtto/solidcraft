@@ -183,7 +183,7 @@ fn a_design_opened_in_its_place_has_one_view() {
 }
 
 /// Press Bring in new rev, pick `path`, and wait until the file is in or given up.
-fn bring(h: &mut crate::scenario::Harness, path: &str) {
+fn bring_file(h: &mut crate::scenario::Harness, path: &str) {
     let picked = path.to_string();
     h.app.services.pick_open = Some(Box::new(move |_| Box::pin(std::future::ready(Some(picked.clone())))));
     bring_in(&mut h.app);
@@ -218,7 +218,7 @@ fn a_new_rev_that_is_brought_in_is_compared() {
     start(&mut h.app);
     h.frames(2);
     CARD.with_borrow_mut(|c| c.as_mut().unwrap().picks = [Some("Part".into()), None]);
-    bring(&mut h, &path);
+    bring_file(&mut h, &path);
     let _ = std::fs::remove_file(&file);
     let new = CARD.with_borrow(|c| c.as_ref().unwrap().picks[1].clone()).unwrap();
     assert!(!["Part", "Pin", "Clamp"].contains(&new.as_str()), "{new}");
@@ -236,7 +236,7 @@ fn a_new_rev_that_does_not_come_in_is_not_waited_for() {
     start(&mut h.app);
     let file = std::env::temp_dir().join(format!("rev_bad_{}.step", std::process::id()));
     std::fs::write(&file, "not a part").unwrap();
-    bring(&mut h, &file.to_string_lossy());
+    bring_file(&mut h, &file.to_string_lossy());
     let _ = std::fs::remove_file(&file);
     plate(&mut h, "Drawn", [0.0, 200.0, 0.0], 10.0, false);
     settle(&mut h);
