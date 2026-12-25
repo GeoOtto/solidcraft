@@ -3802,6 +3802,10 @@ fn one_operations_stop_stops_it_alone() {
     assert!(shown_toolpaths(&s).iter().all(|t| t.operation != a));
 }
 
+fn out_of_date(s: &Session) -> Vec<String> {
+    statuses(s).iter().filter(|o| matches!(o.has, Has::OutOfDate { .. })).map(|o| o.operation.clone()).collect()
+}
+
 #[test]
 fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let (mut s, setup) = plate();
@@ -3809,14 +3813,14 @@ fn only_operations_generated_before_and_now_out_of_date_are_made_again_live() {
     let made = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 15.0)}));
     let never = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, 16.0)}));
     run(&mut s, "cam.operation.generate", json!({"operation": made}));
-    assert!(out_of_date_operations(&s).is_empty(), "made is current; never was never generated");
+    assert!(out_of_date(&s).is_empty(), "made is current; never was never generated");
     // Live updates also make what was never generated: a design opened from a file has none.
     assert_eq!(operations_without_toolpath(&s), vec![never.clone()]);
     run(&mut s, "cam.operation.update", json!({"operation": made, "cutting_feed": 1200.0}));
-    assert_eq!(out_of_date_operations(&s), vec![made.clone()]);
+    assert_eq!(out_of_date(&s), vec![made.clone()]);
     let done = begin_generate_operations(&s, &[made.clone(), "gone".into()]).unwrap().run(&AtomicBool::new(false), &|_, _| {});
     assert!(done.answer.is_ok() && done.stopped.is_empty());
-    assert!(out_of_date_operations(&s).is_empty());
+    assert!(out_of_date(&s).is_empty());
     assert_eq!(run(&mut s, "cam.operation.generate", json!({"operation": made}))["generated"][0]["reused"], json!(true));
     assert!(begin_generate_operations(&s, &["gone".into()]).is_err());
     let _ = never;
