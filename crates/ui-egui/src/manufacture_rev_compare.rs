@@ -41,6 +41,8 @@ const PLACES: u8 = 4;
 const NAMED: f64 = 0.002_54;
 /// How see-through a feature that is gone is drawn on the new side (of 255).
 const GHOST: u8 = 90;
+/// How much of the free room above the card the two bodies fill.
+const FILLS: f64 = 0.92;
 /// The radius of a tag's ring.
 const TAG: f32 = 9.0;
 
@@ -148,10 +150,11 @@ struct Framed {
     camera: Option<Camera>,
 }
 
-/// A row's number and where it stands on the old and the new body.
+/// A row's number and where it stands on the old and the new body: the two ends of a hole, of
+/// which the one nearer the eye is taken, else one place twice.
 struct Tag {
     number: usize,
-    at: [Vec3; 2],
+    at: [[Vec3; 2]; 2],
     tone: Tone,
 }
 
@@ -169,6 +172,8 @@ pub(crate) struct Shown {
 
 thread_local! {
     static CARD: RefCell<Option<Card>> = const { RefCell::new(None) };
+    /// The frames left until the one view a closed card leaves is framed: it is laid out first.
+    static LEAVING: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static SHOWN: RefCell<Option<Rc<Shown>>> = const { RefCell::new(None) };
 }
 
@@ -215,7 +220,7 @@ fn close(app: &mut SolveApp, card: Card) {
     if let Some(view) = card.opened {
         crate::documents::view_layout(app, solidcraft_views::Preset::Single);
         crate::documents::view_close(app, view);
-        app.fit_view();
+        LEAVING.set(2);
     }
 }
 
@@ -343,6 +348,23 @@ fn vec3(p: [f64; 3]) -> Vec3 {
     Vec3::new(p[0], p[1], p[2])
 }
 
+/// Where a feature's number may stand: the middle of either end of a hole, else its own middle.
+fn ends(mesh: &Mesh, part: &RevPart) -> [Vec3; 2] {
+    let mid = vec3(part.at);
+    let faces: std::collections::HashSet<usize> = part.faces.iter().copied().collect();
+    let corners = |t: &[u32; 3]| t.map(|k| mesh.positions.get(k as usize).copied().unwrap_or_default());
+    let tris: Vec<[Vec3; 3]> =
+        mesh.triangles.iter().zip(&mesh.tri_face).filter(|(_, f)| faces.contains(&(**f as usize))).map(|(t, _)| corners(t)).collect();
+    let normals: Vec<Vec3> = tris.iter().filter_map(|t| (t[1] - t[0]).cross(t[2] - t[0]).normalized()).collect();
+    let (RevKind::Hole { .. }, Some(first)) = (&part.kind, normals.first()) else { return [mid; 2] };
+    // The way a hole runs is square to every bit of its wall.
+    let axis = normals.iter().map(|n| first.cross(*n)).max_by(|a, b| a.length().total_cmp(&b.length())).and_then(|a| a.normalized());
+    let Some(axis) = axis.filter(|a| normals.iter().all(|n| n.dot(*a).abs() < 0.01)) else { return [mid; 2] };
+    let along = tris.iter().flatten().map(|p| (*p - mid).dot(axis));
+    let (lo, hi) = along.fold((0.0_f64, 0.0_f64), |(lo, hi), d| (lo.min(d), hi.max(d)));
+    [mid + axis * lo, mid + axis * hi]
+}
+
 /// Put the old and the new body in two views side by side that turn together, with what changed
 /// colored on them.
 fn show_two(app: &mut SolveApp, card: &mut Card) {
@@ -364,10 +386,10 @@ fn show_two(app: &mut SolveApp, card: &mut Card) {
         if tone == Tone::Gone {
             gone.extend(r.old.iter().flat_map(|p| &p.faces).copied());
         }
-        let at = match (r.old.as_ref().map(|p| vec3(p.at)), r.new.as_ref().map(|p| vec3(p.at))) {
+        let at = match (r.old.as_ref().map(|p| ends(&read.shapes[0], p)), r.new.as_ref().map(|p| ends(&read.shapes[1], p))) {
             (Some(a), Some(b)) => [a, b],
-            (Some(a), None) => [a, to_new.point(a)],
-            (None, Some(b)) => [to_old.point(b), b],
+            (Some(a), None) => [a, a.map(|p| to_new.point(p))],
+            (None, Some(b)) => [b.map(|p| to_old.point(p)), b],
             (None, None) => continue,
         };
         tags.push(Tag { number: i + 1, at, tone });
@@ -420,7 +442,9 @@ fn frame_two(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     covers.push(under);
     let bounds = read.shapes[0].bounds().union(&read.shapes[1].bounds());
     let to = crate::viewport_layout::shared_room(places.0, &covers)
-        .and_then(|room| crate::viewport_layout::fit_bounds_sized(from, &bounds, &room, app.view_fov(), f64::from(app.preferences.home_fit_size)))
+        .and_then(|room| {
+            crate::viewport_layout::fit_bounds_sized(from, &bounds, &room, app.view_fov(), FILLS * f64::from(app.preferences.home_fit_size))
+        })
         .unwrap_or(from);
     crate::documents::share_camera(app, ids, to);
     card.framed.camera = Some(to);
@@ -481,11 +505,18 @@ pub(crate) fn add_to_scene(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
 pub(crate) fn paint(app: &SolveApp, ui: &mut egui::Ui, painter: &egui::Painter, proj: &Proj) {
     let Some((s, n)) = side(app) else { return };
     let label = if n == 0 { tr!("ui.rev_compare.old_view", name = &s.names[0]) } else { tr!("ui.rev_compare.new_view", name = &s.names[1]) };
-    ui_kit::comparison_badge(ui, proj.rect, &label, false);
+    let mut bounds = proj.rect;
+    if let Some(right) = crate::shell::left_panels(app).iter().map(|r| r.right()).reduce(f32::max) {
+        bounds.min.x = bounds.min.x.max(right).min(bounds.max.x);
+    }
+    ui_kit::comparison_badge(ui, bounds, &label, false);
     let t = solidcraft_theme::Tokens::get();
     let mut taken: Vec<egui::Pos2> = Vec::new();
+    let (.., toward) = proj.cam.basis();
     for tag in &s.tags {
-        let Some(mut at) = proj.to_screen(tag.at[n]).filter(|p| proj.rect.contains(*p)) else { continue };
+        let [a, b] = tag.at[n];
+        let near = if (b - a).dot(toward) > 0.0 { b } else { a };
+        let Some(mut at) = proj.to_screen(near).filter(|p| proj.rect.contains(*p)) else { continue };
         // Two tags on one spot stand side by side.
         while taken.iter().any(|p| p.distance(at) < 2.0 * TAG) {
             at.x += 2.0 * TAG;
@@ -527,6 +558,13 @@ pub(crate) fn lights(app: &SolveApp) -> bool {
 
 /// Draw the card when it is open. Called once per frame.
 pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    if LEAVING.get() > 0 {
+        LEAVING.set(LEAVING.get() - 1);
+        if LEAVING.get() == 0 {
+            app.fit_view();
+        }
+        ctx.request_repaint();
+    }
     let Some(mut card) = CARD.take() else { return };
     if card.document != app.session.document_id {
         CARD.set(Some(card));
@@ -671,10 +709,15 @@ fn answer(
             }
         });
     }
-    ui.horizontal_wrapped(|ui| notes(ui, p, hovered));
+    ui.columns(2, |half| {
+        if let [left, right] = half {
+            notes(left, p, hovered);
+            ui_kit::text(right, tr!("ui.rev_compare.shape_only"), ui_kit::Text::Note("rev_compare_shape_only"));
+        }
+    });
 }
 
-/// What the two were lined up on, and what was not compared.
+/// What the two were lined up on.
 fn notes(ui: &mut egui::Ui, p: &Placing, hovered: &mut Option<Lit>) {
     let same = p.matches.new.iter().filter(|m| m.state == State::Same).count();
     let on = ui_kit::text(ui, &tr!("ui.rev_compare.lined_up_on", count = &same.to_string()), ui_kit::Text::Note("rev_compare_lined_up_on"));
@@ -685,7 +728,6 @@ fn notes(ui: &mut egui::Ui, p: &Placing, hovered: &mut Option<Lit>) {
     if points > 0 {
         ui_kit::text(ui, &tr!("ui.rev_compare.at_points", count = &points.to_string()), ui_kit::Text::Note("rev_compare_points"));
     }
-    ui_kit::text(ui, tr!("ui.rev_compare.shape_only"), ui_kit::Text::Note("rev_compare_shape_only"));
 }
 
 /// A feature in shop words, with its size.
