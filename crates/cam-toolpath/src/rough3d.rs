@@ -16,7 +16,7 @@ use solidcraft_cam_surface::{Stack, SurfaceError, search::Surface, verify::verif
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
-use crate::adaptive::{Area, Entry, FrontStyle, clear_level_air, spreader};
+use crate::adaptive::{Area, Entry, FrontStyle, Kept, clear_level_kept, spreader};
 use crate::link::TOL_LINK;
 use solidcraft_math::prelude::*;
 
@@ -297,6 +297,26 @@ pub fn rough_outside<K: Regions + Sync>(
     spread: Option<Spread<'_>>,
     outside: Option<Outside<'_>>,
 ) -> Result<Roughed, Rough3dError> {
+    rough_with(kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, surface_stop, spread, outside, &Kept::default())
+}
+
+/// [`rough_outside`], with where the levels share their passes.
+#[allow(clippy::too_many_arguments)]
+fn rough_with<K: Regions + Sync>(
+    kernel: &K,
+    part: &dyn Surface,
+    stack: &Stack,
+    cutter: Cutter,
+    boundary: &[Region2],
+    s: &Rough3d,
+    feeds: &Feeds,
+    remaining: Option<&dyn Remaining>,
+    fixtures: Option<&(dyn Fixtures + Sync)>,
+    surface_stop: solidcraft_cam_surface::Stop<'_>,
+    spread: Option<Spread<'_>>,
+    outside: Option<Outside<'_>>,
+    kept: &Kept,
+) -> Result<Roughed, Rough3dError> {
     if !(s.tolerance.is_finite() && s.tolerance > 0.0) {
         return Err(ToolpathError::Parameter { name: "tolerance", value: s.tolerance }.into());
     }
@@ -317,7 +337,7 @@ pub fn rough_outside<K: Regions + Sync>(
     // this thread.
     let flag = surface_stop.flag();
     let outlines = Outlines::new();
-    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, outside, extent, outlines: &outlines };
+    let job = Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, outside, extent, outlines: &outlines, kept };
     if let (None, Some(spread)) = (remaining, spread) {
         job.read_ahead(&zs, spread, flag);
     }
@@ -689,6 +709,7 @@ struct Job<'a, K: Regions + Sync> {
     outside: Option<Outside<'a>>,
     extent: ([f64; 2], [f64; 2]),
     outlines: &'a Outlines,
+    kept: &'a Kept,
 }
 
 impl<K: Regions + Sync> Job<'_, K> {
@@ -719,6 +740,8 @@ impl<K: Regions + Sync> Job<'_, K> {
         if let Some(level) = self.outlines.get(key).or_else(|| self.outlines.between(key)) {
             return Ok(level);
         }
+        // Every move in a level's area stands at least `margin` off the part, so the last check, which
+        // resolves to a quarter of the tolerance, can prove it.
         let margin = 0.5 * self.s.tolerance;
         let cell = waterline::cell_for(lo, hi, self.s.tolerance.max(waterline::MIN_SEGMENT));
         let grown = self.stack.widened(margin + slack);
@@ -731,7 +754,7 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// them all: the two ends, then the middle of every stretch whose ends differ. Beside
     /// straight walls most heights have the outline of the one above (George's 30 in part,
     /// 2026-12-23: 218 heights, a handful of outlines). What fails here fails again, and is
-    /// said, at its own level.
+    /// said, at its own level; the answers handed back by `spread` are not read.
     fn read_ahead(&self, zs: &[f64], spread: Spread<'_>, flag: Option<&std::sync::atomic::AtomicBool>) {
         let at = self.looked_at(self.boundary);
         let read = |k: usize| {
@@ -743,18 +766,14 @@ impl<K: Regions + Sync> Job<'_, K> {
         let mut known: Vec<Option<Option<u64>>> = vec![None; zs.len()];
         while !ends.is_empty() {
             let got: Vec<std::sync::Mutex<Option<u64>>> = ends.iter().map(|_| std::sync::Mutex::new(None)).collect();
-            spread(
-                ends.len(),
-                &|i| {
-                    if let (Some(&k), Some(slot)) = (ends.get(i), got.get(i))
-                        && let Ok(mut slot) = slot.lock()
-                    {
-                        *slot = read(k);
-                    }
-                    LevelDone(Ok(LevelOut::default()))
-                },
-                &mut || {},
-            );
+            spread(ends.len(), &|i| {
+                if let (Some(&k), Some(slot)) = (ends.get(i), got.get(i))
+                    && let Ok(mut slot) = slot.lock()
+                {
+                    *slot = read(k);
+                }
+                LevelDone(Err(ToolpathError::NoGeometry.into()))
+            });
             for (&k, slot) in ends.iter().zip(got) {
                 if let Some(known) = known.get_mut(k) {
                     *known = Some(slot.into_inner().unwrap_or(None));
@@ -923,19 +942,16 @@ impl<K: Regions + Sync> Job<'_, K> {
         start: Option<Option<[f64; 3]>>,
         surface_stop: solidcraft_cam_surface::Stop<'_>,
     ) -> Result<LevelOut, Rough3dError> {
-        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, outside, outlines, .. } = *self;
+        let Job { kernel, part, stack, cutter, boundary, s, feeds, remaining, fixtures, outside, kept, .. } = *self;
         let stop = match surface_stop.flag() {
             Some(f) => Stop::on(f),
             None => Stop::NEVER,
         };
         stop.check()?;
         let mut out = LevelOut { moves: Vec::new(), findings: Vec::new(), cut: false, done: false, nothing: false };
-        // Every move in a level's area stands at least `margin` off the part, so the last check, which
-        // resolves to a quarter of the tolerance, can prove it.
-        let margin = 0.5 * s.tolerance;
         // The level's outline is fitted with lines and arcs that may take in up to `slack` past it,
         // so it is worked out for the tool widened by that as well: any point within `slack` of a
-        // proved one is still `margin` off the part. The kernel's fronts refuse some outlines; a
+        // proved one is still half the tolerance off the part. The kernel's fronts refuse some outlines; a
         // coarser fit, on an outline worked out for a tool widened by more, is then tried.
         let slacks = [s.tolerance, 2.0 * s.tolerance];
         // Cells no finer than the kernel takes, and fine enough that the area stands within about the
@@ -1088,7 +1104,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 }
                 None => (area, None),
             };
-            match clear_level_air(
+            match clear_level_kept(
                 kernel,
                 Area::ToolCentre(&area),
                 material.as_deref(),
@@ -1102,6 +1118,7 @@ impl<K: Regions + Sync> Job<'_, K> {
                 &|_| {},
                 spreader(),
                 air.as_deref(),
+                kept,
             ) {
                 Ok((moves, findings)) => {
                     // Every move of the level is proved before it is kept (George: avoided faces
@@ -1190,5 +1207,123 @@ mod tests {
         assert!(outlines.between(key(2.0, 0.1)).is_none(), "not known");
         assert_eq!(stands(-7.0, 0.2), None, "another slack");
         assert_eq!(stands(-11.0, 0.1), None, "past the lowest read");
+    }
+
+    /// Heights that share one set of passes make, move for move and note for note, what each makes
+    /// on its own, also where a jaw beside the stock reaches only the lower ones: their air is
+    /// another, so they share only among themselves (asked by Vera, 2026-12-23).
+    #[test]
+    fn heights_that_share_passes_cut_as_each_does_alone_beside_a_jaw() {
+        use solidcraft_cam_model::{Coolant, Tool, ToolKind};
+        use solidcraft_kernel_api::record::{Vec2, Vec3};
+        fn flat_tool(d: f64) -> Tool {
+            Tool {
+                id: "t".into(),
+                number: 1,
+                length_offset: 1,
+                diameter_offset: 1,
+                kind: ToolKind::FlatEndMill,
+                description: String::new(),
+                vendor: None,
+                product_id: None,
+                diameter: d,
+                corner_radius: 0.0,
+                tip_angle: None,
+                flute_length: 25.0,
+                shoulder_length: 30.0,
+                body_length: 40.0,
+                overall_length: 75.0,
+                shaft_diameter: d,
+                neck_diameter: None,
+                taper_angle: None,
+                flutes: 3,
+                centre_cutting: None,
+                thread_teeth: None,
+                profile_angle: None,
+                tip_diameter: None,
+                thread_pitch: None,
+                material: None,
+                coolant: Coolant::Flood,
+                shaft: Vec::new(),
+                source: None,
+                manual_tool_change: false,
+                holder: None,
+                presets: vec![],
+                extra: Default::default(),
+            }
+        }
+        fn block(lo: [f64; 2], hi: [f64; 2]) -> Region2 {
+            let c = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]].map(|p| Vec2::new(p[0], p[1]));
+            Region2 { outer: Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() }, holes: Vec::new() }
+        }
+        /// Stock 50 x 40 up to 20.
+        struct Bar;
+        impl Remaining for Bar {
+            fn section(&self, low: f64, _: f64, _: f64) -> Result<Vec<Region2>, String> {
+                Ok(if low > 20.0 { Vec::new() } else { vec![block([-25.0, -20.0], [25.0, 20.0])] })
+            }
+            fn top(&self) -> Option<f64> {
+                Some(20.0)
+            }
+        }
+        /// A jaw against one side of it, up to `0`.
+        struct Jaw(f64);
+        impl Fixtures for Jaw {
+            fn section(&self, low: f64, _: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+                Ok(if low > self.0 { Vec::new() } else { vec![("jaw".into(), block([-10.0 - tol, 20.0 - tol], [10.0 + tol, 30.0 + tol]))] })
+            }
+            fn top(&self) -> Option<f64> {
+                Some(self.0)
+            }
+            fn unchecked(&self) -> Vec<(String, String)> {
+                Vec::new()
+            }
+            fn names(&self) -> Vec<String> {
+                vec!["jaw".into()]
+            }
+        }
+        let body = solidcraft_kernel::box_solid(Vec3::new(-14.0, -9.0, -5.0), Vec3::new(14.0, 9.0, 20.0)).unwrap();
+        let part = solidcraft_cam_surface::Part3d::read(&[body.record()], &solidcraft_cam_surface::Frame::IDENTITY).unwrap();
+        let tool = flat_tool(10.0);
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let feeds = Feeds {
+            spindle_rpm: 8000.0,
+            cutting: 1000.0,
+            plunge: 300.0,
+            ramp: 500.0,
+            coolant: Coolant::Flood,
+            feed_plane: None,
+            link: 3000.0,
+            link_gap: 0.1,
+        };
+        let s = Rough3d {
+            top: 20.0,
+            bottom: 8.0,
+            stepdown: 4.0,
+            ae: 3.0,
+            tolerance: 0.1,
+            ramp_angle: None,
+            helix_diameter: None,
+            retract_height: 25.0,
+            clearance_height: 30.0,
+            style: FrontStyle::Sharp,
+        };
+        let area = [block([-31.0, -26.0], [31.0, 26.0])];
+        let kernel = solidcraft_kernel::backend::Solidcore;
+        let made = |jaw: f64, kept: &Kept| {
+            let jaw = Jaw(jaw);
+            let outside = Outside { stock: &Bar, past_boundary: true };
+            let stop = solidcraft_cam_surface::Stop::NEVER;
+            rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds, None, Some(&jaw), stop, None, Some(outside), kept).unwrap()
+        };
+        // Under every level, up to between two of them, and over them all.
+        for (jaw, sets) in [(-10.0, 1), (10.0, 2), (18.0, 1)] {
+            let kept = Kept::default();
+            let (shared, alone) = (made(jaw, &kept), made(jaw, &Kept::alone()));
+            assert!(shared.moves.len() > 60);
+            assert_eq!(shared.moves, alone.moves, "jaw up to {jaw}");
+            assert_eq!(shared.findings, alone.findings, "jaw up to {jaw}");
+            assert_eq!(kept.sets(), sets, "jaw up to {jaw}");
+        }
     }
 }
