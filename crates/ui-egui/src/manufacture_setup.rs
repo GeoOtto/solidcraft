@@ -391,8 +391,9 @@ pub struct Placement {
     /// setup axis their places square to it (the window keeps both in step).
     pub fixtures: Vec<ZeroFixture>,
     pub square: [Vec<Value>; 3],
-    /// For a zero left as it is: the side of the stock it is on along each axis, when on one.
-    pub sides_now: [Option<usize>; 3],
+    /// For a zero left as it is: the side of the part (or else the stock) it is on along each axis,
+    /// when on one.
+    pub sides_now: [Option<solidcraft_engine::cmd::manufacture_zero_click::SideOn>; 3],
     /// Why the last click in the view on a fixture set nothing.
     pub missed: Option<String>,
 }
@@ -486,7 +487,7 @@ impl Placement {
             Origin::Stock(s) => told(self.no_stock_box, s.map(Some)),
             Origin::AsSet => match self.zero_was.as_deref() {
                 Some(was) => axes_rows(was).map_or_else(|| told(false, [None; 3]), |(rows, _)| rows),
-                None => told(false, self.sides_now),
+                None => self.sides_now.map(|s| s.map_or(AxisFrom::Spot(None), |(part, side)| AxisFrom::Side { part, side })),
             },
             Origin::Picked(_) | Origin::Design | Origin::Picks(_) => told(false, [None; 3]),
         }
@@ -542,9 +543,13 @@ impl Placement {
         let of = self.fixtures.iter().find(|x| x.id == fixture);
         let name = of.map_or_else(|| fixture.to_string(), |x| x.name.clone());
         let Some(pick) = pick else {
-            let has = of.map(|x| x.datums.iter().map(|d| d.1.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-            self.missed = Some(if has.is_empty() {
+            // Those that can set an axis, one that lies on another left out.
+            let can = |d: &&(String, String, bool)| self.square.iter().flatten().any(|p| *p == datum_pick(fixture, &d.0));
+            let has = of.map(|x| x.datums.iter().filter(can).map(|d| d.1.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            self.missed = Some(if of.is_none_or(|x| x.datums.is_empty()) {
                 tr!("ui.cam.zero_fixture_no_places", fixture = &name).to_string()
+            } else if has.is_empty() {
+                tr!("ui.cam.zero_fixture_not_square", fixture = &name).to_string()
             } else {
                 tr!("ui.cam.zero_fixture_not_there", fixture = &name, places = &has).to_string()
             });
@@ -1841,10 +1846,21 @@ mod tests {
         f.away[0] = "abc".into();
         assert!(f.params(&doc, &mut Map::new(), &mut Map::new()).is_err());
         // A saved zero on no side of the stock is not moved without a word: X and Y wait for a click.
-        let mut f = Placement { sides_now: [None, Some(0), Some(2)], ..Placement::edit(vec!["Part".into()], &json!({"part_bodies": ["Part"]})) };
+        let mut f = Placement {
+            sides_now: [None, Some((false, 0)), Some((true, 2))],
+            ..Placement::edit(vec!["Part".into()], &json!({"part_bodies": ["Part"]}))
+        };
         f.set_axis(2, bed.clone());
-        assert_eq!(f.origin, Origin::Axes([AxisFrom::Spot(None), side(0), AxisFrom::Spot(Some(bed))]));
+        assert_eq!(f.origin, Origin::Axes([AxisFrom::Spot(None), side(0), AxisFrom::Spot(Some(bed.clone()))]));
         assert_eq!((f.pick, f.spot_axes), (Some(PickFor::Spot), [true, false, false]));
+        // A second setup's (George's OP60) reads on the part's sides, which stay put.
+        let mut f = Placement {
+            sides_now: [Some((true, 0)), Some((true, 1)), Some((true, 2))],
+            ..Placement::edit(vec!["Part".into()], &json!({"part_bodies": ["Part"]}))
+        };
+        f.set_axis(2, bed.clone());
+        let part = |side: usize| AxisFrom::Side { part: true, side };
+        assert_eq!(f.origin, Origin::Axes([part(0), part(1), AxisFrom::Spot(Some(bed))]));
     }
 
     /// The 2-10865 try (2026-12-24): under Other, a click on a bore's wall gave the spot clicked.

@@ -183,6 +183,7 @@ fn context<'a>(s: &'a Session, setup: &'a Setup, design: &'a [(ZeroPick, Result<
         setups: &s.doc.manufacture.setups,
         this: &setup.id,
         design,
+        placed: std::cell::OnceCell::new(),
     }
 }
 

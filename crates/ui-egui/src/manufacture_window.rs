@@ -9,6 +9,7 @@
 
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_pick::{VisePlace, places_of};
+use solidcraft_engine::cmd::manufacture_zero_click::{ZeroPlace, same_plane};
 use solidcraft_engine::doc::manufacture::model::ToolKind;
 
 use crate::SolveApp;
@@ -2568,7 +2569,7 @@ fn hovered_placement(app: &SolveApp, f: &SetupForm) -> Option<crate::manufacture
 }
 
 /// The setup's fixtures with places for zero, known as the setup knows them: the ones the library
-/// names, else the ones every vise has. The fixture that holds the stock is first.
+/// names, and the ones every vise has. The fixture that holds the stock is first.
 pub(crate) fn zero_fixtures(w: &crate::manufacture_workholding::WorkholdingFields) -> Vec<crate::manufacture_setup::ZeroFixture> {
     let own = |def: &solidcraft_engine::doc::manufacture::model::FixtureDef, extra: bool| -> Vec<(String, String, bool)> {
         places_of(def).into_iter().map(|p| (p.id().to_string(), vise_place_name(p).to_string(), extra || !p.sets_zero())).collect()
@@ -2604,6 +2605,12 @@ fn vise_place_name(p: VisePlace) -> &'static str {
     }
 }
 
+/// Whether `p`, a place every vise has, lies on one the library names on that fixture.
+pub(crate) fn lies_on_a_named_one(p: &ZeroPlace, places: &[ZeroPlace]) -> bool {
+    let every_vises = |p: &ZeroPlace| VisePlace::of_id(&p.place).is_some();
+    every_vises(p) && places.iter().any(|q| q.fixture == p.fixture && !every_vises(q) && same_plane(p, q))
+}
+
 /// Keeps what the zero rows offer in step with the setup as last drawn: the fixtures' places,
 /// those square to each axis, and where a zero left as it is stands.
 fn keep_zero_places(app: &SolveApp, f: &mut SetupForm) {
@@ -2614,7 +2621,8 @@ fn keep_zero_places(app: &SolveApp, f: &mut SetupForm) {
     }
     let Some((_, Some(drawn))) = &f.preview else { return };
     f.place.square = [0, 1, 2].map(|axis| {
-        let square = drawn.zero_places.iter().filter(|p| p.axis == Some(axis));
+        // A place every vise has is left out where the library names one there: two beds read wrong.
+        let square = drawn.zero_places.iter().filter(|p| p.axis == Some(axis) && !lies_on_a_named_one(p, &drawn.zero_places));
         square.map(|p| crate::manufacture_setup::datum_pick(&p.fixture, &p.place)).collect()
     });
     if matches!(f.place.origin, crate::manufacture_setup::Origin::AsSet) {

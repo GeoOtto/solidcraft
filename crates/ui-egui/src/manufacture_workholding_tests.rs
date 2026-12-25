@@ -351,6 +351,17 @@ fn a_vise_that_names_no_places_still_has_some_for_zero() {
     let found = crate::manufacture_window::zero_fixtures(&f);
     assert_eq!(ids(&found[0]), ["own"], "the library's make up its zero");
     assert!(found[0].datums.iter().any(|d| d.0 == "vise:bed"), "{:?}", found[0].datums);
+    // Not offered twice: a bed the library names is the vise's bed, one elsewhere is not.
+    let at = |fixture: &str, place: &str, z: f64| solidcraft_engine::cmd::manufacture_zero_click::ZeroPlace {
+        fixture: fixture.into(),
+        place: place.into(),
+        point: [z, 0.0, z],
+        normal: [0.0, 0.0, 1.0],
+        axis: Some(2),
+    };
+    let places = [at("a", "own", 50.0), at("a", "vise:bed", 50.0), at("a", "vise:jaw_top", 90.0), at("b", "vise:bed", 50.0)];
+    let twice = places.each_ref().map(|p| crate::manufacture_window::lies_on_a_named_one(p, &places));
+    assert_eq!(twice, [false, true, false, false]);
 }
 
 /// A vise added starts in the setup's offset, the next ones in the next free ones; the setup's
@@ -546,7 +557,18 @@ fn opening_a_saved_setup_moves_no_vise() {
     let (tall, short) = (Some(100.0), Some(20.0));
     let saved = |grip: Option<f64>| {
         let config = FixtureConfig { grip, ..plain_config() };
-        let uses = [FixtureUse { id: String::new(), def: vise(), config, at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None }];
+        let uses = [FixtureUse {
+            id: String::new(),
+            def: vise(),
+            config,
+            at: None,
+            offset: None,
+            idle: false,
+            group: None,
+            joined: None,
+            piece: None,
+            jaws: None,
+        }];
         edit_fields(&doc, &json!({ "workholding": uses }))
     };
     let grip = |f: &WorkholdingFields| config_of(&doc, &f.uses[0]).unwrap().grip;
