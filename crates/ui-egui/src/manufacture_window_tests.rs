@@ -1382,6 +1382,7 @@ fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
         marks: Vec::new(),
         marked_on: 0,
         every: h.app.manufacture_actions.check.every,
+        files: h.app.manufacture_actions.check.files,
         finished: true,
         left: 0,
     };

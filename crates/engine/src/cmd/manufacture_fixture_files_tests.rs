@@ -89,9 +89,10 @@ fn what_only_draws_never_reads_them_while_a_window_reads_them_beside() {
     std::fs::write(dir.join("vise.step"), b"two").unwrap();
     edit(&mut s, "Other");
     assert_eq!(stamps_held(&s), (first.clone(), false));
-    let changed = fixture_files_changed();
+    let (changed, of_this) = (fixture_files_changed(), fixture_files_of(s.uid));
     take_read(&s, read_beside(&s));
     assert!(stamps_held(&s).1 && stamps_held(&s).0 != first && fixture_files_changed() != changed);
+    assert_ne!(fixture_files_of(s.uid), of_this);
     // A late answer, for a revision gone by or another folder, is dropped.
     edit(&mut s, "Third");
     let late = read_beside(&s);
