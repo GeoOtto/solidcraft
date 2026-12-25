@@ -713,7 +713,8 @@ impl Facets {
         let (lo, hi) = (p0.min(p1) - w, p0.max(p1) + w);
         // Standing up it is round seen from above: a box in a corner of its own box is missed too.
         let upright = axis.x == 0.0 && axis.y == 0.0;
-        let most = (radius * (1.0 + 1e-9)).powi(2);
+        let wide = radius * (1.0 + 1e-9);
+        let most = wide * wide;
         let round = |a: Vec3, b: Vec3| {
             let (x, y) = ((a.x - base.x).max(base.x - b.x).max(0.0), (a.y - base.y).max(base.y - b.y).max(0.0));
             !upright || x * x + y * y <= most

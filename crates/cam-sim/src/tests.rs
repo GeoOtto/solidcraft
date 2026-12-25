@@ -3366,7 +3366,7 @@ impl Obstacle for Posts {
         }
         Some(Ok(self.boxes.iter().all(|&(lo, hi)| {
             let (x, y) = (base.x - base.x.clamp(lo.x, hi.x), base.y - base.y.clamp(lo.y, hi.y));
-            base.z + h1 < lo.z || base.z + h0 > hi.z || x.hypot(y) > radius
+            base.z + h1 < lo.z || base.z + h0 > hi.z || x.det_hypot(y) > radius
         })))
     }
 }
@@ -4193,11 +4193,11 @@ fn a_quick_pass_over_columns_takes_what_cutting_every_column_in_full_takes() {
             for _ in 0..4 {
                 let on = s.from + (s.to - s.from) * rng.next();
                 let (turn, out) = (rng.range(0.0, std::f64::consts::TAU), radius * rng.range(0.0, 1.0).sqrt());
-                let (x, y) = (on.x + out * turn.cos(), on.y + out * turn.sin());
+                let (x, y) = (on.x + out * turn.det_cos(), on.y + out * turn.det_sin());
                 let floor = glide.floor((x - s.from.x, y - s.from.y));
                 for k in 0..=200 {
                     let p = s.from + (s.to - s.from) * (f64::from(k) / 200.0);
-                    let Some(h) = cutter.flute_bottom((p.x - x).hypot(p.y - y)) else { continue };
+                    let Some(h) = cutter.flute_bottom((p.x - x).det_hypot(p.y - y)) else { continue };
                     assert!(floor <= p.z + h, "{:?} at {x} {y}: {floor} over {} of {s:?}", t.kind, p.z + h);
                 }
             }

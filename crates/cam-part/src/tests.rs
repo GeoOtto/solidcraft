@@ -1703,7 +1703,7 @@ fn a_corner_radius_linking_over_a_dome_is_cleared_whole_and_every_gouge_is_still
     // The tip where the tool, its corner grown by `radial` and `axial`, touches the dome `deg`
     // down its side, then `into` mm further in, square to the dome.
     let tip = |tool: &Tool, deg: f64, radial: f64, axial: f64, into: f64| {
-        let (s, c) = (deg.to_radians().sin(), deg.to_radians().cos());
+        let (s, c) = (deg.to_radians().det_sin(), deg.to_radians().det_cos());
         let r = tool.corner_radius;
         ((60.0 - into) * s + tool.diameter / 2.0 - r + (r + radial) * s, (60.0 - into) * c + (r + axial) * c - r)
     };
@@ -1712,7 +1712,7 @@ fn a_corner_radius_linking_over_a_dome_is_cleared_whole_and_every_gouge_is_still
         for k in 0..3 {
             let (x, z) = tip(tool, from + 0.5 * f64::from(k), radial, axial, into);
             // Turned about the dome, so the facets are met every way.
-            let (sn, cs) = (f64::from(k) * 1.9 + from).sin_cos();
+            let (sn, cs) = (f64::from(k) * 1.9 + from).det_sin_cos();
             moves.push(at(x * cs, x * sn, 65.0, MoveKind::Rapid));
             moves.push(at(x * cs, x * sn, z + 0.5, MoveKind::Rapid));
             moves.push(at(x * cs, x * sn, z, MoveKind::Linear));

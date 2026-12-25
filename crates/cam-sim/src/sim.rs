@@ -858,7 +858,7 @@ impl Surface {
             let (low, r) = match *surface {
                 Surface::Side(Piece::Frustum { h0, h1, r0, r1 }) => {
                     let (dh, dr) = (h1 - h0, r1 - r0);
-                    let len = dh.hypot(dr).max(1e-300);
+                    let len = dh.det_hypot(dr).max(1e-300);
                     let low = h0 - dr / len * axial;
                     let s = if dh > 0.0 { ((h - low) / dh).clamp(0.0, 1.0) } else { 1.0 };
                     let start = r0 + dh / len * radial;
@@ -1591,7 +1591,7 @@ impl PartPlan {
             let inward = WHOLE_POSE_SHRINKS[0].1 * self.tol;
             let rim = hc + radial;
             *cells += 1;
-            let need = rim - inward + travel.along.hypot(travel.across);
+            let need = rim - inward + travel.along.det_hypot(travel.across);
             let clear = rim > inward && matches!(obstacle.signed_distance_over(frame.tip + frame.axis * hc, need), Ok(d) if d > need);
             if clear && hc < top {
                 let above = reach(inward);
