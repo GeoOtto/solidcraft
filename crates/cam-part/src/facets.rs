@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_sim::{Obstacle, ObstacleError};
+use solidcraft_kernel::api::Mesh;
 use solidcraft_kernel::api::record::brep::Curve;
 use solidcraft_kernel::{Body, MeshTolerance, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
@@ -180,7 +181,8 @@ struct Facets {
     /// The value is the mesh's signed distance less this.
     slack: f64,
     /// How much further than `slack` allows each node may stand off the true surface: 0 but at a
-    /// corner or an edge of a looser tolerance than the body's. Between a triangle's corners, its
+    /// corner or an edge of a looser tolerance than the body's, and round a triangle the mesher
+    /// could not keep to its chord. Between a triangle's corners, its
     /// share of theirs ([`Facets::leeway`]).
     extra: Vec<f64>,
     /// How much further than `slack` allows each face of the body may end past its edges: the
@@ -776,13 +778,15 @@ impl Facets {
     fn of(m: &Member, chord: f64, left_out: &[usize]) -> Result<Facets, String> {
         let body = &m.body;
         let began = web_time::Instant::now();
-        let mesh = body.mesh_stopping(&MeshTolerance::chord(chord)).map_err(|e| format!("the part's facets: {e}"))?;
+        let made = |chord: f64| body.triangles_and_strays_stopping(&MeshTolerance::chord(chord)).map_err(|e| format!("the part's facets: {e}"));
+        let (mesh, strays, chord) = best_mesh(made, chord)?;
         let meshed = began.elapsed().as_secs_f64();
         if mesh.triangles.len() > MAX_TRIANGLES {
             return Err(format!("{} facets is more than {MAX_TRIANGLES}", mesh.triangles.len()));
         }
         let points: Vec<Vec3> = mesh.positions.iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect();
-        let slack = 2.0 * (meshed_chord(chord, body.size(), (m.hi - m.lo).len()) + m.tolerance);
+        let kept = meshed_chord(chord, body.size(), (m.hi - m.lo).len());
+        let slack = 2.0 * (kept + m.tolerance);
         if body.is_mesh() {
             // Its own triangles, all of them or none: it has no surfaces to stand in for one.
             return Facets::closed(&points, &mesh.triangles, slack);
@@ -790,15 +794,33 @@ impl Facets {
         if mesh.tri_face.len() != mesh.triangles.len() {
             return Err("the mesher did not say which face each facet is on".into());
         }
-        let mut f = Facets::of_faces(m, &points, &mesh.triangles, &mesh.tri_face, slack, left_out)?;
+        // One whose distance off can't be measured is taken to stand off by its longest side: its
+        // corners are on the surface, which between them would have to turn a right angle away to
+        // go further.
+        let at = |n: u32| points.get(n as usize).copied().unwrap_or_default();
+        let far: Vec<(Vec3, f64)> = strays
+            .iter()
+            .filter_map(|(t, far)| Some((mesh.triangles.get(*t)?.map(at), far.filter(|d| d.is_finite()))))
+            .flat_map(|(t, far)| t.map(|p| (p, 2.0 * (far.unwrap_or_else(|| longest_side(t)) - kept))))
+            .collect();
+        let mut f = Facets::of_faces(m, &points, &mesh.triangles, &mesh.tri_face, &far, slack, left_out)?;
         f.took.mesh = meshed;
         f.took.mark = mesh_mark(&points, &mesh.triangles);
         Ok(f)
     }
 
     /// The mesh of `points` and `triangles`, each on the face of `m` that `tri_face` names, closed
-    /// but for the faces with no triangles, `left_out`, and those whose own do not hold together.
-    fn of_faces(m: &Member, points: &[Vec3], triangles: &[[u32; 3]], tri_face: &[u32], slack: f64, left_out: &[usize]) -> Result<Facets, String> {
+    /// but for the faces with no triangles, `left_out`, and those whose own do not hold together;
+    /// `far` as [`Facets::stray`] takes them.
+    fn of_faces(
+        m: &Member,
+        points: &[Vec3],
+        triangles: &[[u32; 3]],
+        tri_face: &[u32],
+        far: &[(Vec3, f64)],
+        slack: f64,
+        left_out: &[usize],
+    ) -> Result<Facets, String> {
         let mut meshed = vec![false; m.bounds.len()];
         for &face in tri_face {
             *meshed.get_mut(face as usize).ok_or("the mesher gave a facet on a face the part does not have")? = true;
@@ -838,6 +860,7 @@ impl Facets {
                     for l in &loose {
                         f.loosen(l, m.tolerance);
                     }
+                    f.stray(far);
                     f.tell_the_tree();
                     f.past_edges = past_edges(m);
                     let joined = began.elapsed().as_secs_f64();
@@ -894,6 +917,26 @@ impl Facets {
                         *e = e.max(loose.extra(c, tolerance));
                     }
                 }
+            }
+        }
+    }
+
+    /// Allows the nodes at `far`, the corners of the triangles the mesher could not bring within
+    /// the chord, what those stand off their face over it, twice, as `slack` counts the chord. By
+    /// an edge the part's edge and face stand apart at, close to a drill point's tip above all, no
+    /// triangle can be.
+    fn stray(&mut self, far: &[(Vec3, f64)]) {
+        if far.is_empty() {
+            return;
+        }
+        let mut most: HashMap<[i64; 3], f64> = HashMap::new();
+        for (p, off) in far {
+            let e = most.entry(weld_key(*p)).or_insert(0.0);
+            *e = e.max(*off);
+        }
+        for (p, e) in self.nodes_at.iter().zip(&mut self.extra) {
+            if let Some(off) = most.get(&weld_key(*p)) {
+                *e = e.max(*off);
             }
         }
     }
@@ -1003,8 +1046,7 @@ impl Facets {
             if !p.is_finite() {
                 return Err("a facet's corner is not finite".into());
             }
-            #[allow(clippy::cast_possible_truncation)]
-            let key = [(p.x / WELD).round() as i64, (p.y / WELD).round() as i64, (p.z / WELD).round() as i64];
+            let key = weld_key(*p);
             let next = u32::try_from(nodes_at.len()).map_err(|_| "too many facet corners".to_string())?;
             let at = *welded.entry(key).or_insert_with(|| {
                 nodes_at.push(*p);
@@ -1795,6 +1837,57 @@ fn past_edges(m: &Member) -> Vec<f64> {
     if past.iter().all(|p| *p == 0.0) { Vec::new() } else { past }
 }
 
+/// The triangles a mesh leaves far off their faces, by their place in it, and how far.
+type Strays = Vec<(usize, Option<f64>)>;
+
+/// How many times nearer its faces a coarser mesh's worst triangle must be to be taken for a finer
+/// one's ([`best_mesh`]), and how many times over its own chord that may be.
+const NEARER: f64 = 4.0;
+
+/// How many times the chord is doubled for one the mesher keeps.
+const COARSER: usize = 5;
+
+/// The furthest any of `strays` stands off its face; its longest side where that can't be measured.
+fn worst_off(mesh: &Mesh, strays: &[(usize, Option<f64>)]) -> f64 {
+    let at = |n: u32| mesh.positions.get(n as usize).map_or(Vec3::default(), |p| Vec3::new(p.x, p.y, p.z));
+    let side = |t: usize| mesh.triangles.get(t).map_or(0.0, |t| longest_side(t.map(at)));
+    strays.iter().map(|&(t, far)| far.filter(|d| d.is_finite()).unwrap_or_else(|| side(t))).fold(0.0, f64::max)
+}
+
+/// The mesh `made` gives at `chord`, its strays and its chord; or at a coarser one, where a face
+/// runs into the most points the mesher gives one and is left with triangles far off it (a plain
+/// ball of 60 mm radius at 0.00125 mm: 17 mm inside it, where a chord of 0.0025 is kept all over).
+/// Triangles by an edge that no chord brings nearer stay as they are at `chord`.
+fn best_mesh(made: impl Fn(f64) -> Result<(Mesh, Strays), String>, chord: f64) -> Result<(Mesh, Strays, f64), String> {
+    let (mesh, strays) = made(chord)?;
+    let far = worst_off(&mesh, &strays);
+    let mut coarser = chord;
+    for _ in 0..COARSER {
+        coarser *= 2.0;
+        // One that is as far off everywhere as this is at its worst is no better.
+        if far <= 2.0 * coarser {
+            break;
+        }
+        let (next, its) = made(coarser)?;
+        if worst_off(&next, &its) <= (NEARER * coarser).min(far / NEARER) {
+            return Ok((next, its, coarser));
+        }
+    }
+    Ok((mesh, strays, chord))
+}
+
+/// The longest side of the triangle with corners `t`.
+fn longest_side(t: [Vec3; 3]) -> f64 {
+    let [a, b, c] = t;
+    a.dist(b).max(b.dist(c)).max(c.dist(a))
+}
+
+/// Which cell of size [`WELD`] `p` is in: nodes in one cell are one node.
+#[allow(clippy::cast_possible_truncation)]
+fn weld_key(p: Vec3) -> [i64; 3] {
+    [(p.x / WELD).round() as i64, (p.y / WELD).round() as i64, (p.z / WELD).round() as i64]
+}
+
 /// Whether two boxes (least and greatest corner) touch or overlap.
 fn boxes_meet(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {
     a.0.x <= b.1.x && a.1.x >= b.0.x && a.0.y <= b.1.y && a.1.y >= b.0.y && a.0.z <= b.1.z && a.1.z >= b.0.z
@@ -2526,7 +2619,7 @@ mod facet_tests {
         let part = PartSolid::new(vec![body]).unwrap();
         let m = &part.members[0];
         let points: Vec<Vec3> = mesh.positions.iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect();
-        let of = |tris: &[[u32; 3]], on: &[u32]| Facets::of_faces(m, &points, tris, on, 0.02, &[]);
+        let of = |tris: &[[u32; 3]], on: &[u32]| Facets::of_faces(m, &points, tris, on, &[], 0.02, &[]);
         assert!(of(&mesh.triangles, &mesh.tri_face).unwrap().bare.is_empty());
         for face in 0..u32::try_from(m.bounds.len()).unwrap() {
             let n = mesh.tri_face.iter().position(|&f| f == face).unwrap();
@@ -2546,7 +2639,7 @@ mod facet_tests {
         }
         // All of them turned inside out hold together, but tell the wrong side: none is kept.
         let inside_out: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| [t[0], t[2], t[1]]).collect();
-        assert!(Facets::of_faces(m, &points, &inside_out, &mesh.tri_face, 0.02, &[0]).is_err());
+        assert!(Facets::of_faces(m, &points, &inside_out, &mesh.tri_face, &[], 0.02, &[0]).is_err());
     }
 
     #[test]
@@ -2575,13 +2668,13 @@ mod facet_tests {
         assert!(floor.len() == 1 && !walls.is_empty() && 2 * (walls.len() + 1) <= m.bounds.len(), "{floor:?} {walls:?}");
         // A tool .2 into the floor.
         let gouge = Vec3::new(20.5, 15.0, 11.8);
-        let f = Facets::of_faces(m, &points, &mesh.triangles, &mesh.tri_face, 0.02, &walls).unwrap();
+        let f = Facets::of_faces(m, &points, &mesh.triangles, &mesh.tri_face, &[], 0.02, &walls).unwrap();
         assert_eq!(f.bare, walls, "the floor the right way round is kept");
         assert!(f.piece.iter().any(|&n| n > 0), "it is a piece of its own");
         assert!(f.between(m, gouge).high < 0.0);
         let over: Vec<[u32; 3]> =
             mesh.triangles.iter().zip(&mesh.tri_face).map(|(t, on)| if floor.contains(&(*on as usize)) { [t[0], t[2], t[1]] } else { *t }).collect();
-        let f = Facets::of_faces(m, &points, &over, &mesh.tri_face, 0.02, &walls).unwrap();
+        let f = Facets::of_faces(m, &points, &over, &mesh.tri_face, &[], 0.02, &walls).unwrap();
         assert!(f.bare.contains(&floor[0]), "turned over: {:?} bare", f.bare);
         assert!(f.between(m, gouge).low < 0.0, "never read as clear");
     }
