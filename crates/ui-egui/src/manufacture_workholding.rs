@@ -850,7 +850,7 @@ fn card_head(ui: &mut egui::Ui, u: &UseFields, (called, folder): (&str, &str), o
     ui.horizontal(|ui| {
         let (at, art) = ui.allocate_exact_size(egui::vec2(row * 1.3, row), egui::Sense::hover());
         kind_art(&u.def)(ui.painter(), at);
-        crate::manufacture_fixture_hover::show(ui, art, folder, &u.def);
+        crate::manufacture_fixture_hover::show(ui, &art, folder, &u.def);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (at, _) = ui.allocate_exact_size(egui::vec2(row, row), egui::Sense::hover());
             remove = ui_kit::icon_button_at(ui, at, "close", tr!("ui.cam.fix_remove")).clicked();
