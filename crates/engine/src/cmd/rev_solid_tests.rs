@@ -1,0 +1,576 @@
+//! Two revisions of made-up parts, compared face by face on real solids. What comes out is judged
+//! by the change itself, and by laying points of every face found the same on the other solid.
+
+use cad_geom::rev_changes::{Also, Change, Kind, What, changes};
+use cad_geom::rev_match::{Limits, Matches, Measured, State, compare};
+use cad_geom::rev_place::placings;
+use cad_geom::rigid::Rigid3;
+use cad_geom::vec_geom::Vec3Geom;
+use serde_json::{Value, json};
+use solidcraft_kernel::query::Query;
+use solidcraft_kernel::{Body, FaceSurface, face_surface};
+use solidcraft_kernel_api::Vec3;
+
+use super::manufacture_casting_feature::FeatureMap;
+use super::rev_solid::{RevSolid, face_reads};
+use crate::Session;
+
+const IN: f64 = 25.4;
+/// .0001 and .001 in.
+const LIMITS: Limits = Limits { same: 1e-4 * IN, near: 1e-3 * IN };
+
+/// The body the steps make, in a design in millimetres.
+fn made(steps: &[(&str, Value)]) -> Body {
+    let mut s = Session::default();
+    s.execute("document.units", &json!({"units": "mm"})).unwrap();
+    for (id, p) in steps {
+        s.execute(id, p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    }
+    let st = s.model.state();
+    assert_eq!(st.bodies.len(), 1, "{:?}", st.bodies.iter().map(|b| &b.name).collect::<Vec<_>>());
+    st.bodies[0].body.clone()
+}
+
+fn solid(b: &Body) -> Option<RevSolid<'_>> {
+    RevSolid::of(b, face_reads(b))
+}
+
+fn boxed(l: f64, w: f64, h: f64) -> (&'static str, Value) {
+    ("solid.box", json!({"length": l, "width": w, "height": h, "corner": [0, 0, 0], "body_name": "Part"}))
+}
+
+fn cut_box(size: [f64; 3], corner: [f64; 3]) -> (&'static str, Value) {
+    ("solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": corner, "operation": "cut", "targets": ["Part"]}))
+}
+
+fn round(r: f64, h: f64, base: [f64; 3], how: &str) -> (&'static str, Value) {
+    ("solid.cylinder", json!({"radius": r, "height": h, "base": base, "axis": [0, 0, 1], "operation": how, "targets": ["Part"]}))
+}
+
+fn hole(x: f64, y: f64, r: f64) -> (&'static str, Value) {
+    round(r, 200.0, [x, y, -50.0], "cut")
+}
+
+fn moved(axis: [f64; 3], angle: f64, by: [f64; 3]) -> (&'static str, Value) {
+    ("solid.move", json!({"bodies": ["Part"], "axis": axis, "angle": format!("{angle} deg"), "origin": [0, 0, 0], "translate": by}))
+}
+
+/// A plate with a step, a pocket with round corners, three holes, a boss, a rounded edge and one
+/// rounded by a growing radius (a free-form face).
+fn plate() -> Vec<(&'static str, Value)> {
+    vec![
+        boxed(150.0, 100.0, 30.0),
+        cut_box([40.0, 100.0, 12.0], [110.0, 0.0, 18.0]),
+        cut_box([50.0, 30.0, 10.0], [15.0, 55.0, 20.0]),
+        ("solid.fillet", json!({"edges": [[15.0, 55.0, 25.0], [65.0, 55.0, 25.0], [15.0, 85.0, 25.0], [65.0, 85.0, 25.0]], "radius": 6})),
+        hole(90.0, 20.0, 5.0),
+        hole(90.0, 80.0, 5.0),
+        hole(130.0, 30.0, 8.0),
+        round(9.0, 12.0, [130.0, 75.0, 18.0], "join"),
+        ("solid.fillet", json!({"edges": [[60.0, 0.0, 30.0]], "radius": 4, "type": "variable", "radius2": 8, "start": [0.0, 0.0, 30.0]})),
+        ("solid.fillet", json!({"edges": [[0.0, 50.0, 0.0]], "radius": 5})),
+    ]
+}
+
+fn at_home(a: &Body, b: &Body) -> Matches {
+    let (a, b) = (solid(a).unwrap(), solid(b).unwrap());
+    compare(&a, &b, &Rigid3::IDENTITY, LIMITS, &|| false).unwrap()
+}
+
+fn changed(m: &[cad_geom::rev_match::FaceMatch]) -> usize {
+    m.iter().filter(|m| !m.state.unchanged()).count()
+}
+
+fn faces_of(b: &Body, want: impl Fn(FaceSurface) -> bool) -> Vec<usize> {
+    (0..b.face_count()).filter(|f| face_surface(b, *f).is_some_and(&want)).collect()
+}
+
+fn round_of(r: f64) -> impl Fn(FaceSurface) -> bool {
+    move |s| matches!(s, FaceSurface::Cylinder { radius, .. } if (radius - r).abs() < 1e-6)
+}
+
+/// Points of every face of `a` found unchanged, from its display mesh (which the comparison never
+/// reads), lie on `b` with the material on the same side.
+fn unchanged_lies_on(a: &Body, m: &[cad_geom::rev_match::FaceMatch], b: &Body, to: &Rigid3) {
+    let (qa, qb) = (Query::of(a), Query::of(b));
+    let mut asked = vec![0; a.face_count()];
+    let mesh = a.mesh(&solidcraft_kernel::MeshTolerance::chord(0.2)).unwrap();
+    for (t, f) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        let f = *f as usize;
+        if !m[f].state.unchanged() || asked[f] >= 25 {
+            continue;
+        }
+        asked[f] += 1;
+        let [p, q, r] = t.map(|i| mesh.positions[i as usize]);
+        let flat = (p + q + r) * (1.0 / 3.0);
+        // The middle of a facet of a round face lies off the face.
+        let Some(uv) = qa.face_uv(f, flat, 0.5) else { continue };
+        let (Some(at), Some(n)) = (qa.face_point(f, uv), qa.face_normal(f, uv)) else { continue };
+        if !qa.face_contains(f, at, 1e-4) {
+            continue;
+        }
+        let (at, n) = (to.point(at), to.vector(n));
+        let on = qb.faces_at(at, LIMITS.same + 1e-4);
+        assert!(
+            on.iter().any(|(_, g)| m[f].with.contains(g) && qb.face_uv(*g, at, 0.01).and_then(|uv| qb.face_normal(*g, uv)).is_some_and(|k| k.dot(n) > 0.9)),
+            "face {f} ({:?}) is not there at {at:?}: {on:?}",
+            m[f]
+        );
+    }
+}
+
+fn agrees(a: &Body, b: &Body, m: &Matches, to: &Rigid3) {
+    unchanged_lies_on(a, &m.old, b, to);
+    unchanged_lies_on(b, &m.new, a, &to.inverse());
+}
+
+#[test]
+fn a_part_is_all_the_same_as_itself() {
+    let (a, b) = (made(&plate()), made(&plate()));
+    let m = at_home(&a, &b);
+    assert!(m.old.iter().chain(&m.new).all(|m| m.state == State::Same), "{m:?}");
+    // A free-form face is among them.
+    assert!((0..a.face_count()).any(|f| face_surface(&a, f).is_none()));
+}
+
+/// Written to a file and read back, turned over and carried off, it is still all the same, and
+/// how it was carried comes out.
+#[test]
+fn a_part_turned_and_carried_off_is_found_and_is_all_the_same() {
+    let a = made(&plate());
+    for (axis, angle, by) in
+        [([1.0, 2.0, -0.5], 77.0, [300.0, -4.0, 12.5]), ([1.0, 0.0, 0.0], 90.0, [0.0, 0.0, 0.0]), ([0.0, 0.0, 1.0], 0.0, [0.5, 0.0, 0.0])]
+    {
+        let mut steps = plate();
+        steps.push(moved(axis, angle, by));
+        let b = made(&steps);
+        let (x, y) = (solid(&a).unwrap(), solid(&b).unwrap());
+        let all = placings(&x, &y, LIMITS, 0.05, &|| false).unwrap();
+        let m = &all[0].matches;
+        assert!(m.old.iter().chain(&m.new).all(|m| m.state.unchanged()), "{axis:?}: {:?}", all[0]);
+        assert_eq!(all.len(), 1);
+        agrees(&a, &b, m, &all[0].motion);
+    }
+}
+
+/// 30 in long and turned so little that the far end moves .006 in: told, not taken for a change.
+#[test]
+fn a_long_part_turned_by_a_hair_is_lined_up() {
+    let long = |angle: f64| {
+        made(&[
+            boxed(762.0, 80.0, 20.0),
+            hole(40.0, 30.0, 6.0),
+            hole(700.0, 55.0, 4.0),
+            hole(300.0, 20.0, 9.0),
+            moved([0.0, 0.0, 1.0], angle, [0.0, 0.0, 0.0]),
+        ])
+    };
+    let (a, b) = (long(0.0), long(0.0115));
+    let (x, y) = (solid(&a).unwrap(), solid(&b).unwrap());
+    let as_they_lie = compare(&x, &y, &Rigid3::IDENTITY, LIMITS, &|| false).unwrap();
+    assert!(changed(&as_they_lie.old) > 4);
+    let all = placings(&x, &y, LIMITS, 0.05, &|| false).unwrap();
+    assert_eq!(changed(&all[0].matches.old), 0, "{:?}", all[0]);
+}
+
+/// The two halves of one cylinder have the same outline, area and volume.
+#[test]
+fn half_a_cylinder_is_not_the_other_half() {
+    let half = |y: f64| {
+        made(&[
+            ("solid.cylinder", json!({"radius": 20, "height": 30, "base": [0, 0, 0], "axis": [0, 0, 1], "body_name": "Part"})),
+            cut_box([60.0, 30.0, 40.0], [-30.0, y, -5.0]),
+        ])
+    };
+    let (a, b) = (half(0.0), half(-30.0));
+    let m = at_home(&a, &b);
+    for f in faces_of(&a, |s| matches!(s, FaceSurface::Cylinder { .. })) {
+        assert_eq!(m.old[f].state, State::Changed);
+    }
+}
+
+/// A hole through a block and the pin that fits it have one wall, with the metal on two sides.
+#[test]
+fn a_pin_is_not_the_hole_it_fits() {
+    let block = made(&[boxed(60.0, 60.0, 20.0), hole(30.0, 30.0, 10.0)]);
+    let pin = made(&[("solid.cylinder", json!({"radius": 10, "height": 20, "base": [30, 30, 0], "axis": [0, 0, 1], "body_name": "Part"}))]);
+    let m = at_home(&block, &pin);
+    assert!(m.old.iter().chain(&m.new).all(|m| !m.state.unchanged()), "{m:?}");
+    for f in faces_of(&block, round_of(10.0)) {
+        assert_eq!(m.old[f].state, State::Changed);
+    }
+}
+
+/// Neither the area nor the volume of the part changes when a hole moves.
+#[test]
+fn a_hole_moved_is_found_with_nothing_else_touched() {
+    let mut steps = plate();
+    let a = made(&steps);
+    steps[4] = hole(92.0, 20.0, 5.0);
+    let b = made(&steps);
+    let m = at_home(&a, &b);
+    // Its wall, and the two flats it goes through.
+    let walls = faces_of(&a, round_of(5.0)).into_iter().filter(|f| m.old[*f].state == State::Changed).count();
+    assert!(walls >= 1 && changed(&m.old) == walls + 2, "{:?}", m.old);
+    agrees(&a, &b, &m, &Rigid3::IDENTITY);
+}
+
+/// A hole .0004 in bigger says so, by its own amount.
+#[test]
+fn a_hole_a_little_bigger_says_how_much() {
+    let mut steps = plate();
+    let a = made(&steps);
+    steps[4] = hole(90.0, 20.0, 5.0 + 2e-4 * IN);
+    let b = made(&steps);
+    let m = at_home(&a, &b);
+    let slight: Vec<f64> = m.old.iter().filter_map(|m| (m.state == State::Slight).then_some(m.apart / IN)).collect();
+    assert!(!slight.is_empty() && slight.iter().all(|d| (d - 2e-4).abs() < 2e-6), "{slight:?}");
+    // The two flats it goes through only end elsewhere.
+    let rest: Vec<_> = m.old.iter().filter(|m| !m.state.unchanged() && m.state != State::Slight).collect();
+    assert!(rest.len() == 2 && rest.iter().all(|m| m.state == State::Outline && !m.off(LIMITS)), "{rest:?}");
+}
+
+/// A hollow inside, seen from nowhere, is a change.
+#[test]
+fn a_hollow_inside_is_found() {
+    let a = made(&[boxed(80.0, 60.0, 40.0)]);
+    let b = made(&[boxed(80.0, 60.0, 40.0), cut_box([20.0, 20.0, 10.0], [30.0, 20.0, 15.0])]);
+    let m = at_home(&a, &b);
+    assert_eq!((changed(&m.old), changed(&m.new)), (0, 6));
+}
+
+/// One end longer: it stays lined up on everything else.
+#[test]
+fn a_longer_end_is_the_only_change() {
+    let mut steps = plate();
+    let a = made(&steps);
+    steps[0] = boxed(160.0, 100.0, 30.0);
+    steps[1] = cut_box([50.0, 100.0, 12.0], [110.0, 0.0, 18.0]);
+    steps.push(moved([0.0, 0.0, 1.0], 31.0, [7.0, 0.0, 0.0]));
+    let b = made(&steps);
+    let (x, y) = (solid(&a).unwrap(), solid(&b).unwrap());
+    let all = placings(&x, &y, LIMITS, 0.05, &|| false).unwrap();
+    let m = &all[0].matches;
+    // The end itself, and the step, the bottom and two sides that run to it.
+    assert_eq!((changed(&m.old), m.old.iter().filter(|m| m.state == State::Changed).count()), (5, 1), "{:?}", all[0]);
+    agrees(&a, &b, m, &all[0].motion);
+}
+
+/// Changes at random places: whatever is called the same lies on the other revision, both ways
+/// round, and a revision with no change left out is never all the same.
+#[test]
+fn nothing_called_the_same_has_changed() {
+    let mut seed = 20_261_225_u64;
+    let mut next = |lo: f64, hi: f64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        lo + (hi - lo) * ((seed >> 33) as f64 / (1_u64 << 31) as f64)
+    };
+    let a = made(&plate());
+    for k in 0..12 {
+        let mut steps = plate();
+        for _ in 0..1 + k % 3 {
+            let (x, y, r) = (next(5.0, 145.0), next(5.0, 95.0), next(1.0, 9.0));
+            steps.push(match k % 4 {
+                0 => hole(x, y, r),
+                1 => round(r, 40.0, [x, y, next(2.0, 25.0)], "cut"),
+                2 => cut_box([r, 2.0 * r, 40.0], [x, y, next(2.0, 25.0)]),
+                _ => round(r, next(31.0, 40.0), [x.clamp(10.0, 140.0), y.clamp(10.0, 90.0), 0.0], "join"),
+            });
+        }
+        let b = made(&steps);
+        let m = at_home(&a, &b);
+        assert!(changed(&m.new) > 0, "{:?}", &steps[10..]);
+        agrees(&a, &b, &m, &Rigid3::IDENTITY);
+    }
+}
+
+/// The judge of the tests above is not blind: with every face called the same, it finds the hole
+/// that moved.
+#[test]
+#[should_panic(expected = "is not there at")]
+fn a_wrong_answer_is_caught() {
+    let mut steps = plate();
+    let a = made(&steps);
+    steps[4] = hole(92.0, 20.0, 5.0);
+    let b = made(&steps);
+    let mut m = at_home(&a, &b);
+    for f in &mut m.old {
+        f.state = State::Same;
+    }
+    agrees(&a, &b, &m, &Rigid3::IDENTITY);
+}
+
+fn told(a: &Body, b: &Body) -> Vec<Change> {
+    let (x, y) = (solid(a).unwrap(), solid(b).unwrap());
+    let (f, g) = (FeatureMap::of(a), FeatureMap::of(b));
+    let p = placings(&x, &y, LIMITS, 0.05, &|| false).unwrap().remove(0);
+    let list = changes(x.shape(), y.shape(), &p.matches, &p.motion, LIMITS, &|i| f.feature(i), &|i| g.feature(i));
+    // Every changed face is in a row, and only those that ended differently are beside one.
+    for (m, side) in [(&p.matches.old, 0), (&p.matches.new, 1)] {
+        for (i, m) in m.iter().enumerate().filter(|(_, m)| !m.state.unchanged() && m.state != State::Outline) {
+            let rows = list.iter().filter(|c| [&c.old, &c.new][side].as_ref().is_some_and(|p| p.faces.contains(&i))).count();
+            assert_eq!(rows, 1, "face {i} ({m:?}) in {list:#?}");
+        }
+    }
+    list
+}
+
+/// A row in inches, to the ten thousandth.
+fn line(c: &Change) -> String {
+    let n = |x: f64| format!("{:.4}", x / IN);
+    let kind = |p: &Option<cad_geom::rev_changes::Part>| {
+        p.as_ref().map_or("-".to_owned(), |p| match p.kind {
+            Kind::Hole(d) => format!("hole {}", n(d)),
+            Kind::Boss(d) => format!("boss {}", n(d)),
+            Kind::Slot(w, l) => format!("slot {} x {}", n(w), n(l)),
+            Kind::Pocket(w, l) => format!("pocket {} x {}", n(w), n(l)),
+            Kind::Round(r) => format!("round {}", n(r)),
+            k => format!("{k:?}").to_lowercase(),
+        })
+    };
+    let what = match c.what {
+        What::Moved(v) => format!("moved {} {} {}", n(v.x + 0.0), n(v.y + 0.0), n(v.z + 0.0)).replace("-0.0000", "0.0000"),
+        What::Resized(a, b) => format!("{} to {}", n(a), n(b)),
+        What::Offset { out: d, .. } => format!("out {}", n(d)),
+        What::Slight { by: d, .. } => format!("slight {}", n(d)),
+        w => format!("{w:?}").to_lowercase(),
+    };
+    let also = |a: &Also| match a {
+        Also::Size(a, b) => format!(", {} to {}", n(*a), n(*b)),
+        a => format!(", {a:?}").to_lowercase(),
+    };
+    format!("{} > {}: {what}{}", kind(&c.old), kind(&c.new), c.also.iter().map(also).collect::<String>())
+}
+
+fn lines(a: &Body, b: &Body) -> Vec<String> {
+    let mut l: Vec<String> = told(a, b).iter().map(line).collect();
+    l.sort();
+    l
+}
+
+/// The part of the picture the shop chose from: a pocket moved, a bore bigger, a step higher, a
+/// hole more, a slot gone, and six holes that stay.
+fn revision(new: bool) -> Vec<(&'static str, Value)> {
+    let i = |x: f64| x * IN;
+    let step = if new { 1.05 } else { 1.0 };
+    let x = if new { 0.85 } else { 0.7 };
+    let h = |x: f64, y: f64, d: f64| hole(i(x), i(y), i(d) / 2.0);
+    let corners: Vec<[f64; 3]> = [x, x + 1.7].iter().flat_map(|x| [1.9, 3.3].map(|y| [i(*x), i(y), i(1.2)])).collect();
+    let mut steps = vec![
+        boxed(i(6.0), i(4.0), i(1.5)),
+        cut_box([i(1.3), i(4.0), i(1.5)], [i(4.7), 0.0, i(step)]),
+        cut_box([i(1.7), i(1.4), i(0.6)], [i(x), i(1.9), i(0.9)]),
+        ("solid.fillet", json!({"edges": corners, "radius": i(0.25)})),
+        h(3.55, 2.1, if new { 1.125 } else { 1.0 }),
+        h(0.35, 0.35, 0.266),
+        h(0.35, 3.65, 0.266),
+        h(4.3, 0.35, 0.266),
+        h(4.3, 3.65, 0.266),
+        h(5.4, 1.0, 0.3125),
+        h(5.4, 3.0, 0.3125),
+    ];
+    steps.push(if new { h(5.4, 2.0, 0.5) } else { cut_box([i(1.6), i(0.375), i(0.4)], [i(0.8), i(0.75), i(1.1)]) });
+    steps
+}
+
+#[test]
+fn a_revision_is_told_in_five_rows() {
+    let (a, b) = (made(&revision(false)), made(&revision(true)));
+    let rows = [
+        "- > hole 0.5000: new",
+        "flat > flat: out 0.0500",
+        "hole 1.0000 > hole 1.1250: 1.0000 to 1.1250",
+        "pocket 1.4000 x 1.7000 > pocket 1.4000 x 1.7000: moved 0.1500 0.0000 0.0000",
+        "slot 0.3750 x 1.6000 > -: gone",
+    ];
+    assert_eq!(lines(&a, &b), rows);
+    // The other way round, and with the new one brought in turned over.
+    let back = [
+        "flat > flat: out -0.0500",
+        "hole 0.5000 > -: gone",
+        "hole 1.1250 > hole 1.0000: 1.1250 to 1.0000",
+        "pocket 1.4000 x 1.7000 > pocket 1.4000 x 1.7000: moved -0.1500 0.0000 0.0000",
+        "- > slot 0.3750 x 1.6000: new",
+    ];
+    let mut back = back.map(str::to_owned);
+    back.sort();
+    assert_eq!(lines(&b, &a), back);
+    let mut turned = revision(true);
+    turned.push(moved([1.0, 0.0, 0.0], 180.0, [40.0, 7.0, 3.0]));
+    let turned = lines(&a, &made(&turned));
+    assert_eq!((turned.len(), &turned[1], &turned[4]), (5, &rows[1].to_owned(), &rows[4].to_owned()), "{turned:?}");
+}
+
+#[test]
+fn small_and_shape_changes_are_told() {
+    let base = |r: f64, deep: f64, long: f64| {
+        made(&[
+            boxed(100.0, 80.0, 30.0),
+            hole(80.0, 20.0, r),
+            cut_box([long, 20.0, deep], [10.0, 40.0, 30.0 - deep]),
+            round(6.0, 40.0, [80.0, 60.0, 0.0], "join"),
+        ])
+    };
+    let a = base(5.0, 10.0, 30.0);
+    assert_eq!(lines(&a, &base(5.0 + 2e-4 * IN, 10.0, 30.0)), ["hole 0.3937 > hole 0.3941: slight 0.0002"]);
+    assert_eq!(lines(&a, &base(5.0, 10.0 + 0.05 * IN, 30.0)), ["pocket 0.7874 x 1.1811 > pocket 0.7874 x 1.1811: out -0.0500"]);
+    assert_eq!(lines(&a, &base(5.0, 10.0, 30.0 + 0.1 * IN)), ["pocket 0.7874 x 1.1811 > pocket 0.7874 x 1.2811: out -0.1000"]);
+    assert!(lines(&a, &a).is_empty());
+}
+
+/// A blind hole as drawn on a print: flat, or with a drill point and a chamfer.
+fn blind(x: f64, d: f64, deep: f64, point: bool) -> Body {
+    let mut steps = vec![boxed(100.0, 80.0, 40.0), hole(80.0, 20.0, 3.0), round(d / 2.0, 50.0, [x, 40.0, 40.0 - deep], "cut")];
+    if point {
+        let r = d / 2.0;
+        steps.push((
+            "solid.cone",
+            json!({"base": [x, 40.0, 40.0 - deep], "axis": [0, 0, -1], "radius": r, "height": r * 0.6, "operation": "cut", "targets": ["Part"]}),
+        ));
+    }
+    made(&steps)
+}
+
+#[test]
+fn a_depth_that_changed_is_never_left_out() {
+    let i = |x: f64| x * IN;
+    let a = blind(40.0, i(0.5), i(0.75), false);
+    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(0.75), false)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310"]);
+    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(1.0), false)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, depth"]);
+    // The floor, hardly deeper, is told on its own with its amount.
+    assert_eq!(
+        lines(&a, &blind(40.0, i(0.531), i(0.7502), false)),
+        ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, depth", "hole 0.5000 > hole 0.5310: slight 0.0002"]
+    );
+    assert_eq!(lines(&a, &blind(40.0, i(0.5), i(1.25), false)), ["hole 0.5000 > hole 0.5000: out -0.5000"]);
+    let a = blind(40.0, i(0.5), i(0.75), true);
+    assert_eq!(lines(&a, &blind(40.0, i(0.5), i(1.0), true)), ["hole 0.5000 > hole 0.5000: out -0.2500"]);
+    assert_eq!(lines(&a, &blind(40.0, i(0.5), i(0.5), true)), ["hole 0.5000 > hole 0.5000: out 0.2500"]);
+    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(0.75), true)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310"]);
+    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(0.75), false)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, shape"]);
+}
+
+#[test]
+fn a_size_that_changed_on_a_moved_hole_is_said() {
+    let i = |x: f64| x * IN;
+    let (x, to) = (40.0, 40.0 + i(0.15));
+    let a = blind(x, i(0.5), i(0.75), false);
+    let moved = "hole 0.5000 > hole 0.5000: moved 0.1500 0.0000 0.0000";
+    assert_eq!(lines(&a, &blind(to, i(0.5), i(0.75), false)), [moved]);
+    assert_eq!(lines(&a, &blind(to, i(0.5015), i(0.75), false)), ["hole 0.5000 > hole 0.5015: moved 0.1500 0.0000 0.0000, 0.5000 to 0.5015"]);
+    let l = lines(&a, &blind(to, i(0.5), i(0.7505), false));
+    assert!(matches!(l.as_slice(), [l, floor] if l.ends_with(", depth") && floor.ends_with("slight 0.0005")), "{l:?}");
+    let pocket = |x: f64, wide: f64| made(&[boxed(100.0, 80.0, 40.0), hole(80.0, 20.0, 3.0), cut_box([20.0, wide, 10.0], [x, 40.0, 30.0])]);
+    let l = lines(&pocket(20.0, 15.0), &pocket(20.0 + i(0.15), 15.0 + i(0.0008)));
+    // The wall hardly off its old place is told on its own with its amount.
+    assert!(matches!(l.as_slice(), [l, wall] if l.ends_with(", shape") && wall.ends_with("slight 0.0008")), "{l:?}");
+    let l = lines(&pocket(20.0, 15.0), &pocket(20.0 + i(0.15), 15.0));
+    assert!(matches!(l.as_slice(), [l] if l.contains("moved 0.1500") && !l.ends_with("shape")), "{l:?}");
+}
+
+/// Two holes swapped for two others as near: no pairing is guessed. The plate isn't square, or a
+/// quarter turn would lay both on their partners.
+#[test]
+fn equally_good_partners_are_not_paired() {
+    let two =
+        |x: f64, y: f64| made(&[boxed(100.0, 110.0, 20.0), hole(50.0 - x, 50.0 - y, 4.0), hole(50.0 + x, 50.0 + y, 4.0), hole(20.0, 45.0, 3.0)]);
+    let l = lines(&two(20.0, 0.0), &two(0.0, 20.0));
+    assert_eq!(l.iter().filter(|l| l.ends_with("new")).count(), 2, "{l:?}");
+    assert_eq!(l.iter().filter(|l| l.ends_with("gone")).count(), 2, "{l:?}");
+}
+
+/// A side that bows by .020 in over 30 in between the same two corners: the flats it ends are not
+/// the same, although every corner is where it was.
+#[test]
+fn a_side_that_bows_between_the_same_corners_changes_the_flats_it_ends() {
+    let (l, bow) = (30.0 * IN, 0.02 * IN);
+    let a = made(&[boxed(l, 100.0, 20.0)]);
+    let r = (l * l / 4.0 + bow * bow) / (2.0 * bow);
+    let b = made(&[boxed(l, 100.0, 20.0), round(r, 200.0, [l / 2.0, 100.0 - bow + r, -50.0], "cut")]);
+    assert_eq!((a.face_count(), b.face_count()), (6, 6));
+    let m = at_home(&a, &b);
+    let count = |s: State| m.old.iter().filter(|m| m.state == s).count();
+    assert_eq!((count(State::Outline), count(State::Same), count(State::Changed)), (2, 3, 1), "{m:?}");
+    agrees(&a, &b, &m, &Rigid3::IDENTITY);
+}
+
+/// The same with a side drawn as a spline.
+#[test]
+fn two_splines_between_the_same_corners_are_told_apart() {
+    let part = |up: f64| {
+        made(&[
+            ("sketch.create", json!({"plane": "XY"})),
+            ("sketch.spline.control_point", json!({"points": [[0, 80], [100, 80.0 + up], [200, 80.0 - up], [300, 80]]})),
+            ("sketch.line", json!({"points": [[300, 80], [300, 0], [0, 0], [0, 80]]})),
+            ("sketch.finish", json!({})),
+            ("solid.extrude", json!({"distance": 20})),
+        ])
+    };
+    let a = part(5.0);
+    assert!(at_home(&a, &part(5.0)).old.iter().all(|m| m.state.unchanged()));
+    let m = at_home(&a, &part(5.0 + 0.04 * IN));
+    let count = |s: State| m.old.iter().filter(|m| m.state == s).count();
+    assert_eq!((count(State::Outline), count(State::Same), count(State::Changed)), (2, 3, 1), "{m:?}");
+}
+
+/// A bore .0005 in bigger that a new cross hole breaks into: its size is told, not only that
+/// something beside it changed.
+#[test]
+fn a_bore_a_little_bigger_with_a_new_cross_hole_is_told_by_its_size() {
+    let cross = (
+        "solid.cylinder",
+        json!({"radius": 3.0, "height": 60.0, "base": [50.0, -10.0, 15.0], "axis": [0, 1, 0], "operation": "cut", "targets": ["Part"]}),
+    );
+    let a = made(&[boxed(100.0, 80.0, 30.0), hole(50.0, 30.0, 12.0)]);
+    let b = made(&[boxed(100.0, 80.0, 30.0), hole(50.0, 30.0, 12.0 + 2.5e-4 * IN), cross]);
+    let m = at_home(&a, &b);
+    for f in faces_of(&a, round_of(12.0)) {
+        assert!(m.old[f].state == State::Outline && (m.old[f].apart - 2.5e-4 * IN).abs() < 1e-6, "{:?}", m.old[f]);
+    }
+    let l = lines(&a, &b);
+    assert!(l.iter().any(|l| l.ends_with("slight 0.0003") || l.ends_with("slight 0.0002")) && l.iter().any(|l| l.ends_with("new")), "{l:?}");
+}
+
+/// A free-form face that starts as it was and ends another shape is changed, not a face that only
+/// ends elsewhere.
+#[test]
+fn a_free_form_face_that_changed_in_part_is_changed() {
+    let part = |r: f64| {
+        made(&[
+            boxed(150.0, 100.0, 30.0),
+            ("solid.fillet", json!({"edges": [[60.0, 0.0, 30.0]], "radius": 4, "type": "variable", "radius2": r, "start": [0.0, 0.0, 30.0]})),
+        ])
+    };
+    let (a, b) = (part(8.0), part(8.5));
+    let m = at_home(&a, &b);
+    let free: Vec<usize> = (0..a.face_count()).filter(|f| face_surface(&a, *f).is_none()).collect();
+    assert_eq!(free.len(), 1);
+    assert!(m.old[free[0]].state == State::Changed, "{:?}", m.old[free[0]]);
+    assert_eq!(lines(&a, &b).iter().filter(|l| l.ends_with("reshaped")).count(), 1, "{:?}", lines(&a, &b));
+}
+
+/// Two bodies of one design through the command: the rows, and what it refuses.
+#[test]
+fn the_command_tells_two_revisions_apart() {
+    let mut s = Session::default();
+    s.execute("document.units", &json!({"units": "mm"})).unwrap();
+    for (name, r) in [("Rev A", 5.0), ("Rev B", 6.0)] {
+        s.execute("solid.box", &json!({"length": 60, "width": 40, "height": 20, "corner": [0, 0, 0], "body_name": name})).unwrap();
+        s.execute(
+            "solid.cylinder",
+            &json!({"radius": r, "height": 200.0, "base": [20, 15, -50], "axis": [0, 0, 1], "operation": "cut", "targets": [name]}),
+        )
+        .unwrap();
+    }
+    let r = s.execute("inspect.compare_revs", &json!({"old": "Rev A", "new": "Rev B"})).unwrap();
+    assert_eq!((&r["lined_up"], &r["loose"], &r["placings"][0]["as_it_lies"]), (&json!(true), &json!(false), &json!(true)), "{r}");
+    assert_eq!(r["changes"].as_array().unwrap().len(), 1, "{r}");
+    let c = &r["changes"][0];
+    assert_eq!((&c["what"], &c["old"]["kind"]), (&json!("resized"), &json!("hole")), "{r}");
+    assert!((c["to_mm"].as_f64().unwrap() - 12.0).abs() < 1e-9 && r["unexplained_volume_mm3"].is_null(), "{r}");
+    let same = s.execute("inspect.compare_revs", &json!({})).unwrap();
+    assert_eq!(same["old"], "Rev A");
+    for p in [json!({"old": "Rev A"}), json!({"old": "Rev A", "new": "Rev A"}), json!({"old": "Rev A", "new": "Rev B", "placing": 9})] {
+        assert!(s.execute("inspect.compare_revs", &p).is_err(), "{p}");
+    }
+}

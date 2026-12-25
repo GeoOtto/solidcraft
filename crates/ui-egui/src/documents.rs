@@ -610,6 +610,11 @@ impl Documents {
         self.slots.iter().position(|slot| slot.as_ref().is_some_and(|slot| slot.tab == tab && slot.session.provisional))
     }
 
+    /// Whether a design other than the shown one, with the id `document`, is open.
+    pub(crate) fn holds(&self, document: &str) -> bool {
+        self.slots.iter().flatten().any(|slot| slot.session.document_id == document)
+    }
+
     /// Number of open designs (at least the active one).
     pub fn count(&self) -> usize {
         self.slots.len().max(1)
@@ -1901,6 +1906,20 @@ pub fn view_layout(app: &mut SolveApp, preset: solidcraft_views::Preset) -> usiz
     change_views(app, |views| views.set_layout(preset))
 }
 
+/// Two Model views of the shown design side by side that turn and zoom together, a copy of the
+/// shown one made for the second where the design has no other. Their ids, left first.
+pub(crate) fn two_views(app: &mut SolveApp) -> Option<[u64; 2]> {
+    let fill = std::mem::replace(&mut app.docs.layout_fill, LayoutFill::Angle);
+    view_layout(app, solidcraft_views::Preset::SideBySide);
+    app.docs.layout_fill = fill;
+    app.docs.views.set_camera_link(solidcraft_views::CameraLinkMode::Both);
+    align_linked_cameras(app);
+    match visible_view_ids(app).as_slice() {
+        [a, b] if [a, b].iter().all(|id| app.docs.views.get(**id).is_some_and(|v| v.kind == ViewKind::Model)) => Some([*a, *b]),
+        _ => None,
+    }
+}
+
 /// The standard views the empty places of a layout get, in turn ([`LayoutFill::Standard`]).
 const FILL_ANGLES: [solidcraft_viewport::StandardView; 3] =
     [solidcraft_viewport::StandardView::Front, solidcraft_viewport::StandardView::Right, solidcraft_viewport::StandardView::Top];
@@ -2035,6 +2054,30 @@ pub(crate) fn link_visible_cameras(app: &mut SolveApp, source: u64, camera: Came
             look.motion.pending_fit = None;
         }
         app.docs.views.set_spec(id, solidcraft_viewport::ViewSpec::new(to));
+    }
+}
+
+/// The camera the Model view `id` is drawn with, when it is in the window now.
+pub(crate) fn visible_camera(app: &SolveApp, id: u64) -> Option<Camera> {
+    let view = app.docs.views.get(id).filter(|view| view.kind == ViewKind::Model && visible_view_ids(app).contains(&id))?;
+    Some(if id == app.docs.views.active().id { app.cam } else { view.spec.map_or(app.cam, |spec| spec.camera) })
+}
+
+/// Draw the views `ids` with one and the same camera, where it looks included (the camera link
+/// leaves that to each view).
+pub(crate) fn share_camera(app: &mut SolveApp, ids: [u64; 2], camera: Camera) {
+    let active = app.docs.views.active().id;
+    for id in ids {
+        if visible_camera(app, id).is_none_or(|now| now == camera) {
+            continue;
+        }
+        if id == active {
+            app.cam = camera;
+            (app.cam_anim, app.pending_fit) = (None, None);
+        } else if let Some(look) = app.docs.navigation.get_mut(&id) {
+            (look.motion.cam_anim, look.motion.pending_fit) = (None, None);
+        }
+        app.docs.views.set_spec(id, solidcraft_viewport::ViewSpec::new(camera));
     }
 }
 

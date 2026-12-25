@@ -469,6 +469,10 @@ pub(crate) use render::render_saved_job_refusal;
 pub(crate) use render::render_started;
 pub(crate) use render_ui::batch_request;
 mod render_ui;
+pub mod rev_compare;
+pub mod rev_solid;
+#[cfg(test)]
+mod rev_solid_tests;
 #[cfg(test)]
 mod save_refresh_tests;
 #[cfg(test)]
@@ -1137,6 +1141,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(model_select::COMMANDS.iter());
     v.extend(hole_callout::COMMANDS.iter());
     v.extend(compare::COMMANDS.iter());
+    v.extend(rev_compare::COMMANDS.iter());
     v.extend(compare_picture::COMMANDS.iter());
     v.extend(silhouette::COMMANDS.iter());
     v.extend(materials::COMMANDS.iter());

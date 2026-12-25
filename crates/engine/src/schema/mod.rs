@@ -206,6 +206,7 @@ pub mod render_stage;
 pub mod render_start;
 pub mod render_surface_resources;
 pub mod render_ui;
+pub mod rev_compare;
 pub mod rotate_member;
 pub mod route_check;
 pub mod routes;

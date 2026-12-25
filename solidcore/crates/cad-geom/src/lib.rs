@@ -58,6 +58,10 @@ pub mod profile;
 pub mod random_shapes;
 pub mod ray_frame;
 pub mod retained_triangle;
+pub mod rev_changes;
+pub mod rev_edge;
+pub mod rev_match;
+pub mod rev_place;
 pub mod rigid;
 pub mod ring;
 pub mod rolling_circle;
@@ -75,6 +79,8 @@ pub mod view_orientation;
 
 #[cfg(test)]
 mod plate_layout_tests;
+#[cfg(test)]
+mod rev_match_tests;
 #[cfg(test)]
 mod unit_vec3_tests;
 
