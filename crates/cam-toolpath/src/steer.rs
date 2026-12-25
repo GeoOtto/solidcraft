@@ -142,7 +142,7 @@ impl Squares {
                     crossings_at(s, y, &mut xs);
                 }
                 xs.sort_by(f64::total_cmp);
-                for pair in xs.chunks_exact(2) {
+                for pair in xs.as_chunks::<2>().0 {
                     let a = ((pair[0] - self.low.x) / self.size).ceil().max(0.0) as usize;
                     let b = ((pair[1] - self.low.x) / self.size).floor();
                     if b < 0.0 {
@@ -674,13 +674,10 @@ impl<K: Regions> Level<'_, K> {
         let asked = |t: Option<bool>, u: Vec2| t.map_or_else(|| self.stands(at + u * r), Ok);
         const APART: usize = 4;
         for i in (0..=RAYS).step_by(APART) {
-            if told[i].is_none() {}
             told[i] = Some(asked(told[i], rays[i])?);
-            if told[i] == Some(false) {}
             if i > 0 {
                 let both = told[i - APART] == Some(true) && told[i] == Some(true);
                 for j in i - APART + 1..i {
-                    if !both && told[j].is_none() {}
                     told[j] = Some(if both { told[j].unwrap_or(true) } else { asked(told[j], rays[j])? });
                 }
             }
@@ -1159,7 +1156,7 @@ impl<K: Regions> Level<'_, K> {
                 let mut to = Vec2::new(0.0, 0.0);
                 let [i0, j0, i1, j1] = sq.window(p, p, 3.0 * sq.size);
                 for n in (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| (i, j))).map(|(i, j)| j * sq.nx + i).filter(|n| ahead(*n)) {
-                    to = to + (sq.at(n) - p);
+                    to += sq.at(n) - p;
                 }
                 let Some(way) = to.normalized().map(|u| Vec2::new(-u.y, u.x)) else { continue };
                 let [i0, j0, i1, j1] = sq.window(p, p, 4.0 * sq.size);
