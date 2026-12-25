@@ -168,6 +168,36 @@ fn the_grid_stays_at_the_tolerance_until_the_strips_run_out_and_every_strip_fits
 }
 
 #[test]
+fn stop_is_heard_while_a_long_toolpath_is_cut() {
+    // 3,000 short moves back and forth along one slot.
+    let moves = (0..3000).map(|k| mv(MoveKind::Linear, [5.0 + f64::from(k % 30), 10.0, 5.0])).collect();
+    let long = path(moves);
+    let asked = std::cell::Cell::new(0);
+    let run = |stop_at: usize| {
+        asked.set(0);
+        super::compare(&stock(), &tool(), &tool(), &long, &long, None, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() >= stop_at
+        })
+    };
+    // Stopped at the third time of asking, with the first toolpath part cut.
+    assert_eq!(run(3).unwrap_err(), crate::cmd::manufacture_toolpath::STOPPED);
+    assert_eq!(asked.get(), 3);
+    // Left alone, both are cut and match.
+    let c = run(usize::MAX).unwrap();
+    assert_eq!((c.deeper, c.leaves), (0.0, 0.0));
+    assert!(asked.get() > 2 * 3000 / 256, "{}", asked.get());
+}
+
+#[test]
+fn a_move_that_cannot_be_followed_is_said_and_never_a_match() {
+    let mut bad = slot(10.0, 5.0);
+    bad.moves.insert(2, mv(MoveKind::Linear, [f64::NAN, 10.0, 5.0]));
+    let e = compare(&stock(), &tool(), &tool(), &slot(10.0, 5.0), &bad, None).unwrap_err();
+    assert!(e.contains("move 3 of the original toolpath can't be followed"), "{e}");
+}
+
+#[test]
 fn each_toolpath_is_cut_with_its_own_tool() {
     // The same centre path: the rebuilt op's 12 mm tool cuts 1 mm wider each side than the
     // original's 10 mm one, and leaves nothing more.
