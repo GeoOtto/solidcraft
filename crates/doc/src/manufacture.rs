@@ -194,6 +194,45 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
             setup.offset_place = None;
             dropped.push(format!("setup {:?}: work offset place cleared ({why})", setup.name));
         }
+        if setup.run_on.len() > MAX_WORKHOLDING {
+            setup.run_on.truncate(MAX_WORKHOLDING);
+            dropped.push(format!("setup {:?}: only the first {MAX_WORKHOLDING} other vises it runs on were kept", setup.name));
+        }
+        // Entries broken as data go, each named; a vise that no longer matches the holding one
+        // stays and is said as a finding (Verify Vera, #616).
+        let holder = model::holding_use(&setup.workholding).map(|u| u.use_id().to_string());
+        let mut kept: Vec<model::RunOn> = Vec::new();
+        for r in std::mem::take(&mut setup.run_on) {
+            let why = if !setup.workholding.iter().any(|u| u.use_id() == r.use_id) {
+                Some("the setup has no such vise")
+            } else if kept.iter().any(|k| k.use_id == r.use_id) {
+                Some("listed twice")
+            } else if holder.as_deref() == Some(r.use_id.as_str()) {
+                Some("it holds the setup's own stock")
+            } else {
+                None
+            };
+            match why {
+                Some(why) => dropped.push(format!("setup {:?}: vise {:?} taken off the vises it also runs on ({why})", setup.name, r.use_id)),
+                None => kept.push(r),
+            }
+        }
+        setup.run_on = kept;
+        for r in &mut setup.run_on {
+            if let Some(why) = r.offset_place.as_ref().and_then(model::OffsetPlace::problem) {
+                r.offset_place = None;
+                dropped.push(format!("setup {:?}: the work offset place of vise {:?} cleared ({why})", setup.name, r.use_id));
+            }
+        }
+        refresh_run_findings(setup);
+        let links = std::mem::take(&mut setup.fixture_links);
+        for link in links {
+            if let Some(why) = fixture_link_problem(&link, &setup.fixture_links) {
+                dropped.push(format!("setup {:?}: fixture link {:?} dropped ({why})", setup.name, link.use_id));
+            } else {
+                setup.fixture_links.push(link);
+            }
+        }
     }
     for machine in &mut m.machines {
         if check_tool_library(machine.tool_library.as_deref()).is_err() {
@@ -203,6 +242,32 @@ pub fn drop_bad_names(m: &mut Manufacture) -> Vec<String> {
     }
     dropped.extend(crate::manufacture_print::tidy_prints(&mut m.prints));
     dropped
+}
+
+/// Why a setup's fixture link can't be kept beside the ones already kept, if it can't: a use id
+/// that is not a fixture's name, no design part (component 0), a jaw set name that can't be one,
+/// a use linked twice to one file (the same jaw set), more placements than a setup may hold, or
+/// more links than a setup may hold fixtures. Two uses may share a design part (three of one
+/// vise).
+fn fixture_link_problem(link: &model::FixtureLink, kept: &[model::FixtureLink]) -> Option<&'static str> {
+    if kept.len() >= MAX_WORKHOLDING {
+        Some("more links than a setup holds fixtures")
+    } else if link.use_id.is_empty() {
+        // A use's name is never empty (`FixtureUse::use_id` falls back to its fixture's id).
+        Some("no fixture named")
+    } else if !name_is_valid(&link.use_id) || link.use_id.chars().count() > MAX_FIXTURE_USE_ID {
+        Some("not a fixture's name")
+    } else if link.component == 0 {
+        Some("no design part")
+    } else if link.jaw_set.as_ref().is_some_and(|n| !name_is_valid(n)) {
+        Some("not a jaw set's name")
+    } else if link.occurrences.len() > MAX_WORKHOLDING || link.occurrences.contains(&0) {
+        Some("placements that can't be right")
+    } else if kept.iter().any(|k| k.use_id == link.use_id && k.jaw_set == link.jaw_set) {
+        Some("fixture linked twice")
+    } else {
+        None
+    }
 }
 
 /// Checks a machine's tool library name: a plain file name in the shared tool library folder,
@@ -391,7 +456,8 @@ pub const MAX_FIXTURE_USE_ID: usize = 64;
 
 /// A setup's workholding: each fixture's definition checked as a library entry would be
 /// (`solidcraft_cam_fixture::check_fixture`), each id once (the definition's and the use's own), and every reference it makes (jaw
-/// sets, the fixture and station it stands on, a place for one nothing stands on) found, by
+/// sets, the fixture and station it stands on, a place for one nothing stands on) found, each work
+/// offset a register that exists and given to one fixture at most, by
 /// placing it around the setup's stock. A body stock or an earlier setup's result has no box here,
 /// so its references are checked around a stand-in box. Placement warnings (a shallow grip, an
 /// opening past the jaws' range, a tenon that does not fit) are not refusals.
@@ -407,6 +473,14 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
         if workholding[..i].iter().any(|o| o.use_id() == u.use_id()) {
             return Err(format!("`workholding[{i}]`: two fixtures in a setup can not both be known as `{}`", u.use_id()));
         }
+        if let Some(o) = u.offset {
+            if !o.is_valid() {
+                return Err(format!("`workholding[{i}].offset` must be G54 to G59 or an extended offset P1 to P99"));
+            }
+            if workholding[..i].iter().any(|w| w.offset == Some(o)) {
+                return Err(format!("`workholding[{i}].offset`: two fixtures in a setup can not run in the same work offset"));
+            }
+        }
         if let Some(at) = &u.at {
             solidcraft_cam_fixture::place::rigid(at, "place").map_err(|e| format!("`workholding[{i}].at`: {e}"))?;
             point("workholding.at", &at.origin)?;
@@ -420,6 +494,60 @@ pub fn check_workholding(workholding: &[solidcraft_cam_model::FixtureUse], stock
         _ => None,
     };
     solidcraft_cam_fixture::place(workholding, stock, stand_in).map(|_| ()).map_err(|e| format!("`workholding`: {e}"))
+}
+
+/// Stores, as red [`model::SetupFinding::RunLeftOut`] findings, the vises a setup also runs on
+/// ([`Setup::run_on`]) that face another way than the one holding the stock, and those that
+/// can't be placed; the ones stored before are taken off first. A copy is the holding vise's part
+/// moved, never turned (Verify Vera, plan #608). Nothing is refused (George's go-through rule):
+/// [`Setup::runs`] leaves those vises out, and the setup sheet, Post and Simulate say so. The
+/// other reasons a listed vise can't run need no placing and are worked out each time
+/// ([`Setup::run_findings`]). Called whenever the workholding or `run_on` changes, and on load.
+pub fn refresh_run_findings(setup: &mut Setup) {
+    refresh_stored_run_findings(setup);
+}
+
+/// The copy of `setup` that the sheet, Post and Simulate read: its stored run findings made
+/// fresh ([`refresh_run_findings`]), then the findings worked out each time added
+/// ([`Setup::with_pre_op_findings`]: the pre-op link, the offset, the runs). In that order, so the
+/// refresh never takes off a worked-out run finding (Verify Vera, #616).
+#[must_use]
+pub fn setup_for_readers(setups: &[Setup], setup: &Setup) -> Setup {
+    let mut fresh = setup.clone();
+    refresh_run_findings(&mut fresh);
+    fresh.with_pre_op_findings(setups)
+}
+
+fn refresh_stored_run_findings(setup: &mut Setup) {
+    setup.findings.retain(|f| !matches!(f, model::SetupFinding::RunLeftOut { .. }));
+    let Some(holder) = solidcraft_cam_model::holding_use(&setup.workholding) else { return };
+    let holder = holder.use_id().to_string();
+    let mut usable: Vec<String> = Vec::new();
+    for (i, r) in setup.run_on.iter().enumerate() {
+        if r.use_id != holder && setup.run_problem(i).is_none() && !usable.contains(&r.use_id) {
+            usable.push(r.use_id.clone());
+        }
+    }
+    if usable.is_empty() {
+        return;
+    }
+    let stand_in = match &setup.stock {
+        Stock::Body { .. } | Stock::FromSetup { .. } => Some(([0.0, 0.0, -1.0], [1.0, 1.0, 0.0])),
+        _ => None,
+    };
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, stand_in).ok();
+    let frame_of = |id: &str| placed.as_ref().and_then(|p| p.fixtures.iter().find(|f| f.id == id)).map(|f| f.frame);
+    let same = |p: [f64; 3], q: [f64; 3]| p.iter().zip(q).all(|(x, y)| (x - y).abs() <= 1e-9);
+    let mut found = Vec::new();
+    for name in usable {
+        let why = match (frame_of(&holder), frame_of(&name)) {
+            (Some(a), Some(b)) if same(a.x_axis, b.x_axis) && same(a.z_axis, b.z_axis) => continue,
+            (Some(_), Some(_)) => format!("{name} is left out: it faces another way than {holder}, and a copy must face the same way"),
+            _ => format!("{name} is left out: the vises could not be placed on the table"),
+        };
+        found.push(model::SetupFinding::RunLeftOut { fixture: name, why });
+    }
+    setup.findings.extend(found);
 }
 
 /// Checks how a stock was sized: offsets finite lengths of at least 0, a rounding step above 0.
@@ -549,7 +677,7 @@ fn passes_of(kind: &OperationKind) -> Option<&Passes> {
         OperationKind::MultiAxis(_) => return None,
     };
     match strategy {
-        Strategy::Face { passes }
+        Strategy::Face { passes, .. }
         | Strategy::Contour2d { passes, .. }
         | Strategy::Slot { passes, .. }
         | Strategy::Pocket2d { passes, .. }
@@ -620,9 +748,20 @@ fn check_tabs(t: &solidcraft_cam_model::Tabs) -> Result<(), Refusal> {
     }
 }
 
+/// The most a facing pass may run past the stock, and the largest arc at its ends (mm).
+const MAX_FACE_END: f64 = 1000.0;
+
 fn check_strategy(s: &Strategy) -> Result<(), Refusal> {
     match s {
-        Strategy::Face { passes } => check_passes(passes),
+        Strategy::Face { passes, ends } => {
+            check_passes(passes)?;
+            if let Some(e) = ends
+                && ![e.extension, e.arc_radius].iter().all(|v| v.is_finite() && (0.0..=MAX_FACE_END).contains(v))
+            {
+                return Err(format!("`ends` must be 0 to {MAX_FACE_END} mm"));
+            }
+            Ok(())
+        }
         Strategy::Contour2d { edges, passes, stepovers, finish_passes, finish_stepover, tabs, entry, .. } => {
             refs("edges", edges)?;
             check_passes(passes)?;
@@ -1574,7 +1713,7 @@ mod tests {
         let probing = op(probe(10.16, 1016.0, 5.08, "part::top"));
         assert!(check_operation_tool(&probing, &tool("probe")).is_ok());
         assert!(check_operation_tool(&probing, &tool("flat_end_mill")).is_err());
-        let facing = op(Strategy::Face { passes: passes() });
+        let facing = op(Strategy::Face { passes: passes(), ends: None });
         assert!(check_operation_tool(&facing, &tool("probe")).is_err());
         assert!(check_operation_tool(&facing, &tool("flat_end_mill")).is_ok());
     }
@@ -1952,9 +2091,10 @@ mod tests {
     #[test]
     fn workholding_is_checked_against_its_stock() {
         use solidcraft_cam_model::{
-            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide,
+            FixtureConfig, FixtureDef, FixtureKind, FixturePart, FixtureUse, Frame, ModelRef, Opening, PartRole, Seat, Slide, WorkOffset,
         };
         let vise = FixtureDef {
+            proshop: None,
             id: "vise".into(),
             name: "Vise".into(),
             kind: FixtureKind::Vise,
@@ -1964,7 +2104,7 @@ mod tests {
                 FixturePart { name: "body".into(), bodies: vec!["Body".into()], role: PartRole::FixedJaw },
                 FixturePart { name: "jaw".into(), bodies: vec!["Jaw".into()], role: PartRole::MovingJaw },
             ],
-            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+            slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
             jaw_sets: vec![],
             seat: Some(Seat { frame: Frame::IDENTITY, jaw_height: 40.0, jaw_width: None }),
             mounts: vec![],
@@ -1976,18 +2116,148 @@ mod tests {
         };
         let plain = || FixtureConfig {
             name: String::new(),
-            jaw_set: None,
+            jaw_set: None, plain_jaws: false,
+            gripper: false,
             opening: Opening::ToStock,
             grip: None,
             turn: Default::default(),
             on: None,
             parallels: None,
         };
-        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at }];
+        let held = |config: FixtureConfig, at: Option<Frame>| vec![FixtureUse { id: String::new(), def: vise.clone(), config, at, offset: None }];
         let stock = Stock::Box { min: [0.0, 0.0, -30.0], max: [80.0, 60.0, 0.0], tenon: None };
         assert!(check_workholding(&[], &stock).is_ok());
         assert!(check_workholding(&held(plain(), None), &stock).is_ok());
-        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None }], &stock).is_ok());
+        assert!(check_workholding(&[FixtureUse { id: "vise-2".into(), def: vise.clone(), config: plain(), at: None, offset: None }], &stock).is_ok());
+        // Three vises, one per work offset (a VF-2SS table).
+        let three: Vec<FixtureUse> = [(54, None), (55, Some([200.0, 0.0, 0.0])), (56, Some([400.0, 0.0, 0.0]))]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (number, at))| FixtureUse {
+                id: if i == 0 { String::new() } else { format!("{}-{}", vise.id, i + 1) },
+                offset: Some(WorkOffset::Standard { number }),
+                ..held(plain(), at.map(|origin| Frame { origin, ..Frame::IDENTITY })).remove(0)
+            })
+            .collect();
+        assert!(check_workholding(&three, &stock).is_ok());
+        // The same setup cut again in the two other vises (several parts per run).
+        let setup = |workholding: Vec<FixtureUse>, run_on: &[&str]| -> Setup {
+            let mut s: Setup = match serde_json::from_value(serde_json::json!({"id": "s", "name": "OP50", "op_number": 50, "machine": null,
+                "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+                "stock": {"kind": "box", "min": [0.0, 0.0, -30.0], "max": [80.0, 60.0, 0.0]},
+                "fixture_bodies": [], "part_bodies": [], "operations": []}))
+            {
+                Ok(s) => s,
+                Err(e) => panic!("{e}"),
+            };
+            s.workholding = workholding;
+            s.run_on = run_on.iter().map(|id| solidcraft_cam_model::RunOn { use_id: (*id).into(), offset_place: None }).collect();
+            s
+        };
+        // Nothing is ever refused (go-through): a vise that can't run is a named red finding and
+        // drops out of the runs; the setup's own run is always first.
+        let left_out = |mut s: Setup| -> (Vec<String>, Vec<String>) {
+            refresh_run_findings(&mut s);
+            let said: Vec<String> = s
+                .run_findings()
+                .into_iter()
+                .chain(s.findings.clone())
+                .filter_map(|f| match f {
+                    solidcraft_cam_model::SetupFinding::RunLeftOut { why, .. } => Some(why),
+                    _ => None,
+                })
+                .collect();
+            (s.runs().into_iter().map(|r| r.use_id).collect(), said)
+        };
+        assert_eq!(left_out(setup(three.clone(), &[])), (vec!["vise".to_string()], vec![]));
+        let both = setup(three.clone(), &["vise-2", "vise-3"]);
+        assert_eq!(left_out(both.clone()), (vec!["vise".to_string(), "vise-2".into(), "vise-3".into()], vec![]));
+        // The holding vise listed again is run 1 either way, and not a problem.
+        assert_eq!(left_out(setup(three.clone(), &["vise-2", "vise"])).0, ["vise", "vise-2"]);
+        let offsets: Vec<_> = both.runs().iter().map(|r| (r.use_id.clone(), r.offset)).collect();
+        assert_eq!(
+            offsets,
+            [
+                ("vise".to_string(), WorkOffset::G54),
+                ("vise-2".into(), WorkOffset::Standard { number: 55 }),
+                ("vise-3".into(), WorkOffset::Standard { number: 56 })
+            ]
+        );
+        let turned = {
+            let mut t = three.clone();
+            t[2].at = Some(Frame { origin: [400.0, 0.0, 0.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+            t
+        };
+        let turned_again = turned.clone();
+        let other_grip = {
+            let mut t = three.clone();
+            t[1].config.grip = Some(10.0);
+            t
+        };
+        let no_offset = {
+            let mut t = three.clone();
+            t[1].offset = None;
+            t
+        };
+        let same_offset = {
+            let mut t = three.clone();
+            t[1].offset = Some(WorkOffset::G54);
+            t[0].offset = None;
+            t
+        };
+        for (bad, runs, why) in [
+            (setup(three.clone(), &["vise-9", "vise-3"]), vec!["vise", "vise-3"], "no such vise"),
+            (setup(three.clone(), &["vise-2", "vise-2"]), vec!["vise", "vise-2"], "listed twice"),
+            (setup(no_offset, &["vise-2", "vise-3"]), vec!["vise", "vise-3"], "no work offset"),
+            (setup(same_offset, &["vise-2"]), vec!["vise"], "already runs in G54"),
+            (setup(other_grip, &["vise-2"]), vec!["vise"], "same vise, set up the same way"),
+            (setup(turned, &["vise-2", "vise-3"]), vec!["vise", "vise-2"], "faces another way"),
+            (setup(held(plain(), None), &["vise-2"]), vec!["vise"], "no such vise"),
+        ] {
+            let (got, said) = left_out(bad.clone());
+            assert_eq!(got, runs, "{why}");
+            assert!(matches!(&said[..], [w] if w.contains(why)), "{why}: {said:?}");
+        }
+        // Two vises on one offset: the later one is left out.
+        let twice = {
+            let mut t = three.clone();
+            t[2].offset = Some(WorkOffset::Standard { number: 55 });
+            t
+        };
+        let (got, said) = left_out(setup(twice, &["vise-2", "vise-3"]));
+        assert_eq!((got, said.len()), (vec!["vise".to_string(), "vise-2".into()], 1));
+        // What the sheet, Post and Simulate read names a copy whose holding vise was regripped
+        // after the list was set, and one turned since, each once.
+        let mut regripped = setup(three.clone(), &["vise-2", "vise-3"]);
+        regripped.workholding[0].config.grip = Some(10.0);
+        let read = setup_for_readers(std::slice::from_ref(&regripped), &regripped);
+        let named = |s: &Setup, id: &str| {
+            s.findings.iter().filter(|f| matches!(f, solidcraft_cam_model::SetupFinding::RunLeftOut { fixture, .. } if fixture == id)).count()
+        };
+        assert_eq!((named(&read, "vise-2"), named(&read, "vise-3"), read.runs().len()), (1, 1, 1));
+        let mut turned_later = setup(three.clone(), &["vise-2"]);
+        refresh_run_findings(&mut turned_later);
+        turned_later.workholding[1].at = Some(Frame { origin: [200.0, 0.0, 0.0], x_axis: [0.0, 1.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+        let read = setup_for_readers(std::slice::from_ref(&turned_later), &turned_later);
+        assert_eq!((named(&read, "vise-2"), read.runs().len()), (1, 1));
+        // A stored file keeps its list: a bad offset place is cleared and said, a turned vise is
+        // stored as a finding, and a list past the limit is cut to it.
+        let far = solidcraft_cam_model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: solidcraft_cam_model::OffsetFrom::Typed };
+        let mut bad_place = setup(three.clone(), &["vise-2"]);
+        bad_place.run_on[0].offset_place = Some(far);
+        let mut m = Manufacture {
+            setups: vec![bad_place, setup(turned_again, &["vise-3"]), setup(three.clone(), &["vise-9", "vise-2", "vise-2", "vise"])],
+            ..Manufacture::default()
+        };
+        // The bad place, then the unknown, repeated and holding vises, each named.
+        assert_eq!(drop_bad_names(&mut m).len(), 4);
+        assert_eq!(m.setups[2].run_on.iter().map(|r| r.use_id.as_str()).collect::<Vec<_>>(), ["vise-2"]);
+        assert_eq!(m.setups[0].run_on.len(), 1);
+        assert!(m.setups[0].run_on[0].offset_place.is_none());
+        assert!(
+            m.setups[1].findings.iter().any(|f| matches!(f, solidcraft_cam_model::SetupFinding::RunLeftOut { fixture, .. } if fixture == "vise-3"))
+        );
+        assert_eq!(m.setups[1].runs().len(), 1);
         // A body stock is placed against a stand-in box: the check is of the workholding alone.
         assert!(check_workholding(&held(plain(), None), &Stock::Body { body: "Part".into(), also: Vec::new() }).is_ok());
         let bad_at = Frame { origin: [0.0; 3], x_axis: [1.0, 0.0, 0.0], z_axis: [1.0, 0.0, 0.0] };
@@ -1998,10 +2268,15 @@ mod tests {
             held(FixtureConfig { opening: Opening::Value { mm: f64::NAN }, ..plain() }, None),
             held(plain(), Some(bad_at)),
             held(plain(), Some(far_at)),
-            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None }],
-            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None }; MAX_WORKHOLDING + 1],
-            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None }],
-            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None }],
+            vec![FixtureUse { id: String::new(), def: FixtureDef { seat: None, ..vise.clone() }, config: plain(), at: None, offset: None }],
+            vec![FixtureUse { offset: Some(WorkOffset::Standard { number: 60 }), ..held(plain(), None).remove(0) }],
+            vec![
+                FixtureUse { offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), None).remove(0) },
+                FixtureUse { id: "vise-2".into(), offset: Some(WorkOffset::Standard { number: 55 }), ..held(plain(), Some(Frame::IDENTITY)).remove(0) },
+            ],
+            vec![FixtureUse { id: String::new(), def: vise.clone(), config: plain(), at: None, offset: None }; MAX_WORKHOLDING + 1],
+            vec![FixtureUse { id: "v".repeat(MAX_FIXTURE_USE_ID + 1), def: vise.clone(), config: plain(), at: None, offset: None }],
+            vec![FixtureUse { id: "a\nb".into(), def: vise.clone(), config: plain(), at: None, offset: None }],
         ] {
             assert!(check_workholding(&bad, &stock).is_err(), "{bad:?}");
         }
@@ -2289,5 +2564,32 @@ mod tests {
         assert_eq!(check_offset_place(m.setups[0].offset_place.as_ref()), Ok(()));
         let far = model::OffsetPlace { at: [0.0, 0.0, -1.0e5], from: model::OffsetFrom::Typed };
         assert!(check_offset_place(Some(&far)).is_err());
+    }
+
+    #[test]
+    fn a_loaded_fixture_link_that_cannot_be_right_is_dropped_and_good_ones_kept() {
+        let long = "v".repeat(MAX_FIXTURE_USE_ID + 1);
+        let json = serde_json::json!({"setups": [{"id": "s", "name": "OP50", "op_number": null, "machine": null,
+            "wcs": {"origin": [0.0, 0.0, 0.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0], "offset": {"kind": "standard", "number": 54}},
+            "stock": {"kind": "box", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+            "fixture_bodies": [], "part_bodies": [], "operations": [],
+            "fixture_links": [{"use": "", "component": 7}, {"use": "haas-2", "component": 8},
+                              {"use": "haas-3", "component": 0}, {"use": "haas-2", "component": 9},
+                              {"use": "haas-4", "component": 7}, {"use": " ", "component": 10},
+                              {"use": long, "component": 11},
+                              {"use": "haas-2", "component": 9, "jaw_set": "Gripper", "occurrences": [3, 4]},
+                              {"use": "haas-5", "component": 12, "occurrences": [0]}]}]});
+        let mut m: Manufacture = match serde_json::from_value(json) {
+            Ok(m) => m,
+            Err(e) => panic!("{e}"),
+        };
+        let dropped = drop_bad_names(&mut m);
+        assert_eq!(dropped.len(), 6, "{dropped:?}");
+        let kept: Vec<(&str, u64)> = m.setups[0].fixture_links.iter().map(|l| (l.use_id.as_str(), l.component)).collect();
+        assert_eq!(kept, [("haas-2", 8), ("haas-4", 7), ("haas-2", 9)]);
+        assert!(drop_bad_names(&mut m).is_empty());
+        let saved = serde_json::to_value(&m.setups[0]).unwrap_or_default();
+        assert_eq!(saved["fixture_links"][0], serde_json::json!({"use": "haas-2", "component": 8}));
+        assert_eq!(saved["fixture_links"][2], serde_json::json!({"use": "haas-2", "component": 9, "jaw_set": "Gripper", "occurrences": [3, 4]}));
     }
 }
