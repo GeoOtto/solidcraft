@@ -4004,7 +4004,7 @@ fn two_operations_with_one_name_are_said() {
     assert_eq!(said[0].operation.as_deref(), Some("op-2"));
 }
 
-/// 2-10865 OP60 probed by typed lines: their tool is in the list the operator loads from, with no
+/// A second side probed by typed lines: their tool is in the list the operator loads from, with no
 /// lowest Z made up for it, and the tool change after them has its optional stop.
 #[test]
 fn a_tool_typed_lines_call_is_listed_and_the_next_tool_change_stops() {
