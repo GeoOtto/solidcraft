@@ -176,7 +176,11 @@ enum SectionOf {
 /// cut in one place (in several vises the order runs back and forth), their sections are all in
 /// one program, and none is missing. Else a toolpath would be played with another one's moves.
 fn section_operations(programs: &[Vec<(usize, String)>], posted: &[(&str, String)], one_run: bool) -> Vec<Vec<Section>> {
-    let ids = |name: &str| -> Vec<String> { posted.iter().filter(|(_, c)| c == name).map(|(id, _)| (*id).to_string()).collect() };
+    // (In several vises a comment has the vise's offset after the name, so `FACE - G55` is one name
+    // with `FACE`.)
+    let in_a_vise = |a: &str, b: &str| !one_run && a.strip_prefix(b).is_some_and(|rest| rest.starts_with(" - G"));
+    let one_name = |a: &str, b: &str| a == b || in_a_vise(a, b) || in_a_vise(b, a);
+    let ids = |name: &str| -> Vec<String> { posted.iter().filter(|(_, c)| one_name(c, name)).map(|(id, _)| (*id).to_string()).collect() };
     programs
         .iter()
         .map(|sections| {

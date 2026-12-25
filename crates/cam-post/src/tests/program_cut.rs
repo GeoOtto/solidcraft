@@ -233,3 +233,29 @@ fn moves_under_a_shift_that_is_not_read_are_listed_until_it_is_taken_off() {
         assert!(moves == 1 && left.contains(&8), "{on}: {moves} {left:?}");
     }
 }
+
+/// In several vises each comment has the vise's work offset after the name: it is still that
+/// toolpath's, also when the line had no room for all of it.
+#[test]
+fn a_name_with_the_vises_offset_after_it_is_that_toolpath() {
+    let long = "A".repeat(57);
+    let full = "B".repeat(60);
+    let names = ["FACE", "FACE - G55", long.as_str(), full.as_str()];
+    let section = |comment: &str| {
+        let read = read_back(&format!("G20\n({comment})\nT1 M06\n"), &vf2(), &names);
+        read.sections.first().map(|s| s.name.clone())
+    };
+    for (comment, name) in [
+        ("FACE", "FACE"),
+        ("FACE - G54", "FACE"),
+        ("FACE - G154 P12", "FACE"),
+        ("FACE - G55 - G56", "FACE - G55"),
+        (&format!("{long} -"), &long),
+        (&full, &full),
+    ] {
+        assert_eq!(section(comment).as_deref(), Some(name), "{comment}");
+    }
+    for other in ["FACE - NO MOVES", "FACE 2", "FACE - GROOVE", "FACE - G54 AGAIN", "FACES - G54"] {
+        assert_eq!(section(other), None, "{other}");
+    }
+}

@@ -32,4 +32,8 @@ fn toolpaths_of_one_name_are_told_apart_only_where_their_order_is_certain() {
     assert_eq!(told(&[&["POCKET"], &["POCKET"]], &two, true), ["?", "?"]);
     // A name used once is that toolpath's in every vise.
     assert_eq!(told(&[&["FACE", "FACE", "DRILL"]], &[("f", "FACE")], false), ["f f -"]);
+    // One named like another in a vise.
+    let vise = [("f", "FACE"), ("g", "FACE - G55")];
+    assert_eq!(told(&[&["FACE", "FACE - G55"]], &vise, false), ["? ?"]);
+    assert_eq!(told(&[&["FACE", "FACE - G55"]], &vise, true), ["f g"]);
 }

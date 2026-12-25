@@ -46,7 +46,7 @@ use cad_geom::det::DetMath;
 use solidcraft_cam_model::manual::{Word, words};
 use solidcraft_cam_model::{Compensation, Machine, NcAxes, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, NcSection, WorkOffset};
 
-use crate::format::comment_text;
+use crate::format::{COMMENT_WIDTH, comment_text};
 use crate::haas::MM_PER_INCH;
 
 /// The control's length step (Haas: 4 places in inch, 3 in mm), in mm: a posted arc's ends sit on
@@ -75,7 +75,8 @@ pub fn read_back(text: &str, machine: &Machine, operations: &[&str]) -> NcReadBa
     read_back_probed(text, machine, operations, &[])
 }
 
-/// An operation's name as its comment in the program, and as [`NcMotion::section`] gives it.
+/// An operation's name as its comment in the program (in several vises the work offset is written
+/// after it), and as [`NcMotion::section`] gives it.
 #[must_use]
 pub fn operation_comment(name: &str) -> String {
     comment_text(name)
@@ -213,6 +214,22 @@ impl Block {
 /// A G or M code's number, when it is a whole number (`G154`, not `G154.1`).
 fn whole(v: f64) -> Option<u32> {
     (v >= 0.0 && v.fract() == 0.0 && v < 10_000.0).then_some(v as u32)
+}
+
+/// The one of `names` a comment starts: the name itself, or in a setup cut in several vises the
+/// name with the vise's work offset after it (`FACE - G55`), as much of it as the line keeps.
+fn section_of<'n>(names: &'n [String], text: &str) -> Option<&'n String> {
+    let in_a_vise = |name: &&String| {
+        let Some(rest) = text.strip_prefix(name.as_str()) else { return false };
+        // (A cut comment may have lost a space at its end too.)
+        let cut = text.len() + 1 >= COMMENT_WIDTH && " - G".starts_with(rest);
+        cut || rest.strip_prefix(" - G").is_some_and(|offset| {
+            let (number, p) = offset.split_once(" P").map_or((offset, None), |(n, p)| (n, Some(p)));
+            let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
+            digits(number) && p.is_none_or(digits)
+        })
+    };
+    names.iter().find(|name| *name == text).or_else(|| names.iter().filter(in_a_vise).max_by_key(|name| name.len()))
 }
 
 impl Reader {
@@ -404,9 +421,9 @@ impl Reader {
             let Some(close) = rest[open..].find(')') else { break };
             let text = rest[open + 1..open + close].trim().to_string();
             rest = &rest[open + close + 1..];
-            if self.sections.contains(&text) {
-                self.out.sections.push(NcSection { line: self.line, name: text.clone() });
-                self.section = Some(text);
+            if let Some(name) = section_of(&self.sections, &text) {
+                self.out.sections.push(NcSection { line: self.line, name: name.clone() });
+                self.section = Some(name.clone());
             } else if let Some(n) = by_hand(&text) {
                 self.tool = Some(n);
                 self.staged = None;

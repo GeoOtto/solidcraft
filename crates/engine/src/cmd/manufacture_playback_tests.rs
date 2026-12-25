@@ -462,17 +462,15 @@ fn toolpaths_of_one_name_are_never_played_with_each_others_moves() {
     let mut ops = vec![op];
     let kind = serde_json::to_value(&s.doc.manufacture.setup(&setup).unwrap().operations[0].kind).unwrap();
     ops.extend((0..2).map(|_| add_op(&mut s, &setup, kind.clone())));
-    let mut named = |last: &str| {
-        for (k, op) in ops.iter().enumerate() {
-            run(&mut s, "cam.operation.update", json!({"operation": op, "name": if k == 2 { last } else { "One name" }}));
-        }
-        begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap()
-    };
-    let player = named("One name");
+    for op in &ops {
+        run(&mut s, "cam.operation.update", json!({"operation": op, "name": "One name"}));
+    }
+    let player = begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap();
     assert!(player.programs().is_empty(), "{:?}", player.notes());
     assert_eq!(player.notes().iter().filter(|n| n.contains("3 toolpaths have this name")).count(), 3, "{:?}", player.notes());
     // With a name of its own the third is played from the program.
-    let player = named("Its own");
+    run(&mut s, "cam.operation.update", json!({"operation": ops[2], "name": "Its own"}));
+    let player = begin_playback(&s, &setup).unwrap().from_program().build(&go).unwrap();
     assert_eq!(player.notes().iter().filter(|n| n.contains("2 toolpaths have this name")).count(), 2, "{:?}", player.notes());
     let own = player.operations().iter().find(|o| o.id == ops[2]).unwrap();
     assert!(player.line((own.start + own.end) / 2.0).is_some(), "{:?}", player.notes());
