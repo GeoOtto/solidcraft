@@ -550,6 +550,25 @@ pub(crate) fn fit_bounds(cam: Camera, bounds: &Aabb3, layout: &Layout, fov: f64)
 /// The screen point Home and Fit centre the model on: the middle of the view, kept `drawable`-clear for a model
 /// whose half extents on screen are `hx` by `hy` and which `hh` (its fitted half height) sizes. The one place
 /// that decides it: the orbit pivot reads it too (#14651).
+/// The free room two views share: what no obstacle covers in either, seen from the middle of each.
+/// One camera that frames a model there frames it clear of every obstacle in both. None when they
+/// have no room in common.
+pub(crate) fn shared_room(views: [Rect; 2], obstacles: &[Rect]) -> Option<Layout> {
+    let room = |view: Rect| free_rect(view, obstacles).translate(-view.center().to_vec2());
+    let drawable = room(views[0]).intersect(room(views[1]));
+    drawable.is_positive().then(|| Layout {
+        viewport: Rect::from_center_size(Pos2::ZERO, views[0].size().min(views[1].size())),
+        drawable,
+        middle: drawable,
+        content: drawable,
+        axis_view: Rect::NOTHING,
+        navigation: Rect::NOTHING,
+        confirm: Rect::NOTHING,
+        usable: None,
+        panel_obstacles: None,
+    })
+}
+
 fn framing_point(layout: &Layout, hx: f64, hy: f64, hh: f64) -> Pos2 {
     let h = f64::from(layout.viewport.height());
     let drawable = layout.drawable;

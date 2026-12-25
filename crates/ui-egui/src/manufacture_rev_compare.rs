@@ -16,16 +16,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cad_geom::rev_match::{FaceMatch, State};
+use cad_geom::rev_place::Placing;
 use cad_geom::rigid::Rigid3;
-use egui::Color32;
+use egui::{Color32, Rect};
 use serde_json::json;
 use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::rev_compare::{RevCompared, RevSide, compare_rev_bodies, rows_of};
 use solidcraft_engine::doc::appearance::Look;
 use solidcraft_engine::doc::display_units::format_length;
-use solidcraft_engine::geom::{Mesh, Vec3Geom as _};
+use solidcraft_engine::geom::{Mesh, MeshGeom as _, Vec3Geom as _};
 use solidcraft_engine::schema::rev_compare::{RevChange, RevKind, RevPart, RevWhat};
 use solidcraft_kernel::api::record::Vec3;
+use solidcraft_viewport::Camera;
 
 use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
@@ -127,6 +129,23 @@ struct Card {
     hovered: Option<Lit>,
     /// The view opened beside the shown one for this, closed with the card.
     opened: Option<u64>,
+    /// How the two views were framed.
+    framed: Framed,
+}
+
+/// Where the two views stand in the window, and the card under them.
+type Places = ([Rect; 2], Rect);
+
+/// Framing the two bodies: once the views and the card have settled, and again when they change
+/// while nobody has turned the bodies since.
+#[derive(Default)]
+struct Framed {
+    /// The places of the last frame.
+    seen: Option<Places>,
+    /// The places it was framed for, and the camera that gave.
+    done: Option<(Places, Camera)>,
+    /// The camera both views had in the last frame.
+    camera: Option<Camera>,
 }
 
 /// A row's number and where it stands on the old and the new body.
@@ -186,6 +205,7 @@ pub fn start(app: &mut SolveApp) {
         lit: None,
         hovered: None,
         opened: None,
+        framed: Framed::default(),
     };
     CARD.set(Some(card));
 }
@@ -365,8 +385,51 @@ fn show_two(app: &mut SolveApp, card: &mut Card) {
     (views, &read.names, n, rows.len()).hash(&mut h);
     let shown = Shown { document: card.document.clone(), views, names: read.names.clone(), looks, tags, ghost, key: h.finish() | 1 };
     SHOWN.set(Some(Rc::new(shown)));
-    app.fit_view();
-    crate::documents::align_linked_cameras(app);
+    card.framed.done = None;
+}
+
+/// Keep one camera in both views, moving with whichever was moved, and frame the two bodies in
+/// the room above the card.
+fn frame_two(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
+    let Some(shown) = SHOWN.with_borrow(Clone::clone) else { return };
+    let ids = shown.views;
+    let ([Some(a), Some(b)], Some(read)) = (ids.map(|id| crate::documents::visible_camera(app, id)), &card.read) else { return };
+    let first = ids[0] == app.docs.views.active().id;
+    // A turn or a zoom reaches the other view by the camera link already; a pan is the moved one's alone.
+    let moved = |c: &Camera| card.framed.camera.is_some_and(|last| last.target != c.target);
+    let from = match (moved(&a), moved(&b)) {
+        (true, false) => a,
+        (false, true) => b,
+        _ if first => a,
+        _ => b,
+    };
+    crate::documents::share_camera(app, ids, from);
+    card.framed.camera = Some(from);
+    let place =
+        |id: u64| if id == app.docs.views.active().id { app.viewport.rect } else { app.viewport.cards.iter().find(|c| c.0 == id).map(|c| c.1) };
+    let ([Some(left), Some(right)], Some(under)) = (ids.map(place), ctx.memory(|m| m.area_rect(window_id()))) else { return };
+    let places = ([left, right], under);
+    if card.framed.seen.replace(places) != Some(places) {
+        ctx.request_repaint();
+        return;
+    }
+    if card.framed.done.is_some_and(|(at, camera)| at == places || camera != from) {
+        return;
+    }
+    let mut covers = crate::shell::covered_rects(app);
+    covers.push(under);
+    let bounds = read.shapes[0].bounds().union(&read.shapes[1].bounds());
+    let to = crate::viewport_layout::shared_room(places.0, &covers)
+        .and_then(|room| crate::viewport_layout::fit_bounds_sized(from, &bounds, &room, app.view_fov(), f64::from(app.preferences.home_fit_size)))
+        .unwrap_or(from);
+    crate::documents::share_camera(app, ids, to);
+    card.framed.camera = Some(to);
+    card.framed.done = Some((places, to));
+    ctx.request_repaint();
+}
+
+fn window_id() -> egui::Id {
+    egui::Id::unique("sc_rev_compare")
 }
 
 /// What the view being drawn shows of a comparison: the two sides, and which one this view is.
@@ -473,6 +536,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     refresh(app, &mut card);
     let keep = crate::manufacture_window::in_shop_unit(app, |app| draw(app, ctx, &mut card));
     if keep {
+        frame_two(app, ctx, &mut card);
         CARD.set(Some(card));
     } else {
         close(app, card);
@@ -493,26 +557,33 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
     let unit = crate::length_input::unit(&app.session.doc).to_string();
     let len = |mm: f64| format_length(mm, &unit, PLACES);
     let names = bodies(app);
-    let options: Vec<&str> = names.iter().map(String::as_str).collect();
+    let t = solidcraft_theme::Tokens::get();
     let title = tr!("cmd.inspect.compare_revs").to_string();
-    let area = crate::shell::bottom_readout_rect(app, app.shell.content.unwrap_or_else(|| ctx.content_rect()));
+    let screen = ctx.content_rect();
+    let mut area = crate::shell::bottom_readout_rect(app, app.shell.content.unwrap_or(screen));
+    if let Some(right) = crate::shell::left_panels(app).iter().map(|r| r.right()).reduce(f32::max) {
+        area.min.x = right.clamp(area.left(), area.center().x);
+    }
     let mut ask = None;
     let mut hovered = None;
-    let (closed, action) = ui_kit::Window::new(egui::Id::unique("sc_rev_compare"), "compare", &title)
-        .placed(egui::Align2::CENTER_BOTTOM, area.center_bottom())
-        .cards(3.0)
-        .actions("", tr!("ui.close"), None)
+    let (closed, action) = ui_kit::Window::new(window_id(), "compare", &title)
+        .anchor(egui::Align2::CENTER_BOTTOM, area.center_bottom() - screen.center_bottom())
+        .cards((area.width() / t.form_card_width).min(3.0))
+        .actions("", "", None)
         .show(ctx, true, |ui| {
             ui.horizontal(|ui| {
                 for (pick, (id, label)) in
                     card.picks.iter_mut().zip([("sc_rev_compare_old", tr!("ui.rev_compare.old")), ("sc_rev_compare_new", tr!("ui.rev_compare.new"))])
                 {
                     ui_kit::text(ui, label, ui_kit::Text::Inline);
-                    let mut n = pick.as_ref().and_then(|p| names.iter().position(|b| b == p)).unwrap_or(usize::MAX);
-                    ui_kit::dropdown(ui, id, &mut n, &options);
-                    if let Some(name) = names.get(n) {
-                        *pick = Some(name.clone());
-                    }
+                    let current = pick.clone().unwrap_or_default();
+                    ui_kit::bounded_dropdown_menu(ui, id, &current, t.form_card_width * 0.5, |ui| {
+                        for name in &names {
+                            if ui.selectable_label(pick.as_ref() == Some(name), name).clicked() {
+                                *pick = Some(name.clone());
+                            }
+                        }
+                    });
                 }
                 if ui_kit::icon_label_button(ui, tr!("ui.rev_compare.bring_in"), "import", true, false)
                     .backing_on_hover_text(tr!("ui.rev_compare.bring_in_tip"))
@@ -600,6 +671,11 @@ fn answer(
             }
         });
     }
+    ui.horizontal_wrapped(|ui| notes(ui, p, hovered));
+}
+
+/// What the two were lined up on, and what was not compared.
+fn notes(ui: &mut egui::Ui, p: &Placing, hovered: &mut Option<Lit>) {
     let same = p.matches.new.iter().filter(|m| m.state == State::Same).count();
     let on = ui_kit::text(ui, &tr!("ui.rev_compare.lined_up_on", count = &same.to_string()), ui_kit::Text::Note("rev_compare_lined_up_on"));
     if on.hovered() {
@@ -637,9 +713,25 @@ fn shift(by: [f64; 3], len: &dyn Fn(f64) -> String) -> String {
     parts.join(", ")
 }
 
-/// A row in shop words.
+/// A feature in shop words, without its size: its number says which one it is.
+fn short_name(kind: &RevKind) -> String {
+    match kind {
+        RevKind::Hole { .. } => tr!("ui.rev_compare.short_hole"),
+        RevKind::Boss { .. } => tr!("ui.rev_compare.short_boss"),
+        RevKind::Slot { .. } => tr!("ui.rev_compare.short_slot"),
+        RevKind::Pocket { .. } => tr!("ui.rev_compare.short_pocket"),
+        RevKind::Round { .. } => tr!("ui.rev_compare.short_round"),
+        RevKind::Cone => tr!("ui.rev_compare.cone"),
+        RevKind::Flat => tr!("ui.rev_compare.flat"),
+        RevKind::Surface => tr!("ui.rev_compare.surface"),
+    }
+    .to_string()
+}
+
+/// A row in shop words. What stayed the size it was is named without its size.
 fn words(row: &RevChange, len: &dyn Fn(f64) -> String) -> String {
-    let of = |p: &Option<RevPart>| p.as_ref().map(|p| name(&p.kind, len));
+    let sized = matches!(row.what, RevWhat::Resized { .. } | RevWhat::Reshaped | RevWhat::New | RevWhat::Gone);
+    let of = |p: &Option<RevPart>| p.as_ref().map(|p| if sized { name(&p.kind, len) } else { short_name(&p.kind) });
     let what = of(&row.old).or_else(|| of(&row.new)).unwrap_or_default();
     match row.what {
         RevWhat::Moved { by } => tr!("ui.rev_compare.moved_by", what = &what, by = &shift(by, len)),

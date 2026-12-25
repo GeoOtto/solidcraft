@@ -2052,6 +2052,30 @@ pub(crate) fn link_visible_cameras(app: &mut SolveApp, source: u64, camera: Came
     }
 }
 
+/// The camera the Model view `id` is drawn with, when it is in the window now.
+pub(crate) fn visible_camera(app: &SolveApp, id: u64) -> Option<Camera> {
+    let view = app.docs.views.get(id).filter(|view| view.kind == ViewKind::Model && visible_view_ids(app).contains(&id))?;
+    Some(if id == app.docs.views.active().id { app.cam } else { view.spec.map_or(app.cam, |spec| spec.camera) })
+}
+
+/// Draw the views `ids` with one and the same camera, where it looks included (the camera link
+/// leaves that to each view).
+pub(crate) fn share_camera(app: &mut SolveApp, ids: [u64; 2], camera: Camera) {
+    let active = app.docs.views.active().id;
+    for id in ids {
+        if visible_camera(app, id).is_none_or(|now| now == camera) {
+            continue;
+        }
+        if id == active {
+            app.cam = camera;
+            (app.cam_anim, app.pending_fit) = (None, None);
+        } else if let Some(look) = app.docs.navigation.get_mut(&id) {
+            (look.motion.cam_anim, look.motion.pending_fit) = (None, None);
+        }
+        app.docs.views.set_spec(id, solidcraft_viewport::ViewSpec::new(camera));
+    }
+}
+
 /// The angle view `id` draws `camera` with: its own projection options, not the camera's stored
 /// angle (0 unless a saved view set one).
 fn drawn_fov(app: &mut SolveApp, id: u64, camera: Camera) -> f64 {

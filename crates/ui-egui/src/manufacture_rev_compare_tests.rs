@@ -103,6 +103,36 @@ fn a_rev_that_came_in_elsewhere_is_moved_onto_the_old_one_once() {
 }
 
 #[test]
+fn both_parts_stand_in_the_room_above_the_card_and_move_together() {
+    let mut h = harness();
+    plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
+    plate(&mut h, "Rev B", [0.0; 3], 12.0, false);
+    start(&mut h.app);
+    settle(&mut h);
+    h.frames(6);
+    let ids = shown().views;
+    let both = |app: &SolveApp| ids.map(|id| crate::documents::visible_camera(app, id).expect("the view is shown"));
+    let [a, b] = both(&h.app);
+    assert_eq!(a, b);
+    let ([left, right], card) = CARD.with_borrow(|c| c.as_ref().and_then(|k| k.framed.done)).expect("framed").0;
+    let mut covers = crate::shell::covered_rects(&h.app);
+    covers.push(card);
+    for (view, name) in [(left, "Rev A"), (right, "Rev B")] {
+        let cam = Camera { fov: h.app.view_fov(), ..a };
+        let proj = Proj { cam, vp: cam.view_proj(f64::from(view.aspect_ratio()), 200.0), rect: view, bounds: None };
+        for p in &crate::open_meshing::shown_world(&h.app).body(name).unwrap().mesh().positions {
+            let at = proj.to_screen(*p).expect("in front of the camera");
+            assert!(view.contains(at) && !covers.iter().any(|c| c.contains(at)), "{name}: {at:?} in {view:?} under {covers:?}");
+        }
+    }
+    // A pan of one view takes the other along.
+    h.app.cam.target.x += 5.0;
+    h.frames(3);
+    let [a, b] = both(&h.app);
+    assert!(a == b && (a.target.x - h.app.cam.target.x).abs() < 1e-9);
+}
+
+#[test]
 fn a_row_lights_its_faces_on_both() {
     let mut h = harness();
     plate(&mut h, "Rev A", [0.0; 3], 10.0, false);
@@ -136,8 +166,8 @@ fn rows_read_in_shop_words() {
     let pocket = || part(RevKind::Pocket { width: 25.4, length: 50.8 });
     let flat = || part(RevKind::Flat);
     assert_eq!(row(RevWhat::Resized { from_mm: 25.4, to_mm: 28.575 }, hole(25.4), hole(28.575)), "Hole 1.0000 in is now 1.1250 in");
-    assert_eq!(row(RevWhat::Moved { by: [3.81, 0.0, 0.0] }, pocket(), pocket()), "Pocket 1.0000 in x 2.0000 in moved 0.1500 in +X");
-    assert_eq!(row(RevWhat::Moved { by: [3.81, -1.27, 0.001] }, hole(6.35), hole(6.35)), "Hole 0.2500 in moved 0.1500 in +X, 0.0500 in -Y");
+    assert_eq!(row(RevWhat::Moved { by: [3.81, 0.0, 0.0] }, pocket(), pocket()), "Pocket moved 0.1500 in +X");
+    assert_eq!(row(RevWhat::Moved { by: [3.81, -1.27, 0.001] }, hole(6.35), hole(6.35)), "Hole moved 0.1500 in +X, 0.0500 in -Y");
     // A floor that went down is lower, whichever way its metal lies.
     assert_eq!(row(RevWhat::Offset { out_mm: -1.27, by: [0.0, 0.0, -1.27] }, flat(), flat()), "Face is 0.0500 in lower");
     assert_eq!(row(RevWhat::Offset { out_mm: 1.27, by: [0.0, -1.27, 0.0] }, flat(), flat()), "Face moved 0.0500 in -Y");
