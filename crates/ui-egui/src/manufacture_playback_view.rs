@@ -159,7 +159,7 @@ fn close(st: &mut State) {
 /// Simulate looked and found nothing; `None`, that it has not looked at the toolpaths as they are.
 /// The marks hold until the design changes or new ones come.
 pub(crate) fn set_marks(app: &SolveApp, ctx: &egui::Context, setup: &str, marks: Option<Vec<PlayMark>>) {
-    let revision = (app.session.uid, app.session.doc_revision());
+    let revision = (app.session.uid, app.session.work_revision());
     if let Ok(mut st) = state(ctx).lock() {
         st.marks = marks.map(|list| Marks { setup: setup.to_string(), revision, list });
     }
@@ -229,7 +229,7 @@ pub(crate) fn plays_program(ctx: &egui::Context) -> bool {
 pub(crate) fn marks_held(app: &SolveApp, ctx: &egui::Context, setup: &str) -> Option<usize> {
     let shared = state(ctx);
     let mut st = shared.lock().ok()?;
-    marks_for(&mut st, setup, (app.session.uid, app.session.doc_revision())).map(<[PlayMark]>::len)
+    marks_for(&mut st, setup, (app.session.uid, app.session.work_revision())).map(<[PlayMark]>::len)
 }
 
 /// The speed picked, for tests.
@@ -243,7 +243,7 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str, go_on:
     close(st);
     st.go_on = go_on;
     st.on = true;
-    let key = (app.session.uid, app.session.doc_revision(), setup.to_string());
+    let key = (app.session.uid, app.session.work_revision(), setup.to_string());
     let job = match begin_playback(&app.session, setup) {
         Ok(job) => {
             // Unless picked: the G-code with a Haas, the toolpaths with no machine or one whose
@@ -407,7 +407,7 @@ fn ask_stock(ctx: &egui::Context, st: &mut State, now: f64) {
 /// changed since the setup was read closes the playback: what it shows is no longer the job.
 fn tick(app: &SolveApp, ctx: &egui::Context, st: &mut State) {
     poll(st);
-    let current = (app.session.uid, app.session.doc_revision());
+    let current = (app.session.uid, app.session.work_revision());
     let stale = |k: &Key| (k.0, k.1) != current;
     if st.building.as_ref().is_some_and(|b| stale(&b.key)) || st.player.as_ref().is_some_and(|(k, _)| stale(k)) {
         close(st);
@@ -459,7 +459,8 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>, butt
         ui_kit::text(ui, &tr!("ui.cam.playback_failed", why = &why), ui_kit::Text::Note("cam_playback_failed"));
     } else if let Some((key, player)) = st.player.clone() {
         let marks = marks_for(&mut st, &key.2, (key.0, key.1)).map(<[PlayMark]>::to_vec);
-        if controls(ui, &mut st, &player, marks.as_deref()) {
+        let left = crate::manufacture_actions::left_unchecked(app, &key.2);
+        if controls(ui, &mut st, &player, marks.as_deref(), left) {
             let program = !st.program;
             play_program(app, ui.ctx(), &mut st, program);
         }
@@ -473,8 +474,8 @@ pub(crate) fn panel(app: &SolveApp, ui: &mut egui::Ui, setup: Option<&str>, butt
     }
 }
 
-/// The open playback's controls. True when the other of the toolpaths and the program was picked.
-fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[PlayMark]>) -> bool {
+/// The open playback's controls, `left` being how many things the check could not check. True when the other of the toolpaths and the program was picked.
+fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[PlayMark]>, left: usize) -> bool {
     let duration = player.duration();
     // The same five controls as History, so they read the same: to the start, back one move,
     // play or pause, on one move, to the end.
@@ -553,6 +554,9 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
                 ui_kit::text(ui, &tr!("ui.cam.playback_marks_more", count = &more), ui_kit::Text::Note("cam_playback_marks_more"));
             }
         }
+    }
+    if marks.is_some() && left > 0 {
+        ui_kit::text(ui, &tr!("ui.cam.playback_left", count = &left.to_string()), ui_kit::Text::Report("cam_playback_left", false));
     }
     if !player.skipped().is_empty() {
         let names = player.skipped().iter().map(|k| format!("'{}'", k.name)).collect::<Vec<_>>().join(", ");

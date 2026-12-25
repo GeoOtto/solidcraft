@@ -394,20 +394,15 @@ fn dragged_operations_land_between_rows_and_ctrl_click_picks_several() {
         note: None,
         feed_colours: false,
         sweep: None,
-        generating: None,
         opened: false,
-        stopped: Vec::new(),
-        stop_held: None,
         live: crate::manufacture_live::Live::default(),
         live_on: true,
         live_saved: crate::manufacture_live::Saved::default(),
         fixture_files: Default::default(),
-        live_generating: false,
         also: Vec::new(),
         drag: None,
-        adopt: None,
         folded: Vec::new(),
-        queued_generate: None,
+        asked: Vec::new(),
     };
     let order = ["a", "b", "c", "d", "e"];
     pick_operation(&mut w, "a", PickHow::One, &order);
@@ -794,7 +789,6 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     let params = json!({ "setup": setup });
     let made = h.app.run(crate::manufacture_toolpath_view::GENERATE_COMMAND, params.clone());
     assert!(made.is_ok(), "{made:?}");
-    crate::manufacture_toolpath_view::note_generate(&h.ctx, &params, &made);
     let wait = |h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
         for _ in 0..1200 {
             h.frames(1);
@@ -1381,7 +1375,7 @@ fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
     assert_eq!(before[0], None, "nothing found yet");
     let done = actions::Checked {
         setup: setup.id.clone(),
-        revision: (h.app.session.uid, h.app.session.doc_revision()),
+        revision: (h.app.session.uid, h.app.session.work_revision()),
         toolpaths: h.app.manufacture_actions.check.now.clone(),
         outcome: actions::simulated(&setup.id, &json!({"issues": [], "checked": true, "alerts": ["Face 1, move 3: the tool cuts into the part"]})),
         problems: vec![(first.clone(), 1)],
@@ -1389,6 +1383,7 @@ fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
         marked_on: 0,
         every: h.app.manufacture_actions.check.every,
         finished: true,
+        left: 0,
     };
     h.app.manufacture_actions.check.done = Some(done);
     let [count, row, under] = place(&mut h);
@@ -1408,7 +1403,7 @@ fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
 #[test]
 fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave() {
     use crate::manufacture_warnings::Counts;
-    let marks = |found, red, other| Marks { found, own: Counts { red, other } };
+    let marks = |found, red, other| Marks { found, own: Counts { red, other }, check: None };
     let drawn = |m: &Marks| {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 200.0));
@@ -1440,4 +1435,23 @@ fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave(
     }
     let clear = drawn(&marks(0, 0, 0));
     assert!(clear.len() == 1 && clear[0].1 > some[0].1 && some[0].1 > most[0].1, "{clear:?} {some:?} {most:?}");
+}
+
+/// The green check has its own room, and gives way to any count.
+#[test]
+fn a_checked_row_gets_its_mark_and_never_beside_a_count() {
+    use crate::manufacture_warnings::Counts;
+    let mut rooms = Vec::new();
+    let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let room = |found, red, other, clear: bool| Marks { found, own: Counts { red, other }, check: clear.then_some(RowCheck::Clear) }.room(ui);
+        let [plain, checked] = [false, true].map(|clear| room(0, 0, 0, clear));
+        assert_eq!(plain, 0.0);
+        assert!(checked > 0.0);
+        for (found, red, other) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            assert_eq!(room(found, red, other, true), room(found, red, other, false));
+        }
+        rooms.push(checked);
+    });
+    out.textures_delta.clear();
+    assert!(!rooms.is_empty(), "drawn");
 }

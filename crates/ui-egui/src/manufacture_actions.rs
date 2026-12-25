@@ -39,11 +39,10 @@ pub(crate) struct State {
     pub(crate) running: Option<Running>,
     /// The check that runs in the background.
     pub(crate) check: Check,
-    /// What was being made when the panel last took its window out to draw it.
-    pub(crate) making: crate::manufacture_generate::MakingNow,
-    /// Simulate pressed while its setup's toolpaths were being generated: the setup and the
-    /// operation to start at, played once they are made.
-    pub(crate) simulate_after: Option<(String, Option<String>)>,
+    /// What is being made in the open designs.
+    pub(crate) making: crate::manufacture_making::Making,
+    /// A Simulate that waited for a toolpath which was then stopped: the setup and that toolpath.
+    pub(crate) simulate_off: Option<(String, String)>,
     /// What the next post is for, and the short part name being typed.
     pub(crate) post_as: crate::manufacture_post_as::State,
 }
@@ -127,6 +126,8 @@ pub(crate) struct Checked {
     pub(crate) every: bool,
     /// Whether it ran to its end. One that was stopped or failed found nothing either way.
     pub(crate) finished: bool,
+    /// How many things it could not check, each said in `outcome`.
+    pub(crate) left: usize,
 }
 
 /// A Simulate or Post running beside the window. Dropped (the window closed), it stops.
@@ -604,7 +605,7 @@ pub(crate) fn should_start(check: &Check, setup: Option<&str>, has_operations: b
 
 /// The design as the window sees it now.
 fn revision(app: &SolveApp) -> Revision {
-    (app.session.uid, app.session.doc_revision())
+    (app.session.uid, app.session.work_revision())
 }
 
 /// The current toolpaths of `setup`'s operations, and whether every operation that is not
@@ -631,6 +632,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
     let (end, _) = toolpaths_of(app, setup);
     let toolpaths = checked_toolpaths(start, &end);
     let finished = answer.is_ok();
+    let left = answer.as_ref().map_or(0, |v| strings(v, "unchecked").len());
     let (marks, problems) = match &answer {
         Ok(v) => {
             let holds = |op: &str| path_of(&toolpaths, op).is_some();
@@ -641,7 +643,7 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
     };
     let outcome = outcome_of(setup, "cam.simulate", answer);
     let marked_on = fingerprint(&end);
-    let done = Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks, marked_on, every, finished };
+    let done = Checked { setup: setup.into(), revision: at, toolpaths, outcome, problems, marks, marked_on, every, finished, left };
     let marks = marks_now(&done, &end);
     app.manufacture_actions.check.done = Some(done);
     crate::manufacture_playback_view::set_marks(app, ctx, setup, marks);
@@ -671,13 +673,7 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
 /// is no longer the one shown, takes back the marks of an operation whose toolpath changed, and
 /// starts a check after a quiet moment.
 pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<&str>, has_operations: bool) {
-    // A Simulate that waited for Generate plays once its toolpaths are made.
-    if let Some((id, op)) = app.manufacture_actions.simulate_after.clone()
-        && !crate::manufacture_generate::making_setup(app, &id)
-    {
-        simulate_from(app, ctx, &id, op.as_deref());
-    }
-    let making = crate::manufacture_generate::making_any(app);
+    let making = crate::manufacture_making::making_any(app);
     let at = revision(app);
     let time = ctx.input(|i| i.time);
     let (now, all_made) = match setup {
@@ -766,7 +762,18 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let marked_on = fingerprint(&toolpaths);
     let every = started.every;
     let id = setup.clone();
-    c.done = Some(Checked { setup, revision: at, toolpaths, outcome, problems: Vec::new(), marks: Vec::new(), marked_on, every, finished: false });
+    c.done = Some(Checked {
+        setup,
+        revision: at,
+        toolpaths,
+        outcome,
+        problems: Vec::new(),
+        marks: Vec::new(),
+        marked_on,
+        every,
+        finished: false,
+        left: 0,
+    });
     crate::manufacture_playback_view::set_marks(app, ctx, &id, None);
 }
 
@@ -780,6 +787,35 @@ pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
         .filter(|d| d.revision == at && d.every == c.every && same_toolpath(&d.toolpaths, &c.now, operation))
         .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
         .map_or(0, |(_, n)| *n)
+}
+
+/// Whether the background check is looking at `operation` as it is now.
+pub(crate) fn operation_checking(app: &SolveApp, operation: &str) -> bool {
+    let c = &app.manufacture_actions.check;
+    c.running.as_ref().is_some_and(|r| {
+        r.revision == revision(app)
+            && r.every == c.every
+            && app.session.doc.manufacture.setup(&r.run.setup).is_some_and(|s| s.operations.iter().any(|o| o.id == operation))
+            && path_of(&c.now, operation).is_some_and(|now| path_of(&r.toolpaths, operation).is_none_or(|at_start| Arc::ptr_eq(now, at_start)))
+    })
+}
+
+/// Whether the last check looked at `operation` as it is now and found nothing, with nothing of the
+/// setup left unchecked: what couldn't be looked at isn't tied to one toolpath, so while there is
+/// any of it none of them reads as clear.
+pub(crate) fn operation_clear(app: &SolveApp, operation: &str) -> bool {
+    let at = revision(app);
+    let c = &app.manufacture_actions.check;
+    c.done.as_ref().is_some_and(|d| {
+        d.finished
+            && d.left == 0
+            && d.outcome.tone != Tone::Warning
+            && d.revision == at
+            && d.every == c.every
+            && path_of(&c.now, operation).is_some()
+            && same_toolpath(&d.toolpaths, &c.now, operation)
+            && !d.problems.iter().any(|(o, _)| o == operation)
+    })
 }
 
 /// Whether the design was opened for a job with a folder to file into.
@@ -860,7 +896,7 @@ pub(crate) fn buttons(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>
     tick(&mut app.manufacture_actions);
     check_tick(app, ui.ctx(), setup, has_operations);
     let busy = app.manufacture_actions.running.is_some();
-    let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
+    let making = setup.is_some_and(|id| crate::manufacture_making::making_setup(app, id));
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
         let mut simulate_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.simulate"), "cam_simulate", has_operations, false)
@@ -925,8 +961,14 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         ui_kit::status_line(ui, tr!("manufacture.output.nothing_to_cut"), ui_kit::StatusTone::Dim);
         return;
     }
-    if app.manufacture_actions.simulate_after.as_ref().is_some_and(|(id, _)| id == setup) {
+    if crate::manufacture_making::simulate_waits(app, setup) {
         ui_kit::status_line(ui, tr!("ui.cam.simulate_waits_generate"), ui_kit::StatusTone::Dim);
+    }
+    if let Some((_, op)) = app.manufacture_actions.simulate_off.as_ref().filter(|(id, _)| id == setup)
+        && crate::manufacture_making::stopped(app, op)
+    {
+        let name = crate::manufacture_generate::names(app, std::slice::from_ref(op));
+        ui_kit::status_line(ui, &tr!("ui.cam.simulate_off", operation = &name), ui_kit::StatusTone::Warning);
     }
     let files_into_job = has_sheet_folder(app);
     crate::manufacture_post_as::show(app, ui, setup, files_into_job);
@@ -952,13 +994,16 @@ pub(crate) fn simulate(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
 /// [`simulate`], the playback starting at `operation` (Simulate on an operation's right-click
 /// menu); the check covers the whole setup, as the operations before it shape its stock.
 pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
+    app.manufacture_actions.simulate_off = None;
     // While Generate makes its toolpaths, it waits: reading the setup now would make the same
     // toolpaths a second time (Ben, #460).
-    if crate::manufacture_generate::making_setup(app, setup) {
-        app.manufacture_actions.simulate_after = Some((setup.to_string(), operation.map(str::to_string)));
-        return;
+    if !crate::manufacture_making::simulate_after(app, setup, operation) {
+        play_from(app, ctx, setup, operation);
     }
-    app.manufacture_actions.simulate_after = None;
+}
+
+/// Opens the playback of `setup` at `operation`, and its check beside it.
+pub(crate) fn play_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
     crate::manufacture_playback_view::open_at(app, ctx, setup, operation);
     let at = revision(app);
     let c = &app.manufacture_actions.check;
@@ -1019,6 +1064,13 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
     if now {
         check_now(app, ui.ctx(), setup);
     }
+}
+
+/// How many things the last check of `setup` could not check, while it holds for the design and
+/// toolpaths as they are now: "no gouges" beside the bar is then only of what it could.
+pub(crate) fn left_unchecked(app: &SolveApp, setup: &str) -> usize {
+    let c = &app.manufacture_actions.check;
+    c.done.as_ref().filter(|d| d.finished && is_current(d, setup, revision(app), &c.now, c.every)).map_or(0, |d| d.left)
 }
 
 /// What the background check found in `setup`, while it holds for the design and toolpaths as

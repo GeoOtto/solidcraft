@@ -172,43 +172,6 @@ pub(crate) fn feed_legend(app: &SolveApp) -> Option<crate::viewport::AnalysisLeg
     ))
 }
 
-fn failures_id() -> egui::Id {
-    egui::Id::unique("manufacture_toolpath_view.failures")
-}
-
-/// Remembers which operations the last Generate could not make, and why, from its parameters
-/// and its answer: a setup's answer lists them, a single operation's failure is the error.
-pub(crate) fn note_generate(ctx: &egui::Context, params: &serde_json::Value, result: &Result<serde_json::Value, String>) {
-    let mut failures: Vec<(String, String)> = ctx.data(|d| d.get_temp(failures_id())).unwrap_or_default();
-    let forget = |op: &str, failures: &mut Vec<(String, String)>| failures.retain(|(o, _)| o != op);
-    match result {
-        Ok(v) => {
-            for g in v["generated"].as_array().into_iter().flatten() {
-                forget(g["operation"].as_str().unwrap_or_default(), &mut failures);
-            }
-            for f in v["failed"].as_array().into_iter().flatten() {
-                let op = f["operation"].as_str().unwrap_or_default().to_string();
-                forget(&op, &mut failures);
-                failures.push((op, f["error"].as_str().unwrap_or_default().to_string()));
-            }
-        }
-        Err(e) => {
-            if let Some(op) = params["operation"].as_str() {
-                forget(op, &mut failures);
-                failures.push((op.to_string(), e.clone()));
-            }
-        }
-    }
-    ctx.data_mut(|d| {
-        d.insert_temp(failures_id(), failures);
-    });
-}
-
-/// Why the last Generate could not make `operation`'s toolpath, if it could not.
-pub(crate) fn failure(ctx: &egui::Context, operation: &str) -> Option<String> {
-    ctx.data(|d| d.get_temp::<Vec<(String, String)>>(failures_id())).and_then(|f| f.into_iter().find(|(o, _)| o == operation).map(|(_, e)| e))
-}
-
 /// How an operation's moves are drawn: each in its role's colour, at these widths; faded when
 /// another operation is picked.
 #[derive(Clone, Copy)]
@@ -640,15 +603,13 @@ fn skip_reason_text(why: SkipReason) -> String {
 }
 
 /// The command that makes toolpaths, for a Generate button or ribbon action: give it
-/// `{"operation": id}` for one operation or `{"setup": id}` for every operation of a setup, and
-/// pass its answer to [`note_generate`] so failures show on the operations' rows.
+/// `{"operation": id}` for one operation or `{"setup": id}` for every operation of a setup.
 pub(crate) const GENERATE_COMMAND: &str = "cam.operation.generate";
 
-/// Draws why the last Generate could not make `operation`, under its row in a tree; nothing when it
-/// could. True when it was clicked (pick the operation then).
-pub(crate) fn failure_line(ui: &mut egui::Ui, operation: &str, indent: f32) -> bool {
-    let Some(error) = failure(ui.ctx(), operation) else { return false };
-    let words = tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(&error));
+/// Draws `why` `operation`'s toolpath could not be made, under its row in a tree. True when it was
+/// clicked (pick the operation then).
+pub(crate) fn failure_line(ui: &mut egui::Ui, operation: &str, why: &str, indent: f32) -> bool {
+    let words = tr!("ui.cam.toolpath_failed", error = crate::manufacture_window::shop_error(why));
     ui.horizontal(|ui| {
         ui.add_space(indent);
         let r = crate::ui_kit::text(ui, &words, crate::ui_kit::Text::Error(&format!("cam_failed_{operation}")));
@@ -752,6 +713,11 @@ impl Made {
             (tp.operation, ((!empty).then_some(tp.cut_time), crate::manufacture_warnings::finding_counts(&tp.findings)))
         });
         Self(made.collect())
+    }
+
+    /// Whether `operation` has a current toolpath.
+    pub(crate) fn has(&self, operation: &str) -> bool {
+        self.0.contains_key(operation)
     }
 
     /// How long the current toolpaths of `ops` cut for: one operation's time, or a setup's total.

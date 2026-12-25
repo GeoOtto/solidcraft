@@ -1858,6 +1858,8 @@ pub struct Session {
     contact_meshes: std::sync::Arc<std::sync::Mutex<cmd::motion::contact_sweep::ContactMeshes>>,
     /// Monotonic counter bumped whenever `self.doc` is mutated or replaced (#24011).
     doc_generation: u64,
+    /// How many of those were a save's own ([`Self::work_revision`]).
+    saves_generations: u64,
     /// Successful undo and redo steps, including steps that only change visibility.
     history_traversals: u64,
     /// Features copied with `timeline.copy` (pasted by `timeline.paste`).
@@ -2855,6 +2857,7 @@ impl Session {
             body_name_change: None,
             contact_meshes: Default::default(),
             doc_generation: 0,
+            saves_generations: 0,
             history_traversals: 0,
             clipboard: Vec::new(),
             sketch_clipboard: None,
@@ -3429,6 +3432,24 @@ impl Session {
     /// view-only updates such as selection, visibility or active component changes (#24011).
     pub fn doc_revision(&self) -> u64 {
         self.doc_generation
+    }
+
+    /// [`Self::doc_revision`] without what saving does to the document itself: the design takes the
+    /// file's name, and names the evaluation already gave are stored. Work that follows the design
+    /// (toolpaths being made, their check, the stock shown) goes on over a save.
+    pub fn work_revision(&self) -> u64 {
+        self.doc_generation.wrapping_sub(self.saves_generations)
+    }
+
+    /// Runs `change`, a save's own change of the document, so that [`Self::work_revision`] stays as
+    /// it was. When it evaluated the design again the model is another, and the change counts.
+    pub(crate) fn as_part_of_a_save<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> R {
+        let (work, model) = (self.work_revision(), self.model.state());
+        let out = change(self);
+        if Arc::ptr_eq(&model, &self.model.state()) {
+            self.saves_generations = self.doc_generation.wrapping_sub(work);
+        }
+        out
     }
 
     /// Changes when Undo or Redo clears picks, even on a round trip to the same design.
@@ -6718,6 +6739,7 @@ impl Session {
             body_name_change: self.body_name_change.clone(),
             contact_meshes: self.contact_meshes.clone(),
             doc_generation: self.doc_generation,
+            saves_generations: self.saves_generations,
             history_traversals: self.history_traversals,
             clipboard: self.clipboard.clone(),
             sketch_clipboard: self.sketch_clipboard.clone(),
@@ -6969,6 +6991,7 @@ impl Session {
             body_name_change: None,
             contact_meshes: Default::default(),
             doc_generation: self.doc_generation,
+            saves_generations: self.saves_generations,
             history_traversals: self.history_traversals,
             clipboard: Vec::new(),
             sketch_clipboard: None,

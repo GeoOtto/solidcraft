@@ -18,6 +18,7 @@ use solidcraft_kernel_api::Vec3;
 
 use super::CommandSpec;
 use super::manufacture_part_check::{FACET_SHARE, Framed, stock_to_leave};
+use super::manufacture_same_part::same_part;
 use super::manufacture_toolpath::{Frame, current_toolpath, toolpath_frame};
 use crate::params::bad;
 use crate::schema::manufacture_toolpath_edit::{InspectParams, InspectResult, PartDistance};
@@ -149,7 +150,7 @@ fn measured_part(bodies: Vec<Body>, tolerance: f64) -> std::result::Result<Arc<M
     let mut last = LAST_PART.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((of, part)) = &*last
         && of.len() == bodies.len()
-        && of.iter().zip(&bodies).all(|(a, b)| a.same_shape(b))
+        && of.iter().zip(&bodies).all(|(a, b)| same_part(a, b))
     {
         return Ok(part.clone());
     }

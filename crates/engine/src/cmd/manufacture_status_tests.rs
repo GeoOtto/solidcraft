@@ -278,3 +278,30 @@ fn a_forms_toolpaths_make_room_for_each_other_before_the_saved_one_goes() {
     make_room(&mut mine, s.uid, &op, true, 2);
     assert_eq!(drafts(&mine), [false], "a third one tried takes the second's place");
 }
+
+/// What a Stop, or a reason a toolpath couldn't be made, is held against: another only for what an
+/// edit touches, and for every toolpath once a body is another shape.
+#[test]
+fn what_a_toolpath_is_made_from_changes_with_its_own_values_and_the_model() {
+    let (mut s, setup) = plate();
+    let floor = floor_face(&s);
+    let pocket = |bottom: f64| json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [floor], "passes": passes(20.0, bottom)});
+    let a = add_op(&mut s, &setup, pocket(15.0));
+    let b = add_op(&mut s, &setup, pocket(16.0));
+    let of = |s: &Session, op: &str| made_from(s).iter().find(|(o, _)| o == op).map(|(_, m)| m.clone());
+    let (was_a, was_b) = (of(&s, &a), of(&s, &b));
+    assert!(was_a.is_some() && was_b.is_some() && was_a != was_b);
+    // Making them, or an edit undone, changes nothing.
+    run(&mut s, "cam.operation.generate", json!({"setup": setup}));
+    run(&mut s, "cam.operation.update", json!({"operation": b, "kind": pocket(17.0)}));
+    assert!(of(&s, &a) == was_a && of(&s, &b) != was_b);
+    run(&mut s, "cam.operation.update", json!({"operation": b, "kind": pocket(16.0)}));
+    assert_eq!(of(&s, &b), was_b);
+    // A body more in the design.
+    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 5}));
+    let with = of(&s, &a);
+    assert!(with.is_some() && with != was_a);
+    run(&mut s, "cam.operation.update", json!({"operation": b, "suppressed": true}));
+    assert!(of(&s, &b).is_some_and(|m| m.off()) && of(&s, &a) == with);
+    assert!(Arc::ptr_eq(&made_from(&s), &made_from(&s)), "worked out once");
+}
