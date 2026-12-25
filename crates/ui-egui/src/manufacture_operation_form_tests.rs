@@ -931,6 +931,33 @@ fn a_new_drilling_leaves_out_a_hole_with_part_over_it() {
     drop_covered(&mut app, None, &mut form);
     assert!(form.geometry.is_empty() && !form.auto_holes);
     assert_eq!(form.note, Some(covered("5 mm")));
+
+    // Looked at from the other side, the tool gets to it (Verify Vera): the form picks again.
+    let look = |app: &mut SolveApp, form: &mut OperationForm| {
+        holes_for_tool(app, form);
+        drop_covered(app, None, form);
+        form.geometry.len()
+    };
+    let under = Some(([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]));
+    form.take_plane(&app.session.doc, 1, under);
+    assert_eq!((look(&mut app, &mut form), form.note.clone()), (1, None));
+    form.take_plane(&app.session.doc, 0, None);
+    assert_eq!(look(&mut app, &mut form), 0);
+    // One blind from above, gone when looked at from under; nothing picked by hand is
+    // replaced, and a list emptied by hand stays empty.
+    run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 12, "base": [32, 22, 8], "operation": "cut", "targets": ["Part"]}));
+    form.tool = "dr8".into();
+    assert_eq!(look(&mut app, &mut form), 2, "the through one and the one from above");
+    let from_above = form.geometry.clone();
+    form.take_plane(&app.session.doc, 1, under);
+    assert_eq!(look(&mut app, &mut form), 2, "the through one and the one from under");
+    assert_ne!(form.geometry, from_above);
+    form.auto_holes = false;
+    form.take_plane(&app.session.doc, 0, None);
+    assert_eq!(look(&mut app, &mut form), 0, "picked by hand for the other way");
+    form.clear_picks();
+    form.take_plane(&app.session.doc, 1, under);
+    assert_eq!(look(&mut app, &mut form), 0, "emptied by hand");
 }
 
 /// A drilling can chamfer its holes' top edges (George, 2026-12-07; contract #236): sized by

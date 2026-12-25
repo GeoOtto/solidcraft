@@ -568,10 +568,13 @@ pub struct OperationForm {
     /// fields (Bench Ben), and in a hole size box it picks the holes rather than saving.
     pub(crate) area: Option<egui::Rect>,
     pub(crate) hole_boxes: Option<egui::Rect>,
-    /// A new drilling's holes picked for its tool (George, 2026-12-07): the tool they were picked
-    /// for, and whether the list is still that pick (a hand pick stops the next tool replacing it).
-    pub(crate) auto_holes_for: Option<String>,
+    /// A new drilling's holes picked for its tool (George, 2026-12-07): the tool and the way it
+    /// looks they were picked for, and whether the list is still that pick (a hand pick stops the
+    /// next tool replacing it).
+    pub(crate) auto_holes_for: Option<(String, String)>,
     pub(crate) auto_holes: bool,
+    /// That pick found no hole: another way of looking may.
+    auto_holes_none: bool,
     /// How many holes that was and for what tool, for the hover while they are still the form's own
     /// pick. Kept apart from `note`, which is shown on the form.
     pub(crate) auto_holes_said: String,
@@ -1138,6 +1141,7 @@ impl OperationForm {
             hole_boxes: None,
             auto_holes_for: None,
             auto_holes: false,
+            auto_holes_none: false,
             auto_holes_said: String::new(),
             modelled_chamfer_angle: None,
             focus: None,
@@ -5205,6 +5209,7 @@ pub(crate) fn drop_covered(app: &mut SolveApp, ctx: Option<&egui::Context>, form
     let size = app.session.doc.manufacture.tool(&form.tool).map_or_else(String::new, |t| length_input::shown(&app.session.doc, t.diameter));
     let left_out = tr!("ui.cam_op_holes_covered", count = &gone.to_string(), size = &size).to_string();
     form.auto_holes = !form.geometry.is_empty();
+    form.auto_holes_none = !form.auto_holes;
     if form.auto_holes {
         let picked = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size);
         form.auto_holes_said = format!("{picked}\n{left_out}");
@@ -5942,8 +5947,8 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
 const DRILL_FITS: f64 = 0.01;
 
 /// A new drilling picks every hole of its tool's size (George, 2026-12-07: the holes for the
-/// tool, in one operation), once per tool, while its holes are empty or still that pick; holes
-/// picked by hand are never replaced.
+/// tool, in one operation), once per tool and way it looks, while its holes are empty or still
+/// that pick; holes picked by hand are never replaced.
 pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
     if form.strategy != StrategyChoice::Drill || form.editing.is_some() || form.kept_kind.is_some() || form.tool.is_empty() {
         return;
@@ -5957,17 +5962,23 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
         form.auto_holes_for = None;
         return;
     }
-    if form.auto_holes_for.as_deref() == Some(form.tool.as_str()) {
-        return;
-    }
-    form.auto_holes_for = Some(form.tool.clone());
-    if !(form.geometry.is_empty() || form.auto_holes) {
+    form.auto_holes_none &= form.geometry.is_empty();
+    let looks = format!("{:?}", (app.session.doc.manufacture.setup(&form.setup).map(|s| &s.wcs), form.plane()));
+    let turned = match &form.auto_holes_for {
+        Some((tool, way)) if *tool == form.tool && *way == looks => return,
+        Some((tool, _)) => *tool == form.tool,
+        None => false,
+    };
+    form.auto_holes_for = Some((form.tool.clone(), looks));
+    // Turned with the same tool, a list emptied by hand stays empty.
+    if !(form.auto_holes || form.geometry.is_empty() && (!turned || form.auto_holes_none)) {
         return;
     }
     let Some(d) = app.session.doc.manufacture.tool(&form.tool).map(|t| t.diameter).filter(|d| *d > 0.0) else { return };
     form.geometry = all_holes(app, form).into_iter().filter(|(_, h)| (h - d).abs() <= DRILL_FITS).map(|(r, _)| r).collect();
     measure(app, form);
     form.auto_holes = !form.geometry.is_empty();
+    form.auto_holes_none = !form.auto_holes;
     let size = length_input::shown(&app.session.doc, d);
     // No hole its size is a thing to see; holes found are told in the hover.
     if form.auto_holes {
