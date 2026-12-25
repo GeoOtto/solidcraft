@@ -162,6 +162,7 @@ pub mod print_read;
 pub mod print_render;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod print_scan;
+pub mod print_sides;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod print_tags;
 pub mod print_titles;
