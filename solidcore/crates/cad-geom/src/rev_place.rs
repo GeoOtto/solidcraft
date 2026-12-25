@@ -268,7 +268,11 @@ fn outside(
     // The way the first flat that lies elsewhere faces, and whether all of them do.
     let (mut off, mut one_way): (Option<Vec3>, bool) = (None, true);
     let back = motion.inverse();
-    for (shape, m, other, to) in [(old, &m.old, new, motion), (new, &m.new, old, &back)] {
+    let sides = [
+        (old, &m.old, new, motion, motion),
+        (new, &m.new, old, &back, &Rigid3::IDENTITY),
+    ];
+    for (shape, m, other, to, faced) in sides {
         let mut ways: Vec<Vec3> = Vec::new();
         for (f, m) in shape.faces.iter().zip(m) {
             let own = if f.area.is_finite() {
@@ -296,7 +300,9 @@ fn outside(
             if there(m) {
                 ways.push(normal);
             } else {
-                one_way &= normal.cross(*off.get_or_insert(normal)).len() <= 0.01;
+                // Both solids' as the new one lies.
+                let faces = faced.vector(normal);
+                one_way &= faces.cross(*off.get_or_insert(faces)).len() <= 0.01;
             }
         }
         // Flats in place that face three ways, no one in the plane of the others.
