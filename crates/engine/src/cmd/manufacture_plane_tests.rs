@@ -817,3 +817,103 @@ fn a_parts_edges_are_read_once_and_again_once_it_changes() {
     run(&mut s, "occurrence.move", json!({"occurrence": "Plate:1", "translate": [0, 0, 100]}));
     assert!((top(&read(&s)) - 129.0).abs() < 1e-9);
 }
+
+/// How far a hole is open below it, told quickly from the faces' boxes where nothing can be in the
+/// way (a plate of 200 holes held the drill's form for seconds) and by asking the faces with lines
+/// where something can: both ways of telling give the same answer, whatever is in or under the hole.
+#[test]
+fn what_is_under_a_hole_is_the_same_told_by_boxes_or_by_lines() {
+    use crate::cmd::manufacture_toolpath::open_under_by;
+    // On a 40 x 40 plate from Z10 to Z20 with a 10 hole at 20, 20.
+    let block = |name: &str, at: [f64; 3], size: [f64; 3], operation: &str| {
+        let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": operation});
+        if operation == "new" {
+            p["body_name"] = json!(name);
+        } else {
+            p["targets"] = json!([name]);
+        }
+        ("solid.box", p)
+    };
+    let round = |d: f64, h: f64, base: [f64; 3], axis: [f64; 3]| {
+        ("solid.cylinder", json!({"diameter": d, "height": h, "base": base, "axis": axis, "operation": "cut", "targets": ["Part"]}))
+    };
+    let pin = ("solid.cylinder", json!({"diameter": 10, "height": 10, "base": [20, 20, 10], "operation": "new", "body_name": "Pin"}));
+    let chamfer = ("solid.chamfer", json!({"edges": [[25, 20, 10]], "distance": 1, "body": "Part"}));
+    let up = [0.0, 0.0, 1.0];
+    let all = Some(1e6);
+    // What is done to the plate, the other body, and the answer where it is plain by hand.
+    type Case = (&'static str, Vec<(&'static str, Value)>, Option<&'static str>, Option<f64>);
+    let cases: Vec<Case> = vec![
+        ("nothing", vec![], None, all),
+        ("a flange under it", vec![block("Under", [0.0, 0.0, 0.0], [40.0, 40.0, 4.0], "new")], Some("Under"), Some(6.0)),
+        ("a second plate flush under it", vec![block("Under", [0.0, 0.0, 0.0], [40.0, 40.0, 10.0], "new")], Some("Under"), Some(0.0)),
+        ("a block under the plate, clear of it", vec![block("Beside", [30.0, 0.0, 0.0], [10.0, 10.0, 10.0], "new")], Some("Beside"), all),
+        ("a block standing in it, flush both ways", vec![block("In", [18.0, 18.0, 10.0], [4.0, 4.0, 10.0], "new")], Some("In"), Some(0.0)),
+        ("a pin that fills it", vec![pin], Some("Pin"), Some(0.0)),
+        ("a web in its lower half", vec![block("Part", [14.0, 14.0, 11.0], [12.0, 12.0, 2.0], "join")], None, Some(0.0)),
+        ("a cross bar", vec![block("Part", [0.0, 19.0, 12.0], [40.0, 2.0, 2.0], "join")], None, Some(0.0)),
+        ("a cross hole low in it", vec![round(4.0, 40.0, [0.0, 20.0, 13.0], [1.0, 0.0, 0.0])], None, all),
+        ("a cross hole breaking the bottom", vec![round(4.0, 40.0, [0.0, 20.0, 11.0], [1.0, 0.0, 0.0])], None, None),
+        ("a chamfer at its bottom", vec![chamfer], None, None),
+        ("a bigger hole up from the bottom", vec![round(16.0, 4.0, [20.0, 20.0, 10.0], up)], None, None),
+        ("a foot of the plate, clear of it", vec![block("Part", [0.0, 0.0, 0.0], [5.0, 5.0, 10.0], "join")], None, all),
+        (
+            "a foot of the plate under it",
+            vec![block("Part", [0.0, 0.0, 0.0], [40.0, 40.0, 3.0], "join"), block("Part", [0.0, 0.0, 0.0], [5.0, 5.0, 10.0], "join")],
+            None,
+            Some(7.0),
+        ),
+    ];
+    let tilt = 0.35_f64;
+    let lean = [tilt.sin(), 0.0, tilt.cos()];
+    let turned = ([5.0, 3.0, 2.0], [0.8, 0.6, 0.0], up);
+    // Drilled square to the plate, square with the setup turned, and leaning over in a tilted plane.
+    for (way, axis, plane) in
+        [("square", up, None), ("turned", up, Some(turned)), ("leaning", lean, Some(([0.0; 3], [tilt.cos(), 0.0, -tilt.sin()], lean)))]
+    {
+        for (what, more, other, open) in &cases {
+            let mut s = Session::default();
+            let (id, plate) = block("Part", [0.0, 0.0, 10.0], [40.0, 40.0, 10.0], "new");
+            run(&mut s, id, plate);
+            let long = if way == "leaning" { 40.0 } else { 10.0 };
+            let base = if way == "leaning" { [20.0 - 15.0 * lean[0], 20.0, 15.0 - 15.0 * lean[2]] } else { [20.0, 20.0, 10.0] };
+            let (id, hole) = round(10.0, long, base, axis);
+            run(&mut s, id, hole);
+            let mut made = true;
+            for (id, p) in more {
+                // Leaning, a chamfer's edge is elsewhere: that one is only drilled square.
+                made &= *id != "solid.chamfer" || way != "leaning";
+                if made {
+                    run(&mut s, id, p.clone());
+                }
+            }
+            if !made {
+                continue;
+            }
+            let bodies: Vec<&str> = std::iter::once("Part").chain(*other).collect();
+            let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": bodies}))["setup"].as_str().unwrap().to_string();
+            let st = s.world_state().unwrap();
+            let b = st.body("Part").unwrap();
+            let names = solidcraft_doc::naming::face_names(b);
+            let setup = s.doc.manufacture.setup(&setup).unwrap();
+            let mut walls = 0;
+            for f in (0..names.len()).filter(|f| {
+                matches!(solidcraft_kernel::face_surface(&b.body, *f), Some(FaceSurface::Cylinder { axis: a, radius, .. })
+                    if (radius - 5.0).abs() < 1e-6 && (a.x * axis[0] + a.y * axis[1] + a.z * axis[2]).abs() > 0.999)
+            }) {
+                let hole = [format_geometry_ref("Part", &names[f])];
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let told = |by_boxes: bool| open_under_by(&st, setup, plane.as_ref(), &hole, &stop, by_boxes);
+                let (boxes, lines) = (told(true), told(false));
+                assert_eq!(boxes, lines, "{way}, {what}");
+                walls += usize::from(lines.is_some());
+                if let (Some(open), Some(got), true) = (open, lines, way != "leaning") {
+                    assert!((got - open).abs() < 1e-6, "{way}, {what}: {got}");
+                }
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(open_under_by(&st, setup, plane.as_ref(), &hole, &stop, true), None);
+            }
+            assert!(walls > 0, "{way}, {what}");
+        }
+    }
+}

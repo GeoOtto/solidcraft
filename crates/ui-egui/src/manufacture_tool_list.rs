@@ -124,6 +124,17 @@ pub fn columns_for(width: f32) -> Vec<ToolColumn> {
     out
 }
 
+/// How much wider than a short name's room the names of `tools` are, up to a long one's: the other
+/// columns give way to them before they are cut to a few letters (the pilot part's own tool list,
+/// 2026-12-25).
+fn names_past(ui: &egui::Ui, tools: &[Value], side: f32) -> f32 {
+    let (font, ink) = (egui::FontId::proportional(Tokens::get().font_label), Tokens::get().form_ink);
+    let width = |t: &Value| ui.painter().layout_no_wrap(name_of(t), font.clone(), ink).size().x;
+    let widest = tools.iter().map(width).fold(0.0, f32::max);
+    // The type's picture and the space round it, less the room a short name has.
+    (widest + side * 1.5 - side * 4.0).clamp(0.0, side * 7.0)
+}
+
 fn column_label(column: ToolColumn) -> &'static str {
     match column {
         ToolColumn::Number => tr!("ui.cam_tools_column_t"),
@@ -222,7 +233,8 @@ enum Press {
 
 pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWindow, pass: &mut Pass) {
     buttons(app, ui, w, pass);
-    let shown_columns = columns_for(ui.available_width());
+    let side = ui_kit::row_height();
+    let shown_columns = columns_for(ui.available_width() - names_past(ui, &pass.tools, side));
     if !shown_columns.contains(&pass.order.column) {
         // Sorted by a column this width leaves out: nothing would say why, so by T number.
         sort_tools(&mut pass.tools, ToolOrder::default(), &pass.used);
@@ -253,7 +265,6 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
     }
     let shown: Vec<_> =
         all.iter().filter(|(t, _, kind, used, mark)| w.filter.has(*kind, *used, mark.is_some()) && finds(&app.session.doc, t, &w.find)).collect();
-    let side = ui_kit::row_height();
     let diameter = diameter_heading(&app.session.doc);
     let columns: Vec<ui_kit::Column<'_>> = shown_columns
         .iter()
@@ -303,6 +314,10 @@ pub(super) fn body(app: &mut crate::SolveApp, ui: &mut egui::Ui, w: &mut ToolsWi
                 }
                 if let Some((m, _)) = mark {
                     hover = format!("{hover}\n{m}");
+                }
+                // What the names left no room for.
+                for column in [ToolColumn::StickOut, ToolColumn::Uses].into_iter().filter(|c| !shown_columns.contains(c)) {
+                    hover = format!("{hover}\n{}: {}", column_label(column), words(doc, t, *kind, *used, column));
                 }
                 let line = tip(line, &hover);
                 if line.double_clicked() {
@@ -447,18 +462,11 @@ fn cell(
     mark: Option<(&str, egui::Color32)>,
     column: ToolColumn,
 ) {
+    if column == ToolColumn::Description {
+        return name_cell(ui, kind, &name_of(t), open, mark, true);
+    }
     let tokens = Tokens::get();
-    let words = match column {
-        ToolColumn::Number => format!("T{}", t["number"]),
-        ToolColumn::Description => return name_cell(ui, kind, &name_of(t), open, mark, true),
-        ToolColumn::Kind => kind_label(kind).to_string(),
-        ToolColumn::Diameter => size_text(doc, &t["diameter"]),
-        ToolColumn::CornerRadius => size_text(doc, &t["corner_radius"]),
-        ToolColumn::FluteLength => size_text(doc, &t["flute_length"]),
-        ToolColumn::StickOut => size_text(doc, &t["body_length"]),
-        ToolColumn::Holder => holder_name(t).to_string(),
-        ToolColumn::Uses => uses_text(used),
-    };
+    let words = words(doc, t, kind, used, column);
     let ink = match column {
         ToolColumn::Uses if used == 0 => tokens.form_dim,
         _ if open => tokens.selected_ink,
@@ -466,6 +474,21 @@ fn cell(
     };
     let rect = ui.available_rect_before_wrap();
     ui_kit::paint_text(ui, rect, &words, egui::FontId::proportional(tokens.font_label), ink, false);
+}
+
+/// What `column` says of a tool.
+fn words(doc: &Document, t: &Value, kind: ToolKind, used: usize, column: ToolColumn) -> String {
+    match column {
+        ToolColumn::Number => format!("T{}", t["number"]),
+        ToolColumn::Description => name_of(t),
+        ToolColumn::Kind => kind_label(kind).to_string(),
+        ToolColumn::Diameter => size_text(doc, &t["diameter"]),
+        ToolColumn::CornerRadius => size_text(doc, &t["corner_radius"]),
+        ToolColumn::FluteLength => size_text(doc, &t["flute_length"]),
+        ToolColumn::StickOut => size_text(doc, &t["body_length"]),
+        ToolColumn::Holder => holder_name(t).to_string(),
+        ToolColumn::Uses => uses_text(used),
+    }
 }
 
 /// How many operations use a tool, in words.

@@ -1677,9 +1677,21 @@ fn operation_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut copy = setup.operations[oi].clone();
     copy.name = copy_name(&copy.name, |name| setup.operations.iter().any(|o| o.name == name));
     copy.id = new_id(s, "op")?;
+    correct_no_tool_twice(&mut copy.kind);
     let id = copy.id.clone();
     manufacture(s).setups[si].operations.insert(oi + 1, copy);
     Ok(json!({ "operation": id }))
+}
+
+/// A copied probe that corrects a tool only checks the size: measuring the same cut again would move
+/// the tool's offset a second time by the same error (Verify Vera, 2026-12-25).
+fn correct_no_tool_twice(kind: &mut OperationKind) {
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return };
+    if let model::Strategy::Probe(probe) = strategy
+        && matches!(probe.update, ProbeUpdate::ToolOffset { .. })
+    {
+        probe.update = ProbeUpdate::CheckSize { tolerance: DEFAULT_SIZE_TOLERANCE };
+    }
 }
 
 /// A copy's name: the first one's with the next number no other has, as a form numbers its own

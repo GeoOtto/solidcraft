@@ -834,10 +834,14 @@ fn held(doc: &Document, form: &OperationForm, field: Field, amount: &Amount) -> 
 /// ([`OperationForm::point_clears`]), and takes it off again when they are not, until a person
 /// ticks the box or has a default of their own for it.
 pub(crate) fn tip_by_holes(doc: &Document, form: &mut OperationForm) {
-    let owned = form.mine.typed.contains(&F::TipThrough) || form.mine.filled.contains_key(&F::TipThrough);
-    if form.strategy == S::Drill && form.editing.is_none() && form.kept_kind.is_none() && !owned {
+    if form.strategy == S::Drill && form.editing.is_none() && form.kept_kind.is_none() && !tip_owned(form) {
         form.tip_through = form.point_clears(doc);
     }
+}
+
+/// Whether a person ticked Tip through the bottom, or has a default of their own for it.
+pub(crate) fn tip_owned(form: &OperationForm) -> bool {
+    form.mine.typed.contains(&F::TipThrough) || form.mine.filled.contains_key(&F::TipThrough)
 }
 
 /// The table's slot a box has.

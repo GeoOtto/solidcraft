@@ -553,6 +553,65 @@ pub fn contours_inside(st: &ModelState, s: &Session, setup: &str, plane: Option<
     Some(metal_left != (area > 0.0))
 }
 
+/// How low the upright walls that hang from the `edges` go: where the first of them ends, and in a
+/// wall that ends at several heights the highest, so cutting down to it goes through no floor
+/// beside them. `None` unless every one of `edges` is level and is the top of such a wall.
+pub fn walls_foot(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, edges: &[String]) -> Option<f64> {
+    let su = s.doc.manufacture.setup(setup)?;
+    let f = frame_of(su, plane)?;
+    let mut foot = None;
+    for reference in edges {
+        let (b, e) = locate(st, &su.part_bodies, reference, RefKind::Edge).ok()?;
+        let [low, high] = edge_height_range(&b.body, e, &f)?;
+        if high - low > LEVEL_MM {
+            return None;
+        }
+        let q = solidcraft_kernel::query::Query::of(&b.body);
+        let [t0, t1] = q.edge_interval(e)?;
+        let (p, _) = q.edge_at(e, 0.5 * (t0 + t1))?;
+        let upright = |face: usize| {
+            let n = q.face_uv(face, p, 1e-3).and_then(|uv| q.face_normal(face, uv));
+            n.is_some_and(|n| f.dir_in(arr(n))[2].abs() < WALL_LEAN)
+        };
+        // Where each wall beside the edge starts and ends.
+        let mut own: Option<f64> = None;
+        for face in q.edge_faces(e).into_iter().filter(|face| upright(*face)) {
+            let (mut lo, mut hi, mut step) = (f64::MAX, f64::MIN, f64::MIN);
+            for (_, pts) in b.edge_points().iter().filter(|(fs, _)| fs.iter().any(|x| *x as usize == face)) {
+                let pts: Vec<[f64; 3]> = pts.iter().map(|p| f.point_in(arr(*p))).collect();
+                let (l, h) = pts.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p[2]), h.max(p[2])));
+                (lo, hi) = (lo.min(l), hi.max(h));
+                // An end of the wall below the picked one: level, or straight and not up the wall
+                // (a round hole through the wall is neither).
+                if h < low - LEVEL_MM && (h - l <= LEVEL_MM || climbs_straight(&pts)) {
+                    step = step.max(h);
+                }
+            }
+            if hi > high + LEVEL_MM {
+                return None;
+            }
+            let lo = lo.max(step);
+            if lo < low - LEVEL_MM {
+                own = Some(own.map_or(lo, |o| o.max(lo)));
+            }
+        }
+        let own = own?;
+        foot = Some(foot.map_or(own, |z: f64| z.max(own)));
+    }
+    foot
+}
+
+/// Whether `pts` lie on one straight line that isn't up the tool axis.
+fn climbs_straight(pts: &[[f64; 3]]) -> bool {
+    let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return false };
+    let Some(along) = unit(sub(*last, *first), TINY) else { return false };
+    let off = |p: &[f64; 3]| {
+        let c = cross(along, sub(*p, *first));
+        dot(c, c)
+    };
+    along[2].abs() < 1.0 - LEVEL && pts.iter().all(|p| off(p) <= TINY * TINY)
+}
+
 /// [`edge_chain`]'s smooth chain through `edge`.
 fn run_through(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize, level: bool) -> Chain {
     let (Some(su), Some(b)) = (s.doc.manufacture.setup(setup), st.body(body)) else { return Chain::one(edge) };

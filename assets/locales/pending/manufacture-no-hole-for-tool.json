@@ -1,26 +1,34 @@
 {
   "en": {
-    "ui.cam_op_no_hole_for_tool": "No hole here is {size}, this tool's size. Click the holes to drill."
+    "ui.cam_op_no_hole_for_tool": "No hole here is {size}, this tool's size. Click the holes to drill.",
+    "ui.cam_op_under_wait": "Still looking under the holes. Press Save again in a moment."
   },
   "ar": {
-    "ui.cam_op_no_hole_for_tool": "لا يوجد ثقب بقياس هذه الأداة {size}. انقر على الثقوب المراد ثقبها."
+    "ui.cam_op_no_hole_for_tool": "لا يوجد ثقب بقياس هذه الأداة {size}. انقر على الثقوب المراد ثقبها.",
+    "ui.cam_op_under_wait": "ما زال يجري التحقق مما تحت الثقوب. اضغط حفظ مرة أخرى بعد لحظة."
   },
   "de": {
-    "ui.cam_op_no_hole_for_tool": "Keine Bohrung hat {size}, die Größe dieses Werkzeugs. Klicken Sie auf die Bohrungen, die gebohrt werden sollen."
+    "ui.cam_op_no_hole_for_tool": "Keine Bohrung hat {size}, die Größe dieses Werkzeugs. Klicken Sie auf die Bohrungen, die gebohrt werden sollen.",
+    "ui.cam_op_under_wait": "Es wird noch geprüft, was unter den Bohrungen liegt. Gleich noch einmal speichern."
   },
   "he": {
-    "ui.cam_op_no_hole_for_tool": "אין כאן חור בקוטר {size}, הקוטר של הכלי הזה. לחצו על החורים לקידוח."
+    "ui.cam_op_no_hole_for_tool": "אין כאן חור בקוטר {size}, הקוטר של הכלי הזה. לחצו על החורים לקידוח.",
+    "ui.cam_op_under_wait": "עדיין נבדק מה יש מתחת לחורים. יש ללחוץ שוב על שמירה בעוד רגע."
   },
   "ja": {
-    "ui.cam_op_no_hole_for_tool": "この工具の径{size}に合う穴はありません。加工する穴をクリックしてください。"
+    "ui.cam_op_no_hole_for_tool": "この工具の径{size}に合う穴はありません。加工する穴をクリックしてください。",
+    "ui.cam_op_under_wait": "穴の下をまだ確認中です。少し待ってからもう一度保存してください。"
   },
   "ko": {
-    "ui.cam_op_no_hole_for_tool": "이 공구의 지름 {size}에 맞는 구멍이 없습니다. 뚫을 구멍을 누르세요."
+    "ui.cam_op_no_hole_for_tool": "이 공구의 지름 {size}에 맞는 구멍이 없습니다. 뚫을 구멍을 누르세요.",
+    "ui.cam_op_under_wait": "구멍 아래를 아직 확인 중입니다. 잠시 후 다시 저장하세요."
   },
   "vi": {
-    "ui.cam_op_no_hole_for_tool": "Không có lỗ nào cỡ {size} như dao này. Hãy nhấp vào các lỗ cần khoan."
+    "ui.cam_op_no_hole_for_tool": "Không có lỗ nào cỡ {size} như dao này. Hãy nhấp vào các lỗ cần khoan.",
+    "ui.cam_op_under_wait": "Vẫn đang kiểm tra bên dưới các lỗ. Hãy bấm Lưu lại sau giây lát."
   },
   "zh": {
-    "ui.cam_op_no_hole_for_tool": "没有与此刀具直径 {size} 相同的孔。请点击要钻的孔。"
+    "ui.cam_op_no_hole_for_tool": "没有与此刀具直径 {size} 相同的孔。请点击要钻的孔。",
+    "ui.cam_op_under_wait": "仍在检查孔的下方。请稍后再次保存。"
   }
 }

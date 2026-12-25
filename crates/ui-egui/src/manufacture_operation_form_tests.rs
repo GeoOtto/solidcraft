@@ -1223,6 +1223,32 @@ fn a_face_sets_the_tool_orientation_and_picks_follow_its_plane() {
     assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_plane_picks_cleared")));
 }
 
+/// The casting's bores, 2026-12-25: picking the face a bore is square to dropped the bore already
+/// picked, and said nothing. A hole along the new axis stays; one across it goes, and that is said.
+#[test]
+fn picking_the_tool_orientation_keeps_the_holes_along_it() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let hole = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).unwrap().0;
+    let right = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.x > 0.99)).unwrap().0;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Bore);
+    let click = |app: &mut SolveApp, form: &mut OperationForm, on: &Sel| {
+        app.session.selection = vec![on.clone()];
+        live_pick(app, form, false);
+    };
+    click(&mut app, &mut form, &hole);
+    let picked = form.geometry.clone();
+    assert_eq!(picked.len(), 1, "{:?}", form.note);
+    for (face, left, note) in [(top(&app), picked, None), (right, Vec::new(), Some(tr!("ui.cam_op_plane_picks_cleared")))] {
+        turn_to(&app, &mut form, 1, None);
+        form.pick_into = PickInto::PlaneFace;
+        click(&mut app, &mut form, &face);
+        assert_eq!(form.pick_into, PickInto::Geometry);
+        assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
+        assert_eq!((form.geometry.clone(), form.note.as_deref()), (left, note));
+    }
+}
+
 #[test]
 fn switching_the_type_keeps_the_tool_heights_and_edges_that_still_apply() {
     let (mut app, setup) = job();
@@ -1493,7 +1519,14 @@ fn a_click_in_the_view_picks_straight_into_the_form() {
     assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
     assert_eq!(form.pick_into, PickInto::Geometry);
     assert!(app.session.selection.is_empty());
-    // The form says the next click goes to what to cut (George, 2026-12-10).
+    // The edge picked before is no edge to cut from this side, and the form says it is gone.
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_plane_picks_cleared").as_ref()));
+    // With nothing to lose, it says the next click goes to what to cut (George, 2026-12-10).
+    assert!(form.geometry.is_empty());
+    (form.work_plane, form.note, form.pick_into) = (None, None, PickInto::PlaneFace);
+    run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [40.0, 15.0, 10.0]}]}));
+    live_pick(&mut app, &mut form, false);
+    assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
     assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_plane_now_geometry").as_ref()));
 }
 
@@ -5248,6 +5281,7 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
         form.tool = "dr8".into();
         holes_for_tool(app, &mut form);
         assert_eq!(form.geometry.len(), 1, "{:?}", form.note);
+        refresh_under(app, None, &mut form);
         my_defaults::tip_by_holes(&app.session.doc, &mut form);
         form
     };
@@ -5258,7 +5292,7 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
             run(&mut app, "solid.chamfer", json!({"edges": [[24, 15, 0]], "distance": 3.0, "body": "Part"}));
         }
         let mut form = form_of(&mut app, &setup);
-        assert!(form.tip_through, "countersunk {countersunk}: open {:?}", form.open_under);
+        assert!(form.tip_through, "countersunk {countersunk}: open {:?}", form.open_under.read);
         form.hole_chamfer = true;
         my_defaults::tip_by_holes(&app.session.doc, &mut form);
         assert!(!form.tip_through, "a hole chamfer's depth is its own");
@@ -5267,7 +5301,7 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
     let (mut app, setup) = job();
     run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 5, "base": [20, 15, 0], "operation": "join", "targets": ["Part"]}));
     let form = form_of(&mut app, &setup);
-    assert!(!form.tip_through, "open {:?}", form.open_under);
+    assert!(!form.tip_through, "open {:?}", form.open_under.read);
 }
 
 /// The look-alike's walk, 2026-12-25: a contour picked by a slot's floor edge started on Outside, in
@@ -5306,6 +5340,47 @@ fn a_new_contour_starts_on_the_air_side_of_its_wall() {
     (form.side, form.side_set) = (0, true);
     pick(&mut app, &mut form, &|q| pocket(q, 10.0));
     assert_eq!(form.side, 0, "the person's own side stays");
+    // Through Open chain on and off too, with another loop picked after it.
+    for open in [true, false] {
+        set_open_chain(&mut form, open);
+        form.open_chain_set = true;
+    }
+    form.clear_picks();
+    pick(&mut app, &mut form, &|q| pocket(q, 20.0));
+    assert_eq!(form.side, 0, "still theirs");
+}
+
+/// The same part's slot, 2026-12-25: from straight above the edge under the mouse is the wall's top
+/// one, and the contour then "cuts no depth". It goes down to the wall's foot, never through a floor.
+#[test]
+fn a_contour_picked_by_the_top_edge_goes_down_to_its_walls_foot() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.box", json!({"length": 6, "width": 8, "height": 10, "corner": [30, 5, 10], "operation": "cut", "targets": ["Part"]}));
+    // Half the pocket goes 4 mm deeper.
+    run(&mut app, "solid.box", json!({"length": 6, "width": 4, "height": 4, "corner": [30, 5, 6], "operation": "cut", "targets": ["Part"]}));
+    let p = program(&mut app);
+    let pocket = |q: &Vec3, z: f64| q.x > 29.9 && q.x < 36.1 && q.y > 4.9 && q.y < 13.1 && (q.z - z).abs() < 1e-6;
+    let cases: [(&str, &dyn Fn(&Vec3) -> bool, &str); 3] = [
+        ("the pocket's top: its higher floor", &|q| pocket(q, 20.0), "10 mm"),
+        ("the pocket's higher floor: as picked", &|q| pocket(q, 10.0) && q.y > 12.9, "10 mm"),
+        ("the part's top", &|q| q.x < 1e-6 && (q.z - 20.0).abs() < 1e-6, "0 mm"),
+    ];
+    for (what, on, bottom) in cases {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+        click_edge(&mut app, on);
+        live_pick(&mut app, &mut form, false);
+        measure(&mut app, &mut form);
+        assert_eq!(form.bottom, bottom, "{what}: {:?} {:?}", form.geometry, form.walls_foot);
+        assert_eq!(form.no_depth(&app.session.doc), None, "{what}");
+    }
+    // One wall alone that ends on both floors: the higher.
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Contour);
+    set_open_chain(&mut form, true);
+    form.open_chain_set = true;
+    click_edge(&mut app, |q| (q.x - 30.0).abs() < 1e-6 && (q.z - 20.0).abs() < 1e-6);
+    live_pick(&mut app, &mut form, false);
+    measure(&mut app, &mut form);
+    assert_eq!((form.geometry.len(), form.bottom.as_str()), (1, "10 mm"));
 }
 
 /// The look-alike's walk, 2026-12-25: from straight above, all there is of a bore to click is its
@@ -5393,6 +5468,29 @@ fn a_click_with_open_chain_ticked_takes_one_wall_not_the_loop() {
     }
 }
 
+/// Neither form's Coolant list had air through the tool: a toolpath saved with it read Off, and
+/// saving the form turned it off.
+#[test]
+fn air_through_the_tool_is_a_coolant_choice_in_both_forms() {
+    let (mut app, setup) = job();
+    let mut blown = end_mill();
+    (blown["id"], blown["number"], blown["coolant"]) = (json!("blown"), json!(6), json!("air_through_tool"));
+    run(&mut app, "cam.tools.add", json!({"tools": [blown]}));
+    let p = program(&mut app);
+    let tool = p["tools"].as_array().unwrap().iter().find(|t| t["id"] == "blown").unwrap();
+    let (_, params) = crate::manufacture_tools::ToolForm::edit(&app.session.doc, tool).command(&app.session.doc, &p).unwrap();
+    assert_eq!(params["tools"][0]["coolant"], "air_through_tool");
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.coolant = 5;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    assert_eq!(params["coolant"], "air_through_tool");
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    let saved = &p["setups"][0]["operations"][0];
+    let back = OperationForm::edit(&app.session.doc, &p, saved["id"].as_str().unwrap()).unwrap();
+    assert_eq!((saved["coolant"].as_str(), back.coolant), (Some("air_through_tool"), 5));
+}
+
 /// The same day: Bore's Diameter from and to both read the tool's own size, so Add holes found none.
 #[test]
 fn a_bores_size_range_starts_at_every_hole_its_tool_goes_in() {
@@ -5405,6 +5503,10 @@ fn a_bores_size_range_starts_at_every_hole_its_tool_goes_in() {
         let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
         form.tool = "em5".into();
         read_widest_hole(&mut app, &mut form);
+        if let Some((_, widest)) = form.widest_hole {
+            let every = all_holes(&mut app, &form);
+            assert_eq!(widest, every.iter().map(|(_, d)| *d).fold(0.0, f64::max), "{every:?}");
+        }
         form.follow_values(&app.session.doc, false);
         assert_eq!((form.hole_from.as_str(), form.hole_to.as_str()), ("5 mm", to), "{choice:?}");
     }
