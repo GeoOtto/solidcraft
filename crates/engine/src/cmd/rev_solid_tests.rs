@@ -323,6 +323,7 @@ fn line(c: &Change) -> String {
             Kind::Boss(d) => format!("boss {}", n(d)),
             Kind::Slot(w, l) => format!("slot {} x {}", n(w), n(l)),
             Kind::Pocket(w, l) => format!("pocket {} x {}", n(w), n(l)),
+            Kind::Pad(w, l) => format!("pad {} x {}", n(w), n(l)),
             Kind::Round(r) => format!("round {}", n(r)),
             k => format!("{k:?}").to_lowercase(),
         })
@@ -950,19 +951,81 @@ fn a_keyway_that_stops_partway_is_told() {
     assert!(matches!(l.as_slice(), [l] if l.contains("0.1000") && !l.contains("depth") && !l.contains("shape")), "{l:?}");
 }
 
-/// A boss or a pad that moved further than it is wide has moved, its top with it.
+/// A blind bore made deeper with its keyway: the keyway's own end is named.
 #[test]
-fn a_pad_that_moved_past_its_own_width_is_moved() {
-    let on = |step: (&'static str, Value)| made(&[boxed(6.0 * IN, 4.0 * IN, IN), hole(5.5 * IN, 3.5 * IN, 0.1 * IN), step]);
-    let boss = |x: f64| on(round(0.25 * IN, 1.5 * IN, [x * IN, 2.0 * IN, 0.0], "join"));
-    let pad = |x: f64| {
-        on((
-            "solid.box",
-            json!({"length": 0.75 * IN, "width": 0.5 * IN, "height": 1.5 * IN, "corner": [x * IN, IN, 0.0], "operation": "join", "targets": ["Part"]}),
-        ))
+fn a_keyway_that_went_deeper_with_its_bore_is_told() {
+    let keyed = |deep: f64, key: f64| {
+        with_cuts(&[drilled(2.0, 2.0, 1.0, deep), cut_box([0.25 * IN, 0.6 * IN, 3.0 * IN], [1.875 * IN, 2.0 * IN, (1.0 - key) * IN])])
     };
-    for (a, b) in [(boss(2.0), boss(3.0)), (pad(1.0), pad(2.5))] {
-        let l = lines(&a, &b);
-        assert!(!l.is_empty() && !l.iter().any(|l| l.contains("gone") || l.contains("new")), "{l:?}");
-    }
+    let l = lines(&keyed(0.7, 0.4), &keyed(0.8, 0.5));
+    assert_eq!(l, ["hole 1.0000 > hole 1.0000: out -0.1000, depth"]);
+    let l = lines(&keyed(0.7, 0.4), &keyed(0.8, 0.4));
+    assert_eq!(l, ["hole 1.0000 > hole 1.0000: out -0.1000"]);
+}
+
+/// A boss or a pad that moved has moved, its top with it, also further than it is wide.
+#[test]
+fn a_boss_or_a_pad_is_told_in_one_row() {
+    let on = |more: &[(&'static str, Value)]| {
+        let mut steps = vec![boxed(6.0 * IN, 4.0 * IN, IN), hole(5.5 * IN, 3.5 * IN, 0.1 * IN)];
+        steps.extend(more.iter().cloned());
+        made(&steps)
+    };
+    let boss = |x: f64| on(&[round(0.25 * IN, 1.5 * IN, [x * IN, 2.0 * IN, 0.0], "join")]);
+    let block = |x: f64, y: f64, l: f64, high: f64| {
+        (
+            "solid.box",
+            json!({"length": l * IN, "width": 0.5 * IN, "height": (1.0 + high) * IN, "corner": [x * IN, y * IN, 0.0], "operation": "join", "targets": ["Part"]}),
+        )
+    };
+    let one = |a: &Body, b: &Body, said: &str| {
+        let l = lines(a, b);
+        assert!(matches!(l.as_slice(), [l] if l == said), "{said}: {l:?}");
+    };
+    one(&boss(2.0), &boss(3.0), "boss 0.5000 > boss 0.5000: moved 1.0000 0.0000 0.0000");
+    one(&boss(2.0), &boss(2.05), "boss 0.5000 > boss 0.5000: moved 0.0500 0.0000 0.0000");
+    let pad = |x: f64, l: f64, high: f64| on(&[block(x, 1.0, l, high), block(1.0, 2.5, 1.0, 0.5)]);
+    let a = pad(1.0, 0.75, 0.5);
+    one(&a, &pad(2.5, 0.75, 0.5), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 1.5000 0.0000 0.0000");
+    one(&a, &pad(1.05, 0.75, 0.5), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 0.0500 0.0000 0.0000");
+    one(&a, &pad(1.0, 0.75, 0.55), "flat > flat: out 0.0500");
+    let l = lines(&a, &pad(2.0, 0.75, 0.5005));
+    assert_eq!(l, ["flat > flat: moved 1.0000 0.0000 0.0005", "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 1.0000 0.0000 0.0000"]);
+    one(&a, &pad(1.0, 0.8, 0.5), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.8000: reshaped");
+    let l = lines(&a, &pad(1.05, 0.8, 0.55));
+    assert_eq!(l, ["flat > flat: out 0.0500", "pad 0.5000 x 0.7500 > pad 0.5000 x 0.8000: moved 0.0750 0.0000 0.0000, sides"]);
+    // The face it stands on lower as well.
+    let l = lines(
+        &a,
+        &made(&[boxed(6.0 * IN, 4.0 * IN, 0.95 * IN), hole(5.5 * IN, 3.5 * IN, 0.1 * IN), block(1.05, 1.0, 0.75, 0.5), block(1.0, 2.5, 1.0, 0.5)]),
+    );
+    assert_eq!(l, ["flat > flat: out -0.0500", "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 0.0500 0.0000 0.0000"]);
+    let both = on(&[block(1.05, 1.0, 0.75, 0.5), block(1.1, 2.5, 1.0, 0.5)]);
+    assert_eq!(
+        lines(&a, &both),
+        [
+            "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 0.0500 0.0000 0.0000",
+            "pad 0.5000 x 1.0000 > pad 0.5000 x 1.0000: moved 0.1000 0.0000 0.0000"
+        ]
+    );
+    // With a round at its foot.
+    let foot = |x: f64, r: f64| {
+        let mut steps = vec![boxed(6.0 * IN, 4.0 * IN, IN), hole(5.5 * IN, 3.5 * IN, 0.1 * IN), block(x, 1.0, 0.75, 0.5)];
+        steps.push(("solid.fillet", json!({"edges": [[(x + 0.375) * IN, IN, IN], [(x + 0.375) * IN, 1.5 * IN, IN], [x * IN, 1.25 * IN, IN], [(x + 0.75) * IN, 1.25 * IN, IN]], "radius": r * IN})));
+        made(&steps)
+    };
+    let f = foot(1.0, 0.0625);
+    one(&f, &foot(1.5, 0.0625), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 0.5000 0.0000 0.0000");
+    one(&f, &foot(1.0, 0.09375), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: reshaped");
+    one(&f, &foot(1.05, 0.09375), "pad 0.5000 x 0.7500 > pad 0.5000 x 0.7500: moved 0.0500 0.0000 0.0000, shape");
+}
+
+/// A hollow that got longer keeps its word on both sides.
+#[test]
+fn a_hollow_that_grew_keeps_its_word() {
+    let cut = |l: f64, deep: f64| with_cuts(&[cut_box([l * IN, 0.5 * IN, 3.0 * IN], [IN, IN, (1.0 - deep) * IN])]);
+    let l = lines(&cut(1.0, 0.25), &cut(1.25, 0.375));
+    assert_eq!(l, ["slot 0.5000 x 1.0000 > slot 0.5000 x 1.2500: reshaped, deeper 0.1250"]);
+    let l = lines(&cut(0.75, 0.25), &cut(1.25, 0.25));
+    assert_eq!(l, ["pocket 0.5000 x 0.7500 > pocket 0.5000 x 1.2500: reshaped"]);
 }

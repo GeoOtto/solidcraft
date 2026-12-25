@@ -150,6 +150,7 @@ fn part(p: &Part) -> RevPart {
         Kind::Boss(diameter) => RevKind::Boss { diameter },
         Kind::Slot(width, length) => RevKind::Slot { width, length },
         Kind::Pocket(width, length) => RevKind::Pocket { width, length },
+        Kind::Pad(width, length) => RevKind::Pad { width, length },
         Kind::Round(radius) => RevKind::Round { radius },
         Kind::Cone => RevKind::Cone,
         Kind::Flat => RevKind::Flat,
