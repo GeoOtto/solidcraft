@@ -573,6 +573,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::DeeperThanFlutes { cut, flutes } => {
             tr!("ui.cam.finding.deeper_than_flutes", cut = &length(*cut), flutes = &length(*flutes)).to_string()
         }
+        FindingKind::StraightIntoStock { depth } => tr!("ui.cam.finding.straight_into_stock", depth = &length(*depth)).to_string(),
         FindingKind::PartNotKept { why, .. } => tr!("ui.cam.finding.part_not_kept", why = why).to_string(),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => {
             tr!("ui.cam.finding.chamfer_width_unconfirmed", width = &length(*width), modelled = &length(*modelled)).to_string()
@@ -605,6 +606,7 @@ pub(crate) fn finding_text_with(kind: &FindingKind, length: &dyn Fn(f64) -> Stri
         FindingKind::ImportGap { text } => tr!("ui.cam.finding.import_gap", text = text).to_string(),
         FindingKind::ImportNotCompared => tr!("ui.cam.finding.import_not_compared").to_string(),
         FindingKind::ImportOriginalActive { original } => tr!("ui.cam.finding.import_original_active", original = original).to_string(),
+        FindingKind::DeepFirstCut { over, depth } => tr!("ui.cam.finding.deep_first_cut", depth = &length(*depth), over = &length(*over)).to_string(),
         FindingKind::ImportCutsDeeper { by, cell, at_least: false } => {
             tr!("ui.cam.finding.import_cuts_deeper", by = &length(*by), cell = &length(*cell)).to_string()
         }

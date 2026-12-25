@@ -1259,8 +1259,8 @@ mod tests {
         }
     }
 
-    /// Sides a hair apart, a shared corner, regions that touch at one place and a loop the wrong
-    /// way round are left to the kernel.
+    /// Sides a hair apart, a loop the wrong way round and a plate less a disc that touches its side are
+    /// left to the kernel. A shared corner, and the other joins of that disc, are the kernel's answer.
     #[test]
     fn what_cannot_be_combined_surely_is_none() {
         let plate = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Region2 { outer: rect(x0, y0, x1, y1), holes: vec![] }];
@@ -1273,15 +1273,15 @@ mod tests {
             for (b, name) in [(plate(10.0, 10.0, 20.0, 20.0), "a shared corner"), (touching, "a disc touching a side")] {
                 let got = combine(&a, &b, op);
                 let want = Solidcore.region_boolean(&a, &b, op, BOOLEAN_TOLERANCE).expect("kernel");
-                println!("{name} {op:?}: {:?} for {}", got.as_ref().map(|r| (area(r), r.len())), area(&want));
-                if let Some(got) = got {
-                    assert!((area(&got) - area(&want)).abs() < 1e-6, "{name} {op:?}");
-                    let far = plate(-50.0, -50.0, 50.0, 4.0);
-                    let cut = |of: &[Region2]| {
-                        area(&Solidcore.region_boolean(of, &far, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("an outline the kernel takes"))
-                    };
-                    assert!((cut(&got) - cut(&want)).abs() < 1e-6, "{name} {op:?} cut again");
-                }
+                // Only the plate less the disc is left to the kernel: its outline would touch itself.
+                let quick = !(op == BoolOp::Cut && name == "a disc touching a side");
+                assert_eq!(got.is_some(), quick, "{name} {op:?}");
+                let Some(got) = got else { continue };
+                assert!((area(&got) - area(&want)).abs() < 1e-6, "{name} {op:?}");
+                let far = plate(-50.0, -50.0, 50.0, 4.0);
+                let cut =
+                    |of: &[Region2]| area(&Solidcore.region_boolean(of, &far, BoolOp::Cut, BOOLEAN_TOLERANCE).expect("an outline the kernel takes"));
+                assert!((cut(&got) - cut(&want)).abs() < 1e-6, "{name} {op:?} cut again");
             }
             let wrong = vec![Region2 { outer: rect(2.0, 2.0, 20.0, 8.0).reversed(), holes: vec![] }];
             assert!(combine(&a, &wrong, op).is_none(), "a loop the wrong way round {op:?}");

@@ -654,6 +654,10 @@ pub struct OperationForm {
     /// 3D Adaptive's rest roughing: on for a new operation (the shop rest-roughs almost every
     /// 3D job), kept as the operation has it (no control for it yet).
     pub rest_3d: bool,
+    /// 3D Adaptive: step up between levels by at most `fine_stepdown`, and a level at each flat.
+    pub step_up: bool,
+    pub fine_stepdown: String,
+    pub flats: bool,
     /// Engrave a serial number the control counts (else the text).
     pub serial: bool,
     pub text: String,
@@ -1098,6 +1102,9 @@ impl OperationForm {
             chamfer_cusp: DEFAULT_CHAMFER_CUSP,
             rest: false,
             rest_3d: true,
+            step_up: true,
+            fine_stepdown: len(0.508),
+            flats: true,
             face_ends: None,
             face_ends_tool: 0.0,
             serial: false,
@@ -1485,9 +1492,14 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, rest, fine_stepdown, flats } => {
                 self.optimal_load = len(*optimal_load);
                 self.rest_3d = *rest;
+                self.step_up = fine_stepdown.is_some();
+                if let Some(f) = fine_stepdown {
+                    self.fine_stepdown = len(*f);
+                }
+                self.flats = *flats;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
             Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction } => {
@@ -2390,7 +2402,28 @@ impl OperationForm {
                 let (tolerance, boundary, surfaces) = self.surfaces(doc)?;
                 // Each level is cleared at `passes.stepover` radial width: the load.
                 let passes = Passes { stepover: optimal_load, ..passes()? };
-                Strategy::Adaptive3d { faces: geometry, passes, optimal_load, tolerance, boundary, surfaces, rest: self.rest_3d }
+                let fine_stepdown = if self.step_up {
+                    let f = self
+                        .eval(doc, &self.fine_stepdown, ValueKind::Length)
+                        .map_err(|e| tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_fine_stepdown"), reason = &e.to_string()))?;
+                    if !(f.is_finite() && f > 0.0) {
+                        return Err(tr!("ui.cam_op_bad_value", field = tr!("ui.cam_op_fine_stepdown"), reason = &trim_number(f)).to_string());
+                    }
+                    Some(f)
+                } else {
+                    None
+                };
+                Strategy::Adaptive3d {
+                    faces: geometry,
+                    passes,
+                    optimal_load,
+                    tolerance,
+                    boundary,
+                    surfaces,
+                    rest: self.rest_3d,
+                    fine_stepdown,
+                    flats: self.flats,
+                }
             }
             StrategyChoice::Parallel => {
                 let angle = self
@@ -5689,6 +5722,17 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         StrategyChoice::Contour => {}
         StrategyChoice::Adaptive | StrategyChoice::Adaptive3d => {
             stepover_row(doc, ui, form, hot, tr!("ui.cam_op_optimal_load"), tr!("ui.cam_op_tip_optimal_load"));
+            // Step up stays in sight, beside the stepdown it refines (George, 2026-12-10:
+            // "step up should be above the fold").
+            if form.strategy == StrategyChoice::Adaptive3d {
+                tip(ui, tr!("ui.cam_op_tip_step_up"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_step_up"), &mut form.step_up));
+                if form.step_up {
+                    tip(ui, tr!("ui.cam_op_tip_step_up"), |ui| {
+                        ui_kit::expr_row_positive(ui, tr!("ui.cam_op_fine_stepdown"), &mut form.fine_stepdown)
+                    });
+                }
+                tip(ui, tr!("ui.cam_op_tip_flats"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_flats"), &mut form.flats));
+            }
         }
         StrategyChoice::Parallel | StrategyChoice::SteepShallow => {
             if stepover_row(doc, ui, form, hot, tr!("ui.cam_op_stepover"), tr!("ui.cam_op_tip_stepover")) {
@@ -6322,12 +6366,20 @@ fn draw_probe_depth(ui: &mut egui::Ui, p: &Manufacture, form: &mut OperationForm
         // Never blank: it starts at what a tall wall is given.
         if form.probe_depth.is_empty() {
             let ball = p.tools.iter().find(|t| t.id == form.tool).map_or(0.0, |t| t.diameter);
-            form.probe_depth = length_input::shown(doc, ball + WALL_MARGIN);
+            form.probe_depth = typed_depth_start(doc, ball);
         }
         tip(ui, tr!("ui.cam_op_tip_probe_depth_value"), |ui| {
             ui_kit::expr_row_positive(ui, tr!("ui.cam_op_probe_depth_value"), &mut form.probe_depth)
         });
     }
+}
+
+/// Where a typed depth starts, for a ball `ball` across, mm: what a tall wall is given, in inches
+/// up to the next hundredth, since `0.275591 in` reads as a measured size.
+pub(crate) fn typed_depth_start(doc: &Document, ball: f64) -> String {
+    let deep = ball + WALL_MARGIN;
+    let step = 0.254;
+    length_input::shown(doc, if length_input::unit(doc) == "in" { (deep / step - 1e-6).ceil() * step } else { deep })
 }
 
 /// How far past the surface the probe goes, and its feed.

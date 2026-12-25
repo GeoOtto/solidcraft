@@ -1441,7 +1441,7 @@ mod tests {
         // left out between two others: the tool would feed at full depth across what is between.
         let ring = |x: f64, left: f64| {
             let island = Region2 { outer: Loop2::circle(Vec2::new(x, 0.0), 10.0), holes: Vec::new() };
-            centre_loops(&Solidcore, &[island], Cutter { radius: 5.0, centre_cutting: None }, Side::Outside, left, Stop::NEVER).unwrap()
+            centre_loops(&Solidcore, &[island], Cutter { radius: 5.0, centre_cutting: None, corner: 0.0 }, Side::Outside, left, Stop::NEVER).unwrap()
         };
         let feeds = Feeds {
             spindle_rpm: 8000.0,
@@ -1450,6 +1450,7 @@ mod tests {
             ramp: 500.0,
             link: 1000.0,
             link_gap: 0.0,
+            both_ways: false,
             feed_plane: None,
             coolant: Coolant::Off,
         };

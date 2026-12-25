@@ -774,6 +774,56 @@ fn a_size_in_two_places_says_it_went_on_one_of_them() {
     close(&mut h.app);
 }
 
+/// A print whose 0 is on a bore: the list and the line after the press name it, and the line names a
+/// body the print's sizes are not on (a weldment's other piece) as left where it was. Two rows with
+/// their 0s at different places say so.
+#[test]
+fn the_print_zero_names_the_bore_and_what_stayed_behind() {
+    let shown = |second: &[(&str, f64)]| {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 150, "width": 40, "height": 20, "body_name": "Plate"})).unwrap();
+        h.app
+            .run("solid.box", json!({"length": 150, "width": 10, "height": 60, "corner": [0, 40, 0], "operation": "new", "body_name": "Rib"}))
+            .unwrap();
+        for (x, r) in [(32.0, 3.0), (70.0, 8.0), (81.0, 2.0), (95.0, 3.0)] {
+            h.app.run("solid.cylinder", json!({"radius": r, "height": 20, "base": [x, 13, 0], "axis": [0, 0, 1], "operation": "cut"})).unwrap();
+        }
+        let row = [("38.0", 62.0), (".0", 100.0), ("11.0", 111.0), ("25.0", 125.0)].map(|(t, x)| (t, x, 50.0));
+        let callouts: Vec<Value> = row
+            .into_iter()
+            .chain(second.iter().map(|(t, x)| (*t, *x, 90.0)))
+            .zip(1..)
+            .map(|((text, x, y), n)| {
+                // A printed 0 has no tolerance of its own.
+                let deviations = if text == ".0" { Value::Null } else { json!([0.1, -0.1]) };
+                json!({"number": n, "page": 1, "kind": "dimension", "value": text.parse::<f64>().unwrap(), "places": 1, "deviations": deviations,
+                    "lines": [text], "box_mm": [[x - 2.0, y - 4.0], [x + 2.0, y + 4.0]]})
+            })
+            .collect();
+        let params = json!({"callouts": callouts, "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+            "part": {"number": "2-99996", "revision": "A"}, "print": {"file": "2-99996_Rev_A.pdf"}, "units": "mm"});
+        let plane = h.app.run("print.to_model", params).unwrap()["plane"].as_u64().unwrap();
+        start(&mut h.app, PRINT_ROWS);
+        h.frames(3);
+        (h, plane)
+    };
+    let (mut h, plane) = shown(&[]);
+    let words = said(&h);
+    assert!(words.contains("(the center of the ") && words.contains(" diameter)"), "{words}");
+    let mut card = CARD.with(|c| c.borrow_mut().take()).unwrap();
+    run_ask(&mut h.app, &mut card, Ask::ZeroMove { plane });
+    let status = h.app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    assert!(status.contains("(the center of the ") && status.contains("Left where they were: Rib."), "{status}");
+    CARD.with(|c| *c.borrow_mut() = Some(card));
+    close(&mut h.app);
+
+    let (mut h, _) = shown(&[(".0", 60.0), ("32.0", 92.0), ("70.0", 130.0), ("81.0", 141.0)]);
+    let words = said(&h);
+    assert!(words.contains("Two rows of dimensions give X a different zero"), "{words}");
+    close(&mut h.app);
+}
+
 /// Several model sizes: each shown once, the ones outside the print's limits apart; one left
 /// inside is accepted by the check with its own place in the list.
 #[test]

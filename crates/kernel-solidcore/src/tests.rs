@@ -5785,3 +5785,24 @@ fn exact_tangent_balls_meet_without_reference_meshes() {
     assert!(a.meets(&b).unwrap());
     assert_eq!(a.meets_each(&[b]).unwrap(), vec![true]);
 }
+
+/// A fine mesh made within a stop ends when it is stopped, is not kept, and is whole when asked
+/// for again; [`Body::mesh`] hears no stop.
+#[test]
+fn a_stopped_mesh_is_refused_and_not_kept() {
+    let ball = sphere(Vec3::ZERO, 10.0).unwrap();
+    let fine = MeshTolerance::chord(0.01);
+    let whole = sphere(Vec3::ZERO, 10.0).unwrap().mesh(&fine).unwrap();
+    let stop = crate::Stop::new();
+    assert_eq!(stop.within(|| ball.mesh_stopping(&fine)).unwrap().triangles, whole.triangles);
+    let finer = MeshTolerance::chord(0.002);
+    stop.stop();
+    assert!(matches!(stop.within(|| ball.mesh_stopping(&finer)), Err(KernelError::Stopped(_))));
+    let again = ball.mesh_stopping(&finer).unwrap();
+    assert!(again.triangles.len() > whole.triangles.len() && again.tri_face.len() == again.triangles.len());
+    // The same with the triangles far off their surface named.
+    let finest = MeshTolerance::chord(0.0015);
+    assert!(matches!(stop.within(|| ball.triangles_and_strays(&finest)), Err(KernelError::Stopped(_))));
+    let named = ball.triangles_and_strays(&finest).unwrap().0;
+    assert_eq!(named.triangles, sphere(Vec3::ZERO, 10.0).unwrap().mesh(&finest).unwrap().triangles);
+}

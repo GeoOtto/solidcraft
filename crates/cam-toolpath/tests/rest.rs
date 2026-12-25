@@ -22,6 +22,7 @@ const FEEDS: Feeds = Feeds {
     feed_plane: None,
     link: 0.0,
     link_gap: solidcraft_cam_toolpath::FREE_GAP,
+    both_ways: false,
 };
 const R: f64 = 5.0;
 
@@ -120,7 +121,7 @@ fn rest_clears_only_near_the_material_left_and_all_of_it() {
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let left = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -6.0, high: 0.0 };
     let (moves, findings) =
-        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
+        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None, corner: 0.0 }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
     assert!(findings.iter().all(|f| !matches!(f.kind, solidcraft_cam_model::FindingKind::NoEntry { .. })), "{findings:?}");
     let centres = offset_regions(&K, &floor, -(R - 1e-6)).unwrap();
     let reach = offset_regions(&K, &offset_regions(&K, &floor, -R).unwrap(), R).unwrap();
@@ -146,7 +147,7 @@ fn rest_clears_only_near_the_material_left_and_all_of_it() {
 fn rest_with_nothing_left_makes_no_moves() {
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let (moves, findings) =
-        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &Nothing, Stop::NEVER)
+        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None, corner: 0.0 }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &Nothing, Stop::NEVER)
             .unwrap();
     assert!(moves.is_empty() && findings.is_empty());
 }
@@ -158,7 +159,7 @@ fn a_ledge_left_between_two_levels_is_cleared_at_the_lower_one() {
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let ledge = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -4.5, high: -3.5 };
     let (moves, _) =
-        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &ledge, Stop::NEVER)
+        adaptive_rest(&K, &floor, Cutter { radius: R, centre_cutting: None, corner: 0.0 }, &passes(), 1.0, &FEEDS, FrontStyle::Sharp, &ledge, Stop::NEVER)
             .unwrap();
     assert!(cut_points_at(&moves, -3.0).is_empty());
     assert!(cut_points_at(&moves, -6.0).len() > 50);
@@ -176,7 +177,7 @@ fn corners_left_by_a_bigger_tool_are_cut_near_the_corners_only() {
     let left = Block { shape: corners.clone(), low: -6.0, high: 0.0 };
     let r = 2.0;
     let (moves, _) =
-        adaptive_rest(&K, &floor, Cutter { radius: r, centre_cutting: None }, &passes(), 0.5, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
+        adaptive_rest(&K, &floor, Cutter { radius: r, centre_cutting: None, corner: 0.0 }, &passes(), 0.5, &FEEDS, FrontStyle::Sharp, &left, Stop::NEVER).unwrap();
     let near = offset_regions(&K, &corners, r + 0.02).unwrap();
     let centres = offset_regions(&K, &floor, -(r - 1e-6)).unwrap();
     for z in [-3.0, -6.0] {
@@ -196,7 +197,7 @@ fn pocket_rest_clears_only_near_the_material_left_and_all_of_it() {
     // The adaptive case above, by pocket rings (stepover 4 within the r 5: the rings cover).
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
     let left = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -6.0, high: 0.0 };
-    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), &FEEDS, &left, Stop::NEVER).unwrap();
+    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None, corner: 0.0 }, &passes(), &FEEDS, &left, Stop::NEVER).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     let centres = offset_regions(&K, &floor, -(R - 1e-6)).unwrap();
     let reach = offset_regions(&K, &offset_regions(&K, &floor, -R).unwrap(), R).unwrap();
@@ -232,10 +233,10 @@ fn pocket_rest_clears_only_near_the_material_left_and_all_of_it() {
 #[test]
 fn pocket_rest_with_nothing_left_makes_no_moves_and_a_ledge_is_cut_at_the_lower_level() {
     let floor = [rect(0.0, 0.0, 60.0, 40.0)];
-    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), &FEEDS, &Nothing, Stop::NEVER).unwrap();
+    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None, corner: 0.0 }, &passes(), &FEEDS, &Nothing, Stop::NEVER).unwrap();
     assert!(moves.is_empty() && findings.is_empty());
     let ledge = Block { shape: vec![rect(30.0, 0.0, 60.0, 40.0)], low: -4.5, high: -3.5 };
-    let (moves, _) = pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None }, &passes(), &FEEDS, &ledge, Stop::NEVER).unwrap();
+    let (moves, _) = pocket_rest(&K, &floor, Cutter { radius: R, centre_cutting: None, corner: 0.0 }, &passes(), &FEEDS, &ledge, Stop::NEVER).unwrap();
     assert!(cut_points_at(&moves, -3.0).is_empty());
     assert!(cut_points_at(&moves, -6.0).len() > 50);
 }
@@ -252,7 +253,7 @@ fn pocket_rest_cuts_every_corner_a_bigger_tool_left_and_nothing_else() {
     let r = 2.0;
     let mut p = passes();
     p.stepover = 1.5;
-    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: r, centre_cutting: None }, &p, &FEEDS, &left, Stop::NEVER).unwrap();
+    let (moves, findings) = pocket_rest(&K, &floor, Cutter { radius: r, centre_cutting: None, corner: 0.0 }, &p, &FEEDS, &left, Stop::NEVER).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     let near = offset_regions(&K, &corners, r + 0.02).unwrap();
     let centres = offset_regions(&K, &floor, -(r - 1e-6)).unwrap();
@@ -354,7 +355,7 @@ fn arc_end_contour(remaining: Option<&dyn Remaining>, stepovers: u32, finish_pas
     let (moves, found) = solidcraft_cam_toolpath::contour::contour_passes_around(
         &K,
         &[arc_end()],
-        Cutter { radius: 6.35, centre_cutting: Some(true) },
+        Cutter { radius: 6.35, centre_cutting: Some(true), corner: 0.0 },
         solidcraft_cam_model::Side::Outside,
         &p,
         stepovers,

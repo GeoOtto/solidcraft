@@ -188,6 +188,10 @@ pub enum FindingKind {
     /// `flutes` (mm) of flute: the shank meets the material above them. It is cut as typed. `at`
     /// is where the operation starts cutting (George, 2026-12-23).
     DeeperThanFlutes { cut: f64, flutes: f64 },
+    /// A roughing's tool comes straight down into stock nothing has cut, `depth` (mm) of it, though
+    /// it was to ramp in: the worst such place of the operation. It is cut all the same, so it is
+    /// red.
+    StraightIntoStock { depth: f64 },
     /// The operation was cut without keeping off the part body `body`: its shape could not be
     /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
     /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
@@ -306,6 +310,9 @@ pub enum FindingKind {
     /// (Verify Vera on #330), so what runs before it measures or cuts the part unturned. `at` is
     /// the toolpath's first point. Shown red; it still posts (George, 2026-12-08).
     AngleProbeNotFirst { before: String },
+    /// Stock no operation before has cut (`over` mm of it) stands over this one's top, so its first
+    /// pass takes that and its own depth in one bite, `depth` mm. Shown red; it still posts.
+    DeepFirstCut { over: f64, depth: f64 },
     /// A kind this build does not know, read from a newer file: kept, with its point, so that
     /// it is shown rather than the whole toolpath failing to read.
     #[serde(other)]
@@ -362,10 +369,12 @@ impl FindingKind {
             | Self::LeftUncut { .. }
             | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
+            | Self::DeepFirstCut { .. }
             | Self::UnroughedStock { .. }
             | Self::DrillsIntoFixture { .. }
             | Self::HoleNotOpen { .. }
             | Self::DeeperThanFlutes { .. }
+            | Self::StraightIntoStock { .. }
             | Self::PartNotKept { .. }
             | Self::PartBlocked { .. }
             | Self::Other => true,

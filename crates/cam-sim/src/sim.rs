@@ -399,6 +399,7 @@ pub(crate) fn simulate_asked(
         // with a skin): where an eroded part met it, this run's own cut took that material away.
         let began = check.as_ref().map(|_| strip.copy());
         let mut removed = 0.0;
+        let mut stretches: Vec<(usize, usize)> = Vec::new();
         let mut found: BTreeMap<(usize, bool, usize), Hit> = BTreeMap::new();
         let mut own_cuts =
             cut_from.map(|(origin, at_start)| OwnCuts { spans, reach_y: &reach_y, shrunk: shrunk.as_ref(), band, origin, at_start, beside: None });
@@ -437,40 +438,56 @@ pub(crate) fn simulate_asked(
                 }
                 continue;
             }
-            for i in 0..=n {
-                if i == 0 && !span.rapid {
+            let first = usize::from(!span.rapid);
+            let upright = span.fixed_axis() && span.axis_from.x == 0.0 && span.axis_from.y == 0.0 && span.axis_from.z > 0.0;
+            let at = |i: usize| span.at(i as f64 / n as f64);
+            for (p, part) in PARTS.into_iter().enumerate() {
+                if !span.rapid && part == ToolPart::Flutes {
                     continue;
                 }
-                let pose = span.at(i as f64 / n as f64);
-                for (p, part) in PARTS.into_iter().enumerate() {
-                    if !span.rapid && part == ToolPart::Flutes {
+                // The poses still to look at, the next ones last: a stretch of them is passed
+                // over whole where nothing stands under the tool all along it, else it is halved.
+                stretches.clear();
+                if first <= n {
+                    stretches.push((first, n));
+                }
+                while let Some((from, to)) = stretches.pop() {
+                    if upright && to - from >= STRETCH {
+                        if !strip.clear_along(&cutter, at(from).tip, at(to).tip, |q| q == part) {
+                            let mid = from + (to - from) / 2;
+                            stretches.push((mid + 1, to));
+                            stretches.push((from, mid));
+                        }
                         continue;
                     }
-                    let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
-                    if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock) {
-                        let within = inner.is_some() && inner_clear;
-                        // Asked only where it can count: a narrow part on a feed move, within.
-                        let own = within
-                            && !span.rapid
-                            && narrow.get(p).copied().unwrap_or(false)
-                            && match (inner, began.as_ref()) {
-                                (Some(c), Some(b)) => b.overlap(c, pose.tip, pose.axis, |q| q == part).is_some(),
-                                _ => false,
+                    for i in from..=to {
+                        let pose = at(i);
+                        let inner = check.as_ref().filter(|_| part != ToolPart::Holder);
+                        if let Some((depth, inner_clear)) = strip.overlap(&cutter, pose.tip, pose.axis, |q| q == part, inner, first_stock) {
+                            let within = inner.is_some() && inner_clear;
+                            // Asked only where it can count: a narrow part on a feed move, within.
+                            let own = within
+                                && !span.rapid
+                                && narrow.get(p).copied().unwrap_or(false)
+                                && match (inner, began.as_ref()) {
+                                    (Some(c), Some(b)) => b.overlap(c, pose.tip, pose.axis, |q| q == part).is_some(),
+                                    _ => false,
+                                };
+                            // Asked only where it can count: within, with the setup's first stock known.
+                            let skin = match own_cuts.as_mut() {
+                                Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
+                                _ => Skin::default(),
                             };
-                        // Asked only where it can count: within, with the setup's first stock known.
-                        let skin = match own_cuts.as_mut() {
-                            Some(o) if within => o.in_skin(strip, k, &cutter, pose.tip, pose.axis, |q| q == part),
-                            _ => Skin::default(),
-                        };
-                        found
-                            .entry((span.move_index, span.rapid, p))
-                            .and_modify(|h| {
-                                h.depth = h.depth.max(depth);
-                                h.within &= within;
-                                h.own |= own;
-                                h.skin.and(skin);
-                            })
-                            .or_insert(Hit { first: (k, i), depth, within, own, skin });
+                            found
+                                .entry((span.move_index, span.rapid, p))
+                                .and_modify(|h| {
+                                    h.depth = h.depth.max(depth);
+                                    h.within &= within;
+                                    h.own |= own;
+                                    h.skin.and(skin);
+                                })
+                                .or_insert(Hit { first: (k, i), depth, within, own, skin });
+                        }
                     }
                 }
             }
@@ -604,6 +621,9 @@ impl OwnCuts<'_> {
         strip.in_cut_skin(cutter, tip, axis, part, self.band, origin, self.at_start, rows)
     }
 }
+
+/// A stretch of fewer poses than this is looked at pose by pose.
+const STRETCH: usize = 4;
 
 /// How far a retract may move across, mm, and still be straight up.
 const RETRACT_ACROSS: f64 = 1e-6;
@@ -1586,6 +1606,58 @@ impl PartPlan {
         Some(true)
     }
 
+    /// Whether `obstacle` misses the tool's `part_kind` at `frame` shrunk by the tolerance's
+    /// share `inward` from the side and `up` along the axis, `up² + inward² = 1` (each pair of
+    /// [`WHOLE_POSE_SHRINKS`] in turn), so that no point of the tool's surface is deeper than
+    /// the tolerance in the solid: the part's heights in bands, each a cylinder as wide as the
+    /// widest piece within `up` of the band, less `inward`. A surface point `q` deeper than the
+    /// tolerance has the ball of that radius about it in the solid, and that ball holds `q`
+    /// moved `inward` toward the axis and `up` toward the middle of the part's heights (the
+    /// tolerance away), which is in the shrunk band that takes the widest piece near `q`, even
+    /// at a sharp corner of a shank or holder (Verify Vera on #547: shrunk by the whole
+    /// tolerance both ways, a corner touching up to √2 times it deep went unseen). A band not
+    /// missed is halved up to [`WHOLE_POSE_BANDS`] times. False when the solid cannot say, or
+    /// the part is too slim or short for the argument (a point near the axis).
+    fn part_misses_shrunk(&self, obstacle: &dyn Obstacle, frame: &Frame, part_kind: ToolPart, cells: &mut u64) -> bool {
+        let pieces: Vec<(f64, f64, f64)> = self
+            .cutter
+            .pieces()
+            .iter()
+            .filter(|(k, _)| *k == part_kind)
+            .map(|(_, p)| {
+                let (h0, h1) = p.h_range();
+                (h0, h1, p.max_radius())
+            })
+            .collect();
+        let (Some(lo), Some(hi)) = (pieces.iter().map(|p| p.0).reduce(f64::min), pieces.iter().map(|p| p.1).reduce(f64::max)) else {
+            return false;
+        };
+        WHOLE_POSE_SHRINKS.iter().any(|&(up, inward)| {
+            let (up, inward) = (up * self.tol, inward * self.tol);
+            let widest = |a: f64, b: f64| pieces.iter().filter(|p| p.0 <= b + up && p.1 >= a - up).map(|p| p.2).fold(0.0, f64::max) - inward;
+            let mut bands = vec![(lo + up, hi - up, 0u32)];
+            while let Some((a, b, depth)) = bands.pop() {
+                let r = widest(a, b);
+                // A point within `inward` of the axis moved toward it may cross it: only a
+                // band at least that wide after the shrink holds it.
+                if b <= a || r < inward {
+                    return false;
+                }
+                *cells += 1;
+                match obstacle.misses_cylinder(frame.tip, frame.axis, a, b, r) {
+                    Some(Ok(true)) => {}
+                    Some(Ok(false)) if depth < WHOLE_POSE_BANDS => {
+                        let m = (a + b) / 2.0;
+                        bands.push((a, m, depth + 1));
+                        bands.push((m, b, depth + 1));
+                    }
+                    _ => return false,
+                }
+            }
+            true
+        })
+    }
+
     /// The spans cut into runs of about `poses` poses each, in order (a span is never split).
     fn pieces(&self, poses: usize) -> Vec<std::ops::Range<usize>> {
         let mut out = Vec::new();
@@ -1657,7 +1729,13 @@ impl PartPlan {
                         // from a few points on the axis (along a wall at the stock to leave) needs
                         // no search of the tool's surface.
                         let whole = near && grow && limit <= tol && self.cleared_whole(obstacle, &frame, r, a, &mut found.cells);
-                        let d = if whole {
+                        // The shank, the holder and a rapid's flutes are not grown, and here only
+                        // whether they reach past the tolerance into the part is asked: none of
+                        // them does where the part misses them shrunk by the tolerance (102936
+                        // read from STEP: the shank along deep walls fell to the facets' slack band
+                        // at every pose and took minutes per operation).
+                        let apart = near && !grow && limit <= tol && self.part_misses_shrunk(obstacle, &frame, *part_kind, &mut found.cells);
+                        let d = if whole || apart {
                             -tol
                         } else if near {
                             match least_distance(obstacle, surf, &frame, r, a, resolution, tol, limit, &mut found.cells, cancel) {

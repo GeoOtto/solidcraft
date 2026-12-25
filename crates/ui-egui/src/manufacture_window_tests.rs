@@ -1175,6 +1175,8 @@ fn every_kind_of_operation_has_its_own_icon_in_the_tree() {
         "trace",
         "adaptive3d",
         "parallel3d",
+        "flow3d",
+        "blend3d",
         "scallop3d",
         "pencil3d",
         "contour3d",

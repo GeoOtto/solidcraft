@@ -734,6 +734,11 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 FindingKind::ImportOriginalActive { original } => {
                     format!("{op} and its original imported toolpath {original} are both on, so both would cut")
                 }
+                FindingKind::DeepFirstCut { over, depth } => format!(
+                    "{op}'s first pass cuts {} deep: {} of stock still stands over its top. Face the stock off first, or raise the top",
+                    length_in(*depth, units),
+                    length_in(*over, units)
+                ),
                 FindingKind::ImportCutsDeeper { by, at_least, .. } => {
                     format!(
                         "{op} cuts {} {} deeper or wider than its original imported toolpath",
@@ -775,6 +780,9 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                     length_in(*cut, units),
                     length_in(*flutes, units)
                 ),
+                FindingKind::StraightIntoStock { depth } => {
+                    format!("{op}: comes straight down into stock, {} deep: drill there first, don't run it as it is", length_in(*depth, units))
+                }
                 FindingKind::PartNotKept { why, .. } => format!("{op}: part not kept off, check the cut ({why})"),
                 FindingKind::DrillsIntoFixture { fixture, depth } => {
                     format!("{op}: the drill goes {} into {fixture}: stop it higher or move the fixture", length_in(*depth, units))

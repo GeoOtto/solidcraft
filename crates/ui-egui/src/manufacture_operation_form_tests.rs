@@ -947,6 +947,15 @@ fn a_new_chamfer_starts_at_a_round_width_in_inches_too() {
     }
 }
 
+#[test]
+fn a_typed_probe_depth_starts_at_a_round_number_in_inches() {
+    let (mut app, _) = job();
+    for (unit, depth) in [("mm", "7 mm"), ("in", "0.28 in")] {
+        run(&mut app, "document.units", json!({"units": unit}));
+        assert_eq!(crate::manufacture_operation_form::typed_depth_start(&app.session.doc, 6.0), depth, "{unit}");
+    }
+}
+
 /// Bill, 2026-12-24, on a 2D Chamfer: "Click the edges to cut" stayed red after the edges were
 /// picked, and with the edges un-picked the old toolpath stayed drawn beside "Edges: 0".
 #[test]

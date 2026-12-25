@@ -628,6 +628,15 @@ pub fn transformed_plan(plan: &solidcraft_kernel_api::TessPlan, m: &[[f64; 4]; 4
     solidcore_tess::TessPlan::transformed_data(plan, m)
 }
 
+/// `mesh`, whose meshing ends soon after the [`crate::Stop`] this thread works within is stopped,
+/// then [`KernelError::Stopped`]; with no stop, just run.
+fn mesh_heard<R>(mesh: impl FnOnce() -> Result<R>) -> Result<R> {
+    let Some(token) = solidcraft_smlib::stop::token() else { return mesh() };
+    let asked = token.clone();
+    let made = solidcore_tess::stopping(std::sync::Arc::new(move || asked.is_cancelled()), mesh);
+    if made.is_err() && token.is_cancelled() { Err(KernelError::Stopped("mesh cancelled".into())) } else { made }
+}
+
 /// A triangle's place in a mesh and how far off its surface it lies ([`Body::triangles_and_strays`]).
 pub type Stray = (usize, Option<f64>);
 
@@ -3701,6 +3710,13 @@ impl Body {
         crate::profile::timed(crate::profile::Kind::Tessellate, "mesh", || self.mesh_untimed(t))
     }
 
+    /// [`Body::mesh`], ended soon after the [`crate::Stop`] this thread works within is stopped
+    /// ([`KernelError::Stopped`]; nothing is kept). For fine meshes of large parts, seconds of
+    /// work each. With no stop, [`Body::mesh`] itself.
+    pub fn mesh_stopping(&self, t: &MeshTolerance) -> Result<Mesh> {
+        mesh_heard(|| self.mesh(t))
+    }
+
     fn mesh_untimed(&self, t: &MeshTolerance) -> Result<Mesh> {
         if let Some(m) = &self.mesh {
             return Ok(m.to_mesh());
@@ -3880,8 +3896,12 @@ impl Body {
     /// mesh: how far (mm), or `None` where that could not be measured. For a caller that measures
     /// on the triangles. Only the faces [`PlanStats::over_tolerance`] names have any. A mesh body
     /// is its own triangles, and a body another kernel holds gives that kernel's, which reports
-    /// none.
+    /// none. It hears a stop as [`Body::mesh_stopping`] does.
     pub fn triangles_and_strays(&self, t: &MeshTolerance) -> Result<(Mesh, Vec<Stray>)> {
+        mesh_heard(|| self.triangles_and_strays_unheard(t))
+    }
+
+    fn triangles_and_strays_unheard(&self, t: &MeshTolerance) -> Result<(Mesh, Vec<Stray>)> {
         crate::profile::timed(crate::profile::Kind::Tessellate, "mesh", || {
             if let Some(m) = &self.mesh {
                 return Ok((m.to_mesh(), Vec::new()));
@@ -3892,6 +3912,10 @@ impl Body {
             crate::mesh_cache::triangles_and_strays(self, t, || {
                 let made = self.made_plan(t)?;
                 let mesh = made.plan.evaluate().0;
+                // As in `mesh_of_made`: it may lack faces.
+                if solidcore_tess::stopped() {
+                    return Err(KernelError::Stopped("mesh cancelled".into()));
+                }
                 let strays = strays(&made.over, &made.plan.faces, &mesh);
                 Ok((mesh, strays))
             })
@@ -3900,7 +3924,12 @@ impl Body {
 
     /// The mesh of a plan this body made.
     fn mesh_of_made(&self, made: &MadePlan) -> Result<Mesh> {
-        self.flagged(made.plan.evaluate().0)
+        let mesh = made.plan.evaluate().0;
+        // Stopped part way it may lack faces: never handed out, nor kept.
+        if solidcore_tess::stopped() {
+            return Err(KernelError::Stopped("mesh cancelled".into()));
+        }
+        self.flagged(mesh)
     }
 
     /// The body meshed on the mesh path (solidcore-tess's `mesh`) to `spec`, with what it reported

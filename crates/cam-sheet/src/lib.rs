@@ -947,6 +947,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("probe_near_fixture", format!("The probe's tip passes only {} above {fixture}", length(*gap, units, true)))
         }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
+        FindingKind::StraightIntoStock { depth } => (
+            "straight_into_stock",
+            format!("Comes straight down into stock {place}, {} deep: drill there first, don't run it as it is", length(*depth, units, true)),
+        ),
         FindingKind::PartNotKept { why, .. } => ("part_not_kept", format!("Part not kept off, check the cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
             "chamfer_width_unconfirmed",
@@ -1031,6 +1035,10 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         FindingKind::ImportOriginalActive { original } => {
             ("import_original_active", format!("The original imported toolpath {original} is also on: both would cut"))
         }
+        FindingKind::DeepFirstCut { over, depth } => (
+            "deep_first_cut",
+            format!("The first pass cuts {} deep: {} of stock still stands over its top", length(*depth, units, true), length(*over, units, true)),
+        ),
         FindingKind::ImportCutsDeeper { by, cell, at_least } => (
             "import_cuts_deeper",
             format!(

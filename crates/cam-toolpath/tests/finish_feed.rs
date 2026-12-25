@@ -4,6 +4,7 @@
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Move, MoveKind, MoveRole};
 use solidcraft_cam_toolpath::finish_feed::{Fed, FeedTool, RawTop, StockTops, Unknown, feed_down, feed_into_stock};
+use solidcraft_cam_toolpath::{Stop, ToolpathError};
 
 struct Given<F: Fn(f64, f64, f64) -> Option<Option<f64>>>(F);
 
@@ -25,7 +26,7 @@ const CLEAR: f64 = 2.54;
 
 fn feed(moves: &mut Vec<Move>, tops: &dyn StockTops, widest: &dyn Fn(f64) -> f64, offset: f64) -> Fed {
     let ok = |_: [f64; 3], _: [f64; 3]| true;
-    feed_into_stock(moves, tops, &FeedTool { widest, part_clear: &ok }, CLEAR, offset, 300.0)
+    feed_into_stock(moves, tops, &FeedTool { widest, part_clear: &ok }, CLEAR, offset, 300.0, Stop::NEVER).unwrap()
 }
 
 fn near(a: [f64; 3], b: [f64; 3]) -> bool {
@@ -124,7 +125,7 @@ fn with_no_column_on_the_path_the_tool_comes_down_just_off_the_start() {
     // The part is in the way of every feed across: fed down from over the leftover instead.
     let mut moves = pass();
     let blocked = |_: [f64; 3], _: [f64; 3]| false;
-    feed_into_stock(&mut moves, &tops, &FeedTool { widest: &one, part_clear: &blocked }, CLEAR, 0.6, 300.0);
+    feed_into_stock(&mut moves, &tops, &FeedTool { widest: &one, part_clear: &blocked }, CLEAR, 0.6, 300.0, Stop::NEVER).unwrap();
     assert!(near(moves[2].to, [1.0, 0.0, 12.54]) && moves[3].kind == MoveKind::Linear, "{moves:?}");
 }
 
@@ -245,4 +246,20 @@ fn a_rapid_down_a_hole_is_fed_from_over_the_stock_still_in_it() {
     let mut moves = down();
     assert_eq!(feed_down(&mut moves, &Unknown, 1.0, 0.0, CLEAR, 300.0), 2);
     assert_eq!((moves[0].kind.clone(), moves[1].kind.clone(), moves[1].to[2]), (MoveKind::Rapid, MoveKind::Linear, 1.0), "{moves:?}");
+}
+
+/// A stopped look over the moves is an error, never a toolpath cut short.
+#[test]
+fn a_stop_ends_the_look_at_the_moves() {
+    struct Bare;
+    impl StockTops for Bare {
+        fn top_near(&self, _: f64, _: f64, _: f64) -> Option<Option<f64>> {
+            Some(None)
+        }
+    }
+    let flag = std::sync::atomic::AtomicBool::new(true);
+    let mut moves = vec![rapid([0.0, 0.0, 10.0]), line([5.0, 0.0, 10.0])];
+    let tool = FeedTool { widest: &|_| 1.0, part_clear: &|_, _| true };
+    let stopped = feed_into_stock(&mut moves, &Bare, &tool, CLEAR, 0.0, 300.0, Stop::on(&flag));
+    assert!(matches!(stopped, Err(ToolpathError::Cancelled)));
 }

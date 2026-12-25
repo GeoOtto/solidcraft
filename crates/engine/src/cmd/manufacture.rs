@@ -287,6 +287,55 @@ pub(crate) fn stock_box(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, depth:
     }
 }
 
+/// A setup's stock given as a body or as an earlier setup's in-process stock, as the box around
+/// it in the setup's WCS: what the toolpath strategies read heights and face areas from.
+pub(crate) struct StockAsBox {
+    /// A [`Stock::Box`].
+    pub stock: Stock,
+    /// What was assumed, in words, for the toolpath's findings.
+    pub note: String,
+    /// The stock could not be measured and the box around the part stands in: its top is the
+    /// part's, so a first pass from it starts in material (Verify Vera on #534: red, never a
+    /// plain note), and stock heights stay unresolved.
+    pub part_box: bool,
+}
+
+/// [`StockAsBox`] for `setup`, or `None` for a box, cylinder or tube, which the strategies read
+/// as they are (or when neither the stock nor the part can be measured). The box holds all the
+/// stock (saw cuts only take some away), so its top is never below the real stock. An earlier
+/// setup's box can reach below what is really left (a flipped second side, its first side
+/// faced), so its bottom is raised to the part's bottom where that is higher, and said so:
+/// a cut to the stock bottom then never runs into the parallels or vise (Verify Vera on #534).
+/// George's go-through rule: make the toolpath and warn.
+pub(crate) fn stock_as_box(s: &Session, setup: &Setup) -> Option<StockAsBox> {
+    const CMD: &str = "cam.operation.generate";
+    let earlier = matches!(setup.stock, Stock::FromSetup { .. });
+    let what = match &setup.stock {
+        stock @ Stock::Body { .. } => format!("the stock body {:?}", stock.bodies().join(", ")),
+        Stock::FromSetup { .. } => "the in-process stock from the earlier setup".to_string(),
+        _ => return None,
+    };
+    let boxed = |(min, max): ([f64; 3], [f64; 3])| Stock::Box { min, max, tenon: None };
+    let part = part_bounds(CMD, s, &setup.wcs, &setup.part_bodies).ok();
+    match stock_box(CMD, s, &setup.wcs, &setup.stock, 0) {
+        Ok((mut min, max)) => {
+            let mut note = format!("Heights and the area to face are taken from the box around {what}, so the first pass may cut some air");
+            if earlier && let Some((part_min, _)) = part
+                && part_min[2] > min[2]
+            {
+                min[2] = part_min[2];
+                note.push_str("; the stock bottom is taken as the part's bottom, which is higher than that box's");
+            }
+            Some(StockAsBox { stock: boxed((min, max)), note, part_box: false })
+        }
+        Err(_) => part.map(|b| StockAsBox {
+            stock: boxed(b),
+            note: format!("{what} could not be measured, so the area to face is taken from the box around the part and the first pass starts at the part's top, which may already be in material"),
+            part_box: true,
+        }),
+    }
+}
+
 /// A picked vertex, the centre of a round edge, a straight edge's end nearer `near`, or a flat
 /// face's height (X and Y kept), in WCS coordinates.
 fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Option<[f64; 3]>) -> Result<[f64; 3]> {
