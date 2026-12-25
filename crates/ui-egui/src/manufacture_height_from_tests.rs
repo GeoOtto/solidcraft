@@ -1,0 +1,211 @@
+//! Heights measured from the stock, the model, the fixtures or a picked face: chosen in the list,
+//! typed as a height or as an offset, saved, opened again and followed.
+
+use serde_json::{Value, json};
+use solidcraft_engine::Session;
+
+use super::*;
+use crate::Services;
+use crate::manufacture_operation_form::{StrategyChoice, read_clear};
+
+fn run(app: &mut SolveApp, id: &str, params: Value) -> Value {
+    app.run(id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
+}
+
+/// A 40 x 30 x 20 mm block with a clamp 28 mm high beside it, stock 1 mm over the top, and the form
+/// of a new facing with its levels read.
+fn job() -> (SolveApp, String, OperationForm) {
+    let mut s = Session::default();
+    let mut go = |id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    go("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"}));
+    go("solid.box", json!({"length": 6, "width": 30, "height": 28, "corner": [50, 0, 0], "operation": "new", "body_name": "Clamp"}));
+    let tool = json!({
+        "id": "em10", "number": 3, "length_offset": 3, "diameter_offset": 3, "kind": "flat_end_mill", "description": "10 mm",
+        "vendor": null, "product_id": null, "diameter": 10.0, "corner_radius": 0.0, "tip_angle": null, "flute_length": 22.0,
+        "shoulder_length": 25.0, "body_length": 40.0, "overall_length": 75.0, "shaft_diameter": 10.0, "flutes": 3,
+        "thread_pitch": null, "material": "carbide", "coolant": "flood", "holder": null,
+        "presets": [{
+            "name": "Any", "material": null, "spindle_rpm": 9000.0, "ramp_spindle_rpm": null, "cutting_feed": 2000.0,
+            "entry_feed": 1000.0, "exit_feed": 2000.0, "ramp_feed": 800.0, "plunge_feed": 500.0, "feed_per_tooth": null,
+            "stepdown": null, "stepover": null, "coolant": "flood"
+        }]
+    });
+    go("cam.tools.add", json!({"tools": [tool]}));
+    let around = json!({"part_bodies": ["Part"], "stock_around": {"side": 2.0, "top": 1.0, "bottom": 0.0}});
+    let setup = go("cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    go("cam.setup.update", json!({"setup": setup, "fixture_bodies": ["Clamp"]}));
+    let mut app = SolveApp::new(s, Services::default());
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Face);
+    form.tool = "em10".into();
+    read_clear(&app, None, &mut form);
+    form.drive_defaults(&app.session.doc);
+    (form.top, form.bottom) = ("21 mm".into(), "20 mm".into());
+    (app, setup, form)
+}
+
+fn program(app: &mut SolveApp) -> Value {
+    run(app, "cam.program", json!({}))["program"].clone()
+}
+
+fn pick(app: &SolveApp, form: &mut OperationForm, height: Height, from: HeightFrom) {
+    choose(&app.session.doc, form, height, Choice::From(from));
+}
+
+fn next_frame(app: &SolveApp, form: &mut OperationForm, typing: bool) {
+    settle(&app.session.doc, form, typing);
+}
+
+#[test]
+fn the_list_has_what_the_setup_has_and_puts_the_height_there() {
+    let (app, _, mut form) = job();
+    let names: Vec<&str> = choices(&form, Height::Bottom).iter().map(Choice::name).collect();
+    assert_eq!(names, ["Automatic", "Typed height", "Stock top", "Model top", "Stock bottom", "Model bottom", "Fixture top", "Top of the cut"]);
+    assert!(!choices(&form, Height::Top).contains(&Choice::From(HeightFrom::Top)), "never from itself");
+
+    pick(&app, &mut form, Height::Bottom, HeightFrom::ModelBottom);
+    assert_eq!(form.bottom, "0 mm");
+    pick(&app, &mut form, Height::Bottom, HeightFrom::FixtureTop);
+    assert_eq!(form.bottom, "28 mm");
+    assert_eq!(chosen_now(&form, Height::Bottom), Choice::From(HeightFrom::FixtureTop));
+    // Never a rapid at the part's own top: as far over it as the retract starts over what is highest.
+    pick(&app, &mut form, Height::Retract, HeightFrom::ModelTop);
+    let up = form.above(&app.session.doc).1;
+    assert_eq!(form.retract, length_input::shown(&app.session.doc, 20.0 + up));
+    assert!(up > 0.0);
+}
+
+/// The height and its offset are two ways to type one thing, and neither box changes under the
+/// person typing in it.
+#[test]
+fn a_typed_height_sets_the_offset_and_a_typed_offset_the_height() {
+    let (app, _, mut form) = job();
+    pick(&app, &mut form, Height::Bottom, HeightFrom::ModelTop);
+    form.heights_from.of_mut(Height::Bottom).offset = "-3".into();
+    next_frame(&app, &mut form, true);
+    assert_eq!((form.bottom.as_str(), form.heights_from.of(Height::Bottom).offset.as_str()), ("17 mm", "-3"));
+
+    form.bottom = "15.".into();
+    for _ in 0..3 {
+        next_frame(&app, &mut form, true);
+    }
+    assert_eq!((form.bottom.as_str(), form.heights_from.of(Height::Bottom).offset.as_str()), ("15.", "-5 mm"));
+    // Cleared to type another it stays clear until it is left, then it is where it was.
+    form.bottom.clear();
+    next_frame(&app, &mut form, true);
+    assert_eq!(form.bottom, "");
+    next_frame(&app, &mut form, false);
+    assert_eq!(form.bottom, "15 mm");
+}
+
+#[test]
+fn the_top_of_the_cut_keeps_the_depth_and_takes_the_bottom_along() {
+    let (app, _, mut form) = job();
+    pick(&app, &mut form, Height::Bottom, HeightFrom::Top);
+    assert_eq!((form.bottom.as_str(), form.heights_from.of(Height::Bottom).offset.as_str()), ("20 mm", "-1 mm"));
+    form.top = "25 mm".into();
+    next_frame(&app, &mut form, false);
+    assert_eq!(form.bottom, "24 mm");
+}
+
+#[test]
+fn automatic_fills_the_height_in_again_and_typed_leaves_the_number() {
+    let (app, _, mut form) = job();
+    let filled = form.retract.clone();
+    assert_eq!(chosen_now(&form, Height::Retract), Choice::Automatic);
+    pick(&app, &mut form, Height::Retract, HeightFrom::ModelBottom);
+    assert_ne!(form.retract, filled);
+    let was = form.retract.clone();
+    choose(&app.session.doc, &mut form, Height::Retract, Choice::Typed);
+    assert_eq!((&form.retract, chosen_now(&form, Height::Retract)), (&was, Choice::Typed));
+    choose(&app.session.doc, &mut form, Height::Retract, Choice::Automatic);
+    assert_eq!((&form.retract, chosen_now(&form, Height::Retract)), (&filled, Choice::Automatic));
+    // With nothing to fill it from, the number stays: never blank.
+    form.bottoms = None;
+    choose(&app.session.doc, &mut form, Height::Bottom, Choice::Automatic);
+    assert_eq!(form.bottom, "20 mm");
+}
+
+/// Saved, opened after the clamp grew: the height goes with it. A saved toolpath left as it is saves
+/// the same again.
+#[test]
+fn a_saved_height_goes_with_what_it_is_measured_from() {
+    let (mut app, setup, mut form) = job();
+    pick(&app, &mut form, Height::Bottom, HeightFrom::ModelTop);
+    pick(&app, &mut form, Height::Clearance, HeightFrom::FixtureTop);
+    form.heights_from.of_mut(Height::Clearance).offset = "12".into();
+    next_frame(&app, &mut form, false);
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let refs = params["kind"]["passes"]["height_refs"].clone();
+    assert_eq!(refs["bottom"]["from"], json!({"kind": "model_top"}), "{refs}");
+    assert_eq!((&refs["clearance"]["from"], refs["clearance"]["offset"].as_f64()), (&json!({"kind": "fixture_top"}), Some(12.0)), "{refs}");
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((edit.clearance.as_str(), edit.bottom.as_str()), ("40 mm", "20 mm"));
+    // Before the levels are read, and after.
+    for _ in 0..2 {
+        let (_, params) = edit.command(&app.session.doc).unwrap();
+        assert_eq!(params["kind"]["passes"]["height_refs"], refs);
+        read_clear(&app, None, &mut edit);
+    }
+
+    run(&mut app, "solid.box", json!({"length": 6, "width": 30, "height": 10, "corner": [50, 0, 28], "operation": "join", "targets": ["Clamp"]}));
+    let p = program(&mut app);
+    let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    read_clear(&app, None, &mut edit);
+    assert_eq!((edit.clearance.as_str(), edit.bottom.as_str()), ("50 mm", "20 mm"), "in setup {setup}");
+}
+
+#[test]
+fn a_picked_face_is_followed_and_a_plain_pick_is_a_number() {
+    let (app, _, mut form) = job();
+    let doc = app.session.doc.clone();
+    picked(&doc, &mut form, Height::Top, 20.0, Some(HeightFrom::Face { face: "Part::top".into() }));
+    assert_eq!(chosen_now(&form, Height::Top).name(), "Picked face");
+    assert!(choices(&form, Height::Top).contains(&Choice::From(HeightFrom::Face { face: "Part::top".into() })));
+    let made = refs(&doc, &form, [22.0, 0.0, 40.0, 30.0], [false; 3]).unwrap();
+    assert_eq!((made.top.offset, made.bottom.from), (2.0, HeightFrom::Absolute), "typed 2 over the face since");
+    picked(&doc, &mut form, Height::Top, 18.0, None);
+    assert_eq!((form.top.as_str(), chosen_now(&form, Height::Top)), ("18 mm", Choice::Typed));
+}
+
+/// What a height is measured from taken away (Vera, 2026-12-25): the height stays, and the form says so.
+#[test]
+fn a_height_whose_fixture_or_face_is_gone_stays_and_says_so() {
+    let (mut app, setup, mut form) = job();
+    pick(&app, &mut form, Height::Clearance, HeightFrom::FixtureTop);
+    let was = form.clearance.clone();
+    let fixture = HeightFrom::FixtureFace { fixture: "vise".into(), body: "Jaw".into(), face: "top".into() };
+    picked(&app.session.doc, &mut form, Height::Bottom, 12.0, Some(fixture));
+    assert!(!is_lost(&form, Height::Clearance) && !is_lost(&form, Height::Bottom), "there, or not read yet");
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_bodies": []}));
+    read_clear(&app, None, &mut form);
+    assert!(is_lost(&form, Height::Clearance) && is_lost(&form, Height::Bottom));
+    assert_eq!((&form.clearance, form.bottom.as_str()), (&was, "12 mm"));
+    picked(&app.session.doc, &mut form, Height::Top, 20.0, Some(HeightFrom::Face { face: "Part::gone".into() }));
+    read_clear(&app, None, &mut form);
+    assert!(is_lost(&form, Height::Top) && form.top == "20 mm");
+    // Typed instead, there is nothing to say.
+    choose(&app.session.doc, &mut form, Height::Clearance, Choice::Typed);
+    assert!(!is_lost(&form, Height::Clearance));
+}
+
+/// The clearance and the retract can be picked too, and stand over what was picked: a rapid never
+/// goes at the thing itself.
+#[test]
+fn a_picked_clearance_or_retract_stands_over_the_pick() {
+    let (app, _, mut form) = job();
+    let doc = &app.session.doc;
+    let (clearance, retract) = form.above(doc);
+    assert!(clearance > 0.0 && retract > 0.0);
+    let vise = HeightFrom::FixtureFace { fixture: "vise".into(), body: "Jaw".into(), face: "top".into() };
+    for (height, up) in [(Height::Clearance, clearance), (Height::Retract, retract)] {
+        picked(doc, &mut form, height, 31.0, Some(vise.clone()));
+        assert_eq!(height.text(&form), length_input::shown(doc, 31.0 + up));
+        assert_eq!(form.heights_from.of(height).offset, length_input::shown(doc, up));
+        picked(doc, &mut form, height, 33.0, None);
+        assert_eq!((height.text(&form), chosen_now(&form, height)), (length_input::shown(doc, 33.0 + up).as_str(), Choice::Typed));
+    }
+}
