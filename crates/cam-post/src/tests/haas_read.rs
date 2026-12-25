@@ -763,3 +763,12 @@ fn two_operations_of_one_name_in_a_row_are_two_starts() {
     let starts: Vec<(usize, &str)> = r.sections.iter().map(|s| (s.line, s.name.as_str())).collect();
     assert_eq!(starts, [(4, "FACE"), (6, "DRILL"), (8, "DRILL")]);
 }
+
+#[test]
+fn a_rotary_lost_on_a_line_not_read_is_known_again_once_it_is_sent_home() {
+    let r = read_back("G20\nG90 G54 G00 X0. Y0. B0. C0.\nM98 P1000\nG00 X1.\nG91 G28 B0 C0\nG90 X2.", &umc(), &[]);
+    let on = |line: usize| r.motions.iter().find(|m| m.line == line).unwrap();
+    assert!(on(4).unknown.contains(&'B') && on(4).unknown.contains(&'C') && on(4).target.b.is_none(), "{:?}", on(4));
+    assert!(!on(6).unknown.contains(&'B') && !on(6).unknown.contains(&'C'), "{:?}", on(6));
+    assert_eq!((on(6).target.b, on(6).target.c), (Some(0.0), Some(0.0)));
+}

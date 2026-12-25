@@ -179,6 +179,10 @@ fn a_cut_from_a_place_the_program_does_not_give_is_listed_and_never_cut_at_the_o
         "G65 P9999\nG01 X3.\n",
         // Home, by a line that is not read.
         "G28\nG01 X3.\n",
+        "G91 G30 Z0.\nG90 G01 X3.\n",
+        // Another line of the program.
+        "IF[#1EQ2] GOTO 100\nG01 X3.\n",
+        "WHILE[#1LT2] DO1\nG01 X3.\n",
         // Another work offset, another tool length, none: where the tool is was written in the old.
         "G55\nG01 X3.\n",
         "G154 P2\nG01 X3.\n",
@@ -193,6 +197,10 @@ fn a_cut_from_a_place_the_program_does_not_give_is_listed_and_never_cut_at_the_o
     // nothing.
     let (ends, _) = moves("G02 X2. Y2. R1.\nG00 X3. Y1.\nG01 X4.\n");
     assert_eq!(ends[2..], [[3.0, 1.0, -0.1], [4.0, 1.0, -0.1]]);
+    // (A vertical has no B or C to write again.)
+    let (ends, list) = moves("M98 P1000\nG00 X3. Y1. Z.1\nG01 Z-.1\n");
+    assert_eq!(ends[2..], [[3.0, 1.0, 0.1], [3.0, 1.0, -0.1]]);
+    assert_eq!(list, [7]);
     let (ends, list) = moves("G54 G43 H1\nG01 X3.\n");
     assert!(ends.len() == 3 && list.is_empty(), "{ends:?} {list:?}");
 }

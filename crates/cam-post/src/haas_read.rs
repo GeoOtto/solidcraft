@@ -141,6 +141,8 @@ struct Reader {
     line: usize,
     sections: Vec<String>,
     section: Option<String>,
+    /// The axes the machine has: X Y Z and its rotaries.
+    axes: Vec<char>,
     /// The machine's top feed, mm/min (0 when it has none).
     top_feed: f64,
     inch: bool,
@@ -217,6 +219,10 @@ impl Reader {
             line: 0,
             sections: operations.iter().map(|o| comment_text(o)).collect(),
             section: None,
+            axes: AXES
+                .into_iter()
+                .filter(|l| !matches!(l, 'B' | 'C') || machine.head_axes.iter().chain(&machine.table_axes).any(|a| a.address == *l))
+                .collect(),
             top_feed: if top.is_finite() && top > 0.0 { top } else { 0.0 },
             inch: true,
             absolute: true,
@@ -258,7 +264,9 @@ impl Reader {
     /// A line that is not read. The axes the machine may have moved on it ([`moved_axes`]) are not
     /// known until the program writes them again.
     fn unread(&mut self, text: &str, why: impl Into<String>) {
-        self.lose(&moved_axes(text));
+        // (Not a rotary the machine doesn't have: a three-axis program would never write it again.)
+        let moved: Vec<char> = moved_axes(text).into_iter().filter(|l| self.axes.contains(l)).collect();
+        self.lose(&moved);
         self.out.findings.push(NcFinding::Unread { line: self.line, text: text.to_string(), why: why.into() });
     }
 
@@ -810,6 +818,7 @@ impl Reader {
             // Home is machine zero: a rotary's work zero under the UMC's offsets is machine zero
             // in C (the post's rewinds) but X Y Z are not known in work coordinates.
             self.at.set(l, if matches!(l, 'B' | 'C') { Some(0.0) } else { None });
+            self.unknown.retain(|u| *u != l);
         }
         self.push(NcMotionKind::Home { axes }, words, NcMode::Machine);
         Ok(())
@@ -1068,33 +1077,46 @@ fn c_variable(raw: &str) -> Option<u32> {
 
 /// The axes a line may have moved: those it writes, outside its comments, with a number, a variable
 /// or an expression (`X1.`, `Y-.5`, `Z#101`, `B[#1+2.]`). All of them on a line that runs another
-/// program (`M96` to `M99`, `G65`), which leaves them where it likes, or sends home the axes it
-/// doesn't name (`G28`).
+/// program (`M96` to `M99`, `G65`) or jumps to another line (`GOTO`, `WHILE`, `DO`, `END`), which
+/// leaves them where it likes, or sends home the axes it doesn't name (`G28`, `G29`, `G30`).
 fn moved_axes(raw: &str) -> Vec<char> {
     let mut out = Vec::new();
-    let mut depth = 0;
-    let mut elsewhere = false;
-    let mut chars = raw.chars().filter(|c| *c != ' ').peekable();
+    let text = outside_comments(raw);
+    let mut elsewhere = ["GOTO", "WHILE", "DO", "END"].iter().any(|w| text.contains(w));
+    let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        match c.to_ascii_uppercase() {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ if depth > 0 => {}
+        match c {
             l if AXES.contains(&l) && chars.peek().is_some_and(|n| n.is_ascii_digit() || matches!(n, '.' | '+' | '-' | '#' | '[')) => {
                 out.push(l);
             }
-            l @ ('G' | 'M') => {
+            'G' | 'M' => {
                 let mut code = String::new();
                 while let Some(d) = chars.next_if(char::is_ascii_digit) {
                     code.push(d);
                 }
                 let code = code.parse::<u32>().ok();
-                elsewhere |= if l == 'G' { matches!(code, Some(28 | 65)) } else { matches!(code, Some(96..=99)) };
+                elsewhere |= if c == 'G' { matches!(code, Some(28..=30 | 65)) } else { matches!(code, Some(96..=99)) };
             }
             _ => {}
         }
     }
     if elsewhere { AXES.to_vec() } else { out }
+}
+
+/// `raw` in capitals, without its comments and spaces.
+fn outside_comments(raw: &str) -> String {
+    let mut depth = 0;
+    raw.chars()
+        .filter(|c| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => return depth <= 0 && *c != ' ',
+            }
+            false
+        })
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
 }
 
 /// `raw` without a leading sequence number (`N120 `).
