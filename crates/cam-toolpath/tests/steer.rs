@@ -362,6 +362,63 @@ fn side_by_side() {
     }
 }
 
+/// `g` turned round the origin by `by` radians.
+fn turned(g: &Region2, by: f64) -> Region2 {
+    let spin = |p: Vec2| Vec2::from_angle(p.angle() + by) * p.length();
+    let seg = |s: &Seg2| match *s {
+        Seg2::Line { a, b } => Seg2::Line { a: spin(a), b: spin(b) },
+        Seg2::Arc { center, radius, start, sweep } => Seg2::Arc { center: spin(center), radius, start: start + by, sweep },
+        ref other => panic!("no case has {other:?}"),
+    };
+    let round = |l: &Loop2| Loop2 { segs: l.segs.iter().map(seg).collect() };
+    region(round(&g.outer), g.holes.iter().map(round).collect())
+}
+
+/// The new core on every small case turned by many angles: none may come out far worse than the
+/// rest, as the squares it is laid out in lie otherwise each time.
+/// `cargo test --test steer -- --ignored --nocapture at_every_angle`.
+#[test]
+#[ignore = "a comparison to read, not a check"]
+fn at_every_angle() {
+    let only = std::env::var("STEER_CASE").unwrap_or_default();
+    for case in cases().into_iter().filter(|c| c.name.contains(&only) && !c.name.starts_with("big")) {
+        println!("== {}", case.name);
+        for degrees in [0.0_f64, 1.0, 4.0, 9.0, 16.0, 22.5, 31.0, 38.0, 45.0, 63.0, 77.0, 90.0] {
+            let by = degrees.to_radians();
+            let turn = |r: &[Region2]| r.iter().map(|g| turned(g, by)).collect::<Vec<_>>();
+            let case = Case { name: case.name, floor: turn(&case.floor), stock: turn(&case.stock), radius: case.radius, load: case.load };
+            let (area, air) = area_and_air(&case);
+            let entry = adaptive::Entry {
+                from: 0.0,
+                ramp_angle: Some(0.035),
+                helix_diameter: None,
+                retract_height: 5.0,
+                clearance_height: 15.0,
+                radial_stock: 0.0,
+            };
+            let cutter = Cutter { radius: case.radius * IN, centre_cutting: None, corner: 0.0 };
+            let z = -0.25 * IN;
+            match steer::clear_level(&K, &area, &case.stock, cutter, z, case.load * IN, &feeds(), &entry, Stop::NEVER, &air) {
+                Ok((made, told)) => {
+                    let j = judge(&case, &made.moves, z);
+                    println!(
+                        "{degrees:5.1}  {:.3} min  {:3} passes  over {:.2}  rise {:.2}  left {:.4}  lifts {}  tiny {}  findings {}",
+                        j.minutes,
+                        told.passes,
+                        j.over,
+                        j.rise,
+                        j.left,
+                        j.lifts,
+                        j.tiny,
+                        made.findings.len()
+                    );
+                }
+                Err(e) => println!("{degrees:5.1}  {e:?}"),
+            }
+        }
+    }
+}
+
 /// The most memory the test has held so far, MB, where the system tells it.
 fn most_memory() -> u64 {
     let told = std::fs::read_to_string("/proc/self/status").unwrap_or_default();

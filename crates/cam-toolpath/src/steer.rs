@@ -58,6 +58,14 @@ const RAYS: usize = 36;
 /// How much (radians) a pass may turn into the stock as it starts, from along the stock's edge.
 const TURN_IN: f64 = 1.45;
 
+/// How far apart, at the most, the places are that are looked at for slivers (mm, .002 in).
+const LOOK: f64 = 0.0508;
+
+/// The tool stands clear of stock where the squares have it nearer by up to this share of one: on a
+/// slanted edge their middles lie that far to either side of it, and passes would begin at each step
+/// of the stairs.
+const SLACK: f64 = 0.3;
+
 /// Where the area is no wider than this share of the tool's radius to either side of its middle, a
 /// pass across it would be shorter than its own bends: the tool goes along it, full width, slowed.
 const TIGHT: f64 = 0.12;
@@ -105,9 +113,8 @@ impl Squares {
         ]
     }
 
-    /// Which squares' middles lie in `regions`, row by row.
-    fn filled(&self, regions: &[Region2]) -> Vec<bool> {
-        let mut out = vec![false; self.nx * self.ny];
+    /// Sets `what` on the squares whose middles lie in `regions`.
+    fn fill(&self, regions: &[Region2], marks: &mut Marks, what: u16) {
         for region in regions {
             for j in 0..self.ny {
                 // A hair off the row, so that no corner lies on it.
@@ -124,17 +131,15 @@ impl Squares {
                         continue;
                     }
                     for i in a..=(b as usize).min(self.nx - 1) {
-                        out[j * self.nx + i] = true;
+                        marks.set(j * self.nx + i, what, true);
                     }
                 }
             }
         }
-        out
     }
 
-    /// The squares within `d` of a side of `regions`.
-    fn near_sides(&self, regions: &[Region2], d: f64) -> Vec<bool> {
-        let mut out = vec![false; self.nx * self.ny];
+    /// Sets `what` on the squares within `d` of a side of `regions`.
+    fn near_sides(&self, regions: &[Region2], d: f64, marks: &mut Marks, what: u16) {
         for s in regions.iter().flat_map(|g| g.loops()).flat_map(|l| &l.segs) {
             let n = (s.length() / (0.5 * self.size)).ceil().max(1.0) as usize;
             for t in 0..=n {
@@ -142,12 +147,98 @@ impl Squares {
                 let [i0, j0, i1, j1] = self.window(p, p, d + 0.5 * self.size);
                 for j in j0..=j1 {
                     for i in i0..=i1 {
-                        out[j * self.nx + i] = true;
+                        marks.set(j * self.nx + i, what, true);
                     }
                 }
             }
         }
-        out
+    }
+}
+
+/// What is known of each square, a bit each: a big plate has millions of them.
+struct Marks(Vec<u16>);
+
+/// The tool's centre may stand there.
+const MAY: u16 = 1;
+/// So near a side of the area that the area is asked itself.
+const SIDE: u16 = 1 << 1;
+/// Stock there to begin with; near its outline.
+const SOLID: u16 = 1 << 2;
+const EDGE: u16 = 1 << 3;
+/// Wholly cut; touched by the tool at all; still to cut (its middle).
+const CUT: u16 = 1 << 4;
+const TOUCHED: u16 = 1 << 5;
+const LEFT: u16 = 1 << 6;
+/// Its middle was cut but a sliver of it stands: gone only once it is wholly cut.
+const SLIVER: u16 = 1 << 7;
+/// The area is too narrow there for passes across it.
+const TIGHT_THERE: u16 = 1 << 8;
+/// The tool gets to all of it.
+const WITHIN: u16 = 1 << 9;
+/// The tool may come straight down there.
+const AIR: u16 = 1 << 10;
+/// For the while something is worked out.
+const FOR_NOW: u16 = 1 << 11;
+
+impl Marks {
+    /// Whether `k` has any of `what`.
+    fn has(&self, k: usize, what: u16) -> bool {
+        self.0[k] & what != 0
+    }
+
+    fn set(&mut self, k: usize, what: u16, on: bool) {
+        if on { self.0[k] |= what } else { self.0[k] &= !what }
+    }
+
+    /// Sets `what` on every square the nearest of those with (or, for `without`, without) `of` is as
+    /// far from as `take` wants. Farther than `most` off reads as very far.
+    fn set_by_distance(&mut self, sq: &Squares, (of, without): (u16, bool), most: f64, what: u16, take: &dyn Fn(f64) -> bool) {
+        const TILE: usize = 256;
+        let more = (most / sq.size).ceil() as usize + 1;
+        for j0 in (0..sq.ny).step_by(TILE) {
+            for i0 in (0..sq.nx).step_by(TILE) {
+                let (i1, j1) = ((i0 + TILE).min(sq.nx) - 1, (j0 + TILE).min(sq.ny) - 1);
+                let w = [i0.saturating_sub(more), j0.saturating_sub(more), (i1 + more).min(sq.nx - 1), (j1 + more).min(sq.ny - 1)];
+                let d = distances(&|i, j| self.has(j * sq.nx + i, of) != without, w, sq.size);
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        self.set(j * sq.nx + i, what, take(d[(j - w[1]) * (w[2] - w[0] + 1) + i - w[0]]));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How far each square is on a way being looked for and the one before it, endless where it has not
+/// been: only the stretches of squares a search gets to are held.
+struct WayBack {
+    /// Where each stretch is held in `held`, `u32::MAX` for none.
+    places: Vec<u32>,
+    held: Vec<(f64, u32)>,
+}
+
+impl WayBack {
+    const STRETCH: usize = 1024;
+
+    fn new(count: usize) -> WayBack {
+        WayBack { places: vec![u32::MAX; count / WayBack::STRETCH + 1], held: Vec::new() }
+    }
+
+    fn get(&self, k: usize) -> (f64, u32) {
+        match self.places[k / WayBack::STRETCH] {
+            u32::MAX => (f64::INFINITY, u32::MAX),
+            at => self.held[at as usize * WayBack::STRETCH + k % WayBack::STRETCH],
+        }
+    }
+
+    fn set(&mut self, k: usize, to: (f64, u32)) {
+        let place = &mut self.places[k / WayBack::STRETCH];
+        if *place == u32::MAX {
+            *place = (self.held.len() / WayBack::STRETCH) as u32;
+            self.held.resize(self.held.len() + WayBack::STRETCH, (f64::INFINITY, u32::MAX));
+        }
+        self.held[*place as usize * WayBack::STRETCH + k % WayBack::STRETCH] = to;
     }
 }
 
@@ -243,7 +334,8 @@ struct Been {
     low: Vec2,
     nx: usize,
     ny: usize,
-    held: Vec<Vec<Vec2>>,
+    /// Per bucket: from its low corner, as a plate takes a million of them.
+    held: Vec<Vec<[f32; 2]>>,
 }
 
 impl Been {
@@ -260,7 +352,8 @@ impl Been {
     fn add(&mut self, p: Vec2) {
         let (i, j) = self.cell(p);
         if i >= 0 && j >= 0 && (i as usize) < self.nx && (j as usize) < self.ny {
-            self.held[j as usize * self.nx + i as usize].push(p);
+            let q = p - self.low - Vec2::new(i as f64, j as f64) * self.size;
+            self.held[j as usize * self.nx + i as usize].push([q.x as f32, q.y as f32]);
         }
     }
 
@@ -294,7 +387,12 @@ impl Been {
                 if nx * nx + ny * ny >= r2 {
                     continue;
                 }
-                if fx * fx + fy * fy < r2 || held.iter().any(|q| (*q - p).dot(*q - p) < r2) {
+                let from = q - Vec2::new(x as f64, y as f64) * self.size;
+                let cuts = |h: &[f32; 2]| {
+                    let d = Vec2::new(f64::from(h[0]), f64::from(h[1])) - from;
+                    d.dot(d) < r2
+                };
+                if fx * fx + fy * fy < r2 || held.iter().any(cuts) {
                     return true;
                 }
             }
@@ -322,30 +420,16 @@ struct Level<'a, K> {
     r: f64,
     gap: f64,
     sq: Squares,
-    /// Per square: the tool's centre may stand there; well inside; stock there; near its outline.
-    may: Vec<bool>,
-    deep: Vec<bool>,
-    solid: Vec<bool>,
-    edge: Vec<bool>,
-    /// Per square: wholly cut; touched by the tool at all; still to cut (its middle).
-    cut: Vec<bool>,
-    touched: Vec<bool>,
-    left: Vec<bool>,
-    /// Its middle was cut but a sliver of it stands: gone only once it is wholly cut.
-    sliver: Vec<bool>,
-    /// The area is too narrow there for passes across it.
-    tight: Vec<bool>,
+    marks: Marks,
     /// How far the nearest square still to cut is, up to `far`.
-    off: Vec<f64>,
+    off: Vec<f32>,
     /// How many squares have been cut.
     taken: usize,
     far: f64,
     been: Been,
     /// What each step of the pass in hand changed, to take back the steps it does not keep: the
-    /// place, and its squares as they were (cut, touched, left).
-    steps: Vec<(Vec2, Vec<(usize, [bool; 3])>)>,
-    /// For [`Level::way`]: how far each square is and the one before it, endless between askings.
-    way_back: Vec<(f64, u32)>,
+    /// place, and its squares as they were.
+    steps: Vec<(Vec2, Vec<(u32, u16)>)>,
     /// The squares passes can begin from, with the way along the stock and whether it is an end.
     front: std::collections::BTreeMap<usize, Option<(Vec2, bool)>>,
 }
@@ -361,7 +445,7 @@ struct Hold {
 impl<K: Regions> Level<'_, K> {
     /// Whether the tool's centre may stand at `p`, `keep` inside the area's sides.
     fn may_stand(&self, p: Vec2, keep: f64) -> Result<bool, ToolpathError> {
-        if self.deep[self.sq.of(p)] {
+        if self.marks.0[self.sq.of(p)] & (MAY | SIDE) == MAY {
             return Ok(true);
         }
         let mut inside = false;
@@ -374,17 +458,24 @@ impl<K: Regions> Level<'_, K> {
     /// Whether so much stock is left to cut under the area's piece `i` that it is worth coming down
     /// into it: more than `least` (mm²) of its squares near it.
     fn stands_in(&self, i: usize, least: f64) -> bool {
-        let in_piece = |k: &usize| self.may[*k] && self.off[*k] < self.sq.size && self.room.get(i).is_some_and(|g| g.around(self.sq.at(*k)) != 0);
+        let in_piece = |k: &usize| {
+            self.marks.has(*k, MAY) && f64::from(self.off[*k]) < self.sq.size && self.room.get(i).is_some_and(|g| g.around(self.sq.at(*k)) != 0)
+        };
         let most = (least / (self.sq.size * self.sq.size)) as usize;
-        (0..self.left.len()).filter(in_piece).nth(most).is_some()
+        (0..self.off.len()).filter(in_piece).nth(most).is_some()
     }
 
     fn stands(&self, p: Vec2) -> Result<bool, ToolpathError> {
+        self.stands_by(p, self.r)
+    }
+
+    /// Whether stock stands at `p` after a tool of radius `r` has been where this one was.
+    fn stands_by(&self, p: Vec2, r: f64) -> Result<bool, ToolpathError> {
         let k = self.sq.of(p);
-        if self.cut[k] || (!self.edge[k] && !self.solid[k]) {
+        if self.marks.has(k, CUT) || !self.marks.has(k, EDGE | SOLID) {
             return Ok(false);
         }
-        if self.edge[k] {
+        if self.marks.has(k, EDGE) {
             let mut inside = false;
             for g in &self.stock {
                 inside |= g.place(self.kernel, p)? == RegionPlace::Inside;
@@ -393,7 +484,7 @@ impl<K: Regions> Level<'_, K> {
                 return Ok(false);
             }
         }
-        Ok(!self.touched[k] || !self.been.within(p, self.r))
+        Ok(!self.marks.has(k, TOUCHED) || !self.been.within(p, r))
     }
 
     /// How much of the front half of the tool's edge is in stock at `at`, going along `way`.
@@ -434,21 +525,24 @@ impl<K: Regions> Level<'_, K> {
         for j in j0..=j1 {
             for i in i0..=i1 {
                 let k = j * self.sq.nx + i;
-                if self.cut[k] {
+                let was = self.marks.0[k];
+                if was & CUT != 0 {
                     continue;
                 }
                 let to = self.sq.at(k) - c;
                 let d2 = to.dot(to);
                 if d2 <= r2[2] {
-                    let was = [false, self.touched[k], self.left[k]];
-                    self.touched[k] = true;
-                    self.cut[k] = d2 <= r2[0];
-                    if self.left[k] && d2 <= if self.sliver[k] { r2[0] } else { r2[1] } {
-                        self.left[k] = false;
+                    let mut now = was | TOUCHED;
+                    if d2 <= r2[0] {
+                        now |= CUT;
+                    }
+                    if was & LEFT != 0 && d2 <= if was & SLIVER != 0 { r2[0] } else { r2[1] } {
+                        now &= !LEFT;
                         self.taken += 1;
                     }
-                    if was != [self.cut[k], true, self.left[k]] {
-                        were.push((k, was));
+                    if was != now {
+                        were.push((k as u32, was));
+                        self.marks.0[k] = now;
                     }
                 }
             }
@@ -461,28 +555,34 @@ impl<K: Regions> Level<'_, K> {
         while self.steps.len() > keep {
             let Some((c, were)) = self.steps.pop() else { break };
             self.been.drop_last(c);
-            for (k, [cut, touched, left]) in were {
-                self.taken -= usize::from(left && !self.left[k]);
-                (self.cut[k], self.touched[k], self.left[k]) = (cut, touched, left);
+            for (k, was) in were {
+                let k = k as usize;
+                self.taken -= usize::from(was & LEFT != 0 && !self.marks.has(k, LEFT));
+                self.marks.0[k] = was;
             }
         }
     }
 
     /// Looks closely at every square that is not wholly cut though its middle is: slivers between
-    /// passes, thinner than a square. `within` says where the tool gets. Whether any were found.
-    fn look_for_slivers(&mut self, within: &[bool], stop: Stop) -> Result<bool, ToolpathError> {
-        const PER_SIDE: usize = 6;
+    /// passes, thinner than a square. A square is cut only where each of the places looked at is, by
+    /// a tool half the way between two of them smaller. Whether any were found.
+    fn look_for_slivers(&mut self, stop: Stop) -> Result<bool, ToolpathError> {
+        let sides = (self.sq.size / LOOK).ceil().max(1.0) as usize;
+        let apart = self.sq.size / sides as f64;
+        let r = self.r - std::f64::consts::FRAC_1_SQRT_2 * apart;
         let mut found = false;
-        for k in 0..self.left.len() {
-            if self.left[k] || self.sliver[k] || self.cut[k] || !self.touched[k] || !within[k] || !(self.solid[k] || self.edge[k]) {
+        for k in 0..self.off.len() {
+            let m = self.marks.0[k];
+            if m & (LEFT | SLIVER | CUT) != 0 || m & (TOUCHED | WITHIN) != TOUCHED | WITHIN || m & (SOLID | EDGE) == 0 {
                 continue;
             }
             stop.check()?;
-            let part = |i: usize| (i as f64 + 0.5) / PER_SIDE as f64 - 0.5;
-            for i in 0..PER_SIDE * PER_SIDE {
-                let p = self.sq.at(k) + Vec2::new(part(i % PER_SIDE), part(i / PER_SIDE)) * self.sq.size;
-                if self.stands(p)? {
-                    (self.left[k], self.sliver[k], found) = (true, true, true);
+            let part = |i: usize| (i as f64 + 0.5) * apart - 0.5 * self.sq.size;
+            for i in 0..sides * sides {
+                let p = self.sq.at(k) + Vec2::new(part(i % sides), part(i / sides));
+                if self.stands_by(p, r)? {
+                    self.marks.0[k] |= LEFT | SLIVER;
+                    found = true;
                     break;
                 }
             }
@@ -503,7 +603,7 @@ impl<K: Regions> Level<'_, K> {
 
     /// The way from `at` over cut floor to beside the squares `group`, and the cut from there that
     /// takes them.
-    fn over_sliver(&mut self, group: &[usize], at: Option<Vec2>, in_air: &[bool]) -> Result<Option<(Vec<Vec2>, bool, Vec<Seg2>)>, ToolpathError> {
+    fn over_sliver(&mut self, group: &[usize], at: Option<Vec2>) -> Result<Option<(Vec<Vec2>, bool, Vec<Seg2>)>, ToolpathError> {
         let n = group.len().max(1) as f64;
         let mid = group.iter().fold(Vec2::new(0.0, 0.0), |m, k| m + self.sq.at(*k)) * (1.0 / n);
         let wide = group.iter().map(|k| self.sq.at(*k).dist(mid)).fold(0.0, f64::max) + 0.75 * self.sq.size;
@@ -511,7 +611,7 @@ impl<K: Regions> Level<'_, K> {
             return Ok(None);
         }
         let near = self.r + 4.0 * self.sq.size + wide;
-        let Some((link, lifted)) = self.over_to(at, mid, near, in_air)? else { return Ok(None) };
+        let Some((link, lifted)) = self.over_to(at, mid, near)? else { return Ok(None) };
         let Some(&from) = link.last() else { return Ok(None) };
         let Some(u) = (mid - from).normalized() else { return Ok(None) };
         let to = from + u * (from.dist(mid) - self.r + wide).max(self.sq.size);
@@ -526,7 +626,7 @@ impl<K: Regions> Level<'_, K> {
 
     /// The way from `at` to an end of a long thin strip, the squares `group`, and a cut down its
     /// middle. `None` for a short one, or where the tool can't run along it.
-    fn along_sliver(&mut self, group: &[usize], at: Option<Vec2>, in_air: &[bool]) -> Result<Option<(Vec<Vec2>, bool, Vec<Seg2>)>, ToolpathError> {
+    fn along_sliver(&mut self, group: &[usize], at: Option<Vec2>) -> Result<Option<(Vec<Vec2>, bool, Vec<Seg2>)>, ToolpathError> {
         let (Some(at), Some(&first)) = (at, group.first()) else { return Ok(None) };
         // How many squares along each is, from one end: the farthest from anywhere is an end.
         let ours: std::collections::HashSet<usize> = group.iter().copied().collect();
@@ -566,7 +666,7 @@ impl<K: Regions> Level<'_, K> {
             }
         }
         let (start, near) = (middle[0], self.r + 4.0 * self.sq.size);
-        let Some((link, lifted)) = self.over_to(Some(at), start, near, in_air)? else { return Ok(None) };
+        let Some((link, lifted)) = self.over_to(Some(at), start, near)? else { return Ok(None) };
         let Some(&from) = link.last() else { return Ok(None) };
         let n = (from.dist(start) / self.sq.size).ceil().max(1.0) as usize;
         for i in 0..=n {
@@ -602,16 +702,27 @@ impl<K: Regions> Level<'_, K> {
         }
     }
 
+    /// Brings [`Level::off`] up to date everywhere, a piece at a time.
+    fn refresh_all(&mut self) {
+        let tile = 256.0 * self.sq.size;
+        let wide = |n: usize| (n as f64 / 256.0).ceil() as usize;
+        let (nx, ny) = (wide(self.sq.nx), wide(self.sq.ny));
+        for (i, j) in (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))) {
+            let lo = self.sq.low + Vec2::new(i as f64, j as f64) * tile;
+            self.refresh(lo, lo + Vec2::new(tile, tile));
+        }
+    }
+
     /// Brings [`Level::off`] up to date round `lo`..`hi`, where the tool's centre has been.
     fn refresh(&mut self, lo: Vec2, hi: Vec2) {
         let w = self.sq.window(lo, hi, self.r + 2.0 * self.far);
         let to = self.sq.window(lo, hi, self.r + self.far);
         let nx = self.sq.nx;
-        let d = distances(&|i, j| self.left[j * nx + i], w, self.sq.size);
+        let d = distances(&|i, j| self.marks.has(j * nx + i, LEFT), w, self.sq.size);
         let wide = w[2] - w[0] + 1;
         for j in to[1]..=to[3] {
             for i in to[0]..=to[2] {
-                self.off[j * nx + i] = d[(j - w[1]) * wide + i - w[0]].min(self.far);
+                self.off[j * nx + i] = d[(j - w[1]) * wide + i - w[0]].min(self.far) as f32;
             }
         }
         self.front_in(to);
@@ -619,7 +730,7 @@ impl<K: Regions> Level<'_, K> {
 
     /// Whether the tool stands clear of stock in square `k`.
     fn clear(&self, k: usize) -> bool {
-        self.may[k] && self.off[k] >= self.r
+        self.marks.has(k, MAY) && f64::from(self.off[k]) >= self.r - SLACK * self.sq.size
     }
 
     /// The next step of a pass standing at `at` and going along `heading`: where to, the heading
@@ -759,7 +870,7 @@ impl<K: Regions> Level<'_, K> {
     /// Looks again at the squares of `w` for the front: floor the tool stands clear on beside stock.
     fn front_in(&mut self, w: [usize; 4]) {
         let sq = &self.sq;
-        let ahead = |n: usize| self.may[n] && !self.clear(n);
+        let ahead = |n: usize| self.marks.has(n, MAY) && !self.clear(n);
         let mut now = Vec::new();
         for j in w[1]..=w[3] {
             for i in w[0]..=w[2] {
@@ -776,7 +887,7 @@ impl<K: Regions> Level<'_, K> {
         }
         // Which way the stock runs there, it lying to the right, and whether any front is behind.
         let sq = &self.sq;
-        let ahead = |n: usize| self.may[n] && !self.clear(n);
+        let ahead = |n: usize| self.marks.has(n, MAY) && !self.clear(n);
         let mut found = Vec::new();
         let reach = 5;
         for j in w[1].saturating_sub(reach)..=(w[3] + reach).min(sq.ny - 1) {
@@ -832,7 +943,7 @@ impl<K: Regions> Level<'_, K> {
     /// The shortest way over floor the tool stands clear on, from `from` to the nearest square that
     /// `there` takes, up to `most` off: the squares in turn, that one last. It takes none farther
     /// than `aims.1` from every place of `aims.0`, which are looked for first; with none, all round.
-    fn way(&mut self, from: Vec2, most: f64, aims: (&[Vec2], f64), there: &dyn Fn(&Squares, usize) -> bool) -> Option<Vec<usize>> {
+    fn way(&self, from: Vec2, most: f64, aims: (&[Vec2], f64), there: &dyn Fn(&Squares, usize) -> bool) -> Option<Vec<usize>> {
         let sq = &self.sq;
         let mut open = BinaryHeap::new();
         let micro = |d: f64| (d * 1e6) as u64;
@@ -843,12 +954,12 @@ impl<K: Regions> Level<'_, K> {
             if aims.0.is_empty() { 0.0 } else { (near.sqrt() - aims.1).max(0.0) }
         };
         let first = sq.of(from);
-        let mut seen = vec![first];
+        let mut back = WayBack::new(self.off.len());
         let mut end = None;
-        self.way_back[first] = (0.0, u32::MAX);
+        back.set(first, (0.0, u32::MAX));
         open.push((Reverse(micro(ahead(first))), first));
         while let Some((Reverse(w), k)) = open.pop() {
-            let d = self.way_back[k].0;
+            let d = back.get(k).0;
             let whole = d + ahead(k);
             if w > micro(whole) {
                 continue;
@@ -860,13 +971,12 @@ impl<K: Regions> Level<'_, K> {
                 end = Some(k);
                 break;
             }
-            for n in sq.beside(k).filter(|n| self.may[*n] && self.off[*n] >= self.r) {
+            for n in sq.beside(k).filter(|n| self.clear(*n)) {
                 // Beside the stock a link runs at the cutting feed: a little farther off is quicker.
-                let slow = if self.off[n] < self.r + self.gap + sq.size { 2.0 } else { 1.0 };
+                let slow = if f64::from(self.off[n]) < self.r + self.gap + sq.size { 2.0 } else { 1.0 };
                 let to = d + slow * sq.at(n).dist(sq.at(k));
-                if to + 1e-9 < self.way_back[n].0 {
-                    self.way_back[n] = (to, k as u32);
-                    seen.push(n);
+                if to + 1e-9 < back.get(n).0 {
+                    back.set(n, (to, k as u32));
                     open.push((Reverse(micro(to + ahead(n))), n));
                 }
             }
@@ -874,11 +984,8 @@ impl<K: Regions> Level<'_, K> {
         let mut out = Vec::new();
         while let Some(k) = end {
             out.push(k);
-            let back = self.way_back[k].1;
-            end = (back != u32::MAX).then_some(back as usize);
-        }
-        for k in seen {
-            self.way_back[k] = (f64::INFINITY, u32::MAX);
+            let before = back.get(k).1;
+            end = (before != u32::MAX).then_some(before as usize);
         }
         out.reverse();
         (!out.is_empty()).then_some(out)
@@ -886,19 +993,19 @@ impl<K: Regions> Level<'_, K> {
 
     /// Down by `start` and over to it: where the tool stands well clear, on floor it has cut or in
     /// the air, and the way from there.
-    fn landing(&mut self, start: Vec2, in_air: &[bool]) -> Option<Vec<Vec2>> {
+    fn landing(&mut self, start: Vec2) -> Option<Vec<Vec2>> {
         let most = 6.0 * self.r;
         let [i0, j0, i1, j1] = self.sq.window(start, start, most);
         let squares = (j0..=j1).flat_map(|j| (i0..=i1).map(move |i| (i, j))).map(|(i, j)| j * self.sq.nx + i);
         let lands: std::collections::HashSet<usize> =
-            squares.filter(|k| self.off[*k] >= self.r + self.sq.size && (in_air[*k] || self.cut[*k])).collect();
+            squares.filter(|k| f64::from(self.off[*k]) >= self.r + self.sq.size && self.marks.has(*k, AIR | CUT)).collect();
         let w = self.way(start, most, (&[], 0.0), &|_, k| lands.contains(&k))?;
         Some(w.into_iter().rev().map(|k| self.sq.at(k)).collect())
     }
 
     /// The way from `at` over cut floor to a square within `near` of `p`; else down by there, and
     /// then `true`.
-    fn over_to(&mut self, at: Option<Vec2>, p: Vec2, near: f64, in_air: &[bool]) -> Result<Option<(Vec<Vec2>, bool)>, ToolpathError> {
+    fn over_to(&mut self, at: Option<Vec2>, p: Vec2, near: f64) -> Result<Option<(Vec<Vec2>, bool)>, ToolpathError> {
         let there = |sq: &Squares, k: usize| sq.at(k).dist(p) <= near;
         if let Some(at) = at
             && let Some(way) = self.way(at, 40.0 * self.r, (&[p], near), &there)
@@ -912,7 +1019,7 @@ impl<K: Regions> Level<'_, K> {
         if self.sq.at(k).dist(p) > near {
             return Ok(None);
         }
-        let Some(link) = self.landing(self.sq.at(k), in_air) else { return Ok(None) };
+        let Some(link) = self.landing(self.sq.at(k)) else { return Ok(None) };
         Ok(Some((self.pulled(&link)?, true)))
     }
 
@@ -1159,11 +1266,34 @@ impl<'a, K: Regions> Exact<'a, K> {
 
     /// `(how far along, bite)` every so often along each of `runs`, those it was made with, on all
     /// cores. A bite of nothing is told as 0 only where the tool is `gap` off everything too, else
-    /// as a hair over it.
-    fn along<'s>(&self, runs: impl Iterator<Item = &'s Vec<Seg2>>, gap: f64, stop: Stop) -> Result<Vec<Vec<(f64, f64)>>, ToolpathError> {
+    /// as a hair over it. `each` gets them run by run.
+    fn along<'s>(
+        &self,
+        runs: impl Iterator<Item = &'s Vec<Seg2>>,
+        gap: f64,
+        stop: Stop,
+        mut each: impl FnMut(usize, &[(f64, f64)]),
+    ) -> Result<(), ToolpathError> {
         let spacing = sample_spacing(self.r);
-        let mut samples = Vec::new();
-        let (mut seg, mut count) = (0, 0);
+        const AT_ONCE: usize = 1 << 14;
+        let mut measure = |samples: &mut Vec<Sample>, runs: std::ops::Range<usize>| -> Result<(), ToolpathError> {
+            let chunks: Vec<&[Sample]> = samples.chunks(64).collect();
+            let bites = solidcraft_cam_par::try_map(chunks.len(), |i| {
+                stop.check()?;
+                chunks.get(i).into_iter().flat_map(|c| c.iter()).map(|s| self.at(s, gap)).collect::<Result<Vec<_>, _>>()
+            })?;
+            let bites: Vec<(f64, f64)> = bites.into_iter().flatten().collect();
+            let mut from = 0;
+            for run in runs {
+                let to = from + samples[from..].iter().take_while(|s| s.run == run).count();
+                each(run, &bites[from..to]);
+                from = to;
+            }
+            samples.clear();
+            Ok(())
+        };
+        let mut samples: Vec<Sample> = Vec::new();
+        let (mut seg, mut first, mut count) = (0, 0, 0);
         for (run, segs) in runs.enumerate() {
             let mut before = 0.0;
             for s in segs {
@@ -1177,19 +1307,12 @@ impl<'a, K: Regions> Exact<'a, K> {
                 seg += 1;
             }
             count = run + 1;
-        }
-        let chunks: Vec<&[Sample]> = samples.chunks(64).collect();
-        let bites = solidcraft_cam_par::try_map(chunks.len(), |i| {
-            stop.check()?;
-            chunks.get(i).into_iter().flat_map(|c| c.iter()).map(|s| self.at(s, gap)).collect::<Result<Vec<_>, _>>()
-        })?;
-        let mut out = vec![Vec::new(); count];
-        for (s, b) in samples.iter().zip(bites.into_iter().flatten()) {
-            if let Some(o) = out.get_mut(s.run) {
-                o.push(b);
+            if samples.len() > AT_ONCE {
+                measure(&mut samples, first..count)?;
+                first = count;
             }
         }
-        Ok(out)
+        measure(&mut samples, first..count)
     }
 }
 
@@ -1304,8 +1427,6 @@ fn overloads(segs: &[Seg2], bites: &[(f64, f64)], limit: f64) -> Vec<(Vec2, f64,
 /// What [`clear_level`] found on its way, for comparing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Told {
-    /// `(length, bite)` along the passes, mm and radians.
-    pub bites: Vec<(f64, f64)>,
     /// The worst bite on a link: 0 when every link is clear.
     pub link_bite: f64,
     pub passes: usize,
@@ -1357,26 +1478,35 @@ pub fn clear_level<K: Regions>(
     let size = (ae / SQUARES_PER_LOAD).min(r / SQUARES_PER_RADIUS).max((wide.x * wide.y / MOST_SQUARES).sqrt());
     let sq = Squares { size, low, nx: (wide.x / size) as usize + 2, ny: (wide.y / size) as usize + 2 };
     stop.check()?;
-    let may = sq.filled(area);
-    let near = sq.near_sides(area, KEEP_IN + size);
-    let solid = sq.filled(material);
-    let edge = sq.near_sides(material, size);
+    let n = sq.nx * sq.ny;
+    let mut marks = Marks(vec![0; n]);
+    sq.fill(area, &mut marks, MAY);
+    sq.near_sides(area, KEEP_IN + size, &mut marks, SIDE);
+    sq.fill(material, &mut marks, SOLID);
+    sq.near_sides(material, size, &mut marks, EDGE);
+    sq.fill(air, &mut marks, AIR);
     // Stock no tool can get at is none of its work.
-    let whole = [0, 0, sq.nx - 1, sq.ny - 1];
-    let reach = distances(&|i, j| may[j * sq.nx + i], whole, size);
-    let within: Vec<bool> = reach.iter().map(|d| *d <= r - 0.8 * size).collect();
-    let left: Vec<bool> = solid.iter().zip(&reach).map(|(s, d)| *s && *d <= r - size).collect();
+    // (All of a square, seen as closely as slivers are looked for; along the walls the walls are asked.)
+    let whole = r - std::f64::consts::FRAC_1_SQRT_2 * (size + LOOK) - 0.05 * size;
+    marks.set_by_distance(&sq, (MAY, false), r, WITHIN, &|d| d <= whole);
+    marks.set_by_distance(&sq, (MAY, false), r, LEFT, &|d| d <= r - size);
     // Open the area by a disc: what no disc reaches is tight.
-    let inner = distances(&|i, j| !may[j * sq.nx + i], whole, size);
-    let roomy = distances(&|i, j| inner[j * sq.nx + i] > TIGHT * r + 0.5 * size, whole, size);
-    let tight: Vec<bool> = may.iter().zip(&roomy).map(|(m, d)| *m && *d > TIGHT * r + BEND * r).collect();
+    let disc = TIGHT * r + 0.5 * size;
+    marks.set_by_distance(&sq, (MAY, true), disc, FOR_NOW, &|d| d > disc);
+    let bend = TIGHT * r + BEND * r;
+    marks.set_by_distance(&sq, (FOR_NOW, false), bend, TIGHT_THERE, &|d| d > bend);
+    for m in &mut marks.0 {
+        for (what, needs) in [(LEFT, SOLID), (TIGHT_THERE, MAY)] {
+            if *m & needs == 0 {
+                *m &= !what;
+            }
+        }
+    }
     let mut room_sides = SegGrid::new(r);
     for s in area.iter().flat_map(|g| g.loops()).flat_map(|l| &l.segs) {
         room_sides.push(*s);
     }
-    let n = sq.nx * sq.ny;
     let far = r + feeds.link_gap + 3.0 * size;
-    let off = distances(&|i, j| left[j * sq.nx + i], whole, size).into_iter().map(|d| d.min(far)).collect();
     let mut level = Level {
         kernel,
         room: area.iter().map(Places::new).collect(),
@@ -1384,33 +1514,24 @@ pub fn clear_level<K: Regions>(
         stock: material.iter().map(Places::new).collect(),
         r,
         gap: feeds.link_gap,
-        deep: may.iter().zip(&near).map(|(m, e)| *m && !*e).collect(),
-        may,
-        solid,
-        edge,
-        cut: vec![false; n],
-        touched: vec![false; n],
-        left,
-        sliver: vec![false; n],
-        tight,
-        off,
+        marks,
+        off: vec![0.0; n],
         taken: 0,
         far,
         been: Been::new(low, high, r / 5.0),
         steps: Vec::new(),
-        way_back: vec![(f64::INFINITY, u32::MAX); n],
         front: Default::default(),
         sq,
     };
-    level.front_in(whole);
-    let in_air = level.sq.filled(air);
+    level.refresh_all();
     let limit = side_cut_angle(ae, r);
     let holds = [
         Hold { aim: limit, most: limit * 1.1, bend: BEND * r },
         // Nowhere to begin under the load: a tight slot or a small hole. The feed is slowed there.
         Hold { aim: limit, most: std::f64::consts::PI, bend: 0.4 * BEND * r },
     ];
-    let mut runs: Vec<Run> = Vec::new();
+    // Every pass as lines and arcs, as soon as it is made: its steps are many.
+    let mut cut: Vec<(Run, Vec<Seg2>)> = Vec::new();
     let mut at: Option<Vec2> = None;
     let mut vain: Vec<usize> = Vec::new();
     let mut hard = 0;
@@ -1439,7 +1560,8 @@ pub fn clear_level<K: Regions>(
             }
             level.refresh(c - Vec2::new(h, h), c + Vec2::new(h, h));
             at = points.last().copied();
-            runs.push(Run { link: false, lifted: true, down: Some((c, h)), points });
+            let round = crate::geom2::split_full_circles(vec![Seg2::Arc { center: c, radius: h, start: 0.0, sweep: TAU }]);
+            cut.push((Run { link: false, lifted: true, down: Some((c, h)), points: Vec::new() }, round));
             vain.clear();
             hard = 0;
             continue;
@@ -1463,7 +1585,7 @@ pub fn clear_level<K: Regions>(
         let link: Vec<Vec2> = if let Some(w) = near {
             at.into_iter().chain(w.into_iter().map(|k| level.sq.at(k))).collect()
         } else {
-            let Some(w) = level.landing(start, &in_air) else {
+            let Some(w) = level.landing(start) else {
                 vain.push(k);
                 continue;
             };
@@ -1471,7 +1593,11 @@ pub fn clear_level<K: Regions>(
         };
         let link = level.pulled(&link)?;
         let before = level.taken;
-        let hold = if level.tight[k] { Hold { aim: std::f64::consts::PI, most: std::f64::consts::PI, bend: BEND * r } } else { holds[hard] };
+        let hold = if level.marks.has(k, TIGHT_THERE) {
+            Hold { aim: std::f64::consts::PI, most: std::f64::consts::PI, bend: BEND * r }
+        } else {
+            holds[hard]
+        };
         let points = level.pass(start, way, hold, stop)?;
         if points.len() < 3 || level.taken == before {
             level.unmark(0);
@@ -1481,22 +1607,15 @@ pub fn clear_level<K: Regions>(
         level.refresh_along(&points);
         at = points.last().copied();
         if link.len() > 1 || lifted {
-            runs.push(Run { link: true, lifted, down: None, points: link });
+            let line = link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
+            cut.push((Run { link: true, lifted, down: None, points: link }, line));
         }
-        runs.push(Run { link: false, lifted: false, down: None, points });
+        let segs = fitted(&level, &points, stop)?;
+        cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, segs));
         vain.clear();
         hard = 0;
     }
-    // Every pass as lines and arcs; then along the walls, where the passes left steps.
-    let mut cut: Vec<(Run, Vec<Seg2>)> = Vec::new();
-    for run in runs {
-        let segs = match run.down {
-            Some((c, h)) => crate::geom2::split_full_circles(vec![Seg2::Arc { center: c, radius: h, start: 0.0, sweep: TAU }]),
-            None if run.link => run.points.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect(),
-            None => fitted(&level, &run.points, stop)?,
-        };
-        cut.push((run, segs));
-    }
+    // Along the walls, where the passes left steps.
     let mut steps = steps_on_walls(kernel, area, material, &cut, r, stop)?;
     let begin = |s: &[Seg2]| s.first().map(|s| s.start());
     let mut missed: Vec<Vec<Seg2>> = Vec::new();
@@ -1507,7 +1626,7 @@ pub fn clear_level<K: Regions>(
         let segs = steps.remove(i);
         let Some(from) = begin(&segs) else { continue };
         // Over cut floor to a square beside it, and in from there.
-        let Some((mut link, lifted)) = level.over_to(at, from, 2.0 * size, &in_air)? else {
+        let Some((mut link, lifted)) = level.over_to(at, from, 2.0 * size)? else {
             missed.push(segs);
             continue;
         };
@@ -1519,12 +1638,12 @@ pub fn clear_level<K: Regions>(
         cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, segs));
     }
     // Slivers and crumbs between passes: the tool goes out over each and no farther, or along it.
-    level.look_for_slivers(&within, stop)?;
-    level.refresh(low, high);
+    level.look_for_slivers(stop)?;
+    level.refresh_all();
     for long in [true, false] {
         for group in groups(&level) {
             stop.check()?;
-            let found = if long { level.along_sliver(&group, at, &in_air)? } else { level.over_sliver(&group, at, &in_air)? };
+            let found = if long { level.along_sliver(&group, at)? } else { level.over_sliver(&group, at)? };
             let Some((link, lifted, over)) = found else { continue };
             at = over.last().map(|s| s.end());
             level.mark_along(&over);
@@ -1534,11 +1653,26 @@ pub fn clear_level<K: Regions>(
         }
     }
     // The bites, measured on the lines and arcs, and the moves.
-    let bites = Exact::new(kernel, material, r, feeds.link_gap, cut.iter().map(|c| &c.1)).along(cut.iter().map(|c| &c.1), feeds.link_gap, stop)?;
-    let mut path = Path::new(*feeds);
-    let mut told = Told::default();
     let idle = feeds.link / feeds.cutting;
-    for ((run, segs), bites) in cut.iter().zip(&bites) {
+    let mut told = Told::default();
+    let mut slowed: Vec<Vec<(f64, f64, f64)>> = Vec::with_capacity(cut.len());
+    let mut findings = Vec::new();
+    let segs = || cut.iter().map(|c| &c.1);
+    Exact::new(kernel, material, r, feeds.link_gap, segs()).along(segs(), feeds.link_gap, stop, |i, bites| {
+        slowed.push(paced(bites, limit, idle));
+        let (run, segs) = &cut[i];
+        if run.link {
+            told.link_bite = bites.iter().fold(told.link_bite, |m, b| m.max(b.1));
+        }
+        if run.down.is_none() {
+            findings.extend(overloads(segs, bites, limit).into_iter().map(|(at, angle, length)| Finding {
+                at: v3(at, z),
+                kind: FindingKind::EngagementOverLimit { angle, limit, length, spots: 1, longest: 0.0 },
+            }));
+        }
+    })?;
+    let mut path = Path::new(*feeds);
+    for ((run, segs), slowed) in cut.iter().zip(&slowed) {
         if run.link {
             let Some(&from) = run.points.first() else { continue };
             if run.lifted {
@@ -1547,8 +1681,7 @@ pub fn clear_level<K: Regions>(
             } else {
                 told.links += 1;
             }
-            told.link_bite = bites.iter().fold(told.link_bite, |m, b| m.max(b.1));
-            path.tagged(MoveRole::Link, |p| p.segs_at_slowed(segs, z, &paced(bites, limit, idle)));
+            path.tagged(MoveRole::Link, |p| p.segs_at_slowed(segs, z, slowed));
         } else if let Some((c, h)) = run.down {
             told.lifts += 1;
             path.retract_and_enter(c + Vec2::new(h, 0.0), entry.from, entry.retract_height, entry.clearance_height);
@@ -1562,22 +1695,10 @@ pub fn clear_level<K: Regions>(
             }
         } else {
             told.passes += 1;
-            let mut before = 0.0;
-            for &(to, bite) in bites {
-                told.bites.push((to - before, bite));
-                before = to;
-            }
-            path.segs_at_slowed(segs, z, &paced(bites, limit, idle));
+            path.segs_at_slowed(segs, z, slowed);
         }
     }
-    let mut findings = Vec::new();
     let mut uncut = Vec::new();
-    for ((_, segs), bites) in cut.iter().zip(&bites).filter(|((run, _), _)| run.down.is_none()) {
-        findings.extend(overloads(segs, bites, limit).into_iter().map(|(at, angle, length)| Finding {
-            at: v3(at, z),
-            kind: FindingKind::EngagementOverLimit { angle, limit, length, spots: 1, longest: 0.0 },
-        }));
-    }
     findings = crate::adaptive::grouped(findings);
     // Steps left on a wall because the tool finds no way to them.
     for segs in missed {
@@ -1605,20 +1726,18 @@ pub fn clear_level<K: Regions>(
 
 /// The squares still to cut, those that touch together.
 fn groups<K>(level: &Level<'_, K>) -> Vec<Vec<usize>> {
-    let mut seen = vec![false; level.left.len()];
+    let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for k0 in 0..level.left.len() {
-        if !level.left[k0] || seen[k0] {
+    for k0 in 0..level.off.len() {
+        if !level.marks.has(k0, LEFT) || !seen.insert(k0) {
             continue;
         }
-        seen[k0] = true;
         let mut run = vec![k0];
         let mut next = 0;
         while let Some(&k) = run.get(next) {
             next += 1;
             for n in level.sq.beside(k) {
-                if level.left[n] && !seen[n] {
-                    seen[n] = true;
+                if level.marks.has(n, LEFT) && seen.insert(n) {
                     run.push(n);
                 }
             }
