@@ -41,9 +41,15 @@ pub(crate) struct Feet {
     pub flutes: f64,
     pub cutting: f64,
     pub plunge: f64,
+    /// Over this nothing of the stock stands: the tool steps aside only for a lift that ends here or
+    /// higher, so its next way across goes over everything.
+    pub top: f64,
     /// The stock's outline where it is known: past it nothing stands.
     pub stock: Option<Rect>,
 }
+
+/// Whether the way from one place to another at a depth is free of the fixtures and other bodies.
+pub(crate) type Free<'a> = &'a dyn Fn(Vec2, Vec2, f64) -> Result<bool, ToolpathError>;
 
 /// The level cuts near one place, by height.
 type Levels = Vec<(f64, Vec<([f64; 2], [f64; 2])>)>;
@@ -135,7 +141,7 @@ impl Feet {
                 let foot = corner - (corner * corner - into * into).max(0.0).sqrt();
                 // The flutes of a deeper pass reach over it: at their full width a corner up from its floor.
                 let gone = cut.iter().any(|&(deeper, d)| {
-                    deeper < z - LEVEL && deeper + self.flutes >= z + corner - LEVEL && (z - deeper >= corner || d <= r - corner)
+                    deeper < z - LEVEL && deeper + self.flutes >= z + corner - crate::FLUTE_SLACK && (z - deeper >= corner || d <= r - corner)
                 });
                 if foot < LEAST || gone {
                     continue;
@@ -154,26 +160,41 @@ impl Feet {
         self.points().all(|(out, way)| nearest(&floor, c + way * out) <= out.max(self.radius - self.corner) + PAPER)
     }
 
-    /// Where to step to from `c` on the floor at `z` for a way up to `high` that meets no foot.
-    fn off(&self, near: &Levels, c: Vec2, z: f64, high: f64, toward: Vec2) -> Option<Vec2> {
+    /// Where to step to from `c` on the floor at `z` for a way up to `high` that meets no foot, by a
+    /// way that is `free`.
+    fn off(&self, near: &Levels, c: Vec2, z: f64, high: f64, toward: Vec2, free: Free<'_>) -> Result<Option<Vec2>, ToolpathError> {
+        if high < self.top - LEVEL {
+            return Ok(None);
+        }
         let mut ways: Vec<Vec2> = (0..WAYS).map(|k| Vec2::from_angle(std::f64::consts::TAU * k as f64 / WAYS as f64)).collect();
         // Straight away from the feet first.
         ways.sort_by(|a, b| a.dot(toward).total_cmp(&b.dot(toward)));
-        OFF.iter().flat_map(|t| ways.iter().map(move |w| *w * (t * (self.corner + OVER)))).find_map(|by| {
+        for by in OFF.iter().flat_map(|t| ways.iter().map(move |w| *w * (t * (self.corner + OVER)))) {
             let to = c + by;
-            ([1.0, 0.75, 0.5, 0.25].into_iter().all(|t| self.on_cut_floor(near, c + by * t, z)) && self.standing(near, to, z, high).is_none())
-                .then_some(to)
-        })
+            if [1.0, 0.75, 0.5, 0.25].into_iter().all(|t| self.on_cut_floor(near, c + by * t, z))
+                && self.standing(near, to, z, high).is_none()
+                && free(c, to, z)?
+            {
+                return Ok(Some(to));
+            }
+        }
+        Ok(None)
     }
 
     /// `moves` with every fast way up that meets a foot started off the wall, over floor cut at that
     /// depth, or, with no such floor near, gone up at the cutting feed as far as the feet stand; and
-    /// every fast way down that meets one gone at the plunge feed from its top.
-    pub fn keep_off(&self, moves: Vec<Move>, stop: Stop) -> Result<Vec<Move>, ToolpathError> {
+    /// every fast way down that meets one gone at the plunge feed from its top. `free` says
+    /// whether the whole tool may go from one place to another at a depth: the holder is wider than
+    /// the floor the flutes have cut.
+    pub fn keep_off(&self, moves: Vec<Move>, free: Free<'_>, stop: Stop) -> Result<Vec<Move>, ToolpathError> {
         let level = |a: &Move, m: &Move| fed(m) && (a.to[2] - m.to[2]).abs() < LEVEL;
         let heights = moves.windows(2).filter(|w| matches!(w, [a, m] if level(a, m))).filter_map(|w| w.last()).map(|m| m.to[2]);
         let (low, high) = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), z| (l.min(z), h.max(z)));
-        if self.corner <= 0.0 || self.corner > self.radius || high - low <= self.flutes - self.corner + LEVEL || !(high - low).is_finite() {
+        if self.corner <= 0.0
+            || self.corner > self.radius
+            || high - low <= self.flutes - self.corner + crate::FLUTE_SLACK
+            || !(high - low).is_finite()
+        {
             return Ok(moves);
         }
         let reach = 2.0 * self.radius + 3.0 * (self.corner + OVER);
@@ -223,7 +244,7 @@ impl Feet {
                             out.push(Move { to: [to[0], to[1], top], ..m.clone() });
                         }
                         m = feed(to, self.plunge, m.role);
-                    } else if let Some(q) = (!compensated).then(|| self.off(&near, here, low, high, feet.toward)).flatten() {
+                    } else if let Some(q) = if compensated { None } else { self.off(&near, here, low, high, feet.toward, free)? } {
                         out.push(feed([q.x, q.y, p[2]], self.cutting, MoveRole::LeadOut));
                         m.to = [q.x, q.y, to[2]];
                         aside = Some(q);
@@ -247,4 +268,50 @@ impl Feet {
 /// Whether `m` is a feed.
 fn fed(m: &Move) -> bool {
     matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three depths of a 30 mm wide floor cut to and fro along X, each ending by its wall, with a
+    /// rapid up to `high` after the last.
+    fn floor(high: f64) -> Vec<Move> {
+        let mv = |kind: MoveKind, to: [f64; 3], feed: f64| Move { role: MoveRole::Auto, kind, to, axis: [0.0, 0.0, 1.0], feed };
+        let mut out = vec![mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0)];
+        for z in [-6.5, -13.0, -19.5] {
+            out.push(mv(MoveKind::Linear, [0.0, 0.0, z], 300.0));
+            for k in 0..=10 {
+                let y = 2.0 * f64::from(k);
+                let (a, b) = if k % 2 == 0 { (0.0, 60.0) } else { (60.0, 0.0) };
+                out.push(mv(MoveKind::Linear, [a, y, z], 1000.0));
+                out.push(mv(MoveKind::Linear, [b, y, z], 1000.0));
+            }
+            out.push(mv(MoveKind::Linear, [30.0, 20.0, z], 1000.0));
+            let up = if z > -19.0 { 10.0 } else { high };
+            out.push(mv(MoveKind::Rapid, [30.0, 20.0, up], 0.0));
+            if z > -19.0 {
+                out.push(mv(MoveKind::Rapid, [0.0, 0.0, 10.0], 0.0));
+            }
+        }
+        out
+    }
+
+    /// The last way up of [`floor`]: whether it is stepped off the wall first, and whether it starts at feed.
+    fn last_up(high: f64, free: bool) -> (bool, bool) {
+        let feet = Feet { radius: 5.0, corner: 2.0, flutes: 7.0, cutting: 1000.0, plunge: 300.0, top: 0.0, stock: None };
+        let out = feet.keep_off(floor(high), &|_, _, _| Ok(free), Stop::NEVER).unwrap();
+        let last = out.iter().rposition(|m| (m.to[2] + 19.5).abs() < LEVEL).unwrap();
+        assert!((out.last().unwrap().to[2] - high).abs() < LEVEL);
+        (out[last].to[1] < 18.0, out[last + 1].kind == MoveKind::Linear)
+    }
+
+    #[test]
+    fn a_lift_steps_off_the_wall_only_where_the_way_is_free_and_it_ends_over_the_stock() {
+        assert_eq!(last_up(10.0, true), (true, false));
+        assert_eq!(last_up(0.0, true), (true, false));
+        // The holder would come by a clamp, or the way across from there goes through stock: up at feed.
+        assert_eq!(last_up(10.0, false), (false, true));
+        assert_eq!(last_up(-1.0, true), (false, true));
+    }
 }

@@ -1497,7 +1497,7 @@ impl OperationForm {
                 // One pass at full depth is left to follow the heights. One saved deeper than the
                 // flutes stays as typed, and Generate says so in red (Verify Vera, 2026-12-23).
                 let deep = passes.top - passes.bottom;
-                let past = flutes_of(doc, &self.tool).and_then(|f| flute_passes(deep, f)).is_some_and(|(n, _)| n > 1);
+                let past = doc.manufacture.tool(&self.tool).and_then(|t| flute_passes(deep, t)).is_some_and(|(n, _)| n > 1);
                 if passes.stepdown <= 0.0 || (passes.stepdown >= deep - 1e-6 && !past) {
                     self.stepdown.clear();
                 }
@@ -2137,7 +2137,7 @@ impl OperationForm {
     pub(crate) fn contour_passes(&self, doc: &Document) -> Option<(usize, f64)> {
         let at = |text: &str| self.eval(doc, text, ValueKind::Length).ok();
         let deep = at(&self.top)? - at(&self.bottom)? - at(&self.axial_stock).unwrap_or(0.0);
-        flute_passes(deep, flutes_of(doc, &self.tool)?).filter(|(n, _)| *n > 1)
+        flute_passes(deep, doc.manufacture.tool(&self.tool)?).filter(|(n, _)| *n > 1)
     }
 
     /// What to check when a contour's top and bottom are the same height: it is made, but cuts no depth.
@@ -6375,7 +6375,13 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
             stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown_contour"), &one_pass);
             match (form.stepdown_left_alone(), form.contour_passes(doc), flutes_of(doc, &form.tool)) {
                 (true, Some((count, _)), Some(flutes)) => {
-                    let said = tr!("ui.cam_op_flute_passes", count = &count.to_string(), flutes = &length_input::shown(doc, flutes));
+                    let rounded = doc.manufacture.tool(&form.tool).is_some_and(|t| t.kind == ToolKind::BallEndMill || t.corner_radius > 0.0);
+                    let (count, flutes) = (count.to_string(), length_input::shown(doc, flutes));
+                    let said = if rounded {
+                        tr!("ui.cam_op_flute_passes_corner", count = &count, flutes = &flutes)
+                    } else {
+                        tr!("ui.cam_op_flute_passes", count = &count, flutes = &flutes)
+                    };
                     ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
                 }
                 // A typed stepdown or height brings the line up or takes it away.

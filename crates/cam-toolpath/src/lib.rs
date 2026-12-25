@@ -275,8 +275,7 @@ impl Cutter {
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
         }
-        let corner = if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { r } else { tool.corner_radius };
-        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting, corner })
+        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting, corner: corner_of(tool) })
     }
 }
 
@@ -829,7 +828,8 @@ fn made<K: Regions>(
     {
         let mut within = strategy.clone();
         if let Strategy::Contour2d { passes, .. } = &mut within {
-            passes.stepdown = flutes + FLUTE_SLACK;
+            let deep = passes.top - passes.bottom - passes.axial_stock_to_leave;
+            passes.stepdown = one_pass(deep, flutes, corner_of(tool)) + FLUTE_SLACK;
         }
         held = Some(within);
     }
@@ -1756,9 +1756,23 @@ fn made<K: Regions>(
                         flutes: tool.flute_length,
                         cutting: feeds.cutting,
                         plunge: feeds.plunge,
+                        top: stock_top.map_or(passes.top, |t| t.max(passes.top)),
                         stock: outline,
                     };
-                    feet.keep_off(entry::rapids_down(&moves, &e, stop)?, stop)?
+                    // The keep-out at each depth asked about, read once.
+                    let read = std::cell::RefCell::new(Vec::new());
+                    let free = |from: Vec2, to: Vec2, z: f64| {
+                        let Some(fx) = fixtures else { return Ok(true) };
+                        let mut read = read.borrow_mut();
+                        if !read.iter().any(|(at, _)| *at == z) {
+                            let lifted = fixtures::KeepOut::lift(fx, passes);
+                            read.push((z, fixtures::KeepOut::new(fx, tool, &lifted).at(kernel, z)?));
+                        }
+                        let Some((_, fence)) = read.iter().find(|(at, _)| *at == z) else { return Ok(false) };
+                        // Where it starts it already is, on the edge of the keep-out as often as not.
+                        clip::clear_of(kernel, &[solidcraft_math::Seg2::Line { a: from + (to - from) * 0.05, b: to }], fence, stop)
+                    };
+                    feet.keep_off(entry::rapids_down(&moves, &e, stop)?, &free, stop)?
                 }
                 None => moves,
             }
@@ -2455,17 +2469,34 @@ fn flutes_of(tool: &Tool) -> Option<f64> {
     Some(tool.flute_length).filter(|f| f.is_finite() && *f > 0.0)
 }
 
-/// How many even passes, and how deep each (mm), take `deep` (mm) with none past `flutes` (mm).
-/// `None` where either is not a length above zero.
-pub fn flute_passes(deep: f64, flutes: f64) -> Option<(usize, f64)> {
-    let n = (deep / (flutes + FLUTE_SLACK) - 1e-9).ceil().max(1.0);
-    (deep > 0.0 && flutes > 0.0 && n.is_finite() && n <= MAX_LEVELS as f64).then(|| (n as usize, deep / n))
+/// The corner radius of `tool`, mm: a ball's is its own radius.
+fn corner_of(tool: &Tool) -> f64 {
+    if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { tool.diameter / 2.0 } else { tool.corner_radius }
+}
+
+/// The deepest one of the passes that take `deep` (mm) goes with `flutes` (mm) and a corner radius
+/// of `corner`. Where one pass does it, the flutes; where it takes more, less the corner, so each
+/// cuts away the foot the corner of the one above left on the wall: at the full flutes it stayed on
+/// the finished wall as a rib at every depth. Never under half the flutes.
+fn one_pass(deep: f64, flutes: f64, corner: f64) -> f64 {
+    if deep <= flutes + FLUTE_SLACK { flutes } else { (flutes - corner.max(0.0)).max(0.5 * flutes) }
+}
+
+/// How many even passes, and how deep each (mm), take `deep` (mm) with none past the flutes of
+/// `tool`, nor leaving its corner's foot on the wall. `None` where the depth or the flutes are not
+/// a length above zero.
+pub fn flute_passes(deep: f64, tool: &Tool) -> Option<(usize, f64)> {
+    let flutes = flutes_of(tool)?;
+    let n = (deep / (one_pass(deep, flutes, corner_of(tool)) + FLUTE_SLACK) - 1e-9).ceil().max(1.0);
+    (deep > 0.0 && n.is_finite() && n <= MAX_LEVELS as f64).then(|| (n as usize, deep / n))
 }
 
 /// The Z levels of a cut nobody typed a stepdown for: one at full depth where the `flutes` (mm)
-/// reach, else as few even ones as stay within them (George, 2026-12-23).
-pub(crate) fn flute_levels(passes: &Passes, flutes: Option<f64>) -> Result<Vec<f64>, ToolpathError> {
-    depth_levels(&Passes { stepdown: flutes.map_or(0.0, |f| f + FLUTE_SLACK), ..passes.clone() })
+/// reach, else as few even ones as stay within them (George, 2026-12-23) and leave no rib of a
+/// `corner` radius ([`flute_passes`]).
+pub(crate) fn flute_levels(passes: &Passes, flutes: Option<f64>, corner: f64) -> Result<Vec<f64>, ToolpathError> {
+    let deep = passes.top - passes.bottom - passes.axial_stock_to_leave;
+    depth_levels(&Passes { stepdown: flutes.map_or(0.0, |f| one_pass(deep, f, corner) + FLUTE_SLACK), ..passes.clone() })
 }
 
 /// What the flutes say about the passes of a cut, at `at`: red where a pass is deeper than they are,
@@ -2494,7 +2525,7 @@ fn flute_findings(strategy: &Strategy, tool: &Tool, at: [f64; 3]) -> Result<Vec<
     }
     let Strategy::Contour2d { side, finish_passes, .. } = strategy else { return Ok(Vec::new()) };
     let mut out = Vec::new();
-    let finish = flute_levels(passes, Some(flutes))?;
+    let finish = flute_levels(passes, Some(flutes), corner_of(tool))?;
     if *finish_passes > 0 && finish.len() > 1 {
         let text = format!("The finish goes round in {} depths of {{}}: the tool has {{}} of flute", finish.len());
         out.push(found(FindingKind::note(&text, &[deepest(&finish), flutes])));

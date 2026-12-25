@@ -410,7 +410,7 @@ pub fn contour_passes_around<K: Regions>(
         // Each loop goes all the way down before the next, so the tool goes round and down.
         path.section("finish", true);
         let mut plunged = None;
-        let depths = crate::flute_levels(passes, flutes)?;
+        let depths = crate::flute_levels(passes, flutes, cutter.corner)?;
         let fences = depths.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
         for (left, paths) in finish_left.iter().zip(&finish) {
             let Some(paths) = paths else { continue };
