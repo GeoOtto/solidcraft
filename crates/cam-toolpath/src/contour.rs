@@ -56,7 +56,7 @@ pub fn contour_with<K: Regions>(
     for lp in &paths.loops {
         let compensated = match comp {
             Some(c) => {
-                let found = comp_start(kernel, lp, &paths, c, cutter.radius)?;
+                let found = comp_start(kernel, lp, &paths, c, cutter.radius, |_, _| true)?;
                 if found.is_none() {
                     log.missed(&paths, lp, last);
                 }
@@ -728,7 +728,7 @@ fn pass_round<K: Regions>(
         let ended = log.ended.take();
         // Under compensation: on its own leads, unless it lifts over tabs or round a fixture.
         if let Some(c) = comp {
-            match comp_start(kernel, lp, paths, c, tool_radius)? {
+            match comp_start(kernel, lp, paths, c, tool_radius, |_, _| true)? {
                 None => log.comp.missed(paths, lp, z),
                 Some((segs, leads)) => {
                     let fenced = match fence.filter(|f| !f.is_empty()) {
@@ -1312,6 +1312,7 @@ pub(crate) fn comp_start<K: Regions>(
     paths: &CentreLoops,
     comp: &Comp,
     tool_radius: f64,
+    clear: impl Fn(&[Seg2], Vec2) -> bool,
 ) -> Result<Option<(Vec<Seg2>, comp::Leads)>, ToolpathError> {
     let Some((keep, place)) = &paths.keep else { return Ok(None) };
     let mut candidates: Vec<(usize, f64)> = match paths.entry {
@@ -1337,7 +1338,9 @@ pub(crate) fn comp_start<K: Regions>(
         }
         for t in tries {
             let segs = split_full_circles(restart_loop(lp, i, t));
-            if let Some(leads) = comp::leads_at(kernel, &segs, keep, *place, comp)? {
+            if let Some(leads) = comp::leads_at(kernel, &segs, keep, *place, comp)?
+                && clear(&comp::pieces(&segs, &leads), segs.first().map_or(leads.start, |s| s.start()))
+            {
                 return Ok(Some((segs, leads)));
             }
         }

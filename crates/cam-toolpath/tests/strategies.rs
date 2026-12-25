@@ -3810,6 +3810,79 @@ fn a_ball_chamfer_led_on_and_off_goes_down_between_its_steps_clear_of_the_edge()
     assert!(jumps.is_empty(), "{jumps:?}");
 }
 
+/// Metal at the edge's own height across a slot from it: the way on and off keeps off it (Verify Vera),
+/// smaller or from a side with room, and has none where nothing fits.
+#[test]
+fn a_chamfers_way_on_and_off_keeps_off_metal_across_a_slot() {
+    let mut ball = tool();
+    ball.kind = ToolKind::BallEndMill;
+    ball.diameter = 6.35;
+    ball.corner_radius = 3.175;
+    let mut mill = tool();
+    mill.kind = ToolKind::ChamferMill;
+    mill.diameter = 6.35;
+    mill.corner_radius = 0.0;
+    mill.tip_angle = Some(FRAC_PI_2);
+    let plate = rect(0.0, 0.0, 40.0, 30.0);
+    let off_plate = |p: [f64; 3]| (-p[0]).max(p[0] - 40.0).max(-p[1]).max(p[1] - 30.0);
+    for t in [ball, mill] {
+        // Walls all round the plate `slot` away, or only along its right side.
+        let made = |slot: f64, all_round: bool, known: bool| {
+            let far = 80.0;
+            let wall = if all_round {
+                region(rect(-far, -far, 40.0 + far, 30.0 + far), vec![rect(-slot, -slot, 40.0 + slot, 30.0 + slot)])
+            } else {
+                region(rect(40.0 + slot, -far, 40.0 + far, 30.0 + far), vec![])
+            };
+            let at = |z: f64| OwnSection {
+                name: "Part".into(),
+                regions: vec![region(plate.clone(), vec![]), wall.clone()],
+                bottom: z,
+                top: z,
+                over: Some(0.0),
+            };
+            let geo = Geometry {
+                regions: vec![region(plate.clone(), vec![])],
+                top: Some(0.0),
+                beside: if known { vec![at(-0.02), at(-0.5)] } else { vec![] },
+                ..Default::default()
+            };
+            let s = Strategy::Chamfer2d {
+                past_model: true,
+                edges: vec![],
+                width: 0.75,
+                tip_offset: 0.5,
+                leads: Some(Leads::for_tool(6.35)),
+                profile: EdgeProfile::Chamfer,
+                cusp: 0.0254,
+                open_chain: false,
+            };
+            generate(&K, &setup(), &op(s), &t, &geo).unwrap()
+        };
+        // How far the tool stays off the wall at depth, at the height just under the top; below 0 it cuts it.
+        let room = |tp: &Toolpath, slot: f64, all_round: bool| {
+            let gap = |p: [f64; 3]| if all_round { slot - off_plate(p) } else { 40.0 + slot - p[0] };
+            let wide = |up: f64| if t.tip_angle.is_some() { up } else { (up * (6.35 - up)).max(0.0).sqrt() };
+            tp.moves.iter().filter(|m| m.to[2] < -0.02).map(|m| gap(m.to) - wide(-0.02 - m.to[2])).fold(f64::INFINITY, f64::min)
+        };
+        let leads = |tp: &Toolpath| tp.moves.iter().filter(|m| matches!(m.role, MoveRole::LeadIn | MoveRole::LeadOut)).count();
+        let slots = if t.tip_angle.is_some() { [12.0, 4.0, 2.5] } else { [12.0, 7.0, 5.5] };
+        for (slot, all_round) in [(slots[0], true), (slots[1], true), (slots[1], false), (slots[2], false)] {
+            let tp = made(slot, all_round, true);
+            assert!(leads(&tp) > 0, "{:?} {slot} {all_round}", t.kind);
+            assert!(room(&tp, slot, all_round) >= -1e-3, "{:?} {slot} {all_round}: {}", t.kind, room(&tp, slot, all_round));
+        }
+        // Room for the pass and little more: on and off as far as that goes, where not knowing the wall
+        // the way off cuts it.
+        let tight = slots[2];
+        let (known, unknown) = (made(tight, true, true), made(tight, true, false));
+        assert!(room(&unknown, tight, true) < -0.1, "{:?}: {}", t.kind, room(&unknown, tight, true));
+        assert!(room(&known, tight, true) >= -1e-3, "{:?}: {}", t.kind, room(&known, tight, true));
+        // With the wall far off nothing changes.
+        assert_eq!(made(30.0, true, true).moves, made(30.0, true, false).moves);
+    }
+}
+
 // ---- engagement ----------------------------------------------------------------------------
 
 #[test]

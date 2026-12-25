@@ -3006,6 +3006,40 @@ fn lowest_of_several(heights: &[f64]) -> Option<f64> {
 /// however loose the body: .004 in.
 const CHAMFER_TOUCH_MOST: f64 = 0.1;
 
+/// How far under a chamfer's edges the part beside them is first read (mm): the face itself is no
+/// section.
+const JUST_UNDER: f64 = 0.02;
+
+/// The bodies a chamfer's edges were picked on (`picked`), cut across just under each of `levels` (the
+/// edges' height, how far below it the tip goes) and on down to the tip, for the way on and off to keep
+/// off what stands across a slot. A body that can't be read there is said.
+fn beside_edges(st: &ModelState, frame: &Frame, picked: &[String], mut levels: Vec<(f64, f64)>) -> (Vec<OwnSection>, Vec<Finding>) {
+    levels.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)));
+    levels.dedup_by(|a, deepest| (a.0 - deepest.0).abs() < THIN_SLAB);
+    let mut bodies: Vec<&String> = picked.iter().collect();
+    bodies.sort();
+    bodies.dedup();
+    let (mut beside, mut findings) = (Vec::new(), Vec::new());
+    for b in bodies.into_iter().filter_map(|name| st.body(name)) {
+        for &(z, deep) in &levels {
+            for under in [JUST_UNDER.min(deep / 4.0), deep / 2.0, deep * 0.95] {
+                match section_clear(frame, b, &[z - under]) {
+                    Ok(regions) => beside.push(OwnSection { name: b.name.clone(), regions, bottom: z - under, top: z - under, over: Some(z) }),
+                    Err(why) => {
+                        let text = format!(
+                            "{} could not be read just under the picked edges, so the way on and off was not checked against it: look at it in Simulate. {why}",
+                            b.name
+                        );
+                        findings.push(Finding { at: [0.0, 0.0, z], kind: FindingKind::note(text, &[]) });
+                    }
+                }
+            }
+        }
+    }
+    findings.dedup_by(|a, b| a.kind == b.kind);
+    (beside, findings)
+}
+
 /// The bodies a contour's or chamfer's edges were picked on (`picked`) where they stand over each
 /// of `levels`, the heights of those edges: following a floor's whole outline can lead through the
 /// part (George's comparison parts 8 and 10, 2026-12-22). A body that can't be read is a red
@@ -3356,6 +3390,18 @@ fn geometry(
                 }
                 g.lowest_pick = lowest_of_several(&tops);
                 findings.extend(not_kept);
+            }
+            if let Strategy::Chamfer2d { leads: Some(_), width, past_model, tip_offset, profile, .. } = strategy {
+                let modelled = found.modelled.iter().copied().chain(std::iter::repeat(0.0));
+                let picks = found.loops.iter().map(|(_, _, z)| *z).zip(modelled).chain(g.chain_levels.iter().copied());
+                let deep = |across: f64| {
+                    let whole = solidcraft_doc::manufacture::model::chamfer_whole_width(*width, across, *past_model);
+                    solidcraft_cam_toolpath::chamfer::tip_depth(tool, *profile, whole, *tip_offset)
+                };
+                let levels: Vec<(f64, f64)> = picks.filter_map(|(z, across)| Some((z, deep(across)?))).collect();
+                let (beside, unread) = beside_edges(st, frame, &found.used, levels);
+                g.beside = beside;
+                findings.extend(unread);
             }
             // A chamfer cuts a picked hole's loop from inside (an opening: material outside
             // it); a contour follows every loop as an area, its side chosen by the operation.
