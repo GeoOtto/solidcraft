@@ -185,6 +185,50 @@ fn a_side_of_the_stock_is_measured_clear_of_the_jaws() {
     assert!(cycles(&t).is_empty() && faults(&t).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. })), "{t:?}");
 }
 
+/// A clamp modeled in the design is kept clear of like a library vise, with no word that it is
+/// not: beside the stock in a vise, and beside the part in a setup the clamp alone holds.
+#[test]
+fn a_fixture_body_of_the_design_is_checked_and_not_said_as_unchecked() {
+    let clamped = |held: Option<FixtureConfig>, x: f64, top: f64, dir: &Path| {
+        let mut s = job(blank(), held, dir);
+        let clamp = json!({"length": 18, "width": 20, "height": 20, "corner": [x, 15, top - 20.0], "operation": "new_body", "body_name": "Clamp"});
+        run(&mut s, "solid.box", clamp);
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].fixture_bodies = vec!["Clamp".into()];
+        s
+    };
+    // The stock's side at x 60, its top at 0.
+    let stock = |top: f64| {
+        let dir = folder();
+        let mut s = clamped(Some(on_parallels()), 62.0, top, dir.path());
+        let pick = clicked(&s, ProbeOn::Stock, [100.0, 25.0, -5.0], [-1.0, 0.0, 0.0]);
+        probed(&mut s, "surface_x", &[pick])
+    };
+    // The part's side at x 50, its top at -5, with nothing picked on the stock or a fixture.
+    let part = |top: f64| {
+        let dir = folder();
+        let mut s = clamped(None, 52.0, top, dir.path());
+        let id = setup(&s).id.clone();
+        let east = super::super::manufacture_toolpath::tests::face_named(
+            &s,
+            |f| matches!(f, FaceSurface::Plane { normal, point } if normal.x > 0.99 && (point.x - 50.0).abs() < 1e-9),
+        );
+        let made = run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [east]},
+                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
+        );
+        run(&mut s, "cam.operation.generate", json!({"operation": made["operation"]}));
+        serde_json::from_value::<Toolpath>(run(&mut s, "cam.toolpath", json!({"operation": made["operation"]}))["toolpath"].clone()).unwrap()
+    };
+    let near = |k: &&FindingKind| matches!(k, FindingKind::ProbeNearFixture { fixture, .. } if fixture.contains("Clamp"));
+    for (far, close) in [(stock(-20.0), stock(-4.5)), (part(-25.0), part(-9.5))] {
+        assert!(cycles(&far).len() == 1 && faults(&far).is_empty(), "{far:?}");
+        // Higher than the wall's top lets it go: that is said, and only that.
+        assert!(faults(&close).len() == 1 && faults(&close).iter().all(near), "{close:?}");
+    }
+}
+
 #[test]
 fn a_vise_is_measured_where_its_jaws_are() {
     let dir = folder();
