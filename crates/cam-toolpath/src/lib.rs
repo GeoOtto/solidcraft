@@ -123,8 +123,8 @@ pub struct Geometry {
     /// The solids round them (the part, as prisms, and the fixtures), which a probe's moves are
     /// checked against.
     pub obstacles: Vec<probe::Obstacle>,
-    /// The library fixtures (by use id) whose bodies are among a probing's `obstacles`: checked,
-    /// so not named as unchecked.
+    /// The fixtures (a library one by use id, a body of the design by name) that are among a
+    /// probing's `obstacles`: checked, so not named as unchecked.
     pub probe_checked: Vec<String>,
     /// For a 2D chamfer: areas enclosed by picked hole edges, the material OUTSIDE each (a
     /// picked hole's loop as a filled region). The chamfer runs inside them. `regions` are the

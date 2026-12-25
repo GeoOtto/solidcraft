@@ -616,9 +616,10 @@ impl Around<'_> {
 /// - with a pick on the stock, the stock, which the probe may touch; with picks on fixtures alone,
 ///   the stock too, since it sits in them; with part faces picked beside fixtures, the part;
 /// - the setup's fixtures, from the design and from the library, those with a pick on them as
-///   [`ObstacleKind::Picked`]. Each library fixture read is named in `g.probe_checked`, one whose
-///   solid the kernel can't section near the probe also in a finding as not checked, with why. The
-///   others are named as unchecked by the strategy, as before.
+///   [`ObstacleKind::Picked`]. Each library fixture read, and each fixture body of the design, is
+///   named in `g.probe_checked`. A library fixture whose solid the kernel can't section near the
+///   probe is in a finding as not checked, with why; the others are named as unchecked by the
+///   strategy, as before.
 ///
 /// A probing with no such pick only gets the library fixtures. A pick whose face is not there
 /// any more is a red finding.
@@ -637,6 +638,9 @@ pub(super) fn read(
     used: &mut Vec<String>,
     stop: Stop<'_>,
 ) -> Result<Vec<Finding>, String> {
+    // The design's fixture bodies are always among the obstacles, or nothing was made.
+    let own = setup.fixture_bodies.iter().filter(|n| st.body(n).is_some() && setup.workholding.iter().all(|u| u.use_id() != n.as_str()));
+    g.probe_checked.extend(own.cloned());
     if settings.picks.is_empty() && setup.workholding.is_empty() {
         return Ok(Vec::new());
     }
@@ -731,10 +735,8 @@ pub(super) fn read(
             around.obstacles.extend(boxed(frame, corners(x.min, x.max).map(out), ObstacleKind::Fixture, "parallel"));
         }
         let ids = setup.workholding.iter().map(|u| u.use_id());
-        g.probe_checked = ids
-            .filter(|id| solids.solids.iter().any(|x| x.fixture == *id) && !solids.unchecked.iter().any(|x| x.fixture == *id))
-            .map(str::to_owned)
-            .collect();
+        let read = ids.filter(|id| solids.solids.iter().any(|x| x.fixture == *id) && !solids.unchecked.iter().any(|x| x.fixture == *id));
+        g.probe_checked.extend(read.map(str::to_owned));
     }
     g.obstacles.extend(around.obstacles);
     said.extend(left.into_iter().map(|why| FindingKind::PickLeftOut { pick: String::new(), why }));
