@@ -927,6 +927,37 @@ fn a_short_bore_needs_a_millimetre_of_wall_and_of_room_under_the_ball() {
     assert_eq!(left_out(&findings)[0].1, ProbeLeftOut::WallTooShort);
 }
 
+/// The trial part after the flip: a .500 bore over a wall .075 tall, centered between jaws 1.0
+/// apart, the ball between them. The shop runs it with .4 of overtravel, which would carry the
+/// ball over the jaws only through the wall that stops it.
+#[test]
+fn a_short_bore_between_the_jaws_is_probed_whatever_the_overtravel() {
+    let run = |overtravel: f64, depth: Option<f64>, apart: f64| {
+        let bore = Probe { overtravel, depth, ..settings(ProbeKind::Bore) };
+        let foot = -0.075 * 25.4;
+        let y = apart * 25.4 / 2.0;
+        let part = [
+            holed(12.7, foot, 0.0),
+            holed(20.0, -20.0, foot),
+            prism(ObstacleKind::Fixture, "fixed jaw", vec![rect(-50.0, y, 50.0, y + 30.0)], -30.0, foot),
+            prism(ObstacleKind::Fixture, "moving jaw", vec![rect(-50.0, -y - 30.0, 50.0, -y)], -30.0, foot),
+        ];
+        let (moves, findings) = probe(&K, &bore, &hole(12.7, foot), &part, &ball(), SAFE).unwrap();
+        (!moves.is_empty(), findings)
+    };
+    for overtravel in [0.1, 0.2, 0.4] {
+        for depth in [None, Some(0.16 * 25.4)] {
+            let (made, findings) = run(overtravel * 25.4, depth, 1.0);
+            assert!(made && findings.is_empty(), "{overtravel} {depth:?}: {findings:?}");
+        }
+    }
+    // Jaws .54 apart leave the ball under a millimetre past the touch: left out, whatever it is.
+    for overtravel in [0.1, 0.4] {
+        let (made, findings) = run(overtravel * 25.4, None, 0.54);
+        assert!(!made && left_out(&findings)[0].1 == ProbeLeftOut::FixtureUnder, "{findings:?}");
+    }
+}
+
 /// The trial part's bar in the vise: 2.25 x 1.25 x .375 in, its bottom at Z0, the jaws .0964 up
 /// both long sides.
 fn bar_in_jaws(jaw_top: f64) -> (Vec<ProbeTarget>, Vec<Obstacle>) {

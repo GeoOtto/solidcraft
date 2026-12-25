@@ -50,7 +50,10 @@
 //! [`ProbeLeftOut::Collision`]. A touch move runs into its target by design, so against the part
 //! the stylus is checked only up to [`TOUCH_TOL`] short of the contact (the line the
 //! simulation's check draws too); the body above it, and every part against a fixture, all the
-//! way to the overtravel, the farthest the probe can go (the plan's vise case).
+//! way to the overtravel, the farthest the probe can go (the plan's vise case). A bore's wall
+//! stands all round the ball and stops it, so in a bore every check goes only
+//! [`WALL_MARGIN`] past the touch: the jaws under a hole in a bar are farther out than its wall
+//! (trial part 2-10865: .500 in, Q.4, jaws 1.0 in apart).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -783,7 +786,14 @@ fn same(a: Vec3, b: Vec3) -> bool {
     sub(a, b).iter().all(|d| d.abs() <= 1e-9)
 }
 
-/// Whether the expanded cycle meets anything but its own touches.
+/// How far past its touches `cycle` is checked, its overtravel `q`: all of it, but in a bore only
+/// [`WALL_MARGIN`], since the wall round the ball stops it there.
+fn checked_past(cycle: &ProbeCycle, q: f64) -> f64 {
+    if matches!(cycle, ProbeCycle::Bore { .. }) { q.min(WALL_MARGIN) } else { q }
+}
+
+/// Whether the expanded cycle meets anything but its own touches, `q` the overtravel it was
+/// expanded with.
 fn cycle_hits<K: Regions>(around: &Surroundings<'_, K>, start: Vec3, moves: &[Move], bands: &[ToolBand], q: f64) -> Result<bool, ToolpathError> {
     let (stylus, body) = bands.split_at(1.min(bands.len()));
     let mut from = start;
@@ -836,7 +846,8 @@ fn clear_fixtures<K: Regions>(
 ) -> Result<Option<(String, f64)>, ToolpathError> {
     let Some(level) = p.level else { return Ok(None) };
     let tip = level.equator - r;
-    let expanded = p.cycle.expanded(p.start, r, settings.overtravel, settings.clearance, settings.feed).map_err(ToolpathError::Probe)?;
+    let q = checked_past(&p.cycle, settings.overtravel);
+    let expanded = p.cycle.expanded(p.start, r, q, settings.clearance, settings.feed).map_err(ToolpathError::Probe)?;
     let mut from = p.start;
     let mut path = Vec::new();
     for m in &expanded {
@@ -981,19 +992,20 @@ pub fn probe<K: Regions>(
             findings.push(Finding { at: p.at, kind: FindingKind::note(STOCK_NOTE, &[rc]) });
         }
         let over = [p.start[0], p.start[1], safe];
-        let expanded = p.cycle.expanded(p.start, r, q, rc, feed).map_err(ToolpathError::Probe)?;
+        let past = checked_past(&p.cycle, q);
+        let expanded = p.cycle.expanded(p.start, r, past, rc, feed).map_err(ToolpathError::Probe)?;
         let mut left_out =
             |why| findings.push(Finding { at: p.at, kind: FindingKind::ProbeCycleLeftOut { cycle: settings.probe, feature: p.names.clone(), why } });
         // What stands under a wall touched near its foot makes the wall too short for the ball.
         if let Some(l) = p.level.filter(|l| l.room) {
             let under = Surroundings { below: l.bottom + CLEAR, ..Surroundings::new(kernel, obstacles) };
-            if under.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&under, p.start, &expanded, &lowered, q)? {
+            if under.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&under, p.start, &expanded, &lowered, past)? {
                 // Only a fixture in the way: it is named, so the person knows what to move.
                 let mut named: Option<&Obstacle> = None;
                 let mut part = false;
                 for o in obstacles.iter().filter(|o| o.top <= under.below) {
                     let one = Surroundings::new(kernel, std::slice::from_ref(o));
-                    if one.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&one, p.start, &expanded, &lowered, q)? {
+                    if one.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&one, p.start, &expanded, &lowered, past)? {
                         part |= o.kind != ObstacleKind::Fixture;
                         named = named.filter(|n| n.top >= o.top).or(Some(o));
                     }
@@ -1015,11 +1027,11 @@ pub fn probe<K: Regions>(
             left_out(ProbeLeftOut::NoClearApproach);
             continue;
         }
-        if cycle_hits(&around, p.start, &expanded, bands, q)? {
+        if cycle_hits(&around, p.start, &expanded, bands, past)? {
             left_out(ProbeLeftOut::Collision);
             continue;
         }
-        if p.level.is_some_and(|l| l.room) && (around.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&around, p.start, &expanded, &lowered, q)?) {
+        if p.level.is_some_and(|l| l.room) && (around.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&around, p.start, &expanded, &lowered, past)?) {
             left_out(ProbeLeftOut::WallTooShort);
             continue;
         }
