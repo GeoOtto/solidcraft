@@ -1454,6 +1454,10 @@ fn fitted<K: Regions>(level: &Level<'_, K>, points: &[Vec2], stop: Stop) -> Resu
     Ok(without_crumbs(level, out))
 }
 
+/// Two pieces are joined by the arc through their middle, or a flatter one where that would dip into
+/// the wall the pass runs along.
+const BULGES: [f64; 5] = [1.0, 0.75, 0.5, 0.25, 0.0];
+
 /// The line or arc from the start of `a` to the end of `b`, by the middle of the two, which `bulge`
 /// under 1 brings that much nearer the straight way.
 fn as_one(a: &Seg2, b: &Seg2, bulge: f64) -> Option<Seg2> {
@@ -1500,8 +1504,7 @@ fn without_crumbs<K: Regions>(level: &Level<'_, K>, mut segs: Vec<Seg2>) -> Vec<
         let join = |a: usize| {
             let (a, b) = (segs.get(a)?, segs.get(a + 1)?);
             let fits = |one: &Seg2| near(one, a) && near(one, b) && one.length() < 1.2 * (a.length() + b.length()) && in_room(one);
-            // Flatter where the arc through all three places would dip into the wall it runs out on.
-            [1.0, 0.75, 0.5, 0.25].into_iter().find_map(|bulge| as_one(a, b, bulge).filter(fits))
+            BULGES.into_iter().find_map(|bulge| as_one(a, b, bulge).filter(fits))
         };
         let found = i.checked_sub(1).and_then(|p| join(p).map(|one| (p, one))).or_else(|| join(i).map(|one| (i, one)));
         match found {
@@ -1520,9 +1523,14 @@ fn without_crumbs<K: Regions>(level: &Level<'_, K>, mut segs: Vec<Seg2>) -> Vec<
                         let at = if ahead { take / whole } else { 1.0 - take / whole };
                         let (first, second) = (other.part(0.0, at), other.part(at, 1.0));
                         let (bit, rest) = if ahead { (first, second) } else { (second, first) };
-                        let one = if ahead { as_one(crumb, &bit, 1.0) } else { as_one(&bit, crumb, 1.0) }?;
-                        let fits = one.length() >= CRUMB && near(&one, crumb) && near(&one, &bit) && one.length() < 1.2 * (short + take);
-                        (fits && in_room(&one)).then_some((one, rest))
+                        let fits = |one: &Seg2| {
+                            one.length() >= CRUMB && near(one, crumb) && near(one, &bit) && one.length() < 1.2 * (short + take) && in_room(one)
+                        };
+                        let one = BULGES.into_iter().find_map(|bulge| {
+                            let one = if ahead { as_one(crumb, &bit, bulge) } else { as_one(&bit, crumb, bulge) };
+                            one.filter(fits)
+                        });
+                        one.map(|one| (one, rest))
                     })
                 };
                 if let Some((one, rest)) = i.checked_sub(1).and_then(|p| with_some(p, false)) {
