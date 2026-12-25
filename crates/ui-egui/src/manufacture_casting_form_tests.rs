@@ -234,11 +234,9 @@ fn faces_picked_by_hand_go_together() {
 #[test]
 fn the_feature_under_the_pointer_lights_whole() {
     let mut h = harness();
-    // A slot 2 in long, 0.5 in wide and 0.25 in deep: two walls, two round ends and a floor.
-    for (x, corner) in [(1.0, [1.0, 2.25, 0.75]), (1.0, [2.0, 2.25, 0.75])] {
-        let p = json!({"length": x * IN, "width": 0.5 * IN, "height": 0.25 * IN, "corner": corner.map(|c| c * IN), "operation": "cut", "targets": ["Part"]});
-        h.app.run("solid.box", p).unwrap();
-    }
+    // A slot 2 in long, 0.5 in wide and 0.25 in deep: four walls and a floor.
+    let slot = json!({"length": "2 in", "width": "0.5 in", "height": "0.25 in", "corner": [IN, 2.25 * IN, 0.75 * IN], "operation": "cut", "targets": ["Part"]});
+    h.app.run("solid.box", slot).unwrap();
     copy_part(&mut h, Tool::Fill);
     let (index, point) = {
         let st = h.app.session.model.state();
