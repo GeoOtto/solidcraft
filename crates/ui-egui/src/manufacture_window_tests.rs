@@ -1252,7 +1252,7 @@ fn proshops_size_reaches_the_forms_boxes() {
 }
 
 /// A part with two faces to mill, their toolpaths not made yet.
-fn two_faces() -> Harness {
+fn two_listed_faces() -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
@@ -1291,7 +1291,7 @@ fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
 /// laptop, 2026-12-23).
 #[test]
 fn simulate_and_post_stay_in_sight_above_a_long_list() {
-    let mut h = two_faces();
+    let mut h = two_listed_faces();
     let at = |h: &mut Harness| {
         crate::scenario::clear_handles();
         h.frames(1);
@@ -1325,7 +1325,7 @@ fn simulate_and_post_stay_in_sight_above_a_long_list() {
 fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
     use crate::manufacture_actions as actions;
     use crate::manufacture_warnings::{Of, opened};
-    let mut h = two_faces();
+    let mut h = two_listed_faces();
     let setup = h.app.session.doc.manufacture.setups[0].clone();
     let (first, second) = (setup.operations[0].id.clone(), setup.operations[1].id.clone());
     h.app.manufacture.as_mut().unwrap().live_on = false;
