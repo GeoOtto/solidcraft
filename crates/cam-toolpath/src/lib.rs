@@ -2214,6 +2214,7 @@ fn floors_run_off<K: Regions>(
         within: within.as_deref(),
         over_part: out,
         past_part: past + out,
+        stock: outline,
         radius: cutter.radius,
     };
     match open_floor::run_off(kernel, &geometry.regions, &geometry.floors, &off) {
