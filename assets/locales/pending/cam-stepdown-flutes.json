@@ -1,34 +1,42 @@
 {
   "en": {
     "ui.cam.finding.deeper_than_flutes": "Each pass is {cut} deep and the tool has {flutes} of flute. Type a smaller stepdown, or use a tool with longer flutes.",
-    "ui.cam_op_flute_passes": "{count} passes, so none is deeper than the tool's {flutes} of flute."
+    "ui.cam_op_flute_passes": "{count} passes, so none is deeper than the tool's {flutes} of flute.",
+    "ui.cam_op_stepdown_over_foot": "Under the tool's {flutes} of flute, so the shank clears the stock its round end leaves on the walls."
   },
   "ar": {
     "ui.cam.finding.deeper_than_flutes": "عمق كل تمريرة {cut} وطول حد القطع في الأداة {flutes}. اكتب خطوة نزول أصغر، أو استخدم أداة بحد قطع أطول.",
-    "ui.cam_op_flute_passes": "{count} تمريرات، فلا تتجاوز أي منها طول حد القطع {flutes}."
+    "ui.cam_op_flute_passes": "{count} تمريرات، فلا تتجاوز أي منها طول حد القطع {flutes}.",
+    "ui.cam_op_stepdown_over_foot": "أقل من طول حد القطع {flutes}، حتى يبتعد ساق الأداة عن الخامة التي يتركها طرفها المستدير على الجدران."
   },
   "de": {
     "ui.cam.finding.deeper_than_flutes": "Jede Bahn ist {cut} tief, die Schneiden des Werkzeugs sind {flutes} lang. Kleinere Zustellung eingeben oder ein Werkzeug mit längeren Schneiden nehmen.",
-    "ui.cam_op_flute_passes": "{count} Durchgänge, damit keiner tiefer ist als die Schneidenlänge von {flutes}."
+    "ui.cam_op_flute_passes": "{count} Durchgänge, damit keiner tiefer ist als die Schneidenlänge von {flutes}.",
+    "ui.cam_op_stepdown_over_foot": "Kleiner als die Schneidenlänge von {flutes}, damit der Schaft am Material vorbeikommt, das die runde Schneidenecke an den Wänden stehen lässt."
   },
   "he": {
     "ui.cam.finding.deeper_than_flutes": "כל מעבר בעומק {cut}, ולכלי יש להב באורך {flutes}. הקלידו ירידה קטנה יותר, או השתמשו בכלי עם להב ארוך יותר.",
-    "ui.cam_op_flute_passes": "{count} מעברים, כך שאף אחד אינו עמוק מאורך הלהב של הכלי, {flutes}."
+    "ui.cam_op_flute_passes": "{count} מעברים, כך שאף אחד אינו עמוק מאורך הלהב של הכלי, {flutes}.",
+    "ui.cam_op_stepdown_over_foot": "פחות מאורך הלהב של הכלי, {flutes}, כדי שהשוק לא ייגע בחומר שהקצה המעוגל משאיר על הדפנות."
   },
   "ja": {
     "ui.cam.finding.deeper_than_flutes": "1パスの深さは {cut} ですが、工具の刃長は {flutes} です。切込み深さを小さくするか、刃長の長い工具を使ってください。",
-    "ui.cam_op_flute_passes": "{count} パス。どのパスも工具の刃長 {flutes} を超えません。"
+    "ui.cam_op_flute_passes": "{count} パス。どのパスも工具の刃長 {flutes} を超えません。",
+    "ui.cam_op_stepdown_over_foot": "工具の丸い刃先が壁に残す材料にシャンクが当たらないよう、刃長 {flutes} より小さくしています。"
   },
   "ko": {
     "ui.cam.finding.deeper_than_flutes": "한 번에 {cut} 깊이로 깎는데 공구의 날 길이는 {flutes}입니다. 절입 깊이를 줄이거나 날이 더 긴 공구를 쓰십시오.",
-    "ui.cam_op_flute_passes": "{count}회로 나누어 공구의 날 길이 {flutes}보다 깊은 패스가 없습니다."
+    "ui.cam_op_flute_passes": "{count}회로 나누어 공구의 날 길이 {flutes}보다 깊은 패스가 없습니다.",
+    "ui.cam_op_stepdown_over_foot": "공구의 둥근 끝이 벽에 남기는 소재에 생크가 닿지 않도록 날 길이 {flutes}보다 작게 했습니다."
   },
   "vi": {
     "ui.cam.finding.deeper_than_flutes": "Mỗi lượt sâu {cut} mà lưỡi cắt của dao chỉ dài {flutes}. Nhập bước xuống nhỏ hơn, hoặc dùng dao có lưỡi cắt dài hơn.",
-    "ui.cam_op_flute_passes": "{count} lượt, để không lượt nào sâu hơn chiều dài lưỡi cắt {flutes} của dao."
+    "ui.cam_op_flute_passes": "{count} lượt, để không lượt nào sâu hơn chiều dài lưỡi cắt {flutes} của dao.",
+    "ui.cam_op_stepdown_over_foot": "Nhỏ hơn chiều dài lưỡi cắt {flutes} của dao, để cán dao không chạm phôi mà đầu bo tròn để lại trên thành."
   },
   "zh": {
     "ui.cam.finding.deeper_than_flutes": "每刀深 {cut}，而刀具刃长只有 {flutes}。请输入更小的下刀量，或换用刃更长的刀具。",
-    "ui.cam_op_flute_passes": "{count} 刀，每刀都不超过刀具刃长 {flutes}。"
+    "ui.cam_op_flute_passes": "{count} 刀，每刀都不超过刀具刃长 {flutes}。",
+    "ui.cam_op_stepdown_over_foot": "小于刀具刃长 {flutes}，使刀柄避开圆角刀尖在侧壁上留下的余料。"
   }
 }

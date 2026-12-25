@@ -1147,9 +1147,9 @@ fn a_measured_angle_turns_the_cutting_operations_after_it_with_g68() {
 
 /// Angle plan step 6 (George 2026-12-19: tilted G254 programs cut square with the angle in the
 /// work offset's C): on a UMC the angle error is added to the offset's C with `G10 L2 P<n> G91
-/// C#520` (Haas G10 page: L2 P1-P6 for G54-G59, L20 for G154, G91 adds), guarded by the
+/// C#521` (Haas G10 page: L2 P1-P6 for G54-G59, L20 for G154, G91 adds), guarded by the
 /// tolerance first, and the next operation turns the table by stating its C. No G68. After the
-/// setup's last operation it comes back off (`C-#520`, `#520=#0`), so the next part is measured
+/// setup's last operation it comes back off (`C-#521`, `#521=#0`), so the next part is measured
 /// from the shop's C and the tolerance holds for that part (Verify Vera on #548); a run stopped
 /// before then stops the next one at the probe.
 #[test]
@@ -1175,26 +1175,26 @@ fn a_measured_angle_on_a_umc_is_added_to_the_work_offsets_c() {
     assert_block(
         &text,
         &[
-            "IF[#520NE#0]#3000=3(OFFSET C STILL TURNED BY LAST RUN)",
+            "IF[#521NE#0]#3000=3(OFFSET C STILL TURNED BY LAST RUN)",
             "G65 P9843 X2. D2. A90. B0.5 Q0.4",
-            "#520=[#189-90.]",
-            "IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)",
-            "G10 L2 P1 G91 C#520",
+            "#521=[#189-90.]",
+            "IF[ABS[#521]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)",
+            "G10 L2 P1 G91 C#521",
             "G90",
         ],
     );
     assert!(!text.contains("G68") && !text.contains("G69"), "{text}");
     // Back off after the setup's last operation, before the program ends.
-    assert_block(&text, &["G10 L2 P1 G91 C-#520", "G90", "#520=#0"]);
+    assert_block(&text, &["G10 L2 P1 G91 C-#521", "G90", "#521=#0"]);
     {
         let lines: Vec<&str> = text.lines().collect();
         let at = |l: &str| lines.iter().position(|x| *x == l).unwrap_or(usize::MAX);
-        assert!(at("(FACE A)") < at("G10 L2 P1 G91 C-#520") && at("G10 L2 P1 G91 C-#520") < at("M30"), "{text}");
+        assert!(at("(FACE A)") < at("G10 L2 P1 G91 C-#521") && at("G10 L2 P1 G91 C-#521") < at("M30"), "{text}");
     }
     // The bore probe and the face after it state C again, so the table turns before either.
     let lines: Vec<&str> = text.lines().collect();
     let at = |l: &str| lines.iter().position(|x| *x == l).unwrap_or(usize::MAX);
-    let g10 = at("G10 L2 P1 G91 C#520");
+    let g10 = at("G10 L2 P1 G91 C#521");
     let bore_at = at("(PROBE BORE)");
     let c_after = lines.iter().enumerate().skip(g10).find(|(_, l)| l.split(' ').any(|w| w == "C0.")).map(|(i, _)| i);
     assert!(c_after.is_some_and(|i| bore_at < i && i < at("G65 P9814 D0.75 Q0.4 S1.")), "{text}");
@@ -1210,7 +1210,7 @@ fn a_measured_angle_on_a_umc_is_added_to_the_work_offsets_c() {
         None,
     )
     .unwrap_or_default();
-    assert!(text.lines().any(|l| l == "G10 L20 P3 G91 C#520") && text.lines().any(|l| l == "G10 L20 P3 G91 C-#520"), "{text}");
+    assert!(text.lines().any(|l| l == "G10 L20 P3 G91 C#521") && text.lines().any(|l| l == "G10 L20 P3 G91 C-#521"), "{text}");
     // Nothing probes X and Y after the turn: the part's zero moves unless it sits on the C
     // centre, so a warning.
     let (_, warnings) = run_warned(
@@ -1252,14 +1252,14 @@ fn an_angle_not_square_to_c_is_checked_only() {
     }
     let paths = [angle_probe("Probe angle", 2.0, AngleUse::TurnC), face("Face A")];
     let (text, warnings) = run_warned(&leaning, &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
-    assert!(text.contains("G65 P9843") && !text.contains("G10") && !text.contains("#520"), "{text}");
+    assert!(text.contains("G65 P9843") && !text.contains("G10") && !text.contains("#52"), "{text}");
     assert!(matches!(&warnings[..], [w] if w.text.contains("not square to the probe")), "{warnings:?}");
     // On a tilted plane the probe operation is left out whole.
     let mut tilted = angle_probe("Probe angle", 2.0, AngleUse::TurnC);
     tilted.work_plane = Some(([0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]));
     let (text, warnings) =
         run_warned(&umc(), &setup(54), &probe_tools(), &[tilted, face("Face A")], PostOptions::default(), None).unwrap_or_default();
-    assert!(!text.contains("G10") && !text.contains("#520") && !text.contains("P9843"), "{text}");
+    assert!(!text.contains("G10") && !text.contains("#52") && !text.contains("P9843"), "{text}");
     assert!(warnings.iter().any(|w| w.left_out && w.operation.as_deref() == Some("Probe angle")), "{warnings:?}");
 }
 
@@ -1289,11 +1289,96 @@ fn a_hand_loaded_tools_program_takes_the_angle_back_off_c() {
     };
     let programs = post_programs(&job).unwrap_or_default();
     assert_eq!(programs.len(), 2);
-    assert!(programs[0].text.contains("G10 L2 P1 G91 C#520") && !programs[0].text.contains("C-#520"), "{}", programs[0].text);
-    assert!(!programs[0].text.contains("#520=#0"), "{}", programs[0].text);
-    assert!(programs[1].text.contains("IF[#520EQ#0]#3000=1(PROBE THE ANGLE FIRST)"), "{}", programs[1].text);
-    assert_block(&programs[1].text, &["G10 L2 P1 G91 C-#520", "G90", "#520=#0"]);
-    assert!(!programs[1].text.contains("G10 L2 P1 G91 C#520"), "{}", programs[1].text);
+    assert!(programs[0].text.contains("G10 L2 P1 G91 C#521") && !programs[0].text.contains("C-#521"), "{}", programs[0].text);
+    assert!(!programs[0].text.contains("#521=#0"), "{}", programs[0].text);
+    assert!(programs[1].text.contains("IF[#521EQ#0]#3000=1(PROBE THE ANGLE FIRST)"), "{}", programs[1].text);
+    assert_block(&programs[1].text, &["G10 L2 P1 G91 C-#521", "G90", "#521=#0"]);
+    assert!(!programs[1].text.contains("G10 L2 P1 G91 C#521"), "{}", programs[1].text);
+}
+
+/// One setup with an angle that turns C and one that turns the program (`G68`): each has its own
+/// variable, so the offset's C always gets back exactly what was added, and the part is never
+/// turned twice by one error.
+#[test]
+fn an_angle_on_c_and_one_that_rotates_keep_their_own_variables() {
+    use solidcraft_cam_model::AngleUse;
+    let post = |paths: &[Toolpath]| run_warned(&umc(), &setup(54), &probe_tools(), paths, PostOptions::default(), None).unwrap_or_default().0;
+    let lines_at = |text: &str, l: &str| text.lines().enumerate().filter(|(_, x)| *x == l).map(|(i, _)| i).collect::<Vec<_>>();
+    let turn = |op: &str| angle_probe(op, 2.0, AngleUse::TurnC);
+    let rotate = |op: &str| angle_probe(op, 2.0, AngleUse::Rotate);
+
+    // C first, then rotate by what is left once the table has turned.
+    let text = post(&[turn("Turn"), rotate("Rotate"), face("Face A")]);
+    assert_block(&text, &["G10 L2 P1 G91 C#521", "G90"]);
+    assert_eq!(lines_at(&text, "#520=[#189-90.]").len(), 1, "{text}");
+    assert_eq!(lines_at(&text, "G68 X0. Y0. R#520").len(), 1, "{text}");
+    assert_block(&text, &["G10 L2 P1 G91 C-#521", "G90", "#521=#0"]);
+    let off = lines_at(&text, "G10 L2 P1 G91 C-#521");
+    assert!(lines_at(&text, "#521=#0").iter().all(|i| *i > off[0]) && off.len() == 1, "{text}");
+
+    // Both in one operation: the table has not turned when the second is measured, so what C
+    // will take out comes off it.
+    let mut both = turn("Both");
+    both.moves.extend(rotate("x").moves);
+    let text = post(&[both, face("Face A")]);
+    assert_eq!(lines_at(&text, "#520=[#189-90.-#521]").len(), 1, "{text}");
+    assert_block(&text, &["G10 L2 P1 G91 C-#521", "G90", "#521=#0"]);
+
+    // Rotate first, then C: the table takes the whole angle out, so no G68 after it, and the
+    // check for a C left turned looks only at C's own variable.
+    let text = post(&[rotate("Rotate"), face("Face A"), turn("Turn"), face("Face B")]);
+    let (g68, c) = (lines_at(&text, "G68 X0. Y0. R#520"), lines_at(&text, "G10 L2 P1 G91 C#521"));
+    assert!(g68.len() == 1 && c.len() == 1 && g68[0] < c[0], "{text}");
+    assert_block(&text, &["G10 L2 P1 G91 C#521", "G90", "#520=#0"]);
+    assert_block(&text, &["IF[#521NE#0]#3000=3(OFFSET C STILL TURNED BY LAST RUN)", "G65 P9843 X2. D2. A90. B0.5 Q0.4"]);
+    assert_block(&text, &["G10 L2 P1 G91 C-#521", "G90", "#521=#0"]);
+}
+
+/// A second angle that turns C: the first comes off before the probe goes to the part, so the
+/// table is back at the shop's C when it measures, and the offset ends as it began.
+#[test]
+fn a_second_angle_on_c_measures_with_the_table_turned_back() {
+    use solidcraft_cam_model::AngleUse;
+    let paths = [angle_probe("One", 2.0, AngleUse::TurnC), face("Face A"), angle_probe("Two", 2.0, AngleUse::TurnC), face("Face B")];
+    let (text, _) = run_warned(&umc(), &setup(54), &probe_tools(), &paths, PostOptions::default(), None).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let all = |l: &str| lines.iter().enumerate().filter(|(_, x)| **x == l).map(|(i, _)| i).collect::<Vec<_>>();
+    let (on, off, probe) = (all("G10 L2 P1 G91 C#521"), all("G10 L2 P1 G91 C-#521"), all("G65 P9843 X2. D2. A90. B0.5 Q0.4"));
+    assert!(on.len() == 2 && off.len() == 2 && probe.len() == 2, "{text}");
+    assert!(on[0] < off[0] && off[0] < probe[1] && probe[1] < on[1] && on[1] < off[1], "{text}");
+    // The table states C0. between the angle coming off and the second measurement.
+    assert!(lines[off[0]..probe[1]].iter().any(|l| l.split(' ').any(|w| w == "C0.")), "{text}");
+}
+
+/// Split by a hand-loaded tool after a rotate and then a turn of C: the next program takes C back
+/// off and does not ask for, or turn by, the angle that no longer counts.
+#[test]
+fn a_later_program_does_not_rotate_by_an_angle_c_took_over() {
+    use solidcraft_cam_model::AngleUse;
+    let mut t = probe_tools();
+    let mut big = tool("big", 9, ToolKind::FaceMill, 4.0 * IN, "4IN FACE MILL");
+    big.manual_tool_change = true;
+    t.push(big);
+    let paths = [
+        angle_probe("Rotate", 2.0, AngleUse::Rotate),
+        angle_probe("Turn", 2.0, AngleUse::TurnC),
+        path("Big face", "big", 1000.0, vec![rapid(p(0.0, 0.0, 1.0)), line(p(1.0, 0.0, 1.0), 10.0)]),
+    ];
+    let (m, s) = (umc(), setup(54));
+    let job = PostJob {
+        program_number: 1,
+        comment: "ANGLE".into(),
+        machine: &m,
+        tools: &t,
+        setups: vec![PostSetup { setup: &s, toolpaths: &paths }],
+        kinematics: None,
+        options: PostOptions::default(),
+        program_names: Vec::new(),
+    };
+    let programs = post_programs(&job).unwrap_or_default();
+    assert_eq!(programs.len(), 2);
+    assert!(!programs[1].text.contains("#520") && !programs[1].text.contains("G68"), "{}", programs[1].text);
+    assert_block(&programs[1].text, &["G10 L2 P1 G91 C-#521", "G90", "#521=#0"]);
 }
 
 #[test]
@@ -4097,7 +4182,7 @@ fn a_setup_run_in_three_vises_cuts_by_tool_in_snake_order_and_probes_every_vise_
     let turn_c = [angle_probe("Probe angle", 2.0, solidcraft_cam_model::AngleUse::TurnC), face("Face", "em")];
     let (text, warnings) = run_warned(&umc(), &s, &probe_tools(), &turn_c, PostOptions::default(), None).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(text.matches("G65 P9843").count(), 2, "{text}");
-    assert!(!text.contains("#520") && !text.contains("G10"), "{text}");
+    assert!(!text.contains("#52") && !text.contains("G10"), "{text}");
     assert!(warnings.iter().any(|w| w.text.contains("turning by the measured angle is left out")), "{warnings:?}");
     // A probe that corrects a tool: with every vise cut before the first is measured, each would
     // add the same error to the one offset, so by tool the size is only checked; by part it corrects.

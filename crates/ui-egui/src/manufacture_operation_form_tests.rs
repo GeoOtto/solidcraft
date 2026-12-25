@@ -467,6 +467,26 @@ fn a_stepdown_left_alone_is_held_to_the_flutes() {
     }
 }
 
+/// 3D Adaptive's own stepdown stays under the flutes by the foot of stock the tool's corner leaves on the
+/// walls, so the shank clears it, and the form says so; a typed one stays (Vera, 2026-12-25).
+#[test]
+fn a_3d_adaptives_stepdown_left_alone_keeps_the_shank_off_the_walls() {
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    (short["flute_length"], short["shoulder_length"], short["corner_radius"]) = (json!(4.0), json!(4.0), json!(1.0));
+    run(&mut app, "cam.tools.add", json!({"tools": [short]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive3d);
+    form.drive_defaults(doc);
+    assert_eq!((form.stepdown.as_str(), form.held_under_flutes(doc)), ("3 mm", Some(4.0)));
+    form.stepdown = "4 mm".into();
+    form.drive_defaults(doc);
+    assert_eq!((form.stepdown.as_str(), form.held_under_flutes(doc)), ("4 mm", None), "typed: kept");
+    let form = OperationForm::new(doc, &p, &setup, StrategyChoice::Adaptive);
+    assert_eq!((form.stepdown.as_str(), form.held_under_flutes(doc)), ("4 mm", None));
+}
+
 /// No box opens blank (George, 2026-12-17): a contour's stepdown shows the full depth and
 /// follows the heights, a bore's pitch shows 10% of the tool and is saved as the tool's own, the
 /// hole size range shows the tool's diameter. A typed value stays.

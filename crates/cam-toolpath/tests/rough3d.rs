@@ -3373,8 +3373,23 @@ fn a_level_right_on_a_floor_is_cut_just_above_it() {
         |s: &Rough3d| rough_with(&part, s).findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == FLOOR_LEFT_NOTE));
     let between = Rough3d { bottom: 2.0, stepdown: 7.0, floors: vec![[4.0, 4.0]], ..settings() };
     assert!(said(&between));
-    assert!(!said(&Rough3d { flats: vec![4.0], ..between }));
+    assert!(!said(&Rough3d { flats: vec![4.0], ..between.clone() }));
+    // Step up cuts between the levels (16, 9, 2: at 5.5 with a fine step of 3.5), so less stays, and
+    // with one near enough to the floor nothing is said.
+    let most = |s: &Rough3d| {
+        rough_with(&part, s).findings.iter().find_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text == FLOOR_LEFT_NOTE => lengths.first().copied(),
+            _ => None,
+        })
+    };
+    assert!(most(&between).is_some_and(|l| (l - 5.0).abs() < 1e-6), "{:?}", most(&between));
+    let fine = Rough3d { fine_stepdown: Some(3.5), ..between.clone() };
+    assert!(most(&fine).is_some_and(|l| (l - 1.5).abs() < 1e-6), "{:?}", most(&fine));
+    assert_eq!(most(&Rough3d { fine_stepdown: Some(1.0), ..between }), None);
     assert!(!said(&Rough3d { floors: vec![[4.0, 4.0]], ..settings() }));
+    // What the shank's note goes by: the level lifted off the floor, and so the deeper one after it.
+    let cut = solidcraft_cam_toolpath::rough3d::levels_cut(&Rough3d { bottom: 2.0, stepdown: 6.0, floors: vec![[4.0, 4.3]], ..settings() }).unwrap();
+    assert!(cut.len() == 3 && cut[0] == 10.0 && (cut[1] - 4.5).abs() < 1e-9 && cut[2] == 2.0, "{cut:?}");
     // A floor well under a level moves nothing.
     let plain = rough_with(&part, &settings());
     let low = rough_with(&part, &Rough3d { floors: vec![[-1.0, 0.0]], ..settings() });

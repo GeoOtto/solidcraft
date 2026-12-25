@@ -712,7 +712,7 @@ fn cutter_comp_down_a_helix_reads_back_to_the_moves() {
     assert!(posted(&bare).findings.iter().any(|f| matches!(f, NcFinding::Unread { why, .. } if why.contains("no D word"))));
 }
 
-/// Angle plan step 6: the post's `G10 L2 P1 G91 C#520` after its check (and `C-#520` taking it
+/// Angle plan step 6: the post's `G10 L2 P1 G91 C#521` after its check (and `C-#521` taking it
 /// back off) reads as a named NotFollowed (the moves keep C as written), `G91` stays in force until the post's `G90`, and
 /// the face after it reads back. A G10 with no check before it, or setting more than C, is
 /// unread.
@@ -733,7 +733,7 @@ fn an_angle_added_to_the_work_offsets_c_is_named_and_the_moves_after_it_read_bac
     assert!(r.findings.iter().any(|f| matches!(f, NcFinding::NotFollowed { what, .. } if what.contains("back off"))), "{:?}", r.findings);
     round_trip(&r, &paths[1]);
     // No check before it, or an X in it: unread.
-    for (from, to) in [("IF[ABS[#520]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "(NO CHECK)"), ("G10 L2 P1 G91 C#520", "G10 L2 P1 G91 X1. C#520")] {
+    for (from, to) in [("IF[ABS[#521]GT0.5]#3000=2(ANGLE OUT OF TOLERANCE)", "(NO CHECK)"), ("G10 L2 P1 G91 C#521", "G10 L2 P1 G91 X1. C#521")] {
         let changed = text.replacen(from, to, 1);
         let r = read(&umc(), &changed, &paths);
         assert!(
