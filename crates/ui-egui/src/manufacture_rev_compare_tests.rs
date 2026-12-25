@@ -239,9 +239,30 @@ fn rows_read_in_shop_words() {
     // A hole's floor says how deep it is, whichever way it stands.
     assert_eq!(row(RevWhat::Offset { out_mm: -1.27, by: [1.27, 0.0, 0.0] }, hole(6.35), hole(6.35)), "Hole is 0.0500 in deeper");
     assert_eq!(row(RevWhat::Offset { out_mm: 1.27, by: [0.0, 0.0, 1.27] }, hole(6.35), hole(6.35)), "Hole is 0.0500 in shallower");
-    let also = vec![RevAlso::Size { from_mm: 6.35, to_mm: 6.858 }, RevAlso::Depth, RevAlso::Shape];
+    let also = vec![RevAlso::Size { from_mm: 6.35, to_mm: 6.858 }, RevAlso::Depth { deeper_mm: None }, RevAlso::Shape];
     let moved = RevChange { what: RevWhat::Moved { by: [3.81, 0.0, 0.0] }, also, old: hole(6.35), new: hole(6.858) };
     assert_eq!(words(&moved, &|mm| format_length(mm, "in", PLACES)), "Hole moved 0.1500 in +X, now 0.2700 in, depth changed, shape changed");
+    // A slot longer, deeper and elsewhere: all of it, in one row.
+    let slot = |length| part(RevKind::Slot { width: 9.525, length });
+    let many = |what, also, old, new| words(&RevChange { what, also, old, new }, &|mm| format_length(mm, "in", PLACES));
+    let deeper = |mm| RevAlso::Depth { deeper_mm: Some(mm) };
+    assert_eq!(
+        many(RevWhat::Moved { by: [0.0, 1.27, 0.0] }, vec![RevAlso::Sides, deeper(2.54)], slot(38.1), slot(44.45)),
+        "Slot moved 0.0500 in +Y, now Slot 0.3750 in x 1.7500 in, 0.1000 in deeper"
+    );
+    assert_eq!(
+        many(RevWhat::Reshaped, vec![deeper(-2.54)], slot(38.1), slot(44.45)),
+        "Slot 0.3750 in x 1.5000 in is now Slot 0.3750 in x 1.7500 in, 0.1000 in shallower"
+    );
+    assert_eq!(row(RevWhat::Offset { out_mm: -2.54, by: [0.0, 0.0, -2.54] }, slot(38.1), slot(38.1)), "Slot is 0.1000 in deeper");
+    assert_eq!(row(RevWhat::Through { through: true }, hole(9.525), hole(9.525)), "Hole goes through now");
+    assert_eq!(row(RevWhat::Through { through: false }, hole(9.525), hole(9.525)), "Hole no longer goes through");
+    let size = RevAlso::Size { from_mm: 9.525, to_mm: 10.287 };
+    assert_eq!(
+        many(RevWhat::Moved { by: [1.5875, 0.0, 0.0] }, vec![size, RevAlso::Through { through: true }], hole(9.525), hole(10.287)),
+        "Hole moved 0.0625 in +X, now 0.4050 in, goes through now"
+    );
+    assert_eq!(row(RevWhat::Moved { by: [0.0024, 0.0024, 0.0] }, hole(9.525), hole(9.525)), "Hole moved 0.0001 in");
     assert_eq!(row(RevWhat::New, None, hole(12.7)), "Hole 0.5000 in is new");
     assert_eq!(row(RevWhat::Gone, part(RevKind::Slot { width: 6.35, length: 25.4 }), None), "Slot 0.2500 in x 1.0000 in is gone");
 }

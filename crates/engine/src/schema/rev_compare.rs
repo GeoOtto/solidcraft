@@ -97,6 +97,11 @@ pub enum RevWhat {
         /// The same as a shift (mm).
         by: [f64; 3],
     },
+    /// It goes all the way through now, or no longer does.
+    Through {
+        through: bool,
+    },
+    /// Its shape changed: `old` and `new` say from what to what.
     Reshaped,
     /// The same but for this much (mm); `at_points` when only the points asked about are known.
     Slight {
@@ -111,14 +116,18 @@ pub enum RevWhat {
     Unsure,
 }
 
-/// What else changed on a feature that moved, or has another diameter or place.
+/// What else changed on a feature.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "also", rename_all = "snake_case")]
 pub enum RevAlso {
     /// Its diameter (mm).
     Size { from_mm: f64, to_mm: f64 },
-    /// How deep a hole is.
-    Depth,
+    /// How deep it is: deeper by this much (mm), or not said by one amount.
+    Depth { deeper_mm: Option<f64> },
+    /// Its width or length, as `old` and `new` give them.
+    Sides,
+    /// It goes all the way through now, or no longer does.
+    Through { through: bool },
     /// Anything else of its shape.
     Shape,
 }

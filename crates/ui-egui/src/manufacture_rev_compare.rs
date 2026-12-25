@@ -866,6 +866,10 @@ fn shift(by: [f64; 3], len: &dyn Fn(f64) -> String) -> String {
         .filter(|(d, _)| d.abs() >= NAMED)
         .map(|(d, axis)| format!("{} {}{axis}", len(d.abs()), if *d < 0.0 { "-" } else { "+" }))
         .collect();
+    if parts.is_empty() {
+        // Farther than the same, with no one direction that is.
+        return len(vec3(by).length());
+    }
     parts.join(", ")
 }
 
@@ -889,17 +893,19 @@ fn words(row: &RevChange, len: &dyn Fn(f64) -> String) -> String {
     let sized = matches!(row.what, RevWhat::Resized { .. } | RevWhat::Reshaped | RevWhat::New | RevWhat::Gone);
     let of = |p: &Option<RevPart>| p.as_ref().map(|p| if sized { name(&p.kind, len) } else { short_name(&p.kind) });
     let what = of(&row.old).or_else(|| of(&row.new)).unwrap_or_default();
-    let hole = matches!(row.old.as_ref().map(|p| p.kind), Some(RevKind::Hole { .. }));
+    let hollow = matches!(row.old.as_ref().map(|p| p.kind), Some(RevKind::Hole { .. } | RevKind::Slot { .. } | RevKind::Pocket { .. }));
     let told = match row.what {
         RevWhat::Moved { by } => tr!("ui.rev_compare.moved_by", what = &what, by = &shift(by, len)),
         RevWhat::Resized { to_mm, .. } => tr!("ui.rev_compare.resized", what = &what, size = &len(to_mm)),
-        RevWhat::Offset { out_mm, .. } if hole && out_mm < 0.0 => tr!("ui.rev_compare.deeper", what = &what, by = &len(-out_mm)),
-        RevWhat::Offset { out_mm, .. } if hole => tr!("ui.rev_compare.shallower", what = &what, by = &len(out_mm)),
+        RevWhat::Offset { out_mm, .. } if hollow && out_mm < 0.0 => tr!("ui.rev_compare.deeper", what = &what, by = &len(-out_mm)),
+        RevWhat::Offset { out_mm, .. } if hollow => tr!("ui.rev_compare.shallower", what = &what, by = &len(out_mm)),
         RevWhat::Offset { by, .. } if by[0].abs().max(by[1].abs()) < NAMED && by[2] > 0.0 => {
             tr!("ui.rev_compare.higher", what = &what, by = &len(by[2]))
         }
         RevWhat::Offset { by, .. } if by[0].abs().max(by[1].abs()) < NAMED => tr!("ui.rev_compare.lower", what = &what, by = &len(-by[2])),
         RevWhat::Offset { by, .. } => tr!("ui.rev_compare.moved_by", what = &what, by = &shift(by, len)),
+        RevWhat::Through { through: true } => tr!("ui.rev_compare.through", what = &what),
+        RevWhat::Through { through: false } => tr!("ui.rev_compare.blind", what = &what),
         RevWhat::Reshaped => match of(&row.new).filter(|n| *n != what) {
             Some(new) => tr!("ui.rev_compare.became", what = &what, new = &new),
             None => tr!("ui.rev_compare.reshaped", what = &what),
@@ -912,10 +918,19 @@ fn words(row: &RevChange, len: &dyn Fn(f64) -> String) -> String {
         RevWhat::Unsure => tr!("ui.rev_compare.unsure", what = &what),
     }
     .to_string();
+    let row_new = row.new.as_ref();
     row.also.iter().fold(told, |row, also| {
         match also {
             RevAlso::Size { to_mm, .. } => tr!("ui.rev_compare.also_size", row = &row, size = &len(*to_mm)),
-            RevAlso::Depth => tr!("ui.rev_compare.also_depth", row = &row),
+            RevAlso::Depth { deeper_mm: Some(by) } if *by >= 0.0 => tr!("ui.rev_compare.also_deeper", row = &row, by = &len(*by)),
+            RevAlso::Depth { deeper_mm: Some(by) } => tr!("ui.rev_compare.also_shallower", row = &row, by = &len(-by)),
+            RevAlso::Depth { deeper_mm: None } => tr!("ui.rev_compare.also_depth", row = &row),
+            RevAlso::Sides => {
+                let new = row_new.map(|p| name(&p.kind, len)).unwrap_or_default();
+                tr!("ui.rev_compare.also_size", row = &row, size = &new)
+            }
+            RevAlso::Through { through: true } => tr!("ui.rev_compare.also_through", row = &row),
+            RevAlso::Through { through: false } => tr!("ui.rev_compare.also_blind", row = &row),
             RevAlso::Shape => tr!("ui.rev_compare.also_shape", row = &row),
         }
         .to_string()

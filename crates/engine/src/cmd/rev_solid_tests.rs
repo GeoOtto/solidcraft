@@ -336,6 +336,8 @@ fn line(c: &Change) -> String {
     };
     let also = |a: &Also| match a {
         Also::Size(a, b) => format!(", {} to {}", n(*a), n(*b)),
+        Also::Depth(Some(d)) => format!(", deeper {}", n(*d)),
+        Also::Depth(None) => ", depth".to_owned(),
         a => format!(", {a:?}").to_lowercase(),
     };
     format!("{} > {}: {what}{}", kind(&c.old), kind(&c.new), c.also.iter().map(also).collect::<String>())
@@ -413,7 +415,7 @@ fn small_and_shape_changes_are_told() {
     let a = base(5.0, 10.0, 30.0);
     assert_eq!(lines(&a, &base(5.0 + 2e-4 * IN, 10.0, 30.0)), ["hole 0.3937 > hole 0.3941: slight 0.0002"]);
     assert_eq!(lines(&a, &base(5.0, 10.0 + 0.05 * IN, 30.0)), ["pocket 0.7874 x 1.1811 > pocket 0.7874 x 1.1811: out -0.0500"]);
-    assert_eq!(lines(&a, &base(5.0, 10.0, 30.0 + 0.1 * IN)), ["pocket 0.7874 x 1.1811 > pocket 0.7874 x 1.2811: out -0.1000"]);
+    assert_eq!(lines(&a, &base(5.0, 10.0, 30.0 + 0.1 * IN)), ["pocket 0.7874 x 1.1811 > pocket 0.7874 x 1.2811: reshaped"]);
     assert!(lines(&a, &a).is_empty());
 }
 
@@ -435,11 +437,11 @@ fn a_depth_that_changed_is_never_left_out() {
     let i = |x: f64| x * IN;
     let a = blind(40.0, i(0.5), i(0.75), false);
     assert_eq!(lines(&a, &blind(40.0, i(0.531), i(0.75), false)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310"]);
-    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(1.0), false)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, depth"]);
+    assert_eq!(lines(&a, &blind(40.0, i(0.531), i(1.0), false)), ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, deeper 0.2500"]);
     // The floor, hardly deeper, is told on its own with its amount.
     assert_eq!(
         lines(&a, &blind(40.0, i(0.531), i(0.7502), false)),
-        ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, depth", "hole 0.5000 > hole 0.5310: slight 0.0002"]
+        ["hole 0.5000 > hole 0.5310: 0.5000 to 0.5310, deeper 0.0002", "hole 0.5000 > hole 0.5310: slight 0.0002"]
     );
     assert_eq!(lines(&a, &blind(40.0, i(0.5), i(1.25), false)), ["hole 0.5000 > hole 0.5000: out -0.5000"]);
     let a = blind(40.0, i(0.5), i(0.75), true);
@@ -458,7 +460,10 @@ fn a_size_that_changed_on_a_moved_hole_is_said() {
     assert_eq!(lines(&a, &blind(to, i(0.5), i(0.75), false)), [moved]);
     assert_eq!(lines(&a, &blind(to, i(0.5015), i(0.75), false)), ["hole 0.5000 > hole 0.5015: moved 0.1500 0.0000 0.0000, 0.5000 to 0.5015"]);
     let l = lines(&a, &blind(to, i(0.5), i(0.7505), false));
-    assert!(matches!(l.as_slice(), [l, floor] if l.ends_with(", depth") && floor.ends_with("slight 0.0005")), "{l:?}");
+    assert!(
+        matches!(l.as_slice(), [l, floor] if l.ends_with("moved 0.1500 0.0000 0.0000, deeper 0.0005") && floor.ends_with("slight 0.0005")),
+        "{l:?}"
+    );
     // Entered through a sloped top, with a drill point: only the wall's lower end is cut square.
     let sloped = |x: f64, deep: f64| {
         let r = i(0.25);
@@ -474,13 +479,13 @@ fn a_size_that_changed_on_a_moved_hole_is_said() {
         ])
     };
     let l = lines(&sloped(x, i(0.3)), &sloped(to, i(0.3005)));
-    assert!(l.iter().any(|l| l.contains("moved 0.1500") && l.ends_with(", depth")), "{l:?}");
+    assert!(l.iter().any(|l| l.ends_with("moved 0.1500 0.0000 0.0000, deeper 0.0005")), "{l:?}");
     let l = lines(&sloped(x, i(0.3)), &sloped(to, i(0.3)));
     assert_eq!(l, [moved]);
     let pocket = |x: f64, wide: f64| made(&[boxed(100.0, 80.0, 40.0), hole(80.0, 20.0, 3.0), cut_box([20.0, wide, 10.0], [x, 40.0, 30.0])]);
     let l = lines(&pocket(20.0, 15.0), &pocket(20.0 + i(0.15), 15.0 + i(0.0008)));
     // The wall hardly off its old place is told on its own with its amount.
-    assert!(matches!(l.as_slice(), [l, wall] if l.ends_with(", shape") && wall.ends_with("slight 0.0008")), "{l:?}");
+    assert!(matches!(l.as_slice(), [l, wall] if l.ends_with(", sides") && wall.ends_with("slight 0.0008")), "{l:?}");
     let l = lines(&pocket(20.0, 15.0), &pocket(20.0 + i(0.15), 15.0));
     assert!(matches!(l.as_slice(), [l] if l.contains("moved 0.1500") && !l.ends_with("shape")), "{l:?}");
 }
@@ -626,4 +631,221 @@ fn a_stop_is_heard_at_the_next_face() {
     assert!(face_reads(&a, &|| false).is_some_and(|r| r.len() == a.face_count()));
     // Asked at once, nothing is compared; the caller's own answer is heard on the other threads.
     assert!(matches!(super::rev_compare::compare_rev_bodies(&a, &a, &|| true), Ok(None)));
+    // On one core the caller itself is asked before every face, not only between the bodies.
+    asked.set(0);
+    let alone = solidcraft_cam_par::with_threads(1, || super::rev_compare::compare_rev_bodies(&a, &a, &third));
+    assert!(matches!(alone, Ok(None)) && asked.get() == 3, "{}", asked.get());
+}
+
+/// A plate 6 x 4 x 1 in with the steps `cuts`, sizes in inches.
+fn with_cuts(cuts: &[(&'static str, Value)]) -> Body {
+    let mut steps = vec![boxed(6.0 * IN, 4.0 * IN, IN), hole(5.5 * IN, 3.5 * IN, 0.1 * IN)];
+    steps.extend(cuts.iter().cloned());
+    made(&steps)
+}
+
+/// A hole from the top, `deep` in (all the way when that is over 1), in inches.
+fn drilled(x: f64, y: f64, d: f64, deep: f64) -> (&'static str, Value) {
+    round(0.5 * d * IN, 3.0 * IN, [x * IN, y * IN, (1.0 - deep) * IN], "cut")
+}
+
+/// A slot with round ends from the top, its middle line from `x` to `x + run` at `y`.
+fn milled(x: f64, y: f64, run: f64, wide: f64, deep: f64) -> Vec<(&'static str, Value)> {
+    let floor = (1.0 - deep) * IN;
+    vec![
+        cut_box([run * IN, wide * IN, 3.0 * IN], [x * IN, (y - 0.5 * wide) * IN, floor]),
+        round(0.5 * wide * IN, 3.0 * IN, [x * IN, y * IN, floor], "cut"),
+        round(0.5 * wide * IN, 3.0 * IN, [(x + run) * IN, y * IN, floor], "cut"),
+    ]
+}
+
+/// Everything that changed on a hole is in its one row (Bill's trial of small-42).
+#[test]
+fn all_that_changed_on_a_hole_is_in_its_row() {
+    let one = |d: f64, to: [f64; 3], deep: [f64; 2]| {
+        lines(&with_cuts(&[drilled(2.0, 2.0, 0.375, deep[0])]), &with_cuts(&[drilled(to[0], to[1], d, deep[1])]))
+    };
+    let at = [2.0625, 2.0312, 0.0];
+    let moved = "moved 0.0625 0.0312 0.0000";
+    for deep in [0.5, 2.0] {
+        assert_eq!(one(0.405, at, [deep; 2]), [format!("hole 0.3750 > hole 0.4050: {moved}, 0.3750 to 0.4050")]);
+        assert_eq!(one(0.377, [2.002, 2.0, 0.0], [deep; 2]), ["hole 0.3750 > hole 0.3770: moved 0.0020 0.0000 0.0000, 0.3750 to 0.3770"]);
+    }
+    assert_eq!(one(0.405, at, [0.5, 0.75]), [format!("hole 0.3750 > hole 0.4050: {moved}, 0.3750 to 0.4050, deeper 0.2500")]);
+    assert_eq!(one(0.375, at, [0.5, 0.75]), [format!("hole 0.3750 > hole 0.3750: {moved}, deeper 0.2500")]);
+    assert_eq!(one(0.405, [2.0, 2.0, 0.0], [0.5, 0.25]), ["hole 0.3750 > hole 0.4050: 0.3750 to 0.4050, deeper -0.2500"]);
+    assert_eq!(one(0.375, [2.0, 2.0, 0.0], [0.5, 2.0]), ["hole 0.3750 > hole 0.3750: through(true)"]);
+    assert_eq!(one(0.375, [2.0, 2.0, 0.0], [2.0, 0.5]), ["hole 0.3750 > hole 0.3750: through(false)"]);
+    assert_eq!(one(0.405, at, [0.5, 2.0]), [format!("hole 0.3750 > hole 0.4050: {moved}, 0.3750 to 0.4050, through(true)")]);
+    assert_eq!(one(0.375, at, [2.0, 0.5]), [format!("hole 0.3750 > hole 0.3750: {moved}, through(false)")]);
+}
+
+/// A step or a chamfer more or less on a hole that stays is a change of that hole.
+#[test]
+fn a_step_or_a_chamfer_more_is_told_on_its_hole() {
+    let plain = with_cuts(&[drilled(2.0, 2.0, 0.266, 2.0)]);
+    let step = |d: f64, deep: f64, thru: f64| with_cuts(&[drilled(2.0, 2.0, thru, 2.0), drilled(2.0, 2.0, d, deep)]);
+    let l = lines(&plain, &step(0.45, 0.25, 0.266));
+    assert!(matches!(l.as_slice(), [l] if !l.ends_with("gone")), "{l:?}");
+    for (d, deep, thru) in [(0.5, 0.25, 0.266), (0.45, 0.3, 0.266), (0.45, 0.25, 0.281), (0.5, 0.3, 0.281)] {
+        let l = lines(&step(0.45, 0.25, 0.266), &step(d, deep, thru)).join("; ");
+        for (changed, said) in [(d > 0.45, "0.4500 to 0.5000"), (thru > 0.27, "0.2660 to 0.2810")] {
+            assert_eq!(l.contains(said), changed, "{d} {deep} {thru}: {l}");
+        }
+        assert_eq!(deep > 0.26, l.contains("out -0.0500") || l.contains("depth") || l.contains("deeper 0.0500"), "{d} {deep} {thru}: {l}");
+        assert!(!l.contains("new") && !l.contains("gone"), "{l}");
+    }
+    let sunk = |wide: f64| {
+        with_cuts(&[drilled(2.0, 2.0, 0.266, 2.0), ("solid.chamfer", json!({"edges": [[(2.0 + 0.133) * IN, 2.0 * IN, IN]], "distance": wide * IN}))])
+    };
+    let l = lines(&sunk(0.03), &sunk(0.06));
+    assert!(!l.is_empty() && l.iter().all(|l| !l.ends_with("new") && !l.ends_with("gone")), "{l:?}");
+}
+
+/// The same for slots and pockets, longer, wider, deeper, moved and cut through.
+#[test]
+fn all_that_changed_on_a_slot_is_in_its_row() {
+    let slot = |x: f64, y: f64, run: f64, wide: f64, deep: f64| with_cuts(&milled(x, y, run, wide, deep));
+    let a = slot(2.0, 2.0, 1.125, 0.375, 0.25);
+    let row = |b: &Body| {
+        let l = lines(&a, b);
+        assert_eq!(l.len(), 1, "{l:?}");
+        l[0].strip_prefix("slot 0.3750 x 1.5000 > ").unwrap_or_else(|| panic!("{l:?}")).to_owned()
+    };
+    assert_eq!(row(&slot(2.0, 2.0, 1.375, 0.375, 0.25)), "slot 0.3750 x 1.7500: reshaped");
+    assert_eq!(row(&slot(1.875, 2.0, 1.375, 0.375, 0.25)), "slot 0.3750 x 1.7500: reshaped");
+    assert_eq!(row(&slot(2.0, 2.0, 1.375, 0.375, 0.35)), "slot 0.3750 x 1.7500: reshaped, deeper 0.1000");
+    assert_eq!(row(&slot(2.0, 2.0, 1.125, 0.375, 0.35)), "slot 0.3750 x 1.5000: out -0.1000");
+    assert_eq!(row(&slot(2.0625, 2.0312, 1.125, 0.375, 0.35)), "slot 0.3750 x 1.5000: moved 0.0625 0.0312 0.0000, deeper 0.1000");
+    assert_eq!(row(&slot(2.0, 2.0312, 1.375, 0.375, 0.25)), "slot 0.3750 x 1.7500: moved 0.0000 0.0312 0.0000, sides");
+    assert_eq!(row(&slot(2.0, 2.0, 1.125, 0.375, 2.0)), "slot 0.3750 x 1.5000: through(true)");
+    assert_eq!(row(&slot(1.9375, 2.0, 1.25, 0.5, 0.25)), "slot 0.5000 x 1.7500: reshaped");
+    let pocket = |x: f64, w: f64, l: f64, deep: f64, r: f64| {
+        let corners: Vec<[f64; 3]> = [x, x + l].iter().flat_map(|x| [1.0, 1.0 + w].map(|y| [x * IN, y * IN, 0.95 * IN])).collect();
+        with_cuts(&[
+            cut_box([l * IN, w * IN, 3.0 * IN], [x * IN, IN, (1.0 - deep) * IN]),
+            ("solid.fillet", json!({"edges": corners, "radius": r * IN})),
+        ])
+    };
+    let a = pocket(2.0, 1.0, 1.5, 0.25, 0.125);
+    let row = |b: &Body| lines(&a, b);
+    assert_eq!(row(&pocket(2.0, 1.0, 1.75, 0.35, 0.125)), ["pocket 1.0000 x 1.5000 > pocket 1.0000 x 1.7500: reshaped, deeper 0.1000"]);
+    assert_eq!(
+        row(&pocket(2.1, 1.0, 1.5, 0.35, 0.125)),
+        ["pocket 1.0000 x 1.5000 > pocket 1.0000 x 1.5000: moved 0.1000 0.0000 0.0000, deeper 0.1000"]
+    );
+    let l = row(&pocket(2.0, 1.0, 1.75, 0.35, 0.25));
+    assert!(matches!(l.as_slice(), [l] if l.ends_with("reshaped, deeper 0.1000, shape")), "{l:?}");
+    let l = row(&pocket(2.1, 1.0, 1.5, 0.25, 0.25));
+    assert!(matches!(l.as_slice(), [l] if l.ends_with("moved 0.1000 0.0000 0.0000, shape")), "{l:?}");
+}
+
+/// Sixteen holes of one size, all moved alike in a block that stayed: that is what is told, also
+/// for a few, and not that the block moved round them.
+#[test]
+fn a_whole_pattern_that_moved_is_told_hole_by_hole() {
+    for count in [4_usize, 8, 16, 60] {
+        let part = |by: [f64; 2]| {
+            let mut steps = vec![boxed(12.0 * IN, 8.0 * IN, IN)];
+            steps.extend((0..count).map(|i| hole((1.0 + (i % 10) as f64 + by[0]) * IN, (1.0 + (i / 10) as f64 + by[1]) * IN, 0.1875 * IN)));
+            made(&steps)
+        };
+        let l = lines(&part([0.0; 2]), &part([0.0625, 0.0312]));
+        assert_eq!(l.len(), count, "{l:?}");
+        assert!(l.iter().all(|l| l.ends_with("moved 0.0625 0.0312 0.0000")), "{l:?}");
+    }
+}
+
+/// Plates of holes and slots, each changed in ways picked at random: a row says every change of its
+/// feature and no other, either way round.
+#[test]
+fn whatever_changes_on_a_feature_is_said_and_nothing_else() {
+    let mut seed = 20_261_226_u64;
+    let mut roll = move |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    // Where, how wide, how deep (2 is all the way), and how long a slot's middle line is.
+    type Cut = [f64; 5];
+    let plate = |cuts: &[Cut]| {
+        let steps: Vec<_> = cuts
+            .iter()
+            .flat_map(|[x, y, d, deep, run]| if *run > 0.0 { milled(*x, *y, *run, *d, *deep) } else { vec![drilled(*x, *y, *d, *deep)] })
+            .collect();
+        with_cuts(&steps)
+    };
+    let check = |list: &[Change], old: &[Cut], new: &[Cut]| {
+        let changed = old.iter().zip(new).filter(|(a, b)| a != b).count();
+        assert_eq!(list.len(), changed, "{old:?} {new:?} {:#?}", list.iter().map(line).collect::<Vec<_>>());
+        for (a, b) in old.iter().zip(new).filter(|(a, b)| a != b) {
+            let middle = |c: &Cut| (c[0] + 0.5 * c[4], c[1]);
+            let near = |c: &&Change| {
+                let at = c.old.as_ref().unwrap().at;
+                let (x, y) = middle(a);
+                (at.x / IN - x).abs() < 0.5 * (a[2] + a[4]) + 0.01 && (at.y / IN - y).abs() < 0.4
+            };
+            let rows: Vec<&Change> = list.iter().filter(near).collect();
+            assert_eq!(rows.len(), 1, "{a:?} {b:?} {list:#?}");
+            let c = rows[0];
+            let is = |x: f64, y: f64| (x - y).abs() < 1e-6;
+            let (mut moved, mut size, mut deeper, mut through) = ([0.0; 2], None, 0.0, None);
+            let mut sides = false;
+            match c.what {
+                What::Moved(v) => moved = [v.x / IN, v.y / IN],
+                What::Resized(p, q) => size = Some((p / IN, q / IN)),
+                What::Offset { out, .. } => deeper = -out / IN,
+                What::Through(t) => through = Some(t),
+                What::Reshaped => sides = true,
+                w => panic!("{w:?} for {a:?} {b:?}"),
+            }
+            for also in &c.also {
+                match also {
+                    Also::Size(p, q) => size = Some((p / IN, q / IN)),
+                    Also::Depth(Some(d)) => deeper = d / IN,
+                    Also::Through(t) => through = Some(*t),
+                    Also::Sides => sides = true,
+                    also => panic!("{also:?} for {a:?} {b:?}"),
+                }
+            }
+            let slot = a[4] > 0.0;
+            // Both ends of a slot elsewhere: it moved.
+            let went = [(b[0] - 0.5 * b[2]) - (a[0] - 0.5 * a[2]), (b[0] + b[4] + 0.5 * b[2]) - (a[0] + a[4] + 0.5 * a[2])];
+            let x = match went {
+                [l, h] if slot && (is(l, 0.0) || is(h, 0.0)) => 0.0,
+                [l, h] if slot => 0.5 * (l + h),
+                _ => b[0] - a[0],
+            };
+            assert!(is(moved[0], x) && is(moved[1], b[1] - a[1]), "{a:?} {b:?} {c:?}");
+            assert_eq!(sides, slot && (!is(a[2], b[2]) || !is(a[4], b[4])), "{a:?} {b:?} {c:?}");
+            let grew = !slot && a[2] != b[2];
+            assert!(size.is_some() == grew && size.is_none_or(|(p, q)| is(p, a[2]) && is(q, b[2])), "{a:?} {b:?} {c:?}");
+            let open = [a[3] > 1.0, b[3] > 1.0];
+            assert_eq!(through, (open[0] != open[1]).then_some(open[1]), "{a:?} {b:?} {c:?}");
+            assert!(is(deeper, if open[0] || open[1] { 0.0 } else { b[3] - a[3] }), "{a:?} {b:?} {c:?}");
+        }
+    };
+    for _ in 0..10 {
+        let old: Vec<Cut> = (0..8_u32)
+            .map(|i| {
+                let (x, y) = (0.5 + 1.3 * f64::from(i % 4), 1.0 + 1.5 * f64::from(i / 4));
+                let deep = [0.25, 0.5, 2.0][roll(3) as usize];
+                [x, y, 0.25 + 0.0625 * roll(3) as f64, deep, if roll(2) == 0 { 0.0 } else { 0.5 }]
+            })
+            .collect();
+        let new: Vec<Cut> = old
+            .iter()
+            .map(|c| {
+                let mut c = *c;
+                c[0] += [0.0, 0.0625, -0.002][roll(3) as usize];
+                c[1] += [0.0, 0.0312][roll(2) as usize];
+                c[2] += [0.0, 0.03, 0.003][roll(3) as usize];
+                c[3] = [c[3], c[3], 0.35, 2.0][roll(4) as usize];
+                c[4] += if c[4] > 0.0 { [0.0, 0.25][roll(2) as usize] } else { 0.0 };
+                c
+            })
+            .collect();
+        let (a, b) = (plate(&old), plate(&new));
+        check(&told(&a, &b), &old, &new);
+        check(&told(&b, &a), &new, &old);
+    }
 }
