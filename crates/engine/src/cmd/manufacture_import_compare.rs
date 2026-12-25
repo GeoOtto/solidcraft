@@ -21,6 +21,7 @@
 //! counts and the note says why. Rapids and links are still checked against the part and the
 //! fixtures by the part check: the compare only judges whether the cut matches.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Weak};
 
 use cad_geom::det::DetMath;
@@ -279,8 +280,17 @@ fn cut_extent(t: &Toolpath) -> Option<([f64; 2], [f64; 2], f64, f64)> {
 /// those before it in its own setup. Suppressed operations cut nothing. `Err` says why.
 type Chain = Vec<(String, Vec<(String, Arc<Toolpath>)>)>;
 
-fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation) -> std::result::Result<Chain, String> {
-    chain_with(s, setup, op, |o| super::manufacture_toolpath::toolpath_of(s, st, o).map(|(t, _, _)| t))
+fn chain_toolpaths(s: &Session, st: &ModelState, setup: &Setup, op: &Operation, stop: Option<&AtomicBool>) -> std::result::Result<Chain, String> {
+    chain_with(s, setup, op, |o| made_until(s, st, o, stop))
+}
+
+/// Operation `op`'s toolpath, made now or as kept, ending when `stop` is set.
+fn made_until(s: &Session, st: &ModelState, op: &str, stop: Option<&AtomicBool>) -> std::result::Result<Arc<Toolpath>, String> {
+    let made = match stop {
+        Some(stop) => super::manufacture_toolpath::toolpath_until(s, st, op, stop),
+        None => super::manufacture_toolpath::toolpath_of(s, st, op),
+    };
+    made.map(|(t, _, _)| t)
 }
 
 /// [`chain_toolpaths`], each operation's toolpath as `made` answers it.
@@ -344,7 +354,7 @@ fn stock_key(m: &Manufacture, chain: &Chain) -> String {
 /// toolpath before it made again, or a setup its stock comes from changed. Asked every time a
 /// toolpath is handed out, since none of that is in this operation's own toolpath key.
 pub(super) fn with_stock_check(s: &Session, st: &ModelState, op_id: &str, toolpath: Arc<Toolpath>) -> Arc<Toolpath> {
-    stock_checked(s, op_id, toolpath, |setup, op| chain_toolpaths(s, st, setup, op))
+    stock_checked(s, op_id, toolpath, |setup, op| chain_toolpaths(s, st, setup, op, None))
 }
 
 /// [`with_stock_check`] for a command that only reads: no toolpath is made, so when one before it
@@ -759,14 +769,18 @@ fn compare_now(s: &mut Session, p: &Value) -> Result<Value> {
     let tool = s.doc.manufacture.tool(&op.tool).cloned().ok_or_else(|| bad(CMD, format!("its tool {:?} is not in the program", op.tool)))?;
     let original_tool = s.doc.manufacture.tool(&original.tool).cloned().ok_or_else(|| bad(CMD, "its original's tool is not in the program"))?;
     let st = s.world_state()?;
-    let (rebuilt, _, _) = super::manufacture_toolpath::toolpath_of(s, &st, &op.id).map_err(|e| bad(CMD, e))?;
+    let stop = s.stop_token();
+    let stopped = || stop.is_stopped() || solidcraft_doc::progress::cancelled();
+    let ended = || EngineError::Other("the compare was stopped".into());
+    // The toolpaths that have to be made first hear the same Stop, not only the compare after them.
+    let watch = solidcraft_doc::progress::current();
+    let flag = watch.as_deref().map(|p| p.cancelled_flag());
+    let rebuilt = made_until(s, &st, &op.id, flag).map_err(|e| if stopped() { ended() } else { bad(CMD, e) })?;
     let theirs = locked::toolpath(&s.doc.plugin_data, &setup, &original, &original_tool, None).ok_or_else(|| bad(CMD, "its original is not an imported toolpath"))?;
     if theirs.moves.is_empty() {
         return Err(bad(CMD, "its original imported toolpath's moves are missing or damaged"));
     }
-    let stop = s.stop_token();
-    let stopped = || stop.is_stopped() || solidcraft_doc::progress::cancelled();
-    let chain = chain_toolpaths(s, &st, &setup, &op);
+    let chain = chain_toolpaths(s, &st, &setup, &op, flag);
     let mut notes = Vec::new();
     let before = chain.as_ref().map_err(|e| e.clone()).and_then(|chain| stock_before(s, &st, chain, &setup, &rebuilt, &mut notes, &stopped));
     let air = before.as_ref().map_err(|e| e.clone()).and_then(|b| {
@@ -774,7 +788,6 @@ fn compare_now(s: &mut Session, p: &Value) -> Result<Value> {
         b.air_map(lo, hi, &stopped)
     });
     // A stock left half made is not one that can't be worked out.
-    let ended = || EngineError::Other("the compare was stopped".into());
     if stopped() {
         return Err(ended());
     }
