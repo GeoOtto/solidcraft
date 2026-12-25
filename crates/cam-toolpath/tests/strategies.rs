@@ -3781,6 +3781,205 @@ fn a_ball_chamfer_led_on_and_off_goes_down_between_its_steps_clear_of_the_edge()
         let lifts = tp.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && w[1].to[2] > w[0].to[2] + 1.0).count();
         assert!(lifts <= 1, "{lifts} lifts for {} steps, hole {hole}", steps.len());
     }
+    // A thin-walled hole beside a small boss, the wall not picked (Verify Vera): from one to the other
+    // over the top, never straight through what stands between. Here the way off the hole ends next to
+    // the boss's way on.
+    let turn = 165f64.to_radians();
+    let boss = v(12.0 * turn.cos(), 12.0 * turn.sin());
+    let geo = Geometry {
+        regions: vec![region(circle(boss, 3.0), vec![])],
+        openings: vec![region(circle(v(0.0, 0.0), 6.0), vec![])],
+        top: Some(0.0),
+        ..Default::default()
+    };
+    let s = Strategy::Chamfer2d {
+        past_model: true,
+        edges: vec![],
+        width: 1.016,
+        tip_offset: 0.5,
+        leads: Some(leads),
+        profile: EdgeProfile::Chamfer,
+        cusp: 0.0254,
+        open_chain: false,
+    };
+    let tp = generate(&K, &setup(), &op(s), &t, &geo).unwrap();
+    let in_hole = |p: [f64; 3]| p[0].hypot(p[1]) < 6.0;
+    // The arcs and runs on and off are short; a longer straight at depth goes from one to the other.
+    let through = |a: [f64; 3], b: [f64; 3]| in_hole(a) != in_hole(b) && a[2].min(b[2]) <= 0.0 && (a[0] - b[0]).hypot(a[1] - b[1]) > 0.7;
+    let jumps: Vec<_> = tp.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Linear) && through(w[0].to, w[1].to)).collect();
+    assert!(jumps.is_empty(), "{jumps:?}");
+}
+
+/// Metal at the edge's own height across a slot from it: the way on and off keeps off it (Verify Vera),
+/// smaller or from a side with room, and has none where nothing fits.
+#[test]
+fn a_chamfers_way_on_and_off_keeps_off_metal_across_a_slot() {
+    let mut ball = tool();
+    ball.kind = ToolKind::BallEndMill;
+    ball.diameter = 6.35;
+    ball.corner_radius = 3.175;
+    let mut mill = tool();
+    mill.kind = ToolKind::ChamferMill;
+    mill.diameter = 6.35;
+    mill.corner_radius = 0.0;
+    mill.tip_angle = Some(FRAC_PI_2);
+    let plate = rect(0.0, 0.0, 40.0, 30.0);
+    let off_plate = |p: [f64; 3]| (-p[0]).max(p[0] - 40.0).max(-p[1]).max(p[1] - 30.0);
+    for t in [ball, mill] {
+        // Walls all round the plate `slot` away, or only along its right side.
+        let made_under = |compensation: Compensation, slot: f64, all_round: bool, known: bool| {
+            let far = 80.0;
+            let wall = if all_round {
+                region(rect(-far, -far, 40.0 + far, 30.0 + far), vec![rect(-slot, -slot, 40.0 + slot, 30.0 + slot)])
+            } else {
+                region(rect(40.0 + slot, -far, 40.0 + far, 30.0 + far), vec![])
+            };
+            let at = |z: f64| OwnSection {
+                name: "Part".into(),
+                regions: vec![region(plate.clone(), vec![]), wall.clone()],
+                bottom: z,
+                top: z,
+                over: Some(0.0),
+            };
+            let geo = Geometry {
+                regions: vec![region(plate.clone(), vec![])],
+                top: Some(0.0),
+                beside: if known { vec![at(-0.02), at(-0.5)] } else { vec![] },
+                ..Default::default()
+            };
+            let s = Strategy::Chamfer2d {
+                past_model: true,
+                edges: vec![],
+                width: 0.75,
+                tip_offset: 0.5,
+                leads: Some(Leads::for_tool(6.35)),
+                profile: EdgeProfile::Chamfer,
+                cusp: 0.0254,
+                open_chain: false,
+            };
+            generate(&K, &setup(), &Operation { compensation, ..op(s) }, &t, &geo).unwrap()
+        };
+        let made = |slot: f64, all_round: bool, known: bool| made_under(Compensation::Computer, slot, all_round, known);
+        // How far the tool stays off the wall at depth, at the height just under the top; below 0 it cuts it.
+        let room = |tp: &Toolpath, slot: f64, all_round: bool| {
+            let gap = |p: [f64; 3]| if all_round { slot - off_plate(p) } else { 40.0 + slot - p[0] };
+            let wide = |up: f64| if t.tip_angle.is_some() { up } else { (up * (6.35 - up)).max(0.0).sqrt() };
+            tp.moves.iter().filter(|m| m.to[2] < -0.02).map(|m| gap(m.to) - wide(-0.02 - m.to[2])).fold(f64::INFINITY, f64::min)
+        };
+        let leads = |tp: &Toolpath| tp.moves.iter().filter(|m| matches!(m.role, MoveRole::LeadIn | MoveRole::LeadOut)).count();
+        let slots = if t.tip_angle.is_some() { [12.0, 4.0, 2.5] } else { [12.0, 7.0, 5.5] };
+        for (slot, all_round) in [(slots[0], true), (slots[1], true), (slots[1], false), (slots[2], false)] {
+            let tp = made(slot, all_round, true);
+            assert!(leads(&tp) > 0, "{:?} {slot} {all_round}", t.kind);
+            assert!(room(&tp, slot, all_round) >= -1e-3, "{:?} {slot} {all_round}: {}", t.kind, room(&tp, slot, all_round));
+        }
+        // Room for the pass and little more: on and off as far as that goes, where not knowing the wall
+        // the way off cuts it.
+        let tight = slots[2];
+        let (known, unknown) = (made(tight, true, true), made(tight, true, false));
+        assert!(room(&unknown, tight, true) < -0.1, "{:?}: {}", t.kind, room(&unknown, tight, true));
+        assert!(room(&known, tight, true) >= -1e-3, "{:?}: {}", t.kind, room(&known, tight, true));
+        // Wear comp's way on and off the same: from the side with room, and none where nothing fits.
+        if t.tip_angle.is_some() {
+            for wear in [Compensation::Wear, Compensation::InverseWear] {
+                let tp = made_under(wear, tight, false, true);
+                assert!(leads(&tp) > 0 && room(&tp, tight, false) >= -1e-3, "{wear:?}: {}", room(&tp, tight, false));
+                let (known, unknown) = (made_under(wear, tight, true, true), made_under(wear, tight, true, false));
+                assert!(room(&unknown, tight, true) < -0.1, "{wear:?}: {}", room(&unknown, tight, true));
+                assert!(room(&known, tight, true) >= -1e-3, "{wear:?}: {}", room(&known, tight, true));
+                assert_eq!(leads(&known), 0, "{wear:?}");
+                assert!(!known.findings.is_empty(), "{wear:?}");
+            }
+        }
+        // With the wall far off nothing changes.
+        assert_eq!(made(30.0, true, true).moves, made(30.0, true, false).moves);
+    }
+}
+
+/// A chamfer already on the model, cut past its width: the part's own outline just under the top stands
+/// farther from the pass by that much and is still the edge being cut, so with nothing else near the
+/// moves are the same as without it (Verify Vera). A hole's comes in two halves.
+#[test]
+fn a_modelled_chamfers_own_outline_takes_no_lead_away() {
+    let half = |r: f64, a: f64| Seg2::Arc { center: v(20.0, 15.0), radius: r, start: a, sweep: PI };
+    let hole = |r: f64| Loop2 { segs: vec![half(r, 0.0), half(r, PI)] };
+    let pocket = |cut: f64| rect(3.0 - cut, 3.0 - cut, 12.0 + cut, 27.0 + cut);
+    // The tool's own lead, and one smaller than the width cut past the model's chamfer: beside a
+    // pocket's corner that one stays nearer the next side than the cone is wide.
+    let small = Leads { radius: 0.1, straight: 0.1, ..Leads::for_tool(6.35) };
+    for (compensation, leads) in [Compensation::Computer, Compensation::Wear].into_iter().flat_map(|c| [(c, Leads::for_tool(6.35)), (c, small)]) {
+        for modelled in [0.0, 0.762] {
+            let made = |known: bool| {
+                // At `z` the model's chamfer has cut the plate back, and the hole open, by what is left of it.
+                let at = |z: f64| {
+                    let cut = (modelled + z).max(0.0);
+                    let part = region(rect(cut, cut, 40.0 - cut, 30.0 - cut), vec![hole(6.0 + cut), pocket(cut)]);
+                    OwnSection { name: "Part".into(), regions: vec![part], bottom: z, top: z, over: Some(0.0) }
+                };
+                let geo = Geometry {
+                    regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])],
+                    region_tops: vec![0.0],
+                    region_chamfers: vec![modelled],
+                    openings: vec![region(hole(6.0), vec![]), region(pocket(0.0), vec![])],
+                    opening_tops: vec![0.0; 2],
+                    opening_chamfers: vec![modelled; 2],
+                    top: Some(0.0),
+                    beside: if known { vec![at(-0.02), at(-0.6), at(-1.2)] } else { vec![] },
+                    ..Default::default()
+                };
+                let mut mill = tool();
+                mill.kind = ToolKind::ChamferMill;
+                mill.diameter = 6.35;
+                mill.corner_radius = 0.0;
+                mill.tip_angle = Some(FRAC_PI_2);
+                let s = Strategy::Chamfer2d {
+                    past_model: true,
+                    edges: vec![],
+                    width: 0.254,
+                    tip_offset: 0.3,
+                    leads: Some(leads),
+                    profile: EdgeProfile::Chamfer,
+                    cusp: 0.0254,
+                    open_chain: false,
+                };
+                generate(&K, &setup(), &Operation { compensation, ..op(s) }, &mill, &geo).unwrap()
+            };
+            let (with, without) = (made(true), made(false));
+            assert!(with.moves.iter().any(|m| m.role == MoveRole::LeadIn), "{compensation:?} {modelled} {leads:?}");
+            assert_eq!(with.moves, without.moves, "{compensation:?} {modelled} {leads:?}");
+        }
+    }
+}
+
+/// A lead arc with no room anywhere beside a loop leaves a short straight: said once, at the edge, and
+/// not where the arc fits (Bill, 2026-12-25).
+#[test]
+fn a_chamfers_lead_arc_with_no_room_is_said_once() {
+    let mut mill = tool();
+    mill.kind = ToolKind::ChamferMill;
+    mill.diameter = 6.35;
+    mill.corner_radius = 0.0;
+    mill.tip_angle = Some(FRAC_PI_2);
+    let mut ball = tool();
+    ball.kind = ToolKind::BallEndMill;
+    ball.diameter = 6.35;
+    ball.corner_radius = 3.175;
+    let geo = Geometry { openings: vec![region(rect(0.0, 0.0, 9.0, 9.0), vec![])], top: Some(0.0), ..Default::default() };
+    for (t, radius, said) in [(&mill, 40.0, 1), (&ball, 40.0, 1), (&mill, 1.0, 0), (&ball, 1.0, 0), (&mill, 0.0, 0)] {
+        let s = Strategy::Chamfer2d {
+            past_model: true,
+            edges: vec![],
+            width: 0.75,
+            tip_offset: 0.5,
+            leads: Some(Leads { radius, ..Leads::for_tool(6.35) }),
+            profile: EdgeProfile::Chamfer,
+            cusp: 0.0254,
+            open_chain: false,
+        };
+        let tp = generate(&K, &setup(), &op(s), t, &geo).unwrap();
+        let notes = tp.findings.iter().filter(|f| format!("{:?}", f.kind).contains("does not fit beside this edge")).count();
+        assert_eq!(notes, said, "{:?} {radius}: {:?}", t.kind, tp.findings);
+    }
 }
 
 // ---- engagement ----------------------------------------------------------------------------
@@ -5835,6 +6034,54 @@ fn area_clearing_keeps_the_tool_centre_out_of_a_vise_jaw_and_names_it() {
         // The rest of the floor is still cut: the far side reaches y = 40 - r.
         let far = cuts.iter().map(|m| m.to[1]).fold(f64::NEG_INFINITY, f64::max);
         assert!(far > 34.9, "{far}");
+    }
+}
+
+/// [`Avoiding`] whose vise has a name and jaws, as a setup's has.
+struct Named(Avoiding);
+
+impl solidcraft_cam_toolpath::fixtures::Fixtures for Named {
+    fn section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<(String, Region2)>, String> {
+        self.0.section(low, high, tol)
+    }
+    fn top(&self) -> Option<f64> {
+        self.0.top()
+    }
+    fn unchecked(&self) -> Vec<(String, String)> {
+        self.0.unchecked()
+    }
+    fn names(&self) -> Vec<String> {
+        self.0.names()
+    }
+    fn avoid(&self) -> solidcraft_cam_model::FixtureAvoid {
+        self.0.avoid()
+    }
+    fn piece(&self, name: &str, at: Vec2, reach: f64, low: f64, high: f64) -> Option<String> {
+        let gap = |a: &[f64; 3], b: &[f64; 3]| (a[0] - at.x).max(at.x - b[0]).max(0.0).hypot((a[1] - at.y).max(at.y - b[1]).max(0.0));
+        let met = |(n, a, b): &&(&str, [f64; 3], [f64; 3])| *n == name && gap(a, b) <= reach && a[2] <= high && b[2] >= low;
+        self.0.0.0.iter().find(met).map(|(_, a, _)| format!("4 in vise {} jaw", if a[1] < 0.0 { "fixed" } else { "moving" }))
+    }
+}
+
+#[test]
+fn a_vise_just_under_the_cut_is_called_by_its_name() {
+    // George's trial part (2026-12-24): jaws .0036" under the cut, inside the clearance but not
+    // touched. Contour, Pocket, Face and Chamfer said the vise's id in the setup, only Adaptive its name.
+    let geo = Geometry { regions: vec![region(rect(0.0, 0.0, 60.0, 40.0), vec![])], ..Default::default() };
+    let top = -10.0 - 0.0036 * 25.4;
+    let jaws = Boxes(vec![("vise", [-20.0, -40.0, -60.0], [80.0, 1.0, top]), ("vise", [-20.0, 39.0, -60.0], [80.0, 80.0, top])], vec![]);
+    let fx = Named(Avoiding(jaws, solidcraft_cam_model::FixtureAvoid { radial: 2.54, axial: 2.54 }));
+    let mut p = passes(0.0, -10.0, 5.0, 4.0);
+    p.axial_stock_to_leave = 0.0;
+    let contour = contour_outside(p.clone());
+    let pocket = Strategy::Pocket2d { faces: vec![], passes: p.clone(), rest: false };
+    let adaptive =
+        Strategy::Adaptive2d { faces: vec![], passes: p, optimal_load: 1.0, from_outside: true, heavy_bite: Default::default(), rest: false };
+    for s in [contour, pocket, adaptive] {
+        let t = generate_with(&K, &setup(), &op(s.clone()), &tool(), &geo, None, Some(&fx), Stop::NEVER).unwrap();
+        let blocked = |f: &Finding| if let FindingKind::FixtureBlocked { fixture, .. } = &f.kind { Some(fixture.clone()) } else { None };
+        let called: Vec<String> = t.findings.iter().filter_map(blocked).collect();
+        assert!(!called.is_empty() && called.iter().all(|n| n.starts_with("4 in vise ") && n.ends_with(" jaw")), "{s:?}: {called:?}");
     }
 }
 

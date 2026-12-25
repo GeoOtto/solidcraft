@@ -218,9 +218,31 @@ fn a_flipped_second_side_never_takes_the_stock_bottom_below_the_part() {
     assert!((g["stats"]["z_min"].as_f64().unwrap() - 1.0).abs() < 1e-9, "never below the part's bottom: {g}");
     let findings: Vec<solidcraft_doc::manufacture::model::Finding> = serde_json::from_value(g["findings"].clone()).unwrap();
     assert!(
-        findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("stock bottom is taken as the part's bottom"))),
+        findings
+            .iter()
+            .any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("The stock bottom is taken as the part's bottom"))),
         "{g}"
     );
+}
+
+#[test]
+fn only_face_is_told_its_area_comes_from_the_box_around_the_stock() {
+    // Every toolpath on last setup's stock said "the area to face", a chamfer too (2026-12-25).
+    let (mut s, one) = plate();
+    let two =
+        run(&mut s, "cam.setup.create", json!({"op_number": 20, "part_bodies": ["Part"], "stock": {"kind": "from_setup", "setup": one}}))["setup"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let refs = json!({"top": from("stock_top", 0.0), "bottom": from("model_top", 0.0), "clearance": from("top", 10.0), "retract": from("top", 3.0)});
+    let mut told = |strategy: Value| {
+        let op = add_op(&mut s, &two, strategy);
+        let g = generated(&mut s, &op);
+        let findings: Vec<solidcraft_doc::manufacture::model::Finding> = serde_json::from_value(g["findings"].clone()).unwrap();
+        findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("area to face") || text.contains("stock bottom")))
+    };
+    assert!(told(json!({"kind": "three_axis", "strategy": "face", "passes": passes_with(refs.clone())})));
+    assert!(!told(json!({"kind": "three_axis", "strategy": "pocket2d", "faces": [], "passes": passes_with(refs), "rest": false})));
 }
 
 #[test]

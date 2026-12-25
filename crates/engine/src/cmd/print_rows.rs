@@ -6,7 +6,7 @@
 //! `print.accept`.
 
 use serde_json::Value;
-use solidcraft_doc::manufacture_print::{PrintAnnotation, PrintFace, PrintRow};
+use solidcraft_doc::manufacture_print::{LaidView, PrintAnnotation, PrintFace, PrintRow};
 
 use super::CommandSpec;
 use super::print_accept::{is_confirmed, makes_dimension, standing, word};
@@ -69,7 +69,7 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .filter(|r| request.plane.is_none_or(|id| r.plane == id))
         .map(|r| {
-            let rows: Vec<PrintRowListed> = r.rows.iter().map(|row| listed(s, row)).collect();
+            let rows: Vec<PrintRowListed> = r.rows.iter().map(|row| listed(s, &r.laid, row)).collect();
             PrintListed {
                 plane: r.plane,
                 name: s.doc.annotations.plane(r.plane).map(|pl| pl.name.clone()).unwrap_or_default(),
@@ -88,7 +88,8 @@ fn print_rows(s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(PrintRows { prints }).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
+/// `laid`: the views of its print laid on the part.
+fn listed(s: &Session, laid: &[LaidView], row: &PrintRow) -> PrintRowListed {
     let noted = row.note.is_some_and(|id| s.doc.notes.iter().any(|n| n.id == id));
     let deleted = row.accepted && !standing(s, row);
     let state = if row.accepted && !deleted {
@@ -147,6 +148,7 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
             })
             .collect(),
         tolerance_from: row.tolerance_from.map(|f| word(f).to_owned()),
+        tolerance_left: row.tolerance_left().map(str::to_owned),
         sizes: size
             .map(|z| {
                 z.candidates
@@ -175,6 +177,7 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         final_inspection: found.final_inspection,
         kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
         one_of: row.one_of.filter(|_| state == "accepted" || !row.accepted),
+        on_view: super::print_views::on_view(s, laid, row),
         pointed: row.pointed.as_ref().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }),
     }
 }

@@ -705,6 +705,50 @@ impl Remaining for BoxStock {
     }
 }
 
+/// A top height set above the stock: with rest milling off the level over the stock was cut all
+/// round in air, from a helix. Only the levels in the stock are cut, as from a top at the stock.
+#[test]
+fn a_level_over_the_stocks_top_is_not_cut_with_rest_milling_off() {
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let stock = BoxStock { half: 20.0, top: 11.0 };
+    let outside = Outside { stock: &stock, standing: None, past_boundary: true, fixtures: None };
+    let got =
+        rough_outside(&K, &boss_on_plate(8.0), &stack, cutter, &[square(25.0)], &settings(), &feeds(), None, Stop::NEVER, None, None, Some(outside))
+            .unwrap();
+    let mut heights: Vec<f64> = level_points(&got.moves).iter().map(|p| p[2]).collect();
+    heights.sort_by(f64::total_cmp);
+    heights.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    assert!(heights.iter().any(|z| (z - 4.0).abs() < 1e-6), "{heights:?}");
+    assert!(heights.iter().all(|z| *z < 11.0), "a pass over the stock's top: {heights:?}");
+}
+
+/// Top and bottom both above the stock, with rest milling off: it says there is no stock at those
+/// levels, not that toolpaths before it (there are none) left nothing.
+#[test]
+fn a_roughing_all_over_the_stock_says_there_is_no_stock_there() {
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    let stock = BoxStock { half: 20.0, top: 3.0 };
+    let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+    let got =
+        rough_outside(&K, &boss_on_plate(2.0), &stack, cutter, &[square(25.0)], &settings(), &feeds(), None, Stop::NEVER, None, None, Some(outside))
+            .unwrap();
+    assert!(got.moves.is_empty(), "{} moves", got.moves.len());
+    let said: Vec<&str> = got
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::Note { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(said.iter().any(|t| t.contains("at 3 of 3 levels there is no stock")), "{:?}", got.findings);
+    assert!(!said.iter().any(|t| t.contains("earlier toolpaths")), "{said:?}");
+}
+
 /// Points a few tenths apart along every cutting move that stays level, its arcs followed round.
 fn level_points(moves: &[solidcraft_cam_model::Move]) -> Vec<[f64; 3]> {
     let mut out = Vec::new();

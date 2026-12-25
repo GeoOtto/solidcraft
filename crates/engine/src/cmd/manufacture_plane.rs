@@ -170,14 +170,21 @@ pub fn tilted_hole(st: &ModelState, s: &Session, setup: &str, plane: Option<&Pla
     let bodies = &s.doc.manufacture.setup(setup)?.part_bodies;
     let faces =
         bodies.iter().filter_map(|name| Some((name, st.body(name)?))).flat_map(|(name, b)| (0..b.body.face_count()).map(move |f| (name, b, f)));
-    faces
+    let mut tilted: Vec<(f64, &ModelBody, usize)> = faces
         .filter_map(|(name, b, f)| {
-            let (_, _, radius) = super::manufacture_casting::hole_wall(st, b, f)?;
-            let tilt = wall_tilt(st, s, setup, plane, name, f).filter(|t| *t > WALL_LEAN)?;
-            // The round of an inside corner is no hole.
-            ((2.0 * radius - diameter).abs() <= within && super::manufacture_fixture_edit::is_hole(&b.body, f)).then_some(tilt)
+            // Its size first: the rest takes longer to read.
+            let Some(FaceSurface::Cylinder { radius, .. }) = true_shape::face_surface(&b.body, f) else { return None };
+            if (2.0 * radius - diameter).abs() > within {
+                return None;
+            }
+            Some((wall_tilt(st, s, setup, plane, name, f).filter(|t| *t > WALL_LEAN)?, b, f))
         })
-        .min_by(f64::total_cmp)
+        .collect();
+    tilted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Only up to the first that is a hole, which takes longest to tell; the round of an inside corner is none.
+    let hole =
+        |b: &ModelBody, f: usize| super::manufacture_casting::hole_wall(st, b, f).is_some() && super::manufacture_fixture_edit::is_hole(&b.body, f);
+    tilted.into_iter().find(|(_, b, f)| hole(b, *f)).map(|(tilt, _, _)| tilt)
 }
 
 /// The heights along `plane`'s tool axis (in `setup`; `None` = its WCS) of the part's flat faces
@@ -1057,6 +1064,36 @@ pub fn hole_countersink(
         let cone = matches!(true_shape::face_surface(&b.body, g), Some(FaceSurface::Cone { .. }));
         if cone { chamfer_at(b, &f, g).map(|(c, _)| c) } else { None }
     })
+}
+
+/// The round wall of the hole whose modelled countersink is at face `face`, or beside edge `edge`
+/// (its wide rim): from above the countersink is what there is to click. `None` when there is no
+/// countersink there, or it goes round a boss, or no round wall along the tool axis is under it.
+pub fn countersunk_wall(
+    st: &ModelState,
+    s: &Session,
+    setup: &str,
+    plane: Option<&Plane>,
+    body: &str,
+    face: Option<usize>,
+    edge: Option<usize>,
+) -> Option<usize> {
+    let b = st.body(body)?;
+    let all = b.edge_points();
+    let beside = |e: usize| all.get(e).into_iter().flat_map(|(faces, _)| faces.iter().map(|g| *g as usize));
+    let cone = |g: &usize| matches!(true_shape::face_surface(&b.body, *g), Some(FaceSurface::Cone { .. }));
+    let sunk = face.into_iter().chain(edge.into_iter().flat_map(beside)).find(cone)?;
+    let (low, _) = chamfer_edges(st, s, setup, plane, body, sunk)?;
+    let wall = low.into_iter().flat_map(beside).find(|g| face_level(st, s, setup, plane, body, *g) == FaceLevel::Along)?;
+    let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, wall) else { return None };
+    // A hole's opens out over its wall; a boss's goes in.
+    let out = |p: &Vec3| {
+        let v = flatten(sub(arr(*p), arr(origin)), arr(axis.vec()));
+        dot(v, v).sqrt() - radius
+    };
+    let rims = b.body.topology().face_edge_loops(sunk).unwrap_or_default();
+    let widest = rims.iter().flatten().filter_map(|(e, _)| all.get(*e as usize)).flat_map(|(_, pts)| pts.iter().map(out)).fold(0.0, f64::max);
+    (widest > LEVEL_MM).then_some(wall)
 }
 
 /// [`chamfer_edges`] for a click on edge `edge`: the chamfer chain of a modelled chamfer face

@@ -15,7 +15,8 @@
 //!   the faces it is for, and the app draws a place only when they are in sight. `FARSIDE` or
 //!   `NEARSIDE` alone on the print leaves the other side out.
 //! - The same size at more than one place on the part is told apart by where its callout stands on
-//!   the view, and a round by where its leader ends; where that doesn't tell, nothing is given.
+//!   the view, and a round by where its leader ends; where that doesn't tell, nothing is given. One
+//!   that says how many it is for, and is for all of them (`4X`, `TYP`), goes on the nearest.
 //! - Nothing is given for a callout with no single match (a note, several sizes that fit, an angle,
 //!   a chamfer): the print's own picture shows it.
 //!
@@ -28,7 +29,9 @@ use std::sync::{Arc, Weak};
 use cad_geom::callout_place::{self as place, End, Levels, Place, SAME_MM, Sheet, Span, parallel};
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize};
+use solidcraft_doc::manufacture_print::{
+    MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize, says_typical,
+};
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_accept::limits_hold;
@@ -109,6 +112,12 @@ impl Rims {
         })
     }
 
+    /// The bodies with a round whose axis goes through `at`, and its radius.
+    pub(super) fn rounds_at(&self, at: [f64; 3]) -> impl Iterator<Item = (&str, f64)> {
+        let through = move |r: &&Rim| place::on_line(r.circle.center, Vec3::from(at), r.circle.axis);
+        self.rims.iter().filter(through).map(|r| (r.body.as_str(), r.circle.radius))
+    }
+
     fn read(st: &ModelState) -> Self {
         let (mut rims, mut flats) = (Vec::new(), Vec::new());
         for b in &st.bodies {
@@ -140,6 +149,8 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
     let alike = Alike::same(size, None);
     // Every round of that size: the callout's is told by its leader, or where it stands.
     let own = if round.is_some() { rounds_of(rims, size, &alike) } else { Vec::new() };
+    // One for all of them is right at any.
+    let any = says_typical(&row.text) || usize::try_from(size.count).is_ok_and(|n| n > 1 && n >= count_rounds(own.clone()));
     let view = sheet.toward();
     let sheet = if round.is_some() { place::round_sheet(&own, sheet) } else { Some(sheet) };
     let Some(sheet) = sheet else { return Vec::new() };
@@ -150,7 +161,7 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
         .into_iter()
         .filter(|(_, wanted)| *wanted)
         .filter_map(|(sheet, _)| match (round, cand.what.as_str()) {
-            (Some(_), _) => place::round_place(&own, sheet, lines),
+            (Some(_), _) => place::round_place(&own, sheet, lines, any),
             (_, BOLT_CIRCLE) => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
                 let spans = Spans::of(st, rims, size, &alike, &sheet).spans;
@@ -169,14 +180,29 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
 pub(super) struct Told {
     /// The two ends of each line of the callout: its leader, or its dimension line.
     pub lines: Vec<Vec3>,
-    /// For a row counted from the print's zero, where that is along each model axis.
-    pub zero: [Option<f64>; 3],
+    /// For a row counted from the print's zero, where that is.
+    pub zero: place::Zero,
+    /// Where its view's sizes are counted from, for one only its own line says is.
+    pub by_line: place::Zero,
 }
 
 impl Told {
     fn span<'a>(&self, sheet: &Sheet, spans: &'a [Span]) -> Option<&'a Span> {
-        place::drawn_span(sheet, spans, &self.lines).or_else(|| place::span_from_zero(sheet, spans, &self.lines, self.zero))
+        let from = |zero| place::span_from_zero(sheet, spans, &self.lines, zero);
+        place::drawn_span(sheet, spans, &self.lines).or_else(|| from(&self.zero)).or_else(|| from(&self.by_line))
     }
+}
+
+/// What a row's length could be counted from, by where its own line stands on its view. Empty where
+/// that doesn't tell, or a place meant may be one not listed.
+pub(super) fn counted_from(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], lines: &[Vec3]) -> Vec<place::Counted> {
+    let size = row.size.as_ref().filter(|z| !z.by_hand && !row.left_off);
+    let (Some(sheet), Some(size)) = (Sheet::of(corners.map(Vec3::from)), size) else { return Vec::new() };
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let all = Spans::of(st, rims, size, &Alike::as_printed(row, None), &sheet);
+    if all.more { Vec::new() } else { place::counted_from(&sheet, &all.spans, lines) }
 }
 
 /// Which of a row's sizes its callout could be for.
@@ -400,7 +426,8 @@ pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Op
     if cand.what == BOLT_CIRCLE {
         let circles = bolt_circles(size, &alike);
         let circles = if alike.cut { circles.max(2) } else { circles };
-        // "2X" on one is how many holes it has, or how many circles there are.
+        // "2X" on one is how many holes it has, or how many circles there are. "3X" on three circles
+        // of three holes is taken for the circles: the size is the same on each.
         return if u32::try_from(circles).is_ok_and(|n| n == size.count) { 1 } else { circles };
     }
     let round = radius_of(cand).is_some();
@@ -607,8 +634,7 @@ fn radius_of(cand: &PrintCandidate) -> Option<f64> {
 /// Whether the callout is for the side its view shows, and for the far one: `FARSIDE` or
 /// `NEARSIDE` alone says one, anything else both.
 fn sides_of(text: &str) -> (bool, bool) {
-    let text: String = text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_uppercase).collect();
-    let (near, far) = (text.contains("NEARSIDE"), text.contains("FARSIDE"));
+    let (near, far) = solidcraft_io::print_sides::sides_said(text);
     (near || !far, far || !near)
 }
 
@@ -639,7 +665,7 @@ pub(super) fn mouth(st: &Arc<ModelState>, body: &str, center: Vec3, radius: f64,
 }
 
 /// The axis of a round face: a point on it and its direction.
-fn axis_of(st: &ModelState, body: &str, face: usize) -> Option<(Vec3, Vec3)> {
+pub(super) fn axis_of(st: &ModelState, body: &str, face: usize) -> Option<(Vec3, Vec3)> {
     match solidcraft_kernel::face_surface(&st.body(body)?.body, face)? {
         FaceSurface::Cylinder { origin, axis, .. } => Some((origin, axis.into())),
         FaceSurface::Cone { apex, axis, .. } => Some((apex, axis.into())),
@@ -814,6 +840,7 @@ mod tests {
         assert_eq!(sides_of("Ø.500 FAR SIDE"), (false, true));
         assert_eq!(sides_of("Ø.500 NEAR SIDE"), (true, false));
         assert_eq!(sides_of("2X .250 NEARSIDE & FARSIDE"), (true, true));
+        assert_eq!(sides_of("\u{00D8}.250 NEAR & FAR SIDE"), (true, true));
         assert_eq!(sides_of("Ø.500 THRU"), (true, true));
     }
 }

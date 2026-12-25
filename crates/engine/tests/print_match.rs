@@ -1259,6 +1259,28 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     assert!((depth(&off[0]) - 37.0).abs() < 1e-6 && (depth(&off[1]) + 25.0).abs() < 1e-6, "{off:?}");
 }
 
+/// Two equal holes and a callout midway with no leader: nothing tells which it is for, so it stays on
+/// the sheet; one that says it is for both goes on one of them.
+#[test]
+fn a_hole_size_midway_between_two_goes_on_neither_unless_it_is_for_both() {
+    for (text, ends) in [("\u{d8}.394", 0), ("2X \u{d8}.394", 2), ("\u{d8}.394 TYP", 2)] {
+        let mut s = drilled_block();
+        let folder = tempfile::tempdir().unwrap();
+        let print = folder.path().join("2-99995_Rev_A.pdf");
+        // Its middle over x = 30, the holes at 15 and 45.
+        let left = 300.0 + 30.0 * PT as f32 - 2.75 * text.chars().count() as f32;
+        std::fs::write(&print, block_pages_with(1, "", &[(left, 450.0 + 28.0 * PT as f32, text)])).unwrap();
+        let pdf = print.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        let row = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(".394")).unwrap().clone();
+        assert!(row.size.as_ref().is_some_and(|z| z.status == "matched"), "{row:?}");
+        let rows = run(&mut s, "print.laid_rows", json!({"plane": plane}));
+        let laid = rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == row.number).unwrap();
+        assert_eq!(laid["on_faces"].as_array().map_or(0, Vec::len), ends, "{text}: {laid}");
+    }
+}
+
 /// One size in two spots on the part: Accept puts the dimension on the spot the print's callout
 /// stands at, also when a person picked the size; with the print not laid on the part there is
 /// nothing to tell by, and it goes on one of them.
@@ -1456,28 +1478,6 @@ fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
     let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
     assert_eq!(laid["views"].as_array().unwrap().len(), 2, "{laid}");
 
-    // What a dimension was put between, on its plane, in inches: left, right, bottom and top.
-    let reach = |s: &Session| -> Vec<(String, [f64; 4])> {
-        let planes = s.doc.annotations.planes.iter();
-        let of = |pl: &solidcraft_doc::annotations::AnnotationPlane| {
-            let box_of = |c: &solidcraft_sketch::Curve| {
-                let [x0, x1, y0, y1] = match &c.kind {
-                    solidcraft_sketch::CurveKind::Line { a, b } => {
-                        let (a, b) = (pl.sketch.points[*a].pos, pl.sketch.points[*b].pos);
-                        [a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y)]
-                    }
-                    solidcraft_sketch::CurveKind::Circle { c, r } => {
-                        let c = pl.sketch.points[*c].pos;
-                        [c.x - r, c.x + r, c.y - r, c.y + r]
-                    }
-                    other => panic!("{other:?}"),
-                };
-                (format!("{}/{}", pl.id, c.id), [x0, x1, y0, y1].map(|v| v / IN))
-            };
-            pl.sketch.curves.iter().map(box_of).collect::<Vec<_>>()
-        };
-        planes.flat_map(of).collect()
-    };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
     let number = |s: &Session, text: &str| {
         s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no {text}")).number
@@ -1505,6 +1505,17 @@ fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
     };
     let row = listed(&mut s, untold);
     assert!(row["one_of"].as_u64().is_some_and(|n| n > 1) && row["confirmed"] != true && row["state"] == "waiting", "{row}");
+    assert_eq!(row["on_view"], true, "{row}");
+    // One whose words are on none of the views laid is not told to lay the print again.
+    let area_of = |s: &mut Session, area: Option<[f64; 4]>| {
+        let print = &mut std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).prints[0];
+        std::mem::replace(&mut print.rows.iter_mut().find(|r| r.number == untold).unwrap().area, area)
+    };
+    let area = area_of(&mut s, Some([-20.0, -20.0, -10.0, -15.0]));
+    assert_eq!(listed(&mut s, untold)["on_view"], false);
+    let off = run(&mut s, "print.accept", json!({"plane": plane, "rows": [ask(untold), {"number": 999}]}));
+    assert!(off["left"][0]["why"].as_str().unwrap().contains("on none of the views laid on the part"), "{off}");
+    area_of(&mut s, area);
 
     // One accepted before the print's lines were gone by stays, and says it is one of several when the
     // print is laid again; the ones told don't.
@@ -1735,6 +1746,15 @@ fn a_size_that_rounds_to_the_printed_one_as_well_is_in_doubt() {
     // A person says which.
     let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1, "pick": 1}]}));
     assert!((done["accepted"][0]["model_mm"].as_f64().unwrap() - 1.125 * 25.4).abs() < 1e-6 && done["accepted"][0]["one_of"].is_null(), "{done}");
+
+    // The other is outside the print's tolerance: only one is meant, whoever ticks it.
+    let mut s = slotted(4.0, &[[0.2, 1.13], [2.0, 1.125]]);
+    let mut tight = dim(1, "1.13", 2);
+    tight["deviations"] = json!([0.003, -0.003]);
+    let plane = run(&mut s, "print.to_model", print_of(json!([tight]), "in"))["plane"].as_u64().unwrap();
+    let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}, {"number": 999}]}));
+    assert!((done["accepted"][0]["model_mm"].as_f64().unwrap_or_default() - 1.13 * 25.4).abs() < 1e-6, "{done}");
+    assert_eq!((row(&s, 0).one_of, row(&s, 0).size.unwrap().picked), (None, false));
 
     // The same for holes; "2X" says it is the size there are two of.
     for (count, waits) in [(1, true), (2, false)] {
@@ -3041,6 +3061,208 @@ fn a_prints_section_moves_to_the_prints_zero_with_the_part() {
     assert!(s.section.is_empty());
 }
 
+/// What each dimension was put between, on its plane, in inches: left, right, bottom and top.
+fn reach(s: &Session) -> Vec<(String, [f64; 4])> {
+    const IN: f64 = 25.4;
+    let planes = s.doc.annotations.planes.iter();
+    let of = |pl: &solidcraft_doc::annotations::AnnotationPlane| {
+        let box_of = |c: &solidcraft_sketch::Curve| {
+            let [x0, x1, y0, y1] = match &c.kind {
+                solidcraft_sketch::CurveKind::Line { a, b } => {
+                    let (a, b) = (pl.sketch.points[*a].pos, pl.sketch.points[*b].pos);
+                    [a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y)]
+                }
+                solidcraft_sketch::CurveKind::Circle { c, r } => {
+                    let c = pl.sketch.points[*c].pos;
+                    [c.x - r, c.x + r, c.y - r, c.y + r]
+                }
+                other => panic!("{other:?}"),
+            };
+            (format!("{}/{}", pl.id, c.id), [x0, x1, y0, y1].map(|v| v / IN))
+        };
+        pl.sketch.curves.iter().map(box_of).collect::<Vec<_>>()
+    };
+    planes.flat_map(of).collect()
+}
+
+/// Sizes counted from a bore's center, each on one straight line to the hole it is for: a 0 is as
+/// often on a bore as on a face, and the same size is on both sides of it (tags 6, 14, 15, 19, 20
+/// and 22 of a real print, 2026-12-25).
+#[test]
+fn a_size_counted_from_a_bore_goes_to_the_hole_its_line_stands_at() {
+    const IN: f64 = 25.4;
+    let holes = [(1.0, 0.1), (2.5, 0.1), (4.0, 0.4), (5.5, 0.1), (7.0, 0.1)];
+    let (x, y) = (|v: f64| 200.0 + v * 72.0, |v: f64| 420.0 + v * 72.0);
+    let under = y(0.0) - 40.0;
+    let told = |lines: bool| {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 1.8 * IN, "height": 0.5 * IN}));
+        let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, 1.8 * 72.0);
+        for (at, r) in holes {
+            run(
+                &mut s,
+                "solid.cylinder",
+                json!({"radius": r * IN, "height": 0.5 * IN, "base": [at * IN, IN, 0.0], "axis": [0, 0, 1], "operation": "cut"}),
+            );
+            drawn += &circle([x(at), y(1.0)], r * 72.0);
+            if lines {
+                drawn += &format!("0.5 w {0} {1} m {0} {2} l S ", x(at), under + 10.0, y(1.0));
+            }
+        }
+        let words = [(1.0, "3.000"), (2.5, "1.500"), (4.0, ".000"), (5.5, "1.500"), (7.0, "3.000")];
+        let folder = tempfile::tempdir().unwrap();
+        let print = folder.path().join("2-99992_Rev_A.pdf");
+        std::fs::write(&print, drawn_print(&words.map(|(at, t)| ((x(at) - 10.0) as f32, under as f32, t)), &drawn)).unwrap();
+        let pdf = print.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+        let rows: Vec<(u64, f64)> = listed["prints"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["text"].as_str().is_some_and(|t| t.contains("1.500") || t.contains("3.000")))
+            .map(|r| (r["number"].as_u64().unwrap(), r["area"][0].as_f64().unwrap()))
+            .collect();
+        assert_eq!(rows.len(), 4, "{listed}");
+        assert!((listed["prints"][0]["zero"]["zero_mm"][0].as_f64().unwrap() - 4.0 * IN).abs() < 1e-6, "{listed}");
+        // What each was put between, across the part, left to right on the sheet.
+        let mut rows = rows;
+        rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+        rows.iter()
+            .map(|(n, _)| {
+                let before = reach(&s);
+                // With another, as Accept all does it.
+                let asked = json!([{"number": n, "plus_mm": 0.127, "minus_mm": 0.127}, {"number": 999}]);
+                let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": asked}));
+                done["accepted"].as_array().unwrap().first()?;
+                let new = reach(&s).into_iter().filter(|c| !before.contains(c));
+                Some(new.fold([f64::MAX, f64::MIN], |e, (_, c)| [e[0].min(c[0]), e[1].max(c[1])]))
+            })
+            .collect::<Vec<_>>()
+    };
+    let got = told(true);
+    for (got, want) in got.iter().zip([[0.9, 4.4], [2.4, 4.4], [3.6, 5.6], [3.6, 7.1]]) {
+        assert!(got.is_some_and(|g| (g[0] - want[0]).abs() < 1e-6 && (g[1] - want[1]).abs() < 1e-6), "{got:?} is not {want:?}");
+    }
+    // The holes are alike on both sides: with no line, none is told, and none is guessed.
+    assert_eq!(told(false), [None, None, None, None]);
+}
+
+/// The printed 0 is on one side of the view and most of its sizes on the other: their own lines, each
+/// level with its hole, tell what they are counted from (tags 6, 14 and 15 of the same print).
+#[test]
+fn sizes_across_the_view_from_their_zero_go_to_the_holes_their_lines_stand_at() {
+    const IN: f64 = 25.4;
+    // x, up and radius: a bore, and four holes .6 and .9 over and under it. The first two are .6 from
+    // the edges as well.
+    let bore = (4.0, 1.2, 0.3);
+    let holes = [(2.0, 1.8, 0.1), (2.7, 0.3, 0.1), (6.0, 0.6, 0.1), (5.5, 2.1, 0.1)];
+    let (x, y) = (|v: f64| 200.0 + v * 72.0, |v: f64| 300.0 + v * 72.0);
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 2.4 * IN, "height": 0.5 * IN}));
+    let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, 2.4 * 72.0);
+    for (at, up, r) in [&[bore], &holes[..]].concat() {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": r * IN, "height": 0.5 * IN, "base": [at * IN, up * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"}),
+        );
+        drawn += &circle([x(at), y(up)], r * 72.0);
+    }
+    // The words left and right of the view, each with a level line to its hole.
+    let (left, right) = (x(0.0) - 60.0, x(8.0) + 40.0);
+    let mut words = Vec::new();
+    for ((at, up, _), text) in [bore, holes[0], holes[1], holes[2], holes[3]].into_iter().zip([".000", ".600", ".900", ".600", ".900"]) {
+        let (from, to) = if at < 5.0 { (left, left + 26.0) } else { (right, right - 4.0) };
+        drawn += &format!("0.5 w {to} {0} m {1} {0} l S ", y(up), x(at));
+        words.push((from as f32, (y(up) - 3.5) as f32, text));
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99991_Rev_A.pdf");
+    std::fs::write(&print, drawn_print(&words, &drawn)).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert!(listed["prints"][0]["zero"].is_null(), "too few in line with the 0 to say: {listed}");
+    let rows = listed["prints"][0]["rows"].as_array().unwrap();
+    for (on_left, text, want) in [(true, ".600", [0.9, 1.9]), (true, ".900", [0.2, 1.5]), (false, ".600", [0.5, 1.5]), (false, ".900", [0.9, 2.2])] {
+        let here = |r: &&Value| r["text"].as_str().is_some_and(|t| t.contains(text)) && (r["area"][0].as_f64().unwrap() < 0.3) == on_left;
+        let number = &rows.iter().find(here).unwrap_or_else(|| panic!("no {text}: {listed}"))["number"];
+        let before = reach(&s);
+        let asked = json!([{"number": number, "plus_mm": 0.127, "minus_mm": 0.127}, {"number": 999}]);
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": asked}));
+        assert_eq!(done["accepted"].as_array().map(Vec::len), Some(1), "{text}: {done}");
+        let new = reach(&s).into_iter().filter(|c| !before.contains(c));
+        let got = new.fold([f64::MAX, f64::MIN], |e, (_, c)| [e[0].min(c[2]), e[1].max(c[3])]);
+        assert!((got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6, "{text}: {got:?} is not {want:?}");
+    }
+}
+
+/// A view with no 0 of its own (tags 30 and 31 of the same print) has the print's, where nothing on
+/// the view speaks against it: a middle hole is as far from both edges, and the size beside it tells
+/// which edge the draftsman counted from.
+#[test]
+fn a_view_with_no_zero_has_the_prints_unless_its_own_sizes_say_another() {
+    const IN: f64 = 25.4;
+    let pt = |v: f64| v * 36.0;
+    // The view from the back has the middle hole's size and that of the hole .5 from the bottom.
+    for (low, counted) in [(".500", Some([0.0, 1.3])), ("1.900", None)] {
+        let holes = [(1.0, 0.5, 0.1), (3.0, 1.2, 0.1), (5.0, 1.8, 0.1), (6.5, 2.1, 0.1)];
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 2.4 * IN, "height": 0.5 * IN}));
+        // The front view with its 0 at the bottom edge, and the back one, turned over, right of it.
+        let (front, back, up) = (150.0, 650.0, 400.0);
+        let mut drawn = String::from("1 w ");
+        for x in [front, back] {
+            drawn += &format!("{x} {up} {} {} re S ", pt(8.0), pt(2.4));
+        }
+        for (at, high, r) in holes {
+            run(
+                &mut s,
+                "solid.cylinder",
+                json!({"radius": r * IN, "height": 0.5 * IN, "base": [at * IN, high * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"}),
+            );
+            drawn += &circle([front + pt(at), up + pt(high)], pt(r));
+            drawn += &circle([back + pt(8.0 - at), up + pt(high)], pt(r));
+        }
+        let mut words = Vec::new();
+        for (at, high, text) in [(0.0, 0.0, ".000"), (1.0, 0.5, ".500"), (3.0, 1.2, "1.200"), (5.0, 1.8, "1.800"), (6.5, 2.1, "2.100")] {
+            words.push(((front - 60.0) as f32, (up + pt(high) - 3.5) as f32, text));
+            drawn += &format!("0.5 w {} {1} m {2} {1} l S ", front - 34.0, up + pt(high), front + pt(at));
+        }
+        let right = back + pt(8.0) + 40.0;
+        for (at, high, text) in [(1.0, 0.5, low), (3.0, 1.2, "1.200")] {
+            words.push((right as f32, (up + pt(high) - 3.5) as f32, text));
+            drawn += &format!("0.5 w {} {1} m {2} {1} l S ", right - 4.0, up + pt(high), back + pt(8.0 - at));
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let print = folder.path().join("2-99992_Rev_A.pdf");
+        std::fs::write(&print, drawn_print(&words, &drawn)).unwrap();
+        let pdf = print.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+        assert!(!listed["prints"][0]["zero"].is_null(), "{listed}");
+        let rows = listed["prints"][0]["rows"].as_array().unwrap();
+        let here = |r: &&Value| r["text"].as_str().is_some_and(|t| t.contains("1.200")) && r["area"][0].as_f64().unwrap() > 0.7;
+        let number = &rows.iter().find(here).unwrap_or_else(|| panic!("no size on the back view: {listed}"))["number"];
+        let before = reach(&s);
+        let asked = json!([{"number": number, "plus_mm": 0.127, "minus_mm": 0.127}, {"number": 999}]);
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": asked}));
+        let new = reach(&s).into_iter().filter(|c| !before.contains(c));
+        let got = new.fold([f64::MAX, f64::MIN], |e, (_, c)| [e[0].min(c[2]), e[1].max(c[3])]);
+        // From the bottom edge to the far side of the hole.
+        if let Some(counted) = counted {
+            assert_eq!(done["accepted"].as_array().map(Vec::len), Some(1), "{low}: {done} {laid}");
+            assert!((got[0] - counted[0]).abs() < 1e-6 && (got[1] - counted[1]).abs() < 1e-6, "{low}: {got:?}");
+        } else {
+            assert_eq!(done["accepted"].as_array().map(Vec::len), Some(0), "{low}: {done} {laid}");
+        }
+    }
+}
+
 /// A dimension as `print-callouts` reads it, its text around `x`, `y` on page 1 (mm).
 fn ordinate(number: u32, text: &str, x: f64, y: f64) -> Value {
     json!({"number": number, "page": 1, "kind": "dimension", "value": text.parse::<f64>().unwrap(), "places": 3, "lines": [text],
@@ -3110,6 +3332,60 @@ fn only_a_printed_zero_with_its_row_moves_the_part() {
         run(&mut s, "edit.undo", json!({}));
         assert!((left_x(&s) - 5.0).abs() < 1e-9, "one undo puts the part back");
     }
+}
+
+/// A 0 on a bore: the press names the bore and moves the bodies the row's sizes are on, not another
+/// with a hole on the same line. Two holes that could be it, or two rows that differ, move nothing.
+#[test]
+fn a_zero_on_a_bore_moves_its_own_part_and_names_the_bore() {
+    // Holes along two plates, the second with one distance alike.
+    let plates = |holes: &[(f64, f64)]| {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 150, "width": 40, "height": 20, "body_name": "Part"}));
+        run(&mut s, "solid.box", json!({"length": 150, "width": 40, "height": 20, "corner": [0, 100, 0], "operation": "new", "body_name": "Other"}));
+        let part = holes.iter().map(|(x, r)| (*x, 13.0, *r));
+        for (x, y, r) in part.chain([(70.0, 113.0, 3.0), (95.0, 113.0, 3.0)]) {
+            run(&mut s, "solid.cylinder", json!({"radius": r, "height": 20, "base": [x, y, 0], "axis": [0, 0, 1], "operation": "cut"}));
+        }
+        s
+    };
+    let bodies = |s: &Session| -> Vec<f64> { s.world_state().unwrap().bodies.iter().map(|b| b.body.exact_bounds().unwrap().min.x).collect() };
+    // 11, 25 and 38 mm, the first two on the right of the 0.
+    let row: [(&str, f64, f64); 4] = [("1.496", 62.0, 50.0), (".000", 100.0, 50.0), (".433", 111.0, 50.0), (".984", 125.0, 50.0)];
+    let mut s = plates(&[(32.0, 3.0), (70.0, 8.0), (81.0, 2.0), (95.0, 3.0)]);
+    let plane = put_ordinates(&mut s, &row);
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    let zero = &listed["prints"][0]["zero"];
+    assert!((zero["zero_mm"][0].as_f64().unwrap() - 70.0).abs() < 1e-6 && zero["zero_mm"][1].is_null(), "{zero}");
+    let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert!((moved["round_mm"][0].as_f64().unwrap() - 16.0).abs() < 1e-6 && moved["round_mm"][1].is_null(), "{moved}");
+    assert_eq!((&moved["bodies"], &moved["left_in_place"]), (&json!(["Part"]), &json!(["Other"])), "{moved}");
+    let at = bodies(&s);
+    assert!((at[0] + 70.0).abs() < 1e-6 && at[1].abs() < 1e-6, "{at:?}");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(bodies(&s).iter().all(|x| x.abs() < 1e-9), "one undo puts it back");
+
+    // Two rows whose 0s are at different places: said with both, and X stays.
+    let mut s = plates(&[(32.0, 3.0), (70.0, 8.0), (81.0, 2.0), (95.0, 3.0)]);
+    // 32, 70 and 81 mm from the left end.
+    let ends = [(".000", 60.0, 90.0), ("1.260", 92.0, 90.0), ("2.756", 130.0, 90.0), ("3.189", 141.0, 90.0)];
+    let plane = put_ordinates(&mut s, &[&row[..], &ends[..]].concat());
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    let zero = &listed["prints"][0]["zero"];
+    let mut two: Vec<f64> = zero["differ_mm"][0].as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+    two.sort_by(f64::total_cmp);
+    assert!(two[0].is_sign_positive(), "a face on the origin is at 0, not -0: {zero}");
+    assert!(two.len() == 2 && two[0].abs() < 1e-6 && (two[1] - 70.0).abs() < 1e-6, "{zero}");
+    assert!(zero["zero_mm"][0].is_null() && zero["at_origin"] == false, "{zero}");
+    assert!(s.execute("print.zero_move", &json!({"plane": plane})).is_err());
+
+    // The same holes again 54 mm along: two bores fit the row.
+    let mut s = plates(&[(20.0, 3.0), (58.0, 8.0), (69.0, 2.0), (83.0, 3.0), (74.0, 1.0), (112.0, 8.0), (123.0, 2.0), (137.0, 3.0)]);
+    let plane = put_ordinates(&mut s, &row);
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert!(listed["prints"][0]["zero"].is_null(), "{listed}");
+    assert!(s.execute("print.zero_move", &json!({"plane": plane})).is_err());
+    assert!(bodies(&s).iter().all(|x| x.abs() < 1e-9));
 }
 
 /// The accepted dimensions measure the same after the part goes to the print's zero, also where a
@@ -3185,6 +3461,34 @@ fn a_printed_tolerance_left_out_of_the_limits_is_said() {
     let list = run(&mut s, "print.features", json!({"callouts": callouts, "part": {"number": "2-99999"}, "print": {"file": "x.pdf"}, "units": "in"}));
     let status = |i: usize| list["list"]["features"][i]["status"].clone();
     assert_eq!((status(0), status(1)), (json!("needs_review"), json!("confirmed")), "{list}");
+}
+
+/// A callout for two bores with a tolerance frame in it is found at both, 1.1 and 1.2, and waits for a
+/// person to check what the frame asks.
+#[test]
+fn two_bores_called_out_with_a_frame_are_numbered_and_wait() {
+    let mut s = drilled_block();
+    let callouts = json!([{
+        "number": 1, "page": 1, "kind": "hole", "count": 2, "value": 10.0, "places": 1, "diameter_sign": true, "deviations": [0.1, -0.1],
+        "tolerances_left": ["\u{27C2} 0.03 -A-"], "lines": ["\u{2300}10.0 (2) HOLES", "\u{27C2} 0.03 -A-"],
+    }]);
+    let plane = run(&mut s, "print.to_model", print_of(callouts, "mm"))["plane"].as_u64().unwrap();
+    let row = |s: &mut Session| run(s, "print.rows", json!({}))["prints"][0]["rows"][0].clone();
+    let labels =
+        |r: &Value| -> Vec<String> { r["places_listed"].as_array().into_iter().flatten().map(|p| p["label"].as_str().unwrap().to_owned()).collect() };
+    let waits = row(&mut s);
+    assert!(waits["looked"] == "found" && waits["state"] == "waiting" && waits["confirmed"] == false, "{waits}");
+    assert_eq!(waits["tolerance_left"], "\u{27C2} 0.03 -A-", "{waits}");
+    // ProShop's list keeps it apart from the tolerance the limits are.
+    let listed = serde_json::to_value(&s.doc.manufacture.prints[0].rows[0].listed).unwrap();
+    assert_eq!((&listed["tolerance_text"], &listed["tolerance_left"]), (&Value::Null, &waits["tolerance_left"]), "{listed}");
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "confirmed": true}));
+    assert_eq!(all["accepted"], json!([]), "Accept all leaves it: {all}");
+    assert_eq!(labels(&waits), ["1.1", "1.2"], "{waits}");
+    run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": 1}]}));
+    let done = row(&mut s);
+    assert_eq!((&done["state"], labels(&done)), (&json!("accepted"), vec!["1.1".to_owned(), "1.2".to_owned()]), "{done}");
+    assert_eq!(done["tolerance_left"], waits["tolerance_left"], "still there for whoever inspects it: {done}");
 }
 
 /// Two sets of tapped holes modelled at one size, told apart by their count: each callout says

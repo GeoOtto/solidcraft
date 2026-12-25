@@ -575,6 +575,46 @@ fn a_stepdown_left_alone_is_held_to_the_flutes() {
     }
 }
 
+/// A number typed over the same number the form had put there is the person's: it stays when what
+/// filled it moves. A box left alone, or filled by a row itself, still follows.
+#[test]
+fn a_number_typed_over_the_same_number_stays() {
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(4.0);
+    short["shoulder_length"] = json!(4.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [short]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    form.bottom = "12 mm".into();
+    form.drive_defaults(doc);
+    let filled = (form.stepdown.clone(), form.spindle_rpm.clone());
+    assert_eq!(filled.0, "3 mm");
+    // One frame of the rows for each keystroke: a digit rubbed out, and typed again.
+    let keys = |form: &mut OperationForm, stepdown: &str, rpm: &str| {
+        let was = form.followers();
+        (form.stepdown, form.spindle_rpm) = (stepdown.into(), rpm.into());
+        form.keep_typed(&was);
+    };
+    let mut typed = form.clone();
+    keys(&mut typed, "mm", "1");
+    keys(&mut typed, &filled.0, &filled.1);
+    keys(&mut form, &filled.0, &filled.1);
+    assert_eq!(typed.shop_filled[0], None, "the speed is the person's");
+    assert_eq!(form.shop_filled[0].as_ref(), Some(&filled.1), "left alone");
+    for (form, stepdown) in [(&mut typed, "3 mm"), (&mut form, "4 mm")] {
+        form.bottom = "17 mm".into();
+        form.drive_defaults(doc);
+        assert_eq!(form.stepdown, stepdown);
+    }
+    // Filled by a row while it is drawn, as a pick does: it goes on following.
+    let was = form.followers();
+    (form.top, form.filled.top) = ("20 mm".into(), Some("20 mm".into()));
+    form.keep_typed(&was);
+    assert_eq!(form.filled.top.as_deref(), Some("20 mm"));
+}
+
 /// A contour's own stepdown leaves no rib of the tool's corner on the wall, and the line under it
 /// gives each pass's depth. A ball's round end is over half its flutes, so a rib can stay and
 /// nothing is said of one; a typed stepdown has no line (Vera, 2026-12-25).
@@ -918,7 +958,7 @@ fn a_new_drilling_leaves_out_a_hole_with_part_over_it() {
     assert_eq!(form.geometry.len(), 2, "every hole stays until the part is read");
     drop_covered(&mut app, None, &mut form);
     assert_eq!((form.geometry.len(), form.diameters.len()), (1, 1), "{:?}", form.geometry);
-    assert_eq!((form.note.as_deref(), form.auto_holes_said.ends_with(&covered("8 mm"))), (None, true), "{}", form.auto_holes_said);
+    assert_eq!(form.note, Some(covered("8 mm")), "said on the form, not only in the row's hover");
     let every: Vec<String> = all_holes(&mut app, &form).into_iter().filter(|(_, d)| (d - 8.0).abs() < 1e-6).map(|(r, _)| r).collect();
     assert_eq!(every.len(), 2);
     // Added by hand, it stays.
@@ -3009,6 +3049,44 @@ fn a_drilled_holes_modelled_countersink_fills_the_chamfer_width() {
     assert_eq!((form.hole_chamfer_by, form.hole_chamfer_size.as_str()), (0, "1.27 mm"), "the countersink's width out from the wall");
 }
 
+/// Theo's walk of a real plate, 2026-12-25: from above, a countersunk hole's wide rim and its
+/// countersink are what there is to click, and neither took the hole.
+#[test]
+fn a_countersinks_wide_rim_and_its_cone_stand_for_the_hole() {
+    let (mut app, setup) = job();
+    run(&mut app, "solid.chamfer", json!({"edges": [[24, 15, 20]], "distance": 1.27, "body": "Part"}));
+    // A boss with its top edge chamfered stands for no hole by its rim.
+    run(&mut app, "solid.cylinder", json!({"radius": 3, "height": 4, "base": [8, 8, 20], "axis": [0, 0, 1], "operation": "join"}));
+    run(&mut app, "solid.chamfer", json!({"edges": [[11, 8, 24]], "distance": 0.5, "body": "Part"}));
+    let p = program(&mut app);
+    let round = |x: f64, y: f64, r: f64, z: f64| move |q: &Vec3| ((q.x - x).hypot(q.y - y) - r).abs() < 1e-6 && (q.z - z).abs() < 1e-6;
+    let cone = faces(&app)
+        .iter()
+        .position(|(_, s)| matches!(s, Some(FaceSurface::Cone { apex, .. }) if (apex.x - 20.0).abs() < 1e-6 && (apex.y - 15.0).abs() < 1e-6))
+        .expect("the countersink");
+    for choice in [StrategyChoice::Drill, StrategyChoice::Bore, StrategyChoice::ThreadMill] {
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, choice);
+        form.hole_chamfer = true;
+        click_edge(&mut app, round(20.0, 15.0, 4.0, 18.73));
+        live_pick(&mut app, &mut form, false);
+        let narrow = std::mem::take(&mut form.geometry);
+        assert_eq!(narrow.len(), 1, "{choice:?}: {:?}", form.note);
+        click_edge(&mut app, round(20.0, 15.0, 5.27, 20.0));
+        live_pick(&mut app, &mut form, false);
+        assert_eq!(form.geometry, narrow, "{choice:?}: {:?}", form.note);
+        if choice == StrategyChoice::Drill {
+            assert_eq!(form.hole_chamfer_size, "1.27 mm");
+        }
+        // Clicked again, by its cone, it is taken out.
+        run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": cone, "point": [25.0, 15.0, 19.5]}]}));
+        live_pick(&mut app, &mut form, false);
+        assert!(form.geometry.is_empty(), "{choice:?}: {:?}", form.geometry);
+        click_edge(&mut app, round(8.0, 8.0, 2.5, 24.0));
+        live_pick(&mut app, &mut form, false);
+        assert!(form.geometry.is_empty(), "{choice:?}, a boss's top: {:?}", form.geometry);
+    }
+}
+
 #[test]
 fn a_new_3d_operation_cuts_to_the_parts_bottom_and_inch_heights_start_round() {
     let (mut app, setup) = job();
@@ -3334,7 +3412,23 @@ fn a_new_chamfer_leads_on_and_off_and_a_saved_one_keeps_what_it_had() {
         let p = program(&mut app);
         let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
         assert_eq!(again.kind(&app.session.doc).unwrap()["leads"], own);
+        // Another radius typed is the one saved.
+        let mut typed = again.clone();
+        typed.lead_radius = "2 mm".into();
+        assert_eq!(typed.kind(&app.session.doc).unwrap()["leads"]["radius"], json!(2.0));
     }
+    // A new one takes the radius in the box too.
+    form.lead_radius = "3 mm".into();
+    assert_eq!(form.kind(&app.session.doc).unwrap()["leads"]["radius"], json!(3.0));
+    // 0 is no lead at all, typed on a new one or over saved leads, as a saved one with none shows it.
+    form.lead_radius = "0 mm".into();
+    assert_eq!(form.kind(&app.session.doc).unwrap()["leads"], json!(null));
+    params["kind"]["leads"] = json!({"radius": 1.25, "sweep": 1.5, "straight": 0.0, "lead_out": true});
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    again.lead_radius = "0 mm".into();
+    assert_eq!(again.kind(&app.session.doc).unwrap()["leads"], json!(null));
 }
 
 /// A new Face holds no numbers of its own for its run past the stock and its arc:

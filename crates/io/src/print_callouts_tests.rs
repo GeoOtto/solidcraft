@@ -125,6 +125,39 @@ fn a_tolerance_belongs_to_the_number_before_it() {
     }
 }
 
+/// A bore's size with a frame under it is still the bore's size: the frame, and a tolerance given in
+/// words, are kept as printed for a person to check. A frame alone, or by a length, is a frame.
+#[test]
+fn a_frame_with_a_holes_size_leaves_it_a_size() {
+    let one = |text: &str| {
+        let c = read(vec![span(text, 40.0, 100.0, 3.0, 0.0)]);
+        assert_eq!(c.len(), 1, "{text}: {c:#?}");
+        c[0].clone()
+    };
+    let c = one("\u{2300}12.50 [.492] TO DEPTH SHOWN (2) HOLES INLINE W/IN 0.05 [.002] \u{27C2} 0.03 [.001] -A-");
+    assert_eq!((c.kind, c.value, c.bracketed, c.count), (CalloutKind::Hole, Some(12.5), Some(0.492), Some(2)));
+    assert_eq!((c.deviations, c.depth), (None, None));
+    assert_eq!(c.tolerances_left, ["INLINE W/IN 0.05 [.002]", "\u{27C2} 0.03 [.001] -A-"]);
+    let c = one("4X \u{2300}.281 THRU \u{2316} \u{2300}.014 A B C");
+    assert_eq!((c.kind, c.value, c.count), (CalloutKind::Hole, Some(0.281), Some(4)));
+    assert_eq!(c.tolerances_left, ["\u{2316} \u{2300}.014 A B C"]);
+    let c = one("\u{2300}.500 \u{00B1}.001 \u{232D} .0005");
+    assert_eq!((c.kind, c.value, c.deviations), (CalloutKind::Dimension, Some(0.5), Some([0.001, -0.001])));
+    assert_eq!(c.tolerances_left, ["\u{232D} .0005"]);
+    for text in ["\u{2316} \u{2300}.014 A B C", "2X \u{2316} \u{2300}.014 A", "1.500 \u{27C2} .002 A"] {
+        assert_eq!(one(text).kind, CalloutKind::Gdt, "{text}");
+        assert!(one(text).tolerances_left.is_empty(), "{text}");
+    }
+    assert!(one("\u{2300}.250 WITHIN THE POCKET").tolerances_left.is_empty());
+    // A counterbore under the frame is the hole's, and no part of it.
+    let under = |k: f64, text: &str| span(text, 100.0, 200.0 - 4.5 * k, 3.0, 0.0);
+    let c =
+        read(vec![under(0.0, "4X \u{2300}.281 THRU"), under(1.0, "\u{2316} \u{2300}.014 A B C"), under(2.0, "\u{2334} \u{2300}.438 \u{21A7}.250")]);
+    assert_eq!(c.len(), 1, "{c:#?}");
+    assert_eq!(c[0].tolerances_left, ["\u{2316} \u{2300}.014 A B C"]);
+    assert_eq!(c[0].counterbore, Some([Some(0.438), Some(0.25)]));
+}
+
 /// A printed tolerance that is not the size's own is kept as printed, so the row can say so.
 #[test]
 fn a_tolerance_that_is_not_the_sizes_is_kept_as_printed() {
@@ -319,6 +352,17 @@ fn counts_on_each_side_add_up() {
     ]);
     assert_eq!(c.len(), 1, "{c:#?}");
     assert_eq!(c[0].count, Some(4));
+}
+
+/// "NEAR & FAR SIDE" with no number is one on each side; it was read as one place.
+#[test]
+fn near_and_far_side_with_no_number_is_two() {
+    for (text, count) in [("NEARSIDE & FARSIDE", Some(2)), ("NEAR & FAR SIDE", Some(2)), ("FAR SIDE", None), ("(4) NEAR AND FAR SIDE", Some(4))] {
+        let c = read(vec![span("\u{00D8}.250 \u{21A7}.50", 100.0, 100.0, 3.0, 0.0), span(text, 100.0, 95.5, 3.0, 0.0)]);
+        assert_eq!((c.len(), c[0].value, c[0].count), (1, Some(0.25), count), "{text}: {c:#?}");
+    }
+    let c = read(vec![span("\u{00D8}.250 THRU", 100.0, 100.0, 3.0, 0.0), span("C'SINK NEAR & FAR SIDE", 100.0, 95.5, 3.0, 0.0)]);
+    assert_eq!(c[0].count, None, "{c:#?}");
 }
 
 #[test]

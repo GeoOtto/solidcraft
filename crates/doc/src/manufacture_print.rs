@@ -243,6 +243,12 @@ impl PrintRow {
         !self.accepted && self.count_unknown()
     }
 
+    /// A tolerance the print gives it that its limits don't hold (a frame, a second ±), as printed: a
+    /// person checks it.
+    pub fn tolerance_left(&self) -> Option<&str> {
+        self.listed.as_ref()?.tolerance_left.as_deref()
+    }
+
     /// The print says TYP and gives no number of places, and nobody has said it.
     pub fn count_unknown(&self) -> bool {
         let one = self.listed.as_ref().map_or(1, |f| f.count).max(self.size.as_ref().map_or(1, |z| z.count)) <= 1;
@@ -323,7 +329,8 @@ pub struct PrintSize {
     /// Measured between faces a person picked: reading the print again measures the same faces.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_hand: bool,
-    /// A person picked this size of those it could be: nothing asks which is meant again.
+    /// A person picked this size of those it could be, or ticked the one the row offered: they saw
+    /// it, and nothing asks which is meant again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub picked: bool,
     /// The sizes of the model it could be, best first.
@@ -460,7 +467,7 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
                 for text in [&mut f.nominal_text, &mut f.drawing_spec] {
                     cut(text, &mut changed);
                 }
-                for text in [f.tolerance_text.as_mut(), f.thread.as_mut(), f.picture.as_mut()].into_iter().flatten() {
+                for text in [f.tolerance_text.as_mut(), f.tolerance_left.as_mut(), f.thread.as_mut(), f.picture.as_mut()].into_iter().flatten() {
                     cut(text, &mut changed);
                 }
                 if let Some(g) = f.gdt.as_mut() {
@@ -617,6 +624,7 @@ mod tests {
         assert_eq!(back, record);
         let older: PrintRecord = serde_json::from_str(r#"{"part":"P","plane":1,"rows":[{"number":3}]}"#).expect("read");
         assert_eq!((older.units, older.rows[0].listed.is_none()), (None, true));
+        assert_eq!(back.rows[0].tolerance_left(), None, "one saved before the field opens without it");
         // A reading for another balloon is not this row's.
         let mut wrong = vec![back];
         wrong[0].rows[0].number = 4;
@@ -625,6 +633,7 @@ mod tests {
         // Long text in it is cut, too many datums dropped.
         let mut long = listed;
         long.drawing_spec = "x".repeat(MAX_PRINT_TEXT + 1);
+        long.tolerance_left = Some("x".repeat(MAX_PRINT_TEXT + 1));
         long.gdt = Some(serde_json::from_value(serde_json::json!({"characteristic": "position", "datums": vec!["A"; 20]})).expect("gdt"));
         let mut prints = vec![PrintRecord {
             part: "P".into(),
@@ -635,6 +644,7 @@ mod tests {
         tidy_prints(&mut prints);
         let kept = prints[0].rows[0].listed.as_deref().expect("kept");
         assert_eq!(kept.drawing_spec.chars().count(), MAX_PRINT_TEXT);
+        assert_eq!(prints[0].rows[0].tolerance_left().map(|t| t.chars().count()), Some(MAX_PRINT_TEXT));
         assert_eq!(kept.gdt.as_ref().map(|g| g.datums.len()), Some(MAX_GDT_DATUMS));
     }
 

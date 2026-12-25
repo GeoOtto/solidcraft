@@ -676,7 +676,7 @@ pub struct OperationForm {
     /// before, red until checked); a new Width, or a modelled chamfer picked, gives the new one.
     pub(crate) chamfer_width_saved_old: Option<f64>,
     /// The leads a 2D chamfer being edited was saved with (`Some(None)`: none, straight down beside
-    /// the edge); `None` for a new one, which leads on and off by its tool's size.
+    /// the edge), kept until its lead radius changes; `None` for a new one.
     pub(crate) chamfer_leads: Option<Option<Leads>>,
     pub tip_offset: String,
     /// 2D chamfer: chamfer or round, and the stepped cut's cusp (mm), carried as read until the
@@ -944,6 +944,13 @@ pub struct Filled {
     pub thread_top: Option<String>,
     pub thread_bottom: Option<String>,
     pub teeth_per_step: Option<String>,
+}
+
+/// The boxes that follow a source as they stood before the rows were drawn
+/// ([`OperationForm::keep_typed`]).
+struct Followers {
+    of: (String, StrategyChoice),
+    held: [Option<String>; 21],
 }
 
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
@@ -1615,6 +1622,7 @@ impl OperationForm {
             }
             Strategy::Chamfer2d { edges, width, tip_offset, profile, cusp, past_model, open_chain, leads } => {
                 self.chamfer_leads = Some(*leads);
+                self.lead_radius = len(leads.map_or(0.0, |l| l.radius));
                 self.geometry = edges.clone();
                 self.contour_open_chain = *open_chain;
                 self.open_chain_set = true;
@@ -1865,7 +1873,10 @@ impl OperationForm {
                 (StrategyChoice::Contour, None) => String::new(),
                 (_, None) => len(self.within_tool(tool, d * 0.5)),
             };
-            self.lead_radius = len(d * self.lead_share());
+            // A chamfer saved to go straight down goes on doing so with another tool.
+            if self.chamfer_leads != Some(None) {
+                self.lead_radius = len(d * self.lead_share());
+            }
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
         }
         // The tool's own values, until the shop's table answers for it.
@@ -2123,6 +2134,58 @@ impl OperationForm {
     /// person typed in stays; one still holding the driven value follows its source.
     pub(crate) fn drive_defaults(&mut self, doc: &Document) {
         self.follow_values(doc, false);
+    }
+
+    /// Every box that follows a source, with what it holds and what the form last put in it.
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 21] {
+        let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
+        let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
+        let f = &mut self.filled;
+        [
+            (&self.spindle_rpm, rpm),
+            (&self.cutting_feed, cutting),
+            (&self.plunge_feed, plunge),
+            (&self.stepdown, stepdown),
+            (spacing, across),
+            (&self.top, &mut f.top),
+            (&self.bottom, &mut f.bottom),
+            (&self.clearance, &mut f.clearance),
+            (&self.retract, &mut f.retract),
+            (&self.stepdown, &mut f.stepdown),
+            (&self.bore_pitch, &mut f.bore_pitch),
+            (&self.hole_from, &mut f.hole_from),
+            (&self.hole_to, &mut f.hole_to),
+            (&self.radial_stock, &mut f.radial_stock),
+            (&self.axial_stock, &mut f.axial_stock),
+            (&self.pitch, &mut f.pitch),
+            (&self.major, &mut f.major),
+            (&self.thread_depth, &mut f.thread_depth),
+            (&self.thread_top, &mut f.thread_top),
+            (&self.thread_bottom, &mut f.thread_bottom),
+            (&self.teeth_per_step, &mut f.teeth_per_step),
+        ]
+    }
+
+    /// What [`Self::keep_typed`] needs from before the rows are drawn: the tool and type, and what
+    /// each box that follows a source holds (`None` where it no longer follows).
+    fn followers(&mut self) -> Followers {
+        let of = (self.tool.clone(), self.strategy);
+        let held = self.boxes_that_follow().map(|(text, last)| last.clone().filter(|l| l == text));
+        Followers { of, held }
+    }
+
+    /// A box changed by hand while the rows were drawn follows its source no more, also when what
+    /// is typed ends up the number the form had put there: a depth typed over the same depth stays
+    /// when a pick is added. One a row filled itself, or a new tool or type did, still follows.
+    fn keep_typed(&mut self, was: &Followers) {
+        if (&was.of.0, was.of.1) != (&self.tool, self.strategy) {
+            return;
+        }
+        for ((text, last), was) in self.boxes_that_follow().into_iter().zip(&was.held) {
+            if was.is_some() && *last == *was && last.as_ref() != Some(text) {
+                *last = None;
+            }
+        }
     }
 
     /// [`Self::drive_defaults`], with a box left blank while someone is `typing`; the boxes that
@@ -2878,12 +2941,15 @@ impl OperationForm {
                     edges: geometry,
                     width,
                     tip_offset: len(&self.tip_offset, tr!("ui.cam_op_tip_offset").to_string())?,
-                    // A new one leads on and off by the tool's size (George, 2026-12-07); an edited one
-                    // keeps what it was saved with.
-                    leads: match self.chamfer_leads {
-                        Some(saved) => saved,
-                        None => {
-                            doc.manufacture.tool(&self.tool).map(|t| Leads { radius: self.lead_share() * t.diameter, ..Leads::for_tool(t.diameter) })
+                    leads: {
+                        let radius = len(&self.lead_radius, tr!("ui.cam_op_lead_radius").to_string())?;
+                        match self.chamfer_leads {
+                            // Saved, and its radius not changed: as it was.
+                            Some(saved) if (saved.map_or(0.0, |l| l.radius) - radius).abs() <= SAME_WIDTH_MM => saved,
+                            // No radius: straight down on the edge, as one saved with no leads shows.
+                            _ if radius <= SAME_WIDTH_MM => None,
+                            // By the tool's size (George, 2026-12-07), with the radius in the box.
+                            _ => doc.manufacture.tool(&self.tool).map(|t| Leads { radius, ..Leads::for_tool(t.diameter) }),
                         }
                     },
                     profile: self.chamfer_profile,
@@ -4292,7 +4358,9 @@ pub(crate) fn show(
     let top = ui.next_widget_position();
     form.hole_boxes = None;
     crate::frame_watch::step(app, "toolpath form: before its rows");
+    let was = form.followers();
     let mut press = draw(app, ui, program, form);
+    form.keep_typed(&was);
     if !matches!(press, Press::None) {
         // The picks are lit before the rows are drawn: a cleared list goes dark on the next frame.
         ui.ctx().request_repaint();
@@ -4633,14 +4701,20 @@ fn toggle_picks(app: &mut SolveApp, form: &mut OperationForm, alone: bool) {
 
 /// For a probe or a list of holes, each edge among `items` that is the rim of a round wall as that
 /// wall: looking straight down a hole its rim is all there is to click, and often it is the bottom
-/// one, or half of it. Anything else is left as it is, and so is a rim an older toolpath was saved
-/// with, for a click to take out.
+/// one, or half of it. A countersink, or its wide rim, is the wall of the hole under it. Anything
+/// else is left as it is, and so is a rim an older toolpath was saved with, for a click to take out.
 fn rims_as_walls(st: &solidcraft_engine::doc::ModelState, app: &SolveApp, form: &OperationForm, items: Vec<Sel>) -> Vec<Sel> {
     if form.pick_into != PickInto::Geometry || !(form.strategy.is_probe() || form.strategy.geometry() == Geometry::Holes) {
         return items;
     }
     let along = |body: &str, face: u32| face_level(st, &app.session, &form.setup, form.plane(), body, face as usize) == FaceLevel::Along;
+    let sunk = |body: &str, face: Option<usize>, edge: Option<usize>| {
+        solidcraft_engine::cmd::manufacture_plane::countersunk_wall(st, &app.session, &form.setup, form.plane(), body, face, edge)
+    };
     let wall = |item: &Sel| {
+        if let Sel::Face { body, index, point } = item {
+            return sunk(body, Some(*index), None).map(|index| Sel::Face { body: body.clone(), index, point: *point });
+        }
         let Sel::Edge { body, index, point } = item else { return None };
         let names = solidcraft_engine::doc::naming::edge_names(st.body(body)?);
         if names.get(*index).is_some_and(|n| form.geometry.contains(&format_geometry_ref(body, n))) {
@@ -4649,9 +4723,12 @@ fn rims_as_walls(st: &solidcraft_engine::doc::ModelState, app: &SolveApp, form: 
         let rim = solidcraft_engine::cmd::manufacture_plane::edge_chain(st, &app.session, &form.setup, form.plane(), body, *index, true);
         let all = st.body(body)?.edge_points();
         // Every edge of the rim runs along a round wall, so a rounded corner of the part is none.
-        let round = |e: &usize| all.get(*e)?.0.iter().copied().find(|f| along(body, *f));
-        let face = round(index).filter(|_| rim.closed && rim.edges.iter().all(|e| round(e).is_some()))?;
-        Some(Sel::Face { body: body.clone(), index: face as usize, point: *point })
+        let round = |e: &usize| {
+            let own = all.get(*e)?.0.iter().copied().find(|f| along(body, *f));
+            own.map(|f| f as usize).or_else(|| sunk(body, None, Some(*e)))
+        };
+        let index = round(index).filter(|_| rim.closed && rim.edges.iter().all(|e| round(e).is_some()))?;
+        Some(Sel::Face { body: body.clone(), index, point: *point })
     };
     items.into_iter().map(|item| wall(&item).unwrap_or(item)).collect()
 }
@@ -5221,11 +5298,9 @@ pub(crate) fn drop_covered(app: &mut SolveApp, ctx: Option<&egui::Context>, form
     form.auto_holes = !form.geometry.is_empty();
     form.auto_holes_none = !form.auto_holes;
     if form.auto_holes {
-        let picked = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size);
-        form.auto_holes_said = format!("{picked}\n{left_out}");
-    } else {
-        form.note = Some(left_out);
+        form.auto_holes_said = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string();
     }
+    form.note = Some(left_out);
 }
 
 /// Read again how far each picked hole of a new drilling is open below it, when the holes, the plane
@@ -5995,9 +6070,11 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
         form.note = None;
         form.auto_holes_said = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string();
     } else {
-        let tilted = app.session.world_state().ok().and_then(|st| {
-            solidcraft_engine::cmd::manufacture_plane::tilted_hole(&st, &app.session, &form.setup, form.plane(), d, DRILL_FITS)
-        });
+        let tilted = app
+            .session
+            .world_state()
+            .ok()
+            .and_then(|st| solidcraft_engine::cmd::manufacture_plane::tilted_hole(&st, &app.session, &form.setup, form.plane(), d, DRILL_FITS));
         form.note = Some(match tilted {
             Some(t) => tr!("ui.cam_op_hole_for_tool_tilted", size = &size, angle = &tilt_words(t)).to_string(),
             None => tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string(),
@@ -6423,8 +6500,14 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
                     tip(ui, tr!("ui.cam_op_tip_ramp_angle"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle))
                 });
             }
+        }
+        if form.strategy.has_passes() || form.strategy == StrategyChoice::Chamfer {
             my_defaults::row(doc, ui, form, Own::LeadRadius, |ui, form| {
-                tip(ui, tr!("ui.cam_op_tip_lead_radius"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius))
+                let hover = match form.strategy {
+                    StrategyChoice::Chamfer => tr!("ui.cam_op_tip_chamfer_lead_radius"),
+                    _ => tr!("ui.cam_op_tip_lead_radius"),
+                };
+                tip(ui, hover, |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_lead_radius"), &mut form.lead_radius))
             });
         }
         if form.strategy == StrategyChoice::Adaptive {

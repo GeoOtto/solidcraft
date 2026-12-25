@@ -228,17 +228,21 @@ pub struct PrintListed {
     pub rows: Vec<PrintRowListed>,
     /// How many rows "Accept all" would take now.
     pub confirmed: usize,
-    /// The print's zero, when it prints a 0 and two or more of the dimensions counted from it agree
+    /// The print's zero, when it prints a 0 and two or more of the dimensions counted from it (three from a hole) agree
     /// on one place on the part (on any axis).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zero: Option<PrintZeroListed>,
 }
 
-/// Where a print's zero is on the model: on each model axis the face level its ordinates are
+/// Where a print's zero is on the model: on each model axis the face or the hole's center its ordinates are
 /// measured from (null where none is found), and how far the part moves to put it on the origin.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PrintZeroListed {
     pub zero_mm: [Option<f64>; 3],
+    /// The diameter each zero is the center of; null at a flat face.
+    pub round_mm: [Option<f64>; 3],
+    /// Two places two of the print's rows count from, where they differ: no zero there then.
+    pub differ_mm: [Option<[f64; 2]>; 3],
     pub move_mm: [f64; 3],
     /// The model's origin is already the print's zero.
     pub at_origin: bool,
@@ -260,6 +264,8 @@ pub struct PrintZeroMoved {
     pub moved_mm: [f64; 3],
     /// The same, inches.
     pub moved_in: [f64; 3],
+    /// The diameter the print's zero was the center of, on each axis; null at a flat face.
+    pub round_mm: [Option<f64>; 3],
     /// The bodies moved.
     pub bodies: Vec<String>,
     /// The model's other bodies, left where they were.
@@ -329,6 +335,10 @@ pub struct PrintRowListed {
     /// `print`, `title_block` or `typed`, when it has a tolerance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tolerance_from: Option<String>,
+    /// A tolerance the print gives it that its limits don't hold, as printed: "Accept all" leaves it
+    /// for a person to check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance_left: Option<String>,
     /// The sizes of the model it could be, best first: `{what, model_mm, faces: [{body, index}]}`.
     pub sizes: Vec<PrintSizeListed>,
     /// Whether "Accept all" takes it.
@@ -364,6 +374,9 @@ pub struct PrintRowListed {
     /// An accepted dimension on one of this many places with its size, when nothing said which.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub one_of: Option<u32>,
+    /// With the print laid on the part: whether one of the views laid there shows its callout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_view: Option<bool>,
     /// The face a person pointed its note at ("Point at face").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pointed: Option<PrintFaceListed>,

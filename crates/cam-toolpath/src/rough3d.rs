@@ -195,6 +195,10 @@ fn nothing_cut(quiet: &[Quiet], levels: usize) -> String {
     if none > 0 {
         why.push(format!("at {none} of {levels} levels the earlier toolpaths left nothing this tool can reach"));
     }
+    let over = count(Quiet::NoStock);
+    if over > 0 {
+        why.push(format!("at {over} of {levels} levels there is no stock"));
+    }
     if room > 0 {
         why.push(format!("at {room} of {levels} levels the tool, with its stock to leave, has no room beside the part"));
     }
@@ -717,6 +721,8 @@ fn cleared_down_to(moves: &[Move], z: f64, from: f64, floors: &[Floor], top: f64
 enum Quiet {
     /// Rest roughing: the earlier operations left nothing this tool can reach here.
     NoMaterial,
+    /// The setup's stock doesn't reach this height.
+    NoStock,
     /// The tool, with its stock to leave, has no room to stand at this height.
     NoRoom,
     /// Where the tool has room is outside the boundary.
@@ -967,6 +973,11 @@ fn rough_with<K: Regions + Sync>(
             })
             .collect()
         }
+        // Rest milling off: the levels over the stock's top cut nothing, the ones in it do.
+        (None, Some(_)) => match outside.and_then(|o| o.stock.top()) {
+            Some(top) if zs.first().is_some_and(|z| *z > top) => zs.iter().map(|z| Some(*z <= top)).collect(),
+            _ => Vec::new(),
+        },
         _ => Vec::new(),
     };
     let mut ahead = Sums::start();
@@ -2042,6 +2053,13 @@ impl<K: Regions + Sync> Job<'_, K> {
             (m, _) => m,
         };
         sums.lap(&mut t, "stock band (entered from outside)");
+        // Over the stock's top (a top height set above it, a tilted block's low side) there is
+        // only air: a level there is no pass, with rest milling off too.
+        if rest.is_none() && material.as_ref().is_some_and(Vec::is_empty) {
+            out.done = true;
+            out.quiet = Some(Quiet::NoStock);
+            return Ok(out);
+        }
         let bounds = rest.as_deref().unwrap_or(boundary);
         // Room beside the area for the tool to come down outside the stock: the extent reaches
         // that far too, so the level's outline covers it.

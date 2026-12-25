@@ -368,6 +368,8 @@ pub(crate) struct StockAsBox {
     pub stock: Stock,
     /// What was assumed, in words, for the toolpath's findings.
     pub note: String,
+    /// Why its bottom is not that box's, for a toolpath that takes its depth from it.
+    pub raised: Option<String>,
     /// The stock could not be measured and the box around the part stands in: its top is the
     /// part's, so a first pass from it starts in material (Verify Vera on #534: red, never a
     /// plain note), and stock heights stay unresolved.
@@ -393,18 +395,20 @@ pub(crate) fn stock_as_box(s: &Session, setup: &Setup) -> Option<StockAsBox> {
     let part = part_bounds(CMD, s, &setup.wcs, &setup.part_bodies).ok();
     match stock_box(CMD, s, &setup.wcs, &setup.stock, 0) {
         Ok((mut min, max)) => {
-            let mut note = format!("Heights and the area to face are taken from the box around {what}, so the first pass may cut some air");
+            let note = format!("Heights and the area to face are taken from the box around {what}, so the first pass may cut some air");
+            let mut raised = None;
             if earlier && let Some((part_min, _)) = part
                 && part_min[2] > min[2]
             {
                 min[2] = part_min[2];
-                note.push_str("; the stock bottom is taken as the part's bottom, which is higher than that box's");
+                raised = Some(format!("The stock bottom is taken as the part's bottom, which is higher than the bottom of {what}"));
             }
-            Some(StockAsBox { stock: boxed((min, max)), note, part_box: false })
+            Some(StockAsBox { stock: boxed((min, max)), note, raised, part_box: false })
         }
         Err(_) => part.map(|b| StockAsBox {
             stock: boxed(b),
             note: format!("{what} could not be measured, so the area to face is taken from the box around the part and the first pass starts at the part's top, which may already be in material"),
+            raised: None,
             part_box: true,
         }),
     }

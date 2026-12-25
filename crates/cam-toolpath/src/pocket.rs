@@ -102,7 +102,7 @@ pub fn pocket_with<K: Regions>(
                 if ring == 0
                     && let Some(c) = comp
                 {
-                    match crate::contour::comp_start(kernel, lp, &wall, c, cutter.radius)? {
+                    match crate::contour::comp_start(kernel, lp, &wall, c, cutter.radius, |_, _| true)? {
                         Some((segs, leads)) => {
                             let at = path.pos().map(|q| q[2]);
                             let there = match (here, at) {

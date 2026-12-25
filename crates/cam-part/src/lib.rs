@@ -580,6 +580,7 @@ impl PartSolid {
                 })
                 .collect();
             hold(body, &at, &steps, &mut classes)?;
+            self.held_further(m, body, &at, &mut classes)?;
             for (&i, c) in left.iter().zip(classes) {
                 if let Some(t) = told.get_mut(i) {
                     *t = Some(c);
@@ -588,6 +589,38 @@ impl PartSolid {
         }
         // A side is set for each by now; one that was not would be the part's own surface.
         Ok(told.into_iter().zip(bounds).map(|(c, b)| (c.unwrap_or(PointClass::OnBoundary), Some(b))).collect())
+    }
+
+    /// Each of `points` told inside right beside a face, where the second and third ask can still be
+    /// on the wrong line ([`sides::cramped`]), told by a point further off that face on the same
+    /// side ([`sides::further`]). Those told outside stand: most of a check's points are beside a wall.
+    fn held_further(&self, m: &Member, body: &Body, points: &[Vec3], classes: &mut [PointClass]) -> Result<(), ObstacleError> {
+        let (mut which, mut at) = (Vec::new(), Vec::new());
+        for (i, (&p, &c)) in points.iter().zip(classes.iter()).enumerate() {
+            if c != PointClass::Inside || !sides::cramped(self.beyond(m, p)) {
+                continue;
+            }
+            let Some(near) = body.closest_to_point(&m.faces, &[], [p.x, p.y, p.z]).map_err(|e| failed("nearest point", e))? else { continue };
+            let [x, y, z] = near.to;
+            if let Some(q) = sides::further(p, Vec3::new(x, y, z), &|q| self.beyond(m, q)) {
+                which.push(i);
+                at.push(q);
+            }
+        }
+        if at.is_empty() {
+            return Ok(());
+        }
+        // Each has more room than `cramped` asks for, so this goes no deeper.
+        let told = self.sides_of(m, body, &at)?;
+        let mut turned = 0_u64;
+        for (i, (side, _)) in which.into_iter().zip(told) {
+            if let Some(c) = classes.get_mut(i).filter(|_| side == PointClass::Outside) {
+                *c = PointClass::Outside;
+                turned += 1;
+            }
+        }
+        TURNED.fetch_add(turned, Ordering::Relaxed);
+        Ok(())
     }
 
     /// The side of each of `cubes`' middles, those not asked before asked together.

@@ -1664,3 +1664,58 @@ fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
         }
     }
 }
+
+/// Bosses side by side along X, each `[middle, x, y, h]`, on the floor Z 0, their top edges rounded `round`.
+fn round_topped(bosses: &[[f64; 4]], round: f64) -> solidcraft_cam_surface::facets::Facets {
+    let mut faces = Vec::new();
+    for &[mid, x, y, h] in bosses {
+        let at = |out: f64, z: f64| {
+            let (a, b) = (0.5 * x + out, 0.5 * y + out);
+            [[mid + a, -b, z], [mid + a, b, z], [mid - a, b, z], [mid - a, -b, z]]
+        };
+        let mut rings = vec![at(0.0, 0.0)];
+        rings.extend((0..=60).map(|k| {
+            let (sin, cos) = (f64::from(k) * 1.5f64).to_radians().sin_cos();
+            at(round * (cos - 1.0), h - round + round * sin)
+        }));
+        for w in rings.windows(2) {
+            for k in 0..4 {
+                let m = (k + 1) % 4;
+                faces.extend([([w[0][k], w[0][m], w[1][m]], 0usize), ([w[0][k], w[1][m], w[1][k]], 0)]);
+            }
+        }
+        if let Some(t) = rings.last() {
+            faces.extend([([t[0], t[1], t[2]], 0), ([t[0], t[2], t[3]], 0)]);
+        }
+    }
+    let f = [[-100.0, -60.0, 0.0], [100.0, -60.0, 0.0], [100.0, 60.0, 0.0], [-100.0, 60.0, 0.0]];
+    faces.extend([([f[0], f[1], f[2]], 0), ([f[0], f[2], f[3]], 0)]);
+    solidcraft_cam_surface::facets::Facets::new(faces, 0.0005).unwrap()
+}
+
+/// A height just under the round top edge of a boss, where the surface lies at 17 and 9 degrees, has no
+/// wall to cut, and no pass is said to be missing there (seen on a made-up block, 2026-12-25). The
+/// taller boss beside it sets the heights so.
+#[test]
+fn a_height_on_a_round_top_edge_flatter_than_the_slope_names_no_lost_pass() {
+    let h = 20.32;
+    let region = vec![vec![[-38.1, -25.4], [70.1, -25.4], [70.1, 25.4], [-38.1, 25.4]]];
+    for (kind, d, corner, higher) in [(ToolKind::BallEndMill, 6.35, 3.175, 21.6248), (ToolKind::BullNoseEndMill, 9.525, 0.762, 21.5232)] {
+        let part = round_topped(&[[0.0, 50.8, 25.4, h], [50.0, 20.0, 25.4, higher]], 2.54);
+        let stack = Stack::of(&tool(kind, d, corner), 0.0).unwrap();
+        let s = SteepShallow {
+            top: 25.0,
+            floor: 18.0,
+            stepdown: 0.508,
+            stepover: 0.508,
+            overlap: 0.254,
+            slope: 30f64.to_radians(),
+            tolerance: 0.005,
+            smoothing: Some(0.005),
+            ..settings()
+        };
+        let made = contours(&part, &stack, &region, &s, Stop::NEVER).unwrap();
+        assert!(made.findings.is_empty(), "{kind:?}: {:?}", made.findings);
+        assert!(level_moves(&made.moves).iter().any(|(a, _)| a[2] > h - 1.0 && a[2] < h), "{kind:?}");
+    }
+}

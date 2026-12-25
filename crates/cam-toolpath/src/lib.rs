@@ -166,6 +166,10 @@ pub struct Geometry {
     /// For a 2D contour or chamfer of picked edges: the picked bodies themselves where they stand over
     /// those edges, so a pass never runs through them ([`fixtures::OwnSection`]).
     pub own_part: Vec<fixtures::OwnSection>,
+    /// For a 2D chamfer with leads: the picked bodies cut across at a few heights from just under each
+    /// height the picks are at (`over`) down to the tool's tip, so the way on or off beside one edge
+    /// keeps off metal across a narrow slot from it.
+    pub beside: Vec<fixtures::OwnSection>,
     /// For a 2D contour of edges picked at several heights: the lowest, over which `own_part`
     /// stands. Said where that leaves cutting out.
     pub lowest_pick: Option<f64>,
@@ -1297,6 +1301,7 @@ fn made<K: Regions>(
                         });
                     }
                 }
+                let ways = |comp| chamfer::WaysOn { comp, beside: &geometry.beside, modelled: *modelled };
                 // A pointed tool cuts a chamfer in one pass; anything else is cut in steps (George,
                 // 2026-12-21: ball mills, and edge rounds).
                 let cut = if one_pass {
@@ -1310,7 +1315,7 @@ fn made<K: Regions>(
                         *tip_offset,
                         heights,
                         keep.as_ref(),
-                        (comp.as_ref(), plain.as_ref()),
+                        (comp.as_ref().map(ways), plain.as_ref().map(ways)),
                         &feeds,
                         stop,
                     )
@@ -1326,7 +1331,7 @@ fn made<K: Regions>(
                         *cusp,
                         heights,
                         keep.as_ref(),
-                        plain.as_ref(),
+                        plain.as_ref().map(ways),
                         &feeds,
                         stop,
                     )

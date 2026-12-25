@@ -16,7 +16,7 @@
 
 use cad_geom::det::DetMath;
 use solidcraft_kernel::PointClass;
-use solidcraft_math::Vec3;
+use solidcraft_math::{Vec3, Vec3Geom};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -62,6 +62,31 @@ pub(crate) fn held<E>(
         }
     }
     Ok(open.len())
+}
+
+/// How far off its face a point told inside with no room for a second ask is asked again, mm, the
+/// furthest first: each far past a wrong line, and with room there for all three asks.
+const AWAY: [f64; 3] = [1.0, 0.5, 0.3];
+
+/// Whether a point with no face nearer than `room` has too little of it for a second ask to be
+/// sure to get past a wrong line: it is asked further off instead ([`further`]).
+pub(crate) fn cramped(room: f64) -> bool {
+    room < 2.0 * FURTHEST_SOLVED
+}
+
+/// A point on the side of `p` with room about it: straight off `foot`, the nearest place of the
+/// nearest face, as far as no face is nearer to it than the way back to `p` (`clear` gives how near one
+/// can be at the least), so none stands between. `None` in a gap or a wall too thin for that.
+pub(crate) fn further(p: Vec3, foot: Vec3, clear: &dyn Fn(Vec3) -> f64) -> Option<Vec3> {
+    let off = p - foot;
+    let long = off.dot(off).sqrt();
+    if !(long > 1e-6) {
+        return None;
+    }
+    AWAY.iter().find_map(|&s| {
+        let q = p + off * (s / long);
+        (clear(q) > s).then_some(q)
+    })
 }
 
 /// The smallest and the largest cube asked at its middle, its side as a power of two, mm: 1/4, in
@@ -159,7 +184,6 @@ fn other(c: PointClass) -> Option<PointClass> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solidcraft_math::Vec3Geom;
 
     /// A ball of 10 about the origin whose kernel answers wrong all along the X line at `y`, `z`
     /// and a hair to either side of it.
@@ -198,6 +222,44 @@ mod tests {
         let off: Vec<Vec3> = on.iter().map(|p| *p + Vec3::new(0.0, -1.0, 4.0)).filter(|p| (p.length() - 10.0).abs() > 0.05).collect();
         let (got, turned, asked) = sides(&off, 3.0, -2.0);
         assert_eq!((got, turned, asked), (off.iter().map(truth).collect(), 0, off.len()));
+    }
+
+    #[test]
+    fn a_point_beside_a_face_on_a_wrong_line_is_told_from_further_off() {
+        // SurfCAM row 39: a straight move down at the stock to leave read as cutting in, by a point
+        // .0017 in off the face. There a second ask stays on the wrong line and says the same.
+        let clear = |p: Vec3| (p.length() - 10.0).abs();
+        let mut turned = 0;
+        for k in 0..400_u32 {
+            let a = f64::from(k) * 0.0157;
+            for off in [0.043, 0.02, -0.02, -0.043] {
+                let out = Vec3::new(a.cos(), a.sin() * 0.6, a.sin() * 0.8);
+                let p = out * (10.0 + off);
+                assert!(cramped(clear(p)));
+                let (class, _) = one(p, step_in(clear(p), FURTHEST, 0.001).unwrap(), &|q| told(q, p.y, p.z));
+                let truth = if off > 0.0 { PointClass::Outside } else { PointClass::Inside };
+                assert_ne!(class, truth, "all three asks are on the line");
+                let q = further(p, out * 10.0, &clear).unwrap();
+                // Straight up the line the point further off is on it still, and its own asks get past.
+                let (class, n) = one(q, step_in(clear(q), FURTHEST, 0.001).unwrap(), &|r| told(r, p.y, p.z));
+                assert_eq!(class, truth, "{p:?}");
+                turned += n;
+            }
+        }
+        assert!(turned > 0, "some of them needed their own second ask");
+    }
+
+    #[test]
+    fn nothing_is_asked_through_a_thin_wall_or_across_a_narrow_gap() {
+        // A wall .4 mm thick, faces at 0 and .4; the point .02 in from the first.
+        let clear = |p: Vec3| p.z.abs().min((p.z - 0.4).abs());
+        assert_eq!(further(Vec3::new(0.0, 0.0, 0.02), Vec3::ZERO, &clear), None);
+        // One 1.2 mm thick has room for the .5 and no more.
+        let clear = |p: Vec3| p.z.abs().min((p.z - 1.2).abs());
+        let q = further(Vec3::new(0.0, 0.0, 0.02), Vec3::ZERO, &clear).unwrap();
+        assert!((q.z - 0.52).abs() < 1e-9, "{q:?}");
+        // On the face there is no way off it, and with nothing known of what is near, none is taken.
+        assert_eq!((further(Vec3::ZERO, Vec3::ZERO, &clear), further(Vec3::Z, Vec3::ZERO, &|_| f64::NAN)), (None, None));
     }
 
     #[test]
