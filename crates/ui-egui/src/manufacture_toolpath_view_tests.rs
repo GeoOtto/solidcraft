@@ -191,7 +191,7 @@ fn a_toolpaths_row_and_its_setup_say_how_long_it_cuts() {
     let time = shown_toolpaths(&h.app.session)[0].cut_time;
     let clock = crate::manufacture_actions::cut_clock(time.total());
     assert!(time.total() > 0.5, "{time:?}");
-    let made = CutTimes::of(&h.app);
+    let made = Made::of(&h.app);
     let row = made.cut_time(&[op.as_str()]).expect("a made toolpath has a cut time");
     assert_eq!(row.short, clock);
     // No machine on this setup: the hover says rapids are not in it and what to do about it.
@@ -211,7 +211,7 @@ fn a_toolpaths_row_and_its_setup_say_how_long_it_cuts() {
     assert_eq!(shown, 2, "{clock} on both rows");
     // A changed toolpath's old time is gone until it is made again.
     h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
-    assert!(CutTimes::of(&h.app).cut_time(&[op.as_str()]).is_none());
+    assert!(Made::of(&h.app).cut_time(&[op.as_str()]).is_none());
 }
 
 /// The Manufacture panel and an open form in an inch job at a narrow panel's width, painted: the

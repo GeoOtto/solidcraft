@@ -972,6 +972,7 @@ pub(crate) fn replaces_browser(app: &SolveApp) -> bool {
 
 /// The form panel's body: the open setup or operation form.
 pub(crate) fn form_content(app: &mut SolveApp, ui: &mut egui::Ui) {
+    crate::manufacture_warnings::escape(ui.ctx());
     side_room(ui, |ui| in_shop_unit(app, |app| form_content_in_unit(app, ui)));
     crate::frame_watch::step(app, "Manufacture form");
 }
@@ -1058,7 +1059,21 @@ pub(crate) fn set_panel_visible(app: &mut SolveApp, visible: bool) {
 
 /// The docked panel's body: the program tree, its buttons and the tools.
 pub(crate) fn panel_content(app: &mut SolveApp, ui: &mut egui::Ui) {
-    side_room(ui, |ui| in_shop_unit(app, |app| panel_content_in_unit(app, ui)));
+    crate::manufacture_warnings::escape(ui.ctx());
+    in_shop_unit(app, |app| panel_content_in_unit(app, ui));
+}
+
+/// Simulate and Post, above the part of the panel that scrolls: always in sight and always in one
+/// place, however many toolpaths and red lines there are (George's laptop, 2026-12-23).
+fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &ManufactureWindow) {
+    let setups = program["setups"].as_array().map(Vec::as_slice).unwrap_or_default();
+    // They act on the picked setup, or the setup of the picked operation; with one setup and
+    // nothing picked, on that one. With several setups and none picked they still show, greyed
+    // with the reason.
+    if !setups.is_empty() || app.manufacture_actions.running.is_some() {
+        let target = target_setup(w, setups);
+        crate::manufacture_actions::buttons(app, ui, target.as_deref());
+    }
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
@@ -1070,17 +1085,24 @@ fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
     let program = program(app);
     let mut run: Option<(&'static str, Value)> = None;
     let mut import = false;
-    if w.form.is_none()
-        && let Some(e) = &w.error
-    {
-        ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
-    }
-    if w.form.is_none()
-        && let Some(note) = &w.note
-    {
-        ui_kit::text(ui, note, ui_kit::Text::Note("cam_note"));
-    }
-    program_view(app, ui, &program, &mut w, &mut run, &mut import);
+    side_room(ui, |ui| pinned(app, ui, &program, &w));
+    // The rest scrolls, so nothing in it can push the other lines out of reach (George,
+    // 2026-12-23: "i still cant scroll when all of these errors pile up").
+    egui::ScrollArea::vertical().id_salt("cam_panel").max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+        side_room(ui, |ui| {
+            if w.form.is_none()
+                && let Some(e) = &w.error
+            {
+                ui_kit::text(ui, shop_error(e), ui_kit::Text::Error("cam_error"));
+            }
+            if w.form.is_none()
+                && let Some(note) = &w.note
+            {
+                ui_kit::text(ui, note, ui_kit::Text::Note("cam_note"));
+            }
+            program_view(app, ui, &program, &mut w, &mut run, &mut import);
+        });
+    });
     let ctx = ui.ctx().clone();
     apply(app, &ctx, &mut w, run);
     app.manufacture = Some(w);
@@ -1509,6 +1531,96 @@ fn cut_time_mark(
     row.on_hover_text(&time.words)
 }
 
+/// Which list a click on a row's count asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowList {
+    /// What Simulate and Post found in the setup.
+    Found,
+    /// What the toolpath's own making gave.
+    Own,
+}
+
+/// What stands at the end of a toolpath's row: how many problems it has in red, and how many
+/// warnings in yellow, each only when there are some. A Generate or a check that ends changes the
+/// numbers and never moves a row, which a line under it did.
+struct Marks {
+    /// How many problems the background check found in it as it is now.
+    found: usize,
+    /// What its own making gave: red where some of the work was not done or not checked.
+    own: crate::manufacture_warnings::Counts,
+}
+
+impl Marks {
+    /// Clear between the marks, and between them and what stands before them.
+    const GAP: f32 = TIME_GAP;
+
+    /// How many problems it has. The two kinds are never the same problem twice: what the making
+    /// left undone is not among what the check counts.
+    fn red(&self) -> usize {
+        self.found + self.own.red
+    }
+
+    /// The room they take, points: a name gets the rest of the row.
+    fn room(&self, ui: &egui::Ui) -> f32 {
+        let width = |n: usize| if n > 0 { count_galley(ui, n, egui::Color32::PLACEHOLDER).size().x + Self::GAP } else { 0.0 };
+        width(self.red()) + width(self.own.other)
+    }
+
+    /// Draws them at the end of `row`; the list a click asked for.
+    fn show(&self, ui: &egui::Ui, row: egui::Rect, key: &str) -> Option<RowList> {
+        let t = solidcraft_theme::Tokens::get();
+        let mut asked = None;
+        let mut right = row.right() - 0.5 * Self::GAP;
+        if self.red() > 0 {
+            let spot = row_count(ui, row, right, self.red(), t.error);
+            crate::scenario::publish_target(&format!("cam:problems:{key}"), spot);
+            let mut mark = ui.interact(spot, ui.scope_id().with(("cam_problems_mark", key)), egui::Sense::click());
+            if self.found > 0 {
+                mark = mark.on_hover_text(tr!("manufacture.output.operation_problems", count = &self.found.to_string()));
+            }
+            // What of it its own making left undone or not checked.
+            if self.own.red > 0
+                && let Some((words, _)) = crate::manufacture_warnings::summary(self.own)
+            {
+                mark = mark.on_hover_text(words);
+            }
+            if mark.on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked() {
+                asked = Some(if self.found > 0 { RowList::Found } else { RowList::Own });
+            }
+            right = spot.left() - 0.5 * Self::GAP;
+        }
+        if self.own.other > 0 {
+            let spot = row_count(ui, row, right, self.own.other, t.warning);
+            crate::scenario::publish_target(&format!("cam:warnings:{key}"), spot);
+            let mark = ui.interact(spot, ui.scope_id().with(("cam_warnings_mark", key)), egui::Sense::click());
+            let words = tr!("ui.cam.findings_count", count = &self.own.other.to_string());
+            if mark.on_hover_text(words).on_hover_text(tr!("ui.cam.warnings.open_tip")).clicked() {
+                asked = Some(RowList::Own);
+            }
+        }
+        asked
+    }
+}
+
+/// The most problems or warnings a toolpath's row counts out: more reads "99+", and the list has
+/// them all.
+const MOST_COUNTED: usize = 99;
+
+/// A row's count as it is drawn, in `ink`.
+fn count_galley(ui: &egui::Ui, count: usize, ink: egui::Color32) -> std::sync::Arc<egui::Galley> {
+    let font = ui_kit::type_face::semibold(solidcraft_theme::Tokens::get().font_label);
+    let words = if count > MOST_COUNTED { format!("{MOST_COUNTED}+") } else { count.to_string() };
+    ui.painter().layout_no_wrap(words, font, ink)
+}
+
+/// Paints `count` in `ink` in a toolpath's row `row`, its right end at `right`; the place it takes.
+fn row_count(ui: &egui::Ui, row: egui::Rect, right: f32, count: usize, ink: egui::Color32) -> egui::Rect {
+    let galley = count_galley(ui, count, ink);
+    let left = right - galley.size().x;
+    ui.painter().galley(egui::pos2(left, row.center().y - galley.size().y / 2.0), galley, ink);
+    egui::Rect::from_x_y_ranges(left - 3.0..=right + 3.0, row.y_range())
+}
+
 fn program_view(
     app: &mut SolveApp,
     ui: &mut egui::Ui,
@@ -1524,7 +1636,7 @@ fn program_view(
         ui_kit::text(ui, tr!("ui.cam.empty"), ui_kit::Text::Note("cam_empty"));
     }
     let warned = setup_warnings(app, ui.ctx());
-    let cut_times = crate::manufacture_toolpath_view::CutTimes::of(app);
+    let made = crate::manufacture_toolpath_view::Made::of(app);
     let mut asked = None;
     // A drag that picks started on one of this frame's rows, and the operations' rows it can cross.
     let mut sweep_from = false;
@@ -1546,7 +1658,7 @@ fn program_view(
         // A Manual NC entry has no moves to add up.
         let cuts = |o: &&Value| o["suppressed"] != true && o["kind"]["strategy"] != "manual_nc";
         let live: Vec<&str> = s["operations"].as_array().into_iter().flatten().filter(cuts).filter_map(|o| o["id"].as_str()).collect();
-        let cut_time = cut_times.cut_time(&live);
+        let cut_time = made.cut_time(&live);
         let room = mark + cut_time_room(ui, cut_time.as_ref());
         let row = tree_row(ui, &id, "cam_setup", &setup_line(program, s), picked, false, indent, room);
         let row = cut_time_mark(ui, row, mark, &id, cut_time.as_ref());
@@ -1606,10 +1718,22 @@ fn program_view(
             let suppressed = op["suppressed"] == true;
             // Gone while it is made again: the time of moves on their way out is no use.
             let making = w.generating.as_ref().is_some_and(|job| job.row(&oid).is_some());
-            let cut_time = if suppressed || making { None } else { cut_times.cut_time(&[oid.as_str()]) };
-            let room = cut_time_room(ui, cut_time.as_ref());
+            let cut_time = if suppressed || making { None } else { made.cut_time(&[oid.as_str()]) };
+            // Nor what the last making gave, while it is made again.
+            let marks = Marks {
+                found: if suppressed { 0 } else { crate::manufacture_actions::operation_problems(app, &oid) },
+                own: if suppressed || making { Default::default() } else { made.warnings(&oid) },
+            };
+            let mark = marks.room(ui);
+            let room = mark + cut_time_room(ui, cut_time.as_ref());
             let row = tree_row(ui, &oid, operation_icon(op), &label, picked, suppressed, indent * 2.0, room);
-            let row = cut_time_mark(ui, row, 0.0, &oid, cut_time.as_ref());
+            if let Some(list) = marks.show(ui, row.rect, &oid) {
+                use crate::manufacture_warnings::Of;
+                w.pick = Some(Pick::Operation(oid.clone()));
+                let of = if list == RowList::Found { Of::Output(id.clone()) } else { Of::Operation(oid.clone()) };
+                crate::manufacture_warnings::open(app, ui.ctx(), of);
+            }
+            let row = cut_time_mark(ui, row, mark, &oid, cut_time.as_ref());
             // One of several picked: its menu is for all of them.
             let together = picked_operations(w);
             let several = together.len() > 1 && together.contains(&oid);
@@ -1666,26 +1790,9 @@ fn program_view(
                     ui_kit::text(ui, &line, ui_kit::Text::Note(&format!("cam_generating_{oid}")));
                 });
             }
-            // What the background check found in it, counted under the operation.
-            let problems = crate::manufacture_actions::operation_problems(app, &oid);
-            if problems > 0 {
-                ui.horizontal(|ui| {
-                    ui.add_space(indent * 2.0);
-                    let words = tr!("manufacture.output.operation_problems", count = &problems.to_string());
-                    let r = ui_kit::text(ui, &words, ui_kit::Text::Error(&format!("cam_sim_problems_{oid}")));
-                    if r.interact(egui::Sense::click()).clicked() {
-                        w.pick = Some(Pick::Operation(oid.clone()));
-                    }
-                });
-            }
-            // A toolpath's findings show as a badge under its operation, once it is made.
-            if w.generating.as_ref().and_then(|job| job.row(&oid)).is_none() && crate::manufacture_toolpath_view::has_badge(app, ui.ctx(), &oid) {
-                ui.horizontal(|ui| {
-                    ui.add_space(indent * 3.0);
-                    if crate::manufacture_toolpath_view::operation_badge(app, ui, &oid) {
-                        w.pick = Some(Pick::Operation(oid.clone()));
-                    }
-                });
+            // Why it could not be made, once it is not being made again.
+            if !making && crate::manufacture_toolpath_view::failure_line(ui, &oid, indent * 3.0) {
+                w.pick = Some(Pick::Operation(oid.clone()));
             }
         }
     }
@@ -1706,9 +1813,6 @@ fn program_view(
         Some(Pick::Operation(id)) => Some(id.clone()),
         _ => None,
     };
-    if let Some(op) = &picked_operation {
-        crate::manufacture_toolpath_view::findings_list(app, ui, op);
-    }
     // The stock is shown after the picked operation; with a setup picked, after its last
     // operation; with nothing picked, after the last operation of the program. So the stock
     // shows as soon as there is an operation, without a pick (George, 2026-12-07).
@@ -1759,11 +1863,9 @@ fn program_view(
     {
         ui_kit::text(ui, &line, ui_kit::Text::Note("cam_fixture_folder_away"));
     }
-    // Simulate and Post act on the picked setup, or the setup of the picked operation; with one
-    // setup and nothing picked, on that one.
+    // What goes with the buttons at the top ([`pinned`]), for the setup they act on. With several
+    // setups and none picked a running Simulate or Post keeps its line and Stop.
     let target = target_setup(w, &setups);
-    // With several setups and none picked the buttons still show, greyed with the reason, and a
-    // running Simulate or Post keeps its line and Stop.
     if !setups.is_empty() || app.manufacture_actions.running.is_some() {
         crate::manufacture_actions::show(app, ui, target.as_deref());
     }
