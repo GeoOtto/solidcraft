@@ -18,6 +18,18 @@ use crate::place::{CLAMP_MARGIN, FRAME_TOL, Placement, StockBox, extent, frame_o
 /// from each other, before it is said: 0.1 mm (.004 in).
 pub const JAW_TOP_TOL: f64 = 0.1;
 
+/// The least bar under the part that is there to hold it by, mm (.060 in, a gripper's bite): less
+/// is what the first side leaves to face off, and the jaws hold the part itself.
+pub const BAR_TO_HOLD: f64 = 1.524;
+
+/// The bar left under the part to hold it by, mm: from the bottom of `stock` up to the bottom of
+/// `part`, both boxes in the setup's WCS. `None` when it is less than [`BAR_TO_HOLD`].
+#[must_use]
+pub fn bar_under(stock: &StockBox, part: &StockBox) -> Option<f64> {
+    let bar = part.0[2] - stock.0[2];
+    (bar.is_finite() && bar >= BAR_TO_HOLD - FRAME_TOL).then_some(bar)
+}
+
 /// Jaws closed on the stock.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JawHold {
@@ -101,9 +113,13 @@ impl std::fmt::Display for HoldNote {
 pub enum JawsOver {
     Stock,
     Part,
+    /// The part's bottom, with bar under it to hold by and stock to cut off its sides: the tool
+    /// meets the jaws before the outside is done.
+    PartBottom,
 }
 
-/// A vise whose jaw tops stand higher than what it holds.
+/// A vise whose jaw tops stand higher than what it holds, or than the bottom of a part it should
+/// be holding by the bar under it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JawsAbove {
     /// The fixture, by its use's id.
@@ -313,25 +329,38 @@ impl StockHolding {
         }
     }
 
-    /// The vises whose jaw tops stand above the stock's top, or above the part's when they clear
-    /// the stock's; by more than [`JAW_TOP_TOL`]. All in the setup's WCS, this answer's own frame.
+    /// The vises whose jaw tops stand above the top of `stock`; else above the top of `part`; else
+    /// above its bottom, when there is bar under it to hold by ([`bar_under`]) and stock past it on
+    /// a side the jaws press on. By more than [`JAW_TOP_TOL`], one answer a vise. The boxes are in
+    /// the setup's WCS, this answer's own frame.
     #[must_use]
-    pub fn jaws_above(&self, stock_top: f64, part_top: Option<f64>) -> Vec<JawsAbove> {
+    pub fn jaws_above(&self, stock: &StockBox, part: Option<&StockBox>) -> Vec<JawsAbove> {
         let above = |h: &JawHold, over, top: f64| {
             let by = h.frame.origin[2] + h.rise - top;
             (by > JAW_TOP_TOL).then(|| JawsAbove { fixture: h.fixture.clone(), over, by })
         };
-        self.holds.iter().filter_map(|h| above(h, JawsOver::Stock, stock_top).or_else(|| above(h, JawsOver::Part, part_top?))).collect()
+        let sides_cut = |h: &JawHold, part: &StockBox| {
+            let across = axes(&h.frame).1;
+            let ((lo, hi), (from, to)) = (extent(stock, across), extent(part, across));
+            from - lo > JAW_TOP_TOL || hi - to > JAW_TOP_TOL
+        };
+        let over_part = |h: &JawHold| {
+            let part = part?;
+            let by_bar = || bar_under(stock, part).filter(|_| !h.cut_to_part && sides_cut(h, part));
+            above(h, JawsOver::Part, part.1[2]).or_else(|| by_bar().and_then(|_| above(h, JawsOver::PartBottom, part.0[2])))
+        };
+        self.holds.iter().filter_map(|h| above(h, JawsOver::Stock, stock.1[2]).or_else(|| over_part(h))).collect()
     }
 
     /// What to say on the sheet of how high the jaws and the stock stand: the jaws above what they
     /// hold ([`Self::jaws_above`]), and stock held off the bed with no parallels under it in
     /// `workholding`. Jaws cut to the part, gripper lips and dovetail jaws carry it themselves.
     #[must_use]
-    pub fn height_findings(&self, workholding: &[FixtureUse], stock_top: f64, part_top: Option<f64>) -> Vec<SetupFinding> {
-        let above = self.jaws_above(stock_top, part_top).into_iter().map(|JawsAbove { fixture, over, by }| match over {
+    pub fn height_findings(&self, workholding: &[FixtureUse], stock: &StockBox, part: Option<&StockBox>) -> Vec<SetupFinding> {
+        let above = self.jaws_above(stock, part).into_iter().map(|JawsAbove { fixture, over, by }| match over {
             JawsOver::Stock => SetupFinding::JawsAboveStock { fixture, by },
             JawsOver::Part => SetupFinding::JawsAbovePart { fixture, by },
+            JawsOver::PartBottom => SetupFinding::JawsAbovePartBottom { fixture, by },
         });
         let on_parallels = |id: &str| workholding.iter().any(|u| u.use_id() == id && u.config.parallels.is_some());
         let off_bed = self.holds.iter().filter(|h| h.grips.is_plain() && !h.cut_to_part && !on_parallels(&h.fixture)).filter_map(|h| {

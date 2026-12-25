@@ -2,7 +2,7 @@
 //! said when there is no answer or a doubtful one.
 
 use solidcraft_cam_fixture::holding::{HoldNote, JawsAbove, JawsOver, StockHolding, stock_holding};
-use solidcraft_cam_fixture::place;
+use solidcraft_cam_fixture::{StockBox, place};
 use solidcraft_cam_model::{
     FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, JawCut, JawGrip, JawSet, ModelRef, Opening, Parallels, QuarterTurn, Seat,
     SetupFinding, Slide, Stock, StockAxis, Tenon,
@@ -64,8 +64,10 @@ fn used(id: &str, def: FixtureDef, config: FixtureConfig, at: Option<Frame>) -> 
 }
 
 /// 400 x 60 x 30, its top at Z 0.
+const LONG: StockBox = ([0.0, 0.0, -30.0], [400.0, 60.0, 0.0]);
+
 fn long_stock() -> Stock {
-    Stock::Box { min: [0.0, 0.0, -30.0], max: [400.0, 60.0, 0.0], tenon: None }
+    Stock::Box { min: LONG.0, max: LONG.1, tenon: None }
 }
 
 fn holding(uses: &[FixtureUse], stock: &Stock) -> StockHolding {
@@ -254,7 +256,10 @@ fn a_dovetail_and_gripper_lips_are_closed_on_what_they_grip() {
 #[test]
 fn jaws_above_the_stock_or_the_part_are_named_with_how_much() {
     let stock = long_stock();
-    let over = |grip: f64, part: Option<f64>| holding(&[used("", vise(), config(grip), None)], &stock).jaws_above(0.0, part);
+    let over = |grip: f64, top: Option<f64>| {
+        let part = top.map(|z| ([0.0, 0.0, -30.0], [400.0, 60.0, z]));
+        holding(&[used("", vise(), config(grip), None)], &stock).jaws_above(&LONG, part.as_ref())
+    };
     // Stock 30 tall from z -30: jaws 10 deep on it stand well under it and the part.
     assert!(over(10.0, Some(-1.0)).is_empty());
     let by = |got: Vec<JawsAbove>, over: JawsOver, by: f64| {
@@ -266,14 +271,34 @@ fn jaws_above_the_stock_or_the_part_are_named_with_how_much() {
     assert!(over(30.05, None).is_empty(), "level, within the tolerance");
 }
 
+/// George's 2-10865 (12-24): a .375 bar with .100 under the part, held .1875 deep, put the jaws
+/// where the outside gets cut.
+#[test]
+fn jaws_up_the_side_of_a_part_with_bar_under_it_are_said() {
+    let stock = long_stock();
+    let over = |c: FixtureConfig, part: StockBox| holding(&[used("", vise(), c, None)], &stock).jaws_above(&LONG, Some(&part));
+    let part = |under: f64, side: f64| ([5.0, side, -30.0 + under], [395.0, 60.0 - side, -1.0]);
+    let got = over(config(4.7625), part(2.54, 2.0));
+    assert!(matches!(&got[..], [a] if a.over == JawsOver::PartBottom && near(a.by, 4.7625 - 2.54)), "{got:?}");
+    assert!(over(config(2.5), part(2.54, 2.0)).is_empty(), "held by the bar alone");
+    // Its sides are done, or a skim is left under it: the jaws hold the part itself.
+    assert!(over(config(10.0), part(2.54, 0.0)).is_empty());
+    assert!(over(config(10.0), part(0.5, 2.0)).is_empty());
+    // Stock past the part only where no jaw is.
+    assert!(over(config(10.0), ([5.0, 0.0, -20.0], [395.0, 60.0, -1.0])).is_empty());
+    let cut = Some(JawCut { into: 1.5, clearance: 0.0, to: None });
+    assert!(over(FixtureConfig { cut, ..config(10.0) }, part(2.54, 2.0)).is_empty(), "jaws cut to the part");
+}
+
 /// On the sheet: the jaws above the stock or the part, and stock off the bed that no parallels
 /// carry.
 #[test]
 fn heights_worth_a_word_are_findings_for_the_sheet() {
     let stock = long_stock();
-    let said = |c: FixtureConfig, part: Option<f64>| {
+    let said = |c: FixtureConfig, top: Option<f64>| {
         let uses = [used("", vise(), c, None)];
-        holding(&uses, &stock).height_findings(&uses, 0.0, part)
+        let part = top.map(|z| ([0.0, 0.0, -30.0], [400.0, 60.0, z]));
+        holding(&uses, &stock).height_findings(&uses, &LONG, part.as_ref())
     };
     let full = vise().seat.unwrap().jaw_height;
     let off_bed = |f: &SetupFinding, up: f64| matches!(f, SetupFinding::StockAboveBed { fixture, by } if fixture == "vise" && near(*by, up));

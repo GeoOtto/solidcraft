@@ -218,6 +218,28 @@ fn a_zero_on_the_joined_vise_settles_with_it_in_one_pass() {
     }
 }
 
+/// George's 2-10865 (12-24): zero could not go on any vise of the shop's, none of which names a
+/// place. The vise's own bed, fixed jaw and middle do.
+#[test]
+fn a_zero_goes_on_a_vise_that_names_no_places() {
+    let dir = folder();
+    let def = vise(&write_vise(dir.path()));
+    assert!(def.datums.is_empty());
+    let mut s = job();
+    let u = FixtureUse { id: String::new(), def, config: plain(), at: None, offset: None, idle: false, group: None, joined: None, piece: None, jaws: None };
+    let id = setup(&s).id.clone();
+    run(&mut s, "cam.setup.update", json!({"setup": id, "workholding": [u]}));
+    let picks = ["vise:bed", "vise:fixed_jaw", "vise:width"].map(on_vise);
+    let zero = json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": picks}}});
+    run(&mut s, "cam.setup.update", zero);
+    // Stock 60 x 50, its bottom on the bed of the jaws.
+    let origin = setup(&s).wcs.origin;
+    assert!(same(origin, [30.0, 0.0, -30.0]), "{origin:?}");
+    assert_eq!(check_setup(&s, setup(&s)), ZeroCheck::Holds);
+    let gone = json!({"setup": id, "wcs": {"origin_at": {"at": "picks", "picks": [on_vise("vise:between")]}}});
+    assert!(s.execute("cam.setup.update", &gone).is_err(), "only self-centering jaws have a middle between them");
+}
+
 /// Two vises on one long part, each joined to its own end: both are placed there, and neither is
 /// said to be in the other's way of holding the stock.
 #[test]

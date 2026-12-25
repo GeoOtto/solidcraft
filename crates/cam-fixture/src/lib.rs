@@ -20,6 +20,7 @@ pub mod number;
 pub mod place;
 pub mod reversed;
 pub mod saved;
+pub mod zero_places;
 
 use serde_json::{Map, Value};
 use solidcraft_cam_model::{FixtureDef, FixtureKind, FixtureLibrary, Frame, PartRole};

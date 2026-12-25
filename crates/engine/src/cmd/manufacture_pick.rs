@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::holding::stock_holding;
-pub use solidcraft_cam_fixture::holding::{JawsAbove, JawsOver};
+pub use solidcraft_cam_fixture::holding::{JawsAbove, JawsOver, bar_under};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{Setup, SetupFinding, Stock, Wcs};
 use solidcraft_kernel::FaceSurface;
@@ -173,6 +173,8 @@ pub struct Preview {
     pub made: Option<Arc<(Setup, Option<StockBox>)>>,
     /// The vises whose jaws stand above the stock or the part, by the library's jaw heights.
     pub jaws_above: Vec<JawsAbove>,
+    /// The bar under the part there is to hold it by, mm ([`bar_under`]).
+    pub bar_under: Option<f64>,
     /// The vises that must open further to hold the stock than they are listed to.
     pub open_too_far: Vec<SetupFinding>,
     /// Of those, the ones (by what the setup knows them by) that open wide enough with both jaws
@@ -255,6 +257,9 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
         Stock::Body { .. } | Stock::FromSetup { .. } if !setup.workholding.is_empty() => stock_box("cam.setup.create", s, w, &setup.stock, 0).ok(),
         _ => None,
     };
+    let stock_at = solidcraft_cam_fixture::stock_bounds(&setup.stock, box_of).ok();
+    let part_at = part_bounds("cam.setup.create", s, w, &setup.part_bodies).ok();
+    out.bar_under = stock_at.as_ref().zip(part_at.as_ref()).and_then(|(stock, part)| bar_under(stock, part));
     if !setup.workholding.is_empty()
         && let Ok(placed) = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, box_of)
     {
@@ -277,12 +282,9 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
                 Some((id.to_string(), super::manufacture_reversed_jaws::wide_enough(s, u, fitted, found)?))
             })
             .collect();
-        let held = stock_holding(&setup.workholding, &setup.stock, box_of, &placed);
-        if !held.holds.is_empty()
-            && let Ok((_, top)) = solidcraft_cam_fixture::stock_bounds(&setup.stock, box_of)
-        {
-            let part = part_bounds("cam.setup.create", s, w, &setup.part_bodies).ok().map(|(_, max)| max[2]);
-            out.jaws_above = held.jaws_above(top[2], part);
+        if let Some(stock) = &stock_at {
+            let held = stock_holding(&setup.workholding, &setup.stock, box_of, &placed);
+            out.jaws_above = held.jaws_above(stock, part_at.as_ref());
         }
     }
     out.made = Some(Arc::new((setup, box_of)));

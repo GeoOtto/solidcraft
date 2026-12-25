@@ -789,7 +789,7 @@ fn check_joint(id: &str, j: &StockJoint) -> Result<(), PlaceError> {
 }
 
 /// The seat fixture `use_id` holds the stock in, and where it is in the setup's WCS as placed.
-fn seat_now(workholding: &[FixtureUse], placement: &Placement, use_id: &str) -> Option<(solidcraft_cam_model::Seat, Rigid3)> {
+pub(crate) fn seat_now(workholding: &[FixtureUse], placement: &Placement, use_id: &str) -> Option<(solidcraft_cam_model::Seat, Rigid3)> {
     let u = workholding.iter().find(|u| u.use_id() == use_id)?;
     let placed = placement.fixtures.iter().find(|f| f.id == use_id)?;
     let set = |u: &FixtureUse| placed.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n)).cloned();

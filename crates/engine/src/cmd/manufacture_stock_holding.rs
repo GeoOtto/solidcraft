@@ -66,10 +66,10 @@ pub(crate) fn with_heights(s: &Session, mut setup: Setup) -> Setup {
         Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.placement", s, &setup.wcs, &setup.stock, 0).ok(),
         _ => None,
     };
-    let (Ok(placed), Ok((_, top))) = (place(&setup.workholding, &setup.stock, boxed), stock_bounds(&setup.stock, boxed)) else { return setup };
-    let part = part_bounds("cam.setup.placement", s, &setup.wcs, &setup.part_bodies).ok().map(|(_, max)| max[2]);
+    let (Ok(placed), Ok(stock)) = (place(&setup.workholding, &setup.stock, boxed), stock_bounds(&setup.stock, boxed)) else { return setup };
+    let part = part_bounds("cam.setup.placement", s, &setup.wcs, &setup.part_bodies).ok();
     let held = holding_of(&setup.workholding, &setup.stock, boxed, &placed);
-    setup.findings.extend(held.height_findings(&setup.workholding, top[2], part));
+    setup.findings.extend(held.height_findings(&setup.workholding, &stock, part.as_ref()));
     setup
 }
 

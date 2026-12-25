@@ -724,6 +724,7 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::PieceFaceGone { fixture, .. }
         | SetupFinding::JawsAboveStock { fixture, .. }
         | SetupFinding::JawsAbovePart { fixture, .. }
+        | SetupFinding::JawsAbovePartBottom { fixture, .. }
         | SetupFinding::StockAboveBed { fixture, .. }
         | SetupFinding::OffsetDiffersFromFixture { fixture, .. }
         | SetupFinding::SoftJaws { fixture, .. } => call(fixture),
@@ -849,6 +850,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::JawsAbovePart { fixture, by } => {
             ("jaws_above_part", format!("{fixture}: its jaws stand {} above the top of the finished part", length(*by, units, true)))
         }
+        SetupFinding::JawsAbovePartBottom { fixture, by } => (
+            "jaws_above_part_bottom",
+            format!("{fixture}: its jaws stand {} above the bottom of the finished part, where its sides get cut", length(*by, units, true)),
+        ),
         SetupFinding::StockAboveBed { fixture, by } => (
             "stock_above_bed",
             format!("{fixture}: the stock sits {} above the vise bed: put parallels that high under it", length(*by, units, true)),

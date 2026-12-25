@@ -782,6 +782,9 @@ pub enum SetupFinding {
     JawsAboveStock { fixture: String, by: f64 },
     /// The jaw tops of `fixture` stand `by` mm above the finished part's top, under the stock's.
     JawsAbovePart { fixture: String, by: f64 },
+    /// The jaw tops of `fixture` stand `by` mm above the finished part's bottom, though there is bar
+    /// under the part to hold it by and its sides are still to be cut there.
+    JawsAbovePartBottom { fixture: String, by: f64 },
     /// The stock sits `by` mm above the bed of `fixture` with no parallels given to carry it.
     StockAboveBed { fixture: String, by: f64 },
     /// The setup's template sets its zero on fixtures' named places, and it could not (`why`: a
@@ -888,6 +891,7 @@ impl SetupFinding {
             | SetupFinding::JointOffStation { .. }
             | SetupFinding::JawsAboveStock { .. }
             | SetupFinding::JawsAbovePart { .. }
+            | SetupFinding::JawsAbovePartBottom { .. }
             | SetupFinding::OffsetDiffersFromFixture { .. }
             | SetupFinding::ZeroNotFromTemplate { .. }
             | SetupFinding::PartPastStock { .. }
