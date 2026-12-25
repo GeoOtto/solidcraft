@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use model::{Compensation, Coolant, Operation, OperationKind, Setup, Stock, Tool, Wcs, WorkOffset};
+use model::{Compensation, Coolant, Operation, OperationKind, ProbeUpdate, Setup, Stock, Tool, Wcs, WorkOffset};
 use solidcraft_doc::manufacture::{self as mfg, Manufacture, model};
 
 use super::CommandSpec;
+use super::manufacture_true_shape as true_shape;
 use crate::params::bad;
 use crate::schema::manufacture::*;
 use crate::schema::{TypedContract, output_schema_for};
@@ -36,12 +37,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .icon("cam_setup")
         .contract(&SETUP_CREATE)
         .output(output_schema_for::<SetupId>)
-        .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design} | {at: picks, picks: [CAM-model zero pick, at most 8: faces, edges, axes and corners on the part, stock or a fixture that pin one point; kept on the setup]}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use] → setup: id"),
+        .params("name?; op_number?: the shop's OP number; machine?: a program or shop machine id (left out: the last setup's, else the program's first, else the shop's first; \"\" none); wcs?: {origin?, origin_at?: {at: stock|model, x, y, z: min|mid|max} | {at: point, geometry: <body>::<vertex or round edge>, near?: [x,y,z]} | {at: design} | {at: picks, picks: [CAM-model zero pick, at most 8: faces, edges, axes and corners on the part, stock or a fixture that pin one point; kept on the setup]}, x_axis?, z_axis?, offset?} (design origin and G54 by default; origin_at keeps the stock in place); part_bodies?: [name] (visible bodies by default); fixture_bodies?: [name]; stock?: CAM-model stock (box, cylinder, tube, body, from_setup); stock_around?: {shape?: box|cylinder|tube, side, top, bottom, inner_diameter?, round_to?} mm (a box around the part bodies by default); stock_fixed?: {shape?, size?: [x,y,z], diameter?, length?, inner_diameter?, top} mm, centred on the part bodies; workholding?: [CAM-model fixture use, each with offset?: its work offset; the setup runs in the holding one's] → setup: id, offset_changed?: text (said when the work offset followed the fixture holding the stock)"),
     CommandSpec::new("cam.setup.update", "Edit Setup", crate::checked!("cam.setup.update", setup_update))
         .icon("cam_setup")
         .contract(&SETUP_UPDATE)
         .output(output_schema_for::<SetupUpdated>)
-        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds); feeds_folder_away?; feeds_folder_as_read? → setup: id, feeds_filled?: [operation id], followed?: [{setup, by mm, why?}] (later setups whose zero was taken from this one's and moved with it)"),
+        .params("setup: id; name?; op_number? (0 clears); machine? (\"\" clears); wcs?; part_bodies?; fixture_bodies?; stock?; stock_around?; stock_fixed? (one of the three); workholding? ([] clears; the work offset follows a change of the fixture holding the stock); feeds_folder? (a changed material or machine fills afresh its operations' filled speeds and feeds); feeds_folder_away?; feeds_folder_as_read? → setup: id, offset_changed?: text, feeds_filled?: [operation id], followed?: [{setup, by mm, why?}] (later setups whose zero was taken from this one's and moved with it)"),
     CommandSpec::new("cam.setup.refit_stock", "Update Stock", crate::checked!("cam.setup.refit_stock", setup_refit_stock))
         .icon("cam_stock")
         .contract(&SETUP_REFIT)
@@ -118,6 +119,15 @@ pub(super) fn body_names(s: &Session) -> Result<Vec<String>> {
     Ok(s.world_state()?.bodies.iter().map(|b| b.name.clone()).collect())
 }
 
+/// A library fixture's body shown in the design is workholding, never the part.
+fn not_fixture_bodies(cmd: &str, s: &Session, part: &[String]) -> Result<()> {
+    let shown = super::manufacture_fixture_design::fixture_body_names(s);
+    match part.iter().find(|b| shown.contains(*b)) {
+        Some(b) => Err(bad(cmd, format!("`{b}` is a fixture's body, so it can't be the part"))),
+        None => Ok(()),
+    }
+}
+
 fn check_bodies(cmd: &str, field: &str, names: &[String], known: &[String]) -> Result<()> {
     if names.len() > 10_000 {
         return Err(bad(cmd, format!("`{field}` names too many bodies")));
@@ -183,7 +193,11 @@ pub(super) fn part_bounds(cmd: &str, s: &Session, wcs: &Wcs, bodies: &[String]) 
     if bodies.is_empty() {
         return Err(bad(cmd, "there are no part bodies to size the stock on: give `part_bodies` or `stock`"));
     }
-    let st = s.world_state()?;
+    part_bounds_in(cmd, &*s.world_state()?, wcs, bodies)
+}
+
+/// [`part_bounds`] of the bodies as `st` has them.
+pub(super) fn part_bounds_in(cmd: &str, st: &solidcraft_doc::ModelState, wcs: &Wcs, bodies: &[String]) -> Result<([f64; 3], [f64; 3])> {
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
     for name in bodies {
@@ -260,7 +274,7 @@ pub(crate) fn stock_box(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, depth:
         Stock::Box { min, max, .. } => Ok((*min, *max)),
         Stock::Cylinder { center, radius, z_min, z_max } => Ok(round(center, *radius, *z_min, *z_max)),
         Stock::Tube { center, outer_radius, z_min, z_max, .. } => Ok(round(center, *outer_radius, *z_min, *z_max)),
-        Stock::Body { body } => part_bounds(cmd, s, wcs, std::slice::from_ref(body)),
+        stock @ Stock::Body { .. } => part_bounds(cmd, s, wcs, &stock.bodies()),
         // Saw cuts only take stock away, so the earlier setup's box still holds what is left.
         Stock::FromSetup { setup, .. } => {
             if depth >= mfg::MAX_SETUPS {
@@ -308,7 +322,7 @@ fn geometry_point(cmd: &str, s: &Session, wcs: &Wcs, geometry: &str, near: Optio
         }
     } else if let Some(i) = solidcraft_doc::naming::face_names(b).iter().position(|n| n == name) {
         // A flat face square to the tool axis puts zero on its height and leaves X and Y.
-        match solidcraft_kernel::face_surface(&b.body, i) {
+        match true_shape::direction_surface(&b.body, i).map_err(|e| bad(cmd, format!("{field}: face {name:?}: {e}")))? {
             Some(solidcraft_kernel::FaceSurface::Plane { normal, point })
                 if dot([normal.vec().x, normal.vec().y, normal.vec().z], wcs.z_axis).abs() > 1.0 - 1e-9 =>
             {
@@ -602,7 +616,12 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
     let stock: Stock = serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`stock`: {e}")))?;
     mfg::check_stock(&stock).map_err(|e| bad(cmd, e))?;
     match &stock {
-        Stock::Body { body } if !body_names(s)?.contains(body) => return Err(bad(cmd, format!("`stock.body`: no body named {body:?}"))),
+        Stock::Body { .. } => {
+            let known = body_names(s)?;
+            if let Some(gone) = stock.bodies().iter().find(|b| !known.contains(b)) {
+                return Err(bad(cmd, format!("`stock`: no body named {gone:?}")));
+            }
+        }
         Stock::FromSetup { setup, .. } if Some(setup.as_str()) == own_setup => return Err(bad(cmd, "a setup's stock can't come from itself")),
         Stock::FromSetup { setup, .. } if s.doc.manufacture.setup(setup).is_none() => {
             return Err(bad(cmd, format!("`stock.setup`: no setup {setup:?}")));
@@ -641,19 +660,38 @@ pub(super) fn setup_create(s: &mut Session, p: &Value) -> Result<Value> {
     if s.doc.manufacture.setups.len() >= mfg::MAX_SETUPS {
         return Err(bad(CMD, "too many setups"));
     }
-    let mut setup = made_setup(CMD, s, r)?;
+    let (mut setup, was) = made_setup(CMD, s, r)?;
     if let Some(m) = setup.machine.clone() {
         super::manufacture_machines::ensure(CMD, s, &m)?;
     }
     let id = new_id(s, "setup")?;
     setup.id = id.clone();
+    let said = offset_changed(&setup, was);
     manufacture(s).setups.push(setup);
-    Ok(json!({ "setup": id }))
+    Ok(setup_reply(id, said))
 }
 
-/// The setup `cam.setup.create` would add, its id left empty: read-only, so the setup form can
-/// draw it before it is made.
-fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
+/// The reply of `cam.setup.create` and `cam.setup.update`: the setup's id, and what changed its
+/// work offset when the call did.
+fn setup_reply(id: String, offset_changed: Option<String>) -> Value {
+    match offset_changed {
+        Some(said) => json!({ "setup": id, "offset_changed": said }),
+        None => json!({ "setup": id }),
+    }
+}
+
+/// The words for a work offset changed from `was` to follow the fixture holding the stock
+/// ([`Setup::follow_holding_offset`]): never changed without a word (Verify Vera).
+fn offset_changed(setup: &Setup, was: Option<WorkOffset>) -> Option<String> {
+    let was = was?;
+    let code = |o: WorkOffset| solidcraft_cam_sheet::work_offset_code(o).unwrap_or_else(|| "an offset that does not exist".into());
+    let holder = model::holding_use(&setup.workholding).map_or("", |u| u.use_id());
+    Some(format!("work offset changed from {} to {}: {holder} holds the stock", code(was), code(setup.wcs.offset)))
+}
+
+/// The setup `cam.setup.create` would add, its id left empty, and the work offset the fixture
+/// holding the stock replaced (to say so): read-only, so the setup form can draw it first.
+fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Option<WorkOffset>)> {
     let n = s.doc.manufacture.setups.len() + 1;
     let name = match (&r.name, r.op_number) {
         (Some(name), _) => check_name(cmd, name)?,
@@ -677,9 +715,14 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
     let part_bodies = match r.part_bodies {
         Some(b) => {
             check_bodies(cmd, "part_bodies", &b, &known)?;
+            not_fixture_bodies(cmd, s, &b)?;
             b
         }
-        None => known.iter().filter(|b| s.body_visible(b) && !fixture_bodies.contains(b)).cloned().collect(),
+        None => {
+            // A library fixture shown in the design is never the part.
+            let shown = super::manufacture_fixture_design::fixture_body_names(s);
+            known.iter().filter(|b| s.body_visible(b) && !fixture_bodies.contains(b) && !shown.contains(*b)).cloned().collect()
+        }
     };
     let (mut stock, stock_rule) = match stock_from(cmd, s, (&wcs, &part_bodies, None), r.stock.as_ref(), r.stock_around, r.stock_fixed)? {
         Some(made) => made,
@@ -701,9 +744,12 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
         zero_from: None,
         made_by: None,
         offset_place: offset_place(cmd, r.offset_place.as_ref())?.flatten(),
+        run_on: Vec::new(),
+        run_order: Default::default(),
         stock,
         stock_rule,
         fixture_bodies,
+        fixture_links: vec![],
         workholding,
         findings: Vec::new(),
         part_bodies,
@@ -714,8 +760,10 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<Setup> {
     };
     mfg::check_setup_material(&setup).map_err(|e| bad(cmd, e))?;
     let mut setup = setup;
+    // A new setup runs in the work offset of the vise holding its stock, when it has one.
+    let was = setup.follow_holding_offset();
     place_zero_picks(cmd, s, r.wcs.as_ref(), &mut setup, None)?;
-    Ok(setup)
+    Ok((setup, was))
 }
 
 /// The setup the form's `cam.setup.create` (no `setup` id in `p`) or `cam.setup.update` call
@@ -727,7 +775,7 @@ pub(crate) fn setup_preview(s: &Session, p: &Value) -> Result<Setup> {
         Ok(updated_setup(CMD, s, r)?.1)
     } else {
         const CMD: &str = "cam.setup.create";
-        made_setup(CMD, s, crate::schema::read(CMD, p)?)
+        Ok(made_setup(CMD, s, crate::schema::read(CMD, p)?)?.0)
     }
 }
 
@@ -740,9 +788,10 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SetupUpdateParams = crate::schema::read(CMD, p)?;
     let feeds_folder = r.feeds_folder.clone();
     let look = super::manufacture_feeds::Look::of(r.feeds_folder_away, r.feeds_folder_as_read);
-    let (i, mut setup) = updated_setup(CMD, s, r)?;
+    let (i, mut setup, was) = updated_setup(CMD, s, r)?;
+    let said = offset_changed(&setup, was);
     // Saving a setup whose zero followed another's takes that note off (Verify Vera on #630).
-    setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. }));
+    setup.findings.retain(|f| !matches!(f, model::SetupFinding::ZeroFollowed { .. } | model::SetupFinding::StockCaughtUp { .. }));
     if setup == s.doc.manufacture.setups[i] {
         return Err(bad(CMD, "nothing to change: give at least one field that differs"));
     }
@@ -760,7 +809,7 @@ fn setup_update(s: &mut Session, p: &Value) -> Result<Value> {
     let moved = setup.wcs.origin != s.doc.manufacture.setups[i].wcs.origin;
     manufacture(s).setups[i] = setup;
     let followed = if moved { follow_zero(CMD, s, i)? } else { Vec::new() };
-    serde_json::to_value(SetupUpdated { setup: id, feeds_filled, feeds_kept, followed }).map_err(|e| bad(CMD, e.to_string()))
+    serde_json::to_value(SetupUpdated { setup: id, offset_changed: said, feeds_filled, feeds_kept, followed }).map_err(|e| bad(CMD, e.to_string()))
 }
 
 /// The later setups whose zero was taken from setup `from`'s (or from one that followed it), solved
@@ -807,7 +856,7 @@ fn follow_zero(cmd: &str, s: &mut Session, from: usize) -> Result<Vec<FollowedZe
 
 /// The setup `cam.setup.update` would leave, and where it is: read-only, so the setup form can
 /// draw it before it is saved.
-fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize, Setup)> {
+fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize, Setup, Option<WorkOffset>)> {
     let i = setup_index(cmd, s, &r.setup)?;
     let mut setup = s.doc.manufacture.setups[i].clone();
     let before = setup.clone();
@@ -845,6 +894,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     let known = body_names(s)?;
     if let Some(b) = r.part_bodies {
         check_bodies(cmd, "part_bodies", &b, &known)?;
+        not_fixture_bodies(cmd, s, &b)?;
         setup.part_bodies = b;
     }
     if let Some(b) = r.fixture_bodies {
@@ -861,8 +911,18 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     // The operations stay where they were on the part: their heights follow a moved zero, and a
     // turn is refused while there are any.
     setup.follow_moved_zero(&before.wcs).map_err(|e| bad(cmd, e))?;
+    let mut was = None;
     match r.workholding {
-        Some(v) => setup.workholding = read_workholding(cmd, v, &setup.stock)?,
+        Some(v) => {
+            setup.workholding = read_workholding(cmd, v, &setup.stock)?;
+            // Another vise holding the stock, or the holding vise given another offset: the
+            // setup runs in that offset. Left alone otherwise, so a typed offset stays (and is
+            // said, not red, when it differs).
+            let holder = |w: &[model::FixtureUse]| model::holding_use(w).map(|u| (u.use_id().to_string(), u.offset));
+            if holder(&setup.workholding) != holder(&before.workholding) {
+                was = setup.follow_holding_offset();
+            }
+        }
         // A new stock is checked against the workholding the setup has.
         None => mfg::check_workholding(&setup.workholding, &setup.stock).map_err(|e| bad(cmd, e))?,
     }
@@ -875,7 +935,10 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
         setup.fixture_avoid = avoid;
     }
     setup.clear_settled_findings();
-    Ok((i, setup))
+    // The vises it also runs in, checked against the workholding as it now is (Verify Vera, #616):
+    // one turned or set up another way is left out of the runs and named, never refused.
+    mfg::refresh_run_findings(&mut setup);
+    Ok((i, setup, was))
 }
 
 /// The work offset place `p` asks for: `None` when left out, `Some(None)` to clear it, else a
@@ -901,24 +964,18 @@ fn setup_refit_stock(s: &mut Session, p: &Value) -> Result<Value> {
     let r: SetupRef = crate::schema::read(CMD, p)?;
     let i = setup_index(CMD, s, &r.setup)?;
     let setup = &s.doc.manufacture.setups[i];
-    let rule = setup.stock_rule.ok_or_else(|| bad(CMD, "this setup's stock has fixed sizes: there is nothing to size again"))?;
-    // A tube keeps its bore and a dovetail blank its tenon.
-    let (inner, tenon) = match setup.stock {
-        Stock::Tube { inner_radius, .. } => (Some(inner_radius), None),
-        Stock::Box { tenon, .. } => (None, tenon),
-        _ => (None, None),
-    };
-    let stock = rule
-        .stock_around(part_bounds(CMD, s, &setup.wcs, &setup.part_bodies)?, inner, tenon)
-        .map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
-    mfg::check_stock(&stock).map_err(|e| bad(CMD, format!("the part bodies make no stock: {e}")))?;
-    if stock == setup.stock {
+    let st = s.world_state()?;
+    let Some(fitted) = super::manufacture_stock_follow::refitted(CMD, &st, None, setup)? else {
         return Err(bad(CMD, "the stock already fits the part"));
+    };
+    let id = fitted.id.clone();
+    let mut fitted = vec![(i, fitted)];
+    let later = super::manufacture_stock_follow::later_setups(&st, &s.doc.manufacture.setups, &fitted);
+    fitted.extend(later);
+    let m = manufacture(s);
+    for (i, setup) in fitted {
+        m.setups[i] = setup;
     }
-    // The setup's fixtures must still hold the new stock.
-    mfg::check_workholding(&setup.workholding, &stock).map_err(|e| bad(CMD, e))?;
-    let id = setup.id.clone();
-    manufacture(s).setups[i].stock = stock;
     Ok(json!({ "setup": id }))
 }
 
@@ -996,7 +1053,8 @@ pub(crate) fn strategy_name(kind: &OperationKind) -> &'static str {
         S::Contour3d { .. } => "Contour",
         S::SteepShallow3d { .. } => "Steep and Shallow",
         S::Engrave(_) => "Engrave",
-        S::Probe(_) => "Probe",
+        S::Probe(p) if p.update == ProbeUpdate::WorkOffset => "Probe",
+        S::Probe(_) => "Probe Geometry",
         S::Scribe { .. } => "Scribe",
         S::DovetailFlanks { .. } => "Dovetail Flanks",
         S::Locked(_) => "Imported",
@@ -1024,7 +1082,7 @@ fn operation_create(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The one-click operation types: each is `cam.operation.create` with its strategy filled in, so
 /// the ribbon has a button (and a keyboard shortcut) per type. `(command, strategy tag, label)`.
-pub const OPERATION_TYPES: [(&str, &str, &str); 7] = [
+pub const OPERATION_TYPES: [(&str, &str, &str); 8] = [
     ("cam.operation.face", "face", "Face"),
     ("cam.operation.contour", "contour2d", "2D Contour"),
     ("cam.operation.pocket", "pocket2d", "2D Pocket"),
@@ -1032,6 +1090,8 @@ pub const OPERATION_TYPES: [(&str, &str, &str); 7] = [
     ("cam.operation.chamfer", "chamfer2d", "2D Chamfer"),
     ("cam.operation.drill", "drill", "Drill"),
     ("cam.operation.engrave", "engrave", "Engrave"),
+    // A stop, dwell, note, typed lines or tool break check: no tool (plan "Manual NC finish").
+    ("cam.operation.manual_nc", "manual_nc", "Manual NC"),
 ];
 
 /// `cam.operation.<type>`: `kind` names this type's strategy (its `strategy` tag may be left
@@ -1083,6 +1143,7 @@ typed_operations! {
     "cam.operation.chamfer", "2D Chamfer", "cam_chamfer", operation_chamfer;
     "cam.operation.drill", "Drill", "cam_drill", operation_drill;
     "cam.operation.engrave", "Engrave", "cam_engrave", operation_engrave;
+    "cam.operation.manual_nc", "Manual NC", "cam_manual_nc", operation_manual_nc;
 }
 
 fn create_operation(cmd: &'static str, s: &mut Session, p: &Value) -> Result<Value> {
@@ -1180,7 +1241,10 @@ fn operation_update(s: &mut Session, p: &Value) -> Result<Value> {
         op.name = check_name(CMD, name)?;
     }
     if let Some(t) = &r.tool {
-        s.doc.manufacture.tool(t).ok_or_else(|| bad(CMD, format!("no tool {t:?} in the program")))?;
+        let new = s.doc.manufacture.tool(t).ok_or_else(|| bad(CMD, format!("no tool {t:?} in the program")))?;
+        if let Some(old) = s.doc.manufacture.tool(&op.tool) {
+            op.kind.tool_diameter_changed(old.diameter, new.diameter);
+        }
         op.tool = t.clone();
     }
     if let Some(v) = &r.kind {
@@ -1428,12 +1492,23 @@ fn add_tools(cmd: &str, s: &mut Session, values: Vec<Value>) -> Result<Value> {
     let added = tools.len() - replaced;
     let m = manufacture(s);
     for t in tools {
-        match m.tools.iter_mut().find(|x| x.id == t.id) {
-            Some(slot) => *slot = t,
-            None => m.tools.push(t),
+        if let Some(t) = replace_tool(m, t) {
+            m.tools.push(t);
         }
     }
     Ok(json!({ "added": added, "replaced": replaced }))
+}
+
+/// Puts `t` in place of the job's tool with its id, and what its operations hold as lengths
+/// worked out from the tool's diameter follows it. Handed back when the job has no such tool.
+pub(super) fn replace_tool(m: &mut Manufacture, t: Tool) -> Option<Tool> {
+    let Some(slot) = m.tools.iter_mut().find(|x| x.id == t.id) else { return Some(t) };
+    let (id, new) = (t.id.clone(), t.diameter);
+    let old = std::mem::replace(slot, t).diameter;
+    for op in m.setups.iter_mut().flat_map(|su| &mut su.operations).filter(|o| o.tool == id) {
+        op.kind.tool_diameter_changed(old, new);
+    }
+    None
 }
 
 fn tool_remove(s: &mut Session, p: &Value) -> Result<Value> {

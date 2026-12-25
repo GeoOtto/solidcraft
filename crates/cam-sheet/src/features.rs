@@ -121,9 +121,14 @@ pub struct Feature {
     /// The balloon number.
     pub number: u32,
     pub kind: FeatureKind,
-    /// How many places it applies to (4 for "4X").
-    #[serde(default = "one")]
+    /// How many places it applies to (4 for "4X"). 0 when the print says TYP with no number and
+    /// nobody has said how many: left out of the file then, never written as 1.
+    #[serde(default = "one", skip_serializing_if = "is_zero")]
     pub count: u32,
+    /// Each place of a callout that covers several, when the model has exactly `count` of them.
+    /// Added within version 1: ProShop keeps one reading a dim, so each is a row of its own there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places_list: Vec<FeaturePlace>,
     /// The callout as printed, verbatim.
     pub nominal_text: String,
     /// The tolerance as printed, verbatim, when it has its own.
@@ -189,6 +194,24 @@ pub struct Feature {
     /// The callout cropped from the print: a plain file name beside this file.
     #[serde(default)]
     pub picture: Option<String>,
+}
+
+/// One place of a [`Feature`] that covers several.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FeaturePlace {
+    /// Its sub-number, from 1.
+    pub sub: u32,
+    /// The balloon number and the sub-number: `24.1`.
+    pub label: String,
+    /// A point on it in the model's coordinates, in the print's units.
+    pub at: [f64; 3],
+    /// What the model measures there, in the print's units.
+    #[serde(default)]
+    pub model_value: Option<f64>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn one() -> u32 {
@@ -284,6 +307,10 @@ pub fn checked(mut list: FeatureList) -> FeatureList {
                 *v = None;
                 warnings.push(format!("{n}: the {name} is not a number, so it was left out"));
             }
+        }
+        if f.places_list.iter().any(|p| p.at.iter().chain(&p.model_value).any(|x| !x.is_finite())) {
+            f.places_list.clear();
+            warnings.push(format!("{n}: a place or its value is not a number, so its places were left out"));
         }
         if f.kind != FeatureKind::Chamfer && (f.angle.is_some() || f.angle_upper.is_some() || f.angle_lower.is_some()) {
             warnings.push(format!("{n}: an angle on a row that is not a chamfer, so it was left out"));

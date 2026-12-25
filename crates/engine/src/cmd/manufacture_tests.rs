@@ -137,6 +137,34 @@ fn a_manual_nc_entry_is_edited_without_a_tool() {
     assert_eq!(s.doc.manufacture, before);
 }
 
+/// A facing's own ends keep their shares of the tool, not their lengths, whichever way its tool
+/// changes (Verify Vera): another tool on the operation, or the job's tool edited.
+#[test]
+fn a_facings_own_ends_follow_its_tools_diameter() {
+    let mut s = session_with_part();
+    let mut big = end_mill("em50", 2);
+    (big["diameter"], big["shaft_diameter"]) = (json!(50.0), json!(50.0));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("em10", 1), big]}));
+    let setup = run(&mut s, "cam.setup.create", json!({}))["setup"].as_str().unwrap().to_string();
+    // Its middle 7 mm past the stock with the 10 mm tool, on an arc of a fifth of it.
+    let mut kind = face();
+    kind["ends"] = json!({"extension": 7.0, "arc_radius": 2.0});
+    let op = run(&mut s, "cam.operation.create", json!({"setup": setup, "tool": "em10", "kind": kind}))["operation"].as_str().unwrap().to_string();
+    let ends = |s: &mut Session| {
+        let ends = program(s)["setups"][0]["operations"][0]["kind"]["ends"].clone();
+        (ends["extension"].as_f64().unwrap(), ends["arc_radius"].as_f64().unwrap())
+    };
+    run(&mut s, "cam.operation.update", json!({"operation": op, "tool": "em50"}));
+    assert_eq!(ends(&mut s), (35.0, 10.0));
+    let mut small = end_mill("em50", 2);
+    (small["diameter"], small["shaft_diameter"]) = (json!(20.0), json!(20.0));
+    run(&mut s, "cam.tools.add", json!({"tools": [small]}));
+    assert_eq!(ends(&mut s), (14.0, 4.0));
+    // Typed beside the new tool, they are what was typed.
+    run(&mut s, "cam.operation.update", json!({"operation": op, "tool": "em10", "kind": kind}));
+    assert_eq!(ends(&mut s), (7.0, 2.0));
+}
+
 #[test]
 fn operations_take_speeds_from_the_tools_preset_and_keep_their_order() {
     let mut s = session_with_part();
@@ -485,13 +513,45 @@ fn fixed_stock_is_centred_on_the_part_with_its_top_above() {
     assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err());
 }
 
+/// George (2026-12-22): the stock can be any bodies or components picked, not one body.
+#[test]
+fn a_stock_of_several_bodies_is_all_of_them() {
+    let mut s = session_with_part();
+    let boxed = |s: &mut Session, name: &str, size: [f64; 3], at: [f64; 3]| {
+        run(s, "solid.box", json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "body_name": name}));
+    };
+    boxed(&mut s, "Blank", [60.0, 50.0, 30.0], [0.0; 3]);
+    boxed(&mut s, "Tab", [10.0, 10.0, 30.0], [70.0, 0.0, 0.0]);
+    let stock = json!({"kind": "body", "body": "Blank", "also": ["Tab"]});
+    run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": stock}));
+    assert_eq!(stock_of(&mut s, 0), stock);
+    let setup = s.doc.manufacture.setups[0].clone();
+    let (min, max) = crate::cmd::manufacture::stock_box("test", &s, &setup.wcs, &setup.stock, 0).unwrap();
+    assert!(close([max[0] - min[0], max[1] - min[1], max[2] - min[2]], [80.0, 50.0, 30.0]), "{min:?} {max:?}");
+    let st = s.world_state().unwrap();
+    let solid = |stock: &solidcraft_doc::manufacture::model::Stock| crate::cmd::manufacture_stock_check::stock_solid(&st, stock);
+    let both = solid(&setup.stock).unwrap().unwrap();
+    assert_eq!((both.name.as_str(), &both.note), ("Blank\nTab", &None));
+    let (lo, hi) = solidcraft_cam_sim::Obstacle::bounds(&*both.solid);
+    assert!((hi.x - lo.x - 80.0).abs() < 1e-6, "{lo:?} {hi:?}");
+    // One gone from the design is named.
+    let mut gone = setup.stock;
+    if let solidcraft_doc::manufacture::model::Stock::Body { also, .. } = &mut gone {
+        also.push("Nope".into());
+    }
+    assert!(solid(&gone).is_err_and(|e| e.contains("Nope")));
+    for bad in [json!(["Nope"]), json!(["Blank"]), json!([""])] {
+        assert!(s.execute("cam.setup.create", &json!({"stock": {"kind": "body", "body": "Blank", "also": bad}})).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn stock_from_a_solid_and_updating_a_relative_stock() {
     let mut s = session_with_part();
     run(&mut s, "solid.box", json!({"length": 60, "width": 50, "height": 30, "body_name": "Blank"}));
     run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock": {"kind": "body", "body": "Blank"}}));
     assert_eq!(stock_of(&mut s, 0), json!({"kind": "body", "body": "Blank"}));
-    // A relative box follows the part only on "update stock".
+    // Other part bodies given with no stock leave a relative box as it is until "update stock".
     let id = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"], "stock_around": {"side": 1.0}}))["setup"].clone();
     assert!(s.execute("cam.setup.refit_stock", &json!({"setup": id})).is_err(), "nothing changed, so nothing to update");
     run(&mut s, "cam.setup.update", json!({"setup": id, "part_bodies": ["Part", "Blank"]}));

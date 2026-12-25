@@ -5,7 +5,7 @@ use solidcraft_doc::manufacture::model::FixtureUse;
 
 use super::*;
 use crate::cmd::manufacture_fixture_solids::tests::{plain, vise};
-use crate::cmd::manufacture_toolpath::{KEYS_WORKED_OUT, current_toolpath, out_of_date_toolpaths, shown_toolpaths};
+use crate::cmd::manufacture_toolpath::{KEYS_WORKED_OUT, current_toolpath, held_for_view, out_of_date_toolpaths, shown_toolpaths};
 
 /// A design with a setup holding a vise from a folder whose model file holds "one".
 fn held_in_a_vise(name: &str) -> (Session, std::path::PathBuf) {
@@ -15,7 +15,7 @@ fn held_in_a_vise(name: &str) -> (Session, std::path::PathBuf) {
     let mut s = Session::default();
     s.execute("solid.box", &json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
     s.execute("cam.setup.create", &json!({})).unwrap();
-    let held = FixtureUse { id: String::new(), def: vise("0"), config: plain(), at: None };
+    let held = FixtureUse { id: String::new(), def: vise("0"), config: plain(), at: None, offset: None };
     Arc::make_mut(&mut s.doc_mut().manufacture).setups[0].workholding = vec![held];
     s.cam_fixture_folder = Some(dir.to_string_lossy().into_owned());
     (s, dir)
@@ -103,6 +103,24 @@ fn what_only_draws_never_reads_them_while_a_window_reads_them_beside() {
     assert_eq!(reads(&dir), 4, "only the ones beside");
     // A copy of the session works off the window's thread: it reads them itself.
     assert!(!s.scratch().cam_fixture_files_beside);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A Bore form's count of passes looks at the drills before it from the window's thread: it never
+/// waits for the drive the vise files are on (Gus, 2026-12-24).
+#[test]
+fn a_form_looking_at_an_earlier_toolpath_never_reads_the_files() {
+    let (mut s, dir) = held_in_a_vise("form");
+    let op = faces(&mut s, 1).remove(0);
+    s.execute("cam.operation.generate", &json!({"operation": op})).unwrap();
+    s.cam_fixture_files_beside = true;
+    std::fs::write(dir.join("vise.step"), b"two").unwrap();
+    edit(&mut s, "Other");
+    let (st, before) = (s.world_state().unwrap(), reads(&dir));
+    assert!(held_for_view(&s, &st, &op).is_some(), "by the files held until they are read again");
+    assert_eq!(reads(&dir), before);
+    take_read(&s, read_beside(&s));
+    assert!(held_for_view(&s, &st, &op).is_none(), "made round the vise as it was");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -207,9 +225,30 @@ fn a_file_that_cannot_be_read_has_a_stamp_of_its_own() {
     let dir = std::env::temp_dir().join(format!("solidcraft-fixture-files-stamp-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("folder.step")).unwrap();
     std::fs::write(dir.join("vise.step"), b"one").unwrap();
-    let read = Stamps::read(&dir, ["vise.step", "gone.step", "folder.step"]);
+    let model = |path: &str, holds: &[u8]| ModelRef { path: path.into(), sha256: sha256_hex(holds) };
+    let models = [model("vise.step", b"one"), model("gone.step", b"none"), model("folder.step", b"none")];
+    let read = Stamps::read(&dir, &models);
     assert_eq!(read.model("gone.step"), MISSING);
     assert_eq!(read.model("folder.step"), UNREADABLE, "a folder is there and can't be read as a file");
     assert!(![MISSING, UNREADABLE].contains(&read.model("vise.step")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A model moved in the library is known by the file a search found (what the checks then keep
+/// clear of), so a toolpath made while it was missing is out of date.
+#[test]
+fn a_model_moved_in_the_library_is_known_by_where_it_was_found() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-fixture-files-moved-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("moved")).unwrap();
+    std::fs::write(dir.join("moved/vise.step"), b"the moved vise").unwrap();
+    let model = ModelRef { path: "vise.step".into(), sha256: sha256_hex(b"the moved vise") };
+    let read = || Stamps::read(&dir, std::slice::from_ref(&model)).model("vise.step").to_string();
+    // With no library to read (the folder is away) nothing is looked for.
+    assert_eq!(read(), MISSING);
+    assert!(!super::super::manufacture_fixture_design::seeking(&dir, &model));
+    std::fs::write(dir.join(solidcraft_cam_fixture::LIBRARY_FILE), b"{}").unwrap();
+    assert_eq!(read(), MISSING, "the search is running");
+    super::super::manufacture_fixture_design::wait_for_searches();
+    assert!(read().contains("moved"), "{}", read());
     let _ = std::fs::remove_dir_all(dir);
 }

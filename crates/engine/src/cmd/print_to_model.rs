@@ -15,7 +15,10 @@ use solidcraft_doc::notes::{MAX_NOTE_CHARS, Note};
 use solidcraft_kernel::api::record::Vec3;
 
 use super::CommandSpec;
+use super::print_accept::{makes_dimension, only_a_note};
 use super::print_features::{Cand, Listed, Matched, feature_list};
+use super::print_match::MAX_NAMED_FACES;
+use super::print_places::{places_of, settle};
 use crate::params::bad;
 use crate::schema::print_features::{PrintFeaturesParams, PrintLeftOff, PrintNote, PrintToModel};
 use crate::schema::{TypedContract, output_schema_for};
@@ -39,11 +42,13 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Print Callouts to
          STEP until a row is accepted. One undo step.",
     )];
 
+/// What the note of a size not found on the model says before [`NOT_OKD`].
+pub(super) const NOT_FOUND_WORDS: &str = "  not found on the model";
 /// What every note says until a person accepts its row.
 pub(crate) const NOT_OKD: &str = "(not OK'd)";
 
 fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
-    let Listed { list, sizes, units_from, ordinates } = feature_list(s, p, CMD)?;
+    let Listed { list, sizes, signs, units_from, ordinates } = feature_list(s, p, CMD)?;
     let key = PrintKey::of(&list);
 
     // The print's record: the same part, revision and file contents as one put on before. The
@@ -96,12 +101,12 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let inch = list.units == PrintUnits::Inches;
     let mut off = |feature: &Feature, size: Option<&Matched>, why: &str| {
         let words = match feature.kind {
-            FeatureKind::Note => "",
+            FeatureKind::Note | FeatureKind::Finish => "",
             FeatureKind::Gdt => "  GD&T: point it at its face",
-            _ => "  not found on the model",
+            _ => NOT_FOUND_WORDS,
         };
         let text = with_words(&note_text(feature, inch), words);
-        let size = size.filter(|m| !m.candidates.is_empty()).map(|m| print_size(feature, m));
+        let size = size.filter(|m| !m.candidates.is_empty()).map(|m| print_size(s, feature, m));
         beside.push((feature.number, text, feature.nominal_text.clone(), size, why.to_owned()));
     };
     for (feature, size) in list.features.iter().zip(&sizes) {
@@ -112,7 +117,8 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         let why = match (feature.kind, size) {
             (FeatureKind::Note, _) => Some("a note on the print, not a size"),
             (FeatureKind::Gdt, _) => Some("a GD&T frame: which face it controls is not read yet"),
-            (_, None) => Some("nothing on the model matched it"),
+            (FeatureKind::Finish, _) => Some("a surface finish, not a size"),
+            (_, None) => Some(not_found(feature.kind)),
             _ => None,
         };
         if let Some(why) = why {
@@ -121,7 +127,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let Some(matched) = size else { continue };
         let Some(best) = matched.candidates.first() else {
-            off(feature, Some(matched), "nothing on the model matched it");
+            off(feature, Some(matched), not_found(feature.kind));
             continue;
         };
         let at = match pointed_at(feature.number) {
@@ -130,7 +136,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         };
         match at {
             Some(at) => {
-                wanted.push((feature.number, at, note_text(feature, inch), tolerance_from(feature), print_size(feature, matched), text.to_owned()))
+                wanted.push((feature.number, at, note_text(feature, inch), tolerance_from(feature), print_size(s, feature, matched), text.to_owned()))
             }
             None => off(feature, Some(matched), "its face gave no point to put the note on"),
         }
@@ -245,6 +251,9 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     s.doc_mut().notes.retain(|n| !old_notes.contains(&n.id));
     let replaced = before - s.doc.notes.len();
     let mut notes = Vec::new();
+    let counted: Vec<PrintRow> = old_rows.iter().filter(|r| r.count_said.is_some() || !r.places.is_empty()).cloned().collect();
+    let by_hand: Vec<PrintRow> =
+        old_rows.iter().filter(|r| !(r.accepted || r.left_off) && r.size.as_ref().is_some_and(|z| z.by_hand)).cloned().collect();
     let mut rows: Vec<PrintRow> = old_rows.into_iter().filter(|r| r.accepted || r.left_off).collect();
     rows.extend(off_rows);
     for ((number, anchor, text, from, size, printed), id) in wanted.into_iter().zip(note_ids) {
@@ -270,8 +279,33 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         let own = row.listed_units.unwrap_or(before);
         row.listed_units = (own != list.units).then_some(own);
     }
+    // Which places a callout over several covers. The person's answer to a TYP with no number, and
+    // each place's sub-number, stay through another reading of the same callout.
+    for row in rows.iter_mut().filter(|r| !(r.accepted || r.left_off)) {
+        let Some(size) = sizes.get(row.number.wrapping_sub(1) as usize).and_then(Option::as_ref) else { continue };
+        let before = counted.iter().find(|r| r.number == row.number && r.text == row.text);
+        row.count_said = before.and_then(|r| r.count_said);
+        if let (Some(n), Some(z)) = (row.count_said, row.size.as_mut()) {
+            z.count = n;
+        }
+        let asks = row.asks_count();
+        let Some(z) = row.size.as_mut() else { continue };
+        if !asks && z.count < 2 {
+            continue;
+        }
+        for (kept, found) in z.candidates.iter_mut().zip(&size.candidates) {
+            // A list of faces cut short leaves places out.
+            if found.faces.len() > MAX_NAMED_FACES {
+                continue;
+            }
+            let faces: Vec<PrintFace> = found.faces.iter().filter_map(face_of).collect();
+            kept.places = places_of(s, &found.what, found.size, &faces, &found.at);
+        }
+        settle(row, before.map(|r| r.places.as_slice()).unwrap_or_default());
+    }
     // Where each new row sits on the print, and whether it was read off a scan.
     for row in rows.iter_mut().filter(|r| !(r.accepted || r.left_off)) {
+        row.diameter_sign = signs.get(row.number.wrapping_sub(1) as usize).copied();
         if let Some(f) = list.features.iter().find(|f| f.number == row.number) {
             row.scan = f.source == FeatureSource::Scan;
             row.page = f.print.as_ref().map(|p| p.page);
@@ -283,6 +317,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
     let sha256 = key.sha256.or_else(|| found.and_then(|i| s.doc.manufacture.prints[i].sha256.clone()));
     // The same print's views laid over the part stay where they are.
     let laid = found.map(|i| s.doc.manufacture.prints[i].laid.clone()).unwrap_or_default();
+    let print_lines = found.is_some_and(|i| s.doc.manufacture.prints[i].print_lines);
     let record = PrintRecord {
         part: key.part,
         revision: key.revision,
@@ -294,12 +329,24 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
         units: Some(list.units),
         units_from,
         ordinates,
+        print_lines,
         laid,
     };
     let prints = &mut super::manufacture::manufacture(s).prints;
+    let index = found.unwrap_or(prints.len());
     match found {
         Some(i) => prints[i] = record,
         None => prints.push(record),
+    }
+    // A size a person measured is measured again on the same faces, against the limits just read.
+    for old in &by_hand {
+        if let Err(why) = super::print_measure::again(s, index, old) {
+            warnings.push(format!("F{}: the size measured on it by hand was dropped, {why}: measure it again", old.number));
+        }
+    }
+    let read_now = |id: u64| s.doc.notes.iter().find(|n| n.id == id).map(|n| n.text.clone());
+    for note in &mut notes {
+        note.text = read_now(note.note).unwrap_or_else(|| std::mem::take(&mut note.text));
     }
     let reply = PrintToModel { plane, plane_name, notes, replaced, left_off, changed_print, warnings };
     serde_json::to_value(reply).map_err(|e| EngineError::Other(e.to_string()))
@@ -307,7 +354,7 @@ fn print_to_model(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// What a row keeps for accepting it later: its kind, the match's word, the print's value and
 /// limits in model mm (the print's own, else the title block's), its count and the sizes it could be.
-fn print_size(f: &Feature, m: &Matched) -> PrintSize {
+fn print_size(s: &Session, f: &Feature, m: &Matched) -> PrintSize {
     let kind = serde_json::to_value(f.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let (upper, lower) = match (m.value_mm, m.limits_mm) {
         (Some(v), Some([lo, hi])) => (Some(hi - v), Some(lo - v)),
@@ -321,10 +368,21 @@ fn print_size(f: &Feature, m: &Matched) -> PrintSize {
             size: c.size,
             faces: c.faces.iter().take(MAX_CANDIDATE_PARTS).filter_map(face_of).collect(),
             at: c.at.iter().take(MAX_CANDIDATE_PARTS).copied().collect(),
+            note_only: false,
+            places: Vec::new(),
         })
+        .map(|c| PrintCandidate { note_only: makes_dimension(&kind, &c.what) && only_a_note(s, &kind, &c), ..c })
         .collect();
-    PrintSize { kind, status: m.status.clone(), nominal: m.value_mm, upper, lower, count: f.count.max(1), candidates }
+    PrintSize { kind, status: m.status.clone(), nominal: m.value_mm, upper, lower, count: f.count.max(1), by_hand: false, candidates }
 }
+
+/// Why a size that was looked for is not on the model. A chamfer says so in its own words: builds
+/// before chamfers were looked for wrote the other ones, and that row has to be read again.
+fn not_found(kind: FeatureKind) -> &'static str {
+    if kind == FeatureKind::Chamfer { "no chamfer on the model matched it" } else { NOTHING_MATCHED }
+}
+
+pub(super) const NOTHING_MATCHED: &str = "nothing on the model matched it";
 
 fn face_of(v: &Value) -> Option<PrintFace> {
     Some(PrintFace {
@@ -353,7 +411,7 @@ impl PrintKey {
 
 /// Where a row's tolerance comes from: printed with it, else the title block's default for its
 /// decimal places as printed (the match picks that default by the places, never the model).
-fn tolerance_from(f: &Feature) -> Option<ToleranceFrom> {
+pub(super) fn tolerance_from(f: &Feature) -> Option<ToleranceFrom> {
     if f.upper.is_some() || f.lower.is_some() {
         Some(ToleranceFrom::Print)
     } else if f.default_applied {

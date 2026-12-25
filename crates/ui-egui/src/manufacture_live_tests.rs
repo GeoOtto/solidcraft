@@ -58,6 +58,8 @@ fn the_open_forms_toolpath_is_made_after_a_pause_and_drawn_without_saving() {
     let mut draft = saved.clone();
     draft.cutting_feed = 1500.0;
     let draft = (setup.clone(), draft);
+    // Its cut time says so while there is none, never blank: the line is there from the start.
+    assert_eq!(live.cut_time(None).time, tr!("ui.cam.cut_time_none"));
     // Within the pause nothing starts.
     tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), 0.0, false);
     tick(&h.app, &h.ctx, &mut live, Some(draft.clone()), PAUSE_S / 2.0, false);
@@ -67,6 +69,11 @@ fn the_open_forms_toolpath_is_made_after_a_pause_and_drawn_without_saving() {
     tick_until(&h, &mut live, &draft, &mut now, 0.0, |l| l.shown().is_some_and(|(_, current)| current));
     assert_eq!(live.shown().map(|(t, _)| t.operation.clone()), Some(saved.id.clone()));
     assert!(live.checks(&h.app.session.doc).is_none_or(|c| !c.bad));
+    // How long it cuts is there before Save (George, 2026-12-24).
+    let time = live.shown().map(|(t, _)| t.cut_time).unwrap();
+    assert!(time.total() > 0.5, "{time:?}");
+    let said = live.cut_time(None);
+    assert!(said.time == crate::manufacture_actions::cut_clock(time.total()) && !said.old, "{said:?}");
     // Nothing was saved: the design is as it was and the saved operation has no toolpath.
     assert_eq!(h.app.session.doc_revision(), revision);
     assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty());
@@ -76,6 +83,8 @@ fn the_open_forms_toolpath_is_made_after_a_pause_and_drawn_without_saving() {
     changed.1.cutting_feed = 1600.0;
     tick(&h.app, &h.ctx, &mut live, Some(changed.clone()), now, false);
     assert_eq!(live.shown().map(|(_, current)| current), Some(false));
+    let greyed = live.cut_time(None);
+    assert!(greyed.time == said.time && greyed.old, "the old values' time is greyed: {greyed:?}");
     now += PAUSE_S + 0.01;
     tick(&h.app, &h.ctx, &mut live, Some(changed.clone()), now, false);
     let started = live.job.as_ref().map(|j| j.work.stop_flag());
@@ -316,6 +325,102 @@ fn save_in_a_new_form_keeps_its_toolpath(choice: crate::manufacture_operation_fo
     let shown = solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session);
     assert!(shown.iter().any(|t| t.operation == new), "its toolpath is there at once");
     assert!(h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none()), "nothing made again");
+}
+
+/// Frames until `done`.
+fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
+    for _ in 0..3000 {
+        h.frame();
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("never: {what}");
+}
+
+/// A saved Face, given back, and the form of a new one open with its toolpath made and shown.
+fn open_form_at_rest(h: &mut Harness) -> Operation {
+    use crate::manufacture_operation_form::{OperationForm, StrategyChoice};
+    use crate::manufacture_window::Form;
+    let (setup, saved) = faced(h);
+    crate::manufacture_window::open(&mut h.app);
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut form = OperationForm::new(&h.app.session.doc, &program, &setup, StrategyChoice::Face);
+    // Typed heights: nothing in the form changes by itself.
+    (form.cutting_feed, form.retract, form.clearance) = ("1234".into(), "30".into(), "40".into());
+    let w = h.app.manufacture.as_mut().unwrap();
+    (w.live_on, w.form) = (true, Some(Form::Operation(Box::new(form))));
+    // Shown, and nothing else being made: work an edit stops ends on its own thread, in its own time.
+    let at_rest = |h: &Harness| {
+        let w = h.app.manufacture.as_ref().unwrap();
+        w.live.shown().is_some_and(|(_, current)| current) && w.generating.is_none()
+    };
+    wait_for(h, "the form's toolpath", &at_rest);
+    saved
+}
+
+/// The saved toolpaths wait while the open form's own is being made, then are made (Verify Vera,
+/// 2026-12-24): both at once are both slower.
+#[test]
+fn the_saved_toolpaths_wait_while_the_open_forms_is_being_made() {
+    use solidcraft_engine::cmd::manufacture_toolpath as mt;
+    let mut h = Harness::new();
+    let saved = open_form_at_rest(&mut h);
+    let made = |h: &Harness| mt::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == saved.id);
+    // An edit makes the saved one out of date, and both are due after the pause.
+    h.app.run("cam.operation.update", json!({"operation": saved.id, "cutting_feed": 900.0})).unwrap();
+    h.frame();
+    assert!(!made(&h));
+    let (tx, work) = Generating::pretend(&[mt::NEW_OPERATION], 0.3);
+    let w = h.app.manufacture.as_mut().unwrap();
+    w.live.job = Some(DraftJob { for_seen: w.live.seen.as_ref().unwrap().0.clone(), work });
+    h.frames_at_rest(4.0 * PAUSE_S, 0.05);
+    let w = h.app.manufacture.as_ref().unwrap();
+    assert!(w.live.generating() && w.generating.is_none(), "one at a time");
+    tx.send(mt::GenerateDone { answer: Ok(json!({})), stopped: Vec::new() }).unwrap();
+    wait_for(&mut h, "the saved toolpath", &made);
+}
+
+/// A form still being typed in: the saved toolpaths wait out its pause too (they would only be
+/// halfway when the form's own starts), and no longer than that, whatever becomes of the form's.
+#[test]
+fn the_saved_toolpaths_wait_for_a_form_being_typed_in_and_never_for_good() {
+    use crate::manufacture_window::Form;
+    use solidcraft_engine::cmd::manufacture_toolpath as mt;
+    let retype = |h: &mut Harness, feed: &str| {
+        let Some(Form::Operation(f)) = &mut h.app.manufacture.as_mut().unwrap().form else { panic!("no form") };
+        f.cutting_feed = feed.into();
+    };
+    for how in ["made", "stopped", "failed", "unread", "closed"] {
+        let mut h = Harness::new();
+        let saved = open_form_at_rest(&mut h);
+        let made = |h: &Harness| mt::shown_toolpaths(&h.app.session).iter().any(|t| t.operation == saved.id);
+        h.app.run("cam.operation.update", json!({"operation": saved.id, "cutting_feed": 900.0})).unwrap();
+        // Typed on well past the saved ones' own pause, never a whole pause between two keys.
+        for k in 0..6 {
+            retype(&mut h, &format!("{}", 1300 + k));
+            h.frames_at_rest(0.6 * PAUSE_S, 0.02);
+            let w = h.app.manufacture.as_ref().unwrap();
+            assert!(!w.live.generating() && w.generating.is_none() && !made(&h), "{how}: key {k}");
+        }
+        let w = h.app.manufacture.as_mut().unwrap();
+        match how {
+            "stopped" | "failed" => {
+                let seen = w.live.seen.as_ref().unwrap().0.clone();
+                w.live.failed = Some((seen, if how == "stopped" { tr!("ui.cam.draft_stopped").to_string() } else { "no".into() }));
+            }
+            "unread" => retype(&mut h, "fast"),
+            "closed" => w.form = None,
+            _ => {}
+        }
+        // Nobody touches the window: only the frames it asks for are drawn, and the wait still ends.
+        if how == "unread" {
+            h.frames_at_rest(4.0 * PAUSE_S, 0.02);
+            assert!(h.app.manufacture.as_ref().unwrap().generating.is_some() || made(&h), "started without a mouse move");
+        }
+        wait_for(&mut h, how, &made);
+    }
 }
 
 /// A new operation saved while its form is making the toolpath, in the window: the setup, the

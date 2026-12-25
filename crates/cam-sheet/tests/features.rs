@@ -3,8 +3,8 @@
 use solidcraft_cam_model::{Setup, Stock, Wcs, WorkOffset};
 use solidcraft_cam_sheet::JobContext;
 use solidcraft_cam_sheet::features::{
-    FEATURE_LIST_FORMAT, FEATURE_LIST_VERSION, Feature, FeatureKind, FeatureList, FeatureOp, FeatureSource, FeatureStatus, Gdt, PartId, PrintFile,
-    PrintPlace, PrintUnits, checked, file_name, from_json, picture_name, to_json,
+    FEATURE_LIST_FORMAT, FEATURE_LIST_VERSION, Feature, FeatureKind, FeatureList, FeatureOp, FeaturePlace, FeatureSource, FeatureStatus, Gdt, PartId,
+    PrintFile, PrintPlace, PrintUnits, checked, file_name, from_json, picture_name, to_json,
 };
 
 fn feature(number: u32) -> Feature {
@@ -12,6 +12,9 @@ fn feature(number: u32) -> Feature {
         number,
         kind: FeatureKind::Diameter,
         count: 4,
+        places_list: (1..=4)
+            .map(|sub| FeaturePlace { sub, label: format!("{number}.{sub}"), at: [f64::from(sub), 0.5, 0.0], model_value: Some(0.2505) })
+            .collect(),
         nominal_text: "4X Ø.250".into(),
         tolerance_text: Some("+.002/-.000".into()),
         nominal: Some(0.25),
@@ -163,9 +166,12 @@ fn the_op_is_the_setup_as_the_sheet_takes_it() {
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         stock: Stock::Box { min: [0.0; 3], max: [1.0; 3], tenon: None },
         stock_rule: None,
         fixture_bodies: Vec::new(),
+        fixture_links: vec![],
         workholding: Vec::new(),
         part_bodies: Vec::new(),
         operations: Vec::new(),

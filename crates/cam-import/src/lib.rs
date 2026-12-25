@@ -75,11 +75,13 @@ use solidcraft_cam_model::{
     WorkOffset,
 };
 
-pub use files::{BundleFiles, FolderBundle, MemoryBundle};
+pub use files::{BundleFiles, FolderBundle, MemoryBundle, file_in};
 pub use rebuild::{MAX_FACE_SAMPLES, MAX_GAPS, MAX_PICKS, PickCurve, PickHole, Rebuild, RebuildHeights, RebuildKind};
 
 /// The format tag `job.json` must carry.
 pub const FORMAT: &str = "solidcraft-cam-job/1";
+/// The file in a job's folder that says what the job is.
+pub const JOB_FILE: &str = "job.json";
 /// Largest `job.json` read, bytes.
 pub const MAX_JOB_BYTES: u64 = 16 * 1024 * 1024;
 /// Most moves one operation's file may hold (as `doc::manufacture::MAX_LOCKED_MOVES`).
@@ -187,6 +189,9 @@ pub struct ImportedSetup {
     pub machine: Option<String>,
     /// Body names from the job's `bodies`.
     pub part_bodies: Vec<String>,
+    /// Which placement of its part body the setup's part is, from 1 in the model file's order.
+    /// `None` when the job doesn't say: the first, said when there are several.
+    pub part_placement: Option<u32>,
     pub fixture_bodies: Vec<String>,
     /// Library fixtures, as the exporter mapped them; not checked to exist here.
     pub fixtures: Vec<ImportedFixture>,
@@ -390,6 +395,8 @@ struct SetupIn {
     #[serde(default)]
     part_bodies: Vec<String>,
     #[serde(default)]
+    part_placement: Option<u32>,
+    #[serde(default)]
     fixture_bodies: Vec<String>,
     #[serde(default)]
     fixtures: Vec<FixtureIn>,
@@ -515,7 +522,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Reads a job folder. `files` gives the folder's files by relative path; [`FolderBundle`] reads
 /// a folder on disk and refuses any path that leaves it.
 pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
-    let bytes = files.read("job.json", MAX_JOB_BYTES).map_err(Refusal)?;
+    let bytes = files.read(JOB_FILE, MAX_JOB_BYTES).map_err(Refusal)?;
     let job: JobFile = serde_json::from_slice(&bytes).map_err(|e| Refusal(format!("job.json can't be read: {e}")))?;
     if job.format != FORMAT {
         return refuse(format!("job.json is format {:?}; this version reads {FORMAT}", job.format));
@@ -583,6 +590,9 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
         };
         known(&s.part_bodies, "part body")?;
         known(&s.fixture_bodies, "fixture body")?;
+        if s.part_placement == Some(0) || (s.part_placement.is_some() && s.part_bodies.len() != 1) {
+            return refuse(format!("setup {}: a part placement counts from 1 and needs exactly one part body", s.name));
+        }
         if s.fixtures.len() > MAX_FIXTURES {
             return refuse(format!("setup {}: it uses more than {MAX_FIXTURES} fixtures", s.name));
         }
@@ -604,6 +614,7 @@ pub fn read(files: &dyn BundleFiles) -> Result<ImportedJob, Refusal> {
             op_number: s.op_number,
             machine: s.machine,
             part_bodies: s.part_bodies,
+            part_placement: s.part_placement,
             fixture_bodies: s.fixture_bodies,
             fixtures,
         });
@@ -724,7 +735,7 @@ fn setup_stock(
             Ok(Stock::Cylinder { center, radius, z_min, z_max })
         }
         StockIn::Kind(StockKindIn::Body { body }) => match bodies.iter().find(|b| b.name == body) {
-            Some(_) => Ok(Stock::Body { body }),
+            Some(_) => Ok(Stock::Body { body, also: Vec::new() }),
             None => Err(format!("setup {setup}: its stock body {body:?} is not in the job's bodies")),
         },
         StockIn::Kind(StockKindIn::PrecedingSetup { setup: from }) => match earlier.iter().find(|s| s.id == from) {

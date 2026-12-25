@@ -35,7 +35,7 @@ fn groups() -> [(&'static str, &'static str, &'static [StrategyChoice]); 4] {
         ("2d", tr!("ui.cam_op_group_2d"), &[S::Face, S::Adaptive, S::Pocket, S::Contour, S::Slot, S::Chamfer, S::Trace, S::Engrave]),
         ("holes", tr!("ui.cam_op_group_holes"), &[S::Drill, S::Bore, S::ThreadMill]),
         ("3d", tr!("ui.cam_op_group_3d"), &[S::Adaptive3d, S::Parallel, S::SteepShallow]),
-        ("check", tr!("ui.cam_op_group_check"), &[S::Probe]),
+        ("check", tr!("ui.cam_op_group_check"), &[S::Probe, S::ProbeGeometry]),
     ]
 }
 
@@ -57,6 +57,7 @@ fn about(s: StrategyChoice) -> &'static str {
         StrategyChoice::Parallel => tr!("ui.cam_op_about_parallel"),
         StrategyChoice::SteepShallow => tr!("ui.cam_op_about_steep_shallow"),
         StrategyChoice::Probe => tr!("ui.cam_op_about_probe"),
+        StrategyChoice::ProbeGeometry => tr!("ui.cam_op_about_probe_geometry"),
     }
 }
 
@@ -64,6 +65,7 @@ fn about(s: StrategyChoice) -> &'static str {
 pub(crate) fn picture(s: StrategyChoice) -> &'static str {
     match s {
         StrategyChoice::Probe => "cam_probe",
+        StrategyChoice::ProbeGeometry => "cam_probe_geometry",
         StrategyChoice::Engrave => "cam_engrave",
         s => crate::manufacture_window::strategy_icon(s.model_word().unwrap_or("")),
     }
@@ -304,6 +306,8 @@ fn linked_box(ui: &mut egui::Ui, label: &str, help: &str, text: &mut String, rea
 
 /// The surface speed box: SFM, or m/min in a metric design.
 pub(crate) fn surface_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    // Without its box nothing is being typed: Save never stops on one nobody can see.
+    form.links.unread[0] = None;
     let label = if length_input::unit(doc) == "in" { tr!("ui.cam_op_surface_sfm") } else { tr!("ui.cam_op_surface_m_min") };
     let Some(size) = tool_size(doc, form) else {
         ui_kit::value_row(ui, label, tr!("ui.cam_feeds_unavailable"));
@@ -321,6 +325,7 @@ pub(crate) fn surface_row(doc: &Document, ui: &mut egui::Ui, form: &mut Operatio
 
 /// The chip load box: a tooth for mills, a turn for drills and the like. A tap's is its pitch.
 pub(crate) fn chip_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    form.links.unread[1] = None;
     let size = tool_size(doc, form);
     let per_rev = size.is_some_and(|s| s.per_rev);
     let label = match (length_input::unit(doc) == "in", per_rev) {
@@ -386,6 +391,7 @@ pub(crate) fn follows(doc: &Document, form: &OperationForm) -> String {
         (!contour && !matches!(form.strategy, StrategyChoice::Bore) && tooled(3, ShopField::Stepdown), tr!("ui.cam_op_stepdown")),
         (form.strategy != StrategyChoice::Slot && tooled(4, ShopField::Stepover), spacing),
         (form.strategy == StrategyChoice::Bore && own(&form.bore_pitch, &form.filled.bore_pitch), tr!("ui.cam_op_bore_pitch")),
+        (tool_size(doc, form).is_some() && form.strategy == StrategyChoice::Face && form.face_ends.is_none(), tr!("ui.cam_op_face_ends")),
     ];
     let names = |rows: &[(bool, &'static str)]| rows.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect::<Vec<_>>().join(", ");
     let (model, tool) = (names(&model), names(&tool));

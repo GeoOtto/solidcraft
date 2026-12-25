@@ -217,22 +217,30 @@ mod look_at_tests;
 mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_clear_heights;
+mod manufacture_contour_tabs;
 mod manufacture_cut_figure;
 mod manufacture_engrave_view;
+mod manufacture_export;
 pub mod manufacture_feeds;
 mod manufacture_figure_words;
+mod manufacture_fixture_jaw_edit;
+mod manufacture_fixture_library;
 mod manufacture_fixture_read;
+mod manufacture_fixture_view;
 mod manufacture_generate;
 mod manufacture_height_view;
 pub mod manufacture_inspect;
 pub mod manufacture_job;
 mod manufacture_live;
+pub mod manufacture_manual_form;
 pub mod manufacture_material;
 pub mod manufacture_operation_form;
 mod manufacture_operation_layout;
 mod manufacture_page;
+mod manufacture_part_stock;
 mod manufacture_playback_view;
 mod manufacture_post_as;
+mod manufacture_print_dims;
 #[cfg(not(target_arch = "wasm32"))]
 mod manufacture_print_on_part;
 pub mod manufacture_print_rows;
@@ -243,6 +251,7 @@ pub mod manufacture_setup;
 mod manufacture_shop_feeds;
 pub mod manufacture_stock;
 mod manufacture_stock_view;
+mod manufacture_table_view;
 pub mod manufacture_templates;
 mod manufacture_tool_figure;
 mod manufacture_tool_picker;
@@ -443,6 +452,7 @@ mod primitive_placement;
 #[cfg(test)]
 mod primitive_units_tests;
 mod print_face_ui;
+mod print_look;
 pub(crate) mod quick_measure;
 #[cfg(test)]
 mod quick_measure_tests;
@@ -1139,6 +1149,8 @@ pub struct SolveApp {
     pub(crate) manufacture_actions: manufacture_actions::State,
     /// Open Work Order, Open Job and Name Setups (`manufacture_job`).
     pub(crate) manufacture_job: manufacture_job::State,
+    /// Open Fusion Export: the export being opened and the card of what came in (`manufacture_export`).
+    pub(crate) manufacture_export: manufacture_export::State,
     /// The CAM Tools window, when open.
     pub manufacture_tools: Option<manufacture_tools::ToolsWindow>,
     /// The Bill of Materials window, when open.
@@ -1691,6 +1703,7 @@ impl SolveApp {
             manufacture: None,
             manufacture_actions: Default::default(),
             manufacture_job: Default::default(),
+            manufacture_export: Default::default(),
             manufacture_tools: None,
             bom: None,
             material_card_review: None,
@@ -3158,10 +3171,10 @@ impl SolveApp {
                     // `file.new` starts from millimetres. Units of new designs still apply (#1205).
                     prefs::apply_new_design(self);
                 }
-                if matches!(id, "doc.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
+                if matches!(id, "doc.open" | "cam.job.open" | "doc.recover" | "file.revert_saved" | "file.insert_step") {
                     fork_options::opened(&mut self.session);
                 }
-                if matches!(id, "file.new" | "doc.open" | "doc.recover" | "file.revert_saved") {
+                if matches!(id, "file.new" | "doc.open" | "cam.job.open" | "doc.recover" | "file.revert_saved") {
                     // Commands can replace the document inside this tab without switching
                     // tabs. Its feature ids must not inherit views from the old design.
                     documents::forget_sketch_views(self);
@@ -4130,7 +4143,7 @@ impl SolveApp {
             design_report::open(self);
             return;
         }
-        if manufacture_job::start(self, id) {
+        if manufacture_job::start(self, id) || manufacture_export::start(self, id) {
             return;
         }
         if id == "ui.key_tips" {
@@ -4145,8 +4158,10 @@ impl SolveApp {
             manufacture_print_rows::start(self, id);
             return;
         }
-        if matches!(id, "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.tools.import")
-            || manufacture_window::operation_type(id).is_some()
+        if matches!(
+            id,
+            "cam.program" | "cam.setup.create" | "cam.setup.from_template" | "cam.operation.create" | "cam.operation.manual_nc" | "cam.tools.import" | "cam.fixtures.library"
+        ) || manufacture_window::operation_type(id).is_some()
         {
             manufacture_window::start(self, id);
             return;
@@ -5029,7 +5044,7 @@ impl SolveApp {
     /// Is a body drawn in the view, and picked there? A shown body at 0% ([`Self::display_opacity`])
     /// is neither, though the Browser shows it as shown.
     pub(crate) fn body_drawn(&self, name: &str) -> bool {
-        self.body_visible(name) && self.display_opacity(name) > 0.0
+        self.body_visible(name) && self.display_opacity(name) > 0.0 && !manufacture_fixture_library::model_alone(self)
     }
 
     /// Everything shown as selected, including the Assistant's temporary highlights.
@@ -6709,11 +6724,13 @@ impl SolveApp {
         design_report::show(self, ui.ctx());
         manufacture_window::show(self, ui.ctx());
         manufacture_job::show(self, ui.ctx());
+        manufacture_export::show(self, ui.ctx());
         manufacture_inspect::show(self, ui.ctx());
         manufacture_print_rows::show(self, ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         manufacture_print_on_part::show(self, ui.ctx());
         manufacture_tools::show_window(self, ui.ctx());
+        manufacture_print_dims::show(self);
         key_tips::paint(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
