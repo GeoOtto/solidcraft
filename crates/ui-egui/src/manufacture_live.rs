@@ -60,6 +60,12 @@ impl Live {
         self.job.is_some()
     }
 
+    /// Whether the form changed less than the pause before `now`, so its own toolpath is about to
+    /// be made. Over by itself when the pause is, whatever comes of it: nothing waits for good.
+    pub(crate) fn about_to(&self, now: f64) -> bool {
+        self.seen.as_ref().is_some_and(|(.., since)| (0.0..PAUSE_S).contains(&(now - since)))
+    }
+
     /// The toolpath to draw for the open form's operation, and whether it matches the form now
     /// (drawn faded when not).
     pub(crate) fn shown(&self) -> Option<(&ShownToolpath, bool)> {
