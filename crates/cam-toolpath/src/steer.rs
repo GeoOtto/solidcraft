@@ -69,6 +69,9 @@ const RAYS: usize = 36;
 /// How much (radians) a pass may turn into the stock as it starts, from along the stock's edge.
 const TURN_IN: f64 = 1.45;
 
+/// How far (radians) a pass turns into the stock at its tightest without finding the load.
+const MOST_ROUND: f64 = 3.4;
+
 /// How far apart, at the most, the places are that are looked at for slivers (mm, .002 in).
 const LOOK: f64 = 0.0508;
 
@@ -1106,6 +1109,7 @@ impl<'a, K: Regions> Level<'a, K> {
         let before = self.taken;
         let mut idle = 0.0;
         let mut turn = 0.0;
+        let mut tight = 0.0;
         loop {
             if out.len() % 64 == 0 {
                 stop.check()?;
@@ -1130,6 +1134,12 @@ impl<'a, K: Regions> Level<'a, K> {
             }
             turn = h - heading;
             (at, heading) = (to, h);
+            // Turning in as tightly as it can and still under the load: off the end of the stock, or
+            // round a corner of it. Farther round than the sharpest corner it only circles there.
+            tight = if turn < -0.9 * s / hold.bend && took < 0.9 * hold.aim { tight - turn } else { 0.0 };
+            if tight > MOST_ROUND {
+                break;
+            }
             self.mark(at);
             out.push(at);
             if took < NO_BITE {
@@ -1204,8 +1214,19 @@ impl<'a, K: Regions> Level<'a, K> {
         }
     }
 
+    /// How much stock is left within reach of a tool half as wide again standing in square `k`: how
+    /// many of the places looked at.
+    fn stock_by(&self, k: usize) -> usize {
+        const APART: usize = 3;
+        let (p, d) = (self.sq.at(k), 1.5 * self.r);
+        let [i0, j0, i1, j1] = self.sq.window(p, p, d);
+        let looked = (j0..=j1).step_by(APART).flat_map(|j| (i0..=i1).step_by(APART).map(move |i| j * self.sq.nx + i));
+        looked.filter(|n| self.marks.has(*n, LEFT) && self.sq.at(*n).dist(p) <= d).count()
+    }
+
     /// Where passes can begin: per stretch of the front, its end the stock lies ahead of on the
-    /// right, and the way along the stock there. All the way round an island or a hole: anywhere.
+    /// right, and the way along the stock there. All the way round an island or a hole: where
+    /// most stock lies.
     fn starts(&self) -> Vec<(usize, Vec2)> {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
@@ -1226,7 +1247,9 @@ impl<'a, K: Regions> Level<'a, K> {
             let before = out.len();
             out.extend(run.iter().filter_map(found).filter(|f| f.2).map(|f| (f.0, f.1)));
             if out.len() == before {
-                out.extend(run.iter().find_map(found).map(|f| (f.0, f.1)));
+                // Not at a corner of the stock, which a pass would go straight over.
+                let most = run.iter().filter_map(found).map(|f| (self.stock_by(f.0), f)).reduce(|a, b| if b.0 > a.0 { b } else { a });
+                out.extend(most.map(|(_, f)| (f.0, f.1)));
             }
         }
         out
@@ -1684,6 +1707,16 @@ impl<'a, K: Regions> Exact<'a, K> {
     }
 }
 
+/// A pass along a wall, where more than a step is left on it.
+struct OnWall {
+    segs: Vec<Seg2>,
+    /// The pieces of the same wall just before it, the nearest first.
+    before: Vec<Seg2>,
+}
+
+/// How many pieces before a pass along a wall are kept: some more than the tool's radius.
+const LEAD: usize = 8;
+
 /// The stretches of `area`'s edges along which more than [`WALL_STEP`] of stock is left once `cut`
 /// has run: where one pass began or ended beside the next. Each is a pass along the wall, climb.
 fn steps_on_walls<K: Regions>(
@@ -1693,7 +1726,7 @@ fn steps_on_walls<K: Regions>(
     cut: &[(Run, Vec<Seg2>)],
     r: f64,
     stop: Stop,
-) -> Result<Vec<Vec<Seg2>>, ToolpathError> {
+) -> Result<Vec<OnWall>, ToolpathError> {
     let exact = Exact::new(kernel, material, r, 0.0, cut.iter().map(|c| &c.1));
     let least = side_cut_angle(WALL_STEP.min(r), r);
     let mut out = Vec::new();
@@ -1725,16 +1758,22 @@ fn steps_on_walls<K: Regions>(
         let first = pieces.iter().position(|p| !p.1).unwrap_or(0);
         let on = |i: usize| pieces[(first + i) % n].1;
         let mut run: Vec<Seg2> = Vec::new();
+        // One that ends before piece `end`, `len` pieces long; those before it lead up to it.
+        let done = |run: &mut Vec<Seg2>, end: usize| {
+            let start = end - run.len();
+            let before = (1..=LEAD.min(n - run.len())).map(|b| pieces[(first + start + n - b) % n].0).collect();
+            OnWall { segs: crate::adaptive::merge_runs(&std::mem::take(run), false), before }
+        };
         for i in 0..n {
             // The piece before a stretch leads into it, the one after out, and short gaps are run over.
             if on(i) || (1..=3).any(|d| i + d < n && on(i + d)) && (!run.is_empty() || i + 1 < n && on(i + 1)) || (i > 0 && on(i - 1)) {
                 run.push(pieces[(first + i) % n].0);
             } else if !run.is_empty() {
-                out.push(crate::adaptive::merge_runs(&std::mem::take(&mut run), false));
+                out.push(done(&mut run, i));
             }
         }
         if !run.is_empty() {
-            out.push(crate::adaptive::merge_runs(&run, false));
+            out.push(done(&mut run, n));
         }
     }
     Ok(out)
@@ -2096,11 +2135,21 @@ fn cleared<K: Regions>(
     while !steps.is_empty() {
         stop.check()?;
         let far = |s: &[Seg2]| begin(s).zip(at).map_or(0.0, |(a, b)| a.dist(b));
-        let Some(i) = (0..steps.len()).min_by(|a, b| far(&steps[*a]).total_cmp(&far(&steps[*b])).then(a.cmp(b))) else { break };
-        let segs = steps.remove(i);
-        let Some(from) = begin(&segs) else { continue };
-        // Over cut floor to a square beside it, and in from there.
-        let Some((mut link, lifted)) = level.over_to(at, from, 2.0 * size)? else {
+        let Some(i) = (0..steps.len()).min_by(|a, b| far(&steps[*a].segs).total_cmp(&far(&steps[*b].segs)).then(a.cmp(b))) else { break };
+        let OnWall { mut segs, before } = steps.remove(i);
+        let Some(mut from) = begin(&segs) else { continue };
+        // Over cut floor to a square beside it, and in from there. In a gap no wider than the tool
+        // no square is clear: from farther back along the same wall, then.
+        let mut way = level.over_to(at, from, 2.0 * size)?;
+        for s in before {
+            if way.is_some() {
+                break;
+            }
+            from = s.start();
+            segs.insert(0, s);
+            way = level.over_to(at, from, 2.0 * size)?;
+        }
+        let Some((mut link, lifted)) = way else {
             missed.push(segs);
             continue;
         };

@@ -373,6 +373,7 @@ fn side_by_side() {
         }
         match new {
             Ok((made, told)) => {
+                arcs_close(case.name, &made.moves);
                 println!("new   {new_took:.2} s, {} findings: {:.3?}", made.findings.len(), judge(&case, &made.moves, z));
                 for f in made.findings.iter().filter(|_| std::env::var("TINY").is_ok()) {
                     println!("FIND {:.4} {:.4} {:?}", f.at[0] / IN, f.at[1] / IN, f.kind);
@@ -397,6 +398,24 @@ fn turned(g: &Region2, by: f64) -> Region2 {
     region(round(&g.outer), g.holes.iter().map(round).collect())
 }
 
+/// A control stops at an arc whose two ends aren't equally far from its centre: neither as worked
+/// out nor as posted, in inches to four places.
+fn arcs_close(name: &str, moves: &[Move]) {
+    let posted = |x: f64| (x / IN * 1e4).round() / 1e4;
+    for w in moves.windows(2) {
+        if let MoveKind::Arc { center, .. } = w[1].kind {
+            let apart = |put: &dyn Fn(f64) -> f64| {
+                let c = v(put(center[0]), put(center[1]));
+                let [from, to] = [w[0].to, w[1].to].map(|p| v(put(p[0]), put(p[1])).dist(c));
+                (from - to).abs()
+            };
+            assert!(apart(&|x| x) < 1e-6, "{name}: an arc's ends are {} mm apart to {:?}", apart(&|x| x), w[1].to);
+            // Four roundings of up to .00005 in each.
+            assert!(apart(&posted) < 0.00021, "{name}: an arc's posted ends are {} in apart to {:?}", apart(&posted), w[1].to);
+        }
+    }
+}
+
 /// The new core on every small case turned by many angles: none may come out far worse than the
 /// rest, as the squares it is laid out in lie otherwise each time.
 /// `cargo test --test steer -- --ignored --nocapture at_every_angle`.
@@ -411,13 +430,7 @@ fn steered(case: &Case, degrees: f64) -> (Case, steer::Told, Vec<Move>) {
     let (made, told) =
         steer::clear_level(&K, &area, &case.stock, cutter, -0.25 * IN, case.load * IN, &feeds(), &entry, Stop::NEVER, &air).expect(case.name);
     assert!(made.uncut.is_empty(), "{} at {degrees}: {} places left uncut", case.name, made.uncut.len());
-    // A control stops at an arc whose two ends aren't equally far from its centre.
-    for w in made.moves.windows(2) {
-        if let MoveKind::Arc { center, .. } = w[1].kind {
-            let [from, to] = [w[0].to, w[1].to].map(|p| v(p[0], p[1]).dist(v(center[0], center[1])));
-            assert!((from - to).abs() < 1e-6, "{} at {degrees}: an arc {from} and {to} from its centre", case.name);
-        }
-    }
+    arcs_close(&format!("{} at {degrees}", case.name), &made.moves);
     (case, told, made.moves)
 }
 
