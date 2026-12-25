@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, Move, MoveKind, Parallels, Toolpath};
+use solidcraft_doc::manufacture::model::{FixtureConfig, JawCut, JawTurn, JawsTurned, Move, MoveKind, Parallels, ReversedJaws, Toolpath};
 
 use super::super::manufacture_fixture_solids::tests::{folder, plain, vise, write_vise};
 use super::*;
@@ -207,6 +207,31 @@ fn a_vise_is_measured_where_its_jaws_are() {
     let gone = ZeroPick::Fixture { fixture: "vise".into(), body: "Riser".into(), geometry: face("Riser:face:0") };
     let t = probed(&mut s, "surface_y", &[gone, fixed]);
     assert!(cycles(&t).len() == 1 && faults(&t).iter().any(|k| matches!(k, FindingKind::PickLeftOut { why, .. } if why.contains("Riser"))), "{t:?}");
+}
+
+/// A jaw face picked before its jaw was turned end for end is at the back now: the probing is made
+/// there and says so; the face that holds the stock now is not said (Verify Vera, 2026-12-24).
+#[test]
+fn a_probing_on_the_back_of_a_reversed_jaw_says_so() {
+    let dir = folder();
+    let s = job(blank(), Some(on_parallels()), dir.path());
+    let inside = |s: &Session| clicked(s, ProbeOn::Fixture, [30.0, 25.0, -20.0], [0.0, -1.0, 0.0]);
+    let was = inside(&s);
+    let turn = |body: &str, y: f64| Some(JawTurn { bodies: vec![body.into()], about: [0.0, y, 0.0], back: 0.0, rise: 0.0 });
+    let turns = vec![JawsTurned { set: None, fixed: turn("Fixed", -10.0), moving: turn("Moving", 60.0) }];
+    for (fixed, back) in [(true, true), (false, false)] {
+        let config = FixtureConfig { reversed: Some(ReversedJaws { fixed, moving: true, turns: turns.clone() }), ..on_parallels() };
+        let mut s = job(blank(), Some(config), dir.path());
+        let says = |t: &Toolpath| t.findings.iter().any(|f| matches!(&f.kind, FindingKind::ProbeTurnedJaw { jaw } if jaw.ends_with("Fixed")));
+        let t = probed(&mut s, "surface_y", std::slice::from_ref(&was));
+        assert_eq!(says(&t), back, "{t:?}");
+        let y = if back { -28.08 } else { 8.08 };
+        assert!(cycles(&t).iter().all(|m| (m.to[1] - y).abs() < NEAR), "{t:?}");
+        let now = inside(&s);
+        assert_eq!(now != was, back);
+        let t = probed(&mut s, "surface_y", &[now]);
+        assert!(!says(&t), "{t:?}");
+    }
 }
 
 #[test]

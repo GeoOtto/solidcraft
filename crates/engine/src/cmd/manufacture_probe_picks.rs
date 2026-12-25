@@ -15,10 +15,11 @@ use std::sync::Arc;
 
 use solidcraft_cam_fixture::StockBox;
 use solidcraft_cam_fixture::place::{place, rigid};
+use solidcraft_cam_fixture::reversed;
 use solidcraft_cam_surface::Stop;
-use solidcraft_cam_toolpath::probe::{self, Obstacle, ObstacleKind, ProbeTarget};
+use solidcraft_cam_toolpath::probe::{self, Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
 use solidcraft_cam_toolpath::{Geometry, Loop2, Region2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureUse, Probe, Setup, Stock, Tool, Vec3 as Point, Wcs, ZeroGeometry, ZeroPick};
+use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureUse, Probe, ProbeAxis, Setup, Stock, Tool, Vec3 as Point, Wcs, ZeroGeometry, ZeroPick};
 use solidcraft_doc::naming::face_names;
 use solidcraft_doc::{ModelBody, ModelState};
 use solidcraft_kernel::affine::distance_along;
@@ -440,6 +441,22 @@ impl<'a> Standing<'a> {
         Ok(unread.into_iter().map(|(id, reason)| FindingKind::FixtureUnchecked { fixture: id.clone(), reason }).collect())
     }
 
+    /// Whether `f`, read as `feature`, is a wall of a jaw the setup turns end for end that looks
+    /// away from the jaw across from it: the stock is not there now.
+    fn turned_away(&self, f: &Found, feature: &ProbeFeature, frame: &Frame) -> bool {
+        let ProbeFeature::Side { axis, outward, .. } = feature else { return false };
+        let along = if *axis == ProbeAxis::X { frame.x } else { frame.y };
+        let (Some(id), Ok(solids)) = (&f.fixture, &self.fixtures) else { return false };
+        let Some(u) = self.setup.workholding.iter().find(|u| u.use_id() == id) else { return false };
+        let fitted = solids.fitted.iter().find(|(x, _)| x == id).and_then(|(_, j)| u.def.jaw_sets.iter().find(|s| &s.name == j));
+        let Some(others) = reversed::across_from(u, fitted, &f.body.name) else { return false };
+        let middle = |b: &Body| b.exact_bounds().ok().map(|b| p((b.min + b.max) * 0.5));
+        let across = solids.solids.iter().find(|s| &s.fixture == id && others.contains(&s.body.as_str()));
+        let across = across.and_then(|s| self.placed(&s.body, &s.solid).ok()).and_then(|b| middle(&b.body));
+        let (Some(here), Some(across)) = (middle(&f.body.body), across) else { return false };
+        reversed::looks_away(along.map(|x| x * outward), here, across)
+    }
+
     /// The face `pick` names, as it stands now.
     ///
     /// # Errors
@@ -626,10 +643,14 @@ pub(super) fn read(
     }
     let mut left: Vec<String> = Vec::new();
     let mut picked: Vec<String> = Vec::new();
+    let mut said = Vec::new();
     for pick in &settings.picks {
         let read = standing.find(pick).and_then(|f| Ok((probe_target(frame, &f.body, f.face, "this pick")?, f)));
         match read {
             Ok((feature, f)) => {
+                if standing.turned_away(&f, &feature, frame) && !said.iter().any(|k| matches!(k, FindingKind::ProbeTurnedJaw { jaw } if *jaw == f.name)) {
+                    said.push(FindingKind::ProbeTurnedJaw { jaw: f.name.clone() });
+                }
                 picked.extend(f.fixture);
                 if !g.probe_targets.iter().any(|t| same_bore(&t.feature, &feature)) {
                     g.probe_targets.push(ProbeTarget { name: f.name, feature });
@@ -657,7 +678,6 @@ pub(super) fn read(
         obstacles: Vec::new(),
     };
     let at = tip.map_or([0.0; 3], |(low, _)| low);
-    let mut said = Vec::new();
     if !settings.picks.is_empty() {
         if settings.on_stock() || settings.target.is_empty() {
             match &standing.stock {
