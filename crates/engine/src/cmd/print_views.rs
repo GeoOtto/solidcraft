@@ -262,16 +262,58 @@ fn leader_on((view, _, corners): &ViewOn, number: u32) -> Vec<cad_values::Vec3> 
     texts.flat_map(|t| t.strips.iter().skip(1)).flat_map(|[u0, v0, u1, v1, _]| [at(*u0, *v0), at(*u1, *v1)]).collect()
 }
 
-/// The print's zero for each row counted from one.
-type Zero = std::collections::HashMap<u32, cad_geom::callout_place::Zero>;
+/// The print's zero for each row counted from one, and what each view's sizes are counted from.
+#[derive(Default)]
+struct Zeros {
+    rows: std::collections::HashMap<u32, cad_geom::callout_place::Zero>,
+    /// By the view's canvas.
+    views: std::collections::HashMap<u64, cad_geom::callout_place::Zero>,
+}
 
-fn zero_told(s: &Session, record: &PrintRecord) -> Zero {
-    if record.ordinates.is_empty() { Zero::new() } else { super::print_zero::of_rows(s, record) }
+/// How many sizes of a view must stand by their own lines a size from one place for it to be what
+/// they are counted from.
+const MIN_AT_LINES: usize = 3;
+
+/// A print with no 0 has none. A 0 is often on one side of its view only, with sizes counted from it
+/// on the other too, or in a view beside it: those tell by where their own lines stand.
+fn zeros_told(s: &Session, st: &solidcraft_doc::ModelState, rims: &super::print_faces::Rims, record: &PrintRecord, views: &[ViewOn]) -> Zeros {
+    if record.ordinates.is_empty() {
+        return Zeros::default();
+    }
+    let print = super::print_zero::zero_of(s, record).map_or([None; 3], |z| z.zero_mm);
+    // Each view's places, with how many of its sizes they are for.
+    let mut votes: std::collections::HashMap<u64, Vec<(usize, f64, usize)>> = Default::default();
+    for row in &record.rows {
+        let Some((view, corners)) = box_on(views, row) else { continue };
+        let on = votes.entry(view.0.canvas).or_default();
+        for (axis, mm) in super::print_faces::counted_from(st, rims, row, corners, &leader_on(view, row.number)) {
+            match on.iter_mut().find(|(k, at, _)| *k == axis && (at - mm).abs() <= cad_geom::callout_place::SAME_MM) {
+                Some((_, _, n)) => *n += 1,
+                None => on.push((axis, mm, 1)),
+            }
+        }
+    }
+    let told = |on: &[(usize, f64, usize)], axis: usize| {
+        let here = || on.iter().filter(|(k, _, n)| *k == axis && *n >= MIN_AT_LINES);
+        let (_, mm, most) = here().max_by_key(|(_, _, n)| *n)?;
+        // Two as good as each other tell nothing.
+        (here().filter(|(_, _, n)| n == most).count() == 1).then_some(*mm)
+    };
+    let zero = |on: Vec<(usize, f64, usize)>| cad_geom::callout_place::Zero {
+        at: [0, 1, 2].map(|axis| told(&on, axis).or(print[axis])),
+        at_line: true,
+        ..Default::default()
+    };
+    Zeros { rows: super::print_zero::of_rows(s, record), views: votes.into_iter().map(|(canvas, on)| (canvas, zero(on))).collect() }
 }
 
 /// What a laid view says of where a row's callout is.
-fn told(view: &ViewOn, number: u32, zero: &Zero) -> super::print_faces::Told {
-    super::print_faces::Told { lines: leader_on(view, number), zero: zero.get(&number).copied().unwrap_or_default() }
+fn told(view: &ViewOn, number: u32, zeros: &Zeros) -> super::print_faces::Told {
+    super::print_faces::Told {
+        lines: leader_on(view, number),
+        zero: zeros.rows.get(&number).copied().unwrap_or_default(),
+        by_line: zeros.views.get(&view.0.canvas).copied().unwrap_or_default(),
+    }
 }
 
 /// Where a row's dimension goes, and what else it could be: the place its callout stands at on the
@@ -292,7 +334,7 @@ pub(super) fn standing_at(s: &Session, record: &PrintRecord, asked: &[(u32, Opti
     let views = views_on(s, record);
     let Ok(st) = s.world_state() else { return Default::default() };
     let rims = super::print_faces::Rims::of(&st);
-    let zero = zero_told(s, record);
+    let zero = zeros_told(s, &st, &rims, record, &views);
     let stands = |(number, pick): &(u32, Option<usize>)| {
         let row = record.rows.iter().find(|r| r.number == *number)?;
         let on = box_on(&views, row);
@@ -355,12 +397,12 @@ pub(super) fn tell_doubts(s: &mut Session, index: usize) {
 /// Where a print's callouts landed over the model.
 fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
     let views = views_on(s, record);
-    let zero = zero_told(s, record);
     let rims = (!record.print_lines && !views.is_empty())
         .then(|| s.world_state().ok())
         .flatten()
         .map(|st| (super::print_faces::Rims::of(&st), st))
         .map(|(rims, st)| (st, rims));
+    let zero = rims.as_ref().map(|(st, rims)| zeros_told(s, st, rims, record, &views)).unwrap_or_default();
     let place = |row: &PrintRow| {
         let (view, corners) = box_on(&views, row)?;
         let (v, shown, _) = view;

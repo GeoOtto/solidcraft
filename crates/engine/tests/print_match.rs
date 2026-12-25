@@ -3149,6 +3149,57 @@ fn a_size_counted_from_a_bore_goes_to_the_hole_its_line_stands_at() {
     assert_eq!(told(false), [None, None, None, None]);
 }
 
+/// The printed 0 is on one side of the view and most of its sizes on the other: their own lines, each
+/// level with its hole, tell what they are counted from (tags 6, 14 and 15 of the same print).
+#[test]
+fn sizes_across_the_view_from_their_zero_go_to_the_holes_their_lines_stand_at() {
+    const IN: f64 = 25.4;
+    // x, up and radius: a bore, and four holes .6 and .9 over and under it. The first two are .6 from
+    // the edges as well.
+    let bore = (4.0, 1.2, 0.3);
+    let holes = [(2.0, 1.8, 0.1), (2.7, 0.3, 0.1), (6.0, 0.6, 0.1), (5.5, 2.1, 0.1)];
+    let (x, y) = (|v: f64| 200.0 + v * 72.0, |v: f64| 300.0 + v * 72.0);
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 8.0 * IN, "width": 2.4 * IN, "height": 0.5 * IN}));
+    let mut drawn = format!("1 w {} {} {} {} re S ", x(0.0), y(0.0), 8.0 * 72.0, 2.4 * 72.0);
+    for (at, up, r) in [&[bore], &holes[..]].concat() {
+        run(
+            &mut s,
+            "solid.cylinder",
+            json!({"radius": r * IN, "height": 0.5 * IN, "base": [at * IN, up * IN, 0.0], "axis": [0, 0, 1], "operation": "cut"}),
+        );
+        drawn += &circle([x(at), y(up)], r * 72.0);
+    }
+    // The words left and right of the view, each with a level line to its hole.
+    let (left, right) = (x(0.0) - 60.0, x(8.0) + 40.0);
+    let mut words = Vec::new();
+    for ((at, up, _), text) in [bore, holes[0], holes[1], holes[2], holes[3]].into_iter().zip([".000", ".600", ".900", ".600", ".900"]) {
+        let (from, to) = if at < 5.0 { (left, left + 26.0) } else { (right, right - 4.0) };
+        drawn += &format!("0.5 w {to} {0} m {1} {0} l S ", y(up), x(at));
+        words.push((from as f32, (y(up) - 3.5) as f32, text));
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99991_Rev_A.pdf");
+    std::fs::write(&print, drawn_print(&words, &drawn)).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert!(listed["prints"][0]["zero"].is_null(), "too few in line with the 0 to say: {listed}");
+    let rows = listed["prints"][0]["rows"].as_array().unwrap();
+    for (on_left, text, want) in [(true, ".600", [0.9, 1.9]), (true, ".900", [0.2, 1.5]), (false, ".600", [0.5, 1.5]), (false, ".900", [0.9, 2.2])] {
+        let here = |r: &&Value| r["text"].as_str().is_some_and(|t| t.contains(text)) && (r["area"][0].as_f64().unwrap() < 0.3) == on_left;
+        let number = &rows.iter().find(here).unwrap_or_else(|| panic!("no {text}: {listed}"))["number"];
+        let before = reach(&s);
+        let asked = json!([{"number": number, "plus_mm": 0.127, "minus_mm": 0.127}, {"number": 999}]);
+        let done = run(&mut s, "print.accept", json!({"plane": plane, "rows": asked}));
+        assert_eq!(done["accepted"].as_array().map(Vec::len), Some(1), "{text}: {done}");
+        let new = reach(&s).into_iter().filter(|c| !before.contains(c));
+        let got = new.fold([f64::MAX, f64::MIN], |e, (_, c)| [e[0].min(c[2]), e[1].max(c[3])]);
+        assert!((got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6, "{text}: {got:?} is not {want:?}");
+    }
+}
+
 /// A dimension as `print-callouts` reads it, its text around `x`, `y` on page 1 (mm).
 fn ordinate(number: u32, text: &str, x: f64, y: f64) -> Value {
     json!({"number": number, "page": 1, "kind": "dimension", "value": text.parse::<f64>().unwrap(), "places": 3, "lines": [text],

@@ -182,12 +182,27 @@ pub(super) struct Told {
     pub lines: Vec<Vec3>,
     /// For a row counted from the print's zero, where that is.
     pub zero: place::Zero,
+    /// Where its view's sizes are counted from, for one only its own line says is.
+    pub by_line: place::Zero,
 }
 
 impl Told {
     fn span<'a>(&self, sheet: &Sheet, spans: &'a [Span]) -> Option<&'a Span> {
-        place::drawn_span(sheet, spans, &self.lines).or_else(|| place::span_from_zero(sheet, spans, &self.lines, &self.zero))
+        let from = |zero| place::span_from_zero(sheet, spans, &self.lines, zero);
+        place::drawn_span(sheet, spans, &self.lines).or_else(|| from(&self.zero)).or_else(|| from(&self.by_line))
     }
+}
+
+/// What a row's length could be counted from, by where its own line stands on its view: each a model
+/// axis and where along it. Empty where that doesn't tell, or a place meant may be one not listed.
+pub(super) fn counted_from(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], lines: &[Vec3]) -> Vec<(usize, f64)> {
+    let size = row.size.as_ref().filter(|z| !z.by_hand && !row.left_off);
+    let (Some(sheet), Some(size)) = (Sheet::of(corners.map(Vec3::from)), size) else { return Vec::new() };
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let all = Spans::of(st, rims, size, &Alike::as_printed(row, None), &sheet);
+    if all.more { Vec::new() } else { place::counted_from(&sheet, &all.spans, lines) }
 }
 
 /// Which of a row's sizes its callout could be for.
