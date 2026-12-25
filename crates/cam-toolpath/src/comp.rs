@@ -107,6 +107,18 @@ pub struct Leads {
 }
 
 impl Leads {
+    /// The way on to the loop's start `p`: the straight, if any, then the arc.
+    pub(crate) fn on(&self, p: Vec2) -> Vec<Seg2> {
+        let straight = Seg2::Line { a: self.start, b: self.lead_in_end(p) };
+        std::iter::once(straight).filter(|s| s.length() > TOL).chain(self.arc_in).collect()
+    }
+
+    /// The way off from `p`: the arc, then the straight, if any.
+    pub(crate) fn off(&self, p: Vec2) -> Vec<Seg2> {
+        let straight = Seg2::Line { a: self.arc_out.map_or(p, |a| a.end()), b: self.end };
+        self.arc_out.into_iter().chain(Some(straight).filter(|s| s.length() > TOL)).collect()
+    }
+
     /// Where the straight lead-in ends.
     fn lead_in_end(&self, p: Vec2) -> Vec2 {
         self.arc_in.map_or(p, |a| a.start())
@@ -123,6 +135,18 @@ pub fn leads_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: 
     let p = first.start();
     let Some(d) = first.start_tangent().normalized() else { return Ok(None) };
     let free = d.perp();
+    for rho in radii(comp) {
+        let leads = shape(p, free, rho, comp);
+        if fits(kernel, p, &leads, keep, place)? {
+            return Ok(Some(leads));
+        }
+    }
+    Ok(None)
+}
+
+/// The arc radii to try, largest first: the asked one, halved while it's still above the tool radius by
+/// [`ARC_MARGIN`], then 0 (the straight alone).
+fn radii(comp: &Comp) -> Vec<f64> {
     let mut radii = Vec::new();
     let mut rho = comp.radius;
     while rho >= comp.tool_radius + ARC_MARGIN && radii.len() < 4 {
@@ -130,13 +154,23 @@ pub fn leads_at<K: Regions>(kernel: &K, segs: &[Seg2], keep: &[Region2], place: 
         rho /= 2.0;
     }
     radii.push(0.0);
-    for rho in radii {
-        let leads = shape(p, free, rho, comp);
-        if fits(kernel, p, &leads, keep, place)? {
-            return Ok(Some(leads));
-        }
-    }
-    Ok(None)
+    radii
+}
+
+/// The pieces onto the start of `segs` and off its end, on the free side (the left of travel), for a path
+/// that doesn't close: each end's own, the largest arc `clear` lets by (else the straight alone), and
+/// none where not even that is. `clear` is given the pieces and the end of the path they touch.
+pub(crate) fn open_leads(segs: &[Seg2], comp: &Comp, clear: impl Fn(&[Seg2], Vec2) -> bool) -> (Vec<Seg2>, Vec<Seg2>) {
+    let (Some(first), Some(last)) = (segs.first(), segs.last()) else { return Default::default() };
+    let at = |p: Vec2, along: Vec2, on: bool| {
+        let Some(d) = along.normalized() else { return Vec::new() };
+        let tried = radii(comp).into_iter().map(|rho| {
+            let leads = shape(p, d.perp(), rho, comp);
+            if on { leads.on(p) } else { leads.off(p) }
+        });
+        tried.into_iter().find(|pieces| clear(pieces, p)).unwrap_or_default()
+    };
+    (at(first.start(), first.start_tangent(), true), at(last.end(), last.end_tangent(), false))
 }
 
 /// The leads at `p` (free side `free`, left of the loop's direction) with an arc of radius `rho`
@@ -259,25 +293,12 @@ pub(crate) fn cut(
     Ok(())
 }
 
-/// One pass round `segs` at `z` on `leads` with no compensation: straight down at the lead's start,
-/// in on the straight and arc, the loop, and off the same way.
-pub(crate) fn cut_plain(path: &mut Path, segs: &[Seg2], leads: &Leads, z: f64, (retract, clearance): (f64, f64)) {
-    let Some(p) = segs.first().map(|s| s.start()) else { return };
-    path.retract_and_enter(leads.start, z, retract, clearance);
-    let to = |path: &mut Path, from: Vec2, q: Vec2| {
-        if from.dist(q) > TOL {
-            path.line([q.x, q.y, z], path.feeds().cutting);
-        }
-    };
-    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |path| {
-        to(path, leads.start, leads.lead_in_end(p));
-        path.segs_at(leads.arc_in.as_slice(), z);
-    });
+/// One pass along `segs` at `z` with no compensation, the tool already at the start of `on`: in on those
+/// pieces, the pass, and off on `off`.
+pub(crate) fn cut_plain(path: &mut Path, on: &[Seg2], segs: &[Seg2], off: &[Seg2], z: f64) {
+    path.tagged(solidcraft_cam_model::MoveRole::LeadIn, |path| path.segs_at(on, z));
     path.segs_at(segs, z);
-    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |path| {
-        path.segs_at(leads.arc_out.as_slice(), z);
-        to(path, leads.arc_out.map_or(p, |a| a.end()), leads.end);
-    });
+    path.tagged(solidcraft_cam_model::MoveRole::LeadOut, |path| path.segs_at(off, z));
 }
 
 /// Down from `z_from` to `z_to` back and forth along the straight `q`-`p`, starting and ending at

@@ -1272,7 +1272,7 @@ fn made<K: Regions>(
             };
             // With no comp at the control the operation's own leads (George, 2026-12-07: arc on and
             // off); one saved without any goes straight down beside the edge as it did.
-            let plain = leads.filter(|_| one_pass && comp.is_none()).and_then(comp::plain_leads);
+            let plain = leads.filter(|_| comp.is_none()).and_then(comp::plain_leads);
             comp_placed = one_pass && (comp.is_some() || op.compensation == Compensation::Control);
             let mut moves = Vec::new();
             // Highest level first, each picked loop at its own height; every level ends at
@@ -1315,7 +1315,21 @@ fn made<K: Regions>(
                         stop,
                     )
                 } else {
-                    chamfer::chamfer_stepped(kernel, regions, openings, chains, tool, *profile, whole, *cusp, heights, keep.as_ref(), &feeds, stop)
+                    chamfer::chamfer_stepped(
+                        kernel,
+                        regions,
+                        openings,
+                        chains,
+                        tool,
+                        *profile,
+                        whole,
+                        *cusp,
+                        heights,
+                        keep.as_ref(),
+                        plain.as_ref(),
+                        &feeds,
+                        stop,
+                    )
                 };
                 match cut {
                     Ok((m, found)) => {
@@ -2235,6 +2249,7 @@ fn floors_run_off<K: Regions>(
         within: within.as_deref(),
         over_part: out,
         past_part: past + out,
+        stock: outline,
         radius: cutter.radius,
     };
     match open_floor::run_off(kernel, &geometry.regions, &geometry.floors, &off) {

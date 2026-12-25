@@ -3579,7 +3579,7 @@ fn a_chamfer_too_fine_for_the_step_cap_is_spread_evenly_and_says_the_ridge_left(
     let heights = chamfer::ChamferHeights { top: 0.0, retract: 2.5, clearance: 15.0 };
     t.diameter = 6.35;
     let (_, found) =
-        chamfer::chamfer_stepped(&K, &plate, &[], &[], &t, EdgeProfile::Chamfer, 2.0, 1e-4, heights, None, &feeds(), Stop::NEVER).unwrap();
+        chamfer::chamfer_stepped(&K, &plate, &[], &[], &t, EdgeProfile::Chamfer, 2.0, 1e-4, heights, None, None, &feeds(), Stop::NEVER).unwrap();
     assert!(found.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("the most allowed"))), "{found:?}");
 }
 
@@ -3645,6 +3645,7 @@ fn a_ball_chamfer_round_an_inside_corner_never_cuts_into_the_part() {
         1.0,
         0.0254,
         heights,
+        None,
         None,
         &feeds(),
         Stop::NEVER,
@@ -3721,6 +3722,65 @@ fn a_ball_chamfer_steps_down_round_the_loop_without_lifting_between_steps() {
     assert_eq!(low_rapids, 0);
     let downs = tp.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && w[1].to[2] > w[0].to[2] + 1.0).count();
     assert!(downs <= 1, "{downs} lifts for {} steps", steps.len());
+}
+
+/// With leads every step goes on and off beside the edge, and down to the next one there: never on
+/// the edge, and never nearer it than the step itself. Round a plate and round its hole.
+#[test]
+fn a_ball_chamfer_led_on_and_off_goes_down_between_its_steps_clear_of_the_edge() {
+    let mut t = tool();
+    t.kind = ToolKind::BallEndMill;
+    t.diameter = 6.35;
+    t.corner_radius = 3.175;
+    let (steps, _) = chamfer::edge_steps(EdgeProfile::Chamfer, 1.016, 0.0254, 3.175, 3.175).unwrap();
+    let leads = Leads::for_tool(6.35);
+    let made = |hole: bool| {
+        let geo = Geometry {
+            regions: if hole { vec![] } else { vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])] },
+            openings: if hole { vec![region(circle(v(0.0, 0.0), 15.0), vec![])] } else { vec![] },
+            top: Some(0.0),
+            ..Default::default()
+        };
+        let s = Strategy::Chamfer2d {
+            past_model: true,
+            edges: vec![],
+            width: 1.016,
+            tip_offset: 0.5,
+            leads: Some(leads),
+            profile: EdgeProfile::Chamfer,
+            cusp: 0.0254,
+            open_chain: false,
+        };
+        generate(&K, &setup(), &op(s), &t, &geo).unwrap()
+    };
+    for hole in [false, true] {
+        // How far off the edge, on the free side; negative over the plate.
+        let off = |p: Vec2| {
+            if hole {
+                return 15.0 - p.len();
+            }
+            let (x, y) = ((p.x - 20.0).abs() - 20.0, (p.y - 15.0).abs() - 15.0);
+            x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0)
+        };
+        let tp = made(hole);
+        assert!(tp.findings.is_empty(), "{:?}", tp.findings);
+        for step in &steps {
+            let z = -step.depth;
+            let points = cut_points_at(&tp.moves, z, 0.05);
+            assert!(!points.is_empty() && points.iter().all(|p| off(*p) >= step.offset - 1e-6), "hole {hole}, step at {z}");
+        }
+        let mut downs = 0;
+        for w in tp.moves.windows(2) {
+            let (a, b) = (w[0].to, w[1].to);
+            if b[2] < a[2] - 1e-9 && b[2] < 0.0 {
+                downs += 1;
+                assert!(off(v(b[0], b[1])) > steps[0].offset + leads.radius - 1e-6, "down on the edge at {b:?}");
+            }
+        }
+        assert!(downs >= steps.len(), "{downs}");
+        let lifts = tp.moves.windows(2).filter(|w| matches!(w[1].kind, MoveKind::Rapid) && w[1].to[2] > w[0].to[2] + 1.0).count();
+        assert!(lifts <= 1, "{lifts} lifts for {} steps, hole {hole}", steps.len());
+    }
 }
 
 // ---- engagement ----------------------------------------------------------------------------
@@ -9222,20 +9282,27 @@ fn an_open_side_of_short_sides_leaves_no_stock_beside_a_leaning_wall_or_past_a_l
     let line = cut(&region(rect(20.0, 0.0, 80.0, 50.0), vec![]), vec![wall(0.0, 20.4)], vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], -30.0);
     assert!((near(&many) - near(&line)).abs() < 0.02, "{} beside the wall, {} with one line", near(&many), near(&line));
 
-    // The part ends past the first 40% of the curve; past the rest lies a ledge 15 wide. The way out
-    // is as far as the stock stands past the part's own box, so past the ledge's 25 and the tool.
+    // The part ends past the first 40% of the front; past the rest lies a ledge 15 wide, which the
+    // stock stands 25 past: out to the stock's edge beside it, 40 (Verify Vera on #850).
     let ledge = region(rect(44.0, -15.0, 100.0, 1.0), vec![]);
-    let over = cut(
-        &shape(front(20.0, 80.0, 300), &[v(80.0, 50.0), v(20.0, 50.0)]),
-        vec![wall(0.0, 20.0)],
-        whole().into_iter().chain([ledge]).collect(),
-        -40.0,
-    );
-    for (i, j) in (0..=20).flat_map(|i| (0..=40).map(move |j| (f64::from(i), f64::from(j)))) {
-        let (past, on) = (v(20.5 + 21.5 * i / 20.0, -32.0 * j / 40.0), v(44.5 + 35.0 * i / 20.0, -10.0 * j / 40.0));
-        assert!(gone(&over, past), "past the part, uncut at {past:?}");
-        assert!(gone(&over, on), "over the ledge, uncut at {on:?}");
+    let floors = [
+        (shape(front(20.0, 80.0, 300), &[v(80.0, 50.0), v(20.0, 50.0)]), whole()),
+        (region(rect(20.0, 0.0, 80.0, 50.0), vec![]), vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])]),
+    ];
+    for (floor, part) in floors {
+        let over = cut(&floor, vec![wall(0.0, 20.0)], part.into_iter().chain([ledge.clone()]).collect(), -40.0);
+        for (i, j) in (0..=20).flat_map(|i| (0..=40).map(move |j| (f64::from(i), f64::from(j)))) {
+            let (past, on) = (v(20.5 + 21.5 * i / 20.0, -39.9 * j / 40.0), v(44.5 + 35.0 * i / 20.0, -10.0 * j / 40.0));
+            assert!(gone(&over, past), "past the part, uncut at {past:?}");
+            assert!(gone(&over, on), "over the ledge, uncut at {on:?}");
+        }
     }
+
+    // Past more of the part farther out lies nothing to clear.
+    let front = vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![]), region(rect(0.0, -50.0, 100.0, -35.0), vec![])];
+    let notch = cut(&region(rect(20.0, 0.0, 80.0, 50.0), vec![]), vec![wall(0.0, 20.0)], front, -90.0);
+    let farthest = notch.iter().map(|q| q.y).fold(0.0, f64::min);
+    assert!(gone(&notch, v(50.0, -20.0)) && farthest > -50.0, "{farthest}, past the far side of the gap");
 
     // A round floor, the part standing over the quarter beside its back right.
     let c = v(50.0, 25.0);
@@ -9628,6 +9695,60 @@ mod open_chains {
 
     fn near(a: [f64; 2], b: [f64; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6
+    }
+
+    /// Edges picked on their own are led on and off like a loop, with a pointed tool and in a ball's
+    /// steps. Beside a wall nobody picked the way on takes only what room there is.
+    #[test]
+    fn a_chamfer_on_an_open_edge_leads_on_and_off_and_keeps_off_a_wall_beside_its_end() {
+        let made = |ball: bool, walled: bool, leads: bool| {
+            let mut t = tool();
+            t.diameter = 6.35;
+            if ball {
+                (t.kind, t.corner_radius) = (ToolKind::BallEndMill, 3.175);
+            } else {
+                (t.kind, t.tip_angle) = (ToolKind::ChamferMill, Some(PI / 2.0));
+            }
+            let s = Strategy::Chamfer2d {
+                edges: vec![],
+                width: 1.0,
+                tip_offset: 0.5,
+                leads: leads.then(|| Leads::for_tool(6.35)),
+                profile: EdgeProfile::Chamfer,
+                cusp: 0.0254,
+                past_model: true,
+                open_chain: true,
+            };
+            let mut oc = front(true, false);
+            if walled {
+                let at = [v(0.0, 0.0), v(100.0, 0.0), v(100.0, -30.0), v(130.0, -30.0), v(130.0, 50.0), v(0.0, 50.0)];
+                oc.area = region(Loop2 { segs: (0..6).map(|i| Seg2::Line { a: at[i], b: at[(i + 1) % 6] }).collect() }, vec![]);
+            }
+            generate(&K, &setup(), &op(s), &t, &Geometry { open_chains: vec![oc], top: Some(0.0), ..Default::default() }).unwrap()
+        };
+        let low = |tp: &Toolpath| tp.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
+        // Where the tool comes down from over the plate.
+        let downs = |tp: &Toolpath| -> Vec<Vec2> {
+            tp.moves.windows(2).filter(|w| w[0].to[2] > 0.0 && w[1].to[2] < 0.0).map(|w| v(w[1].to[0], w[1].to[1])).collect()
+        };
+        let arcs = |tp: &Toolpath, role| tp.moves.iter().filter(|m| m.role == role && matches!(m.kind, MoveKind::Arc { .. })).count();
+        let radius = Leads::for_tool(6.35).radius;
+        for ball in [false, true] {
+            let (plain, led) = (made(ball, false, false), made(ball, false, true));
+            assert_eq!(led.findings, plain.findings);
+            let on_cut = downs(&plain).iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+            assert!(!downs(&led).is_empty() && downs(&led).iter().all(|p| p.y < on_cut - radius + 1.5), "{:?}", downs(&led));
+            assert!(arcs(&led, MoveRole::LeadIn) >= 1 && arcs(&led, MoveRole::LeadIn) == arcs(&led, MoveRole::LeadOut));
+            // The same cut, the same depth: the ways on and off come no nearer the edge than it.
+            assert!((low(&led) - low(&plain)).abs() < 1e-9);
+            let nearest = |tp: &Toolpath| cut_points_at(&tp.moves, low(tp), 0.05).iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+            assert!((nearest(&led) - nearest(&plain)).abs() < 1e-6, "{} {}", nearest(&led), nearest(&plain));
+
+            let (plain, led) = (made(ball, true, false), made(ball, true, true));
+            let right = |tp: &Toolpath| cut_points_at(&tp.moves, low(tp), 0.05).iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            assert!(right(&plain) < 100.0 && right(&led) <= right(&plain) + 1e-6, "ball {ball}: {} {}", right(&led), right(&plain));
+            assert!(arcs(&led, MoveRole::LeadOut) >= 1);
+        }
     }
 
     /// Whole holes picked with a run, Outside (Verify Vera on #577): each hole is cut inside, one the
