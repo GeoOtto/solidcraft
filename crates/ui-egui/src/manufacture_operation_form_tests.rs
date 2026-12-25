@@ -1203,6 +1203,32 @@ fn a_face_sets_the_tool_orientation_and_picks_follow_its_plane() {
     assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_plane_picks_cleared")));
 }
 
+/// The casting's bores, 2026-12-25: picking the face a bore is square to dropped the bore already
+/// picked, and said nothing. A hole along the new axis stays; one across it goes, and that is said.
+#[test]
+fn picking_the_tool_orientation_keeps_the_holes_along_it() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let hole = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).unwrap().0;
+    let right = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Plane { normal, .. }) if normal.x > 0.99)).unwrap().0;
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Bore);
+    let click = |app: &mut SolveApp, form: &mut OperationForm, on: &Sel| {
+        app.session.selection = vec![on.clone()];
+        live_pick(app, form, false);
+    };
+    click(&mut app, &mut form, &hole);
+    let picked = form.geometry.clone();
+    assert_eq!(picked.len(), 1, "{:?}", form.note);
+    for (face, left, note) in [(top(&app), picked, None), (right, Vec::new(), Some(tr!("ui.cam_op_plane_picks_cleared")))] {
+        turn_to(&app, &mut form, 1, None);
+        form.pick_into = PickInto::PlaneFace;
+        click(&mut app, &mut form, &face);
+        assert_eq!(form.pick_into, PickInto::Geometry);
+        assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
+        assert_eq!((form.geometry.clone(), form.note.as_deref()), (left, note));
+    }
+}
+
 #[test]
 fn switching_the_type_keeps_the_tool_heights_and_edges_that_still_apply() {
     let (mut app, setup) = job();
@@ -1473,7 +1499,14 @@ fn a_click_in_the_view_picks_straight_into_the_form() {
     assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
     assert_eq!(form.pick_into, PickInto::Geometry);
     assert!(app.session.selection.is_empty());
-    // The form says the next click goes to what to cut (George, 2026-12-10).
+    // The edge picked before is no edge to cut from this side, and the form says it is gone.
+    assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_plane_picks_cleared").as_ref()));
+    // With nothing to lose, it says the next click goes to what to cut (George, 2026-12-10).
+    assert!(form.geometry.is_empty());
+    (form.work_plane, form.note, form.pick_into) = (None, None, PickInto::PlaneFace);
+    run(&mut app, "select.set", json!({"items": [{"type": "face", "body": "Part", "index": index, "point": [40.0, 15.0, 10.0]}]}));
+    live_pick(&mut app, &mut form, false);
+    assert!(form.work_plane.is_some(), "{:?}", form.plane_note);
     assert_eq!(form.note.as_deref(), Some(tr!("ui.cam_op_plane_now_geometry").as_ref()));
 }
 

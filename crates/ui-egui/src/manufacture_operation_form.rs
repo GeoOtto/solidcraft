@@ -4263,7 +4263,9 @@ pub(crate) fn show(
         Press::LibraryTool(tool) => take_library_tool(app, program, form, tool),
         Press::Orientation(o) => {
             form.plane_note = None;
-            form.take_plane(&app.session.doc, o, None);
+            turn_to(app, form, o, None);
+            // Asked for a face, the next click is it.
+            form.pick_into = if o == 1 { PickInto::PlaneFace } else { PickInto::Geometry };
             measure(app, form);
         }
         Press::Plane(change) => pick_plane(app, form, change),
@@ -4353,7 +4355,8 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
             pick_plane(app, form, change);
             // Say where the next click goes (George, 2026-12-10: with nothing said, the form looked
             // stuck picking the tool orientation).
-            if form.plane_note.is_none() && form.strategy.geometry() != Geometry::None {
+            let lost = form.note.as_deref() == Some(tr!("ui.cam_op_plane_picks_cleared"));
+            if form.plane_note.is_none() && form.strategy.geometry() != Geometry::None && form.geometry.is_empty() && !lost {
                 form.note = Some(tr!("ui.cam_op_plane_now_geometry").to_string());
             }
         }
@@ -5884,6 +5887,27 @@ pub(crate) fn plane_info(answer: &Value) -> String {
     }
 }
 
+/// [`OperationForm::take_plane`], keeping the picked holes that run along the new tool axis: a bore
+/// picked before the face it is square to is still the bore meant.
+fn turn_to(app: &SolveApp, form: &mut OperationForm, orientation: usize, plane: Option<Plane>) {
+    let picked = form.geometry.clone();
+    form.take_plane(&app.session.doc, orientation, plane);
+    if form.strategy.geometry() != Geometry::Holes || picked.is_empty() || !form.geometry.is_empty() {
+        return;
+    }
+    let Ok(st) = app.session.world_state() else { return };
+    let along = |reference: &String| {
+        let (Some(body), name) = parse_geometry_ref(reference) else { return false };
+        let face = st.body(body).and_then(|b| solidcraft_engine::doc::naming::face_names(b).iter().position(|n| n == name));
+        face.is_some_and(|f| face_level(&st, &app.session, &form.setup, form.plane(), body, f) == FaceLevel::Along)
+    };
+    let kept: Vec<String> = picked.iter().filter(|r| along(r)).cloned().collect();
+    if kept.len() == picked.len() {
+        form.note = None;
+    }
+    form.geometry = kept;
+}
+
 /// Make, change or check the form's work plane through `cam.work_plane`. A refusal (not a flat
 /// face, an edge along the tool axis) is kept in `plane_note` and the plane stays as it was; a
 /// plane the machine can't turn to is taken, with why shown in red.
@@ -5940,7 +5964,7 @@ pub(crate) fn pick_plane(app: &mut SolveApp, form: &mut OperationForm, change: P
             form.plane_info = Some(plane_info(&answer));
             form.plane_out_of_reach = answer.get("reachable").and_then(Value::as_bool) == Some(false);
             form.plane_note = None;
-            form.take_plane(&app.session.doc, 1, Some((o, x, z)));
+            turn_to(app, form, 1, Some((o, x, z)));
             if change != PlaneChange::Check {
                 measure(app, form);
             }
