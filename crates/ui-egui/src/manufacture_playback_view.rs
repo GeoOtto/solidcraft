@@ -262,15 +262,16 @@ fn play_program(app: &SolveApp, ctx: &egui::Context, st: &mut State, program: bo
 }
 
 /// The lines of a program round the one being run (from 1), that one marked with an arrow: what
-/// the control's screen shows. Always [`LINES_SHOWN`] of them, so the panel under it holds still.
-pub(crate) fn lines_round(run: Option<(&PlayedText, usize)>) -> String {
+/// the control's screen shows. Always [`LINES_SHOWN`] rows, one longer than `wide` characters cut
+/// short, so the panel under them holds still.
+pub(crate) fn lines_round(run: Option<(&PlayedText, usize)>, wide: usize) -> String {
     let rows = (0..LINES_SHOWN).map(|k| {
         let (program, line) = run.filter(|(_, line)| *line > 0)?;
         let at = line.checked_add(k)?.checked_sub(LINES_SHOWN / 2)?;
-        Some(format!("{} {}", if at == line { '>' } else { ' ' }, program.row(at)?))
+        let row = format!("{} {}", if at == line { '>' } else { ' ' }, program.row(at)?);
+        Some(if row.chars().count() > wide { row.chars().take(wide.saturating_sub(1)).chain(['…']).collect() } else { row })
     });
-    // (A row with no line keeps its height.)
-    rows.map(|row| row.unwrap_or_else(|| " ".into())).collect::<Vec<_>>().join("\n")
+    rows.map(Option::unwrap_or_default).collect::<Vec<_>>().join("\n")
 }
 
 fn ready(st: &mut State, key: Key, player: Player) {
@@ -476,7 +477,9 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
     .on_hover_text(tr!("help.cam.playback_plays"));
     if !player.programs().is_empty() {
         let run = player.line(st.at).and_then(|l| Some((player.programs().get(l.program)?, l.line)));
-        ui_kit::text_lines(ui, "cam_playback_lines", &lines_round(run));
+        let font = egui::FontId::monospace(Tokens::get().font_small);
+        let wide = (ui.available_width() / ui.fonts_mut(|f| f.glyph_width(&font, '0')).max(1.0)) as usize;
+        ui_kit::text(ui, &lines_round(run, wide), ui_kit::Text::MonoNote("cam_playback_lines")).on_hover_text(lines_round(run, usize::MAX));
     }
     // Nothing here looks for trouble: until Simulate has, the panel says so where it is read.
     match marks {
