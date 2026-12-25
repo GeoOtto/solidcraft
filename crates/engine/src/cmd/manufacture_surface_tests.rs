@@ -4,7 +4,7 @@
 use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FindingKind, MoveKind};
+use solidcraft_doc::manufacture::model::{FindingKind, MoveKind, MoveRole};
 use solidcraft_kernel::FaceSurface;
 
 use super::*;
@@ -450,7 +450,12 @@ fn tilted_roughing_and_finishing_work_and_rest_reads_stock_across_tilts() {
     };
     let left = StockLeft::new(before, setup, plane).unwrap();
     let (rest, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), Stop::NEVER).unwrap().expect("a 3D strategy");
-    let (full, after) = (cut_length(&full_other), cut_length(&rest));
+    // The passes alone: the tool stays down on its way back to the next one, over floor already
+    // cut, and those ways are longer the more pieces the stock left is in.
+    let passes = |t: &Toolpath| -> f64 {
+        t.moves.windows(2).filter(|w| w[1].role == MoveRole::Cut).map(|w| (w[1].to[0] - w[0].to[0]).det_hypot(w[1].to[1] - w[0].to[1])).sum()
+    };
+    let (full, after) = (passes(&full_other), passes(&rest));
     assert!(after < 0.6 * full, "rest in the other tilt cut {after} mm of the {full} mm it cuts from fresh stock");
     assert!(!rest.findings.iter().any(|x| matches!(x.kind, FindingKind::Unreached)), "{:?}", rest.findings);
 }
