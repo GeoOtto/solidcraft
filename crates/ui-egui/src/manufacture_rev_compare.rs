@@ -126,6 +126,8 @@ struct Card {
     /// The old and the new body picked, by name.
     picks: [Option<String>; 2],
     read: Option<Read>,
+    /// The two last compared, by name.
+    pair: [String; 2],
     job: Option<Job>,
     answer: Answer,
     /// The new body was moved onto the old one already: not done by itself again, so Undo holds.
@@ -213,6 +215,7 @@ pub fn start(app: &mut SolveApp) {
         tab: (app.docs.active, app.docs.count()),
         picks,
         read: None,
+        pair: Default::default(),
         job: None,
         answer: Answer::None,
         moved: false,
@@ -289,6 +292,11 @@ fn refresh(app: &SolveApp, card: &mut Card) {
     let now = Read { names: [old.name.clone(), new.name.clone()], shapes: [old.mesh(), new.mesh()] };
     if card.read.as_ref().is_some_and(|r| r.same(&now)) {
         return;
+    }
+    if card.pair != now.names {
+        // Another two: the new one is lined up by itself again.
+        (card.moved, card.used) = (false, false);
+        card.pair.clone_from(&now.names);
     }
     card.read = Some(now);
     (card.answer, card.lit) = (Answer::None, None);
@@ -471,22 +479,42 @@ fn show_two(app: &mut SolveApp, card: &mut Card) {
     card.framed.done = None;
 }
 
+/// How far the new body stands from the old one while it is not on it: each view looks at its own.
+fn apart(card: &Card) -> Vec3 {
+    match (&card.answer, &card.read) {
+        (Answer::Found(found), Some(read)) if place(found).is_none() => {
+            let [old, new] = [0, 1].map(|n| read.shapes[n].bounds());
+            (new.min + new.max - old.min - old.max) * 0.5
+        }
+        _ => Vec3::ZERO,
+    }
+}
+
 /// Keep one camera in both views, moving with whichever was moved, and frame the two bodies in
-/// the room above the card.
+/// the room above the card. It is kept as the old one's view has it.
 fn frame_two(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     let Some(shown) = SHOWN.with_borrow(Clone::clone) else { return };
     let ids = shown.views;
     let ([Some(a), Some(b)], Some(read)) = (ids.map(|id| crate::documents::visible_camera(app, id)), &card.read) else { return };
+    let apart = apart(card);
+    let seen_by = |c: Camera, by: Vec3| Camera { target: c.target + by, ..c };
+    let mut b = seen_by(b, apart * -1.0);
     let first = ids[0] == app.docs.views.active().id;
     // A turn or a zoom reaches the other view by the camera link already; a pan is the moved one's alone.
-    let moved = |c: &Camera| card.framed.camera.is_some_and(|last| last.target != c.target);
+    let last = card.framed.camera;
+    let moved = |c: &Camera| last.is_some_and(|last| (last.target - c.target).length() > 1e-9 * (1.0 + c.target.length() + apart.length()));
+    if let Some(last) = last.filter(|_| !moved(&b)) {
+        // There and back rounds.
+        b.target = last.target;
+    }
     let from = match (moved(&a), moved(&b)) {
         (true, false) => a,
         (false, true) => b,
         _ if first => a,
         _ => b,
     };
-    crate::documents::share_camera(app, ids, from);
+    let both = |c: Camera| [(ids[0], c), (ids[1], seen_by(c, apart))];
+    crate::documents::set_cameras(app, both(from));
     card.framed.camera = Some(from);
     let place =
         |id: u64| if id == app.docs.views.active().id { app.viewport.rect } else { app.viewport.cards.iter().find(|c| c.0 == id).map(|c| c.1) };
@@ -501,13 +529,15 @@ fn frame_two(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) {
     }
     let mut covers = crate::shell::covered_rects(app);
     covers.push(under);
-    let bounds = read.shapes[0].bounds().union(&read.shapes[1].bounds());
+    let mut there = read.shapes[1].bounds();
+    (there.min, there.max) = (there.min - apart, there.max - apart);
+    let bounds = read.shapes[0].bounds().union(&there);
     let to = crate::viewport_layout::shared_room(places.0, &covers)
         .and_then(|room| {
             crate::viewport_layout::fit_bounds_sized(from, &bounds, &room, app.view_fov(), FILLS * f64::from(app.preferences.home_fit_size))
         })
         .unwrap_or(from);
-    crate::documents::share_camera(app, ids, to);
+    crate::documents::set_cameras(app, both(to));
     card.framed.camera = Some(to);
     card.framed.done = Some((places, to));
     ctx.request_repaint();
@@ -787,7 +817,7 @@ fn list(ui: &mut egui::Ui, rows: &[RevChange], lit: &mut Option<Lit>, hovered: &
             for (i, row) in rows.iter().enumerate() {
                 let text = format!("{}  {}", i + 1, words(row, len));
                 let on = *lit == Some(Lit::Row(i));
-                let chip = ui_kit::choice_chip(ui, &format!("rev_compare_row_{i}"), &text, on);
+                let chip = ui_kit::wide_choice_chip(ui, &format!("rev_compare_row_{i}"), &text, on);
                 let dot = chip.rect.left_center() + egui::vec2(6.0, 0.0);
                 ui.painter().circle_filled(dot, 3.0, Tone::of(&row.what).color());
                 if chip.clicked() {

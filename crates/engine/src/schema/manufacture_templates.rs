@@ -96,4 +96,20 @@ pub struct SetupSaveTemplateParams {
 pub struct SetupTemplateSaved {
     pub template: String,
     pub replaced: bool,
+    /// What the setup has that a template can't keep; each job sets it.
+    pub left_out: Vec<TemplateLeaves>,
+}
+
+/// Something of a setup that belongs to its own design, so a template leaves it out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TemplateLeaves {
+    /// The stock is a body of the design, or what an earlier setup left.
+    Stock,
+    /// Fixtures modeled in the design.
+    DesignFixtures,
+    /// What a vise is joined to on the part or the stock.
+    Joints,
+    /// The zero is not on a fixture's named places or sides of the stock or the part.
+    Zero,
 }

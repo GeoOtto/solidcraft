@@ -136,6 +136,51 @@ pub struct Net {
     pub points: Vec<(Vec3, f64)>,
 }
 
+impl Net {
+    /// Boxes that together hold the whole patch: one for each step between its knots, round the
+    /// control points that shape it there. Of points all of positive weight, a surface never
+    /// leaves their hull. Empty where the numbers do not make a surface, or a weight is not
+    /// positive.
+    #[must_use]
+    pub fn patches(&self) -> Vec<(Vec3, Vec3)> {
+        self.boxes().unwrap_or_default()
+    }
+
+    fn boxes(&self) -> Option<Vec<(Vec3, Vec3)>> {
+        let [rows, along, across, knots @ ..] = self.shape.as_slice() else {
+            return None;
+        };
+        let [rows, along, across] = [rows, along, across].map(|n| *n as usize);
+        let columns = self.points.len().checked_div(rows)?;
+        let u = steps(knots.get(..along)?, rows)?;
+        let v = steps(knots.get(along..along.checked_add(across)?)?, columns)?;
+        if rows * columns != self.points.len() || !self.points.iter().all(|p| p.1 > 0.0) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for i in &u {
+            for j in &v {
+                let mut here = i
+                    .clone()
+                    .flat_map(|r| j.clone().map(move |c| r * columns + c))
+                    .filter_map(|k| self.points.get(k).map(|p| p.0));
+                let first = here.next()?;
+                out.push(here.fold((first, first), |(l, h), p| (l.min(p), h.max(p))));
+            }
+        }
+        Some(out)
+    }
+}
+
+/// The control points, of `points` along one way of a net, that shape each step between its
+/// `knots`.
+fn steps(knots: &[f64], points: usize) -> Option<Vec<std::ops::Range<usize>>> {
+    let degree = knots.len().checked_sub(points.checked_add(1)?)?;
+    let steps = knots.get(degree..=points)?.windows(2).enumerate();
+    let real = steps.filter(|(_, w)| w.first() < w.last());
+    Some(real.map(|(i, _)| i..i + degree + 1).collect())
+}
+
 /// A point inside a face, on its surface, and the way out of the material there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inside {

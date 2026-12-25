@@ -10,7 +10,9 @@
 
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::manufacture_fixture_piece::PieceNow;
+use solidcraft_engine::cmd::manufacture_templates::left_out;
 use solidcraft_engine::doc::manufacture::model::DesignPiece;
+use solidcraft_engine::schema::manufacture_templates::TemplateLeaves;
 
 use crate::SolveApp;
 use crate::manufacture_fixture_view::piece_state;
@@ -215,6 +217,16 @@ pub fn save_form(
     if !changed.is_empty() {
         let line = tr!("ui.cam.fix_piece_not_in_template", names = changed.join(", ").as_str());
         ui_kit::text(ui, &line, ui_kit::Text::Note("cam_template_piece_changed"));
+    }
+    // What the template can't keep is said before it is saved: each job sets it.
+    for leaves in app.session.doc.manufacture.setup(&f.setup).map(left_out).unwrap_or_default() {
+        let (id, line) = match leaves {
+            TemplateLeaves::Stock => ("cam_template_no_stock", tr!("ui.cam.template_no_stock")),
+            TemplateLeaves::DesignFixtures => ("cam_template_no_design_fixtures", tr!("ui.cam.template_no_design_fixtures")),
+            TemplateLeaves::Joints => ("cam_template_no_joints", tr!("ui.cam.template_no_joints")),
+            TemplateLeaves::Zero => ("cam_template_no_zero", tr!("ui.cam.template_no_zero")),
+        };
+        ui_kit::text(ui, line, ui_kit::Text::Note(id));
     }
     crate::manufacture_window::form_buttons(ui, || save_params(app, f).map(|p| ("cam.setup.save_template", p)), run, error)
 }

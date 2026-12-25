@@ -5,10 +5,11 @@
 use cad_geom::rev_edge::Track;
 use cad_geom::rev_match::{Answer, EdgeShape, FaceShape, Foot, Form, Inside, Measured, Net, Shape};
 use cad_geom::vec_geom::Vec3Geom;
-use solidcraft_kernel::query::{Query, face_surface_points};
+use solidcraft_kernel::query::{FaceSurface as Exact, Query};
 use solidcraft_kernel::{Body, FaceSurface, face_surface};
 use solidcraft_kernel_api::record::brep::Surface;
 use solidcraft_kernel_api::{TrimmedFace, Vec3};
+use std::sync::OnceLock;
 
 /// The lines across a face that points inside it are taken from, and the points on each stretch
 /// of a line, as parts of the whole.
@@ -29,19 +30,32 @@ const FINER: f64 = 0.01;
 /// A face is told by its plane, cylinder, cone, sphere or torus only when its own points lie this
 /// close to it (mm): an imported spline can be named after a torus it merely comes near.
 const ON_FORM: f64 = 1e-4;
+/// The most places a search for the nearest point of a free-form face starts from.
+const STARTS: usize = 12;
 
 /// A face's surface as [`FaceSurface`] gives it, and which side of it the material is on.
 struct Known {
     surface: Option<(FaceSurface, Form)>,
     /// 1 when [`Form::outward`] points out of the material, -1 when into it, 0 when not known.
     side: f64,
-    /// A box that surely holds a free-form face.
-    hull: Option<(Vec3, Vec3)>,
+    /// Boxes that together surely hold a free-form face; none when there is nothing to tell by.
+    patches: Vec<(Vec3, Vec3)>,
+    /// A free-form face's exact surface, made at the first point asked about and kept: making it
+    /// can mean proving a blend again.
+    exact: OnceLock<Option<Exact>>,
+    /// The (u, v) of each point inside it: a search for the point nearest another starts at the
+    /// nearest of them. From the middle of a face that runs all round, it can end on the far side.
+    uv: Vec<[f64; 2]>,
+}
+
+impl Known {
+    fn new(surface: Option<FaceSurface>, side: f64, patches: Vec<(Vec3, Vec3)>, uv: Vec<[f64; 2]>) -> Self {
+        Self { surface: surface.map(|s| (s, form_of(&s))), side, patches, exact: OnceLock::new(), uv }
+    }
 }
 
 /// A body ready to be compared with another revision of it.
 pub struct RevSolid<'a> {
-    body: &'a Body,
     query: Query<'a>,
     shape: Shape,
     known: Vec<Known>,
@@ -82,8 +96,17 @@ fn net_of(s: &Surface) -> Option<Net> {
     }
 }
 
+/// What is read inside a trimmed face.
+#[derive(Default)]
+struct Within {
+    points: Vec<Inside>,
+    /// Each point's own (u, v) on the face.
+    uv: Vec<[f64; 2]>,
+    area: f64,
+}
+
 /// Points inside a trimmed face, and its area by the same lines.
-fn inside(face: &mut dyn TrimmedFace, free: bool) -> (Vec<Inside>, f64) {
+fn inside(face: &mut dyn TrimmedFace, free: bool) -> Within {
     let (across, along): (&[f64], &[f64]) = if free { (&ACROSS_FREE, &ALONG_FREE) } else { (&ACROSS, &ALONG) };
     let [[u0, u1], _] = face.uv_bounds();
     let mut out = Vec::new();
@@ -92,15 +115,16 @@ fn inside(face: &mut dyn TrimmedFace, free: bool) -> (Vec<Inside>, f64) {
         let u = u0 + (u1 - u0) * a;
         for [v0, v1] in face.v_spans(u).unwrap_or_default() {
             for b in along {
-                let Some(s) = face.sample([u, v0 + (v1 - v0) * b]) else { continue };
+                let uv = [u, v0 + (v1 - v0) * b];
+                let Some(s) = face.sample(uv) else { continue };
                 area += s.jacobian.abs() * (v1 - v0) / along.len() as f64;
-                out.extend(Inside::new(Vec3::from(s.point), Vec3::from(s.normal)));
+                out.extend(Inside::new(Vec3::from(s.point), Vec3::from(s.normal)).map(|i| (i, uv)));
             }
         }
     }
     let step = out.len().div_ceil(MOST_INSIDE).max(1);
-    let out = out.into_iter().step_by(step).collect();
-    (out, area * (u1 - u0).abs() / across.len() as f64)
+    let (points, uv) = out.into_iter().step_by(step).unzip();
+    Within { points, uv, area: area * (u1 - u0).abs() / across.len() as f64 }
 }
 
 /// Points along edge `e`. Between two of the kernel's an arc may bow by as much as `sag`, and a
@@ -142,7 +166,11 @@ fn beyond((l, h): (Vec3, Vec3), p: Vec3, reach: f64) -> bool {
 
 /// What only the kernel can say of a face: its surface when that is a plain one, points inside it
 /// and its area.
-type FaceRead = (Option<FaceSurface>, Option<(Vec<Inside>, f64)>);
+#[derive(Default)]
+pub struct FaceRead {
+    surface: Option<FaceSurface>,
+    within: Within,
+}
 
 /// Every face of `body`: most of the time a comparison takes. The kernel answers for one face of a
 /// body at a time, so two bodies can be read side by side, not two faces.
@@ -150,12 +178,13 @@ type FaceRead = (Option<FaceSurface>, Option<(Vec<Inside>, f64)>);
 pub fn face_reads(body: &Body) -> Vec<FaceRead> {
     let read = |f: usize| {
         let surface = face_surface(body, f);
-        let read = body.with_trimmed_face(f, |t| inside(t, surface.is_none())).ok().flatten();
+        let read = |free: bool| body.with_trimmed_face(f, |t| inside(t, free)).ok().flatten().unwrap_or_default();
+        let within = read(surface.is_none());
         let on = |s: &FaceSurface, i: &Inside| s.nearest(i.at).is_some_and(|q| (q - i.at).len() <= ON_FORM);
-        if surface.as_ref().zip(read.as_ref()).is_some_and(|(s, (i, _))| !i.iter().all(|i| on(s, i))) {
-            return (None, body.with_trimmed_face(f, |t| inside(t, true)).ok().flatten());
+        if surface.as_ref().is_some_and(|s| !within.points.iter().all(|i| on(s, i))) {
+            return FaceRead { surface: None, within: read(true) };
         }
-        (surface, read)
+        FaceRead { surface, within }
     };
     (0..body.face_count()).map(read).collect()
 }
@@ -185,19 +214,16 @@ impl<'a> RevSolid<'a> {
             shape.edges.push(EdgeShape { points, faces });
         }
         let mut known = Vec::new();
-        for (f, (edges, (surface, read))) in of_face.into_iter().zip(reads).enumerate() {
+        for (f, (edges, FaceRead { surface, within })) in of_face.into_iter().zip(reads).enumerate() {
             let net = if surface.is_none() {
                 query.record().faces.get(f).and_then(|f| net_of(&f.surface).or_else(|| f.nurbs.as_ref().and_then(net_of)))
             } else {
                 None
             };
             let whole = edges.iter().all(|e| shape.edges.get(*e).is_some_and(|e| e.points.len() > 1));
-            let (inside, area) = read.unwrap_or_default();
+            let Within { points: inside, uv, area } = within;
             let side = surface.as_ref().zip(inside.first()).map_or(0.0, |(s, i)| form_of(s).side(i));
-            let hull = net.as_ref().and_then(|n| {
-                n.points.iter().all(|p| p.1 > 0.0).then_some(())?;
-                hull(n.points.iter().map(|p| p.0), 0.0)
-            });
+            let patches = net.as_ref().map(Net::patches).unwrap_or_default();
             let form = match &surface {
                 // An edge that could not be read leaves the face's outline open.
                 _ if !whole || inside.is_empty() => Form::Unread,
@@ -205,7 +231,7 @@ impl<'a> RevSolid<'a> {
                 None => Form::Free(net),
             };
             shape.faces.push(FaceShape { form, edges, inside, area });
-            known.push(Known { surface: surface.map(|s| (s, form_of(&s))), side, hull });
+            known.push(Known::new(surface, side, patches, uv));
         }
         let track = |(e, s): (usize, &EdgeShape)| {
             if query.edge_is_line(e) {
@@ -217,7 +243,27 @@ impl<'a> RevSolid<'a> {
         let tracks = shape.edges.iter().enumerate().map(track).collect();
         // Between its points an edge bows by no more than `sag`.
         let around = shape.edges.iter().map(|e| hull(e.points.iter().copied(), sag)).collect();
-        Some(Self { body, query, shape, known, around, tracks, sag, slack })
+        Some(Self { query, shape, known, around, tracks, sag, slack })
+    }
+}
+
+impl RevSolid<'_> {
+    /// The point of free-form face `face`'s surface nearest `p`. The search is a walk that can stall
+    /// at the end of a face, as where one that runs all round meets itself, or stop short: it starts
+    /// at the nearest of the points inside the face, then at the next, until it ends no farther
+    /// away than it began.
+    fn nearest_on(&self, face: usize, known: &Known, p: Vec3) -> Option<Vec3> {
+        let surface = known.exact.get_or_init(|| Exact::of(self.query.record(), face).ok()).as_ref()?;
+        let inside = self.shape.faces.get(face).map(|f| f.inside.as_slice()).unwrap_or_default();
+        let mut starts: Vec<(f64, [f64; 2])> = inside.iter().zip(&known.uv).map(|(i, uv)| ((i.at - p).len(), *uv)).collect();
+        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if starts.is_empty() {
+            starts.push((f64::INFINITY, surface.domain().map(|[a, b]| 0.5 * (a + b))));
+        }
+        starts.iter().take(STARTS).find_map(|(far, uv)| {
+            let at = Vec3::from(surface.closest_point(p.into(), *uv).ok()?.point);
+            ((at - p).len() <= far + ON_FORM).then_some(at)
+        })
     }
 }
 
@@ -240,15 +286,12 @@ impl Measured for RevSolid<'_> {
 
     fn to_face(&self, face: usize, p: Vec3, reach: f64) -> Answer<Foot> {
         let Some(known) = self.known.get(face) else { return Answer::Unknown };
-        if known.hull.is_some_and(|b| beyond(b, p, reach)) {
+        if !known.patches.is_empty() && known.patches.iter().all(|b| beyond(*b, p, reach)) {
             return Answer::Beyond;
         }
         let at = match &known.surface {
             Some((s, _)) => s.nearest(p),
-            None => match face_surface_points(self.body, face, &[p.into()]).as_deref() {
-                Ok([q]) => q.map(Vec3::from),
-                _ => None,
-            },
+            None => self.nearest_on(face, known, p),
         };
         let Some(at) = at else { return Answer::Unknown };
         let distance = (at - p).len();

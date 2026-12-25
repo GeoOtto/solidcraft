@@ -742,7 +742,19 @@ fn turn(axis: Vec3, angle: f64, shift: Vec3) -> Rigid3 {
 }
 
 fn best(a: &impl Measured, b: &impl Measured) -> Placing {
-    placings(a, b, LIMITS, 0.05, &|| false).unwrap().remove(0)
+    let mut all = placings(a, b, LIMITS, 0.05, &|| false).unwrap();
+    // No fit is offered twice.
+    let at = |p: &Placing| [Vec3::X, Vec3::Y, Vec3::Z].map(|v| p.motion.point(v * 100.0));
+    for (i, p) in all.iter().enumerate() {
+        let twice = |q: &Placing| {
+            at(p)
+                .iter()
+                .zip(at(q))
+                .all(|(x, y)| (*x - y).len() < LIMITS.same * 0.1)
+        };
+        assert!(!all[i + 1..].iter().any(twice));
+    }
+    all.remove(0)
 }
 
 fn all_same(p: &Placing) -> bool {
@@ -938,4 +950,26 @@ fn it_stops_when_told() {
     assert_eq!(compare(&a, &b, &Rigid3::IDENTITY, LIMITS, &stop), None);
     assert_eq!(asked.get(), 4);
     assert_eq!(placings(&a, &b, LIMITS, 0.05, &|| true), None);
+}
+
+#[test]
+fn a_net_is_held_by_a_box_for_each_step_between_its_knots() {
+    // Straight across two steps, bowed along: (rows, knots along, knots across).
+    let z = [0.0, 1.0, 5.0];
+    let points = (0..3)
+        .flat_map(|r| [0.0, 4.0].map(|y| (Vec3::new(f64::from(r) * 10.0, y, z[r as usize]), 1.0)));
+    let mut net = Net {
+        shape: vec![3.0, 5.0, 4.0, 0.0, 0.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0],
+        points: points.collect(),
+    };
+    let first = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 4.0, 1.0));
+    let second = (Vec3::new(10.0, 0.0, 1.0), Vec3::new(20.0, 4.0, 5.0));
+    assert_eq!(net.patches(), [first, second]);
+    // A weight below zero lets a surface out of its hull, and numbers that don't fit tell nothing.
+    net.points[1].1 = -1.0;
+    assert!(net.patches().is_empty());
+    net.points[1].1 = 1.0;
+    net.shape[1] = 50.0;
+    assert!(net.patches().is_empty());
+    assert!(Net::default().patches().is_empty());
 }

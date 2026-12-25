@@ -460,6 +460,24 @@ fn a_size_that_changed_on_a_moved_hole_is_said() {
     assert_eq!(lines(&a, &blind(to, i(0.5015), i(0.75), false)), ["hole 0.5000 > hole 0.5015: moved 0.1500 0.0000 0.0000, 0.5000 to 0.5015"]);
     let l = lines(&a, &blind(to, i(0.5), i(0.7505), false));
     assert!(matches!(l.as_slice(), [l, floor] if l.ends_with(", depth") && floor.ends_with("slight 0.0005")), "{l:?}");
+    // Entered through a sloped top, with a drill point: only the wall's lower end is cut square.
+    let sloped = |x: f64, deep: f64| {
+        let r = i(0.25);
+        made(&[
+            boxed(100.0, 80.0, 40.0),
+            hole(80.0, 60.0, 3.0),
+            ("solid.chamfer", json!({"edges": [[50.0, 0.0, 40.0]], "distance": 20})),
+            round(r, 50.0, [x, 10.0, 25.0 - deep], "cut"),
+            (
+                "solid.cone",
+                json!({"base": [x, 10.0, 25.0 - deep], "axis": [0, 0, -1], "radius": r, "height": r * 0.6, "operation": "cut", "targets": ["Part"]}),
+            ),
+        ])
+    };
+    let l = lines(&sloped(x, i(0.3)), &sloped(to, i(0.3005)));
+    assert!(l.iter().any(|l| l.contains("moved 0.1500") && l.ends_with(", depth")), "{l:?}");
+    let l = lines(&sloped(x, i(0.3)), &sloped(to, i(0.3)));
+    assert_eq!(l, [moved]);
     let pocket = |x: f64, wide: f64| made(&[boxed(100.0, 80.0, 40.0), hole(80.0, 20.0, 3.0), cut_box([20.0, wide, 10.0], [x, 40.0, 30.0])]);
     let l = lines(&pocket(20.0, 15.0), &pocket(20.0 + i(0.15), 15.0 + i(0.0008)));
     // The wall hardly off its old place is told on its own with its amount.
@@ -573,4 +591,25 @@ fn the_command_tells_two_revisions_apart() {
     for p in [json!({"old": "Rev A"}), json!({"old": "Rev A", "new": "Rev A"}), json!({"old": "Rev A", "new": "Rev B", "placing": 9})] {
         assert!(s.execute("inspect.compare_revs", &p).is_err(), "{p}");
     }
+}
+
+/// A blend round the foot of a tilted boss is a free-form face that runs all round and meets
+/// itself, as many a casting has.
+#[test]
+fn a_blend_round_a_tilted_boss_is_told_as_it_is() {
+    let part = |x: f64, r: f64| {
+        // The foot of a boss tilted along Y: its two sides on the plate are 8 mm out along X.
+        let boss = |x: f64| {
+            ("solid.cylinder", json!({"radius": 8, "height": 25, "base": [x, 20, 35], "axis": [0, 0.2, 1], "operation": "join", "targets": ["Part"]}))
+        };
+        let blend = |x: f64, r: f64| ("solid.fillet", json!({"edges": [[x + 8.0, 21.0, 40.0]], "radius": r}));
+        made(&[boxed(150.0, 60.0, 40.0), hole(140.0, 50.0, 3.0), boss(20.0), blend(20.0, 2.0), boss(60.0), blend(60.0, r), boss(x), blend(x, 2.0)])
+    };
+    let a = part(100.0, 2.0);
+    assert!(faces_of(&a, |s| matches!(s, FaceSurface::Torus { .. })).is_empty());
+    assert!(lines(&a, &part(100.0, 2.0)).is_empty());
+    let l = lines(&a, &part(103.81, 2.0));
+    assert!(!l.is_empty() && l.iter().all(|l| l.contains("moved 0.1500 0.0000 0.0000")), "{l:?}");
+    let l = lines(&a, &part(100.0, 3.0));
+    assert!(!l.is_empty() && l.iter().all(|l| l.contains("reshaped")), "{l:?}");
 }
