@@ -338,7 +338,17 @@ pub(crate) fn in_the_way(app: &SolveApp) -> Vec<InTheWay> {
 /// One without its index yet hides nothing: a big mesh is not searched without it.
 pub(crate) fn in_sight(bodies: &[InTheWay], proj: &crate::viewport::Proj, p: Vec3, section: &[SectionPlane]) -> bool {
     let Some((o, d)) = proj.to_screen(p).map(|q| proj.ray(q)) else { return false };
-    let far = (p - o).dot(d) - 1e-3;
+    let far = solidcraft_kernel::affine::distance_along(o.into(), d.into(), p.into()) - 1e-3;
+    clear_between(bodies, o, d, far, section)
+}
+
+/// Whether nothing of `bodies` stands before point `p`, just off its face, for a reader far off
+/// straight along `toward`.
+pub(crate) fn clear_toward(bodies: &[InTheWay], p: Vec3, toward: Vec3, section: &[SectionPlane]) -> bool {
+    clear_between(bodies, p, toward, f64::INFINITY, section)
+}
+
+fn clear_between(bodies: &[InTheWay], o: Vec3, d: Vec3, far: f64, section: &[SectionPlane]) -> bool {
     bodies.iter().filter(|b| b.index.is_some()).all(|b| {
         // On past what the section takes away.
         let mut from = 0.0;
