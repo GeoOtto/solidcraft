@@ -35,7 +35,7 @@ pub enum SurfaceError {
 
 /// A value that can't be used, in words: a length in inches (George reads these in the panel).
 fn unusable(name: &str, value: f64) -> String {
-    let length = !["slope", "frame axes", "facet count", "region"].iter().any(|n| name.starts_with(n));
+    let length = !["slope", "frame", "facet count", "region"].iter().any(|n| name.starts_with(n));
     if length && value.is_finite() {
         format!("the {name} of {:.4} in can't be used", value / 25.4)
     } else {
