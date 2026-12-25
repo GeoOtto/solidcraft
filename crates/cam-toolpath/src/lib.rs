@@ -423,6 +423,9 @@ fn nothing_probed(why: ProbeLeftOut) -> &'static str {
         ProbeLeftOut::WallTooShort => {
             "Nothing probed: the wall is too short for the probe at this depth. Measure nearer its top, or use a smaller ball"
         }
+        ProbeLeftOut::FixtureUnder => {
+            "Nothing probed: a fixture is too close under the ball. Move the fixture, hold the part higher, or type a smaller depth"
+        }
         ProbeLeftOut::Collision => "Nothing probed: the probe would touch something besides what it measures, a jaw or another wall",
         ProbeLeftOut::TooNarrow => "Nothing probed: the picked feature is too narrow for the probe. Use a smaller ball",
         ProbeLeftOut::NotSupported => "Nothing probed: this kind of probing can't be posted yet. Pick another",

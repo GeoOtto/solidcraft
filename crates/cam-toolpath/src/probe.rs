@@ -84,6 +84,10 @@ pub const TIGHT_ROOM: f64 = 2.0;
 /// room left.
 pub const TIGHT_NOTE: &str = "Tight for the probe: only {} to spare round the stylus; check the first run";
 
+/// The note naming the fixture a short bore is left out for, after its name; `{}` is the room asked
+/// for, [`WALL_MARGIN`].
+const UNDER_NOTE: &str = "is too close under this hole: the probe's tip needs {} clear below it";
+
 /// The least wall, mm, over and under where the ball's widest point touches it, where the depth is
 /// typed or the wall is a short bore's.
 pub const EDGE_ROOM: f64 = 0.5;
@@ -984,7 +988,25 @@ pub fn probe<K: Regions>(
         if let Some(l) = p.level.filter(|l| l.room) {
             let under = Surroundings { below: l.bottom + CLEAR, ..Surroundings::new(kernel, obstacles) };
             if under.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&under, p.start, &expanded, &lowered, q)? {
-                left_out(ProbeLeftOut::WallTooShort);
+                // Only a fixture in the way: it is named, so the person knows what to move.
+                let mut named: Option<&Obstacle> = None;
+                let mut part = false;
+                for o in obstacles.iter().filter(|o| o.top <= under.below) {
+                    let one = Surroundings::new(kernel, std::slice::from_ref(o));
+                    if one.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&one, p.start, &expanded, &lowered, q)? {
+                        part |= o.kind != ObstacleKind::Fixture;
+                        named = named.filter(|n| n.top >= o.top).or(Some(o));
+                    }
+                }
+                match named.filter(|_| !part) {
+                    Some(o) => {
+                        left_out(ProbeLeftOut::FixtureUnder);
+                        // A name's own braces would read as a length.
+                        let name = o.name.replace(['{', '}'], "");
+                        findings.push(Finding { at: p.at, kind: FindingKind::note(format!("{name} {UNDER_NOTE}"), &[WALL_MARGIN]) });
+                    }
+                    None => left_out(ProbeLeftOut::WallTooShort),
+                }
                 continue;
             }
         }

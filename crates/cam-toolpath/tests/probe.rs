@@ -897,7 +897,9 @@ fn a_bore_with_a_short_wall_is_touched_halfway_down_it() {
         with.push(prism(ObstacleKind::Fixture, "jaw", vec![rect(-5.0, -5.0, 5.0, 5.0)], -20.0, -3.9525 - gap));
         let (moves, findings) = probe(&K, &bore, &hole(d, foot), &with, &ball(), SAFE).unwrap();
         assert_eq!(!moves.is_empty(), made, "{gap}: {findings:?}");
-        assert_eq!(left_out(&findings).first().map(|f| f.1), (!made).then_some(ProbeLeftOut::WallTooShort));
+        assert_eq!(left_out(&findings).first().map(|f| f.1), (!made).then_some(ProbeLeftOut::FixtureUnder));
+        let named = findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("jaw is too close under")));
+        assert_eq!(named, !made, "{findings:?}");
     }
 }
 

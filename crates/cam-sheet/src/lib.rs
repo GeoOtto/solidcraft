@@ -1058,6 +1058,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             let why = match why {
                 ProbeLeftOut::NoClearApproach => "no clear way to it",
                 ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                ProbeLeftOut::FixtureUnder => "a fixture is too close under the ball",
                 ProbeLeftOut::Collision => "the probe would hit something on the way",
                 ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                 ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",

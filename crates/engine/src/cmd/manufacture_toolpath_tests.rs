@@ -4640,6 +4640,31 @@ fn a_bores_wall_is_measured_where_the_probe_touches_it() {
     assert!(top - bottom < 1e-9, "{bottom} to {top}");
 }
 
+/// A bore drawn free-form is a little out of round: its wall is still found where the probe
+/// touches it (2026-12-25, it read as no wall at all).
+#[test]
+fn a_free_form_bores_wall_is_found_too() {
+    use solidcraft_cam_toolpath::probe::ProbeFeature;
+    let (s, _) = plate_with_free_form_holes();
+    let st = s.world_state().unwrap();
+    let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+    let b = st.body("Part").unwrap();
+    // The through hole in two halves, the counterbore in four quarters that meet where it is
+    // touched, and the hole under it.
+    for (radius, low, high) in [(0.125, -1.0, 0.0), (0.3125, -0.375, 0.0), (0.203125, -1.0, -0.375)] {
+        let faces: Vec<usize> = (0..b.body.face_count())
+            .filter(|i| matches!(super::true_shape::face_surface(&b.body, *i), Some(FaceSurface::Cylinder { radius: r, .. }) if (r - radius * 25.4).abs() < 0.003))
+            .collect();
+        assert!(faces.len() >= 2, "{radius}: {faces:?}");
+        for f in faces {
+            let ProbeFeature::Cylinder { bottom, top, internal: true, .. } = probe_target(&frame, b, f, "hole").unwrap() else {
+                panic!("not a bore")
+            };
+            assert!((bottom - low * 25.4).abs() < 0.001 && (top - high * 25.4).abs() < 0.001, "{radius}: {bottom} to {top}");
+        }
+    }
+}
+
 /// A short bore's ball goes past its wall into the opening under it. While the stock before the
 /// toolpath still stands there it says so; once that is cut it says nothing, and a bore whose wall
 /// reaches the tip never does (Verify Vera, 2026-12-25).
