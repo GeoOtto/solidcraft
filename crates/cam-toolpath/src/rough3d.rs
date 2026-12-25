@@ -258,6 +258,13 @@ fn off_floors(zs: Vec<f64>, floors: &[[f64; 2]], s: &Rough3d) -> Vec<f64> {
         .collect()
 }
 
+/// The levels as they are cut, top down: [`levels`], each one that falls right on a flat face or in
+/// the stock to leave on it lifted just over that. The next one is then that much deeper than the
+/// stepdown below it.
+pub fn levels_cut(s: &Rough3d) -> Result<Vec<f64>, Rough3dError> {
+    Ok(off_floors(levels(s.top, s.bottom, s.stepdown)?, &s.floors, s))
+}
+
 /// The note where the deepest levels could not be cleared, beside the red finding there.
 pub const BOTTOM_LEFT_NOTE: &str = "Up to {} of stock is left above the lowest level, at height {}: the tool could not clear it";
 
@@ -283,14 +290,21 @@ pub const FLOOR_LEFT_NOTE: &str =
 
 /// The flat face the levels `zs` (top down) leave the most stock on, over what was asked and
 /// what a level just off it leaves, and how much: the lowest level above it is the last that can
-/// cut over it. `None` where no floor under the top is left with any.
-fn left_on_floors(zs: &[f64], s: &Rough3d) -> Option<(f64, f64)> {
+/// cut over it, a step-up height ([`Rough3d::fine_stepdown`]) between two of them too. `None` where
+/// no floor under the top is left with any.
+fn left_on_floors(zs: &[f64], fine: Option<f64>, s: &Rough3d) -> Option<(f64, f64)> {
+    // The step-up heights as [`Work::step_up`] makes them: up from each level to the one above.
+    let steps: Vec<f64> = fine.map_or_else(Vec::new, |fine| {
+        std::iter::once(s.top).chain(zs.iter().copied()).zip(zs).flat_map(|(above, &z)| step_heights(z, above, fine)).collect()
+    });
     let mut worst: Option<(f64, f64)> = None;
     for &[floor, asked] in &s.floors {
         if !(floor < s.top && floor >= s.bottom - 1e-6) {
             continue;
         }
         let lowest = zs.iter().copied().filter(|z| *z >= floor - 1e-6).fold(s.top, f64::min);
+        // A step-up height inside the stock to leave on the face doesn't cut over it.
+        let lowest = steps.iter().copied().filter(|z| *z >= asked - 1e-6).fold(lowest, f64::min);
         let left = lowest - asked;
         if left > (FLAT_ABOVE + 1.0) * s.tolerance && worst.is_none_or(|w| left > w.1) {
             worst = Some((floor, left));
@@ -903,7 +917,7 @@ fn rough_with<K: Regions + Sync>(
             return Err(ToolpathError::Parameter { name, value: v }.into());
         }
     }
-    let zs = off_floors(levels(s.top, s.bottom, s.stepdown)?, &s.floors, s);
+    let zs = levels_cut(s)?;
     let flats = flat_levels(&zs, &s.flats, s);
     if zs.len() + flats.len() > MAX_LEVELS {
         return Err(ToolpathError::TooManyPasses.into());
@@ -1206,7 +1220,7 @@ fn rough_with<K: Regions + Sync>(
         }
     }
     if s.flats.is_empty()
-        && let Some((floor, left)) = left_on_floors(&zs, s)
+        && let Some((floor, left)) = left_on_floors(&zs, fine, s)
     {
         out.findings.push(Finding { at: [0.0, 0.0, floor], kind: FindingKind::note(FLOOR_LEFT_NOTE, &[left, floor]) });
     }

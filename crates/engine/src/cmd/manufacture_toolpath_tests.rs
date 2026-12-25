@@ -6942,6 +6942,40 @@ fn a_3d_adaptive_keeps_a_wide_holder_off_the_stock_standing_round_the_cut() {
     assert!((40.0..41.5).contains(&red[1]), "stick-out {}", red[1]);
 }
 
+/// An optimal load over the most the tool can take (1.6 times its radius) is cut at the most, and one
+/// note says so; at the most itself nothing is said.
+#[test]
+fn a_3d_adaptive_at_a_load_over_the_most_is_cut_at_the_most() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 60, "width": 60, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill("T1")]}));
+    let setup = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 20.0, "top": 10.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", setup)["setup"].as_str().unwrap().to_string();
+    let mut at_load = |load: f64| {
+        let kind = json!({"kind": "three_axis", "strategy": "adaptive3d", "faces": [], "optimal_load": load, "tolerance": 0.1, "boundary": {"boundary": "part"},
+               "passes": {"top": 20.0, "bottom": 10.0, "stepdown": 5.0, "stepover": 4.0, "radial_stock_to_leave": 0.0,
+                          "axial_stock_to_leave": 0.0, "clearance_height": 40.0, "retract_height": 30.0, "ramp_angle": 3f64.to_radians(), "lead_radius": 0.0}});
+        let op = add_op(&mut s, &setup, kind);
+        run(&mut s, "cam.operation.generate", json!({"operation": op}));
+        let t: Toolpath = serde_json::from_value(run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
+        let said: Vec<Vec<f64>> = t
+            .findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, lengths } if text == solidcraft_cam_toolpath::LOAD_OVER_MOST_NOTE => Some(lengths.clone()),
+                _ => None,
+            })
+            .collect();
+        (t.moves, said)
+    };
+    // The tool is 10 across.
+    let (moves, said) = at_load(9.0);
+    let (most, quiet) = at_load(8.0);
+    assert!(said.len() == 1 && (said[0][0] - 9.0).abs() < 1e-9 && (said[0][1] - 8.0).abs() < 1e-9, "{said:?}");
+    assert!(quiet.is_empty(), "{quiet:?}");
+    assert!(moves.len() > 10 && moves == most, "{} moves against {}", moves.len(), most.len());
+}
+
 /// A stock body that can't be read (a mesh with a triangle of its top missing) is roughed as the box
 /// around it, rest on or off, and a note says so where its shape was asked for.
 #[test]
