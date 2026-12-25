@@ -3295,6 +3295,15 @@ fn a_new_chamfer_leads_on_and_off_and_a_saved_one_keeps_what_it_had() {
     // A new one takes the radius in the box too.
     form.lead_radius = "3 mm".into();
     assert_eq!(form.kind(&app.session.doc).unwrap()["leads"]["radius"], json!(3.0));
+    // 0 is no lead at all, typed on a new one or over saved leads, as a saved one with none shows it.
+    form.lead_radius = "0 mm".into();
+    assert_eq!(form.kind(&app.session.doc).unwrap()["leads"], json!(null));
+    params["kind"]["leads"] = json!({"radius": 1.25, "sweep": 1.5, "straight": 0.0, "lead_out": true});
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let mut again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    again.lead_radius = "0 mm".into();
+    assert_eq!(again.kind(&app.session.doc).unwrap()["leads"], json!(null));
 }
 
 /// A new Face holds no numbers of its own for its run past the stock and its arc:
