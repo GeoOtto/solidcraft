@@ -1312,3 +1312,59 @@ fn a_tool_typed_lines_call_is_on_the_sheet() {
     let s = sheet(&setups);
     assert!(s.warnings.iter().any(|w| w.ends_with("Probe bore calls T25, which is not in the tool list")), "{:?}", s.warnings);
 }
+
+/// A setup that runs in several vises: before a program is posted its cycle time is every vise's,
+/// as the toolpath's row and the playback have it, and it says the moves between aren't in it.
+#[test]
+fn the_time_of_a_setup_in_several_vises_counts_each_that_runs() {
+    let (mut setups, tools, paths, machines) = sample();
+    setups[0].machine = Some(machines[0].id.clone());
+    let sheet = |setups: &[Setup]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Inches,
+            dual_units: false,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &machines,
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+        .setups
+        .remove(0)
+    };
+    let one = sheet(&setups);
+    let between = |s: &solidcraft_cam_sheet::SheetSetup| s.cycle_time_leaves_out.iter().any(|w| w == "moves between vises");
+    let vise = |id: &str, number: u8, x: f64| {
+        let v = serde_json::json!({
+            "id": id,
+            "def": {
+                "id": "kurt", "name": "6 in Kurt", "kind": "vise", "source": "test",
+                "model": {"path": "vise.step", "sha256": ""},
+                "parts": [{"name": "base", "bodies": ["Body"], "role": "base"}],
+                "seat": {"frame": {"origin": [0, 0, 50], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}, "jaw_height": 40},
+                "mounts": [{"origin": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}]
+            },
+            "config": {"name": ""},
+            "at": {"origin": [x, 0, -100], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]},
+        });
+        let mut u: solidcraft_cam_model::FixtureUse = serde_json::from_value(v).unwrap();
+        u.offset = Some(WorkOffset::Standard { number });
+        u
+    };
+    setups[0].wcs.offset = WorkOffset::Standard { number: 54 };
+    setups[0].workholding = vec![vise("kurt", 54, 0.0), vise("kurt-2", 55, 250.0), vise("kurt-3", 56, 500.0)];
+    setups[0].workholding[0].at = None;
+    // One the setup does not have is left out.
+    setups[0].run_on = ["kurt-2", "kurt-3", "gone"].map(|id| solidcraft_cam_model::RunOn { use_id: id.into(), offset_place: None }).to_vec();
+    assert_eq!(setups[0].runs().len(), 3, "{:?}", setups[0].run_findings());
+    let three = sheet(&setups);
+    assert!((three.cycle_time.unwrap() - 3.0 * one.cycle_time.unwrap()).abs() < 1e-9);
+    assert!(between(&three) && !between(&one));
+}

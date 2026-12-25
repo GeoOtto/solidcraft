@@ -568,6 +568,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         });
     }
     let rapid_time = total.rapid_time(rapid);
+    let vises = setup.runs().len();
     if machine.is_some() && rapid_time.is_none() {
         warnings.push(format!("{}: the machine has no rapid rate, so there is no cycle time", setup.name));
     }
@@ -594,11 +595,12 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         rapid_time,
         cycle_time: match &extras.program_time {
             Some(t) => Some(t.total.total_s()),
-            None => rapid_time.map(|r| r + total.feed_time),
+            // Every vise the setup runs in is cut in turn (its rows are for one).
+            None => rapid_time.map(|r| (r + total.feed_time) * vises as f64),
         },
         cycle_time_leaves_out: match &extras.program_time {
             Some(t) => t.not_timed.iter().map(NotTimed::words).collect(),
-            None => TOOLPATH_TIME_LEAVES_OUT.iter().map(|w| (*w).to_string()).collect(),
+            None => TOOLPATH_TIME_LEAVES_OUT.iter().copied().chain((vises > 1).then_some("moves between vises")).map(str::to_string).collect(),
         },
         program_time: extras.program_time,
         tool_changes,
