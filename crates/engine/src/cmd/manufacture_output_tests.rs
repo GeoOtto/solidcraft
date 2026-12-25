@@ -1265,8 +1265,9 @@ fn with_library_vise(s: &mut Session, setup: &str) {
 }
 
 /// A setup with a library fixture that can't be placed: its operations were checked against the
-/// part, so Simulate says "not fully checked", naming the fixture, and never "not checked against the part" (Sully on 102936, Vera on
-/// #439); with no part body at all it still says "not checked against the part".
+/// part, so Simulate says "not fully checked", naming the fixture, and never "not checked against
+/// the part" (Sully on 102936, Vera on #439); with no part body at all it still says "not checked
+/// against the part".
 #[test]
 fn library_fixtures_read_as_not_fully_checked_and_no_part_as_not_checked() {
     let (mut s, setup, _) = session_with_part("OP20");
