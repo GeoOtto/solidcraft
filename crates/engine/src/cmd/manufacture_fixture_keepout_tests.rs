@@ -79,6 +79,19 @@ fn three_of_one_vise_and_parallels_are_named_by_their_use() {
     assert_eq!(k.names(), ["vise", "vise-2"]);
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise").count(), 5, "three bodies and two parallels");
     assert_eq!(k.boxes.iter().filter(|b| b.fixture == "vise-2").count(), 3);
+    // How tall a vise is at a place is its own tallest piece there, not the other vise's; away from
+    // it nothing is told.
+    use solidcraft_cam_toolpath::fixtures::Fixtures as _;
+    let mut raised = k.clone();
+    raised.boxes.iter_mut().filter(|b| b.fixture == "vise-2").for_each(|b| b.max[2] += 200.0);
+    for b in &raised.boxes {
+        let middle = Vec2::new(0.5 * (b.min[0] + b.max[0]), 0.5 * (b.min[1] + b.max[1]));
+        let over = |o: &&KeepoutBox| o.fixture == b.fixture && (0..2).all(|i| o.min[i] - 0.1 <= [middle.x, middle.y][i] && [middle.x, middle.y][i] <= o.max[i] + 0.1);
+        let own = raised.boxes.iter().filter(over).map(|o| o.max[2]).fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(raised.top_near(&b.fixture, middle, 0.0), Some(own), "{}", b.piece);
+    }
+    assert!(raised.top_near("vise", Vec2::new(0.0, 0.0), 1e4) < raised.top());
+    assert_eq!(raised.top_near("vise", Vec2::new(5000.0, 0.0), 10.0), None);
     // A warning names the piece and calls the vise what the library does, never its id.
     let name = st.workholding[0].def.name.clone();
     let mut pieces: Vec<&str> = k.boxes.iter().filter(|b| b.fixture == "vise").map(|b| b.piece.as_str()).collect();
