@@ -1221,15 +1221,15 @@ fn dimensions_are_said_in_both_units_and_positions_in_one() {
         texts(&inch),
         (
             "Not cut: no room to helix in at X0.5000 Y0.1250 Z-0.2500 (needs a 0.5000\" [12.700 mm] hole)".to_string(),
-            "Kurt: the stock sits only 0.1000\" [2.540 mm] in the jaws (at least 0.2000\" [5.080 mm])".to_string()
+            "Kurt: grip 0.1000\" [2.540 mm], the library's guide is 0.2000\" [5.080 mm] or more".to_string()
         )
     );
     assert_eq!(
         texts(&sheet_in(DisplayUnits::Millimetres, true)).1,
-        "Kurt: the stock sits only 2.540 mm [0.1000\"] in the jaws (at least 5.080 mm [0.2000\"])"
+        "Kurt: grip 2.540 mm [0.1000\"], the library's guide is 5.080 mm [0.2000\"] or more"
     );
     let one = sheet_in(DisplayUnits::Inches, false);
-    assert_eq!(texts(&one).1, "Kurt: the stock sits only 0.1000\" in the jaws (at least 0.2000\")");
+    assert_eq!(texts(&one).1, "Kurt: grip 0.1000\", the library's guide is 0.2000\" or more");
     assert_eq!(from_json(&to_json(&one).unwrap_or_default()).map(|s| s.dual_units), Ok(false));
     let older = to_json(&inch).unwrap_or_default().replace("\"dual_units\": true,", "");
     assert!(!older.contains("dual_units"));
@@ -1269,4 +1269,40 @@ fn a_posted_programs_time_is_the_cycle_time_and_says_what_it_leaves_out() {
     assert_eq!(s.cycle_time_leaves_out, ["speeding up and slowing down", "2 spindle starts"]);
     let back: solidcraft_cam_sheet::SetupSheet = serde_json::from_str(&to_json(&sheet).unwrap()).unwrap();
     assert_eq!(back.setups[0].program_time.as_ref(), Some(&program_time));
+}
+
+/// Typed lines that call a tool: it is in the setup's tool list with their name, counts as a tool
+/// change, and one the design doesn't have is said.
+#[test]
+fn a_tool_typed_lines_call_is_on_the_sheet() {
+    let (mut setups, mut tools, mut paths, _) = sample();
+    tools.push(tool("probe", 24, 6.0));
+    let typed = |t: u32| Strategy::ManualNc(ManualNc { action: ManualAction::PassThrough { lines: vec![format!("T{t} M06"), "G65 P9832".into()] } });
+    setups[0].operations.insert(0, op("typed", "Probe bore", "", typed(24)));
+    paths.push(path("typed", "", Vec::new()));
+    let sheet = |setups: &[Setup]| {
+        build(&SheetInput {
+            generator: "t",
+            display_units: DisplayUnits::Inches,
+            dual_units: false,
+            job: &JobContext::default(),
+            design: None,
+            program: None,
+            setups,
+            tools: &tools,
+            toolpaths: &paths,
+            machines: &[],
+            created: None,
+            setup_order: &[],
+            extras: &BTreeMap::new(),
+            tool_pictures: &BTreeMap::new(),
+        })
+    };
+    let s = sheet(&setups);
+    let row = s.setups[0].tools.iter().find(|t| t.number == 24).expect("T24 is on the sheet");
+    assert_eq!((row.operations.as_slice(), row.min_z), (&["Probe bore".to_string()][..], None));
+    assert_eq!((s.setups[0].tool_changes, s.setups[0].operations[0].tool_number), (2, Some(24)));
+    setups[0].operations[0].kind = OperationKind::ThreeAxis(typed(25));
+    let s = sheet(&setups);
+    assert!(s.warnings.iter().any(|w| w.ends_with("Probe bore calls T25, which is not in the tool list")), "{:?}", s.warnings);
 }

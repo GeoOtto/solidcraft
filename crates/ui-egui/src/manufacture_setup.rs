@@ -5,6 +5,7 @@
 
 use serde_json::{Map, Value, json};
 use solidcraft_engine::Sel;
+use solidcraft_engine::doc::{Document, expr::Kind};
 
 use crate::manufacture_page as page;
 use crate::manufacture_setup_figure as figure;
@@ -86,22 +87,31 @@ const SIDE_KEYS: [[&str; 3]; 3] = [
 /// The zero picks axis-by-axis rows make: a box side is one pick per axis; axes taking the same
 /// clicked spot or the same earlier setup share one pick, which names those axes (all three: the
 /// spot or setup alone).
-pub fn axes_picks(rows: &[AxisFrom; 3]) -> Result<Vec<Value>, String> {
+///
+/// `away` is how far zero is from each row's place along its axis, mm; an axis with a distance has
+/// a pick of its own.
+pub fn axes_picks(rows: &[AxisFrom; 3], away: [f64; 3]) -> Result<Vec<Value>, String> {
     let mut picks = Vec::new();
     let mut shared: Vec<(Value, Vec<&str>)> = Vec::new();
     for (i, row) in rows.iter().enumerate() {
+        let off = |pick: Value| json!({"on": "away", "axis": AXIS_NAMES[i], "by": away[i], "pick": pick});
         let inner = match row {
             AxisFrom::Side { part, side } => {
                 let of = if *part { "part" } else { "stock" };
                 let side = ["min", "mid", "max"][(*side).min(2)];
                 let axis = AXIS_NAMES[i];
-                picks.push(json!({"on": "side", "of": of, "axis": axis, "side": side}));
+                let pick = json!({"on": "side", "of": of, "axis": axis, "side": side});
+                picks.push(if away[i] == 0.0 { pick } else { off(pick) });
                 continue;
             }
             AxisFrom::Spot(None) => return Err(tr!("ui.cam.axis_spot_first", axis = &AXIS_NAMES[i].to_uppercase()).to_string()),
             AxisFrom::Spot(Some(pick)) => pick.clone(),
             AxisFrom::Setup(id) => json!({"on": "setup", "setup": id}),
         };
+        if away[i] != 0.0 {
+            picks.push(off(inner));
+            continue;
+        }
         match shared.iter_mut().find(|(p, _)| *p == inner) {
             Some((_, axes)) => axes.push(AXIS_NAMES[i]),
             None => shared.push((inner, vec![AXIS_NAMES[i]])),
@@ -115,8 +125,11 @@ pub fn axes_picks(rows: &[AxisFrom; 3]) -> Result<Vec<Value>, String> {
 
 /// The axis-by-axis rows saved `picks` came from, when they are such rows: every axis set once,
 /// by a box side, a spot or an earlier setup.
-pub fn axes_rows(picks: &[Value]) -> Option<[AxisFrom; 3]> {
+///
+/// With them, how far zero is from each row's place, mm.
+pub fn axes_rows(picks: &[Value]) -> Option<([AxisFrom; 3], [f64; 3])> {
     let mut rows: [Option<AxisFrom>; 3] = [None, None, None];
+    let mut away = [0.0; 3];
     let mut set = |axis: &Value, from: AxisFrom| -> Option<()> {
         let i = AXIS_NAMES.iter().position(|a| axis.as_str() == Some(*a))?;
         rows[i].is_none().then_some(())?;
@@ -129,15 +142,22 @@ pub fn axes_rows(picks: &[Value]) -> Option<[AxisFrom; 3]> {
             "part" | "stock" | "design_fixture" if ["point", "on_face", "axis"].iter().any(|k| inner["geometry"]["kind"] == *k) => {
                 Some(AxisFrom::Spot(Some(inner.clone())))
             }
-            "construction" | "sketch" => Some(AxisFrom::Spot(Some(inner.clone()))),
+            "construction" | "sketch" | "datum" => Some(AxisFrom::Spot(Some(inner.clone()))),
             _ => None,
         }
     };
+    let side_of = |pick: &Value| {
+        let side = ["min", "mid", "max"].iter().position(|s| pick["side"].as_str() == Some(*s))?;
+        Some(AxisFrom::Side { part: pick["of"] == "part", side })
+    };
     for pick in picks {
         match pick["on"].as_str()? {
-            "side" => {
-                let side = ["min", "mid", "max"].iter().position(|s| pick["side"].as_str() == Some(*s))?;
-                set(&pick["axis"], AxisFrom::Side { part: pick["of"] == "part", side })?;
+            "side" => set(&pick["axis"], side_of(pick)?)?,
+            "away" => {
+                let inner = &pick["pick"];
+                let i = AXIS_NAMES.iter().position(|a| pick["axis"].as_str() == Some(*a))?;
+                away[i] = pick["by"].as_f64()?;
+                set(&pick["axis"], if inner["on"] == "side" { side_of(inner)? } else { from(inner)? })?;
             }
             "axes" => {
                 let f = from(&pick["pick"])?;
@@ -154,21 +174,29 @@ pub fn axes_rows(picks: &[Value]) -> Option<[AxisFrom; 3]> {
         }
     }
     let [Some(x), Some(y), Some(z)] = rows else { return None };
-    Some([x, y, z])
+    Some(([x, y, z], away))
+}
+
+/// The names the axis rows are said with: the setups before this one and the fixtures.
+#[derive(Clone, Copy, Debug)]
+pub struct Names<'a> {
+    pub earlier: &'a [(String, String)],
+    pub fixtures: &'a [ZeroFixture],
 }
 
 /// One axis row in words: "Stock: Left", "Part: Top", "A corner of Body1", "Same spot as OP 50's
 /// zero".
-pub fn axis_words(axis: usize, row: &AxisFrom, earlier: &[(String, String)]) -> String {
+pub fn axis_words(axis: usize, row: &AxisFrom, names: Names<'_>) -> String {
     match row {
         AxisFrom::Side { part, side } => {
             let side = solidcraft_ui_text::tr_by_id(SIDE_KEYS[axis.min(2)][(*side).min(2)]).to_string();
             if *part { tr!("ui.cam.axis_on_part", side = &side) } else { tr!("ui.cam.axis_on_stock", side = &side) }.to_string()
         }
         AxisFrom::Spot(None) => tr!("ui.cam.axis_spot_none").to_string(),
+        AxisFrom::Spot(Some(pick)) if pick["on"] == "datum" => zero_pick_words(pick, names.fixtures),
         AxisFrom::Spot(Some(pick)) => spot_words(pick),
         AxisFrom::Setup(id) => {
-            let name = earlier.iter().find(|(i, _)| i == id).map_or(id.as_str(), |(_, n)| n.as_str());
+            let name = names.earlier.iter().find(|(i, _)| i == id).map_or(id.as_str(), |(_, n)| n.as_str());
             tr!("ui.cam.axis_same_as", setup = name).to_string()
         }
     }
@@ -206,7 +234,8 @@ pub struct ZeroFixture {
     /// The name the setup knows the fixture by.
     pub id: String,
     pub name: String,
-    /// Its named places: id, name, and whether it rides the moving jaw.
+    /// Its places: id, name, and whether the one click that takes a fixture's zero leaves it out
+    /// (it rides the moving jaw, or another place sets that axis).
     pub datums: Vec<(String, String, bool)>,
 }
 
@@ -233,7 +262,7 @@ fn stock_pick(place: usize) -> Value {
     }
 }
 
-fn datum_pick(fixture: &str, datum: &str) -> Value {
+pub(crate) fn datum_pick(fixture: &str, datum: &str) -> Value {
     json!({"on": "datum", "fixture": fixture, "datum": datum})
 }
 
@@ -307,6 +336,9 @@ pub struct Placement {
     /// Every body of the design, and the ones ticked as the part.
     pub bodies: Vec<String>,
     pub part: Vec<String>,
+    /// What the design is called, for the one body of a design with no other: a body out of a STEP
+    /// file is often named for the last feature cut in it (the 2-10865 try, 2026-12-24).
+    pub called: Option<String>,
     /// What the part bodies were when the form opened, so an edit sends them only when changed.
     pub part_was: Option<Vec<String>>,
     /// The tool axis and X directions (indices into [`DIRECTIONS`]); `None` keeps a setup's own
@@ -338,7 +370,28 @@ pub struct Placement {
     /// The stock is carried over from an earlier setup, so it has no box whose sides zero can
     /// take: axis by axis starts on the part's.
     pub no_stock_box: bool,
+    /// How far zero is from where the rows put it along X, Y and Z, as typed (George's vise jobs:
+    /// zero a set distance off the bed); blank is none.
+    pub away: [String; 3],
+    /// The distances the setup's zero was saved with, as the boxes show them.
+    pub away_was: [String; 3],
+    /// The setup's fixtures with places for zero, the one holding the stock first, and for each
+    /// setup axis their places square to it (the window keeps both in step).
+    pub fixtures: Vec<ZeroFixture>,
+    pub square: [Vec<Value>; 3],
+    /// For a zero left as it is: the side of the stock it is on along each axis, when on one.
+    pub sides_now: [Option<usize>; 3],
+    /// Why the last click in the view on a fixture set nothing.
+    pub missed: Option<String>,
 }
+
+/// The distance boxes of a zero right on its places.
+fn no_distance() -> [String; 3] {
+    ["0".into(), "0".into(), "0".into()]
+}
+
+/// The place id of a vise's bed, the floor its jaws stand on.
+const BED: &str = "vise:bed";
 
 impl Placement {
     /// A new setup: the visible bodies, the design's axes, zero at [`NEW_ORIGIN`].
@@ -358,6 +411,7 @@ impl Placement {
             origin: NEW_ORIGIN,
             pick: Some(PickFor::ToolAxis),
             spot_axes: [true, true, false],
+            away: no_distance(),
             ..Self::default()
         }
     }
@@ -380,12 +434,127 @@ impl Placement {
             pick: None,
             zero_was: setup["zero_from"].as_array().cloned(),
             spot_axes: [true, true, false],
+            away: no_distance(),
             ..Self::default()
         }
     }
 
+    /// What the form calls a body of the design.
+    pub fn body_words<'a>(&'a self, body: &'a str) -> &'a str {
+        self.called.as_deref().filter(|_| self.bodies.len() == 1).unwrap_or(body)
+    }
+
+    fn names(&self) -> Names<'_> {
+        Names { earlier: &self.earlier, fixtures: &self.fixtures }
+    }
+
+    /// How far zero is from where its rows put it, mm; none for a zero not set by rows.
+    ///
+    /// # Errors
+    /// A distance that can't be read, in words.
+    pub fn away_mm(&self, doc: &Document) -> Result<[f64; 3], String> {
+        let mut by = [0.0; 3];
+        if !matches!(self.origin, Origin::Stock(_) | Origin::Model(_) | Origin::Axes(_)) {
+            return Ok(by);
+        }
+        for (i, text) in self.away.iter().enumerate().filter(|(_, t)| !t.trim().is_empty()) {
+            by[i] = crate::length_input::eval(doc, text, Kind::Length)
+                .map_err(|_| tr!("ui.cam.zero_away_unread", axis = &AXIS_NAMES[i].to_uppercase()).to_string())?;
+        }
+        Ok(by)
+    }
+
+    /// The rows zero is set by, axis by axis, without moving it: a side it is on stays, and an
+    /// axis whose place can't be told waits for a click.
+    fn rows_now(&self) -> [AxisFrom; 3] {
+        let told = |part: bool, sides: [Option<usize>; 3]| sides.map(|s| s.map_or(AxisFrom::Spot(None), |side| AxisFrom::Side { part, side }));
+        match &self.origin {
+            Origin::Axes(rows) => rows.clone(),
+            Origin::Model(s) => told(true, s.map(Some)),
+            Origin::Stock(s) => told(self.no_stock_box, s.map(Some)),
+            Origin::AsSet => match self.zero_was.as_deref() {
+                Some(was) => axes_rows(was).map_or_else(|| told(false, [None; 3]), |(rows, _)| rows),
+                None => told(false, self.sides_now),
+            },
+            Origin::Picked(_) | Origin::Design | Origin::Picks(_) => told(false, [None; 3]),
+        }
+    }
+
+    /// The distances the setup was saved with; none for a zero that had none.
+    fn saved_away(&self) -> [String; 3] {
+        if self.away_was.iter().any(String::is_empty) { no_distance() } else { self.away_was.clone() }
+    }
+
+    /// The first vise's bed as a zero pick: the one holding the stock when there are several.
+    fn bed(&self) -> Option<Value> {
+        self.fixtures.iter().find(|x| x.datums.iter().any(|d| d.0 == BED)).map(|x| datum_pick(&x.id, BED))
+    }
+
+    /// Whether Z is on `pick`.
+    fn z_is_on(&self, pick: &Value) -> bool {
+        match &self.origin {
+            Origin::Axes(rows) => matches!(&rows[2], AxisFrom::Spot(Some(p)) if p == pick),
+            Origin::Picks(picks) => picks.contains(pick),
+            _ => false,
+        }
+    }
+
+    /// Put setup axis `axis` on a fixture's place; the other two stay where they are.
+    fn set_axis(&mut self, axis: usize, pick: Value) {
+        let mut rows = self.rows_now();
+        if matches!(self.origin, Origin::AsSet) {
+            self.away = self.saved_away();
+        }
+        if let (Some(row), Some(away)) = (rows.get_mut(axis), self.away.get_mut(axis)) {
+            (*row, *away) = (AxisFrom::Spot(Some(pick)), "0".into());
+        }
+        self.origin = Origin::Axes(rows);
+        // An axis whose place could not be told is what the next click is for.
+        if let Origin::Axes(rows) = &self.origin {
+            let open = [0, 1, 2].map(|i| rows[i] == AxisFrom::Spot(None));
+            if open.contains(&true) {
+                (self.spot_axes, self.pick) = (open, Some(PickFor::Spot));
+            }
+        }
+    }
+
+    /// Whether the click in the view that is waited for can be one on a fixture's place.
+    pub fn takes_fixture(&self) -> bool {
+        matches!(self.pick, Some(PickFor::Spot | PickFor::Zero | PickFor::Origin))
+    }
+
+    /// Take a click on a fixture: `pick` is the place clicked, `None` for a face that is none of
+    /// `fixture`'s, which is then said with the places it has.
+    pub fn take_fixture(&mut self, fixture: &str, pick: Option<Value>) {
+        self.missed = None;
+        let of = self.fixtures.iter().find(|x| x.id == fixture);
+        let name = of.map_or_else(|| fixture.to_string(), |x| x.name.clone());
+        let Some(pick) = pick else {
+            let has = of.map(|x| x.datums.iter().map(|d| d.1.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            self.missed = Some(if has.is_empty() {
+                tr!("ui.cam.zero_fixture_no_places", fixture = &name).to_string()
+            } else {
+                tr!("ui.cam.zero_fixture_not_there", fixture = &name, places = &has).to_string()
+            });
+            return;
+        };
+        if self.pick == Some(PickFor::Zero) {
+            self.missed = self.toggle_zero_pick(pick).err();
+            return;
+        }
+        // A flat place sets the one axis it is square to, whichever are ticked.
+        let Some(axis) = self.square.iter().position(|at| at.contains(&pick)) else {
+            self.missed = Some(tr!("ui.cam.zero_fixture_not_square", fixture = &name).to_string());
+            return;
+        };
+        if self.pick == Some(PickFor::Origin) {
+            self.pick = None;
+        }
+        self.set_axis(axis, pick);
+    }
+
     /// The command fields these choices set: `part_bodies`, and `wcs`'s axes and `origin_at`.
-    pub fn params(&self, wcs: &mut Map<String, Value>, p: &mut Map<String, Value>) -> Result<(), String> {
+    pub fn params(&self, doc: &Document, wcs: &mut Map<String, Value>, p: &mut Map<String, Value>) -> Result<(), String> {
         if self.part.is_empty() {
             return Err(tr!("ui.cam.no_part_bodies").to_string());
         }
@@ -400,8 +569,10 @@ impl Placement {
             wcs.insert("x_axis".into(), json!(x));
         }
         let sides = |s: &[usize; 3]| s.map(|i| ["min", "mid", "max"][i.min(2)]);
+        let away = self.away_mm(doc)?;
         let at = match &self.origin {
             Origin::AsSet => None,
+            Origin::Stock(_) | Origin::Model(_) if away != [0.0; 3] => Some(json!({"at": "picks", "picks": axes_picks(&self.rows_now(), away)?})),
             Origin::Stock(s) => Some(json!({"at": "stock", "x": sides(s)[0], "y": sides(s)[1], "z": sides(s)[2]})),
             Origin::Model(s) => Some(json!({"at": "model", "x": sides(s)[0], "y": sides(s)[1], "z": sides(s)[2]})),
             Origin::Picked(Some((geometry, near))) => Some(json!({"at": "point", "geometry": geometry, "near": near})),
@@ -409,7 +580,7 @@ impl Placement {
             Origin::Design => Some(json!({"at": "design"})),
             Origin::Picks(picks) if picks.is_empty() => return Err(tr!("ui.cam.zero_picks_none").to_string()),
             Origin::Picks(picks) => Some(json!({"at": "picks", "picks": picks})),
-            Origin::Axes(rows) => Some(json!({"at": "picks", "picks": axes_picks(rows)?})),
+            Origin::Axes(rows) => Some(json!({"at": "picks", "picks": axes_picks(rows, away)?})),
         };
         if let Some(at) = at {
             wcs.insert("origin_at".into(), at);
@@ -479,10 +650,12 @@ impl Placement {
     }
 
     /// The zero picks the origin sends, when it is set from picks.
-    pub fn zero_picks(&self) -> Option<Vec<Value>> {
+    pub fn zero_picks(&self, doc: &Document) -> Option<Vec<Value>> {
+        let away = self.away_mm(doc).ok()?;
         match &self.origin {
             Origin::Picks(p) => Some(p.clone()),
-            Origin::Axes(rows) => axes_picks(rows).ok(),
+            Origin::Stock(_) | Origin::Model(_) if away != [0.0; 3] => axes_picks(&self.rows_now(), away).ok(),
+            Origin::Axes(rows) => axes_picks(rows, away).ok(),
             _ => None,
         }
     }
@@ -579,6 +752,24 @@ impl Placement {
         }
     }
 
+    /// A click on an upright bore's wall with Z ticked beside X or Y: its center on those, and Z
+    /// stays as it was, as a click on the bore's rim does (the 2-10865 try, 2026-12-24: it gave the
+    /// spot clicked). `false` when `item` is no such wall.
+    fn take_bore(&mut self, st: &solidcraft_engine::doc::ModelState, item: &Sel) -> Result<bool, String> {
+        use solidcraft_engine::cmd::manufacture_zero;
+        let ([x, y, true], Some(axes), Sel::Face { body, index, .. }) = (self.spot_axes, self.axes(), item) else { return Ok(false) };
+        let Some((geometry, rule)) = manufacture_zero::wall_axis(st, body, *index) else { return Ok(false) };
+        let flat: Vec<_> = [(x, axes[0]), (y, axes[1])].into_iter().filter(|(on, _)| *on).map(|(_, a)| a).collect();
+        if flat.is_empty() || manufacture_zero::sets_axes(&rule, &flat).is_err() {
+            return Ok(false);
+        }
+        let pick = self.on_body(body, &geometry)?;
+        self.spot_axes = [x, y, false];
+        let set = self.set_spot(pick);
+        self.spot_axes = [x, y, true];
+        set.map(|()| true)
+    }
+
     /// Put `pick` on the axes `sets` for the plain origin click, which is then done; the ticks
     /// stay as they were.
     fn set_origin_axes(&mut self, sets: [bool; 3], pick: Value) -> Result<(), String> {
@@ -594,6 +785,7 @@ impl Placement {
     /// clicked for says so and leaves the origin as it was (Verify Vera on #685).
     pub fn take_pick(&mut self, s: &solidcraft_engine::Session, item: &Sel) -> Result<(), String> {
         use solidcraft_engine::cmd::manufacture_zero;
+        self.missed = None;
         let st = s.world_state().map_err(|e| e.to_string())?;
         let Some(want @ (PickFor::Spot | PickFor::Zero | PickFor::Origin)) = self.pick else { return self.take_click(&st, item) };
         let Some(pick) = manufacture_zero::reference(&st, item).transpose()? else { return self.take_click(&st, item) };
@@ -626,6 +818,9 @@ impl Placement {
             && let Some(pick) = self.point_pick(st, item, want)?
         {
             return self.take_point(want, pick);
+        }
+        if want == PickFor::Spot && self.take_bore(st, item)? {
+            return Ok(());
         }
         let clicked = match item {
             Sel::Face { body, index, .. } => Clicked::Face { body, index: *index },
@@ -714,7 +909,7 @@ pub fn show_model(ui: &mut egui::Ui, f: &mut Placement) {
     for body in &bodies {
         let mut on = f.part.contains(body);
         ui.push_id(("cam_setup_part", body.as_str()), |ui| {
-            if ui_kit::checkbox(ui, body, &mut on).on_hover_text(tr!("ui.cam.part_note")).changed() {
+            if ui_kit::checkbox(ui, f.body_words(body), &mut on).on_hover_text(tr!("ui.cam.part_note")).changed() {
                 f.toggle_part(body);
             }
         });
@@ -881,7 +1076,13 @@ fn other_zero(f: &mut Placement, kind: usize) {
         3 => {
             // A setup that was zeroed axis by axis starts from its rows.
             f.pick = Some(PickFor::Spot);
-            Origin::Axes(f.zero_was.as_deref().and_then(axes_rows).unwrap_or_else(|| new_axes(&f.origin, f.no_stock_box)))
+            match f.zero_was.as_deref().and_then(axes_rows) {
+                Some((rows, _)) => {
+                    f.away = f.saved_away();
+                    Origin::Axes(rows)
+                }
+                None => Origin::Axes(new_axes(&f.origin, f.no_stock_box)),
+            }
         }
         4 => Origin::Design,
         _ => Origin::AsSet,
@@ -978,6 +1179,38 @@ pub fn show_origin(
         f.origin = if on_part { Origin::Model(to) } else { Origin::Stock(to) };
         f.pick = None;
     }
+    away_boxes(ui, f);
+    bed_button(ui, f);
+    if let Some(why) = &f.missed {
+        ui_kit::text(ui, why, ui_kit::Text::Error("cam_zero_missed"));
+    }
+}
+
+/// How far zero is from the places its rows have, a box for each axis (George sets zero a typed
+/// distance off a vise).
+fn away_boxes(ui: &mut egui::Ui, f: &mut Placement) {
+    if !matches!(f.origin, Origin::Stock(_) | Origin::Model(_) | Origin::Axes(_)) {
+        return;
+    }
+    let labels = [tr!("ui.cam.zero_away_x"), tr!("ui.cam.zero_away_y"), tr!("ui.cam.zero_away_z")];
+    ui_kit::with_labels_above(ui, |ui| {
+        ui.columns(3, |cells| {
+            for ((cell, label), text) in cells.iter_mut().zip(labels).zip(&mut f.away) {
+                ui_kit::with_row_label_tooltip(cell, tr!("ui.cam.zero_away_tip"), |ui| ui_kit::expr_row(ui, label, text));
+            }
+        });
+    });
+}
+
+/// "Z on the vise bed", for a setup with a vise: how George sets Z on every vise job.
+fn bed_button(ui: &mut egui::Ui, f: &mut Placement) {
+    let Some(bed) = f.bed() else { return };
+    let look = if f.z_is_on(&bed) { ui_kit::Button::SmallSelected } else { ui_kit::Button::Small };
+    if ui_kit::button(ui, tr!("ui.cam.zero_z_on_bed"), look).on_hover_text(tr!("ui.cam.zero_z_on_bed_tip")).clicked() {
+        f.pick = None;
+        f.missed = None;
+        f.set_axis(2, bed);
+    }
 }
 
 /// The rows of a zero that is not simply a place on the stock or the part.
@@ -1010,7 +1243,13 @@ fn other_rows(
     {
         ui_kit::text(ui, &saved_zero_words(&was), ui_kit::Text::Note("cam_zero_saved_picks"));
         if ui_kit::button(ui, tr!("ui.cam.zero_again"), ui_kit::Button::Small).on_hover_text(tr!("ui.cam.zero_again_tip")).clicked() {
-            f.origin = axes_rows(&was).map_or(Origin::Picks(was), Origin::Axes);
+            f.origin = match axes_rows(&was) {
+                Some((rows, _)) => {
+                    f.away = f.saved_away();
+                    Origin::Axes(rows)
+                }
+                None => Origin::Picks(was),
+            };
         }
     }
     if matches!(f.origin, Origin::Picks(_)) {
@@ -1050,16 +1289,18 @@ fn show_axes(ui: &mut egui::Ui, f: &mut Placement, read: Option<&solidcraft_engi
         // The choices: stock sides, part sides, the spot, then each earlier setup.
         let mut choices: Vec<AxisFrom> = (0..6).map(|k| AxisFrom::Side { part: k >= 3, side: k % 3 }).collect();
         let spot = match row {
-            AxisFrom::Spot(s) => AxisFrom::Spot(s.clone()),
+            AxisFrom::Spot(Some(p)) if p["on"] != "datum" => row.clone(),
             _ => AxisFrom::Spot(None),
         };
         choices.push(spot);
+        // The places of the fixtures square to this axis: the vise's bed for Z.
+        choices.extend(f.square[i].iter().map(|p| AxisFrom::Spot(Some(p.clone()))));
         choices.extend(f.earlier.iter().map(|(id, _)| AxisFrom::Setup(id.clone())));
         // A setup no longer before this one still shows, so the row says what it holds.
         if !choices.contains(row) {
             choices.push(row.clone());
         }
-        let names: Vec<String> = choices.iter().map(|c| axis_words(i, c, &f.earlier)).collect();
+        let names: Vec<String> = choices.iter().map(|c| axis_words(i, c, f.names())).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut at = choices.iter().position(|c| c == row).unwrap_or(0);
         let id = format!("cam_setup_axis_{}", AXIS_NAMES[i]);
@@ -1217,9 +1458,9 @@ pub fn origin_words(f: &Placement, st: Option<&solidcraft_engine::doc::ModelStat
         Origin::Axes(rows) => Some(
             tr!(
                 "ui.cam.origin_axes_words",
-                x = &axis_words(0, &rows[0], &f.earlier),
-                y = &axis_words(1, &rows[1], &f.earlier),
-                z = &axis_words(2, &rows[2], &f.earlier)
+                x = &axis_words(0, &rows[0], f.names()),
+                y = &axis_words(1, &rows[1], f.names()),
+                z = &axis_words(2, &rows[2], f.names())
             )
             .to_string(),
         ),
@@ -1308,7 +1549,7 @@ mod tests {
         f.toggle_part("Gone");
         assert_eq!(f.part, ["Part", "Insert"], "a name the design doesn't have is never added");
         let (mut wcs, mut p) = (Map::new(), Map::new());
-        f.params(&mut wcs, &mut p).unwrap();
+        f.params(&Document::default(), &mut wcs, &mut p).unwrap();
         assert_eq!(p["part_bodies"], json!(["Part", "Insert"]));
     }
 
@@ -1316,7 +1557,7 @@ mod tests {
     fn a_new_setup_sends_its_part_axes_and_origin_and_an_edit_only_what_changed() {
         let mut f = Placement::new(vec!["Part".into(), "Vise".into()], |b| b == "Part");
         let (mut wcs, mut p) = (Map::new(), Map::new());
-        f.params(&mut wcs, &mut p).unwrap();
+        f.params(&Document::default(), &mut wcs, &mut p).unwrap();
         assert_eq!(p["part_bodies"], json!(["Part"]));
         assert_eq!(wcs["z_axis"], json!([0.0, 0.0, 1.0]));
         assert_eq!(wcs["origin_at"], json!({"at": "stock", "x": "min", "y": "min", "z": "max"}));
@@ -1324,19 +1565,19 @@ mod tests {
         let setup = json!({"part_bodies": ["Part"], "wcs": {"z_axis": [0.0, 0.0, 1.0], "x_axis": [1.0, 0.0, 0.0]}});
         f = Placement::edit(vec!["Part".into(), "Vise".into()], &setup);
         let (mut wcs, mut p) = (Map::new(), Map::new());
-        f.params(&mut wcs, &mut p).unwrap();
+        f.params(&Document::default(), &mut wcs, &mut p).unwrap();
         assert!(wcs.is_empty() && p.is_empty(), "{wcs:?} {p:?}");
 
         f.z = Some(5);
         f.x = Some(2);
         f.origin = Origin::Picked(None);
-        assert!(f.params(&mut Map::new(), &mut Map::new()).is_err(), "a picked origin needs a pick");
+        assert!(f.params(&Document::default(), &mut Map::new(), &mut Map::new()).is_err(), "a picked origin needs a pick");
         f.origin = Origin::Picked(Some(("Part::edge".into(), [1.0, 2.0, 3.0])));
         f.part.clear();
-        assert!(f.params(&mut Map::new(), &mut Map::new()).is_err(), "a setup needs a part body");
+        assert!(f.params(&Document::default(), &mut Map::new(), &mut Map::new()).is_err(), "a setup needs a part body");
         f.part = vec!["Part".into()];
         let (mut wcs, mut p) = (Map::new(), Map::new());
-        f.params(&mut wcs, &mut p).unwrap();
+        f.params(&Document::default(), &mut wcs, &mut p).unwrap();
         assert_eq!(wcs["z_axis"], json!([0.0, 0.0, -1.0]));
         assert_eq!(wcs["x_axis"], json!([0.0, 1.0, 0.0]));
         assert_eq!(wcs["origin_at"], json!({"at": "point", "geometry": "Part::edge", "near": [1.0, 2.0, 3.0]}));
@@ -1348,7 +1589,7 @@ mod tests {
         let f = Placement::edit(vec!["Part".into()], &setup);
         assert_eq!((f.z, f.x), (None, Some(PLUS_X)));
         let mut wcs = Map::new();
-        f.params(&mut wcs, &mut Map::new()).unwrap();
+        f.params(&Document::default(), &mut wcs, &mut Map::new()).unwrap();
         assert!(!wcs.contains_key("z_axis"));
     }
 
@@ -1387,7 +1628,7 @@ mod tests {
         assert_eq!(f.pick, None);
         assert!(origin_words(&f, Some(&st)).is_some());
         let (mut wcs, mut p) = (Map::new(), Map::new());
-        f.params(&mut wcs, &mut p).unwrap();
+        f.params(&Document::default(), &mut wcs, &mut p).unwrap();
         assert_eq!(wcs["z_axis"], json!([-1.0, 0.0, 0.0]));
         assert_eq!(wcs["x_axis"], json!([0.0, 1.0, 0.0]));
         // X along the tool axis is refused, and nothing changes.
@@ -1431,7 +1672,7 @@ mod tests {
         assert_eq!(f.origin, Origin::Picks(picks.clone()));
         assert_eq!(stock_pick(8), json!({"on": "stock", "geometry": {"kind": "mid_faces", "a": "-z", "b": "+z"}}));
         let (mut wcs, mut p) = (Map::new(), Map::new());
-        f.params(&mut wcs, &mut p).unwrap();
+        f.params(&Document::default(), &mut wcs, &mut p).unwrap();
         assert_eq!(wcs["origin_at"], json!({"at": "picks", "picks": picks}));
         // In words, with the fixture's and the place's own names.
         let vise = ZeroFixture { id: "vise".into(), name: "6 in vise".into(), datums: vec![("fixed-jaw".into(), "Fixed jaw face".into(), false)] };
@@ -1442,7 +1683,7 @@ mod tests {
         assert_eq!(zero_pick_words(&part, &[]), tr!("ui.cam.zero_what_face", body = "Part").to_string());
         // No picks is said at Save, and the list holds no more than the model takes.
         f.origin = Origin::Picks(Vec::new());
-        assert!(f.params(&mut Map::new(), &mut Map::new()).is_err());
+        assert!(f.params(&Document::default(), &mut Map::new(), &mut Map::new()).is_err());
         for i in 0..MAX_ZERO_PICKS {
             f.toggle_zero_pick(datum_pick("vise", &format!("d{i}"))).unwrap();
         }
@@ -1487,16 +1728,16 @@ mod tests {
         let mut rows = rows.clone();
         rows[2] = AxisFrom::Side { part: false, side: 0 };
         f.origin = Origin::Axes(rows.clone());
-        let picks = axes_picks(&rows).unwrap();
+        let picks = axes_picks(&rows, [0.0; 3]).unwrap();
         assert_eq!(
             picks,
             vec![json!({"on": "side", "of": "stock", "axis": "z", "side": "min"}), json!({"on": "axes", "axes": ["x", "y"], "pick": spot})]
         );
-        assert_eq!(axes_rows(&picks), Some(rows.clone()), "saved picks open as the same rows");
+        assert_eq!(axes_rows(&picks), Some((rows.clone(), [0.0; 3])), "saved picks open as the same rows");
         let (mut wcs, mut p) = (Map::new(), Map::new());
-        f.params(&mut wcs, &mut p).unwrap();
+        f.params(&Document::default(), &mut wcs, &mut p).unwrap();
         assert_eq!(wcs["origin_at"], json!({"at": "picks", "picks": picks}));
-        assert_eq!(f.zero_picks(), Some(picks));
+        assert_eq!(f.zero_picks(&Document::default()), Some(picks));
         // A ticked axis takes the next spot in place of its row: an upright edge clicked near its
         // top gives that corner, for Z alone.
         let upright = (0..b.body.edge_count())
@@ -1511,8 +1752,8 @@ mod tests {
         assert!(f.take_click(&st, &Sel::Face { body: "Part".into(), index: top, point: Vec3::new(1.0, 1.0, 20.0) }).is_err());
         // Every axis the same as an earlier setup's zero: one pick, named in words.
         let same = [AxisFrom::Setup("s1".into()), AxisFrom::Setup("s1".into()), AxisFrom::Setup("s1".into())];
-        assert_eq!(axes_picks(&same).unwrap(), vec![json!({"on": "setup", "setup": "s1"})]);
-        assert_eq!(axes_rows(&axes_picks(&same).unwrap()), Some(same.clone()));
+        assert_eq!(axes_picks(&same, [0.0; 3]).unwrap(), vec![json!({"on": "setup", "setup": "s1"})]);
+        assert_eq!(axes_rows(&axes_picks(&same, [0.0; 3]).unwrap()), Some((same.clone(), [0.0; 3])));
         f.origin = Origin::Axes(same);
         let same_words = tr!("ui.cam.axis_same_as", setup = "OP 10").to_string();
         assert_eq!(origin_words(&f, None).unwrap(), tr!("ui.cam.origin_axes_words", x = &same_words, y = &same_words, z = &same_words).to_string());
@@ -1523,20 +1764,103 @@ mod tests {
         let feature = s.execute("construct.point.three_planes", &point).unwrap()["feature"].as_u64().unwrap();
         f.take_pick(&s, &Sel::ConstructionPoint { name: "Peg".into(), feature: Some(feature) }).unwrap();
         let peg = json!({"on": "construction", "feature": feature, "name": "Peg"});
-        assert_eq!(f.zero_picks(), Some(vec![peg.clone()]));
+        assert_eq!(f.zero_picks(&Document::default()), Some(vec![peg.clone()]));
         assert_eq!((f.pick, f.spot_axes), (None, [false; 3]), "the ticks are left as they were");
         assert_eq!(zero_pick_words(&peg, &[]), tr!("ui.cam.zero_what_construction", name = "Peg").to_string());
         let Origin::Axes(rows) = f.origin.clone() else { panic!("{:?}", f.origin) };
-        assert_eq!(axes_rows(&[peg]), Some(rows));
+        assert_eq!(axes_rows(&[peg]), Some((rows, [0.0; 3])));
         f.pick = Some(PickFor::Origin);
         f.take_click(&st, &Sel::Vertex { body: "Part".into(), point: b.body.vertex_point(0).unwrap() }).unwrap();
-        assert!(f.zero_picks().is_some_and(|p| p.len() == 1 && p[0]["geometry"]["kind"] == "point"), "{:?}", f.origin);
+        assert!(f.zero_picks(&Document::default()).is_some_and(|p| p.len() == 1 && p[0]["geometry"]["kind"] == "point"), "{:?}", f.origin);
         // A spot row not clicked yet is said at Save, and other pick lists stay as picks.
         let waiting = [AxisFrom::Spot(None), AxisFrom::Side { part: true, side: 1 }, AxisFrom::Side { part: true, side: 2 }];
         f.origin = Origin::Axes(waiting);
-        assert!(f.params(&mut Map::new(), &mut Map::new()).is_err());
+        assert!(f.params(&Document::default(), &mut Map::new(), &mut Map::new()).is_err());
         assert_eq!(axes_rows(&[json!({"on": "stock", "geometry": {"kind": "face", "name": "+z"}})]), None);
         assert_eq!(axes_rows(&[json!({"on": "side", "of": "part", "axis": "x", "side": "min"})]), None, "every axis must be set");
+    }
+
+    /// George's 2-10865 (2026-12-24): zero Z off the vise's bed, by its button or a click on the
+    /// vise, a typed distance from it, and a click that sets nothing saying why.
+    #[test]
+    fn z_goes_on_the_vise_bed_and_a_typed_distance_off_it() {
+        crate::i18n::install();
+        let doc = Document::default();
+        let vise = ZeroFixture {
+            id: "v1".into(),
+            name: "6 in vise".into(),
+            datums: vec![(BED.into(), "Bed".into(), false), ("vise:fixed_jaw".into(), "Fixed jaw".into(), false)],
+        };
+        let (bed, jaw) = (datum_pick("v1", BED), datum_pick("v1", "vise:fixed_jaw"));
+        let mut f = Placement {
+            fixtures: vec![vise],
+            square: [vec![], vec![jaw.clone()], vec![bed.clone()]],
+            origin: Origin::Stock([1, 0, 2]),
+            ..Placement::new(vec!["Part".into()], |_| true)
+        };
+        assert_eq!(f.bed(), Some(bed.clone()));
+        // A distance off the stock's top alone: the same sides, Z moved.
+        f.away[2] = "-0.5 in".into();
+        let picks = f.zero_picks(&doc).unwrap();
+        let z = json!({"on": "side", "of": "stock", "axis": "z", "side": "max"});
+        assert!(picks.contains(&json!({"on": "away", "axis": "z", "by": -12.7, "pick": z})), "{picks:?}");
+        // The bed takes Z only, right on it.
+        f.set_axis(2, bed.clone());
+        let side = |side: usize| AxisFrom::Side { part: false, side };
+        assert_eq!(f.origin, Origin::Axes([side(1), side(0), AxisFrom::Spot(Some(bed.clone()))]));
+        assert!(f.z_is_on(&bed) && f.away[2] == "0");
+        assert!(axis_words(2, &AxisFrom::Spot(Some(bed.clone())), f.names()).contains("Bed"));
+        f.away[2] = "1 in".into();
+        let picks = f.zero_picks(&doc).unwrap();
+        assert!(picks.contains(&json!({"on": "away", "axis": "z", "by": 25.4, "pick": bed})), "{picks:?}");
+        let Origin::Axes(rows) = f.origin.clone() else { panic!() };
+        assert_eq!(axes_rows(&picks), Some((rows, [0.0, 0.0, 25.4])), "opens again as it was saved");
+        // A click on the fixed jaw sets Y, whichever axes are ticked; one elsewhere says so.
+        (f.pick, f.spot_axes) = (Some(PickFor::Spot), [true, false, false]);
+        f.take_fixture("v1", Some(jaw.clone()));
+        assert!(matches!(&f.origin, Origin::Axes(rows) if rows[1] == AxisFrom::Spot(Some(jaw.clone())) && rows[0] == side(1)), "{:?}", f.origin);
+        assert_eq!(f.missed, None);
+        let was = f.origin.clone();
+        f.take_fixture("v1", None);
+        assert!(f.missed.as_ref().is_some_and(|w| w.contains("6 in vise") && w.contains("Fixed jaw")), "{:?}", f.missed);
+        assert_eq!(f.origin, was);
+        // A distance that can't be read is said, not left out.
+        f.away[0] = "abc".into();
+        assert!(f.params(&doc, &mut Map::new(), &mut Map::new()).is_err());
+        // A saved zero on no side of the stock is not moved without a word: X and Y wait for a click.
+        let mut f = Placement { sides_now: [None, Some(0), Some(2)], ..Placement::edit(vec!["Part".into()], &json!({"part_bodies": ["Part"]})) };
+        f.set_axis(2, bed.clone());
+        assert_eq!(f.origin, Origin::Axes([AxisFrom::Spot(None), side(0), AxisFrom::Spot(Some(bed))]));
+        assert_eq!((f.pick, f.spot_axes), (Some(PickFor::Spot), [true, false, false]));
+    }
+
+    /// The 2-10865 try (2026-12-24): under Other, a click on a bore's wall gave the spot clicked.
+    #[test]
+    fn a_spot_clicked_on_a_bores_wall_is_its_center() {
+        crate::i18n::install();
+        let mut s = solidcraft_engine::Session::default();
+        s.execute("solid.box", &json!({"length": 60, "width": 40, "height": 20, "body_name": "Part"})).unwrap();
+        s.execute("solid.cylinder", &json!({"radius": 5, "height": 40, "base": [20, 15, -10], "operation": "cut"})).unwrap();
+        let st = s.world_state().unwrap();
+        let body = &st.body("Part").unwrap().body;
+        let round = |f: &usize| matches!(solidcraft_kernel::face_surface(body, *f), Some(solidcraft_kernel::FaceSurface::Cylinder { .. }));
+        let wall = (0..body.face_count()).find(round).unwrap();
+        let click = Sel::Face { body: "Part".into(), index: wall, point: solidcraft_kernel::api::Vec3::new(25.0, 15.0, 10.0) };
+        let mut f = Placement { pick: Some(PickFor::Spot), ..Placement::new(vec!["Part".into()], |_| true) };
+        let top = AxisFrom::Side { part: false, side: 2 };
+        // X, Y and Z ticked: the center sets the two it can, Z stays on the stock's top.
+        for ticks in [[true, true, false], [true, true, true]] {
+            (f.origin, f.spot_axes) = (NEW_ORIGIN, ticks);
+            f.take_click(&st, &click).unwrap();
+            let Origin::Axes([x, y, z]) = &f.origin else { panic!("{:?}", f.origin) };
+            assert!(matches!(x, AxisFrom::Spot(Some(p)) if p["geometry"]["kind"] == "axis") && x == y && *z == top, "{:?}", f.origin);
+            assert_eq!(f.spot_axes, ticks);
+        }
+        // Z alone is the height clicked.
+        f.spot_axes = [false, false, true];
+        f.take_click(&st, &click).unwrap();
+        let Origin::Axes([_, _, z]) = &f.origin else { panic!("{:?}", f.origin) };
+        assert!(matches!(z, AxisFrom::Spot(Some(p)) if p["geometry"]["kind"] == "on_face"), "{z:?}");
     }
 
     /// The spot's X, Y and Z ticks are all inside a form as narrow as the docked one (a hands-on

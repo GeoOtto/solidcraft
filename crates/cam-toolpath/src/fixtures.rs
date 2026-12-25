@@ -430,10 +430,20 @@ pub struct Band {
     pub radius: f64,
 }
 
+/// What part of the tool a [`Band`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolBody {
+    Flutes,
+    Shank,
+    Holder,
+}
+
 /// The tool as bands over its tip, each a cylinder holding that part (a superset of the tool).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Column {
     pub bands: Vec<Band>,
+    /// How high over the tip the tool's own bands end and the holder's begin.
+    pub shank_to: f64,
     /// Whether the tool has a holder; without one only the flutes and shank are kept out.
     pub holder: bool,
 }
@@ -463,7 +473,7 @@ impl Column {
                 h += s.height;
             }
         }
-        Column { bands, holder: tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty()) }
+        Column { bands, shank_to: stick, holder: tool.holder.as_ref().is_some_and(|h| !h.segments.is_empty()) }
     }
 
     /// The column other part bodies are kept out of: as [`Column::of`], with a chamfer mill's
@@ -565,6 +575,24 @@ impl<'a> KeepOut<'a> {
     #[must_use]
     pub fn kept_off(&self) -> f64 {
         self.margin
+    }
+
+    /// This keep-out for each band of the tool by itself, with what part of the tool the band is.
+    pub(crate) fn band_by_band(&self) -> Vec<(ToolBody, Band, KeepOut<'a>)> {
+        let shank_to = self.column.shank_to;
+        let mut out = Vec::new();
+        for (i, band) in self.column.bands.iter().enumerate() {
+            let body = match i {
+                0 => ToolBody::Flutes,
+                _ if band.low < shank_to => ToolBody::Shank,
+                _ => ToolBody::Holder,
+            };
+            let mut alone = self.touching();
+            (alone.margin, alone.axial) = (self.margin, self.axial);
+            alone.column.bands = vec![*band];
+            out.push((body, *band, alone));
+        }
+        out
     }
 
     /// What to call the piece of fixture `name` the tool meets with its tip at `z` within `reach` of

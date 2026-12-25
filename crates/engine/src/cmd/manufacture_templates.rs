@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use solidcraft_cam_fixture::zero_places::VisePlace;
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
 use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick};
 
@@ -400,7 +401,8 @@ fn zero_place_gone(pick: &ZeroPick, uses: &[FixtureUse]) -> Option<String> {
     let Some(u) = uses.iter().find(|u| u.use_id() == fixture) else {
         return Some(format!("fixture {fixture:?}"));
     };
-    if u.def.datums.iter().any(|d| &d.id == datum) { None } else { Some(format!("{datum:?} of fixture {fixture:?}")) }
+    let there = VisePlace::of_id(datum).map_or_else(|| u.def.datums.iter().any(|d| &d.id == datum), |place| place.is_on(&u.def));
+    if there { None } else { Some(format!("{datum:?} of fixture {fixture:?}")) }
 }
 
 /// A template's stock as the `cam.setup.create` parameter that makes it on a new part: sized

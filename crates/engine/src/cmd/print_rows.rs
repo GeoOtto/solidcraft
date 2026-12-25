@@ -174,14 +174,14 @@ fn listed(s: &Session, row: &PrintRow) -> PrintRowListed {
         check_op,
         final_inspection: found.final_inspection,
         kept_as_note: row.accepted && matches!(row.annotation, Some(PrintAnnotation::Note { .. })),
-        one_of: row.one_of.filter(|_| state == "accepted"),
+        one_of: row.one_of.filter(|_| state == "accepted" || !row.accepted),
         pointed: row.pointed.as_ref().map(|f| PrintFaceListed { body: f.body.clone(), index: f.index }),
     }
 }
 
 /// A diameter the print shows no sign for: it may be a distance. For a row read before that was
 /// kept, its words tell.
-fn no_sign(row: &PrintRow) -> bool {
+pub(super) fn no_sign(row: &PrintRow) -> bool {
     use solidcraft_cam_sheet::features::FeatureKind;
     let said = || {
         let text = row.text.to_uppercase();

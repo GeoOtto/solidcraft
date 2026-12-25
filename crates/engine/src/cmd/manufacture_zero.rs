@@ -5,6 +5,7 @@
 //! (2026-12-07).md`, with Verify Vera's rulings.
 
 use cad_geom::det::DetMath;
+use solidcraft_cam_fixture::zero_places::{self, VisePlace};
 use solidcraft_doc::manufacture::model::zero::{self, BoxOf, BoxSide, SetupAxis, ZeroGeometry, ZeroPick, ZeroRule, ZeroSolve};
 use solidcraft_doc::manufacture::model::{DatumKind, Finding, FindingKind, FixtureUse, PartRole, Setup, Stock, Wcs};
 use solidcraft_doc::{ModelBody, ModelState};
@@ -16,7 +17,7 @@ use solidcraft_math::{Vec3, Vec3Geom};
 /// Said for a kind of geometry a newer version wrote.
 const NEWER_GEOMETRY: &str = "this pick was made by a newer version and can not be read here";
 
-use super::manufacture::{body_box_in_wcs, from_wcs, stock_box, to_wcs};
+use super::manufacture::{body_box_in_wcs, from_wcs, held_box, to_wcs};
 use super::manufacture_true_shape as true_shape;
 use crate::Session;
 
@@ -50,7 +51,7 @@ pub fn design_rules(s: &Session, picks: &[ZeroPick]) -> Vec<(ZeroPick, Result<Ze
     let mut walk: Vec<&ZeroPick> = picks.iter().collect();
     while let Some(p) = walk.pop() {
         let read = match p {
-            ZeroPick::Axes { pick, .. } => {
+            ZeroPick::Axes { pick, .. } | ZeroPick::Away { pick, .. } => {
                 walk.push(pick);
                 continue;
             }
@@ -344,12 +345,19 @@ fn on_stock(st: &ModelState, c: &ZeroContext, geometry: &ZeroGeometry) -> Result
 }
 
 /// The exact geometry of a library fixture's datum, in design coordinates: the datum's frame in
-/// the fixture's model, carried by where the fixture (or its moving jaw) is placed.
+/// the fixture's model, carried by where the fixture (or its moving jaw) is placed. Or that of a
+/// place every vise has ([`VisePlace`]), by its id.
 fn on_datum(c: &ZeroContext, fixture: &str, datum: &str) -> Result<ZeroRule, String> {
     let gone = || format!("fixture {fixture:?} is no longer in this setup");
     // By the fixture's own id in the setup, never its place in the list.
     let at = c.workholding.iter().position(|u| u.use_id() == fixture).ok_or_else(gone)?;
     let u = &c.workholding[at];
+    // A place worked out from the vise itself: the library need not name it.
+    if let Some(which) = VisePlace::of_id(datum) {
+        let placed = solidcraft_cam_fixture::place(c.workholding, c.stock, c.stock_box).map_err(|e| e.to_string())?;
+        let found = zero_places::at(c.workholding, &placed, fixture, which).ok_or_else(|| format!("fixture {:?} has no place {datum:?}", u.def.name))?;
+        return Ok(ZeroRule::Plane { point: from_wcs(c.wcs, found.point), normal: wcs_vector(c.wcs, found.normal) });
+    }
     let d = u.def.datums.iter().find(|d| d.id == datum).ok_or_else(|| format!("fixture {:?} has no datum {datum:?}", u.def.name))?;
     if let Some(jaw) = solidcraft_cam_fixture::reversed::turned_away(u, d) {
         return Err(format!(
@@ -390,7 +398,7 @@ pub fn setups_named(picks: &[ZeroPick]) -> Vec<&str> {
     for p in picks {
         match p {
             ZeroPick::Setup { setup } => out.push(setup.as_str()),
-            ZeroPick::Axes { pick, .. } => out.extend(setups_named(std::slice::from_ref(&**pick))),
+            ZeroPick::Axes { pick, .. } | ZeroPick::Away { pick, .. } => out.extend(setups_named(std::slice::from_ref(&**pick))),
             _ => {}
         }
     }
@@ -451,7 +459,9 @@ pub fn rule(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<ZeroRul
             }
         }
         // Each is one or more planes, not one rule: read through [`rules`].
-        ZeroPick::Axes { .. } | ZeroPick::Side { .. } => Err("a pick for some axes gives one plane per axis: read it with `rules`".into()),
+        ZeroPick::Axes { .. } | ZeroPick::Away { .. } | ZeroPick::Side { .. } => {
+            Err("a pick for some axes gives one plane per axis: read it with `rules`".into())
+        }
         ZeroPick::Setup { setup } => on_setup(c, setup),
         ZeroPick::Construction { .. } | ZeroPick::Sketch { .. } => c
             .design
@@ -533,6 +543,15 @@ pub fn rules(st: &ModelState, c: &ZeroContext, pick: &ZeroPick) -> Result<Vec<Ze
             let one = rule(st, c, inner).map_err(named)?;
             let dirs: Vec<[f64; 3]> = axes.iter().map(|a| setup_axis(c.wcs, *a)).collect();
             zero::on_axes(one, &dirs).map_err(named)
+        }
+        ZeroPick::Away { axis, by, pick: inner } => {
+            let named = |e: String| format!("{}: {e}", axis_name(*axis));
+            let along = setup_axis(c.wcs, *axis);
+            let from = match &**inner {
+                side @ ZeroPick::Side { .. } => rules(st, c, side)?,
+                other => zero::on_axes(rule(st, c, other).map_err(named)?, &[along]).map_err(named)?,
+            };
+            from.into_iter().map(|r| zero::moved_along(r, along, *by).map_err(named)).collect()
         }
         ZeroPick::Side { of, axis, side } => {
             let named = |e: String| format!("{}: {e}", axis_name(*axis));
@@ -651,7 +670,7 @@ pub fn check(st: &ModelState, c: &ZeroContext, picks: Option<&[ZeroPick]>) -> Ze
 fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnce(&ModelState, &ZeroContext) -> R) -> Result<R, String> {
     let st = s.world_state().map_err(|e| e.to_string())?;
     let measured = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.zero", s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => held_box("cam.setup.zero", s, setup).ok(),
         _ => None,
     };
     // A named place of a vise joined to the part is where the vise stands now.
@@ -674,6 +693,12 @@ fn with_context<R>(s: &Session, setup: &Setup, picks: &[ZeroPick], f: impl FnOnc
 pub fn check_setup(s: &Session, setup: &Setup) -> ZeroCheck {
     let Some(picks) = setup.zero_from.as_deref() else { return ZeroCheck::Holds };
     with_context(s, setup, picks, |st, c| check(st, c, Some(picks))).unwrap_or_else(ZeroCheck::Unresolved)
+}
+
+/// Each of `picks` in `setup` as it stands in the open design ([`rule`]); none when the design
+/// can't be read.
+pub(super) fn setup_rules(s: &Session, setup: &Setup, picks: &[ZeroPick]) -> Vec<Result<ZeroRule, String>> {
+    with_context(s, setup, picks, |st, c| picks.iter().map(|p| rule(st, c, p)).collect()).unwrap_or_default()
 }
 
 /// What a click on a design body picks for zero, read from the exact face or edge: a flat face

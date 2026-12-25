@@ -72,6 +72,26 @@ fn a_short_or_missing_file_says_so() {
     assert!(note.is_some(), "a file with a bad material says some were left out");
 }
 
+/// George's 2-10865 try (2026-12-24): the list held only "Not in the list" and didn't say why.
+#[test]
+fn an_empty_list_says_why_and_a_typed_grade_is_known() {
+    crate::i18n::install();
+    let dir = std::env::temp_dir().join(format!("solidcraft-no-materials-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = SolveApp::new(Session::default(), crate::Services::default());
+    let mut f = MaterialFields::default();
+    refresh(&app, None, &mut f);
+    assert_eq!(f.empty_words().unwrap(), tr!("ui.cam.material_empty_no_folder").to_string());
+    app.preferences.cam_tool_library = dir.to_string_lossy().into_owned();
+    refresh(&app, None, &mut f);
+    assert!(f.empty_words().is_some_and(|w| w.contains("materials.json") && w.contains(&app.preferences.cam_tool_library)), "{:?}", f.empty_words());
+    f.set_list(list());
+    assert_eq!(f.empty_words(), None);
+    let group = |t: &str| solidcraft_engine::cmd::manufacture_feeds::material_group(t).map(|(g, _)| g);
+    assert_eq!((group("AISI 1020"), group("6061-T6"), group("unobtanium")), (Some("Steel"), Some("Aluminum"), None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn names_compare_by_the_tool_library_rule() {
     for t in ["  6061-T6 ", "Stainless\t304", "ÄLU 7075", ""] {

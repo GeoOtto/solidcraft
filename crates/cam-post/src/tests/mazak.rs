@@ -816,3 +816,17 @@ fn g17_is_back_before_anything_that_follows_an_upright_arc_on_the_mazak() {
     let (text, _) = posted(&mill(), &[upright("Round A"), typed, upright("Round B")], PostOptions::default(), None);
     assert_order(&text, &["G18 G03", "G17", "(MANUAL NC", "G00 X1.", "G00 G17 G40", "G18 G03"]);
 }
+
+/// As on the Haas: a tool typed lines call is in the list, and the change after them stops.
+#[test]
+fn a_tool_typed_lines_call_is_listed_and_the_next_tool_change_stops() {
+    use solidcraft_cam_model::ManualAction;
+    let typed = manual_nc("Probe", ManualAction::PassThrough { lines: vec!["T3 T0 M06".into()] });
+    let (text, _) = posted(
+        &mill(),
+        &[typed, path("Face", "em", 5000.0, upright("x").moves)],
+        PostOptions { optional_stop: true, ..PostOptions::default() },
+        None,
+    );
+    assert_order(&text, &["(T1 ", "(T3 ", "(MANUAL NC", "T3 T0 M06", "M01", "T1 T0 M06"]);
+}

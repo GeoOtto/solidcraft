@@ -708,7 +708,11 @@ fn check_inner(
             match library {
                 Ok((hits, more, unread)) => {
                     for h in hits {
-                        let part = if h.low { solidcraft_cam_sim::ToolPart::Flutes } else { solidcraft_cam_sim::ToolPart::Holder };
+                        let part = match h.body {
+                            solidcraft_cam_toolpath::fixtures::ToolBody::Flutes => solidcraft_cam_sim::ToolPart::Flutes,
+                            solidcraft_cam_toolpath::fixtures::ToolBody::Shank => solidcraft_cam_sim::ToolPart::Shank,
+                            solidcraft_cam_toolpath::fixtures::ToolBody::Holder => solidcraft_cam_sim::ToolPart::Holder,
+                        };
                         mine.hits.push(PartHit {
                             operation: op_id.clone(),
                             move_index: h.move_index,
@@ -754,7 +758,9 @@ fn check_inner(
             if !su.workholding.is_empty() {
                 match super::manufacture_toolpath::library_fixture_hits(s, su, op, &over, t, &down_to, cancel) {
                     Ok((hits, more, _)) => {
-                        found.extend(hits.into_iter().map(|h| (h.move_index, h.depth, false, h.at)));
+                        // (The spindle's rings stand on the tool as more of its holder.)
+                        let hits = hits.into_iter().filter(|h| h.body == solidcraft_cam_toolpath::fixtures::ToolBody::Holder);
+                        found.extend(hits.map(|h| (h.move_index, h.depth, false, h.at)));
                         failed.extend(more.then(many));
                     }
                     Err(e) => failed.push(e),

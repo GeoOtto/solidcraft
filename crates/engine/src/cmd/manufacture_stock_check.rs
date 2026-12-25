@@ -345,6 +345,11 @@ pub(crate) fn stock_check(s: &Session, chain: &[(String, Vec<(String, Arc<Toolpa
         let Some(k) = m.setups.iter().position(|x| x.id == *id) else { continue };
         let mut ops = Vec::new();
         for (op, t) in paths {
+            // Typed lines, a stop or a tool check: no tool of its own, nothing to simulate, and
+            // nothing left out (as the stock rest roughing reads, so both read one kept stock).
+            if su.operations.iter().any(|o| o.id == *op && solidcraft_doc::manufacture::is_manual_nc(o)) {
+                continue;
+            }
             // One Generate could not make is an empty toolpath that cuts nothing: left out, as
             // rest roughing leaves it out of the stock it reads, so both read one kept stock.
             if let Some(why) = super::manufacture_output::why_not_made(s, t) {

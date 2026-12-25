@@ -16,6 +16,13 @@
 //!   equator, and an internal wall (pocket, bore) down to the tip as well, so the ball clears the
 //!   floor; otherwise the cycle is left out ([`ProbeLeftOut::WallTooShort`]), never moved onto a
 //!   floor or a fillet.
+//! - **A bore shorter than that** is touched halfway down its wall, with at least [`EDGE_ROOM`] of
+//!   wall over and under the touch. The tip may then pass the wall's foot, only with
+//!   [`WALL_MARGIN`] clear under it all the way down and round the cycle (Verify Vera, 2026-12-25).
+//! - **A fixture under the ball** (the jaws that hold the bar) lifts a depth that is worked out
+//!   until the tip is [`FIXTURE_GAP`] over it, as far as the wall's top allows. A tip still closer
+//!   than that, or a typed [`Probe::depth`] that is, gets [`FindingKind::ProbeNearFixture`].
+//! - **A typed depth** is where the tip goes, under the lowest top of the walls measured.
 //! - **A side surface** starts with the ball's centre on the face's normal `r + R` off the face
 //!   (plan; manual p. 3-3 gives R).
 //! - **A Z surface** starts with the tip `R` above the face, over a point of the face at least `r`
@@ -59,9 +66,7 @@ use solidcraft_math::{Seg2Geom, Vec2Geom};
 use crate::ToolpathError;
 use crate::offset::{offset_regions, segment_band};
 
-/// How far a wall must run below the ball's equator, and how far below the top edge the ball's
-/// top stays, mm (plan).
-pub const WALL_MARGIN: f64 = 1.0;
+pub use solidcraft_cam_model::probe::WALL_MARGIN;
 
 /// Room round the ball, mm, under which a bore or pocket is probed but called tight. After the
 /// first touch the cycle backs off toward the opposite wall before it touches again slowly.
@@ -78,6 +83,19 @@ pub const TIGHT_ROOM: f64 = 2.0;
 /// The note on a bore or pocket with under [`TIGHT_ROOM`] to spare round the ball; `{}` is the
 /// room left.
 pub const TIGHT_NOTE: &str = "Tight for the probe: only {} to spare round the stylus; check the first run";
+
+/// The note naming the fixture a short bore is left out for, after its name; `{}` is the room asked
+/// for, [`WALL_MARGIN`].
+const UNDER_NOTE: &str = "is too close under this hole: the probe's tip needs {} clear below it";
+
+/// The least wall, mm, over and under where the ball's widest point touches it, where the depth is
+/// typed or the wall is a short bore's.
+pub const EDGE_ROOM: f64 = 0.5;
+
+/// How far, mm, the tip stays over a fixture it passes over: about .04 in. A working shop
+/// program passes .029 in over its vise's jaws; the depth worked out from the wall alone once
+/// probed .003 in over them.
+pub const FIXTURE_GAP: f64 = 1.0;
 
 /// How close a move may come to an obstacle and still be clear, mm.
 const CLEAR: f64 = 1e-4;
@@ -211,6 +229,65 @@ struct Planned {
     cycle: ProbeCycle,
     at: Vec3,
     names: String,
+    /// How deep it measures; `None` on a face, which is touched from above.
+    level: Option<Level>,
+}
+
+impl Planned {
+    /// Measures `up` mm higher.
+    fn lift(&mut self, up: f64) {
+        self.at[2] += up;
+        match &mut self.cycle {
+            // These start over the feature and go down to their own height.
+            ProbeCycle::Web { z, .. } | ProbeCycle::Boss { z, .. } => *z += up,
+            _ => self.start[2] += up,
+        }
+        if let Some(level) = &mut self.level {
+            level.equator += up;
+        }
+    }
+}
+
+/// How deep the walls of a cycle are measured.
+#[derive(Clone, Copy, Debug)]
+struct Level {
+    /// The height of the ball's widest point, where it touches.
+    equator: f64,
+    /// The lowest top and the highest bottom of the walls measured.
+    top: f64,
+    bottom: f64,
+    /// A bore measured near its wall's foot, or past it: the room under the tip is checked too.
+    room: bool,
+}
+
+/// The walls a cycle measures, from the lowest of their tops to the highest of their bottoms.
+#[derive(Clone, Copy)]
+struct Wall {
+    top: f64,
+    bottom: f64,
+    /// The ball is inside the feature, so the tip needs room as well.
+    internal: bool,
+    /// A round hole: its tip may pass the wall's foot.
+    bore: bool,
+}
+
+/// How deep `wall` is measured, the ball's radius `r`: where `typed` puts the tip, else as the
+/// module's heights say. `None` for a wall too short for it.
+fn level(typed: Option<f64>, wall: Wall, r: f64) -> Option<Level> {
+    let Wall { top, bottom, internal, bore } = wall;
+    if let Some(depth) = typed {
+        let equator = top - depth + r;
+        let on_wall = equator <= top - EDGE_ROOM + CLEAR && equator >= bottom + EDGE_ROOM - CLEAR;
+        let clears = !internal || bore || equator - r >= bottom;
+        let room = bore && equator - r < bottom - CLEAR;
+        return (on_wall && clears).then_some(Level { equator, top, bottom, room });
+    }
+    let equator = top - r - WALL_MARGIN;
+    if bottom <= equator - WALL_MARGIN && (!internal || bottom <= equator - r) {
+        return Some(Level { equator, top, bottom, room: false });
+    }
+    let middle = (top + bottom) / 2.0;
+    (bore && top - bottom >= 2.0 * EDGE_ROOM - CLEAR).then_some(Level { equator: middle, top, bottom, room: true })
 }
 
 enum Step {
@@ -277,6 +354,8 @@ fn point_inside<K: Regions>(kernel: &K, outline: &[Region2], r: f64) -> Result<O
 /// The cycles `settings` asks for, on `targets`.
 fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f64) -> Result<Vec<Step>, ToolpathError> {
     let rc = settings.clearance;
+    let depth = |top: f64, bottom: f64, internal: bool, bore: bool| level(settings.depth, Wall { top, bottom, internal, bore }, r);
+    // Where a finding points for a wall that is too short.
     let equator_under = |top: f64| top - r - WALL_MARGIN;
     let mut steps = Vec::new();
     let sides = |axis: ProbeAxis| -> Vec<&ProbeTarget> {
@@ -295,6 +374,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                         cycle: ProbeCycle::Surface { axis: ProbeAxis::Z, target: *z },
                         at: [p.x, p.y, *z],
                         names: t.name.clone(),
+                        level: None,
                     })),
                     None => {
                         let at = outline.first().and_then(bounds).map_or([0.0, 0.0, *z], |(lo, hi)| {
@@ -315,11 +395,12 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 if axis != want {
                     return Err(wrong("the picked wall is not square to the surface cycle's axis"));
                 }
-                let equator = equator_under(top);
+                let level = depth(top, bottom, false, false);
+                let equator = level.map_or(equator_under(top), |l| l.equator);
                 let mid = (along.0 + along.1) / 2.0;
                 let point = |on_axis: f64, z: f64| -> Vec3 { if axis == ProbeAxis::X { [on_axis, mid, z] } else { [mid, on_axis, z] } };
                 let nominal = point(at, equator);
-                if bottom > equator - WALL_MARGIN {
+                if level.is_none() {
                     steps.push(Step::LeftOut { at: nominal, names: t.name.clone(), why: ProbeLeftOut::WallTooShort });
                     continue;
                 }
@@ -328,6 +409,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                     cycle: ProbeCycle::Surface { axis, target: at },
                     at: nominal,
                     names: t.name.clone(),
+                    level,
                 }));
             }
         }
@@ -346,7 +428,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                 )));
             }
             for &axis in axes {
-                steps.push(pair(&sides(axis), axis, external, r, rc)?);
+                steps.push(pair(&sides(axis), axis, external, settings.depth, r, rc)?);
             }
         }
         ProbeKind::Bore | ProbeKind::Boss => {
@@ -362,22 +444,24 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                         "the picked cylinder is a bore, not a boss"
                     }));
                 }
-                let equator = equator_under(top);
+                let level = depth(top, bottom, internal, internal);
+                let equator = level.map_or(equator_under(top), |l| l.equator);
                 let tip = equator - r;
                 let at = [center.x, center.y, equator];
                 let names = t.name.clone();
                 if internal && diameter < 2.0 * r + WALL_MARGIN {
                     steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
-                } else if bottom > equator - WALL_MARGIN || (internal && bottom > tip) {
+                } else if level.is_none() {
                     steps.push(Step::LeftOut { at, names, why: ProbeLeftOut::WallTooShort });
                 } else if internal {
-                    steps.push(Step::Cycle(Planned { start: [center.x, center.y, tip], cycle: ProbeCycle::Bore { diameter }, at, names }));
+                    steps.push(Step::Cycle(Planned { start: [center.x, center.y, tip], cycle: ProbeCycle::Bore { diameter }, at, names, level }));
                 } else {
                     steps.push(Step::Cycle(Planned {
                         start: [center.x, center.y, top + rc],
                         cycle: ProbeCycle::Boss { diameter, z: tip },
                         at,
                         names,
+                        level,
                     }));
                 }
             }
@@ -387,7 +471,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
             if targets.len() != 2 || xs.len() != 1 || ys.len() != 1 {
                 return Err(wrong("pick the corner's two walls: one square to X and one square to Y"));
             }
-            steps.push(corner(xs[0], ys[0], settings.probe == ProbeKind::CornerInternal, r, rc)?);
+            steps.push(corner(xs[0], ys[0], settings.probe == ProbeKind::CornerInternal, settings.depth, r, rc)?);
         }
         ProbeKind::AngleX | ProbeKind::AngleY => {
             let want = if settings.probe == ProbeKind::AngleX { ProbeAxis::X } else { ProbeAxis::Y };
@@ -400,7 +484,8 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
             if axis != want {
                 return Err(wrong("the picked wall is not square to the angle cycle's axis"));
             }
-            let equator = equator_under(top);
+            let level = depth(top, bottom, false, false);
+            let equator = level.map_or(equator_under(top), |l| l.equator);
             let mid = (along.0 + along.1) / 2.0;
             let point = |on_axis: f64, z: f64| -> Vec3 { if axis == ProbeAxis::X { [on_axis, mid, z] } else { [mid, on_axis, z] } };
             let nominal = point(at, equator);
@@ -408,7 +493,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
             let spacing = (along.1 - along.0) - 2.0 * (r + WALL_MARGIN);
             if spacing <= 2.0 * r {
                 steps.push(Step::LeftOut { at: nominal, names: t.name.clone(), why: ProbeLeftOut::TooNarrow });
-            } else if bottom > equator - WALL_MARGIN {
+            } else if level.is_none() {
                 steps.push(Step::LeftOut { at: nominal, names: t.name.clone(), why: ProbeLeftOut::WallTooShort });
             } else {
                 // A wall square to its axis: the manual's default A (p. 9-38), 90 probing X and
@@ -419,6 +504,7 @@ fn plan<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], r: f6
                     cycle: ProbeCycle::Angle { axis, target: at, spacing, nominal_deg, angle: settings.angle },
                     at: nominal,
                     names: t.name.clone(),
+                    level,
                 }));
             }
         }
@@ -448,7 +534,7 @@ pub fn top_of(f: &ProbeFeature) -> f64 {
 }
 
 /// A web (two walls facing away from each other) or a pocket (two facing each other) on `axis`.
-fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, rc: f64) -> Result<Step, ToolpathError> {
+fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, typed: Option<f64>, r: f64, rc: f64) -> Result<Step, ToolpathError> {
     let mut w: Vec<(f64, f64, (f64, f64), f64, f64)> = walls
         .iter()
         .filter_map(|t| match t.feature {
@@ -478,21 +564,22 @@ fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, rc: f64
     let centre = (lo + hi) / 2.0;
     let width = hi - lo;
     let top = top_lo.min(top_hi);
-    let equator = top - r - WALL_MARGIN;
+    let bottom = bottom_lo.max(bottom_hi);
+    let level = level(typed, Wall { top, bottom, internal: !external, bore: false }, r);
+    let equator = level.map_or(top - r - WALL_MARGIN, |l| l.equator);
     let tip = equator - r;
     let point = |on_axis: f64, z: f64| -> Vec3 { if axis == ProbeAxis::X { [on_axis, mid, z] } else { [mid, on_axis, z] } };
     let at = point(centre, equator);
-    let bottom = bottom_lo.max(bottom_hi);
     if !external && width < 2.0 * r + WALL_MARGIN {
         return Ok(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
     }
-    if bottom > equator - WALL_MARGIN || (!external && bottom > tip) {
+    if level.is_none() {
         return Ok(Step::LeftOut { at, names, why: ProbeLeftOut::WallTooShort });
     }
     Ok(Step::Cycle(if external {
-        Planned { start: point(centre, top_lo.max(top_hi) + rc), cycle: ProbeCycle::Web { axis, width, z: tip }, at, names }
+        Planned { start: point(centre, top_lo.max(top_hi) + rc), cycle: ProbeCycle::Web { axis, width, z: tip }, at, names, level }
     } else {
-        Planned { start: point(centre, tip), cycle: ProbeCycle::Pocket { axis, width }, at, names }
+        Planned { start: point(centre, tip), cycle: ProbeCycle::Pocket { axis, width }, at, names, level }
     }))
 }
 
@@ -503,7 +590,7 @@ fn pair(walls: &[&ProbeTarget], axis: ProbeAxis, external: bool, r: f64, rc: f64
 /// both for an internal one. Each face is then touched that same distance along it from the
 /// corner (`ProbeCycle::expanded`), so each wall must run at least that far, and a
 /// [`WALL_MARGIN`] more, from the corner.
-fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, r: f64, rc: f64) -> Result<Step, ToolpathError> {
+fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, typed: Option<f64>, r: f64, rc: f64) -> Result<Step, ToolpathError> {
     let (
         ProbeFeature::Side { outward: ox, at: cx, along: x_along, bottom: x_bottom, top: x_top, .. },
         ProbeFeature::Side { outward: oy, at: cy, along: y_along, bottom: y_bottom, top: y_top, .. },
@@ -521,7 +608,9 @@ fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, r: f64, rc
     let (touch_y, touch_x) = (cy + way * oy * off, cx + way * ox * off);
     let names = format!("{}, {}", x_wall.name, y_wall.name);
     let top = x_top.min(*y_top);
-    let equator = top - r - WALL_MARGIN;
+    let bottom = x_bottom.max(*y_bottom);
+    let level = level(typed, Wall { top, bottom, internal, bore: false }, r);
+    let equator = level.map_or(top - r - WALL_MARGIN, |l| l.equator);
     let tip = equator - r;
     let at = [cx, cy, equator];
     if !(on(touch_y, *x_along) && on(touch_x, *y_along)) {
@@ -537,11 +626,10 @@ fn corner(x_wall: &ProbeTarget, y_wall: &ProbeTarget, internal: bool, r: f64, rc
         // A wall too short to be touched that far from the corner.
         return Ok(Step::LeftOut { at, names, why: ProbeLeftOut::TooNarrow });
     }
-    let bottom = x_bottom.max(*y_bottom);
-    if bottom > equator - WALL_MARGIN || (internal && bottom > tip) {
+    if level.is_none() {
         return Ok(Step::LeftOut { at, names, why: ProbeLeftOut::WallTooShort });
     }
-    Ok(Step::Cycle(Planned { start: [cx + ox * off, cy + oy * off, tip], cycle: ProbeCycle::Corner { internal, x: cx, y: cy }, at, names }))
+    Ok(Step::Cycle(Planned { start: [cx + ox * off, cy + oy * off, tip], cycle: ProbeCycle::Corner { internal, x: cx, y: cy }, at, names, level }))
 }
 
 /// How deep, mm, the kernel's overlap has to be to count. It lays chords along every arc to a
@@ -563,6 +651,8 @@ const MAX_STRETCHES: usize = 256;
 struct Surroundings<'a, K: Regions> {
     kernel: &'a K,
     obstacles: &'a [Obstacle],
+    /// Only the obstacles all below this height count.
+    below: f64,
     /// Per obstacle and region, the points known to be inside (or outside) it, by their bits: the
     /// end of a move clear of its sides, where the next move starts.
     sides: RefCell<HashMap<(usize, usize, [u64; 2]), bool>>,
@@ -570,7 +660,7 @@ struct Surroundings<'a, K: Regions> {
 
 impl<'a, K: Regions> Surroundings<'a, K> {
     fn new(kernel: &'a K, obstacles: &'a [Obstacle]) -> Self {
-        Surroundings { kernel, obstacles, sides: RefCell::default() }
+        Surroundings { kernel, obstacles, below: f64::INFINITY, sides: RefCell::default() }
     }
 
     /// Whether any of `bands` (parts of the probe, heights above the tip) meets an obstacle of
@@ -583,7 +673,7 @@ impl<'a, K: Regions> Surroundings<'a, K> {
         for band in bands {
             let radius = band.radius - CLEAR;
             let (from, to) = (low + band.from, high + band.to);
-            for (oi, o) in self.obstacles.iter().enumerate().filter(|(_, o)| kinds.contains(&o.kind)) {
+            for (oi, o) in self.obstacles.iter().enumerate().filter(|(_, o)| kinds.contains(&o.kind) && o.top <= self.below) {
                 if o.top <= from + CLEAR / 2.0 || o.bottom >= to - CLEAR / 2.0 {
                     continue;
                 }
@@ -595,6 +685,28 @@ impl<'a, K: Regions> Surroundings<'a, K> {
             }
         }
         Ok(false)
+    }
+
+    /// The highest fixture with its top under `under` that a stylus of `radius` passes over on the
+    /// straight moves `path`.
+    fn fixture_under(&self, path: &[(Vec2, Vec2)], radius: f64, under: f64) -> Result<Option<&'a Obstacle>, ToolpathError> {
+        let mut highest: Option<&Obstacle> = None;
+        for (oi, o) in self.obstacles.iter().enumerate() {
+            if o.kind != ObstacleKind::Fixture || o.top > under || highest.is_some_and(|h| h.top >= o.top) {
+                continue;
+            }
+            for (ri, region) in o.regions.iter().enumerate() {
+                let mut over = false;
+                for (p, q) in path {
+                    over = over || self.meets((oi, ri), region, *p, *q, radius - CLEAR)?;
+                }
+                if over {
+                    highest = Some(o);
+                    break;
+                }
+            }
+        }
+        Ok(highest)
     }
 
     /// Whether the band of `radius` round the line from `p` to `q` overlaps `region`.
@@ -707,6 +819,80 @@ fn cycle_hits<K: Regions>(around: &Surroundings<'_, K>, start: Vec3, moves: &[Mo
     Ok(false)
 }
 
+/// `targets` with the stock `settings` says is still on them.
+fn as_left(settings: &Probe, targets: &[ProbeTarget]) -> Vec<ProbeTarget> {
+    let left = if settings.from_stock { 0.0 } else { settings.stock_left };
+    targets.iter().map(|t| if left > 0.0 { with_stock(t.clone(), left) } else { t.clone() }).collect()
+}
+
+/// Lifts `p` to [`FIXTURE_GAP`] over the fixtures its ball passes over while it measures, where
+/// its depth is worked out and the wall's top allows. Gives the fixture the tip still comes closer
+/// to than that and how close, mm.
+fn clear_fixtures<K: Regions>(
+    around: &Surroundings<'_, K>,
+    p: &mut Planned,
+    settings: &Probe,
+    r: f64,
+) -> Result<Option<(String, f64)>, ToolpathError> {
+    let Some(level) = p.level else { return Ok(None) };
+    let tip = level.equator - r;
+    let expanded = p.cycle.expanded(p.start, r, settings.overtravel, settings.clearance, settings.feed).map_err(ToolpathError::Probe)?;
+    let mut from = p.start;
+    let mut path = Vec::new();
+    for m in &expanded {
+        if from[2].max(m.to[2]) <= tip + CLEAR {
+            path.push((Vec2::new(from[0], from[1]), Vec2::new(m.to[0], m.to[1])));
+        }
+        from = m.to;
+    }
+    // The ball's widest point stays this far down the wall.
+    let highest = level.top - WALL_MARGIN - r;
+    if settings.depth.is_none()
+        && !level.room
+        && let Some(o) = around.fixture_under(&path, r, highest)?
+    {
+        let up = (o.top + FIXTURE_GAP).min(highest) - tip;
+        if up > CLEAR {
+            p.lift(up);
+        }
+    }
+    let tip = p.level.map_or(tip, |l| l.equator - r);
+    let close = around.fixture_under(&path, r, tip + CLEAR)?;
+    Ok(close.map(|o| (o.name.clone(), (tip - o.top).max(0.0))).filter(|(_, gap)| *gap < FIXTURE_GAP - CLEAR))
+}
+
+/// A bore probed with the tip past its wall's foot, in the toolpath's frame, mm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PastFoot {
+    pub center: Vec2,
+    pub radius: f64,
+    /// Where the wall ends and the lowest the tip goes.
+    pub foot: f64,
+    pub tip: f64,
+}
+
+/// The bores among `targets` that `moves` ([`probe`]'s, with the same `settings` and `bands`)
+/// measures with the tip past the wall's foot: what stands under the wall there meets the ball.
+#[must_use]
+pub fn past_the_foot<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], bands: &[ToolBand], moves: &[Move]) -> Vec<PastFoot> {
+    let Some(r) = bands.first().map(|b| b.radius) else { return Vec::new() };
+    let steps = plan(kernel, settings, &as_left(settings, targets), r).unwrap_or_default();
+    let cycles = steps.into_iter().filter_map(|s| if let Step::Cycle(p) = s { Some(p) } else { None });
+    cycles
+        .filter_map(|p| {
+            let ProbeCycle::Bore { diameter } = p.cycle else { return None };
+            let (level, tip) = (p.level?, p.start[2]);
+            let made = moves.iter().any(|m| matches!(m.kind, MoveKind::Probe { .. }) && same(m.to, p.start));
+            (made && tip < level.bottom - CLEAR).then(|| PastFoot {
+                center: Vec2::new(p.start[0], p.start[1]),
+                radius: diameter / 2.0,
+                foot: level.bottom,
+                tip,
+            })
+        })
+        .collect()
+}
+
 /// The probing toolpath's moves and findings: for each cycle `settings` asks for on `targets`, a
 /// rapid at `clearance_z` (raised to the highest start if that is higher) over its start, a
 /// protected move down, the cycle and a protected move back up; every cycle that cannot be made
@@ -741,18 +927,28 @@ pub fn probe<K: Regions>(
     if targets.is_empty() {
         return Err(ToolpathError::NoGeometry);
     }
+    let mut near: Vec<(String, String, f64)> = Vec::new();
     let (r, q, rc, feed) = (stylus_radius, settings.overtravel, settings.clearance, settings.feed);
     if !(settings.stock_left.is_finite() && settings.stock_left >= 0.0) {
         return Err(bad("stock left on the probed faces", settings.stock_left));
     }
-    let left: Vec<ProbeTarget>;
-    let targets = if settings.stock_left > 0.0 && !settings.from_stock {
-        left = targets.iter().map(|t| with_stock(t.clone(), settings.stock_left)).collect();
-        left.as_slice()
-    } else {
-        targets
-    };
-    let steps = plan(kernel, settings, targets, r)?;
+    if let Some(depth) = settings.depth {
+        positive("depth", depth)?;
+        if depth < r + EDGE_ROOM - CLEAR && settings.probe != ProbeKind::SurfaceZ {
+            return Err(ToolpathError::Probe("the depth is too small: the ball's widest point must go .020 in (0.5 mm) down the wall".into()));
+        }
+    }
+    let targets = as_left(settings, targets);
+    let mut steps = plan(kernel, settings, &targets, r)?;
+    let around = Surroundings::new(kernel, obstacles);
+    for step in &mut steps {
+        if let Step::Cycle(p) = step {
+            // How close the tip still is, where it is too close.
+            if let Some((fixture, gap)) = clear_fixtures(&around, p, settings, r)? {
+                near.push((p.names.clone(), fixture, gap));
+            }
+        }
+    }
     let safe = steps.iter().fold(clearance_z, |z, s| match s {
         Step::Cycle(p) => z.max(p.start[2]),
         Step::LeftOut { .. } => z,
@@ -761,7 +957,10 @@ pub fn probe<K: Regions>(
     let mut moves: Vec<Move> = Vec::new();
     let mut findings = Vec::new();
     let mut here: Option<Vec3> = None;
-    let around = Surroundings::new(kernel, obstacles);
+    let mut lowered = bands.to_vec();
+    if let Some(stylus) = lowered.first_mut() {
+        stylus.from -= WALL_MARGIN;
+    }
     for step in steps {
         let p = match step {
             Step::Cycle(p) => p,
@@ -785,6 +984,32 @@ pub fn probe<K: Regions>(
         let expanded = p.cycle.expanded(p.start, r, q, rc, feed).map_err(ToolpathError::Probe)?;
         let mut left_out =
             |why| findings.push(Finding { at: p.at, kind: FindingKind::ProbeCycleLeftOut { cycle: settings.probe, feature: p.names.clone(), why } });
+        // What stands under a wall touched near its foot makes the wall too short for the ball.
+        if let Some(l) = p.level.filter(|l| l.room) {
+            let under = Surroundings { below: l.bottom + CLEAR, ..Surroundings::new(kernel, obstacles) };
+            if under.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&under, p.start, &expanded, &lowered, q)? {
+                // Only a fixture in the way: it is named, so the person knows what to move.
+                let mut named: Option<&Obstacle> = None;
+                let mut part = false;
+                for o in obstacles.iter().filter(|o| o.top <= under.below) {
+                    let one = Surroundings::new(kernel, std::slice::from_ref(o));
+                    if one.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&one, p.start, &expanded, &lowered, q)? {
+                        part |= o.kind != ObstacleKind::Fixture;
+                        named = named.filter(|n| n.top >= o.top).or(Some(o));
+                    }
+                }
+                match named.filter(|_| !part) {
+                    Some(o) => {
+                        left_out(ProbeLeftOut::FixtureUnder);
+                        // A name's own braces would read as a length.
+                        let name = o.name.replace(['{', '}'], "");
+                        findings.push(Finding { at: p.at, kind: FindingKind::note(format!("{name} {UNDER_NOTE}"), &[WALL_MARGIN]) });
+                    }
+                    None => left_out(ProbeLeftOut::WallTooShort),
+                }
+                continue;
+            }
+        }
         let approach = here.map_or(Ok(false), |h| around.hits(h, over, bands, &ANY))? || around.hits(over, p.start, bands, &ANY)?;
         if approach {
             left_out(ProbeLeftOut::NoClearApproach);
@@ -793,6 +1018,13 @@ pub fn probe<K: Regions>(
         if cycle_hits(&around, p.start, &expanded, bands, q)? {
             left_out(ProbeLeftOut::Collision);
             continue;
+        }
+        if p.level.is_some_and(|l| l.room) && (around.hits(over, p.start, &lowered, &ANY)? || cycle_hits(&around, p.start, &expanded, &lowered, q)?) {
+            left_out(ProbeLeftOut::WallTooShort);
+            continue;
+        }
+        if let Some((_, fixture, gap)) = near.iter().find(|(names, ..)| *names == p.names) {
+            findings.push(Finding { at: p.at, kind: FindingKind::ProbeNearFixture { fixture: fixture.clone(), gap: *gap } });
         }
         // One cycle corrects the tool: a second hole measured in the same operation reads the
         // same error again, so correcting from it too would move the offset twice. The rest are
@@ -816,8 +1048,9 @@ pub fn probe<K: Regions>(
     Ok((moves, findings))
 }
 
-/// The lowest height the tip reaches in the cycles `settings` asks for on `targets` (in the
-/// toolpath's frame): an obstacle all below it is never met. `None` when there is no cycle, or
+/// How low anything counts for the cycles `settings` asks for on `targets` (in the toolpath's
+/// frame): the lowest the tip goes and the room asked for under it ([`FIXTURE_GAP`],
+/// [`WALL_MARGIN`]). An obstacle all below it is never met. `None` when there is no cycle, or
 /// when they can't be planned ([`probe`] then says why).
 #[must_use]
 pub fn lowest_tip<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], bands: &[ToolBand]) -> Option<f64> {
@@ -825,7 +1058,8 @@ pub fn lowest_tip<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarg
 }
 
 /// The box round everywhere the tip goes in the cycles `settings` asks for on `targets`, its low
-/// and high corners (the clearance height taken as 0, so only its bottom is a real height): every
+/// and high corners (the clearance height taken as 0, so only its bottom is a real height, with
+/// the room asked for under the tip): every
 /// move, the ones between the cycles too, is a straight line between two of its places. An
 /// obstacle further outside it than the probe is wide, seen from above, is never met.
 #[must_use]
@@ -844,6 +1078,7 @@ pub fn tip_box<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget]
             high = std::array::from_fn(|i| high[i].max(p[i]));
         }
     }
+    low[2] -= WALL_MARGIN.max(FIXTURE_GAP);
     low.iter().chain(&high).all(|v| v.is_finite()).then_some((low, high))
 }
 

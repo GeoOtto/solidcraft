@@ -1523,3 +1523,136 @@ fn a_pass_beside_a_wall_keeps_its_ends_over_a_step_lower_down() {
         }
     }
 }
+
+/// A wall along Y whose outline seen along it goes down through `side` (x out, z), top first, the
+/// part on its -X side.
+fn long_wall(side: &[[f64; 2]]) -> solidcraft_cam_surface::facets::Facets {
+    let (y0, y1) = (-60.0, 60.0);
+    let back = [side.first().map_or(-40.0, |p| p[0]) - 40.0, side[0][1]];
+    let line: Vec<[f64; 2]> = std::iter::once(back).chain(side.iter().copied()).collect();
+    let faces = line.windows(2).flat_map(|w| {
+        let [a, b] = [w[0], w[1]];
+        let (p, q, r, s) = ([a[0], y0, a[1]], [a[0], y1, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]]);
+        [([p, r, q], 0usize), ([q, r, s], 0)]
+    });
+    solidcraft_cam_surface::facets::Facets::new(faces, 0.125 * TOL).unwrap()
+}
+
+/// How far down each contour's pass runs along [`long_wall`] within Y -30..30, by its height.
+fn passes_along(made: &[Move]) -> std::collections::BTreeMap<i64, f64> {
+    let mut by = std::collections::BTreeMap::new();
+    for (a, b) in level_moves(made) {
+        *by.entry((a[2] * 1e3).round() as i64).or_insert(0.0) += (b[1] - a[1]).abs();
+    }
+    by
+}
+
+/// The passes along [`long_wall`] of the wall `side`, by their height, the same on any core count.
+fn passes_of(side: &[[f64; 2]], kind: ToolKind, corner: f64, [down, floor, tolerance]: [f64; 3]) -> std::collections::BTreeMap<i64, f64> {
+    let part = long_wall(side);
+    let half = vec![vec![[-30.0, -30.0], [40.0, -30.0], [40.0, 30.0], [-30.0, 30.0]]];
+    let stack = Stack::of(&tool(kind, 10.0, corner), 0.0).unwrap();
+    let s = SteepShallow { top: side[0][1], floor, stepdown: down, slope: 30f64.to_radians(), tolerance, ..settings() };
+    let run = |cores| solidcraft_cam_par::with_threads(cores, || steep_shallow(&part, &stack, &half, &s, Stop::NEVER)).unwrap();
+    let made = run(1);
+    for cores in [2, 3, 8] {
+        assert_eq!(run(cores).moves, made.moves, "{cores} cores");
+    }
+    println!("{kind:?} corner {corner} down {down} on {side:?}: {:?} {:?}", passes_along(&made.moves), made.findings);
+    passes_along(&made.moves)
+}
+
+/// SurfCAM row 39 (2026-12-25): a contour is judged by what the tool meets beside it, not by a
+/// step far under it, on walls that lean, stand lower than the corner or have open air below.
+#[test]
+fn contours_on_leaning_and_low_walls_over_a_step_or_open_air_are_kept() {
+    let walls: [(&str, Vec<[f64; 2]>); 5] = [
+        ("45 degrees over a step", vec![[0.0, 20.0], [8.0, 12.0], [8.0, 6.0], [30.0, 6.0]]),
+        ("60 degrees over a step", vec![[0.0, 20.0], [5.0, 11.34], [5.0, 6.0], [30.0, 6.0]]),
+        ("60 degrees over open air", vec![[0.0, 20.0], [5.0, 11.34]]),
+        ("low, 60 degrees, over a step", vec![[0.0, 13.0], [2.0, 9.536], [2.0, 6.0], [30.0, 6.0]]),
+        ("upright over open air", vec![[0.0, 20.0], [0.0, 8.0]]),
+    ];
+    for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
+        for (name, side) in &walls {
+            let floor = side.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min) + 0.01;
+            let by = passes_of(side, kind, corner, [0.7, floor, TOL]);
+            // Where the tool's corner meets the wall's own face, over the tip.
+            let (dx, dz) = (side[1][0] - side[0][0], side[0][1] - side[1][1]);
+            let up = corner * (1.0 - dx / dx.hypot(dz));
+            for k in 1..=((side[0][1] - floor) / 0.7) as i32 {
+                let z = side[0][1] - 0.7 * f64::from(k);
+                if z + up < side[0][1] - 0.1 && z + up > side[1][1] + 0.1 {
+                    let l = by.iter().filter(|(q, _)| (**q as f64 * 1e-3 - z).abs() < 0.36).map(|(_, l)| *l).fold(0.0, f64::max);
+                    assert!(l > 58.0, "{name}, corner {corner}: {l} at Z {z}, of 60: {by:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The tool falls a good way beside a wall that is nearly upright, here onto the edge of a narrow
+/// step under it: the wall it cuts still tells (Verify Vera on SurfCAM row 39, 2026-12-25).
+#[test]
+fn contours_on_a_nearly_upright_wall_over_a_narrow_step_are_kept() {
+    let side = [[0.0, 14.0], [1.058, 8.0], [1.65, 8.0], [1.65, 0.0]];
+    for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
+        let by = passes_of(&side, kind, corner, [0.1, 6.0, 0.05]);
+        // Where the corner meets the wall 80 degrees steep, over the tip.
+        let up = corner * (1.0 - 80f64.to_radians().det_cos());
+        let on: Vec<i64> = by.iter().filter(|(_, l)| **l > 58.0).map(|(z, _)| *z).filter(|z| *z > 8_050 && (*z as f64) < 1e3 * (13.9 - up)).collect();
+        assert!(on.len() >= 15 && on.windows(2).all(|w| w[1] - w[0] < 110), "corner {corner}: {on:?} of {by:?}");
+    }
+}
+
+/// SurfCAM row 39 (2026-12-25): a contour that only rolls over the edge between two steep faces was
+/// left out alone between two that cut, a step twice as high, with nothing said. A top rim and an
+/// edge rolled over for several levels in a row are still left (George, 2026-12-06).
+#[test]
+fn a_contour_over_an_edge_between_two_that_cut_is_kept_and_a_top_rim_is_not() {
+    let side = [[0.0, 20.0], [5.774, 10.0], [6.649, 0.0]];
+    for (kind, corner) in [(ToolKind::BallEndMill, 5.0), (ToolKind::BullNoseEndMill, 2.0)] {
+        // The tips with which the tool only rolls: over the top rim, and over the edge.
+        let rim = 20.0 - 0.5 * corner;
+        let edge = [10.0 - corner * (1.0 - 85f64.to_radians().det_cos()), 10.0 - 0.5 * corner];
+        for down in [2.4, 1.7, 0.2] {
+            let by = passes_of(&side, kind, corner, [down, 0.5, TOL]);
+            let at: Vec<f64> = by.iter().filter(|(z, l)| **z < 19_900 && **l > 58.0).map(|(z, _)| *z as f64 * 1e-3).collect();
+            assert!(at.iter().all(|z| *z < rim + 0.1), "a pass on the top rim, corner {corner}, down {down}: {at:?}");
+            let gap = at.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+            // One level at most in the edge's 2.1 or .8 mm with the taller steps, several with the last.
+            if down > 1.0 {
+                assert!(gap < down + 0.01, "a step {gap} high, corner {corner}, down {down}: {at:?}");
+            } else {
+                assert!(!at.iter().any(|z| *z > edge[0] + 0.3 && *z < edge[1] - 0.3), "passes stacked on an edge, corner {corner}: {at:?}");
+            }
+        }
+    }
+}
+
+/// A top rim beside another wall: with a small slope typed, that wall's passes above and below
+/// read as the rim's own, and the pass that only rolls over it came back (Verify Vera, 2026-12-25).
+#[test]
+fn a_top_rim_beside_another_wall_stays_left_out_with_a_small_slope_typed() {
+    // The other wall set back behind the rim, and across a way as wide as two tools.
+    let behind = [[0.0, 30.0], [0.0, 20.0], [8.0, 20.0], [8.0, 0.0]];
+    let across = [[0.0, 20.0], [0.0, 5.0], [20.0, 5.0], [20.0, 30.0]];
+    for (name, side, top) in [("behind", &behind, 30.0), ("across", &across, 30.0)] {
+        for down in [1.7, 2.4] {
+            let part = long_wall(side);
+            let half = vec![vec![[-30.0, -30.0], [40.0, -30.0], [40.0, 30.0], [-30.0, 30.0]]];
+            let stack = Stack::of(&tool(ToolKind::BullNoseEndMill, 10.0, 2.0), 0.0).unwrap();
+            let floor = side.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min) + 0.5;
+            let s = SteepShallow { top, floor, stepdown: down, slope: 5f64.to_radians(), tolerance: TOL, ..settings() };
+            let made = steep_shallow(&part, &stack, &half, &s, Stop::NEVER).unwrap();
+            // Rolling over the rim the tip runs 2 to 0 under it, up to a radius out from it.
+            let rim = if name == "behind" { 8.0 } else { 0.0 };
+            let on = |p: &[f64; 3]| p[2] > 18.2 && p[2] < 19.8 && p[0] > rim + 2.9 && p[0] < rim + 4.99;
+            let rolls: Vec<_> = level_moves(&made.moves).into_iter().filter(|(a, b)| on(a) && on(b)).collect();
+            assert!(rolls.is_empty(), "{name}, down {down}: {rolls:?}");
+            let said =
+                made.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.starts_with("One pass is left out here")));
+            assert!(!said, "{name}, down {down}: {:?}", made.findings);
+        }
+    }
+}

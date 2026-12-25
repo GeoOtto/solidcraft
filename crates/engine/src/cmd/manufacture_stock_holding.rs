@@ -8,13 +8,17 @@
 use std::path::Path;
 
 use solidcraft_cam_fixture::holding::{HoldNote, StockHolding, stock_holding as holding_of};
+use solidcraft_cam_fixture::left_on::{CUT_TO_SIZE, Spot, left, take_off};
 use solidcraft_cam_fixture::{StockBox, place, stock_bounds};
-use solidcraft_doc::manufacture::model::{FixtureUse, PartRole, Setup, Stock};
-use solidcraft_math::{Rigid3, Vec3};
+use solidcraft_doc::ModelState;
+use solidcraft_doc::manufacture::model::{FixtureUse, PartRole, Setup, SetupFinding, Stock, Wcs, holding_use};
+use solidcraft_math::{Rigid3, Vec3, Vec3Geom};
 
-use super::manufacture::{part_bounds, stock_box};
+use super::manufacture::{from_wcs, held_box, part_bounds, stock_box, to_wcs};
 use super::manufacture_fixture_keepout::{SAME_FRAME, box_of};
 use super::manufacture_fixture_solids::{FixtureSolids, solids_where};
+use super::manufacture_probe_picks::nearest;
+use super::manufacture_toolpath::current_toolpath_in;
 use crate::Session;
 
 /// What holds the stock of `setup`, in the frame `wcs_to_frame` leads to. The arguments are
@@ -63,14 +67,113 @@ pub(crate) fn with_heights(s: &Session, mut setup: Setup) -> Setup {
         return setup;
     }
     let boxed = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box("cam.setup.placement", s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => held_box("cam.setup.placement", s, &setup).ok(),
         _ => None,
     };
-    let (Ok(placed), Ok((_, top))) = (place(&setup.workholding, &setup.stock, boxed), stock_bounds(&setup.stock, boxed)) else { return setup };
-    let part = part_bounds("cam.setup.placement", s, &setup.wcs, &setup.part_bodies).ok().map(|(_, max)| max[2]);
+    let (Ok(placed), Ok(stock)) = (place(&setup.workholding, &setup.stock, boxed), stock_bounds(&setup.stock, boxed)) else { return setup };
+    let part = part_bounds("cam.setup.placement", s, &setup.wcs, &setup.part_bodies).ok();
     let held = holding_of(&setup.workholding, &setup.stock, boxed, &placed);
-    setup.findings.extend(held.height_findings(&setup.workholding, top[2], part));
+    setup.findings.extend(held.height_findings(&setup.workholding, &stock, part.as_ref()));
+    let left = left_where_held(s, &setup, &held);
+    setup.findings.extend(left);
     setup
+}
+
+/// Places looked at along a held side and up it, and across the bottom.
+const ALONG: usize = 8;
+const UP: usize = 3;
+
+/// What the earlier setups' toolpaths leave on the sides of the part the vise that holds it is
+/// placed on, and on its bottom: the jaws, and a zero taken off the vise, stand where the
+/// finished part is, so stock left there puts them off by that much. Nothing where the bar itself
+/// ended there.
+pub(crate) fn left_where_held(s: &Session, setup: &Setup, held: &StockHolding) -> Vec<SetupFinding> {
+    const CMD: &str = "cam.setup.placement";
+    let (Stock::FromSetup { .. }, Some(u)) = (&setup.stock, holding_use(&setup.workholding)) else { return Vec::new() };
+    let Some(hold) = held.holds.iter().find(|h| h.fixture == u.use_id()).filter(|_| u.config.opening.on_part()) else { return Vec::new() };
+    let (Ok(bar), Ok(part), Ok(st)) =
+        (stock_box(CMD, s, &setup.wcs, &setup.stock, 0), part_bounds(CMD, s, &setup.wcs, &setup.part_bodies), s.world_state())
+    else {
+        return Vec::new();
+    };
+    let bar_at = [bar.0, bar.1];
+    let part_at = [part.0, part.1];
+    // The jaws close along X or Y.
+    let across = Vec3::from(hold.frame.z_axis).cross(Vec3::from(hold.frame.x_axis));
+    let k = usize::from(across.y.abs() > across.x.abs());
+    let a = 1 - k;
+    let grip = hold.grip.min(part.1[2] - part.0[2]);
+    let cells = |n: usize, lo: f64, hi: f64| (0..n).map(move |i| lo + (hi - lo) * (i as f64 + 0.5) / n as f64);
+    // Each side the vise touches that the bar stood past: whether it is the bottom, which way it
+    // faces, and the places on it.
+    let mut sides = Vec::new();
+    for high in [false, true] {
+        let at = part_at[usize::from(high)][k];
+        if (bar_at[usize::from(high)][k] - at).abs() > CUT_TO_SIZE {
+            let mut out = [0.0; 3];
+            out[k] = if high { 1.0 } else { -1.0 };
+            let spots = cells(ALONG, part.0[a], part.1[a])
+                .flat_map(|x| cells(UP, part.0[2], part.0[2] + grip).map(move |z| if k == 1 { [x, at, z] } else { [at, x, z] }));
+            sides.push((false, out, spots.collect::<Vec<_>>()));
+        }
+    }
+    if (bar.0[2] - part.0[2]).abs() > CUT_TO_SIZE {
+        let spots = cells(ALONG, part.0[0], part.1[0]).flat_map(|x| cells(ALONG, part.0[1], part.1[1]).map(move |y| [x, y, part.0[2]]));
+        sides.push((true, [0.0, 0.0, -1.0], spots.collect()));
+    }
+    let bodies: Vec<_> = setup.part_bodies.iter().filter_map(|n| st.body(n)).filter(|b| !b.body.is_mesh()).collect();
+    let design = |p: [f64; 3]| Vec3::from(from_wcs(&setup.wcs, p));
+    let mut worst: [Option<Option<f64>>; 2] = [None, None];
+    for (bottom, out, places) in sides {
+        let out = design(out) - design([0.0; 3]);
+        // Only where the part really has that side: a round one touches its box along a line.
+        let places: Vec<Vec3> = places.into_iter().map(design).collect();
+        let there =
+            |p: &Vec3| bodies.iter().any(|b| nearest(&b.body, *p + out, out * -1.0).is_some_and(|(far, ..)| (far - 1.0).abs() <= CUT_TO_SIZE));
+        let on: Vec<Vec3> = places.iter().copied().filter(there).collect();
+        let round = on.is_empty();
+        let mut spots: Vec<Spot> = if round { places } else { on }.into_iter().map(Spot::uncut).collect();
+        earlier_cuts(s, &st, setup, &mut spots, out);
+        let by = if round { spots.iter().map(|s| s.left).min_by(f64::total_cmp).filter(|l| l.is_finite()) } else { left(&spots) };
+        if by.is_some_and(|by| by <= CUT_TO_SIZE) {
+            continue;
+        }
+        // Of the two sides, the one that says more is wrong.
+        let was = &mut worst[usize::from(bottom)];
+        *was = Some(match *was {
+            Some(other) => by.zip(other).map(|(a, b)| a.max(b)),
+            None => by,
+        });
+    }
+    let said =
+        |(on_bed, by): (bool, Option<Option<f64>>)| Some(SetupFinding::StockLeftWhereHeld { fixture: u.use_id().to_string(), on_bed, by: by? });
+    [(false, worst[0]), (true, worst[1])].into_iter().filter_map(said).collect()
+}
+
+/// Lowers what is left on `spots`, places in the design on a side facing `out`, by the toolpaths
+/// that are up to date of the setups `setup`'s stock comes from.
+fn earlier_cuts(s: &Session, st: &ModelState, setup: &Setup, spots: &mut [Spot], out: Vec3) {
+    let m = &s.doc.manufacture;
+    let mut stock = &setup.stock;
+    // No further back than there are setups, should they go round.
+    for _ in 0..m.setups.len() {
+        let Stock::FromSetup { setup: earlier, .. } = stock else { return };
+        let Some(earlier) = m.setup(earlier) else { return };
+        for op in earlier.operations.iter().filter(|o| !o.suppressed) {
+            let (Some(path), Some(tool)) = (current_toolpath_in(s, st, &op.id), m.tool(&op.tool)) else { continue };
+            // Into the frame the moves are in: the setup's, or the tilted plane's in it.
+            let plane = path.work_plane.map(|(origin, x_axis, z_axis)| Wcs { origin, x_axis, z_axis, offset: earlier.wcs.offset });
+            let into = |p: Vec3| {
+                let p = to_wcs(&earlier.wcs, p.into());
+                Vec3::from(plane.as_ref().map_or(p, |plane| to_wcs(plane, p)))
+            };
+            let zero = into(Vec3::ZERO);
+            let mut here: Vec<Spot> = spots.iter().map(|x| Spot { at: into(x.at), left: x.left }).collect();
+            take_off(&mut here, into(out) - zero, &path, tool);
+            spots.iter_mut().zip(here).for_each(|(x, h)| x.left = h.left);
+        }
+        stock = &earlier.stock;
+    }
 }
 
 /// The highest point of `u`'s jaws in the setup's WCS, from their models: the bodies the library

@@ -2,6 +2,7 @@
   "en": {
     "ui.cam.finding.deeper_than_flutes": "Each pass is {cut} deep and the tool has {flutes} of flute. Type a smaller stepdown, or use a tool with longer flutes.",
     "ui.cam_op_flute_passes": "{count} passes, so none is deeper than the tool's {flutes} of flute.",
-    "ui.cam_op_flute_passes_corner": "{count} passes: {flutes} of flute less the corner, so no rib is left on the wall."
+    "ui.cam_op_flute_passes_corner": "{count} passes: {flutes} of flute less the corner, so no rib is left on the wall.",
+    "ui.cam_op_stepdown_over_foot": "Under the tool's {flutes} of flute, so the shank clears the stock its round end leaves on the walls."
   }
 }

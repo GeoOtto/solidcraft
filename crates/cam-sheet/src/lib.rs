@@ -504,6 +504,22 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         if tool.is_none() && !manual {
             warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
         }
+        // The tools its typed lines call go in the list the machinist loads from.
+        let typed = typed_tools(op);
+        for n in &typed {
+            match input.tools.iter().find(|t| t.number == *n) {
+                Some(t) => {
+                    if let Some(entry) = tool_entry(&mut tools, t, input, &setup.name, warnings) {
+                        entry.operations.push(op.name.clone());
+                    }
+                    if last_tool.as_deref().is_some_and(|l| l != t.id) {
+                        tool_changes += 1;
+                    }
+                    last_tool = Some(t.id.clone());
+                }
+                None => warnings.push(format!("{}: {} calls T{n}, which is not in the tool list", setup.name, op.name)),
+            }
+        }
         let m = path.map(motion::of_toolpath).unwrap_or_default();
         total.add(&m);
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
@@ -516,16 +532,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             last_tool = Some(tool_id.to_string());
         }
         if let Some(t) = tool {
-            let entry = match tools.iter().position(|x| x.id == t.id) {
-                Some(i) => tools.get_mut(i),
-                None => {
-                    let mut entry = sheet_tool(t);
-                    entry.picture = input.tool_pictures.get(&t.id).and_then(|n| plain_file_name(&setup.name, n, warnings));
-                    tools.push(entry);
-                    tools.last_mut()
-                }
-            };
-            if let Some(entry) = entry {
+            if let Some(entry) = tool_entry(&mut tools, t, input, &setup.name, warnings) {
                 entry.operations.push(op.name.clone());
                 entry.cutting_distance += m.cutting_distance;
                 entry.rapid_distance += m.rapid_distance;
@@ -539,7 +546,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             name: op.name.clone(),
             strategy: strategy_words(op),
             orientation: orientation_words(op).to_string(),
-            tool_number: tool.map(|t| t.number),
+            tool_number: tool.map(|t| t.number).or(typed.first().copied()),
             tool_id: tool_id.to_string(),
             compensation: op.compensation,
             spindle_rpm: spindle,
@@ -724,6 +731,9 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::PieceFaceGone { fixture, .. }
         | SetupFinding::JawsAboveStock { fixture, .. }
         | SetupFinding::JawsAbovePart { fixture, .. }
+        | SetupFinding::JawsAbovePartBottom { fixture, .. }
+        | SetupFinding::JawsOnPartSides { fixture, .. }
+        | SetupFinding::StockLeftWhereHeld { fixture, .. }
         | SetupFinding::StockAboveBed { fixture, .. }
         | SetupFinding::OffsetDiffersFromFixture { fixture, .. }
         | SetupFinding::SoftJaws { fixture, .. } => call(fixture),
@@ -751,7 +761,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
     let (kind, text) = match f {
         SetupFinding::GripTooShallow { fixture, grip, min } => (
             "grip_too_shallow",
-            format!("{fixture}: the stock sits only {} in the jaws (at least {})", length(*grip, units, true), length(*min, units, true)),
+            format!("{fixture}: grip {}, the library's guide is {} or more", length(*grip, units, true), length(*min, units, true)),
         ),
         SetupFinding::GripTooDeep { fixture, grip, max } => (
             "grip_too_deep",
@@ -849,6 +859,26 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::JawsAbovePart { fixture, by } => {
             ("jaws_above_part", format!("{fixture}: its jaws stand {} above the top of the finished part", length(*by, units, true)))
         }
+        SetupFinding::JawsOnPartSides { fixture, by } => (
+            "jaws_on_part_sides",
+            format!("{fixture}: the jaws hold {} of the part's own sides, so that much of them can't be cut in this setup", length(*by, units, true)),
+        ),
+        SetupFinding::StockLeftWhereHeld { fixture, on_bed, by } => {
+            let (kind, placed, it) = if *on_bed {
+                ("stock_left_on_bottom", "the vise is placed at the part's finished bottom", "it")
+            } else {
+                ("stock_left_on_sides", "the jaws are placed on the part's finished sides", "them")
+            };
+            let left = by.map_or_else(
+                || format!("no toolpath of the last setup that is up to date cuts {it} to size"),
+                |by| format!("the last setup leaves {} on {it}", length(by, units, true)),
+            );
+            (kind, format!("{fixture}: {placed}, but {left}"))
+        }
+        SetupFinding::JawsAbovePartBottom { fixture, by } => (
+            "jaws_above_part_bottom",
+            format!("{fixture}: its jaws stand {} above the bottom of the finished part, where its sides get cut", length(*by, units, true)),
+        ),
         SetupFinding::StockAboveBed { fixture, by } => (
             "stock_above_bed",
             format!("{fixture}: the stock sits {} above the vise bed: put parallels that high under it", length(*by, units, true)),
@@ -880,9 +910,10 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::OpeningNotOnStock { fixture, opening, stock } => (
             "opening_not_on_stock",
             format!(
-                "{fixture}: the jaws are opened to {}, but the stock is {} across them: set the opening to the stock",
+                "{fixture}: the jaws are opened to {}, but what they hold is {} across them{}: set the opening to it",
                 length(*opening, units, true),
-                length(*stock, units, true)
+                length(*stock, units, true),
+                if opening > stock { format!(", so it is loose by {}", length(opening - stock, units, true)) } else { String::new() }
             ),
         ),
         SetupFinding::SoftJaws { fixture, what } => ("soft_jaws", format!("{fixture}, soft jaws: {}", soft_jaws(what, units))),
@@ -1058,6 +1089,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             let why = match why {
                 ProbeLeftOut::NoClearApproach => "no clear way to it",
                 ProbeLeftOut::WallTooShort => "the wall is too short for the stylus",
+                ProbeLeftOut::FixtureUnder => "a fixture is too close under the ball",
                 ProbeLeftOut::Collision => "the probe would hit something on the way",
                 ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                 ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
@@ -1083,6 +1115,9 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
         }
         FindingKind::ProbeTurnedJaw { jaw } => {
             ("probe_turned_jaw", format!("Probes the back of {jaw}: that jaw is reversed, so another face holds the stock"))
+        }
+        FindingKind::ProbeNearFixture { fixture, gap } => {
+            ("probe_near_fixture", format!("The probe's tip passes only {} above {fixture}", length(*gap, units, true)))
         }
         FindingKind::PickLeftOut { why, .. } => ("pick_left_out", format!("Pick left out, not cut: {why}")),
         FindingKind::ChamferWidthUnconfirmed { width, modelled } => (
@@ -1232,6 +1267,33 @@ fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {
     // No "-0.000".
     let v = if (v * 10f64.powi(places)).round() == 0.0 { 0.0 } else { v };
     format!("{v:.prec$}{}", if unit { name } else { "" }, prec = places as usize)
+}
+
+/// `t`'s row in a setup's tool list, added when it is not there yet.
+fn tool_entry<'a>(
+    tools: &'a mut Vec<SheetTool>,
+    t: &Tool,
+    input: &SheetInput<'_>,
+    setup: &str,
+    warnings: &mut Vec<String>,
+) -> Option<&'a mut SheetTool> {
+    match tools.iter().position(|x| x.id == t.id) {
+        Some(i) => tools.get_mut(i),
+        None => {
+            let mut entry = sheet_tool(t);
+            entry.picture = input.tool_pictures.get(&t.id).and_then(|n| plain_file_name(setup, n, warnings));
+            tools.push(entry);
+            tools.last_mut()
+        }
+    }
+}
+
+/// The numbers of the tools a Manual NC entry's typed lines call; none for any other operation.
+fn typed_tools(op: &Operation) -> Vec<u32> {
+    match &op.kind {
+        OperationKind::ThreeAxis(Strategy::ManualNc(m)) | OperationKind::Positional { strategy: Strategy::ManualNc(m), .. } => m.tools_called(),
+        _ => Vec::new(),
+    }
 }
 
 fn sheet_tool(t: &Tool) -> SheetTool {

@@ -1261,6 +1261,16 @@ pub(crate) fn band(
     Some(tris)
 }
 
+/// A triangle is flat against one of its sides when it is lower over it than this share of its
+/// length.
+const FLAT: f64 = 0.25;
+
+/// How far `chord` lies off the surface at its point `s` with unit normal `n`, across the surface
+/// alone, as [`super::sag::refine`] measures it: the whole distance where the normal is undefined.
+fn across(s: Vec3, n: Option<Vec3>, chord: Vec3) -> f64 {
+    n.map_or_else(|| s.dist(chord), |n| (s - chord).dot(n).abs())
+}
+
 /// Insert the parameters of the surface point under every triangle centre that lies more than
 /// the tolerance from the triangle or whose corner normals turn more than the facet angle, and
 /// under the middle of every non-constraint side that sags more than the tolerance or is
@@ -1286,6 +1296,9 @@ fn refine_sag(
     // shared interior edge is evaluated once across both adjacent triangles and across rounds.
     let mut edge_split: crate::hash::BitsMap<(usize, usize), bool> =
         crate::hash::BitsMap::default();
+    // Whether a boundary side's middle in the parameters lies off its chord by more than the
+    // tolerance: asked once, when the first inner side lies off along the surface alone.
+    let mut boundary_off: Option<bool> = None;
     // The widest turn between two corner normals.
     let spread = |n: [Option<Vec3>; 3]| match n {
         [Some(a), Some(b), Some(c)] => [(a, b), (b, c), (c, a)]
@@ -1334,22 +1347,49 @@ fn refine_sag(
                 passed.insert(key);
                 continue;
             };
-            // How far the surface lies from the triangle at `q`.
+            // How far the surface at `q` lies from the triangle, whole and across the surface alone.
             let gap = |q: Point2<f64>, chord: Vec3| {
                 let uv = from(q);
-                (sag.eval)(uv[0], uv[1]).map_or(0.0, |(s, _)| s.dist(chord))
+                (sag.eval)(uv[0], uv[1]).map_or((0.0, 0.0), |(s, n)| (s.dist(chord), across(s, n, chord)))
             };
-            let off = |q: Point2<f64>, chord: Vec3| gap(q, chord) > sag.tol;
-            let (middle, folds) = {
+            let (mut middle, square, folds) = {
                 let uv = from(c);
                 match (sag.eval)(uv[0], uv[1]) {
                     Some((s, nc)) => (
                         s.dist((a + b + d) * (1.0 / 3.0)),
+                        across(s, nc, (a + b + d) * (1.0 / 3.0)),
                         nc.is_some_and(|nc| [na, nb, nd].into_iter().flatten().any(|n| det::acos(n.dot(nc).clamp(-1.0, 1.0)) > QUARTER_TURN)),
                     ),
-                    None => (0.0, false),
+                    None => (0.0, 0.0, false),
                 }
             };
+            // A boundary side is never split. Its middle in the parameters may lie a way along the
+            // surface from its chord's, or (a cross hole beside a drill point's tip) stand off the
+            // surface or turn past the facet angle though its own curve does neither. Points put in
+            // the middle of a triangle on it take none of that away and would crowd it until they
+            // lay on each other. In a triangle already flat against such a side only the distance
+            // across the surface counts, and only the inner sides' turn.
+            let turns = |n: [Option<Vec3>; 3], off: f64| sag.turn.is_some_and(|t| t.exceeds(spread(n), off));
+            let mut turned = turns([na, nb, nd], middle);
+            if middle > sag.tol || turned {
+                let twice_area = (b - a).cross(d - a).length();
+                let (mut held, mut inner_turned) = (false, false);
+                for (e, (x, y, nx, ny)) in face.adjacent_edges().into_iter().zip([(a, b, na, nb), (b, d, nb, nd), (d, a, nd, na)]) {
+                    let [p, q] = e.positions();
+                    let (side, side_across) = gap(Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y)), (x + y) * 0.5);
+                    let side_turned = turns([nx, ny, ny], side_across);
+                    if e.is_constraint_edge() {
+                        let length = x.dist(y);
+                        held |= twice_area < FLAT * length * length && (side > sag.tol || side_turned);
+                    } else {
+                        inner_turned |= side_turned;
+                    }
+                }
+                if held {
+                    middle = square;
+                    turned = inner_turned;
+                }
+            }
             // Whatever the tolerance, the surface under a triangle turns at most a quarter turn
             // from any of its corners, as no edge segment spans more of its curve
             // ([`super::edges::QUARTER_TURN`]): a strip of a thin cylinder narrower than the side
@@ -1357,12 +1397,7 @@ fn refine_sag(
             // the surface under them is the far side of the cylinder, a diameter off. With a
             // tolerance under the diameter that sag split them; at or past it (a 16 mm chord on a
             // 16 mm rod, #26953) nothing did, and the face's triangles had no area.
-            if middle > sag.tol
-                || folds
-                || sag
-                    .turn
-                    .is_some_and(|t| t.exceeds(spread([na, nb, nd]), middle))
-            {
+            if middle > sag.tol || folds || turned {
                 // A triangle's centroid is inside it, but for a sliver whose corners lie on one line
                 // to rounding: an ear on consecutive boundary nodes of a nearly straight stretch. Its
                 // centroid lies on the boundary chord, and inserting it there would split the
@@ -1403,7 +1438,22 @@ fn refine_sag(
                 let m = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
                 let needs = *edge_split.entry(ekey).or_insert_with(|| {
                     pa.dist(pb) > LONG * super::size::local(sag.h, size_at, (pa + pb) * 0.5)
-                        || off(m, (pa + pb) * 0.5)
+                        || match gap(m, (pa + pb) * 0.5) {
+                            (_, across) if across > sag.tol => true,
+                            // Off along the surface alone: a split brings it nearer, but beside a
+                            // boundary side that lies off likewise the next is as far off again.
+                            (whole, _) if whole > sag.tol => !*boundary_off.get_or_insert_with(|| {
+                                cdt.undirected_edges().filter(|e| e.is_constraint_edge()).any(|e| {
+                                    let [p, q] = e.positions();
+                                    let at = |q: Point2<f64>| {
+                                        let uv = from(q);
+                                        (sag.eval)(uv[0], uv[1]).map(|(s, _)| s)
+                                    };
+                                    at(p).zip(at(q)).is_some_and(|(a, b)| gap(Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y)), (a + b) * 0.5).0 > sag.tol)
+                                })
+                            }),
+                            _ => false,
+                        }
                 });
                 if needs {
                     todo.push((spade::mitigate_underflow(m), false));

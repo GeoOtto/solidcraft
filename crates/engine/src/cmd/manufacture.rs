@@ -25,6 +25,7 @@ const SETUP_REFIT: TypedContract<SetupRef> = TypedContract::new();
 const OP_CREATE: TypedContract<OperationCreateParams> = TypedContract::new();
 const OP_UPDATE: TypedContract<OperationUpdateParams> = TypedContract::new();
 const OP_DELETE: TypedContract<OperationDeleteParams> = TypedContract::new();
+const OP_DUPLICATE: TypedContract<OperationDuplicateParams> = TypedContract::new();
 const OP_MOVE: TypedContract<OperationMoveParams> = TypedContract::new();
 const TOOLS_ADD: TypedContract<ToolsAddParams> = TypedContract::new();
 const TOOLS_IMPORT: TypedContract<ToolsImportParams> = TypedContract::new();
@@ -67,6 +68,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&OP_DELETE)
         .output(output_schema_for::<Deleted>)
         .params("operation: id; also?: [operation id] (deleted with it, one undo) → deleted: id"),
+    CommandSpec::new("cam.operation.duplicate", "Duplicate Toolpath", crate::checked!("cam.operation.duplicate", operation_duplicate))
+        .icon("copy")
+        .contract(&OP_DUPLICATE)
+        .output(output_schema_for::<OperationId>)
+        .params("operation: id (copied to right after it, everything on it the same) → operation: the copy's id"),
     CommandSpec::new("cam.operation.move", "Move Toolpath", crate::checked!("cam.operation.move", operation_move))
         .icon("move")
         .contract(&OP_MOVE)
@@ -343,6 +349,18 @@ pub(crate) fn stock_box(cmd: &str, s: &Session, wcs: &Wcs, stock: &Stock, depth:
     }
 }
 
+/// The box the fixtures of `setup` are placed round when its stock has none of its own (a body, or
+/// what an earlier setup left): [`stock_box`], less what that setup cut off the part's sides when
+/// the vise closes on the part ([`solidcraft_cam_fixture::holding::on_the_part`]).
+pub(crate) fn held_box(cmd: &str, s: &Session, setup: &Setup) -> Result<([f64; 3], [f64; 3])> {
+    let all = stock_box(cmd, s, &setup.wcs, &setup.stock, 0)?;
+    if !matches!(setup.stock, Stock::FromSetup { .. }) {
+        return Ok(all);
+    }
+    let part = part_bounds(cmd, s, &setup.wcs, &setup.part_bodies);
+    Ok(part.map_or(all, |part| solidcraft_cam_fixture::holding::on_the_part(&setup.workholding, all, &part)))
+}
+
 /// A setup's stock given as a body or as an earlier setup's in-process stock, as the box around
 /// it in the setup's WCS: what the toolpath strategies read heights and face areas from.
 pub(crate) struct StockAsBox {
@@ -568,7 +586,7 @@ fn solve_picks(cmd: &str, s: &Session, setup: &Setup, picks: &[model::ZeroPick])
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
     let st = s.world_state().map_err(|e| e.to_string())?;
     let stock_box = match &setup.stock {
-        Stock::Body { .. } | Stock::FromSetup { .. } => stock_box(cmd, s, &setup.wcs, &setup.stock, 0).ok(),
+        Stock::Body { .. } | Stock::FromSetup { .. } => held_box(cmd, s, setup).ok(),
         _ => None,
     };
     let context = super::manufacture_zero::ZeroContext {
@@ -1646,6 +1664,48 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
         setup.operation_checked(&gone.id);
     }
     Ok(json!({ "deleted": r.operation }))
+}
+
+fn operation_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.operation.duplicate";
+    let r: OperationDuplicateParams = crate::schema::read(CMD, p)?;
+    let (si, oi) = find_operation(CMD, s, &r.operation)?;
+    let setup = &s.doc.manufacture.setups[si];
+    if setup.operations.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(CMD, "too many toolpaths in this setup"));
+    }
+    let mut copy = setup.operations[oi].clone();
+    copy.name = copy_name(&copy.name, |name| setup.operations.iter().any(|o| o.name == name));
+    copy.id = new_id(s, "op")?;
+    correct_no_tool_twice(&mut copy.kind);
+    let id = copy.id.clone();
+    manufacture(s).setups[si].operations.insert(oi + 1, copy);
+    Ok(json!({ "operation": id }))
+}
+
+/// A copied probe that corrects a tool only checks the size: measuring the same cut again would move
+/// the tool's offset a second time by the same error (Verify Vera, 2026-12-25).
+fn correct_no_tool_twice(kind: &mut OperationKind) {
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = kind else { return };
+    if let model::Strategy::Probe(probe) = strategy
+        && matches!(probe.update, ProbeUpdate::ToolOffset { .. })
+    {
+        probe.update = ProbeUpdate::CheckSize { tolerance: DEFAULT_SIZE_TOLERANCE };
+    }
+}
+
+/// A copy's name: the first one's with the next number no other has, as a form numbers its own
+/// (`EM .5 Face`, then `EM .5 Face 1`). A name too long to take one keeps as it is.
+fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = match name.rsplit_once(' ') {
+        Some((base, n)) if n.len() < 4 && n.parse::<u32>().is_ok() && taken(base) => base,
+        _ => name,
+    };
+    (1..=mfg::MAX_OPERATIONS + 1)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken(name))
+        .filter(|name| check_name("cam.operation.duplicate", name).is_ok())
+        .unwrap_or_else(|| name.to_string())
 }
 
 fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {

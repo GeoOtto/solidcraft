@@ -2210,3 +2210,63 @@ fn a_thin_patch_with_a_pole_and_a_bent_trim_meshes_at_a_fine_chord() {
         assert_bent_pole_patch_meshes(0.03, 0.3, 0.0, chord, &format!("bent, chord {chord}"));
     }
 }
+
+/// A 6 mm drilled hole, 26 mm deep, whose 118 degree point a 20 mm cross hole cuts into from the
+/// side, with the tip left standing (its axis 8.7 mm over and 3 below) or passing 0.03 mm under it.
+/// The cut's sides are chords of the cross hole's curve: halfway along one in the cone's parameters
+/// is a way along the cone from the chord's middle, and beside the tip it stands off the cone too.
+/// Points were put in to mend either without end, up to 20,000 on this small face, until they lay
+/// on each other and its triangles no longer made one surface. A part check measures at the finest
+/// two chords here; the last two are a display's.
+#[test]
+fn a_drill_point_cut_into_by_a_cross_hole_is_not_crowded() {
+    use std::collections::HashMap;
+    let tolerances = [(0.05, None), (0.01, None), (0.0025, None), (0.00125, None), (0.15, Some(0.2)), (0.02, Some(0.1))];
+    for (name, area) in [("block_with_drill_point_beside_cross_hole", 9.475), ("block_with_cross_hole_at_drill_point_tip", 17.456)] {
+        for spline in [false, true] {
+            let mut b = crate::fixtures::fixture(name);
+            let cone = b.faces.iter().position(|f| matches!(f.surface, brep::Surface::Cone { .. })).expect("the drill point");
+            // The cone alone: the cross hole's own triangles would take most of the time.
+            for (i, f) in b.faces.iter_mut().enumerate() {
+                if i != cone {
+                    f.loops.clear();
+                } else if spline {
+                    // As a file states it that gives the cone as a spline face.
+                    f.surface = f.nurbs.take().expect("the cone's spline form");
+                }
+            }
+            for (chord, angle) in tolerances {
+                let what = format!("{name}, spline {spline}, at {chord} {angle:?}");
+                let (plan, stats) = crate::plan(&b, &crate::MeshTolerance { chord, angle }, crate::fixtures::size_of(name)).expect(&what);
+                assert!(!stats.unmeshed.iter().any(|r| r.face == cone), "{what}: {:?}", stats.unmeshed);
+                assert!(!stats.over_tolerance.iter().any(|o| o.face == cone && !o.caps.is_empty()), "{what}: {:?}", stats.over_tolerance);
+                let face = plan.faces.iter().find(|f| f.face as usize == cone).expect(&what);
+                assert!(face.triangles.len() < 6500, "{what}: {} triangles", face.triangles.len());
+                let s = super::surface::eval_face(&b.faces[cone]).expect("the cone's surface").0;
+                let at: Vec<Vec3> = (0..face.uv.len())
+                    .map(|i| {
+                        let q = face.uv[i];
+                        face.fixed.get(i).map_or_else(|| crate::vec::k3(s.derivs(q[0], q[1]).expect("a point")).0, |p| Vec3::new(p.x, p.y, p.z))
+                    })
+                    .collect();
+                let bits = |i: u32| {
+                    let p = at[i as usize];
+                    [p.x + 0.0, p.y + 0.0, p.z + 0.0].map(f64::to_bits)
+                };
+                let mut sides: HashMap<_, u32> = HashMap::new();
+                let mut covered = 0.0;
+                for t in &face.triangles {
+                    let [a, c, d] = t.map(|i| at[i as usize]);
+                    covered += 0.5 * (c - a).cross(d - a).length();
+                    for (i, j) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                        if bits(i) != bits(j) {
+                            *sides.entry((bits(i), bits(j))).or_default() += 1;
+                        }
+                    }
+                }
+                assert!(sides.values().all(|n| *n == 1), "{what}: a side is used twice the same way");
+                assert!((covered - area).abs() < 0.03 * area, "{what}: area {covered}");
+            }
+        }
+    }
+}

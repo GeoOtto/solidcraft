@@ -1,7 +1,7 @@
 //! A setup's zero from picks: how the picks are written and read, and where they put zero.
 
 use cad_geom::det::DetMath;
-use solidcraft_cam_model::zero::{on_axes, solve, zero_moved};
+use solidcraft_cam_model::zero::{MAX_ZERO_AWAY, moved_along, on_axes, solve, zero_moved};
 use solidcraft_cam_model::{
     BoxOf, BoxSide, DatumKind, FixtureDatum, Frame, MAX_ZERO_RULES, Setup, SetupAxis, ZERO_AGREE_TOL, ZERO_MOVED_TOL, ZeroGeometry, ZeroPick,
     ZeroRule, ZeroSolve,
@@ -310,4 +310,28 @@ fn a_zero_followed_note_is_written_and_read_by_name() {
     let text = serde_json::to_string(&f).unwrap();
     assert_eq!(text, r#"{"kind":"zero_followed","from":"OP 50","by":0.254}"#);
     assert_eq!(serde_json::from_str::<solidcraft_cam_model::SetupFinding>(&text).unwrap(), f);
+}
+
+#[test]
+fn a_typed_distance_from_a_pick_is_written_checked_and_moves_its_axis() {
+    let bed = ZeroPick::Datum { fixture: "v1".into(), datum: "vise:bed".into() };
+    let away = |by: f64, pick: ZeroPick| ZeroPick::Away { axis: SetupAxis::Z, by, pick: Box::new(pick) };
+    let text = serde_json::to_string(&away(25.4, bed.clone())).unwrap();
+    assert_eq!(text, r#"{"on":"away","axis":"z","by":25.4,"pick":{"on":"datum","fixture":"v1","datum":"vise:bed"}}"#);
+    assert_eq!(serde_json::from_str::<ZeroPick>(&text).unwrap(), away(25.4, bed.clone()));
+    assert!(away(-25.4, bed.clone()).check().is_ok());
+    let side = |axis| ZeroPick::Side { of: BoxOf::Stock, axis, side: BoxSide::Max };
+    assert!(away(1.0, side(SetupAxis::Z)).check().is_ok());
+    for bad in [
+        away(f64::NAN, bed.clone()),
+        away(MAX_ZERO_AWAY * 2.0, bed.clone()),
+        away(1.0, side(SetupAxis::X)),
+        away(1.0, away(1.0, bed.clone())),
+        away(1.0, ZeroPick::Axes { axes: vec![SetupAxis::Z], pick: Box::new(bed.clone()) }),
+        ZeroPick::Axes { axes: vec![SetupAxis::Z], pick: Box::new(away(1.0, bed)) },
+    ] {
+        assert!(bad.check().is_err(), "{bad:?}");
+    }
+    assert_eq!(moved_along(plane([1.0, 2.0, 3.0], Z), Z, -2.0).unwrap(), plane([1.0, 2.0, 1.0], Z));
+    assert!(moved_along(plane([0.0; 3], Z), [0.0; 3], 1.0).is_err());
 }
