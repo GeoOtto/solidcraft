@@ -18,6 +18,7 @@ const FEEDS: Feeds = Feeds {
     feed_plane: None,
     link: 0.0,
     link_gap: solidcraft_cam_toolpath::FREE_GAP,
+    both_ways: false,
 };
 
 fn tool(diameter: f64, tip_angle: Option<f64>) -> Tool {

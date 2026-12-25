@@ -20,6 +20,7 @@ const FEEDS: Feeds = Feeds {
     feed_plane: None,
     link: 0.0,
     link_gap: solidcraft_cam_toolpath::FREE_GAP,
+    both_ways: false,
 };
 const HEIGHTS: ThreadHeights = ThreadHeights { retract_above: 2.5, clearance: 15.0 };
 

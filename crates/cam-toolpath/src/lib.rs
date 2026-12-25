@@ -45,9 +45,11 @@ pub mod figures;
 pub mod finish_feed;
 pub mod fit;
 pub mod fixtures;
+pub mod floor_left;
 mod geom2;
 mod grow;
 pub mod keep_clear;
+mod landing;
 pub mod link;
 pub mod offset;
 pub mod open_chain;
@@ -193,6 +195,10 @@ pub struct Feeds {
     /// [`FREE_GAP`] off the flutes, and more where the shank or holder is wider than the flutes
     /// and reaches below the retract height.
     pub link_gap: f64,
+    /// Adaptive cuts its open passes climb and conventional in turn instead of going back to climb
+    /// every one (George, 2026-12-23: "sometimes i will run them both ways"). A pass along a wall
+    /// still climbs.
+    pub both_ways: bool,
 }
 
 /// The feed height when an operation sets none (mm above the top): 0.2 in.
@@ -235,6 +241,7 @@ impl Feeds {
                 feed_plane: None,
                 link: 0.0,
                 link_gap: FREE_GAP,
+                both_ways: false,
             },
             Some(i) => {
                 let p = tool.presets.get(i).ok_or_else(|| ToolpathError::NoPreset { tool: tool.id.clone(), preset: i })?;
@@ -247,6 +254,7 @@ impl Feeds {
                     feed_plane: None,
                     link: 0.0,
                     link_gap: FREE_GAP,
+                    both_ways: false,
                 }
             }
         };
@@ -275,6 +283,8 @@ pub struct Cutter {
     /// known). A tool known not to (an inserted cutter, a core-type end mill) keeps the entry
     /// helix it was given: a smaller orbit could leave a post its dead centre rides down onto.
     pub centre_cutting: Option<bool>,
+    /// Corner radius, mm: 0 for a flat end, the cutting radius for a ball.
+    pub corner: f64,
 }
 
 impl Cutter {
@@ -291,7 +301,8 @@ impl Cutter {
         if !(r.is_finite() && r > 0.0) {
             return Err(ToolpathError::Parameter { name: "tool diameter", value: tool.diameter });
         }
-        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting })
+        let corner = if tool.kind == solidcraft_cam_model::ToolKind::BallEndMill { r } else { tool.corner_radius };
+        Ok(Cutter { radius: r, centre_cutting: tool.centre_cutting, corner })
     }
 }
 

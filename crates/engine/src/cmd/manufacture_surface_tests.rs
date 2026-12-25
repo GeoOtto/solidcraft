@@ -4,7 +4,7 @@
 use cad_geom::det::DetMath;
 use serde_json::Value;
 use solidcraft_derive::json;
-use solidcraft_doc::manufacture::model::{FindingKind, Move, MoveKind};
+use solidcraft_doc::manufacture::model::{FindingKind, Move, MoveKind, MoveRole};
 use solidcraft_kernel::FaceSurface;
 
 use super::*;
@@ -450,7 +450,12 @@ fn tilted_roughing_and_finishing_work_and_rest_reads_stock_across_tilts() {
     };
     let left = StockLeft::new(before, setup, plane).unwrap();
     let (rest, _) = generate_3d(&st, &mfg.setups, setup, op, tool, Some(&left), Stop::NEVER).unwrap().expect("a 3D strategy");
-    let (full, after) = (cut_length(&full_other), cut_length(&rest));
+    // The passes alone: the tool stays down on its way back to the next one, over floor already
+    // cut, and those ways are longer the more pieces the stock left is in.
+    let passes = |t: &Toolpath| -> f64 {
+        t.moves.windows(2).filter(|w| w[1].role == MoveRole::Cut).map(|w| (w[1].to[0] - w[0].to[0]).det_hypot(w[1].to[1] - w[0].to[1])).sum()
+    };
+    let (full, after) = (passes(&full_other), passes(&rest));
     assert!(after < 0.6 * full, "rest in the other tilt cut {after} mm of the {full} mm it cuts from fresh stock");
     assert!(!rest.findings.iter().any(|x| matches!(x.kind, FindingKind::Unreached)), "{:?}", rest.findings);
 }
@@ -910,6 +915,7 @@ fn fed_length(t: &Toolpath) -> f64 {
 #[test]
 fn a_3d_adaptive_with_rest_on_cuts_only_what_the_roughing_before_it_left() {
     use crate::cmd::manufacture_toolpath::toolpath_of;
+    use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, run};
     let rest = |on: bool| {
         let mut a = adaptive(json!([]));
         a["rest"] = json!(on);
@@ -921,17 +927,135 @@ fn a_3d_adaptive_with_rest_on_cuts_only_what_the_roughing_before_it_left() {
     let again = add_op(&mut s, &setup, rest(false));
     let after = add_op(&mut s, &setup, rest(true));
     let st = s.world_state().unwrap();
-    let (first, _, _) = toolpath_of(&s, &st, &first).unwrap();
-    let (again, _, _) = toolpath_of(&s, &st, &again).unwrap();
+    let (one, _, _) = toolpath_of(&s, &st, &first).unwrap();
+    let (two, _, _) = toolpath_of(&s, &st, &again).unwrap();
     let (after, _, _) = toolpath_of(&s, &st, &after).unwrap();
-    assert_eq!(first.moves, again.moves, "rest on, first on the setup's own stock, clears it all as rest off does");
-    let (whole, left) = (fed_length(&again), fed_length(&after));
+    // Rest on reads the box of stock itself, so its passes start at the stock's edges and not
+    // move for move where rest off's do: it feeds no more, and leaves only the boss (15..25 each
+    // way) standing over the bottom level, as rest off does.
+    let mfg = &s.doc.manufacture;
+    let options = ProcessOptions { cell: None, model: StockModel::Conservative, ..ProcessOptions::default() };
+    for (id, t) in [(&first, &one), (&again, &two)] {
+        let (si, oi) = mfg.find_operation(id).unwrap();
+        let op = &mfg.setups[si].operations[oi];
+        let runs = [SetupRun { setup: &mfg.setups[si], operations: vec![OperationRun { toolpath: t, tool: mfg.tool(&op.tool).unwrap() }] }];
+        let stock = run(&runs, &[], &options, &|| false).unwrap();
+        let left = StockLeft::new(stock.after(&setup, id).expect("the operation's stock"), &mfg.setups[si], None).unwrap();
+        for region in left.section(12.0, 13.0, 0.1).unwrap() {
+            for q in region.outer.segs.iter().map(solidcraft_math::Seg2Geom::start) {
+                assert!(q.x > 14.5 && q.x < 25.5 && q.y > 14.5 && q.y < 25.5, "stock left at {q:?}");
+            }
+        }
+    }
+    assert!(fed_length(&one) <= fed_length(&two) + 1e-6, "rest on feeds {} mm, rest off {}", fed_length(&one), fed_length(&two));
+    let (whole, left) = (fed_length(&two), fed_length(&after));
     assert!(whole > 0.0);
     assert!(left < 0.5 * whole, "after the same roughing, rest roughing still feeds {left} of {whole} mm");
     assert!(
         !after.findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text.contains("could not read"))),
         "{:?}",
         after.findings
+    );
+}
+
+#[test]
+fn adaptive_roughing_comes_down_beside_the_stock_and_says_nothing_of_a_vise_there_is_not() {
+    // George (2026-12-09): 3D Adaptive comes in from outside the stock. The stock runs 2 mm round
+    // the 40 x 40 plate (-2..42) up to 21; the tool (radius 5) comes straight down where it
+    // stands clear of it, and cuts in from the side: no helix, no ramp. Later entries on a level
+    // may come down where that level is already cut; the first one on each level is the one
+    // that meets uncut stock, so it must stand beside it.
+    let (mut s, setup) = boss();
+    let op = add_op(&mut s, &setup, adaptive(json!([])));
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    first_entries_stand_beside_the_stock(&t);
+}
+
+/// A first operation with rest on has nothing to rest from: it roughs plainly and comes in from
+/// outside too (George, 2026-12-09: "we want to avoid these little circles when it is open").
+#[test]
+fn rest_adaptive_roughing_also_comes_down_beside_the_stock() {
+    let (mut s, setup) = boss();
+    let mut op = adaptive(json!([]));
+    op["rest"] = json!(true);
+    let op = add_op(&mut s, &setup, op);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    first_entries_stand_beside_the_stock(&t);
+}
+
+/// Every level's first descent is straight down and a tool radius clear of the stock (-2..42),
+/// and nothing is said of a vise in a setup that has none (George, 2026-12-25: "No line at all").
+fn first_entries_stand_beside_the_stock(t: &Toolpath) {
+    let mut last: Option<[f64; 3]> = None;
+    let mut levels: Vec<f64> = Vec::new();
+    for m in &t.moves {
+        if matches!(m.kind, MoveKind::Section { .. }) {
+            continue;
+        }
+        if let Some(p) = last
+            && !matches!(m.kind, MoveKind::Rapid)
+            && m.to[2] < p[2] - 1e-9
+        {
+            assert!((p[0] - m.to[0]).abs() < 1e-9 && (p[1] - m.to[1]).abs() < 1e-9, "straight down: {p:?} -> {:?}", m.to);
+            if m.to[2] < 21.0 && !levels.iter().any(|z| (z - m.to[2]).abs() < 1e-6) {
+                levels.push(m.to[2]);
+                let out = (-2.0 - m.to[0]).max(m.to[0] - 42.0).max((-2.0 - m.to[1]).max(m.to[1] - 42.0));
+                assert!(out >= 5.0 - 1e-6, "a level's first entry beside the stock, a radius clear of it: {:?}", m.to);
+            }
+        }
+        last = Some(m.to);
+    }
+    assert!(!levels.is_empty());
+    assert!(!t.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", t.findings);
+}
+
+/// George, 2026-12-24: "this stock box is shrink wrapped to the part, and it's still going all the way
+/// around even though there's zero stock to cut there." A block the size of its stock with one corner
+/// to cut away: the first toolpath, rest on, stays by that corner.
+#[test]
+fn a_first_adaptive_in_a_box_close_to_the_part_cuts_only_where_stock_is() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 80, "width": 60, "height": 10, "corner": [0, 0, 0], "operation": "new", "body_name": "Part"}));
+    run(&mut s, "solid.box", json!({"length": 68, "width": 60, "height": 10, "corner": [0, 0, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "solid.box", json!({"length": 12, "width": 48, "height": 10, "corner": [68, 0, 10], "operation": "join", "targets": ["Part"]}));
+    run(&mut s, "cam.tools.add", json!({"tools": [end_mill()]}));
+    let around = json!({"op_number": 10, "part_bodies": ["Part"], "stock_around": {"side": 0.0, "top": 0.0, "bottom": 0.0}});
+    let setup = run(&mut s, "cam.setup.create", around)["setup"].as_str().unwrap().to_string();
+    let mut kind = adaptive(json!([]));
+    (kind["rest"], kind["passes"]["top"]) = (json!(true), json!(20.0));
+    let id = add_op(&mut s, &setup, kind);
+    let (path, _) = made(&s, &id).unwrap().unwrap();
+    let low: Vec<_> = path.moves.iter().filter(|m| m.to[2] < 19.9).map(|m| m.to).collect();
+    assert!(low.iter().any(|p| p[2] < 11.1 && p[0] > 68.0 && p[1] > 48.0), "the corner is not cut: {:?}", path.findings);
+    assert!(low.iter().all(|p| p[0] > 40.0 && p[1] > 20.0), "the tool goes round where nothing is left: {low:?}");
+}
+
+/// Flats (George, 2026-12-10: "I also want it to detect where flats are"): the boss's top at 20
+/// lies between the stock's top (21) and the first level (18.5). With flats on, a level just
+/// above it clears over the boss; the plate's top (10) is below the bottom and adds nothing.
+#[test]
+fn adaptive_with_flats_clears_just_above_the_boss_top() {
+    let (mut s, setup) = boss();
+    let over_boss = |t: &Toolpath| {
+        t.moves
+            .iter()
+            .filter(|m| matches!(m.kind, MoveKind::Linear | MoveKind::Arc { .. }) && off_boss(m.to) == 0.0)
+            .map(|m| m.to[2])
+            .fold(f64::INFINITY, f64::min)
+    };
+    let plain = add_op(&mut s, &setup, adaptive(json!([])));
+    let (t, _) = made(&s, &plain).unwrap().expect("a 3D strategy");
+    assert!(over_boss(&t) > 21.0 - 1e-9, "without flats nothing is cut over the boss: {}", over_boss(&t));
+    let mut op = adaptive(json!([]));
+    op["flats"] = json!(true);
+    op["fine_stepdown"] = json!(0.5);
+    let op = add_op(&mut s, &setup, op);
+    let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+    let z = over_boss(&t);
+    assert!((20.0..=20.0 + 2.0 * 0.1 + 1e-6).contains(&z), "a level just above the boss top: {z}");
+    assert!(
+        !t.moves.iter().any(|m| !matches!(m.kind, MoveKind::Rapid | MoveKind::Section { .. }) && m.to[2] < 11.0 - 1e-9),
+        "nothing below the bottom"
     );
 }
 

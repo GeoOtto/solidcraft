@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.finding.straight_into_stock": "Comes straight down into stock here, {depth} deep. Drill there first; don't run it as it is."
+  },
+  "ar": {
+    "ui.cam.finding.straight_into_stock": "تنزل الأداة هنا مباشرة في المادة بعمق {depth}. اثقب هناك أولاً، ولا تشغّله كما هو."
+  },
+  "de": {
+    "ui.cam.finding.straight_into_stock": "Fährt hier senkrecht ins Rohmaterial, {depth} tief. Dort zuerst bohren; so nicht abfahren."
+  },
+  "he": {
+    "ui.cam.finding.straight_into_stock": "הכלי יורד כאן ישר לתוך החומר, בעומק {depth}. קדחו שם קודם; אל תריצו כמו שזה."
+  },
+  "ja": {
+    "ui.cam.finding.straight_into_stock": "ここで素材にまっすぐ {depth} の深さまで下ります。先にそこへ穴をあけてください。このまま実行しないでください。"
+  },
+  "ko": {
+    "ui.cam.finding.straight_into_stock": "여기서 소재 속으로 {depth} 깊이까지 곧장 내려갑니다. 먼저 그 자리에 드릴 구멍을 뚫으십시오. 이대로 실행하지 마십시오."
+  },
+  "vi": {
+    "ui.cam.finding.straight_into_stock": "Dao xuống thẳng vào phôi tại đây, sâu {depth}. Hãy khoan chỗ đó trước; đừng chạy như hiện tại."
+  },
+  "zh": {
+    "ui.cam.finding.straight_into_stock": "刀具在此处垂直下到毛坯里，深 {depth}。请先在那里钻孔；不要就这样运行。"
+  }
+}
