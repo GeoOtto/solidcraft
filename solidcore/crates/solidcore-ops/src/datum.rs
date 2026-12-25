@@ -20,7 +20,7 @@ use solidcore_record::brep::{Brep, Curve, Surface};
 
 use crate::face_surface::{Exact, FaceSurface};
 use crate::label::edge_curve_interval;
-use crate::session::{run, Answer};
+use crate::session::{Answer, run};
 use crate::{Error, Result};
 
 /// A point: its three coordinates.
@@ -916,23 +916,19 @@ pub fn spline_analytic_within(surface: &Surface, tolerance: f64) -> Result<Optio
                 origin,
                 axis,
                 radius,
-                tan_angle,
-            } => {
-                if tan_angle == 0.0 {
-                    Analytic::Cylinder {
-                        origin: arr(origin),
-                        axis: arr(axis),
-                        radius,
-                    }
-                } else {
-                    // the axis from the apex into the cone
-                    Analytic::Cone {
-                        apex: arr(origin - axis * (radius / tan_angle)),
-                        axis: arr(axis * tan_angle.signum()),
-                        half_angle: cad_geom::det::atan(tan_angle.abs()),
-                    }
-                }
-            }
+                ..
+            } => match found.implicit.cone_from_apex() {
+                Some((apex, axis, half_angle)) => Analytic::Cone {
+                    apex: arr(apex),
+                    axis: arr(axis),
+                    half_angle,
+                },
+                None => Analytic::Cylinder {
+                    origin: arr(origin),
+                    axis: arr(axis),
+                    radius,
+                },
+            },
             Implicit::Sphere { centre, radius } => Analytic::Sphere {
                 centre: arr(centre),
                 radius,
