@@ -28,7 +28,7 @@ use std::sync::{Arc, Weak};
 use cad_geom::callout_place::{self as place, End, Place, SAME_MM, Sheet, Span, parallel};
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{PrintCandidate, PrintPlace, PrintRow, PrintSize};
+use solidcraft_doc::manufacture_print::{PrintCandidate, PrintPlace, PrintRow};
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_match::MAX_FACES;
@@ -121,7 +121,15 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
             (_, "bolt_circle") => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
                 // The same size elsewhere on the part is told apart by where the callout stands.
-                let spans = spans_of(st, rims, size, cand, &sheet);
+                let same = size
+                    .candidates
+                    .iter()
+                    .filter(|c| picked(c))
+                    .filter(|c| LINEAR.contains(&c.what.as_str()) && (c.size - cand.size).abs() <= SAME_MM);
+                let mut spans: Vec<Span> = Vec::new();
+                for c in same {
+                    if c.what == "distance" { flat_spans(st, c, &sheet, &mut spans) } else { position_spans(st, rims, c, &sheet, &mut spans) }
+                }
                 place::best_span(&sheet, &spans).and_then(|s| place::between(&sheet, s.along, &s.a, &s.b))
             }
             _ => None,
@@ -130,26 +138,60 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
         .collect()
 }
 
-/// Everywhere on the part a linear size could be between two things, as `sheet` shows them.
-fn spans_of(st: &ModelState, rims: &Rims, size: &PrintSize, cand: &PrintCandidate, sheet: &Sheet) -> Vec<Span> {
-    let picked = |c: &&PrintCandidate| !size.by_hand || std::ptr::eq(*c, cand);
-    let same = |c: &&PrintCandidate| LINEAR.contains(&c.what.as_str()) && (c.size - cand.size).abs() <= SAME_MM;
-    let mut spans: Vec<Span> = Vec::new();
-    for c in size.candidates.iter().filter(picked).filter(same) {
-        if c.what == "distance" { flat_spans(st, c, sheet, &mut spans) } else { position_spans(st, rims, c, sheet, &mut spans) }
-    }
-    spans
-}
-
 /// The way a row's linear size runs in the model, as the view its box `corners` is on shows it, when
 /// every place of that size runs the same way: the nearest alone could be another one's.
-pub(super) fn runs(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4]) -> Option<[f64; 3]> {
+pub(super) fn runs(st: &ModelState, row: &PrintRow, corners: [[f64; 3]; 4]) -> Option<[f64; 3]> {
     let sheet = Sheet::of(corners.map(Vec3::from))?;
     let size = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside"))?;
     let cand = size.candidates.first().filter(|c| LINEAR.contains(&c.what.as_str()))?;
-    let spans = spans_of(st, rims, size, cand, &sheet);
-    let first = spans.first()?.along;
-    spans.iter().all(|s| parallel(first, s.along)).then(|| first.into())
+    // Measured between faces a person picked, it is for those and no other of its size.
+    let meant = if size.by_hand { 1 } else { size.candidates.len() };
+    let mut ways: Vec<Vec3> = Vec::new();
+    for c in size.candidates.iter().take(meant).filter(|c| (c.size - cand.size).abs() <= SAME_MM) {
+        // It could be a bore's diameter, which has no way of its own.
+        if !LINEAR.contains(&c.what.as_str()) {
+            return None;
+        }
+        ways_of(st, c, &sheet, &mut ways);
+    }
+    let first = *ways.first()?;
+    ways.iter().all(|w| parallel(first, *w)).then(|| first.into())
+}
+
+/// The ways a linear size could run across the view. Unlike its places ([`position_spans`]), a hole
+/// seen from the side counts: a section gives sizes to its center.
+fn ways_of(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, ways: &mut Vec<Vec3>) {
+    let n = sheet.toward();
+    let flats: Vec<(Vec3, Vec3)> = cand
+        .faces
+        .iter()
+        .filter_map(|f| match solidcraft_kernel::face_surface(&st.body(&f.body)?.body, f.index)? {
+            FaceSurface::Plane { normal, point } => Some((Vec3::from(normal), point)).filter(|(normal, _)| place::edge_on(*normal, n)),
+            _ => None,
+        })
+        .collect();
+    let at = |i: usize| cand.at.iter().skip(i).map(|p| Vec3::from(*p));
+    match cand.what.as_str() {
+        "distance" => {
+            for (i, (normal, point)) in flats.iter().enumerate() {
+                let others = flats.iter().skip(i + 1).filter(|(m, _)| parallel(*normal, *m));
+                ways.extend(others.filter_map(|(_, q)| place::to_face(*point, *normal, *q, cand.size)));
+            }
+        }
+        "hole_to_face" => {
+            ways.extend(flats.iter().flat_map(|(normal, point)| at(0).filter_map(|p| place::to_face(p, *normal, *point, cand.size))));
+        }
+        "hole_spacing" => {
+            for (i, a) in at(0).enumerate() {
+                ways.extend(at(i + 1).filter_map(|b| place::along_which(sheet, a, b, cand.size)));
+            }
+        }
+        _ => {
+            for (origin, axis) in cand.faces.iter().filter_map(|f| axis_of(st, &f.body, f.index)) {
+                ways.extend(at(0).filter_map(|p| place::along_which(sheet, place::at_depth(origin, p, axis), p, cand.size)));
+            }
+        }
+    }
 }
 
 /// A place as the command gives it.

@@ -250,7 +250,7 @@ fn rows_on(s: &Session, record: &PrintRecord) -> Vec<PrintLaidRow> {
             _ => Vec::new(),
         };
         let far_ends = rims.as_ref().map(|(_, rims)| super::print_faces::far_ends(rims, row)).unwrap_or_default();
-        let runs = rims.as_ref().filter(|_| is_section(v)).and_then(|(st, rims)| super::print_faces::runs(st, rims, row, corners));
+        let runs = rims.as_ref().filter(|_| is_section(v)).and_then(|(st, _)| super::print_faces::runs(st, row, corners));
         Some(PrintLaidRow { number: row.number, canvas: v.canvas, shown: *shown, corners, on_faces, runs, far_ends })
     };
     record.rows.iter().filter_map(place).collect()
