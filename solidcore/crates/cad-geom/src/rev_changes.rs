@@ -485,20 +485,16 @@ fn shift(
     if ga.whole.len() != gb.whole.len() {
         return None;
     }
-    // A flat's outline also goes by the holes in it: a flat that moved lies further out or in.
-    let flat = |s: &Side<'_>, g: &Group| match g.whole.as_slice() {
-        [f] => s
-            .shape
-            .faces
-            .get(*f)
-            .is_some_and(|f| matches!(f.form, Form::Plane { .. })),
-        _ => false,
-    };
-    if flat(a, ga) {
-        return None;
-    }
     let by = b.middle(&gb.whole)? - a.middle(&ga.whole)?;
     let tight = 10.0 * within;
+    // The middle of a flat's outline also goes by the holes in it: one over the other lies further
+    // out or in, and any other must have gone with its whole outline.
+    if let [f] = ga.whole.as_slice()
+        && matches!(a.shape.faces.get(*f)?.form, Form::Plane { .. })
+        && (offset(a, ga, b, gb).is_some() || !same_outline(a, ga, b, gb, by, tight))
+    {
+        return None;
+    }
     let mut left: Vec<usize> = gb.whole.clone();
     let mut pairs = Vec::new();
     for f in &ga.whole {
@@ -718,6 +714,47 @@ fn offset(a: &Side<'_>, ga: &Group, b: &Side<'_>, gb: &Group) -> Option<(f64, Ve
     (n.dot(m) >= PARALLEL && over(&a.points(&ga.main), &b.points(&gb.main), n))
         .then(|| (b.to.point(*q) - a.to.point(*point)).dot(n))
         .map(|d| (d, n * d))
+}
+
+/// Whether the outline of `ga`, gone `by`, is that of `gb`.
+fn same_outline(a: &Side<'_>, ga: &Group, b: &Side<'_>, gb: &Group, by: Vec3, within: f64) -> bool {
+    let lines = |s: &Side<'_>, g: &Group, by: Vec3| -> Vec<Vec<Vec3>> {
+        let edges = g.whole.iter().filter_map(|f| s.shape.faces.get(*f));
+        edges
+            .flat_map(|f| &f.edges)
+            .filter_map(|e| s.shape.edges.get(*e))
+            .map(|e| e.points.iter().map(|p| s.to.point(*p) + by).collect())
+            .collect()
+    };
+    let (p, q) = (lines(a, ga, by), lines(b, gb, Vec3::ZERO));
+    let on = |p: &[Vec<Vec3>], q: &[Vec<Vec3>]| {
+        let close = |x: &Vec3| q.iter().any(|l| near_line(*x, l, within));
+        p.iter().flatten().all(close)
+    };
+    on(&p, &q) && on(&q, &p)
+}
+
+/// Whether `x` lies `within` the curve given by `points`, which may bow out between two of them by
+/// what its turn there says.
+fn near_line(x: Vec3, points: &[Vec3], within: f64) -> bool {
+    let turn = |i: usize| -> f64 {
+        let at = |i: usize| points.get(i).copied();
+        let step = |i: usize| Some((at(i + 1)? - at(i)?).normalized()?);
+        let Some(before) = i.checked_sub(1) else {
+            return 0.0;
+        };
+        step(before)
+            .zip(step(i))
+            .map_or(0.0, |(m, n)| m.cross(n).len())
+    };
+    points.windows(2).enumerate().any(|(i, w)| {
+        let [p, q] = w else { return false };
+        let run = *q - *p;
+        let share = (x - *p).dot(run) / run.dot(run).max(f64::MIN_POSITIVE);
+        let off = (x - (*p + run * share.clamp(0.0, 1.0))).len();
+        // A round's arc rises an eighth of its chord times its turn.
+        off <= within || off <= within + 0.15 * run.len() * turn(i).max(turn(i + 1)).min(1.0)
+    })
 }
 
 /// Whether two sets of points lie over each other, seen along the unit `way`.
