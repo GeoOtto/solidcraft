@@ -225,7 +225,8 @@ pub(crate) fn plays_program(ctx: &egui::Context) -> bool {
 /// How many marks the playback of `setup` has, for tests; `None`: it says "Not checked".
 #[cfg(test)]
 pub(crate) fn marks_held(app: &SolveApp, ctx: &egui::Context, setup: &str) -> Option<usize> {
-    let mut st = state(ctx).lock().ok()?;
+    let shared = state(ctx);
+    let mut st = shared.lock().ok()?;
     marks_for(&mut st, setup, (app.session.uid, app.session.doc_revision())).map(<[PlayMark]>::len)
 }
 
