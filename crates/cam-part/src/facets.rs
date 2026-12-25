@@ -20,7 +20,8 @@
 //! - a corner or an edge of a looser tolerance than the body's own (an imported file's corner
 //!   standing off the edges that meet there) lets the mesh stand that much further off, but only
 //!   on the facets at it: those carry the difference as an allowance of their own
-//!   ([`Facets::loosen`]), and the rest of the part is measured as closely as before;
+//!   ([`Facets::loosen`]), and the rest of the part is measured as closely as before. So do the
+//!   facets the mesher says it could not bring within `chord` ([`Facets::stray`]);
 //! - a point that may be a gouge (below −`gate`, the check's tolerance) is settled: well below
 //!   it (by twice the slack) it surely is one, and is given the facets' own distance, within
 //!   `slack` of the true depth; in the thin band between, the exact part is asked. A gouge is
@@ -94,8 +95,11 @@ struct Facets {
     /// The value is the mesh's signed distance less this.
     slack: f64,
     /// How much further than `slack` allows each triangle may stand off the true surface: 0 but
-    /// at a corner or an edge of a looser tolerance than the body's.
+    /// at a corner or an edge of a looser tolerance than the body's, and where the mesher could
+    /// not keep to its chord.
     extra: Vec<f64>,
+    /// Each triangle's place among those the mesher gave (a sliver's are left out).
+    given: Vec<u32>,
 }
 
 /// What the facets say of one point: the true signed distance is from `low` to `high`, and the
@@ -248,6 +252,13 @@ impl FacetSolid {
         (d, self.slack())
     }
 
+    /// The least and the most the true distance at `p` is by the facets: for tests.
+    #[cfg(test)]
+    pub(crate) fn between(&self, p: Vec3) -> (f64, f64) {
+        let at = self.on_facets(p);
+        (at.low, at.high)
+    }
+
     /// What the facets say of `p`: the least over the bodies, the low end never above the true
     /// distance.
     fn on_facets(&self, p: Vec3) -> Reading {
@@ -267,19 +278,66 @@ impl Facets {
     /// `body`'s mesh at `chord`, closed and consistently turned, or why not. `diagonal` is the
     /// body's exact box's.
     fn of(body: &Body, chord: f64, tolerance: f64, diagonal: f64) -> Result<Facets, String> {
-        let mesh = body.mesh(&MeshTolerance::chord(chord)).map_err(|e| format!("the part's facets: {e}"))?;
-        if body.unmeshed_faces() > 0 {
-            return Err(format!("{} face(s) could not be made into facets", body.unmeshed_faces()));
+        let (mesh, strays) = body.triangles_and_strays(&MeshTolerance::chord(chord)).map_err(|e| format!("the part's facets: {e}"))?;
+        // Counted on this mesh, not on the coarse one [`Body::unmeshed_faces`] makes: there a
+        // face much smaller than the part, such as what a cross hole leaves of a drill point,
+        // can fall together to nothing.
+        if !body.is_mesh() {
+            let mut bare = vec![true; body.face_count()];
+            for f in &mesh.tri_face {
+                if let Some(b) = bare.get_mut(*f as usize) {
+                    *b = false;
+                }
+            }
+            let bare = bare.into_iter().filter(|b| *b).count();
+            if bare > 0 {
+                return Err(format!("{bare} face(s) could not be made into facets"));
+            }
         }
         if mesh.triangles.len() > MAX_TRIANGLES {
             return Err(format!("{} facets is more than {MAX_TRIANGLES}", mesh.triangles.len()));
         }
         let points: Vec<Vec3> = mesh.positions.iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect();
-        let mut facets = Facets::closed(&points, &mesh.triangles, 2.0 * (meshed_chord(chord, body.size(), diagonal) + tolerance))?;
+        let kept = meshed_chord(chord, body.size(), diagonal);
+        let mut facets = Facets::closed(&points, &mesh.triangles, 2.0 * (kept + tolerance))?;
+        facets.stray(&strays, kept)?;
         if !body.is_mesh() {
             facets.loosen(body, tolerance)?;
         }
         Ok(facets)
+    }
+
+    /// Allows the facets the mesher left further than `kept`, the chord in `slack`, off their
+    /// surface (`strays`, by their place among those it gave) what they stand off over it, twice,
+    /// as `slack` counts the chord. By an edge the part's edge and face stand apart at, close to a
+    /// drill point's tip above all, no facet can be brought within it.
+    fn stray(&mut self, strays: &[(usize, Option<f64>)], kept: f64) -> Result<(), String> {
+        if strays.is_empty() {
+            return Ok(());
+        }
+        let far: HashMap<usize, Option<f64>> = strays.iter().copied().collect();
+        for (e, i) in self.extra.iter_mut().zip(&self.given) {
+            match far.get(&(*i as usize)) {
+                Some(Some(d)) if d.is_finite() => *e = e.max(2.0 * (d - kept)),
+                Some(_) => return Err("a facet whose distance off its face can't be measured".into()),
+                None => {}
+            }
+        }
+        // A box takes the most its triangles are given. A branch's children come after it.
+        for at in (0..self.tree.len()).rev() {
+            let Some(node) = self.tree.get(at).copied() else { continue };
+            let first = node.first as usize;
+            let most = if node.count == 0 {
+                self.tree.get(first..first + 2).unwrap_or(&[]).iter().map(|n| n.extra).fold(0.0, f64::max)
+            } else {
+                let under = self.order.get(first..first + node.count as usize).unwrap_or(&[]);
+                under.iter().filter_map(|t| self.extra.get(*t as usize)).copied().fold(0.0, f64::max)
+            };
+            if let Some(n) = self.tree.get_mut(at) {
+                n.extra = n.extra.max(most);
+            }
+        }
+        Ok(())
     }
 
     /// Allows the facets at a corner or an edge of a looser tolerance than `tolerance` (the
@@ -389,7 +447,8 @@ impl Facets {
             index.push(at);
         }
         let mut tris = Vec::with_capacity(triangles.len());
-        for t in triangles {
+        let mut given = Vec::with_capacity(triangles.len());
+        for (i, t) in (0u32..).zip(triangles) {
             let corner = |k: usize| {
                 t.get(k).and_then(|&i| index.get(i as usize).copied()).ok_or_else(|| "a facet names a corner it does not have".to_string())
             };
@@ -398,6 +457,7 @@ impl Facets {
             // out, the facets either side of it meet along it (the closed check below sees to that).
             if w[0] != w[1] && w[1] != w[2] && w[2] != w[0] {
                 tris.push(w);
+                given.push(i);
             }
         }
         let at = |i: u32| nodes_at.get(i as usize).copied().unwrap_or_default();
@@ -416,7 +476,7 @@ impl Facets {
         for t in &tris {
             let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
             let n = (b - a).cross(c - a);
-            face_normal.push(n.normalized().ok_or_else(|| "a facet has no area".to_string())?);
+            face_normal.push(unit_normal(n, [a, b, c]).ok_or_else(|| "a facet has no area".to_string())?);
             volume += a.dot(b.cross(c)) / 6.0;
         }
         if !(volume > 0.0) {
@@ -455,6 +515,7 @@ impl Facets {
             hi: Vec3::default(),
             slack,
             extra: Vec::new(),
+            given,
         };
         f.extra = vec![0.0; f.triangles.len()];
         f.build_tree();
@@ -640,6 +701,17 @@ impl Facets {
         }
         true
     }
+}
+
+/// The unit normal of the facet with corners `t` and edge product `n`, however small it is: by
+/// a cut edge near a drill point's tip facets are a hundred-thousandth of a millimetre across.
+/// `None` where the corners' own rounding could turn it (by about a hundredth of a degree).
+fn unit_normal(n: Vec3, t: [Vec3; 3]) -> Option<Vec3> {
+    let [a, b, c] = t;
+    let far = a.len().max(b.len()).max(c.len());
+    let side = a.dist(b).max(b.dist(c)).max(c.dist(a));
+    let long = n.len();
+    (long.is_finite() && long > 2e4 * f64::EPSILON * far * side).then(|| n * (1.0 / long))
 }
 
 /// Whether two boxes (least and greatest corner) touch or overlap.
@@ -898,6 +970,16 @@ mod facet_tests {
             let got = f.signed(p);
             assert!((got - want).abs() < 1e-9, "{p:?}: {got} not {want}");
         }
+    }
+
+    #[test]
+    fn a_tiny_facet_has_its_normal_and_one_on_a_line_has_none() {
+        let at = Vec3::new(30.0, -20.0, 10.0);
+        let of = |b: Vec3, c: Vec3| unit_normal((b - at).cross(c - at), [at, b, c]);
+        let n = of(at + Vec3::new(1e-5, 0.0, 0.0), at + Vec3::new(0.0, 1e-7, 0.0)).unwrap();
+        assert!(n.dist(Vec3::Z) < 1e-6, "{n:?}");
+        assert_eq!(of(at + Vec3::new(1e-4, 0.0, 0.0), at + Vec3::new(3e-4, 0.0, 0.0)), None);
+        assert_eq!(of(at + Vec3::new(1.0, 1.0, 1.0), at + Vec3::new(3.0, 3.0, 3.0)), None);
     }
 
     #[test]

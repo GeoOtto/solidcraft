@@ -979,3 +979,71 @@ fn a_ball_in_a_countersink_reads_clear_on_the_facets_where_the_exact_bound_does_
     // The kernel's own bound measures to the whole plane of the top, which runs on over the hole.
     assert!(facets.exact().signed_distance(middle).unwrap() < r / 2.0);
 }
+
+#[test]
+fn facets_by_a_cross_hole_that_clips_a_cones_tip_allow_for_what_they_stand_off() {
+    // A 118 degree cone 6 across, tip down, and a cross hole 20 across that ends .001 mm past the
+    // tip: no facet there can be brought within the chord, the edge being that close to the tip.
+    let (sin, cos) = (59.0_f64.to_radians().det_sin(), 59.0_f64.to_radians().det_cos());
+    let tip = -26.0 - 3.0 * cos / sin;
+    let z = -29.0;
+    let y = ((10.0_f64 - 0.001).det_powi(2) - (z - tip).det_powi(2)).sqrt();
+    let cut =
+        |a: &solidcraft_kernel::Body, b: &solidcraft_kernel::Body| solidcraft_kernel::boolean(a, b, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let drill = solidcraft_kernel::revolve_about_axis(Vec3::ZERO, -Vec3::Z, &[[0.0, 1.0], [0.0, tip], [3.0, -26.0], [3.0, 1.0]]).remove(0);
+    let cross = cylinder(Vec3::new(-60.0, y, z), Vec3::X, 10.0, 120.0).unwrap();
+    let block = box_solid(Vec3::new(-50.0, -30.0, -60.0), Vec3::new(50.0, 50.0, 0.0)).unwrap();
+    // How far `p` is into the hole the drill leaves (its cone is the nearest of it), under 0 in
+    // the metal round it; and the same for the cross hole.
+    let in_drill = |p: Vec3| {
+        let (r, h) = (p.x.det_hypot(p.y), p.z - tip);
+        if r * sin + h * cos < 0.0 { -r.det_hypot(h) } else { h * sin - r * cos }
+    };
+    let in_cross = |p: Vec3| 10.0 - (p.y - y).det_hypot(p.z - z);
+    let hole = cut(&cut(&block, &drill), &cross);
+    let point = cut(&drill, &cross);
+    // The metal round the hole, and a point of the same shape: how deep a place in it is.
+    let round_hole = |p: Vec3| in_drill(p).max(in_cross(p));
+    let in_point = |p: Vec3| (-in_drill(p)).max(in_cross(p));
+    let depths: [(&solidcraft_kernel::Body, &dyn Fn(Vec3) -> f64); 2] = [(&hole, &round_hole), (&point, &in_point)];
+    let mut strayed = 0.0_f64;
+    for (body, truth) in depths {
+        for chord in [0.0025, 0.00125] {
+            let check = crate::FacetSolid::from_part(PartSolid::new(vec![body.clone()]).unwrap(), chord, 0.01).unwrap();
+            assert!(check.loose_facets() > 0);
+            let tight = 2.0 * (chord + body.tolerance());
+            for step in [0.0005, 0.003, 0.02, 0.08] {
+                for i in 0..9 * 9 * 9 {
+                    let at = |n: i32| f64::from(i / n % 9 - 4) * step;
+                    let p = Vec3::new(at(1), at(9), tip + at(81));
+                    let want = truth(p);
+                    if want >= 0.0 {
+                        continue;
+                    }
+                    let (low, high) = check.between(p);
+                    assert!(low <= want + 1e-9 && high >= want - 1e-9, "{p:?} at {chord}: {low} to {high}, truly {want}");
+                    assert!(want >= -0.01 || check.signed_distance(p).unwrap() < -0.01 + 1e-9, "the gouge at {p:?} reads clear");
+                    strayed = strayed.max((check.mesh_distance(p).0 - want).abs() - tight);
+                }
+            }
+        }
+    }
+    assert!(strayed > 0.003, "the chord alone was enough: {strayed}");
+}
+
+#[test]
+fn a_part_with_a_small_piece_of_a_drill_point_left_is_measured_on_facets() {
+    // What is left of the cone is a sliver at the drill's wall, under a millimetre across: in a
+    // mesh as coarse as a part this size is first looked at in, it has no triangles.
+    let tip = -26.0 - 3.0 / 59.0_f64.to_radians().det_tan();
+    let y = (81.0 - (tip + 24.0).det_powi(2)).sqrt();
+    let drill = solidcraft_kernel::revolve_about_axis(Vec3::ZERO, -Vec3::Z, &[[0.0, 1.0], [0.0, tip], [3.0, -26.0], [3.0, 1.0]]).remove(0);
+    let cross = cylinder(Vec3::new(-60.0, y, -24.0), Vec3::X, 10.0, 120.0).unwrap();
+    let mut body = box_solid(Vec3::new(-50.0, -30.0, -60.0), Vec3::new(50.0, 50.0, 0.0)).unwrap();
+    for hole in [&drill, &cross] {
+        body = solidcraft_kernel::boolean(&body, hole, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    }
+    assert!(body.unmeshed_faces() > 0, "the coarse mesh has every face after all");
+    let check = crate::FacetSolid::from_part(PartSolid::new(vec![body]).unwrap(), 0.00125, 0.01);
+    assert!(check.is_ok(), "{:?}", check.map_err(|e| e.1).err());
+}

@@ -304,6 +304,20 @@ pub(crate) fn worst(s: &super::poles::Face, poles: &Poles, fixed: &[Vec3], uv: &
     (worst, unmeasured)
 }
 
+/// The triangles [`worst`] finds farther off the surface than `tol`: each one's place in `tris`
+/// and how far off it lies, `None` where one of its middles could not be measured.
+pub(crate) fn off(s: &super::poles::Face, tol: f64, poles: &Poles, fixed: &[Vec3], uv: &[[f64; 2]], tris: &[[u32; 3]]) -> Vec<(u32, Option<f64>)> {
+    let pos: Vec<Option<Vec3>> = uv.iter().enumerate().map(|(i, q)| fixed.get(i).copied().or_else(|| point_at(s, *q))).collect();
+    let at = |i: u32| pos.get(i as usize).copied().flatten();
+    (0u32..)
+        .zip(tris)
+        .filter_map(|(i, t)| {
+            let far = triangle_sag(s, poles, uv, t, &at).into_iter().try_fold(0.0f64, |most, d| Some(most.max(d?)));
+            far.is_none_or(|d| d > tol).then_some((i, far))
+        })
+        .collect()
+}
+
 fn triangle_sag(s: &super::poles::Face, poles: &Poles, uv: &[[f64; 2]], t: &[u32; 3], at: &impl Fn(u32) -> Option<Vec3>) -> [Option<f64>; 4] {
     let corner = |i: u32| Some((at(i)?, *uv.get(i as usize)?));
     let [Some((a, qa)), Some((b, qb)), Some((c, qc))] = t.map(corner) else { return [None; 4] };

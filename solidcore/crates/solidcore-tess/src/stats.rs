@@ -148,6 +148,9 @@ pub struct OverTolerance {
     pub within: bool,
     /// The bounds that limited it. Empty for an uncapped residual with a displaced boundary.
     pub caps: Vec<Cap>,
+    /// Its triangles farther off than `tol`: each one's place among the face's own triangles and
+    /// how far off it lies as `sag` measures (mm), `None` where a middle could not be measured.
+    pub off: Vec<(u32, Option<f64>)>,
 }
 
 /// A memory bound of the planner.
