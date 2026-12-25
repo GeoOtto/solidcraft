@@ -106,9 +106,16 @@ struct State {
     start_at: Option<String>,
     /// Whether the posted program is played, not the toolpaths. Kept when the playback closes.
     program: bool,
-    /// Where a playback read again for [`State::program`] goes on: the operation, how far through
-    /// it, and whether it was playing.
-    go_on: Option<(String, f64, bool)>,
+    /// How a playback read again for [`State::program`] goes on.
+    go_on: Option<GoOn>,
+}
+
+/// What a playback read again keeps of the one before it.
+struct GoOn {
+    /// The operation it was on, and how far through it, from 0 to 1.
+    at: Option<(String, f64)>,
+    playing: bool,
+    speed: usize,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -163,7 +170,7 @@ pub(crate) fn open_for(app: &SolveApp, ctx: &egui::Context, setup: &str) {
 /// has moves to play; else at the setup's start.
 pub(crate) fn open_at(app: &SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
     if let Ok(mut st) = state(ctx).lock() {
-        open(app, ctx, &mut st, setup);
+        open(app, ctx, &mut st, setup, None);
         st.start_at = operation.map(str::to_string);
         // Read in place (the browser): the player is already there.
         if let (Some(op), Some((_, player))) = (st.start_at.clone(), st.player.clone()) {
@@ -206,9 +213,16 @@ pub(crate) fn played_line(ctx: &egui::Context) -> Option<usize> {
     Some(player.line(st.at)?.line)
 }
 
-/// Opens the playback of `setup` and starts reading it.
-fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
+/// The speed picked, for tests.
+#[cfg(test)]
+pub(crate) fn speed_picked(ctx: &egui::Context) -> f64 {
+    state(ctx).lock().map_or(0.0, |st| SPEEDS[st.speed])
+}
+
+/// Opens the playback of `setup` and starts reading it; it goes on as `go_on` says, else from the start.
+fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str, go_on: Option<GoOn>) {
     close(st);
+    st.go_on = go_on;
     st.on = true;
     let key = (app.session.uid, app.session.doc_revision(), setup.to_string());
     let job = match begin_playback(&app.session, setup) {
@@ -242,23 +256,13 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str) {
 /// Reads the setup again to play the program it posts, or its toolpaths, from the same place on.
 fn play_program(app: &SolveApp, ctx: &egui::Context, st: &mut State, program: bool) {
     let Some((key, player)) = st.player.clone() else { return };
-    let (at, playing, speed) = (st.at, st.playing, st.speed);
-    let go_on = player.operation(at).map(|o| {
+    let at = player.operation(st.at).map(|o| {
         let long = o.end - o.start;
-        (o.id.clone(), if long > 0.0 { ((at - o.start) / long).clamp(0.0, 1.0) } else { 0.0 }, playing)
+        (o.id.clone(), if long > 0.0 { ((st.at - o.start) / long).clamp(0.0, 1.0) } else { 0.0 })
     });
+    let go_on = GoOn { at, playing: st.playing, speed: st.speed };
     st.program = program;
-    open(app, ctx, st, &key.2);
-    st.speed = speed;
-    // Read in place (the browser): the player is already there.
-    if let (Some((operation, part, playing)), Some((_, player))) = (&go_on, &st.player) {
-        if let Some(o) = player.operations().iter().find(|o| o.id == *operation) {
-            st.at = o.start + (o.end - o.start) * part;
-        }
-        st.playing = *playing;
-        return;
-    }
-    st.go_on = go_on;
+    open(app, ctx, st, &key.2, Some(go_on));
 }
 
 /// The lines of a program round the one being run (from 1), that one marked with an arrow: what
@@ -278,11 +282,13 @@ fn ready(st: &mut State, key: Key, player: Player) {
     st.speed = first_speed(player.duration());
     st.at = st.start_at.take().and_then(|op| player.time_of(&op, 0)).unwrap_or(0.0);
     st.playing = true;
-    if let Some((operation, part, playing)) = st.go_on.take()
-        && let Some(o) = player.operations().iter().find(|o| o.id == operation)
-    {
-        st.at = o.start + (o.end - o.start) * part;
-        st.playing = playing;
+    if let Some(GoOn { at, playing, speed }) = st.go_on.take() {
+        (st.playing, st.speed) = (playing, speed);
+        if let Some((operation, part)) = at
+            && let Some(o) = player.operations().iter().find(|o| o.id == operation)
+        {
+            st.at = o.start + (o.end - o.start) * part;
+        }
     }
     st.moved = None;
     st.player = Some((key, Arc::new(player)));

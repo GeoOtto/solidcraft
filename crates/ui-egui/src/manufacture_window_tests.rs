@@ -819,6 +819,10 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
     wait(&mut h, "playing on the machine", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
     assert_eq!(crate::manufacture_playback_view::played_line(&h.ctx), None, "it starts on the toolpaths");
+    // At a speed picked by hand, which is kept.
+    assert_ne!(crate::manufacture_playback_view::speed_picked(&h.ctx), 100.0);
+    h.step(&json!({"click": {"handle": "dialog:Speed"}})).unwrap();
+    h.step(&json!({"click": {"handle": "dialog:Speed:100x"}})).unwrap();
     for (pick, from_program) in [("G-code", true), ("Toolpath", false)] {
         h.step(&json!({"click": {"handle": "dialog:Plays"}})).unwrap();
         h.step(&json!({"click": {"handle": format!("dialog:Plays:{pick}")}})).unwrap();
@@ -826,6 +830,7 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
         h.frames(2);
         let line = crate::manufacture_playback_view::played_line(&h.ctx);
         assert_eq!(line.is_some(), from_program, "{pick}: {line:?}");
+        assert_eq!(crate::manufacture_playback_view::speed_picked(&h.ctx), 100.0, "{pick}");
     }
 }
 
