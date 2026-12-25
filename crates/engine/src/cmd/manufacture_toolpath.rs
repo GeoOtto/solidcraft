@@ -4587,6 +4587,14 @@ pub(crate) fn is_probing(op: &Operation) -> bool {
     matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
 }
 
+/// Adds `op`, which could not be made, to those a stock is cut without (`skipped`), with why. A
+/// probe operation takes nothing off, so the stock lacks nothing by it and it isn't named.
+fn leave_out(skipped: &mut Vec<(String, String)>, op: &Operation, why: String) {
+    if !is_probing(op) {
+        skipped.push((op.name.clone(), why));
+    }
+}
+
 /// The fastest the setup's machine feeds, mm/min, when the program says which it is.
 fn machine_feed(s: &Session, setup: &Setup) -> Option<f64> {
     let id = setup.machine.as_deref()?;
@@ -5076,7 +5084,7 @@ fn stock_before(
             // One that can't be made counts as cutting nothing: the stock is then more than is
             // there, still a superset, so the finishing's rapids stay safe, and it is said.
             let Some(tool) = mfg.tool(&o.tool) else {
-                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                leave_out(&mut skipped, o, format!("its tool {:?} is not in the program", o.tool));
                 continue;
             };
             match toolpath_with(s, st, &o.id, stop) {
@@ -5084,7 +5092,7 @@ fn stock_before(
                     FindingKind::NotMade { why, .. } => Some(why.clone()),
                     _ => None,
                 }) {
-                    Some(why) => skipped.push((o.name.clone(), why)),
+                    Some(why) => leave_out(&mut skipped, o, why),
                     None => {
                         if let Some(p) = super::manufacture_heights::passes_of(&o.kind) {
                             leftover = leftover.max(p.radial_stock_to_leave).max(p.axial_stock_to_leave);
@@ -5093,7 +5101,7 @@ fn stock_before(
                     }
                 },
                 Err(_) if stopped(stop) => return Err(STOPPED.into()),
-                Err(e) => skipped.push((o.name.clone(), e)),
+                Err(e) => leave_out(&mut skipped, o, e),
             }
         }
         made.push((k, runs));
@@ -5247,12 +5255,12 @@ pub(crate) fn stock_left_top(
         let mut runs = Vec::new();
         for o in ops.iter().filter(|o| !o.suppressed && !matches!(&o.kind, OperationKind::ThreeAxis(Strategy::ManualNc(_)))) {
             let Some(tool) = mfg.tool(&o.tool) else {
-                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                leave_out(&mut skipped, o, format!("its tool {:?} is not in the program", o.tool));
                 continue;
             };
             let Some(t) = current_toolpath_in(s, st, &o.id) else { return Ok(None) };
             match t.findings.iter().find_map(|f| if let FindingKind::NotMade { why, .. } = &f.kind { Some(why.clone()) } else { None }) {
-                Some(why) => skipped.push((o.name.clone(), why)),
+                Some(why) => leave_out(&mut skipped, o, why),
                 None => runs.push((t, tool, o.id.as_str())),
             }
         }

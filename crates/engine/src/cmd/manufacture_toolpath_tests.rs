@@ -4329,6 +4329,35 @@ fn hole_work_starts_over_the_second_body_of_a_stock() {
     }
 }
 
+/// The stock over a hole is read without the operations before it that could not be made, and they
+/// are named. A probe among them takes nothing off, so it isn't.
+#[test]
+fn a_probe_that_cannot_be_made_is_not_named_in_the_stock_over_a_hole() {
+    let (mut s, setup, hole, _) = counterbored_inch_plate();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let probe = json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": ["Part::no such face"]});
+    let probe = add_op_with(&mut s, &setup, "P", probe);
+    let cycle = json!({"kind": "three_axis", "strategy": "drill", "holes": [hole], "cycle": {"cycle": "drill", "dwell_s": 0.0}});
+    let before = add_op_with(&mut s, &setup, "drill", cycle.clone());
+    let drill = add_op_with(&mut s, &setup, "drill", cycle);
+    let named = |s: &Session| -> Vec<String> {
+        let (si, oi) = s.doc.manufacture.find_operation(&drill).unwrap();
+        let op = &s.doc.manufacture.setups[si].operations[oi];
+        holes_over_stock(s, &s.world_state().unwrap(), op, None).unwrap().skipped.into_iter().map(|(name, _)| name).collect()
+    };
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    let made = g["generated"].as_array().unwrap().iter().any(|t| t["stats"]["moves"].as_u64() != Some(0));
+    assert!(!made, "the probe could be made after all: {g}");
+    assert!(named(&s).is_empty(), "{:?}", named(&s));
+    for id in [&probe, &before] {
+        let (si, oi) = s.doc.manufacture.find_operation(id).unwrap();
+        Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].tool = "T9".into();
+    }
+    let (si, oi) = s.doc.manufacture.find_operation(&before).unwrap();
+    let name = s.doc.manufacture.setups[si].operations[oi].name.clone();
+    assert_eq!(named(&s), [name]);
+}
+
 /// A counterbore only a little wider than the drill, in a plate long enough that the stock is
 /// read in coarse cells: the start stays inside the counterbore, or at worst goes back over the
 /// stock's top. It is never between the two, and never under the hole's own top.
