@@ -9,7 +9,7 @@
 //! wrong.
 
 use solidcraft_cam_sim::machine::{NotChecked, ProgramMoves, ProgramRun, program_moves};
-use solidcraft_doc::manufacture::model::{Move, Operation, Setup, Toolpath, Vec3};
+use solidcraft_doc::manufacture::model::{Machine, Move, Operation, Setup, Toolpath, Vec3};
 
 use super::manufacture_stock_view::STOPPED;
 use crate::Session;
@@ -28,6 +28,24 @@ pub struct PlayedText {
     /// Its O number.
     pub number: u32,
     pub text: String,
+    /// Where each line starts in `text`, so a line of a long program is found at once.
+    starts: Vec<usize>,
+}
+
+impl PlayedText {
+    #[must_use]
+    pub fn new(number: u32, text: String) -> PlayedText {
+        let mut starts = vec![0];
+        starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
+        PlayedText { number, text, starts }
+    }
+
+    /// Line `line` of it, from 1. Cheap.
+    #[must_use]
+    pub fn row(&self, line: usize) -> Option<&str> {
+        let from = *self.starts.get(line.checked_sub(1)?)?;
+        self.text.get(from..)?.lines().next()
+    }
 }
 
 /// How far apart a toolpath's place and the program's may be to be the same place, mm: a little
@@ -56,6 +74,11 @@ pub(super) struct ProgramRuns {
     ops: Vec<ProgramOp>,
 }
 
+/// Whether the programs `machine` runs can be read back and played: only a Haas's so far.
+pub(super) fn reads_back(machine: &Machine) -> bool {
+    machine.post == "haas-ngc"
+}
+
 impl ProgramRuns {
     /// Posts `setup` (as readers take it) in memory and reads it back. What is played from its
     /// toolpath all the same is said in `notes`.
@@ -72,7 +95,7 @@ impl ProgramRuns {
     ) -> Result<ProgramRuns, String> {
         let mfg = &s.doc.manufacture;
         let machine = setup.machine.as_deref().and_then(|id| mfg.machines.iter().find(|m| m.id == id)).ok_or("the setup has no machine")?;
-        if machine.post != "haas-ngc" {
+        if !reads_back(machine) {
             return Err(format!("the {}'s programs can't be read back yet, only a Haas's", machine.name));
         }
         let live: Vec<&Operation> = setup.operations.iter().filter(|o| !o.suppressed).collect();
@@ -104,14 +127,14 @@ impl ProgramRuns {
         let mut out = ProgramRuns::default();
         let mut names = Vec::new();
         let mut moves = Vec::new();
-        for p in &programs {
+        for p in programs {
             if cancel() {
                 return Err(STOPPED.into());
             }
             let back = solidcraft_cam_post::haas::read_back_posted(&p.text, machine, &compensated);
             moves.push(program_moves(&back, machine.rapid));
             names.push(back.sections.into_iter().map(|s| (s.line, s.name)).collect::<Vec<_>>());
-            out.texts.push(PlayedText { number: p.number, text: p.text.clone() });
+            out.texts.push(PlayedText::new(p.number, p.text));
         }
         let read: Vec<_> = section_operations(&names, &posted, setup.runs().len() <= 1).into_iter().zip(moves).collect();
         for t in &toolpaths {
@@ -178,8 +201,7 @@ enum SectionOf {
 fn section_operations(programs: &[Vec<(usize, String)>], posted: &[(&str, String)], one_run: bool) -> Vec<Vec<Section>> {
     // (In several vises a comment has the vise's offset after the name, so `FACE - G55` is one name
     // with `FACE`.)
-    let in_a_vise = |a: &str, b: &str| !one_run && a.strip_prefix(b).is_some_and(|rest| rest.starts_with(" - G"));
-    let one_name = |a: &str, b: &str| a == b || in_a_vise(a, b) || in_a_vise(b, a);
+    let one_name = |a: &str, b: &str| if one_run { a == b } else { solidcraft_cam_post::haas::one_name_in_vises(a, b) };
     let ids = |name: &str| -> Vec<String> { posted.iter().filter(|(_, c)| one_name(c, name)).map(|(id, _)| (*id).to_string()).collect() };
     programs
         .iter()
@@ -261,13 +283,18 @@ impl ProgramOp {
 
 /// For each move of a toolpath, the program's move that ends where it does, going forward only. A
 /// move with none (left out as too short, or a cycle the control runs in strokes) is where the one
-/// before it was.
+/// before it was, and so is one whose place comes only after the next move's: that is another pass
+/// over it, and every move after it would be looked for too late.
 fn matched(own: &[Move], program: &[Move]) -> Vec<usize> {
     let same = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= SAME_PLACE);
+    let find = |from: usize, m: &Move, within: usize| program.iter().skip(from).take(within).position(|p| same(p.to, m.to));
     let mut at = 0;
     own.iter()
-        .map(|m| {
-            if let Some(k) = program.iter().skip(at).take(LOOK_AHEAD).position(|p| same(p.to, m.to)) {
+        .enumerate()
+        .map(|(i, m)| {
+            if let Some(k) = find(at, m, LOOK_AHEAD)
+                && own.get(i + 1).and_then(|next| find(at + 1, next, k.saturating_sub(1))).is_none()
+            {
                 at += k;
             }
             at

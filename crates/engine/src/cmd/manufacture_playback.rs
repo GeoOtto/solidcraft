@@ -101,6 +101,14 @@ impl PlaybackJob {
         PlaybackJob { program: true, ..self }
     }
 
+    /// Whether the setup has a machine whose programs can be read back, so that its G-code can be
+    /// played. With none, or another make's, only its toolpaths can.
+    pub fn has_program(&self) -> bool {
+        let mfg = &self.session.doc.manufacture;
+        let id = mfg.setup(&self.setup).and_then(|s| s.machine.as_deref());
+        mfg.machines.iter().any(|m| Some(m.id.as_str()) == id && super::manufacture_play_program::reads_back(m))
+    }
+
     /// The setup it is for.
     pub fn setup(&self) -> &str {
         &self.setup

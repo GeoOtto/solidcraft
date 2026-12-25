@@ -1,4 +1,6 @@
-use super::{SectionOf, section_operations};
+use solidcraft_doc::manufacture::model::{Move, MoveKind, MoveRole};
+
+use super::{SectionOf, matched, section_operations};
 
 /// What each section is of, as one word: an operation's id, `?` for one of several, `-` for none.
 fn told(programs: &[&[&str]], posted: &[(&str, &str)], one_run: bool) -> Vec<String> {
@@ -36,4 +38,22 @@ fn toolpaths_of_one_name_are_told_apart_only_where_their_order_is_certain() {
     let vise = [("f", "FACE"), ("g", "FACE - G55")];
     assert_eq!(told(&[&["FACE", "FACE - G55"]], &vise, false), ["? ?"]);
     assert_eq!(told(&[&["FACE", "FACE - G55"]], &vise, true), ["f g"]);
+}
+
+/// A toolpath's move is found at the program's move that ends there, and one the post left out
+/// never carries the ones after it to a later pass over the same place.
+#[test]
+fn a_move_the_program_left_out_does_not_carry_the_next_ones_to_a_later_pass() {
+    let path = |xs: &[f64]| -> Vec<Move> {
+        xs.iter().map(|x| Move { role: MoveRole::Auto, kind: MoveKind::Linear, to: [*x, 0.0, 0.0], axis: [0.0, 0.0, 1.0], feed: 100.0 }).collect()
+    };
+    let own = path(&[0.0, 10.0, 10.02, 20.0, 30.0]);
+    assert_eq!(matched(&own, &own), [0, 1, 2, 3, 4]);
+    // 10.02 is left out here, and comes again on the way back.
+    assert_eq!(matched(&own, &path(&[0.0, 10.0, 20.0, 30.0, 20.0, 10.02, 0.0])), [0, 1, 1, 2, 3]);
+    // Back and forth over the same two places.
+    let zig = path(&[0.0, 9.0, 0.0, 9.0, 0.0]);
+    assert_eq!(matched(&zig, &zig), [0, 1, 2, 3, 4]);
+    // A cycle runs in strokes: its end is found past them.
+    assert_eq!(matched(&path(&[0.0, 5.0, 8.0]), &path(&[0.0, 1.0, 0.5, 2.0, 1.5, 5.0, 8.0])), [0, 5, 6]);
 }
