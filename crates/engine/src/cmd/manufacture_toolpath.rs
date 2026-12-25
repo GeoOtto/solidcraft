@@ -5335,18 +5335,18 @@ fn stock_before(
             // One that can't be made counts as cutting nothing: the stock is then more than is
             // there, still a superset, so the rest toolpath stays safe and says so.
             let Some(tool) = mfg.tool(&o.tool) else {
-                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                leave_out(&mut skipped, o, format!("its tool {:?} is not in the program", o.tool));
                 continue;
             };
             match toolpath_with(s, st, &o.id, only_flag(stop)) {
                 // Generate never refuses: one it could not make is an empty toolpath saying why,
                 // and it is skipped the same way.
                 Ok((t, _, _)) => match super::manufacture_output::why_not_made(s, &t) {
-                    Some(why) => skipped.push((o.name.clone(), why)),
+                    Some(why) => leave_out(&mut skipped, o, why),
                     None => runs.push((t, tool, o.id.as_str())),
                 },
                 Err(_) if stopped(stop) => return Err(STOPPED.into()),
-                Err(e) => skipped.push((o.name.clone(), e)),
+                Err(e) => leave_out(&mut skipped, o, e),
             }
         }
         made.push((k, runs));
@@ -5436,12 +5436,12 @@ fn current_runs<'a>(
         let mut runs = Vec::new();
         for o in ops.iter().filter(|o| !o.suppressed && !matches!(strategy_of(o), Some(Strategy::ManualNc(_)))) {
             let Some(tool) = mfg.tool(&o.tool) else {
-                skipped.push((o.name.clone(), format!("its tool {:?} is not in the program", o.tool)));
+                leave_out(&mut skipped, o, format!("its tool {:?} is not in the program", o.tool));
                 continue;
             };
             let t = current_toolpath_in(s, st, &o.id)?;
             match super::manufacture_output::why_not_made(s, &t) {
-                Some(why) => skipped.push((o.name.clone(), why)),
+                Some(why) => leave_out(&mut skipped, o, why),
                 None => runs.push((t, tool, o.id.as_str())),
             }
         }
@@ -5689,6 +5689,14 @@ pub(crate) fn tool_before<'a>(mfg: &solidcraft_doc::manufacture::Manufacture, se
 /// the stock or the part check to look at.
 pub(crate) fn is_probing(op: &Operation) -> bool {
     matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(_)) | OperationKind::Positional { strategy: Strategy::Probe(_), .. })
+}
+
+/// Adds `op`, which could not be made, to those a stock is cut without (`skipped`), with why. A
+/// probe operation takes nothing off, so the stock lacks nothing by it and it isn't named.
+fn leave_out(skipped: &mut Vec<(String, String)>, op: &Operation, why: String) {
+    if !is_probing(op) {
+        skipped.push((op.name.clone(), why));
+    }
 }
 
 /// Whether `op` probes: a probe operation, or any operation whose tool is a probe.
