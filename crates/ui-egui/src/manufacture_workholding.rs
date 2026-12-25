@@ -964,7 +964,7 @@ pub(crate) fn follow_jaws(doc: &Document, u: &mut UseFields, stock_height: Optio
 }
 
 /// Whether the jaws, closed on the stock before and after, close on another width of it than the
-/// setup is saved with: OK then moves the vise, whatever it was pressed for.
+/// setup is saved with: Save then moves the vise, whatever it was pressed for.
 pub(crate) fn closes_elsewhere(u: &UseFields) -> bool {
     match u.opening_saved {
         Some(Opening::ToStock) if u.opening == 0 => u.stock_left.is_some(),

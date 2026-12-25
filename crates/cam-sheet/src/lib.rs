@@ -887,7 +887,7 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         }
         SetupFinding::JawsNotOnStockLeft { fixture } => (
             "jaws_not_on_stock_left",
-            format!("{fixture}: the jaws are not closed on the width the last setup leaves now. Edit this setup and press OK, and they close on it"),
+            format!("{fixture}: the jaws are not closed on the width the last setup leaves now. Edit this setup and press Save, and they close on it"),
         ),
         SetupFinding::JawsAbovePartBottom { fixture, by } => (
             "jaws_above_part_bottom",
