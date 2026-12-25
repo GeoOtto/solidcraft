@@ -1244,6 +1244,7 @@ pub const RIBBON_LABELS: &[(&str, &str)] = &[
     ("render.camera.get", "Camera"),
     ("render.preset.resolve", "Studios"),
     ("render.settings.get", "Shots"),
+    ("cam.operation.probe_geometry", "Probe Geom."),
     ("cam.operation.steep_shallow", "Steep/Shallow"),
     ("cam.setup.from_template", "From Template"),
     ("cam.inspect.min_radius", "Min Radius"),
