@@ -12,8 +12,8 @@ use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
     BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION,
-    NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SPINDLE_STOCK_LEFT, Spread, WALL_SKIN_NOTE, levels, rough, rough_outside,
-    rough_spread,
+    NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT, Spread, UNDER_FIXTURE_NOTE,
+    WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -1217,6 +1217,51 @@ fn a_pocket_floor_too_tight_to_enter_is_named_at_the_pocket() {
     }
 }
 
+/// Stock standing against one wall of a pocket, this far out from it.
+struct OnWall(f64);
+
+impl Remaining for OnWall {
+    fn section(&self, _: f64, _: f64, _: f64) -> Result<Vec<Region2>, String> {
+        let c = [(5.75 - self.0, -5.0), (8.0, -5.0), (8.0, 5.0), (5.75 - self.0, 5.0)].map(|(x, y)| Vec2::new(x, y));
+        let strip = Loop2 { segs: (0..4).map(|k| Seg2::Line { a: c[k], b: c[(k + 1) % 4] }).collect() };
+        Ok(vec![Region2 { outer: strip, holes: Vec::new() }])
+    }
+    fn top(&self) -> Option<f64> {
+        Some(16.0)
+    }
+}
+
+/// A pocket the tool stands in with no room to get in: what is said goes by the stock that stays, not
+/// by how little room there is (Vera, 2026-12-24: under .020 in nothing, more a plain line).
+#[test]
+fn stock_left_where_there_is_no_room_to_get_in_is_said_by_how_far_it_stands() {
+    let b = |h: f64, z: [f64; 2]| ok(solidcraft_kernel::box_solid(Vec3::new(-h, -h, z[0]), Vec3::new(h, h, z[1])));
+    let block = ok(solidcraft_kernel::boolean(&b(20.0, [0.0, 20.0]), &b(5.75, [2.0, 30.0]), solidcraft_kernel_api::BoolOp::Cut)).unwrap();
+    let part = Part3d::read(&[block.record()], &Frame::IDENTITY).unwrap();
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let said = |stands: f64| {
+        let stock = OnWall(stands);
+        let got = rough(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), Some(&stock), Stop::NEVER).unwrap();
+        assert!(level_cuts(&got.moves).is_empty(), "{stands}: no room to cut anything");
+        let red = got.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached | FindingKind::NoEntry { .. }));
+        let plain: Vec<f64> = got
+            .findings
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FindingKind::Note { text, lengths } if text == SLIVER_LEFT_NOTE => lengths.first().copied(),
+                _ => None,
+            })
+            .collect();
+        (red, plain)
+    };
+    assert_eq!(said(0.45), (false, Vec::new()), "less than .020 in: nothing");
+    let (red, plain) = said(2.0);
+    assert!(!red && plain.len() == 1 && (plain[0] - 2.0).abs() < 0.35, "one plain line, on all levels together: {red} {plain:?}");
+    let (red, plain) = said(7.0);
+    assert!(red && plain.is_empty(), "a place left out, not a sliver: {plain:?}");
+}
+
 #[test]
 fn a_heavy_load_s_ridges_on_a_flat_floor_are_said() {
     // A .75 in tool with a .12 in corner is flat .51 in across. Passes .6 in apart meet .045 in up
@@ -1754,6 +1799,16 @@ fn a_clamp_on_a_ledge_between_two_levels_is_kept_off() {
     let got = rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &settings(), &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
     assert!(level_cuts(&got.moves).is_empty());
     assert!(got.findings.iter().any(|f| format!("{:?}", f.kind).contains("a fixture stands in the way")), "{:?}", got.findings);
+    // Once, by its name, with the heights it is in the way at.
+    let named: Vec<_> = got
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::Note { text, lengths } if text.ends_with(UNDER_FIXTURE_NOTE) => Some((text.as_str(), lengths.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, [(format!("vise{UNDER_FIXTURE_NOTE}").as_str(), vec![12.0, 4.0])]);
 }
 
 /// A clamp up in the stock with a short tool: the holder leaves stock under it, and the finer steps up
