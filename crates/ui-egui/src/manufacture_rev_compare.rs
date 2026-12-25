@@ -22,6 +22,7 @@ use egui::{Color32, Rect};
 use serde_json::json;
 use solidcraft_engine::Sel;
 use solidcraft_engine::cmd::rev_compare::{RevCompared, RevSide, compare_rev_bodies, rows_of};
+use solidcraft_engine::doc::ModelState;
 use solidcraft_engine::doc::appearance::Look;
 use solidcraft_engine::doc::display_units::format_length;
 use solidcraft_engine::geom::{Mesh, MeshGeom as _, Vec3Geom as _};
@@ -244,7 +245,10 @@ fn close(app: &mut SolveApp, card: Card) {
 
 /// The bodies with exact faces, in the design's order.
 fn bodies(app: &SolveApp) -> Vec<String> {
-    let world = crate::open_meshing::shown_world(app);
+    exact_bodies(&crate::open_meshing::shown_world(app))
+}
+
+fn exact_bodies(world: &ModelState) -> Vec<String> {
     world.bodies.iter().filter(|b| !b.body.is_mesh()).map(|b| b.name.clone()).collect()
 }
 
@@ -287,7 +291,7 @@ fn first_picks(picked: &[Sel], names: &[String]) -> [Option<String>; 2] {
 fn bring_in(app: &mut SolveApp) {
     app.pick_open_for(&["step", "stp"], |app, path| {
         let Some(path) = path else { return };
-        let there = bodies(app);
+        let there = exact_bodies(&crate::open_meshing::session_world(&app.session));
         CARD.with_borrow_mut(|c| {
             if let Some(card) = c.as_mut().filter(|k| k.document == app.session.document_id) {
                 card.coming = Some(there);
@@ -298,14 +302,18 @@ fn bring_in(app: &mut SolveApp) {
 }
 
 /// The body that came in with the picked file is the new rev. Of several, the person says which.
+/// Settled once the file is in, or was given up: a body made later is none of it.
 fn came_in(app: &SolveApp, card: &mut Card) {
-    let Some(there) = &card.coming else { return };
-    let mut new: Vec<String> = bodies(app).into_iter().filter(|n| !there.contains(n)).collect();
-    if new.is_empty() {
+    let asked = app.import_options.is_some() || !app.import_options_waiting.is_empty();
+    if card.coming.is_none() || asked || !app.file_load.idle() {
         return;
     }
-    card.picks[1] = new.pop().filter(|_| new.is_empty());
-    card.coming = None;
+    let there = card.coming.take().unwrap_or_default();
+    let world = crate::open_meshing::session_world(&app.session);
+    let mut new: Vec<String> = exact_bodies(&world).into_iter().filter(|n| !there.contains(n)).collect();
+    if let Some(name) = new.pop() {
+        card.picks[1] = Some(name).filter(|_| new.is_empty());
+    }
 }
 
 /// Start a comparison when the two bodies, or their shapes, are others than the last one's.
