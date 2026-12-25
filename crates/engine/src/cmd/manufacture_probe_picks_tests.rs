@@ -218,10 +218,11 @@ fn a_probe_over_a_library_vises_jaws_stays_clear_or_says_how_close() {
         let config =
             FixtureConfig { parallels: Some(Parallels { height: parallels, fixed_thickness: 3.0, moving_thickness: 6.0, length: None }), ..plain() };
         let mut s = job(blank(), Some(config), dir.path());
+        let id = setup(&s).id.clone();
         let made = run(
             &mut s,
             "cam.operation.create",
-            json!({"setup": setup(&s).id.clone(), "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "web_y", "target": [], "from_stock": true},
+            json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "web_y", "target": [], "from_stock": true},
                    "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
         );
         run(&mut s, "cam.operation.generate", json!({"operation": made["operation"]}));
