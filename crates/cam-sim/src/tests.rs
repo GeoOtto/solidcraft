@@ -4509,6 +4509,8 @@ fn a_thousand_brushes_of_the_skin_never_crowd_out_a_rapid_into_solid_stock() {
     };
     let one = run(1);
     assert!(one.truncated && one.events.len() == 1000, "{} events", one.events.len());
+    // All that was left off is the skin of the slot's own cut.
+    assert!(!one.hits_left_off);
     let plain: Vec<&SimEvent> = one.events.iter().filter(|e| !e.within_erosion).collect();
     assert!(plain.len() == 1 && plain[0].move_index == last && near(plain[0].depth, 6.0, 1e-6), "{plain:?}");
     for cores in [4, 8] {
@@ -4532,7 +4534,7 @@ fn a_shallow_rapid_is_listed_however_many_deeper_rubs_there_are() {
     let mut stock = DexelStock::boxed([0.0; 3], [100.0, 40.0, 20.0], 1.0).unwrap();
     let options = SimOptions { max_events: 3, ..SimOptions::default() };
     let r = simulate(&t, &short, &mut stock, &options).unwrap();
-    assert!(r.truncated && r.events.len() == 3, "{:?}", r.events);
+    assert!(r.truncated && r.hits_left_off && r.events.len() == 3, "{:?}", r.events);
     let clip = r.events.iter().find(|e| e.move_index == last);
     assert!(clip.is_some_and(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }) && e.depth < 1.0), "{:?}", r.events);
 }
