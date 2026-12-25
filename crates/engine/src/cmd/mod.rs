@@ -468,6 +468,9 @@ pub(crate) use render::render_saved_job_refusal;
 pub(crate) use render::render_started;
 pub(crate) use render_ui::batch_request;
 mod render_ui;
+pub mod rev_solid;
+#[cfg(test)]
+mod rev_solid_tests;
 #[cfg(test)]
 mod save_refresh_tests;
 #[cfg(test)]
