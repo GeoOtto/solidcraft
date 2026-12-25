@@ -85,7 +85,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<MeasureResult>)
         .noundo()
         .read_only()
-        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS); clear?: bool (also what its clearance and retract must stand over; before?: operation id, fixtures_ignored?: [name]) → clear {clearance, retract: {top, by: part|stock|fixture, fixture?}, stock: left|raw|raw_for_now|unread, ignored?, unread: [{name, why}]}"),
+        .params("setup: id; refs: [\"<body>::<face or edge name>\" or a bare name on the part bodies] → items [{ref, kind: plane|cylinder|edge|other, z_min, z_max, diameter?}], part_top, stock_top, stock_bottom (mm in the setup's WCS); clear?: bool (also what its clearance and retract must stand over; before?: operation id, fixtures_ignored?: [name]); tip_radius?: mm (a ball or corner radius: also each face's tip_low, how low that tool's tip goes to touch all of it) → clear {clearance, retract: {top, by: part|stock|fixture, fixture?}, stock: left|raw|raw_for_now|unread, ignored?, unread: [{name, why}]}"),
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -7869,7 +7869,8 @@ fn stock_heights(stock: &Stock) -> (Option<f64>, Option<f64>) {
 }
 
 pub(crate) fn measure_one(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str) -> std::result::Result<MeasuredItem, String> {
-    let item = |kind, (z_min, z_max): (f64, f64), diameter| MeasuredItem { reference: reference.to_string(), kind, z_min, z_max, diameter };
+    let item =
+        |kind, (z_min, z_max): (f64, f64), diameter| MeasuredItem { reference: reference.to_string(), kind, z_min, z_max, diameter, tip_low: None };
     match locate(st, &setup.part_bodies, reference, RefKind::Face) {
         Ok((b, face)) => {
             let zs = span(face_edge_points(b, face).into_iter().map(|p| frame.height(p)));
@@ -7918,6 +7919,14 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|reference| measure_one(&st, &setup, &frame, reference))
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|e| bad(CMD, e))?;
+    let items = match r.tip_radius {
+        Some(radius) if !(radius.is_finite() && radius >= 0.0) => return Err(bad(CMD, "`tip_radius` is a length, zero or more")),
+        Some(radius) => items
+            .into_iter()
+            .map(|i| MeasuredItem { tip_low: super::manufacture_surface::tip_low(&st, &setup, &frame, &i.reference, radius), ..i })
+            .collect(),
+        None => items,
+    };
     let mut part_top: Option<f64> = None;
     let mut part_bottom: Option<f64> = None;
     for b in setup.part_bodies.iter().filter_map(|n| st.body(n)) {

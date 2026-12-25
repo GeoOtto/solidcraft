@@ -1863,6 +1863,52 @@ fn a_cone_named_by_one_half_face_is_cut_all_the_way_round() {
     assert!(hi - lo > 1.0, "{lo} to {hi}: cut on one side only");
 }
 
+/// The bottom a Flow starts with (`cam.geometry.measure` with `tip_radius`) lets the ball touch the
+/// whole of a countersink's cone, whichever half face is asked about (roadblock on 2-10865,
+/// 2026-12-25: the cone's own bottom edge left .009 there, with nothing said).
+#[test]
+fn a_ball_finishes_a_countersink_from_the_measured_tip_height() {
+    use crate::cmd::manufacture_toolpath::tests::{split_pieces, split_walls};
+    use solidcraft_cam_surface::flow::SHORT;
+    let (mut s, setup) = split_walls();
+    let halves = split_pieces(&s, true);
+    let r = 0.09375 * 25.4;
+    let m = run(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": halves, "tip_radius": r}));
+    let edge = m["items"][0]["z_min"].as_f64().unwrap();
+    let low = m["items"][0]["tip_low"].as_f64().unwrap();
+    // The cone leans 45 degrees.
+    assert!((edge - low - r * (1.0 - std::f64::consts::FRAC_1_SQRT_2)).abs() < 1e-3, "{edge} to {low}");
+    assert!((m["items"][1]["tip_low"].as_f64().unwrap() - low).abs() < 1e-6);
+    let flat = run(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": halves, "tip_radius": 0.0}));
+    assert!((flat["items"][0]["tip_low"].as_f64().unwrap() - edge).abs() < 1e-3);
+    assert!(run(&mut s, "cam.geometry.measure", json!({"setup": setup, "refs": halves}))["items"][0].get("tip_low").is_none());
+
+    let mut ball = end_mill();
+    for (k, v) in
+        [("id", json!("ball")), ("number", json!(9)), ("kind", json!("ball_end_mill")), ("diameter", json!(2.0 * r)), ("corner_radius", json!(r))]
+    {
+        ball[k] = v;
+    }
+    run(&mut s, "cam.tools.add", json!({"tools": [ball]}));
+    let mut short = |bottom: f64| {
+        let passes = json!({"top": 12.7, "bottom": bottom, "stepdown": 1.0, "stepover": 0.25, "radial_stock_to_leave": 0.0, "axial_stock_to_leave": 0.0,
+                            "clearance_height": 36.0, "retract_height": 26.0, "ramp_angle": null, "lead_radius": 0.0});
+        let kind = json!({"kind": "three_axis", "strategy": "flow3d", "faces": halves, "tolerance": 0.01, "along": "longer", "direction": "both", "passes": passes});
+        let op = run(
+            &mut s,
+            "cam.operation.create",
+            json!({"setup": setup, "tool": "ball", "kind": kind, "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0}),
+        )["operation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (t, _) = made(&s, &op).unwrap().expect("a 3D strategy");
+        t.findings.iter().any(|f| matches!(&f.kind, FindingKind::LeftUncut { why, .. } if why == SHORT))
+    };
+    assert!(short(edge), "the cone's own bottom edge stops the ball short");
+    assert!(!short(low), "the measured tip height finishes it");
+}
+
 /// A finishing pass through stock no roughing took is named with its depth and length, straight
 /// down and looked at from the side; what a roughed wall still has on it is not, whichever way the
 /// wall runs, nor is the corner a bigger roughing tool could not reach (Verify Vera, 2026-12-23).

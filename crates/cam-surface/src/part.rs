@@ -191,6 +191,17 @@ impl Part3d {
         Ok(part)
     }
 
+    /// One face alone, as face 0; `None` when it has no exact form to read. For asking about a picked face without
+    /// reading the rest of its body.
+    pub fn read_face(face: &Face, frame: &Frame) -> Option<Part3d> {
+        let mut part = Part3d { trims: vec![trim_of(face)], ..Default::default() };
+        for (patch, rect) in patches_of(face, frame)? {
+            let bounds = patch.bounds()?;
+            part.patches.push(FacePatch { face: 0, group: 0, patch, rect, bounds });
+        }
+        Some(part)
+    }
+
     /// The faces a 3D operation reads when its tool's centre stays within `min..max` (XY, in the
     /// frame): every face whose box comes within the stack's reach (its widest piece, in any
     /// group) of that rectangle, at any height, since every piece is open upward. Cheap: it reads

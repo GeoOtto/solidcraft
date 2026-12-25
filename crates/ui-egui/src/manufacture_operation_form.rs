@@ -860,6 +860,9 @@ pub struct OperationForm {
     /// Whether the heights were filled from the geometry once (a new form does it on its first
     /// draw).
     pub measured: bool,
+    /// The tool's round end (mm) the bottom was measured for, where the bottom hangs on it
+    /// ([`tip_radius`]).
+    pub(crate) measured_for: Option<f64>,
     /// Why the last Use Selection or OK did not go through.
     pub note: Option<String>,
     /// The name the form last filled in by itself, and the tool and type it was made for: while
@@ -986,11 +989,6 @@ fn drive(field: &mut String, last: &mut Option<String>, value: String, typing: b
 /// The flute length of the job's tool `id`, mm; `None` where it has none on record.
 fn flutes_of(doc: &Document, id: &str) -> Option<f64> {
     doc.manufacture.tool(id).map(|t| t.flute_length).filter(|f| *f > 0.0)
-}
-
-/// `stepdown` (mm) held to the flutes of `tool`, where it has a flute length on record.
-fn within_flutes(tool: &Tool, stepdown: f64) -> f64 {
-    if tool.flute_length > 0.0 { stepdown.min(tool.flute_length) } else { stepdown }
 }
 
 /// [`drive`] with a source that may have nothing to say: then a box the form filled goes blank, so
@@ -1296,6 +1294,7 @@ impl OperationForm {
             ask_again: None,
             refused: None,
             measured: false,
+            measured_for: None,
             note: None,
             auto_name: String::new(),
             named_for: None,
@@ -1848,9 +1847,9 @@ impl OperationForm {
             };
             self.stepover = len(preset.and_then(|p| p.stepover).unwrap_or(d * share));
             self.stepdown = match (self.strategy, preset.and_then(|p| p.stepdown)) {
-                (_, Some(s)) => len(within_flutes(tool, s)),
+                (_, Some(s)) => len(self.within_tool(tool, s)),
                 (StrategyChoice::Contour, None) => String::new(),
-                (_, None) => len(within_flutes(tool, d * 0.5)),
+                (_, None) => len(self.within_tool(tool, d * 0.5)),
             };
             self.lead_radius = len(d * self.lead_share());
             self.optimal_load = len(preset.and_then(|p| p.stepover).unwrap_or(d * ADAPTIVE_LOAD));
@@ -2174,6 +2173,21 @@ impl OperationForm {
         flat.then(|| tr!("ui.cam_op_no_depth"))
     }
 
+    /// `stepdown` (mm) held to what `tool` can cut in this type of toolpath: its flutes, and in 3D
+    /// Adaptive less, so its shank stays over the stock its round end leaves along the walls.
+    pub(crate) fn within_tool(&self, tool: &Tool, stepdown: f64) -> f64 {
+        tool.hold_stepdown(stepdown, self.strategy == StrategyChoice::Adaptive3d)
+    }
+
+    /// The flute length (mm) where 3D Adaptive's stepdown, left alone, is held under it for the shank.
+    pub(crate) fn held_under_flutes(&self, doc: &Document) -> Option<f64> {
+        let tool = doc.manufacture.tool(&self.tool).filter(|_| self.strategy == StrategyChoice::Adaptive3d)?;
+        let most = tool.stepdown_over_foot().filter(|m| *m < tool.flute_length)?;
+        let at = ShopField::ALL.iter().position(|f| *f == ShopField::Stepdown)?;
+        let ours = self.shop_filled.get(at)?.as_ref() == Some(&self.stepdown) || self.mine.holds(Own::Stepdown);
+        (ours && self.stepdown == length_input::shown(doc, most)).then_some(tool.flute_length)
+    }
+
     /// Whether a contour's stepdown is the form's own, not one the person typed.
     fn stepdown_left_alone(&self) -> bool {
         self.stepdown.trim().is_empty() || self.filled.stepdown.as_deref() == Some(self.stepdown.as_str())
@@ -2261,12 +2275,18 @@ impl OperationForm {
         if self.editing.is_none() && (choice == StrategyChoice::Contour) != (was == StrategyChoice::Contour) {
             let preset = tool.and_then(|t| t.presets.first()).and_then(|p| p.stepdown);
             self.stepdown = match (choice, preset, tool) {
-                (_, Some(s), Some(t)) => length_input::shown(doc, within_flutes(t, s)),
+                (_, Some(s), Some(t)) => length_input::shown(doc, self.within_tool(t, s)),
                 (StrategyChoice::Contour, None, _) => String::new(),
-                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, within_flutes(t, t.diameter * 0.5)),
+                (_, None, Some(t)) if t.diameter > 0.0 => length_input::shown(doc, self.within_tool(t, t.diameter * 0.5)),
                 _ => self.stepdown.clone(),
             };
             ours[3] = true;
+        } else if ours[3]
+            && (choice == StrategyChoice::Adaptive3d) != (was == StrategyChoice::Adaptive3d)
+            && let Some((t, s)) = tool.and_then(|t| Some((t, t.presets.first()?.stepdown?)))
+        {
+            // The tool's own depth, which the table's never replaces, held for the new type.
+            self.stepdown = length_input::shown(doc, self.within_tool(t, s));
         }
         self.pick_into = PickInto::Geometry;
         if choice.is_3d() && (!was.is_3d() || choice.tolerance() != was.tolerance()) {
@@ -2421,6 +2441,12 @@ impl OperationForm {
             StrategyChoice::Face => (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), z("part_top")),
             // 3D: from the stock's top down to the lowest picked face, else the part's bottom
             // (never left at 0 for stock given as a body; George, 2026-12-07), else the stock's.
+            _ if self.bottom_under_picks() && lowest.is_some() => {
+                // As low as the tip has to go to touch all of them, but not out of the stock.
+                let tips = items.iter().filter_map(|i| i.get("tip_low").and_then(Value::as_f64)).chain(lowest).reduce(f64::min);
+                let under = z("stock_bottom").into_iter().chain(z("part_bottom")).chain(lowest).reduce(f64::min);
+                (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), tips.zip(under).map(|(tip, under)| tip.max(under)))
+            }
             s if s.is_3d() => (z("stock_top").or(self.unsized_stock_top(doc)).or(z("part_top")), lowest.or(z("part_bottom")).or(z("stock_bottom"))),
             _ => (self.stock_over_picks().or(z("part_top")), lowest),
         };
@@ -2440,6 +2466,11 @@ impl OperationForm {
             refill(&mut self.bottom, &mut self.filled.bottom, shown.clone());
             self.bottoms = Some(PickedBottoms { shown, deepest: len(b) });
         }
+    }
+
+    /// Whether the bottom is as low as the tool's tip goes to finish the whole of the picked faces.
+    fn bottom_under_picks(&self) -> bool {
+        matches!(self.strategy, StrategyChoice::Flow | StrategyChoice::Blend)
     }
 
     /// How much longer to wait for the heights being read before the form's toolpath is made;
@@ -2563,7 +2594,8 @@ impl OperationForm {
             // Saved before the engine said what stands highest too: the next form opened fills it in.
             let ours = |text: &String, filled: &Option<String>| filled.as_ref() == Some(text);
             // A bore's holes each go to their own bottom, not all to the deepest, until one is typed.
-            let own_bottoms = self.strategy == StrategyChoice::Bore && ours(&self.bottom, &self.filled.bottom);
+            // Flow's and Blend's goes with the tool until then.
+            let own_bottoms = (self.strategy == StrategyChoice::Bore || self.bottom_under_picks()) && ours(&self.bottom, &self.filled.bottom);
             let follows = [own_bottoms, ours(&self.clearance, &self.filled.clearance), ours(&self.retract, &self.filled.retract)];
             Ok(Passes {
                 height_refs: height_refs(&base, [top, bottom, clearance_height, retract_height], follows),
@@ -4142,10 +4174,10 @@ pub(crate) fn show(
     }
     // Before anything reads the boxes: the person's own starting values.
     my_defaults::follow(&app.session.doc, form, &app.preferences.cam_my_defaults);
-    if !form.measured {
-        form.measured = true;
+    if !form.measured || form.measured_for != tip_radius(&app.session.doc.manufacture, form) {
+        let first = !std::mem::replace(&mut form.measured, true);
         measure(app, form);
-        if form.strategy == StrategyChoice::Engrave {
+        if first && form.strategy == StrategyChoice::Engrave {
             hold_saved_text(app, form);
         }
     }
@@ -5711,6 +5743,16 @@ fn hold_saved_text(app: &SolveApp, form: &mut OperationForm) {
     }
 }
 
+/// The ball or corner radius of the form's tool (mm, 0 for a flat one), where the bottom it is given hangs on it:
+/// Flow and Blend finish the whole of the picked faces, and a round end touches a slope above its
+/// tip, so the tip goes under a countersink's bottom edge.
+pub(crate) fn tip_radius(p: &Manufacture, form: &OperationForm) -> Option<f64> {
+    if !form.bottom_under_picks() || form.geometry.is_empty() {
+        return None;
+    }
+    p.tool(&form.tool).map(|t| solidcraft_cam_library::cusp::round_end(t, 0.0).unwrap_or(0.0))
+}
+
 /// Fill the heights from the exact geometry (`cam.geometry.measure`). Where that command is not
 /// there or refuses, the heights stay as they are for the person to type.
 pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
@@ -5723,6 +5765,10 @@ pub(crate) fn measure(app: &mut SolveApp, form: &mut OperationForm) {
     let mut params = json!({"setup": form.setup, "refs": form.geometry});
     if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
         o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
+    }
+    form.measured_for = tip_radius(&app.session.doc.manufacture, form);
+    if let (Some(r), Some(o)) = (form.measured_for, params.as_object_mut()) {
+        o.insert("tip_radius".into(), json!(r));
     }
     if form.strategy == StrategyChoice::Drill {
         form.open_under = app.session.world_state().ok().and_then(|st| {
@@ -6563,6 +6609,13 @@ fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut Op
         }
         _ => {
             stepdown_row(doc, ui, form, hot, tr!("ui.cam_op_tip_stepdown"), "");
+            if let Some(flutes) = form.held_under_flutes(doc) {
+                let said = tr!("ui.cam_op_stepdown_over_foot", flutes = &length_input::shown(doc, flutes));
+                ui_kit::status_line(ui, &said, ui_kit::StatusTone::Dim);
+            } else if form.strategy == StrategyChoice::Adaptive3d {
+                // A typed stepdown brings the line up or takes it away.
+                note_room(ui);
+            }
         }
     }
     match form.strategy {

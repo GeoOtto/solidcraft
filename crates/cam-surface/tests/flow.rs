@@ -5,7 +5,8 @@ use solidcraft_cam_model::{Coolant, CutDirection, FindingKind, MoveKind, Tool, T
 use solidcraft_cam_par::with_threads;
 use solidcraft_cam_surface::facets::Facets;
 use solidcraft_cam_surface::flow::{
-    Cutters, Flow, FlowAlong, FlowFace, HELD_NOTE, MAX_LINES_PER_FACE, UNDERCUT_NOTE, cutter_of, flow, lines_on, outward_faces,
+    Cutters, Flow, FlowAlong, FlowFace, HELD_NOTE, MAX_LINES_PER_FACE, SHORT, STOPS_NOTE, UNDERCUT_NOTE, cutter_of, flow, lines_on, lowest_tip,
+    outward_faces,
 };
 use solidcraft_cam_surface::{Frame, Offset, Part3d, Stack, Stop};
 use solidcraft_kernel_api::record::brep::Surface;
@@ -426,4 +427,101 @@ fn a_stepover_far_too_small_stops_at_the_most_lines() {
     let (part, faces) = picked(&body, |s| matches!(s, Surface::Plane { .. }));
     let cutter = Cutters::one(cutter_of(&ball_stack(4.0), 0).unwrap());
     assert_eq!(lines_on(&part, faces[0], &settings(1e-4, FlowAlong::U), &cutter).len(), MAX_LINES_PER_FACE);
+}
+
+/// A plate with holes of radius 3 through it at `at`, each with a 90 degree countersink 4 deep, and the cones picked.
+fn countersinks(at: &[f64]) -> (Facets, Part3d, Vec<FlowFace>) {
+    let mut body = ok(solidcraft_kernel::box_solid(Vec3::new(-15.0, -15.0, -12.0), Vec3::new(55.0, 15.0, 0.0)));
+    for &x in at {
+        let drill = ok(solidcraft_kernel::cylinder(Vec3::new(x, 0.0, -13.0), Vec3::new(0.0, 0.0, 1.0), 3.0, 14.0));
+        body = ok(solidcraft_kernel::ops::boolean(&body, &drill, solidcraft_kernel::BoolOp::Cut)).expect("drilled");
+        body = ok(solidcraft_kernel::chamfer(&body, &[Vec3::new(x + 3.0, 0.0, 0.0)], 4.0));
+    }
+    let part = Part3d::read(&[body.record()], &Frame::IDENTITY).unwrap();
+    let out = outward_faces(&[body.record()]);
+    let faces: Vec<FlowFace> = (0..out.len())
+        .filter(|&i| {
+            let b = part.patches.iter().filter(|p| p.face == i).map(|p| p.bounds).reduce(|a, b| a.union(&b));
+            b.is_some_and(|b| (b.min[2] + 4.0).abs() < 1e-6 && b.max[2].abs() < 1e-6)
+        })
+        .map(|face| FlowFace { face, outward: out[face] })
+        .collect();
+    assert_eq!(faces.len(), at.len(), "a cone each");
+    (facets_of(&body), part, faces)
+}
+
+/// George's 2-10865 look-alike, 2026-12-25: a 3/16 ball with the bottom height at a countersink's own bottom edge left
+/// .009 there and said nothing.
+#[test]
+fn a_countersink_is_finished_to_its_bottom_edge_or_what_is_left_is_said() {
+    let (facets, part, faces) = countersinks(&[0.0]);
+    let r = 0.09375 * 25.4;
+    let stack = ball_stack(2.0 * r);
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
+    let cut = |floor: f64| {
+        let s = Flow { floor, ..settings(0.127, FlowAlong::Longer) };
+        flow(&facets, &part, &faces, &stack, &cutter, &s, Stop::NEVER).unwrap()
+    };
+    // The most left square to the cone at its bottom edge, over every place the ball's centre goes.
+    let left = |moves: &[solidcraft_cam_model::Move]| {
+        let n = std::f64::consts::FRAC_1_SQRT_2;
+        let gap = |m: &solidcraft_cam_model::Move| {
+            let c = [m.to[0].hypot(m.to[1]) - 3.0, m.to[2] + r + 4.0];
+            let (off, along) = (n * (c[1] - c[0]), n * (c[0] + c[1]));
+            if along.abs() < r { off - (r * r - along * along).sqrt() } else { f64::INFINITY }
+        };
+        moves.iter().filter(|m| m.kind == MoveKind::Linear).map(gap).fold(f64::INFINITY, f64::min)
+    };
+    // As low as the ball has to go to touch the whole cone: the default bottom.
+    let low = lowest_tip(&part, faces[0], r).unwrap();
+    let touches = -4.0 - r * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    assert!((low - touches).abs() < 1e-4, "{low} against {touches}");
+    let whole = cut(low);
+    assert!(whole.findings.is_empty(), "{:?}", whole.findings);
+    assert!(left(&whole.moves).abs() < 2.0 * TOL, "{} left", left(&whole.moves));
+
+    // Stopped at the cone's bottom edge: what is left is said, as much as there is.
+    let short = cut(-4.0);
+    let said: Vec<Vec<f64>> = short
+        .findings
+        .iter()
+        .filter_map(|f| match &f.kind {
+            FindingKind::LeftUncut { why, lengths } if why == SHORT => Some(lengths.clone()),
+            _ => None,
+        })
+        .collect();
+    let [one] = &said[..] else { panic!("one line: {:?}", short.findings) };
+    let stands = left(&short.moves);
+    assert!(stands > 0.18 && stands < 0.24, "about .008 in is left: {stands}");
+    assert!((one[1] - stands).abs() < 0.03, "said {} of {stands}", one[1]);
+    assert!(one[0] == -4.0 && (one[2] - touches).abs() < TOL, "{one:?}");
+
+    // A hair short of it leaves nothing worth a line; a bottom halfway down the cone is one set to stop there.
+    assert!(cut(low + 0.1).findings.is_empty());
+    let half = cut(-2.0);
+    assert!(matches!(&half.findings[..], [f] if format!("{:?}", f.kind).contains(STOPS_NOTE)), "{:?}", half.findings);
+}
+
+#[test]
+fn countersinks_are_cut_from_the_top_down_and_every_ring_the_same_way() {
+    let (facets, part, faces) = countersinks(&[0.0, 40.0]);
+    let stack = ball_stack(4.7625);
+    let cutter = Cutters::one(cutter_of(&stack, 0).unwrap());
+    let got = flow(&facets, &part, &faces, &stack, &cutter, &settings(0.25, FlowAlong::Longer), Stop::NEVER).unwrap();
+    for x in [0.0, 40.0] {
+        let cuts: Vec<[f64; 3]> = got
+            .moves
+            .windows(2)
+            .filter(|w| w[1].kind == MoveKind::Linear && w[0].kind == MoveKind::Linear)
+            .map(|w| w[1].to)
+            .filter(|p| (p[0] - x).abs() < 15.0)
+            .collect();
+        assert!(cuts.len() > 200);
+        let climbs = cuts.windows(2).map(|w| w[1][2] - w[0][2]).fold(0.0, f64::max);
+        assert!(climbs < 2.0 * TOL, "the cone at {x} is cut from the top down: up {climbs}");
+        // Climb milling round the inside of a hole runs counterclockwise, on every ring.
+        let turns = |w: &[[f64; 3]]| (w[0][0] - x) * w[1][1] - (w[1][0] - x) * w[0][1];
+        let back = cuts.windows(2).filter(|w| turns(w) < -1e-3).count();
+        assert_eq!(back, 0, "a ring of the cone at {x} runs the other way");
+    }
 }
