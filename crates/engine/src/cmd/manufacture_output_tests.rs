@@ -2178,7 +2178,7 @@ fn rapids_that_may_touch_fold_into_a_line_that_says_rapid() {
         went_in: false,
     };
     let lines = (3..6).map(|m| (issue_of("op", "Slot", &e(m), DisplayUnits::Inches), false)).collect();
-    let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, 0.21, DisplayUnits::Inches).unwrap();
+    let one = crate::cmd::manufacture_stock_check::fold_may_touch("Slot", lines, false, 0.21, DisplayUnits::Inches).unwrap();
     assert!(one.rapid && one.message.starts_with("RAPID Slot: the tool may touch the stock on 3 rapid moves, from move 4"), "{}", one.message);
 }
 
@@ -2193,7 +2193,7 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
             (issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches), true)
         })
         .collect();
-    let one = crate::cmd::manufacture_stock_check::fold_may_touch("BM 3.175 S&S", lines, 0.21, DisplayUnits::Inches).unwrap();
+    let one = crate::cmd::manufacture_stock_check::fold_may_touch("BM 3.175 S&S", lines, false, 0.21, DisplayUnits::Inches).unwrap();
     assert_eq!(one.move_index, Some(10));
     assert_eq!(one.also_at.len(), 1199);
     assert_eq!(one.also_at.last(), Some(&1209));
@@ -2208,9 +2208,9 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     // A lone one stays as it was.
     let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true, in_cut_skin: false, in_earlier_cut_skin: false, went_in: false };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
-    let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
+    let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], false, 0.21, DisplayUnits::Inches);
     assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, may_touch: true, ..lone }));
-    assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), 0.21, DisplayUnits::Inches).is_none());
+    assert!(crate::cmd::manufacture_stock_check::fold_may_touch("F", Vec::new(), false, 0.21, DisplayUnits::Inches).is_none());
     // Every move is written to be marked.
     assert_eq!(serde_json::to_value(&one).unwrap()["also_at"].as_array().map(Vec::len), Some(1199));
     // Within the cells' margin only: said as the margin, with a real depth.
@@ -2220,7 +2220,9 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
             (issue_of("op", "F", &e, DisplayUnits::Millimetres), false)
         })
         .collect();
-    let m = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin, 0.21, DisplayUnits::Millimetres).unwrap();
+    let m = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin.clone(), false, 0.21, DisplayUnits::Millimetres).unwrap();
+    let full = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin, true, 0.21, DisplayUnits::Millimetres).unwrap();
+    assert_eq!(full.message, m.message.replace(" on ", " on at least "), "with the check's list full there may be more");
     assert!(m.message.contains("may touch the stock on 3 moves, from move 1, within the stock check's") && m.message.contains("0.100 mm deep"), "{}", m.message);
     assert_eq!(m.depth, Some(0.1));
 }
@@ -2438,15 +2440,21 @@ fn moves_reaching_only_the_stock_checks_thin_layer_are_one_plain_note() {
     // about 0.333 mm, all in the thin layer the stock check keeps along cuts already made. That
     // layer is the check's own extra material: one plain note per operation, not a warning.
     use crate::cmd::manufacture_stock_check::thin_layer_note;
-    let moves: Vec<usize> = (14..1014).collect();
-    let note = thin_layer_note("BM 3.175 S&S", &moves, 0.333, DisplayUnits::Millimetres).unwrap();
+    let moves: Vec<(usize, bool)> = (14..1014).map(|m| (m, false)).collect();
+    let note = thin_layer_note("BM 3.175 S&S", &moves, false, 0.333, DisplayUnits::Millimetres).unwrap();
     assert!(note.starts_with("BM 3.175 S&S: on 1000 moves, from move 15, the tool runs along a wall or floor already cut"), "{note}");
     // How close it can tell, and never a wall's height as a depth (Bill, 2026-12-24: "at most
     // 1.0000 in deep, not counted" read as a real hit passed over).
     assert!(note.contains("(about 0.333 mm)") && note.ends_with("a rub there could be no deeper than that"), "{note}");
-    let one = thin_layer_note("F", &[2], 0.333, DisplayUnits::Millimetres).unwrap();
-    assert!(one.contains("on 1 move, from move 3"), "{one}");
-    assert!(thin_layer_note("F", &[], 0.333, DisplayUnits::Millimetres).is_none());
+    let one = thin_layer_note("F", &[(2, false)], false, 0.333, DisplayUnits::Millimetres).unwrap();
+    assert!(one.contains("on 1 move, from move 3, the tool"), "{one}");
+    assert!(thin_layer_note("F", &[], false, 0.333, DisplayUnits::Millimetres).is_none());
+    // A rapid is named (Verify Vera, 2026-12-24), and with the check's list full it leaves these out
+    // first: 55 rapids read as part of "3 moves".
+    let mixed = [(2, false), (5, true), (8, true)];
+    let said = |more| thin_layer_note("F", &mixed, more, 0.333, DisplayUnits::Millimetres).unwrap();
+    assert!(said(false).contains("on 3 moves, from move 3 (2 of them rapid, from move 6), the tool"), "{}", said(false));
+    assert!(said(true).contains("on at least 3 moves, from move 3 (at least 2 of them rapid, from move 6), the tool"), "{}", said(true));
 }
 
 /// Plan "Manual NC finish": Simulate passes over a Manual NC entry and says so in plain words;

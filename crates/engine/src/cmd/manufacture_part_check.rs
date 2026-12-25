@@ -700,7 +700,7 @@ fn check_inner(
         }
         if !su.workholding.is_empty() {
             let fixtures_began = web_time::Instant::now();
-            let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, cancel);
+            let library = super::manufacture_toolpath::library_fixture_hits(s, su, op, tool, t, &|_| true, cancel);
             solidcraft_cam_surface::stage_times::print(
                 &format!("part check: {}: against the library fixtures", op.name),
                 fixtures_began.elapsed().as_secs_f64(),
@@ -745,11 +745,14 @@ fn check_inner(
         // What the tool under `rings` runs into, and why some of it wasn't looked at.
         let under = |rings: &[solidcraft_cam_sim::SpindleRing]| {
             let over = super::manufacture_stock_check::with_spindle(tool, rings);
+            // Most fixtures stand lower than the spindle ever comes: nothing to ask then. (Asked of
+            // every move, vise jaws made a plate's check a third longer and tall ones three times.)
+            let down_to = |stands: (Vec3, Vec3)| solidcraft_cam_sim::spindle_comes_down_to(stands, t, tool, rings, &options).unwrap_or(true);
             let mut found: Vec<(usize, f64, bool, [f64; 3])> = Vec::new();
             let mut failed: Vec<String> = Vec::new();
             let many = || "too many hits to look at them all".to_string();
             if !su.workholding.is_empty() {
-                match super::manufacture_toolpath::library_fixture_hits(s, su, op, &over, t, cancel) {
+                match super::manufacture_toolpath::library_fixture_hits(s, su, op, &over, t, &down_to, cancel) {
                     Ok((hits, more, _)) => {
                         found.extend(hits.into_iter().map(|h| (h.move_index, h.depth, false, h.at)));
                         failed.extend(more.then(many));
@@ -757,10 +760,7 @@ fn check_inner(
                     Err(e) => failed.push(e),
                 }
             }
-            // Most fixtures stand lower than the spindle ever comes: nothing to ask then. (Asked of
-            // every move, vise jaws made a plate's check a third longer and tall ones three times.)
-            let down_to = |f: &(dyn Obstacle + Sync)| solidcraft_cam_sim::spindle_comes_down_to(f.bounds(), t, tool, rings, &options).unwrap_or(true);
-            if held.is_some_and(down_to) {
+            if held.is_some_and(|f| down_to(f.bounds())) {
                 match check_part_on_cores(t, &over, None, held, &options, cancel) {
                     Ok(r) => {
                         let hits = r.events.iter().filter(|e| matches!(e.kind, EventKind::FixtureCollision { .. }));
