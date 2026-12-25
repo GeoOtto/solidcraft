@@ -2247,11 +2247,13 @@ fn prisms_read(
     let boxes = b.body.face_boxes().ok_or_else(|| format!("body {:?}: the kernel could not box its faces", b.name))?;
     let mut levels = vec![lo, hi];
     // Faces that are neither flat (a level) nor upright (a wall the end sections already hold):
-    // each one's box in the frame, as a rectangle over its heights.
+    // each one's box in the frame, as a rectangle over its heights, and the way it looks.
     let mut sloped: Vec<(f64, f64, Region2)> = Vec::new();
+    let mut looks: Vec<(Looks, [f64; 3], [f64; 3])> = Vec::new();
     let mut flat: Vec<(f64, usize)> = Vec::new();
     for face in 0..b.body.face_count() {
-        match true_shape::face_surface(&b.body, face) {
+        let surface = true_shape::face_surface(&b.body, face);
+        match surface {
             Some(FaceSurface::Plane { normal, point }) if dot(arr(normal.vec()), frame.z).abs() > 1.0 - 1e-9 => {
                 levels.push(frame.height(point));
                 if dot(arr(normal.vec()), frame.z) > 0.0 {
@@ -2268,6 +2270,7 @@ fn prisms_read(
         let (z0, z1) = (min[2].max(lo), max[2].min(hi));
         levels.extend([z0, z1]);
         sloped.push((z0, z1, rectangle(min, max)));
+        looks.push((Looks::of(&b.body, face, surface.as_ref(), frame.z), min, max));
     }
     levels.retain(|z| z.is_finite());
     levels.sort_by(f64::total_cmp);
@@ -2319,7 +2322,24 @@ fn prisms_read(
                 Err(_) => return Ok(Some((bottom, top, None))),
             }
         }
-        regions.extend(sloped.iter().filter(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9).map(|(_, _, r)| r.clone()));
+        // What stands inside the slab and at neither end lies between a face that looks down and
+        // one that looks up. So with both ends read, a countersink's cone on its own is held by
+        // them, and its box is not: that box closed an open slot beside it (2026-12-25).
+        let here = |k: usize| sloped.get(k).is_some_and(|(z0, z1, _)| *z0 < top - 1e-9 && *z1 > bottom + 1e-9);
+        let over = |min: &[f64; 3], max: &[f64; 3]| {
+            let apart = |a: &[f64; 3], b: &[f64; 3]| (0..2).any(|i| min[i] > b[i] || max[i] < a[i]);
+            looks.iter().enumerate().any(|(k, (l, a, b))| *l == Looks::Up && !apart(a, b) && here(k))
+        };
+        for (k, (_, _, r)) in sloped.iter().enumerate().filter(|(k, _)| here(*k)) {
+            let held = match looks.get(k) {
+                Some((Looks::Up, ..)) => !refused,
+                Some((Looks::Down, min, max)) => !refused && !over(min, max),
+                _ => false,
+            };
+            if !held {
+                regions.push(r.clone());
+            }
+        }
         Ok(Some((bottom, top, Some(regions))))
     })?;
     // From the top down, so the slab over an unread one is known; nothing stands over the top one.
@@ -2352,6 +2372,38 @@ fn prisms_read(
     }
     out.reverse();
     Ok(out)
+}
+
+/// Which way a slanted face looks along the tool axis, all over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Looks {
+    Up,
+    Down,
+    /// Both ways (a round face), or it can't be told.
+    Either,
+}
+
+impl Looks {
+    /// How `face` of `body`, lying on `surface`, looks along `up`.
+    fn of(body: &solidcraft_kernel::Body, face: usize, surface: Option<&FaceSurface>, up: [f64; 3]) -> Looks {
+        let along = match surface {
+            Some(FaceSurface::Plane { normal, .. }) => Some(dot(arr(normal.vec()), up)),
+            // A cone's own normal leans back from the way it opens, all round by its half angle:
+            // one way along `up` while its axis leans less than that. A free-form face that is only
+            // nearly a cone has no side of its own to go by.
+            Some(FaceSurface::Cone { axis, half_angle, .. }) if solidcraft_kernel::face_surface(body, face).is_some() => {
+                let opens = dot(arr(axis.vec()), up);
+                let steady = opens.abs() > half_angle.det_cos() + 1e-6;
+                body.face_sense(face).filter(|_| steady).map(|out| if out { -opens } else { opens })
+            }
+            _ => None,
+        };
+        match along {
+            Some(a) if a > 1e-9 => Looks::Up,
+            Some(a) if a < -1e-9 => Looks::Down,
+            _ => Looks::Either,
+        }
+    }
 }
 
 /// The lowest and highest corner in `frame` of a box in the world.
