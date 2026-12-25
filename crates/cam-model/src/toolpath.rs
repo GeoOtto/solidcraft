@@ -407,11 +407,14 @@ pub const LIBRARY_NEWER: &str = "the fixture library has newer numbers for it";
 /// As [`LIBRARY_NEWER`], for a fixture taken out of the library.
 pub const LIBRARY_GONE: &str = "it is no longer in the fixture library";
 
+/// As [`LIBRARY_NEWER`], for a jaw version that does not go on its vise as the library has it.
+pub const JAWS_IN_DOUBT: &str = "its jaws may not sit where they are drawn";
+
 /// Whether a [`FindingKind::FixtureUnchecked`] of this `reason` is for a fixture the toolpath keeps
-/// off all the same ([`STOCK_STANDS_IN`], [`LIBRARY_NEWER`], [`LIBRARY_GONE`]).
+/// off all the same ([`STOCK_STANDS_IN`], [`LIBRARY_NEWER`], [`LIBRARY_GONE`], [`JAWS_IN_DOUBT`]).
 #[must_use]
 pub fn kept_off_as_drawn(reason: &str) -> bool {
-    [STOCK_STANDS_IN, LIBRARY_NEWER, LIBRARY_GONE].iter().any(|start| reason.starts_with(start))
+    [STOCK_STANDS_IN, LIBRARY_NEWER, LIBRARY_GONE, JAWS_IN_DOUBT].iter().any(|start| reason.starts_with(start))
 }
 
 /// A [`FindingKind::StockChangeBroken`] in one sentence, the same on Generate, the setup sheet,
