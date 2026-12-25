@@ -15,7 +15,8 @@
 //!   the faces it is for, and the app draws a place only when they are in sight. `FARSIDE` or
 //!   `NEARSIDE` alone on the print leaves the other side out.
 //! - The same size at more than one place on the part is told apart by where its callout stands on
-//!   the view, and a round by where its leader ends; where that doesn't tell, nothing is given.
+//!   the view, and a round by where its leader ends; where that doesn't tell, nothing is given. One
+//!   that says how many it is for, and is for all of them (`4X`, `TYP`), goes on the nearest.
 //! - Nothing is given for a callout with no single match (a note, several sizes that fit, an angle,
 //!   a chamfer): the print's own picture shows it.
 //!
@@ -28,7 +29,9 @@ use std::sync::{Arc, Weak};
 use cad_geom::callout_place::{self as place, End, Levels, Place, SAME_MM, Sheet, Span, parallel};
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize};
+use solidcraft_doc::manufacture_print::{
+    MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize, says_typical,
+};
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
 use super::print_accept::limits_hold;
@@ -146,6 +149,8 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
     let alike = Alike::same(size, None);
     // Every round of that size: the callout's is told by its leader, or where it stands.
     let own = if round.is_some() { rounds_of(rims, size, &alike) } else { Vec::new() };
+    // One for all of them is right at any.
+    let any = says_typical(&row.text) || usize::try_from(size.count).is_ok_and(|n| n > 1 && n >= count_rounds(own.clone()));
     let view = sheet.toward();
     let sheet = if round.is_some() { place::round_sheet(&own, sheet) } else { Some(sheet) };
     let Some(sheet) = sheet else { return Vec::new() };
@@ -156,7 +161,7 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
         .into_iter()
         .filter(|(_, wanted)| *wanted)
         .filter_map(|(sheet, _)| match (round, cand.what.as_str()) {
-            (Some(_), _) => place::round_place(&own, sheet, lines),
+            (Some(_), _) => place::round_place(&own, sheet, lines, any),
             (_, BOLT_CIRCLE) => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
                 let spans = Spans::of(st, rims, size, &alike, &sheet).spans;
@@ -177,12 +182,27 @@ pub(super) struct Told {
     pub lines: Vec<Vec3>,
     /// For a row counted from the print's zero, where that is.
     pub zero: place::Zero,
+    /// Where its view's sizes are counted from, for one only its own line says is.
+    pub by_line: place::Zero,
 }
 
 impl Told {
     fn span<'a>(&self, sheet: &Sheet, spans: &'a [Span]) -> Option<&'a Span> {
-        place::drawn_span(sheet, spans, &self.lines).or_else(|| place::span_from_zero(sheet, spans, &self.lines, &self.zero))
+        let from = |zero| place::span_from_zero(sheet, spans, &self.lines, zero);
+        place::drawn_span(sheet, spans, &self.lines).or_else(|| from(&self.zero)).or_else(|| from(&self.by_line))
     }
+}
+
+/// What a row's length could be counted from, by where its own line stands on its view. Empty where
+/// that doesn't tell, or a place meant may be one not listed.
+pub(super) fn counted_from(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], lines: &[Vec3]) -> Vec<place::Counted> {
+    let size = row.size.as_ref().filter(|z| !z.by_hand && !row.left_off);
+    let (Some(sheet), Some(size)) = (Sheet::of(corners.map(Vec3::from)), size) else { return Vec::new() };
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let all = Spans::of(st, rims, size, &Alike::as_printed(row, None), &sheet);
+    if all.more { Vec::new() } else { place::counted_from(&sheet, &all.spans, lines) }
 }
 
 /// Which of a row's sizes its callout could be for.

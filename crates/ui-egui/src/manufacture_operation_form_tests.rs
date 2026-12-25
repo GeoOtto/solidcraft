@@ -575,6 +575,46 @@ fn a_stepdown_left_alone_is_held_to_the_flutes() {
     }
 }
 
+/// A number typed over the same number the form had put there is the person's: it stays when what
+/// filled it moves. A box left alone, or filled by a row itself, still follows.
+#[test]
+fn a_number_typed_over_the_same_number_stays() {
+    let (mut app, setup) = job();
+    let mut short = end_mill();
+    short["flute_length"] = json!(4.0);
+    short["shoulder_length"] = json!(4.0);
+    run(&mut app, "cam.tools.add", json!({"tools": [short]}));
+    let p = program(&mut app);
+    let doc = &app.session.doc;
+    let mut form = OperationForm::new(doc, &p, &setup, StrategyChoice::Contour);
+    form.bottom = "12 mm".into();
+    form.drive_defaults(doc);
+    let filled = (form.stepdown.clone(), form.spindle_rpm.clone());
+    assert_eq!(filled.0, "3 mm");
+    // One frame of the rows for each keystroke: a digit rubbed out, and typed again.
+    let keys = |form: &mut OperationForm, stepdown: &str, rpm: &str| {
+        let was = form.followers();
+        (form.stepdown, form.spindle_rpm) = (stepdown.into(), rpm.into());
+        form.keep_typed(&was);
+    };
+    let mut typed = form.clone();
+    keys(&mut typed, "mm", "1");
+    keys(&mut typed, &filled.0, &filled.1);
+    keys(&mut form, &filled.0, &filled.1);
+    assert_eq!(typed.shop_filled[0], None, "the speed is the person's");
+    assert_eq!(form.shop_filled[0].as_ref(), Some(&filled.1), "left alone");
+    for (form, stepdown) in [(&mut typed, "3 mm"), (&mut form, "4 mm")] {
+        form.bottom = "17 mm".into();
+        form.drive_defaults(doc);
+        assert_eq!(form.stepdown, stepdown);
+    }
+    // Filled by a row while it is drawn, as a pick does: it goes on following.
+    let was = form.followers();
+    (form.top, form.filled.top) = ("20 mm".into(), Some("20 mm".into()));
+    form.keep_typed(&was);
+    assert_eq!(form.filled.top.as_deref(), Some("20 mm"));
+}
+
 /// A contour's own stepdown leaves no rib of the tool's corner on the wall, and the line under it
 /// gives each pass's depth. A ball's round end is over half its flutes, so a rib can stay and
 /// nothing is said of one; a typed stepdown has no line (Vera, 2026-12-25).
