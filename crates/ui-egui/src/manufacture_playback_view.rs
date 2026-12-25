@@ -267,9 +267,10 @@ pub(crate) fn lines_round(run: Option<(&PlayedText, usize)>) -> String {
     let rows = (0..LINES_SHOWN).map(|k| {
         let (program, line) = run.filter(|(_, line)| *line > 0)?;
         let at = line.checked_add(k)?.checked_sub(LINES_SHOWN / 2)?;
-        Some(format!("{} {at:>5}  {}", if at == line { '>' } else { ' ' }, program.row(at)?))
+        Some(format!("{} {}", if at == line { '>' } else { ' ' }, program.row(at)?))
     });
-    rows.map(Option::unwrap_or_default).collect::<Vec<_>>().join("\n")
+    // (A row with no line keeps its height.)
+    rows.map(|row| row.unwrap_or_else(|| " ".into())).collect::<Vec<_>>().join("\n")
 }
 
 fn ready(st: &mut State, key: Key, player: Player) {
@@ -475,8 +476,7 @@ fn controls(ui: &mut egui::Ui, st: &mut State, player: &Player, marks: Option<&[
     .on_hover_text(tr!("help.cam.playback_plays"));
     if !player.programs().is_empty() {
         let run = player.line(st.at).and_then(|l| Some((player.programs().get(l.program)?, l.line)));
-        let lines = lines_round(run);
-        ui_kit::text(ui, &lines, ui_kit::Text::MonoNote("cam_playback_lines")).on_hover_text(tr!("help.cam.playback_lines"));
+        ui_kit::text_lines(ui, "cam_playback_lines", &lines_round(run));
     }
     // Nothing here looks for trouble: until Simulate has, the panel says so where it is read.
     match marks {
