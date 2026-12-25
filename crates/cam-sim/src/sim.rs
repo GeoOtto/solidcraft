@@ -526,6 +526,23 @@ fn retract_column(spans: &[Span], moves: &[Move], k: usize, cutter: &Cutter) -> 
     straight_up.then(|| Cutter::column(&cutter.tool, cutter.max_radius(|_| true), rise))
 }
 
+/// Whether `span` is a rapid straight up world Z (same XY, a vertical axis that does not turn, Z
+/// rising) that starts where `before`, the feed move just before it (or the same move's own feed
+/// span, as an engraving's strokes are), ended. Narrower than [`retract_column`]'s test (no
+/// tilted axis, no section names between): the part check skips a climb only on this one.
+fn straight_up(before: &Span, span: &Span) -> bool {
+    let across = |a: Vec3, b: Vec3| (a.x - b.x).det_hypot(a.y - b.y);
+    span.rapid
+        && !before.rapid
+        && (before.move_index + 1 == span.move_index || before.move_index == span.move_index)
+        && span.fixed_axis()
+        && (span.axis_from - Vec3::Z).len() <= RETRACT_TURN
+        && (before.axis_to - span.axis_from).len() <= RETRACT_TURN
+        && (before.to - span.from).len() <= RETRACT_ACROSS
+        && across(span.from, span.to) <= RETRACT_ACROSS
+        && span.to.z > span.from.z
+}
+
 /// Each span with its number of samples; a move with any span that cannot be sampled is dropped
 /// whole and added to `left_out` (in move order).
 fn sampled(spans: Vec<Span>, step: f64, reach: f64, left_out: &mut Vec<MoveLeftOut>) -> Vec<(Span, usize)> {
@@ -629,7 +646,8 @@ pub struct PartReport {
     /// Per move (indexed like the toolpath's moves): the least signed distance from the flutes,
     /// grown by the stock to leave on feed moves, to the part (never below the true value, at most
     /// `resolution` above it), capped at
-    /// `clearance_limit`; `None` for a move that does not move the tool or with no part given.
+    /// `clearance_limit`; `None` for a move that does not move the tool or with no part given, and
+    /// for a retract out of its own cut whose column the part misses (`PartPlan::climbs`).
     /// A finishing pass that reaches its wall shows about 0 here: where the tool touches, a
     /// least distance between `-tolerance` and `resolution` (no gouge) is given only as some value
     /// between it and `resolution`.
@@ -1155,7 +1173,7 @@ pub fn check_part_cancellable(
     cancel: &dyn Fn() -> bool,
 ) -> Result<PartReport, SimError> {
     let plan = PartPlan::new(toolpath, tool, options)?;
-    let found = plan.check(&plan.spans, part, fixtures, cancel);
+    let found = plan.check(0..plan.spans.len(), part, fixtures, cancel);
     Ok(plan.report(toolpath, vec![found]))
 }
 
@@ -1205,7 +1223,7 @@ pub(crate) fn check_part_in_pieces(
     let found = solidcraft_cam_par::try_map_polled(
         pieces.len(),
         |k| {
-            let spans = pieces.get(k).map_or(&[][..], |r| &plan.spans[r.clone()]);
+            let spans = pieces.get(k).cloned().unwrap_or(0..0);
             Ok::<Found, std::convert::Infallible>(plan.check(spans, part.map(|p| p as &dyn Obstacle), fixtures.map(|f| f as &dyn Obstacle), &stopped))
         },
         &mut || {
@@ -1232,6 +1250,14 @@ struct PartPlan {
     axial: f64,
     cap: usize,
     flutes_on_feeds: bool,
+    /// Per span, for a retract straight up out of the feed move before it by a tool that widens
+    /// up its whole length ([`Cutter::widens_whole`]): the column its top sweeps (foot, length,
+    /// radius). Below its top at the start, the climbing tool stays inside the pose it starts
+    /// from, which the feed move checked (or which was cut against the part): only the column is
+    /// new, and where the part misses it the climb is not checked again (Sam, 2026-12-20: on the
+    /// sample plate, Steep and Shallow's and 3D Contour's retracts, each starting on the part,
+    /// took most of their checks).
+    climbs: Vec<Option<(Vec3, f64, f64)>>,
     /// Each span with how many steps it is checked in (its poses are one more).
     spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
@@ -1264,6 +1290,15 @@ impl PartPlan {
         let reach = cutter.length();
         let spans = sampled(spans, step, reach, &mut left_out);
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
+        let widens = cutter.widens_whole();
+        let (length, wide) = (cutter.length(), cutter.max_radius(|_| true));
+        let climbs = (0..spans.len())
+            .map(|k| {
+                let (span, _) = spans.get(k)?;
+                let (before, _) = spans.get(k.checked_sub(1)?)?;
+                (widens && straight_up(before, span)).then(|| (span.from + Vec3::Z * length, span.to.z - span.from.z, wide))
+            })
+            .collect();
         Ok(PartPlan {
             cutter,
             by_part,
@@ -1274,6 +1309,7 @@ impl PartPlan {
             axial,
             cap: options.max_events,
             flutes_on_feeds: options.flutes_on_feeds,
+            climbs,
             spans,
             left_out,
         })
@@ -1442,15 +1478,22 @@ impl PartPlan {
         out
     }
 
-    /// Checks every pose of `spans`, asking `cancel` before the first and every
+    /// Checks every pose of the spans numbered in `spans`, asking `cancel` before the first and every
     /// [`CANCEL_EVERY_POSES`] after it.
-    fn check(&self, spans: &[(Span, usize)], part: Option<&dyn Obstacle>, fixtures: Option<&dyn Obstacle>, cancel: &dyn Fn() -> bool) -> Found {
+    fn check(&self, spans: std::ops::Range<usize>, part: Option<&dyn Obstacle>, fixtures: Option<&dyn Obstacle>, cancel: &dyn Fn() -> bool) -> Found {
         let (tol, resolution, limit, radial, axial) = (self.tol, self.resolution, self.limit, self.radial, self.axial);
         let grown = radial.abs().max(axial.abs());
         let mut found = Found::default();
         let mut posed = 0usize;
-        for (span, n) in spans {
+        for k in spans {
+            let Some((span, n)) = self.spans.get(k) else { continue };
             let n = *n;
+            // A retract out of its own cut whose column the part misses: the part is not asked
+            // along it (the fixtures still are).
+            let climb_clear = matches!(
+                (part, self.climbs.get(k).copied().flatten()),
+                (Some(o), Some((foot, length, radius))) if matches!(o.misses_cylinder(foot, Vec3::Z, 0.0, length, radius), Some(Ok(true)))
+            );
             for i in 0..=n {
                 if posed.is_multiple_of(CANCEL_EVERY_POSES) && cancel() {
                     found.cancelled = true;
@@ -1462,7 +1505,7 @@ impl PartPlan {
                 for (part_kind, surf) in &self.by_part {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
-                    if let Some(obstacle) = part.filter(|_| self.flutes_on_feeds || !grow) {
+                    if let Some(obstacle) = part.filter(|_| (self.flutes_on_feeds || !grow) && !climb_clear) {
                         let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
                         // Only the flutes' clearance is measured; for the shank and holder all
                         // that is reported is whether they meet the part, so their search stops
