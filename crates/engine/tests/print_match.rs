@@ -1494,6 +1494,118 @@ fn a_size_in_several_places_is_only_accepted_where_its_own_lines_end() {
     assert!(listed(&mut s, untold)["one_of"].is_null());
 }
 
+/// A size the part has from a round's center and from a flat face too, on a print no view of which
+/// tells which: it waits for a person, and accepted by itself it says it could be another place. It
+/// went on as if the round's was the only one (a real print, 2026-12-25).
+#[test]
+fn a_size_from_a_center_and_from_a_face_waits_to_be_told_which() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 120, "width": 100, "height": 10}));
+    run(&mut s, "solid.cylinder", json!({"radius": 12, "height": 15, "base": [50, 50, 10], "axis": [0, 0, 1], "operation": "join"}));
+    // 30 right of the boss's center, and 30 up from the bottom edge but for a hair, so the first is
+    // the one the row is matched to.
+    run(&mut s, "solid.cylinder", json!({"radius": 3, "height": 10, "base": [80, 30.00005, 0], "axis": [0, 0, 1], "operation": "cut"}));
+    let params = json!({
+        "callouts": [
+            {"number": 1, "page": 1, "kind": "tolerance_note", "place": "title_block", "lines": ["TWO PLACE DECIMAL: .13"], "defaults": [{"places": 2, "tolerance": 0.13}]},
+            {"number": 2, "page": 1, "kind": "dimension", "value": 30.0, "places": 2, "lines": ["30.00"]},
+        ],
+        "pages": [{"number": 1, "width_mm": 432.0, "height_mm": 279.0}],
+        "part": {"number": "2-99991", "revision": "A"},
+        "print": {"file": "2-99991_Rev_A.pdf"},
+        "units": "mm",
+    });
+    let plane = run(&mut s, "print.to_model", params)["plane"].as_u64().unwrap();
+    let row = |s: &Session| s.doc.manufacture.prints[0].rows[0].clone();
+    let kinds: Vec<String> = row(&s).size.unwrap().candidates.iter().filter(|c| (c.size - 30.0).abs() < 0.005).map(|c| c.what.clone()).collect();
+    assert_eq!(kinds[0], "hole_from_axis", "{kinds:?}");
+    assert!(kinds.iter().any(|k| k == "hole_to_face"), "{kinds:?}");
+
+    let number = row(&s).number;
+    let all = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number}, {"number": 999}]}));
+    assert!(all["accepted"] == json!([]) && !row(&s).accepted, "{all}");
+    assert_eq!(row(&s).one_of, Some(2), "{all}");
+    let alone = run(&mut s, "print.accept", json!({"plane": plane, "rows": [{"number": number}]}));
+    assert_eq!(alone["accepted"][0]["one_of"], 2, "{alone}");
+}
+
+/// A bore as far from the end as from the bottom, dimensioned up from the bottom: the witness line
+/// from its center out past the end is not the dimension's own line, so it never goes on across.
+/// Seen from the side, a bore is told by its center line.
+/// And a size whose line runs another way than the only place found for it waits for a person.
+#[test]
+fn a_bores_height_is_not_taken_for_its_distance_from_the_end() {
+    const IN: f64 = 25.4;
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 3.0 * IN, "width": 1.8 * IN, "height": 2.5 * IN}));
+    run(&mut s, "solid.cylinder", json!({"radius": 0.3 * IN, "height": 1.8 * IN, "base": [IN, 0.0, IN], "axis": [0, 1, 0], "operation": "cut"}));
+    // Told apart from its back: a small hole from the top.
+    run(
+        &mut s,
+        "solid.cylinder",
+        json!({"radius": 0.1 * IN, "height": 0.4 * IN, "base": [2.6 * IN, 0.4 * IN, 2.1 * IN], "axis": [0, 0, 1], "operation": "cut"}),
+    );
+    let (x, y, z) = (|v: f64| 200.0 + v * 72.0, |v: f64| 480.0 + v * 72.0, |v: f64| 180.0 + v * 72.0);
+    let line = |a: [f64; 2], b: [f64; 2]| format!("0.5 w {} {} m {} {} l S ", a[0], a[1], b[0], b[1]);
+    let mut drawn = format!("1 w {} {} 216 129.6 re S {} {} 216 180 re S ", x(0.0), y(0.0), x(0.0), z(0.0));
+    drawn += &circle([x(2.6), y(0.4)], 7.2);
+    drawn += &circle([x(1.0), z(1.0)], 21.6);
+    // Up to the bore, just left of the part; its witness line comes from the bore's center.
+    let left = x(0.0) - 14.0;
+    drawn += &line([x(1.0), z(1.0)], [left - 3.0, z(1.0)]);
+    drawn += &line([x(0.0) - 4.0, z(0.0)], [left - 3.0, z(0.0)]);
+    drawn += &line([left, z(0.0)], [left, z(0.5) - 8.0]);
+    drawn += &line([left, z(0.5) + 8.0], [left, z(1.0)]);
+    // Across to it on the top view, where it is seen from the side.
+    let under = y(0.0) - 24.0;
+    for at in [0.0, 1.0] {
+        drawn += &line([x(at), y(0.0) - 4.0], [x(at), under - 4.0]);
+    }
+    drawn += &line([x(0.0), under], [x(0.5) - 14.0, under]);
+    drawn += &line([x(0.5) + 14.0, under], [x(1.0), under]);
+    // As long as from the bore to the right end, and drawn up the part.
+    let right = x(3.0) + 34.0;
+    for up in [0.25, 2.25] {
+        drawn += &line([x(3.0) + 4.0, z(up)], [right + 4.0, z(up)]);
+    }
+    drawn += &line([right, z(0.25)], [right, z(1.25) - 8.0]);
+    drawn += &line([right, z(1.25) + 8.0], [right, z(2.25)]);
+    let words = [(left - 11.0, z(0.5) - 3.5, "1.000"), (x(0.5) - 11.0, under - 3.5, "1.0000"), (right - 11.0, z(1.25) - 3.5, "2.000")];
+    let folder = tempfile::tempdir().unwrap();
+    let print = folder.path().join("2-99992_Rev_A.pdf");
+    std::fs::write(&print, drawn_print(&words.map(|(x, y, t)| (x as f32, y as f32, t)), &drawn)).unwrap();
+    let pdf = print.to_string_lossy().to_string();
+    let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+    let laid = run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+    assert_eq!(laid["views"].as_array().unwrap().len(), 2, "{laid}");
+    let row = |s: &Session, text: &str| {
+        s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.trim() == text).unwrap_or_else(|| panic!("no {text}")).clone()
+    };
+    let accept = |s: &mut Session, text: &str| {
+        let ask = json!({"number": row(s, text).number, "plus_mm": 0.127, "minus_mm": 0.127});
+        run(s, "print.accept", json!({"plane": plane, "rows": [ask, {"number": 999}]}))
+    };
+    // The way the flat face it was put on looks, and that it is on the bore.
+    let way = |s: &Session, text: &str| {
+        let row = row(s, text);
+        let on = &row.size.as_ref().unwrap().candidates[0];
+        assert_eq!((on.what.as_str(), on.at.len()), ("hole_to_face", 1), "{row:?}");
+        match solidcraft_kernel::face_surface(&s.model.state().bodies[0].body, on.faces[0].index) {
+            Some(solidcraft_kernel::FaceSurface::Plane { normal, .. }) => [normal.x.abs(), normal.y.abs(), normal.z.abs()].map(|v| v > 0.999),
+            other => panic!("{other:?}"),
+        }
+    };
+    for (text, looks) in [("1.000", [false, false, true]), ("1.0000", [true, false, false])] {
+        let done = accept(&mut s, text);
+        assert!(done["accepted"][0]["kept_as_note"].is_null() && done["accepted"][0]["one_of"].is_null(), "{text}: {done}");
+        assert_eq!(way(&s, text), looks, "{text}");
+    }
+    let done = accept(&mut s, "2.000");
+    assert!(done["accepted"] == json!([]) && done["left"][0]["why"].as_str().unwrap().contains("runs another way"), "{done}");
+    let waits = row(&s, "2.000");
+    assert!(!waits.accepted && waits.one_of == Some(2), "{waits:?}");
+}
+
 /// A size names the first sixteen of its places: with more of them on the part, a callout over
 /// several is still in doubt, however many it says.
 #[test]

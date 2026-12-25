@@ -274,6 +274,8 @@ pub(super) struct Standing {
     pub places: usize,
     /// A laid view shows its callout.
     pub laid: bool,
+    /// Its own dimension line runs another way than every place found.
+    pub elsewhere: bool,
 }
 
 /// [`Standing`] of each asked row by balloon number. `asked` is each row's number and the size
@@ -287,8 +289,11 @@ pub(super) fn standing_at(s: &Session, record: &PrintRecord, asked: &[(u32, Opti
         let row = record.rows.iter().find(|r| r.number == *number)?;
         let on = box_on(&views, row);
         let laid = on.is_some();
-        let spot = on.and_then(|(view, corners)| super::print_faces::stands_at(&st, &rims, row, *pick, corners, &told(view, *number, &zero)));
-        Some((*number, Standing { spot, places: super::print_faces::places_with(&st, &rims, row, *pick), laid }))
+        let on = on.map(|(view, corners)| (corners, told(view, *number, &zero)));
+        let spot = on.as_ref().and_then(|(corners, told)| super::print_faces::stands_at(&st, &rims, row, *pick, *corners, told));
+        let elsewhere =
+            spot.is_none() && on.as_ref().is_some_and(|(corners, told)| super::print_faces::drawn_elsewhere(&st, &rims, row, *pick, *corners, told));
+        Some((*number, Standing { spot, places: super::print_faces::places_with(&st, &rims, row, *pick), laid, elsewhere }))
     };
     asked.iter().filter_map(stands).collect()
 }
@@ -309,7 +314,11 @@ pub(super) fn tell_doubts(s: &mut Session, index: usize) {
         let standing = standing_at(s, record, &numbers);
         // A round's leader tells the same as when it was accepted.
         let led = |r: &PrintRow| standing.get(&r.number).and_then(|t| t.spot.as_ref()).is_some_and(|spot| spot.along.is_none());
-        let doubt = |r: &PrintRow| Some((r.number, super::print_faces::in_doubt(&st, &rims, r)?));
+        let elsewhere = |r: &PrintRow| {
+            let places = r.size.as_ref().map_or(1, |z| z.count.max(1));
+            standing.get(&r.number).filter(|t| t.elsewhere).map(|_| places.saturating_add(1))
+        };
+        let doubt = |r: &PrintRow| Some((r.number, super::print_faces::in_doubt(&st, &rims, r).or_else(|| elsewhere(r))?));
         asked.into_iter().filter(|r| !led(r)).filter_map(doubt).collect::<Vec<(u32, u32)>>()
     };
     if doubts.is_empty() {
