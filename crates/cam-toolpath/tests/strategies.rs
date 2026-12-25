@@ -6,8 +6,8 @@ use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, SQRT_2, TAU};
 
 use solidcraft_cam_model::{
     Compensation, Coolant, DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Engrave, EngraveContent, Finding, FindingKind, HeavyBite, Holder,
-    HolderSegment, HoleChamfer, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs, Tool, ToolKind,
-    Toolpath, Wcs, WorkOffset,
+    HolderSegment, HoleChamfer, Leads, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Side, Stock, Strategy, TabPlacement, Tabs,
+    Tool, ToolKind, Toolpath, Wcs, WorkOffset,
 };
 use solidcraft_cam_toolpath::fixtures::{OwnSection, corner_heights};
 use solidcraft_cam_toolpath::offset::{offset_regions, segment_band};
@@ -727,6 +727,73 @@ fn a_chamfer_takes_wear_comp_on_a_straight_lead_and_names_control() {
     assert_eq!(tp.moves, plain.moves);
     assert!(tp.control_profile.is_none());
     assert!(matches!(tp.findings.as_slice(), [f] if format!("{:?}", f.kind).contains("Control comp isn't offered")), "{:?}", tp.findings);
+}
+
+/// The way on and off a chamfer's loops with no comp at the control: an arc and a straight, down at
+/// their start and up at their end, in the air beside the edge (George, 2026-12-07).
+#[test]
+fn a_chamfer_leads_on_and_off_each_loop_and_goes_straight_down_only_where_there_is_no_room() {
+    let mut t = tool();
+    t.kind = ToolKind::ChamferMill;
+    t.tip_angle = Some(PI / 2.0);
+    t.diameter = 6.35;
+    let leads = Leads::for_tool(6.35);
+    let make = |leads: Option<Leads>, hole: f64, clamp: Option<Region2>| {
+        let s = Strategy::Chamfer2d {
+            edges: vec![],
+            width: 0.254,
+            tip_offset: 1.016,
+            leads,
+            profile: EdgeProfile::Chamfer,
+            cusp: 0.0254,
+            past_model: true,
+            open_chain: false,
+        };
+        let geo = Geometry {
+            regions: vec![region(rect(-47.0, -25.5, 47.0, 25.5), vec![])],
+            openings: vec![region(circle(v(-27.0, 0.0), hole), vec![])],
+            top: Some(0.0),
+            own_part: clamp.map(|c| OwnSection { name: "Part".into(), regions: vec![c], bottom: -10.0, top: 5.0, over: None }).into_iter().collect(),
+            ..Default::default()
+        };
+        generate(&K, &setup(), &op(s), &t, &geo).unwrap()
+    };
+    let z = -(0.254 + 1.016);
+    // Where the tool goes down, and how far off the edge it cuts there.
+    let downs = |tp: &Toolpath| -> Vec<Vec2> {
+        let down = |w: &&[Move]| w[0].to[2] > z + 1.0 && (w[1].to[2] - z).abs() < 1e-9;
+        tp.moves.windows(2).filter(down).map(|w| v(w[1].to[0], w[1].to[1])).collect()
+    };
+    let off_the_plate = |p: Vec2| v((p.x.abs() - 47.0).max(0.0), (p.y.abs() - 25.5).max(0.0)).length();
+    let in_the_hole = |p: Vec2| p.dist(v(-27.0, 0.0));
+    let led = make(Some(leads), 9.5, None);
+    assert!(led.findings.is_empty(), "{:?}", led.findings);
+    let at = downs(&led);
+    assert_eq!(at.len(), 2, "{at:?}");
+    // The arc's own radius farther off the edge than the cut (1.016 off it), a quarter turn on.
+    assert!(at.iter().any(|p| off_the_plate(*p) > 1.016 + leads.radius - 1e-6), "{at:?}");
+    assert!(at.iter().any(|p| in_the_hole(*p) < 9.5 - 1.016 - leads.radius), "{at:?}");
+    for role in [MoveRole::LeadIn, MoveRole::LeadOut] {
+        assert_eq!(led.moves.iter().filter(|m| m.role == role && matches!(m.kind, MoveKind::Arc { .. })).count(), 2, "{role:?}");
+    }
+    // Nothing the leads add comes nearer an edge than the cut itself.
+    for q in cut_points_at(&led.moves, z, 0.05) {
+        let clear = if in_the_hole(q) < 12.0 { in_the_hole(q) <= 9.5 - 1.016 + 1e-6 } else { off_the_plate(q) >= 1.016 - 1e-6 };
+        assert!(clear, "{q:?}");
+    }
+    // Saved with no leads: straight down on the cut, as before.
+    let plain = make(None, 9.5, None);
+    assert!(downs(&plain).iter().all(|p| (off_the_plate(*p) - 1.016).abs() < 1e-6 || (in_the_hole(*p) - (9.5 - 1.016)).abs() < 1e-6));
+    // A 3 mm hole has room only for a smaller arc: it is still led on, inside the hole.
+    let small = make(Some(leads), 1.5, None);
+    assert!(small.findings.is_empty() && downs(&small).len() == 2, "{:?}", small.findings);
+    assert!(cut_points_at(&small.moves, z, 0.05).iter().all(|q| in_the_hole(*q) <= 1.5 - 1.016 + 1e-6 || off_the_plate(*q) >= 1.016 - 1e-6));
+    // A wall standing over one end: the loop is cut where it is clear of it, straight down, and the
+    // hole still leads on.
+    let walled = make(Some(leads), 9.5, Some(region(rect(44.0, -30.0, 60.0, 30.0), vec![])));
+    assert!(walled.findings.iter().any(|f| matches!(f.kind, FindingKind::PartBlocked { .. })), "{:?}", walled.findings);
+    assert!(cut_points_at(&walled.moves, z, 0.05).iter().all(|q| q.x <= 44.0));
+    assert!(downs(&walled).iter().any(|p| in_the_hole(*p) < 9.5 - 1.016 - 0.5));
 }
 
 #[test]
@@ -9553,7 +9620,8 @@ mod open_chains {
             let mut oc = front(true, false);
             oc.chain = vec![Seg2::Line { a: v(0.0, 0.0), b: v(to, 0.0) }];
             let (_, found) =
-                chamfer::chamfer_around(&K, &[], &[], &[oc], &t, 0.03 * 25.4, 0.05 * 25.4, heights, None, None, &feeds(), Stop::NEVER).unwrap();
+                chamfer::chamfer_around(&K, &[], &[], &[oc], &t, 0.03 * 25.4, 0.05 * 25.4, heights, None, (None, None), &feeds(), Stop::NEVER)
+                    .unwrap();
             found
         };
         assert!(notes(100.0).is_empty());

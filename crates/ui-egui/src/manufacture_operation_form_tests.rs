@@ -2815,6 +2815,27 @@ fn a_new_operation_starts_from_the_shops_file_and_sends_what_it_shows() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A new 2D Chamfer leads on and off by its tool's size (George, 2026-12-07); one saved with no
+/// leads, or with its own, keeps them when it is opened and saved again.
+#[test]
+fn a_new_chamfer_leads_on_and_off_and_a_saved_one_keeps_what_it_had() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
+    let leads = form.kind(&app.session.doc).unwrap()["leads"].clone();
+    assert!((leads["radius"].as_f64().unwrap() - 2.5).abs() < 1e-9 && leads["lead_out"] == json!(true), "{leads}");
+    let (id, mut params) = form.command(&app.session.doc).unwrap();
+    for own in [json!(null), json!({"radius": 1.25, "sweep": 1.5, "straight": 0.0, "lead_out": false})] {
+        params["kind"]["leads"] = own.clone();
+        let op = run(&mut app, id, params.clone())["operation"].as_str().unwrap().to_string();
+        let p = program(&mut app);
+        let again = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+        assert_eq!(again.kind(&app.session.doc).unwrap()["leads"], own);
+    }
+}
+
 /// A new lead follows the tool at the shop's share of its diameter (Verify Vera on #462); the
 /// file's fixed lead radius seeds nothing.
 #[test]
