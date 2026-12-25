@@ -121,7 +121,7 @@ pub fn begin_left_in_view(s: &Session, setup: &Setup) -> Option<LeftWhereHeld> {
 }
 
 /// `kept` finds a toolpath that is up to date. `None` when the vise is not placed on the finished
-/// part, or the bar itself ended where it is.
+/// part, or that can't be told; no sides when the bar itself ended where the part does.
 fn begin_left(
     s: &Session,
     setup: &Setup,
@@ -158,10 +158,7 @@ fn begin_left(
         let spots = cells(ALONG, part.0[0], part.1[0]).flat_map(|x| cells(ALONG, part.0[1], part.1[1]).map(move |y| [x, y, part.0[2]]));
         sides.push((true, [0.0, 0.0, -1.0], spots.collect()));
     }
-    if sides.is_empty() {
-        return None;
-    }
-    let cuts = earlier_cuts(s, &st, setup, kept);
+    let cuts = if sides.is_empty() { Vec::new() } else { earlier_cuts(s, &st, setup, kept) };
     Some(LeftWhereHeld { st, fixture: u.use_id().to_string(), wcs: setup.wcs.clone(), part_bodies: setup.part_bodies.clone(), sides, cuts })
 }
 

@@ -429,6 +429,49 @@ fn a_later_setup_starts_from_what_the_last_one_left() {
     h.app.run("cam.setup.create", p).unwrap();
 }
 
+/// Verify Vera, 2026-12-25: a form that doesn't read said the last setup's sides were cut, and a
+/// new vise closed on the part. Only an answer may say so, a bar as wide as the part among them.
+#[test]
+fn a_new_vise_stays_on_the_stock_until_the_part_s_sides_are_known_to_be_cut() {
+    use crate::manufacture_workholding::{follow_stock, fresh_use};
+    let vise = json!({"id": "vise", "name": "Vise", "kind": "vise", "source": "test", "model": {"path": "vise.step", "sha256": "0".repeat(64)},
+        "parts": [{"name": "base", "bodies": ["Body"], "role": "base"}, {"name": "fixed", "bodies": ["Fixed"], "role": "fixed_jaw"},
+                  {"name": "moving", "bodies": ["Moving"], "role": "moving_jaw"}],
+        "slide": {"axis": [0.0, 1.0, 0.0], "model_opening": 50.0, "open_max": 200.0, "centering": false}, "jaw_sets": [],
+        "seat": {"frame": {"origin": [0.0, 0.0, 50.0], "x_axis": [1.0, 0.0, 0.0], "z_axis": [0.0, 0.0, 1.0]}, "jaw_height": 40.0},
+        "mounts": [], "stations": [], "min_grip": null, "dovetail": null, "configs": []});
+    let vise = serde_json::from_value(vise).unwrap();
+    let ctx = egui::Context::default();
+    // (how much wider than the part the bar was, whether its sides are cut: no toolpath cut them)
+    for (side, cut) in [(5.0, false), (0.0, true)] {
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+        h.app.run("cam.setup.create", json!({"stock_around": {"side": side, "top": 0.0, "bottom": 0.0}})).unwrap();
+        let prog = program(&mut h.app);
+        let mut f = new_setup_form(&h.app, &prog);
+        f.workholding.last_stock = true;
+        let mut u = fresh_use(&h.app.session.doc, &vise, &f.workholding);
+        u.grip = "5 mm".into();
+        f.workholding.uses.push(u);
+        refresh_preview(&h.app, &mut f, None);
+        let started = std::time::Instant::now();
+        while f.workholding.sides_cut.is_none() && started.elapsed().as_secs() < 20 {
+            refresh_left(&h.app, &ctx, &mut f);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(f.workholding.sides_cut, Some(cut), "bar {side} mm past the part");
+        // A box half typed: the setup doesn't read, so nothing is known of the sides.
+        f.workholding.uses[0].grip = "5 mm +".into();
+        refresh_preview(&h.app, &mut f, None);
+        refresh_left(&h.app, &ctx, &mut f);
+        assert_eq!(f.workholding.sides_cut, None);
+        let was = f.workholding.uses[0].opening;
+        follow_stock(&h.app.session.doc, &mut f.workholding);
+        assert_eq!((was, f.workholding.uses[0].opening), (0, 0), "still closed on the stock");
+    }
+}
+
 /// Dragging operations in the tree: where they land, and Ctrl+click picking several (George,
 /// 2026-12-07: "moving an operation up in the setup should just be dragging").
 #[test]
