@@ -588,6 +588,7 @@ fn make_3d(
                 fine_stepdown: *fine_stepdown,
                 flats,
                 floors,
+                body_over: rough3d::body_over_foot(tool),
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the

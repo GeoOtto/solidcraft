@@ -13,7 +13,7 @@ use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
     BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION,
     NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT, Spread, UNDER_FIXTURE_NOTE,
-    WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    WALL_SKIN_NOTE, body_over_foot, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -120,6 +120,7 @@ fn settings() -> Rough3d {
         fine_stepdown: None,
         flats: Vec::new(),
         floors: Vec::new(),
+        body_over: None,
     }
 }
 
@@ -675,6 +676,7 @@ fn big_plate_timing() {
         fine_stepdown: None,
         flats: Vec::new(),
         floors: Vec::new(),
+        body_over: None,
     };
     let t0 = std::time::Instant::now();
     let all =
@@ -3090,14 +3092,54 @@ fn stock_left_because_the_holder_or_the_spindle_would_hit_the_part_is_said() {
         let said = |lift: f64| {
             let got = Deep { spindle, walls: Some(walls), half: walls - 5.2, ..Deep::new(lift) }.rough(None);
             got.findings.iter().find_map(|f| match &f.kind {
-                FindingKind::Note { text, lengths } if text == line => Some(lengths.clone()),
+                // Red where nothing at all is cut down there.
+                FindingKind::Note { text, lengths } if text == line && !spindle => Some(lengths.clone()),
+                FindingKind::LeftUncut { why, lengths } if why == line && spindle => Some(lengths.clone()),
                 _ => None,
             })
         };
-        let short = said(20.0).expect("the part is named, in a note");
+        let short = said(20.0).expect("the part is named");
         assert!((25.0..=30.0).contains(&short[0]) && (short[1] - 30.508).abs() < 1e-6, "{walls}: {short:?}");
         assert_eq!(said(20.0 + short[1]), None, "that much more clears it");
     }
+}
+
+/// Bill, 2026-12-25: a pocket deeper than the tool and its thin holder reach under the spindle stopped
+/// 1.5 in short with only a gray note, half an inch too little in it; and the red line for the
+/// holder asked for a tool that would not have reached the bottom either.
+#[test]
+fn a_pocket_the_spindle_keeps_the_tool_out_of_is_said_in_red_down_to_its_floor() {
+    use solidcraft_cam_toolpath::rough3d::SPINDLE_PART_LEFT;
+    let block = |lo: [f64; 3], hi: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2])));
+    // A pocket 60 wide and 50 deep, its floor at 0.
+    let bodies = [
+        block([-50.0, -50.0, -5.0], [50.0, 50.0, 0.0]),
+        block([-50.0, 30.0, 0.0], [50.0, 50.0, 50.0]),
+        block([-50.0, -50.0, 0.0], [50.0, -30.0, 50.0]),
+        block([30.0, -30.0, 0.0], [50.0, 30.0, 50.0]),
+        block([-50.0, -30.0, 0.0], [-30.0, 30.0, 50.0]),
+    ];
+    let part = Part3d::read(&bodies.iter().map(|b| b.record()).collect::<Vec<_>>(), &Frame::IDENTITY).unwrap();
+    let stock = BoxStock { half: 50.0, top: 50.0 };
+    let tool = flat_tool(10.0);
+    let red = |out: f64, line: &str| {
+        let s = Rough3d { top: 50.0, bottom: 0.0, stepdown: 5.0, retract_height: 65.0, clearance_height: 70.0, ..settings() };
+        let mut stack = Stack::of(&tool, 0.0).unwrap();
+        stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(12.0, out, solidcraft_cam_surface::Part::Holder));
+        let stack = stack.under_spindle(&[(out + 20.0, 100.0)], &[]);
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: false };
+        let cutter = Cutter::of(&tool).unwrap();
+        let got = rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
+        got.findings.iter().find_map(|f| match &f.kind {
+            FindingKind::LeftUncut { why, lengths } if why == line => Some(lengths.clone()),
+            _ => None,
+        })
+    };
+    let more = red(15.0, SPINDLE_PART_LEFT).expect("the spindle is named in red");
+    assert!((more[0] - 15.0).abs() < 1e-6 && (more[1] - 15.508).abs() < 1e-6, "what brings it to the floor: {more:?}");
+    let below = red(15.0, HOLDER_STOCK_LEFT).expect("and the holder");
+    assert!((below[1] - 50.508).abs() < 1e-6, "long enough for the floor: {below:?}");
+    assert_eq!(red(15.0 + more[1], SPINDLE_PART_LEFT), None, "that much more reaches it");
 }
 
 /// Vera, 2026-12-24: a tall boss with floor round it at 10 and a ledge down to 0 far from it. The lowest
@@ -3174,6 +3216,54 @@ fn a_stepdown_as_deep_as_the_flutes_with_a_rounded_corner_is_named() {
     // A neck clears it; the shank over the neck is out of reach.
     let necked = Tool { neck_diameter: Some(6.0), shoulder_length: 20.0, ..tool(5.0, 10.0, 2.0) };
     assert_eq!(said(&necked, &down), None);
+}
+
+/// Between cuts too the shank meets that foot along the walls: there the tool goes at the cutting feed,
+/// not at a link's (84 moves of George's plate at 200 in/min; Vera, 2026-12-25). The foot stays for
+/// every level below, a shallow last one too.
+#[test]
+fn moves_between_cuts_along_a_wall_with_a_foot_on_it_run_at_the_cutting_feed() {
+    let part = boss_on_plate(12.0);
+    let made = |flutes: f64| {
+        let tool = Tool { corner_radius: 2.0, flute_length: flutes, shoulder_length: flutes, ..flat_tool(10.0) };
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let stock = BoxStock { half: 25.0, top: 16.0 };
+        let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true };
+        let got = rough_outside(
+            &K,
+            &part,
+            &stack,
+            cutter,
+            &[square(30.0)],
+            &Rough3d { bottom: 2.5, style: FrontStyle::Rounded, ae: 1.0, body_over: body_over_foot(&tool), ..settings() },
+            &feeds(),
+            None,
+            Stop::NEVER,
+            None,
+            None,
+            Some(outside),
+        )
+        .unwrap();
+        let (mut at, mut fast, mut last, mut far) = (got.moves[0].to, 0, 0, 0);
+        for m in got.moves.iter().filter(|m| !m.kind.is_marker()) {
+            let between = !matches!(m.kind, MoveKind::Rapid) && m.role != MoveRole::Cut && m.feed > feeds().cutting;
+            if between && (m.to[2] - at[2]).abs() < 1e-9 && m.to[2] < 11.0 {
+                // Off the boss's 20 square, where the tool's center may be 5 from its wall.
+                let near = samples(at, m, 0.2).iter().any(|p| (p[0].abs() - 10.0).max(0.0).hypot((p[1].abs() - 10.0).max(0.0)) < 6.5);
+                match near {
+                    true if m.to[2] < 3.0 => last += 1,
+                    true => fast += 1,
+                    false => far += 1,
+                }
+            }
+            at = m.to;
+        }
+        (fast, last, far, cut_length(&got.moves))
+    };
+    let (long, short) = (made(12.0), made(4.0));
+    assert!(long.0 > 0 && long.1 > 0, "flutes over the foot: links along the wall as fast as any {long:?}");
+    assert!(short.0 == 0 && short.1 == 0 && short.2 > 0, "only the ones by the wall are slowed: {short:?}");
+    assert!((long.3 - short.3).abs() < 1e-6, "the same way: {long:?} {short:?}");
 }
 
 /// The stock over a clamp, up to the lowest level that may go over it, still stands: a holder high

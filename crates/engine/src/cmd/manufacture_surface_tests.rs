@@ -157,7 +157,7 @@ fn a_machine_in_the_setup_keeps_its_spindle_off_the_stock() {
     let kept = make(&s);
     assert_ne!(super::super::manufacture_toolpath::key_of(&s, &id), before, "the toolpath is out of date with a machine picked");
     assert!(lowest(&kept) > 11.5, "the spindle goes into the stock at {}", lowest(&kept));
-    assert!(noted(&kept, "The spindle would hit the part"), "the boss is in its way: {:?}", kept.findings);
+    assert!(red(&kept, "The spindle would hit the part"), "the boss is in its way: {:?}", kept.findings);
     // Long enough, the same moves as with no machine, and nothing said.
     change(&mut s, Some(&name), 60.0, Some(holder.clone()));
     let long = make(&s);
