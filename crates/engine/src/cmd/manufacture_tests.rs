@@ -1464,3 +1464,26 @@ fn a_chamfer_made_by_a_command_means_width_past_the_model_unless_it_says_otherwi
     let face = json!({"kind": "three_axis", "strategy": "slot", "edges": [], "passes": null});
     assert_eq!(command_kind(&face), face);
 }
+
+/// A stock with a damaged face is still measured, off its picture, to draw the setup before it is
+/// saved (George's vise that vanished, 2026-12-24); never outside that.
+#[test]
+fn a_damaged_body_is_measured_off_its_picture_only_while_a_setup_is_drawn() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 20, "corner": [0, 0, 0], "body_name": "Part"}));
+    run(&mut s, "cam.setup.create", json!({}));
+    let mut wcs = s.doc.manufacture.setups[0].wcs.clone();
+    wcs.origin = [0.0, 0.0, 20.0];
+    let mesh = s.model.state().body("Part").unwrap().mesh();
+    let measured = || super::picture::box_of("Part", &mesh, &wcs);
+    assert_eq!(measured(), None, "a setup is never made from a picture");
+    let ((lo, hi), taken) = super::picture::allowed(|| (measured().unwrap(), measured()).0);
+    for (a, b) in lo.iter().chain(&hi).zip([0.0, 0.0, -20.0, 40.0, 30.0, 0.0]) {
+        assert!((a - b).abs() < 1e-9, "{lo:?} {hi:?}");
+    }
+    assert_eq!(taken, ["Part"], "said once");
+    assert_eq!(measured(), None);
+    // A sound body is measured as ever.
+    let (made, taken) = super::picture::allowed(|| super::part_bounds("cam.setup.create", &s, &wcs, &["Part".into()]));
+    assert!(made.is_ok() && taken.is_empty());
+}

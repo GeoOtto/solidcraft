@@ -179,7 +179,11 @@ pub fn stock_holding(workholding: &[FixtureUse], stock: &Stock, stock_box: Optio
 fn jaws_on(u: &FixtureUse, stock: &Stock, b: &StockBox, placement: &Placement) -> Option<Result<JawHold, HoldNote>> {
     let id = u.use_id();
     let placed = placement.fixtures.iter().find(|f| f.id == id)?;
-    let set = placed.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|s| &s.name == n));
+    let find = |u: &FixtureUse| placed.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().position(|s| &s.name == n));
+    let made = find(u).and_then(|k| u.def.jaw_sets.get(k));
+    let (turned, rise) = (crate::reversed::as_turned(u, made), crate::reversed::rise(u, made));
+    let u = &*turned;
+    let set = find(u).and_then(|k| u.def.jaw_sets.get(k));
     let seat = set.and_then(|s| s.seat).or(u.def.seat)?;
     let fixture = rigid(&placed.frame, "place").ok()?;
     let at = rigid(&seat.frame, "seat").ok()?.then(&fixture);
@@ -236,7 +240,7 @@ fn jaws_on(u: &FixtureUse, stock: &Stock, b: &StockBox, placement: &Placement) -
         between: (width - 2.0 * crate::place::inside_of(u, set)).max(0.0),
         jaw_width: seat.jaw_width,
         grip,
-        to_bed: seat.jaw_height,
+        to_bed: seat.jaw_height + rise,
     }))
 }
 

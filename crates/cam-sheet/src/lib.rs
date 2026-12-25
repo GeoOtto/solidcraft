@@ -703,6 +703,8 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
         | SetupFinding::GripTooDeep { fixture, .. }
         | SetupFinding::ParallelsAboveJaws { fixture, .. }
         | SetupFinding::OpeningOutOfRange { fixture, .. }
+        | SetupFinding::OpeningTooSmall { fixture, .. }
+        | SetupFinding::JawsNotReversed { fixture }
         | SetupFinding::TenonDoesNotFit { fixture, .. }
         | SetupFinding::ModelMissing { fixture, .. }
         | SetupFinding::ModelChanged { fixture, .. }
@@ -767,6 +769,18 @@ pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFin
         SetupFinding::OpeningOutOfRange { fixture, needed, max } => (
             "opening_out_of_range",
             format!("{fixture}: opened to {}, more than the {} it is listed to open", length(*needed, units, true), length(*max, units, true)),
+        ),
+        SetupFinding::OpeningTooSmall { fixture, needed, least } => (
+            "opening_too_small",
+            format!(
+                "{fixture}: the stock is {} across the jaws, and with its jaws reversed it only closes to {}",
+                length(*needed, units, true),
+                length(*least, units, true)
+            ),
+        ),
+        SetupFinding::JawsNotReversed { fixture } => (
+            "jaws_not_reversed",
+            format!("{fixture}: its jaws are set to be reversed, but its model doesn't show how they go back on, so they are drawn as made"),
         ),
         SetupFinding::TenonDoesNotFit { fixture, reason } => ("tenon_does_not_fit", format!("{fixture}: the tenon does not fit ({reason})")),
         SetupFinding::ModelMissing { fixture, path } => {
@@ -1019,7 +1033,7 @@ fn sheet_finding(toolpath: &Toolpath, f: &Finding, units: SheetUnits) -> SheetFi
             ("core_left", format!("A core {across} across is left standing in the middle of the bore {place}{then}"))
         }
         FindingKind::HolderLimited { lift } => {
-            ("holder_limited", format!("Left high: the holder or shank kept the tool up {place} (up to {})", length(*lift, units, true)))
+            ("holder_limited", format!("Left high: the holder, shank or spindle kept the tool up {place} (up to {})", length(*lift, units, true)))
         }
         FindingKind::EditSkipped { edit, why } => {
             use solidcraft_cam_model::SkipReason;

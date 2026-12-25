@@ -192,13 +192,79 @@ pub(super) fn part_bounds_in(cmd: &str, st: &solidcraft_doc::ModelState, wcs: &W
     let mut max = [f64::NEG_INFINITY; 3];
     for name in bodies {
         let body = st.body(name).ok_or_else(|| bad(cmd, format!("no body named {name:?}")))?;
-        let (lo, hi) = body_box_in_wcs(&body.body, wcs).map_err(|e| bad(cmd, format!("can't measure body {name:?}: {e}")))?;
+        let (lo, hi) = body_box_in_wcs(&body.body, wcs).or_else(|e| {
+            log::warn!("{cmd}: can't measure body {name:?}: {e}");
+            picture::of(name, body, wcs).ok_or_else(|| {
+                let why = "one of its faces is damaged. Take out the last change made to it, or run Repair Part on it";
+                bad(cmd, format!("body {name:?} can't be measured: {why}"))
+            })
+        })?;
         for i in 0..3 {
             min[i] = min[i].min(lo[i]);
             max[i] = max[i].max(hi[i]);
         }
     }
     Ok((min, max))
+}
+
+/// The box of a body the kernel can't measure, off its picture: for drawing a setup before it is
+/// saved, never for making one. One damaged face in the stock then doesn't take the vise off the
+/// screen (George, 2026-12-24).
+pub(super) mod picture {
+    use std::cell::RefCell;
+
+    use super::{Wcs, to_wcs};
+
+    thread_local! {
+        /// The bodies measured off their pictures while a setup is drawn; `None` outside that.
+        static TAKEN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `draw` with damaged bodies measured off their pictures, and names those bodies.
+    pub fn allowed<R>(draw: impl FnOnce() -> R) -> (R, Vec<String>) {
+        /// Puts back what was before, also when `draw` unwinds.
+        struct Back(Option<Vec<String>>);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                TAKEN.with(|t| t.replace(self.0.take()));
+            }
+        }
+        let _back = Back(TAKEN.with(|t| t.replace(Some(Vec::new()))));
+        let out = draw();
+        let taken = TAKEN.with(|t| t.borrow().clone()).unwrap_or_default();
+        (out, taken)
+    }
+
+    /// The box in the WCS around the picture of body `name`, while [`allowed`].
+    pub(super) fn of(name: &str, body: &solidcraft_doc::ModelBody, wcs: &Wcs) -> Option<([f64; 3], [f64; 3])> {
+        let mesh = TAKEN.with(|t| t.borrow().is_some()).then(|| body.mesh())?;
+        box_of(name, &mesh, wcs)
+    }
+
+    /// The box in the WCS around `mesh`, the picture of body `name`, while [`allowed`].
+    pub(super) fn box_of(name: &str, mesh: &solidcraft_geom::Mesh, wcs: &Wcs) -> Option<([f64; 3], [f64; 3])> {
+        let on = TAKEN.with(|t| t.borrow().is_some());
+        if !on || mesh.positions.is_empty() {
+            return None;
+        }
+        let mut out = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in &mesh.positions {
+            let q = to_wcs(wcs, [p.x, p.y, p.z]);
+            out.0 = std::array::from_fn(|i| out.0[i].min(q[i]));
+            out.1 = std::array::from_fn(|i| out.1[i].max(q[i]));
+        }
+        if !out.0.iter().chain(&out.1).all(|v| v.is_finite()) {
+            return None;
+        }
+        TAKEN.with(|t| {
+            if let Some(taken) = t.borrow_mut().as_mut()
+                && !taken.iter().any(|n| n == name)
+            {
+                taken.push(name.to_string());
+            }
+        });
+        Some(out)
+    }
 }
 
 /// A body's box in the WCS axes: the body's own least and greatest reach along each WCS axis,
@@ -712,14 +778,15 @@ fn read_stock(cmd: &str, s: &Session, v: &Value, own_setup: Option<&str>) -> Res
 
 /// Read a setup's workholding: each entry a CAM-model fixture use, the whole list checked around
 /// `stock` (`check_workholding`).
-fn read_workholding(cmd: &str, values: Vec<Value>, stock: &Stock) -> Result<Vec<model::FixtureUse>> {
+fn read_workholding(cmd: &str, s: &Session, values: Vec<Value>, stock: &Stock) -> Result<Vec<model::FixtureUse>> {
     if values.len() > mfg::MAX_WORKHOLDING {
         return Err(bad(cmd, format!("`workholding` holds more than {} fixtures", mfg::MAX_WORKHOLDING)));
     }
-    let mut out = Vec::with_capacity(values.len());
+    let mut out: Vec<model::FixtureUse> = Vec::with_capacity(values.len());
     for (i, v) in values.into_iter().enumerate() {
         out.push(serde_json::from_value(v).map_err(|e| bad(cmd, format!("`workholding[{i}]`: {e}")))?);
     }
+    super::manufacture_reversed_jaws::measure(s, &mut out);
     mfg::check_workholding(&out, stock).map_err(|e| bad(cmd, e))?;
     Ok(out)
 }
@@ -806,7 +873,7 @@ fn made_setup(cmd: &str, s: &Session, r: SetupCreateParams) -> Result<(Setup, Op
     };
     place_origin(cmd, s, r.wcs.as_ref(), (&mut wcs, &mut stock, &part_bodies))?;
     let workholding = match r.workholding {
-        Some(v) => read_workholding(cmd, v, &stock)?,
+        Some(v) => read_workholding(cmd, s, v, &stock)?,
         None => Vec::new(),
     };
     let setup = Setup {
@@ -1004,7 +1071,7 @@ fn updated_setup(cmd: &str, s: &Session, r: SetupUpdateParams) -> Result<(usize,
     let mut was = None;
     match r.workholding {
         Some(v) => {
-            setup.workholding = read_workholding(cmd, v, &setup.stock)?;
+            setup.workholding = read_workholding(cmd, s, v, &setup.stock)?;
             // What its soft jaws were set to stays until the setup is saved.
             super::manufacture_soft_jaws::keep_set_to(&mut setup.workholding, &before.workholding);
             // Another vise holding the stock, or the holding vise given another offset: the

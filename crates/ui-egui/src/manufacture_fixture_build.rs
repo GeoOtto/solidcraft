@@ -61,6 +61,8 @@ pub struct Saved {
 pub struct Build {
     /// The kind of piece whose list is open: an index into [`KINDS`] and 1 more; 0 for none.
     pub kind: usize,
+    /// What the open list is searched for.
+    pub find: String,
     /// The joint point clicked in the view, where the next piece goes.
     pub target: Option<At>,
     /// A new joint point being made.
@@ -85,6 +87,8 @@ pub struct Build {
     pub notes: Vec<String>,
     /// Why the setup as the form stands is not drawn, when it is not.
     pub not_drawn: Option<String>,
+    /// A body the setup is drawn round whose size is only read off its picture.
+    pub off_picture: Option<String>,
     /// The name to save the pieces as one fixture under.
     pub name: String,
     /// The ProShop number the save asks for, and what came back.
@@ -247,14 +251,14 @@ pub(crate) fn guessed(f: &WorkholdingFields) -> Option<&str> {
     let gives = |o: &UseFields| o.holds() || o.table || o.place_beside.is_some();
     let held = |id: &str| f.uses.iter().any(|o| gives(o) && under(f, o.use_id()).iter().any(|u| u == id));
     let guess = f.uses.iter().find(|u| u.on.is_none() && !u.table && !u.idle && !seated(&u.def) && !held(u.use_id()))?;
-    Some(&guess.def.name)
+    Some(f.called(guess))
 }
 
 /// What use `id` can stand on, id and name: any other with joint points that does not stand on it.
 pub(crate) fn parents(f: &WorkholdingFields, id: &str) -> Vec<(String, String)> {
     let me = id.to_string();
     let others = f.uses.iter().filter(|o| !o.def.stations.is_empty() && !under(f, o.use_id()).contains(&me));
-    others.map(|o| (o.use_id().to_string(), o.def.name.clone())).collect()
+    others.map(|o| (o.use_id().to_string(), f.called(o).to_string())).collect()
 }
 
 /// `parent` was changed for the library's copy: what stands on a joint point the copy does not have
@@ -490,10 +494,19 @@ fn groups(f: &WorkholdingFields) -> Vec<String> {
 }
 
 /// One piece of the list opened by a kind's picture; pressed, it goes in the setup.
-fn piece_button(ui: &mut egui::Ui, id: &str, name: &str) -> bool {
+fn piece_button(ui: &mut egui::Ui, id: &str, name: &str) -> egui::Response {
     let button = ui_kit::icon_label_button(ui, name, "plus", true, false);
     crate::scenario::publish_target(&format!("cam:fix-piece:{id}"), button.rect);
-    button.clicked()
+    button
+}
+
+/// From this many pieces on, a list has a box to find one by.
+const FIND_FROM: usize = 8;
+
+/// Whether `def` is one the person looks for by `typed`: in its nickname or its part number.
+pub(crate) fn found_by(def: &FixtureDef, typed: &str) -> bool {
+    let typed = typed.trim().to_lowercase();
+    typed.is_empty() || [def.called(), &def.name].iter().any(|n| n.to_lowercase().contains(&typed))
 }
 
 /// Add a piece: a kind, then the piece from the shop's list.
@@ -525,7 +538,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     if let Some(k) = page::tiles(ui, "cam_fix_kinds", KINDS.len(), &tiles) {
         f.build.kind = if f.build.kind == k + 1 { 0 } else { k + 1 };
     }
-    let onto = f.build.target.as_ref().and_then(|(on, _)| find(f, on)).map(|u| u.def.name.clone());
+    let onto = f.build.target.as_ref().and_then(|(on, _)| find(f, on)).map(|u| f.called(u).to_string());
     if let Some(name) = onto {
         ui_kit::text(ui, &tr!("ui.cam.fix_goes_on", name = name.as_str()), ui_kit::Text::Note("cam_fix_goes_on"));
     }
@@ -539,6 +552,9 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     if let Some(why) = &f.build.not_drawn {
         ui_kit::text(ui, &tr!("ui.cam.fix_not_drawn", why = why.as_str()), ui_kit::Text::Error("cam_fix_not_drawn"));
     }
+    if let Some(name) = &f.build.off_picture {
+        ui_kit::text(ui, &tr!("ui.cam.casting_off_picture", name = name.as_str()), ui_kit::Text::Error("cam_fix_off_picture"));
+    }
     let Some(kind) = f.build.kind.checked_sub(1) else {
         show_notes(ui, f);
         return;
@@ -551,7 +567,7 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
     let mut picked = None;
     if kind == SAVED {
         for (k, s) in f.build.saved.iter().enumerate() {
-            if piece_button(ui, &s.id, &s.name) {
+            if piece_button(ui, &s.id, &s.name).clicked() {
                 picked = Some(k);
             }
         }
@@ -560,12 +576,28 @@ pub(crate) fn show_add(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut Workholdin
         }
     } else {
         let mut any = false;
-        for (k, d) in f.library.iter().enumerate().filter(|(_, d)| listed(d, kind)) {
+        let all = f.library.iter().filter(|d| listed(d, kind)).count();
+        if all >= FIND_FROM {
+            ui_kit::text_row(ui, tr!("ui.cam.fix_find"), &mut f.build.find, tr!("ui.cam.fix_find_hint"));
+        } else {
+            f.build.find.clear();
+        }
+        // By what they are called, as they are looked for.
+        let mut pieces: Vec<(usize, &FixtureDef)> =
+            f.library.iter().enumerate().filter(|(_, d)| listed(d, kind) && found_by(d, &f.build.find)).collect();
+        pieces.sort_by_key(|(_, d)| d.nickname.is_none());
+        for (k, d) in pieces {
             any = true;
-            if piece_button(ui, &d.id, &d.name) {
+            let button = piece_button(ui, &d.id, d.called());
+            crate::manufacture_fixture_hover::show(ui, button.clone(), &f.folder, d);
+            if button.clicked() {
                 picked = Some(k);
             }
+            if d.called() != d.name {
+                ui_kit::text(ui, &d.name, ui_kit::Text::Note(&format!("cam_fix_part_{k}")));
+            }
         }
+        any |= all > 0 && !f.build.find.is_empty();
         if !any {
             ui_kit::text(ui, tr!("ui.cam.fix_kind_none"), ui_kit::Text::Note("cam_fix_kind_none"));
         }
@@ -784,7 +816,8 @@ fn over(app: &SolveApp, proj: &Proj, p: Pos2) -> Option<At> {
 pub(crate) fn owns_pointer(app: &SolveApp, proj: &Proj, p: Pos2) -> bool {
     crate::manufacture_stock_joint::joining(app).is_some()
         || crate::manufacture_joint_make::waiting(app)
-        || crate::manufacture_vise_slide::owns_pointer(app, proj, p) || over(app, proj, p).is_some()
+        || crate::manufacture_vise_slide::owns_pointer(app, proj, p)
+        || over(app, proj, p).is_some()
 }
 
 /// A joint point clicked: the piece being moved goes there; else the next piece added will. A
@@ -835,7 +868,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, painter: &egui::Painte
             }
         }
         crate::scenario::publish_handle(&format!("cam-joint-{}-{}", j.on, j.station), at);
-        let name = find(f, &j.on).map(|u| u.def.name.clone()).unwrap_or_default();
+        let name = find(f, &j.on).map(|u| f.called(u).to_string()).unwrap_or_default();
         spots.push((k, at, me, name));
     }
     let mut pressed = None;

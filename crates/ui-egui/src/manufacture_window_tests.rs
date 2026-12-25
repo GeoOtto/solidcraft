@@ -62,7 +62,7 @@ fn the_ribbon_opens_the_window_and_its_forms_make_the_program() {
     let params = setup_params(&h.app.session.doc, &f).unwrap();
     h.app.run("cam.setup.create", params).unwrap();
     assert_eq!(h.app.session.doc.manufacture.setups.len(), 1);
-    assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP10");
+    assert_eq!(h.app.session.doc.manufacture.setups[0].name, "OP50", "the shop's main machining op");
     assert_eq!(h.app.session.doc.manufacture.setups[0].machine.as_deref(), Some("haas-umc-750"));
     // The next new setup starts on that machine.
     h.app.start("cam.setup.create");
@@ -415,11 +415,11 @@ fn a_later_setup_starts_from_what_the_last_one_left() {
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
     let prog = program(&mut h.app);
-    let first = new_setup_form(&h.app, &prog, 0);
+    let first = new_setup_form(&h.app, &prog);
     assert_eq!(first.stock.stock_type(), crate::manufacture_stock::StockType::RelativeBox);
     let a = h.app.run("cam.setup.create", json!({})).unwrap()["setup"].as_str().unwrap().to_string();
     let prog = program(&mut h.app);
-    let second = new_setup_form(&h.app, &prog, 1);
+    let second = new_setup_form(&h.app, &prog);
     assert_eq!(second.stock.stock_type(), crate::manufacture_stock::StockType::FromSetup);
     let p = setup_params(&h.app.session.doc, &second).unwrap();
     assert_eq!(p["stock"], json!({"kind": "from_setup", "setup": a}));
@@ -845,7 +845,7 @@ fn a_setups_arrow_folds_its_operations_away_and_back() {
 }
 
 /// A job just opened in the Manufacture tab, two facing operations with no toolpaths yet.
-fn two_faces() -> Harness {
+pub(crate) fn two_faces() -> Harness {
     let mut h = Harness::new();
     h.app.home.open = false;
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
@@ -880,7 +880,7 @@ fn add_face(h: &mut Harness, setup: &str, bottom: f64) {
 }
 
 /// Draws frames until `done`, a minute at most.
-fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
+pub(crate) fn wait_for(h: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool) {
     for _ in 0..1200 {
         h.frames(1);
         if done(h) {
@@ -1034,6 +1034,7 @@ fn a_toolpaths_problems_never_move_the_rows_under_it() {
         left: Default::default(),
         every: true,
         finished: true,
+        so_far: false,
     };
     let check = &mut h.app.manufacture_actions.check;
     (check.running, check.done) = (None, Some(done));
@@ -1164,7 +1165,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
     h.app.run("document.units", json!({"units": "in"})).unwrap();
     let prog = program(&mut h.app);
-    let plain = new_setup_form(&h.app, &prog, 0);
+    let plain = new_setup_form(&h.app, &prog);
     let built_in = plain.clone().seeded(&h.app.session.doc, Some(solidcraft_cam_library::shop_defaults::ShopDefaults::default()));
     assert_eq!(format!("{built_in:?}"), format!("{plain:?}"), "the built-ins are today's form");
 
@@ -1182,7 +1183,7 @@ fn a_new_setup_starts_from_the_shops_stock_and_parallels_defaults() {
     forget_shop_defaults();
     let shop = shop_defaults(&mut h.app);
     assert_eq!(shop.as_ref(), Some(&d));
-    let mut f = new_setup_form(&h.app, &prog, 0).seeded(&h.app.session.doc, shop.clone());
+    let mut f = new_setup_form(&h.app, &prog).seeded(&h.app.session.doc, shop.clone());
     assert_eq!((f.stock.round_to.as_str(), f.stock.tenon_height.as_str()), ("0.125 in", "0.1 in"));
     f.machine = Some(String::new());
     let p = setup_params(&h.app.session.doc, &f).unwrap();
@@ -2041,7 +2042,7 @@ fn a_new_setup_form_stays_inside_a_narrow_panel() {
     for panel in [234.0_f32, 280.0, 380.0] {
         for (stock, (what, _)) in crate::manufacture_stock::STOCK_TYPES.iter().enumerate() {
             for kind in 0..=5 {
-                let mut f = new_setup_form(&h.app, &prog, 1);
+                let mut f = new_setup_form(&h.app, &prog);
                 f.stock.kind = stock;
                 f.workholding.build.kind = kind;
                 let ctx = egui::Context::default();
@@ -2097,4 +2098,30 @@ fn a_setup_saved_as_it_was_leaves_no_pop_up() {
     apply(&mut h.app, &egui::Context::default(), &mut w, Some(("cam.setup.update", params)));
     assert!(w.form.is_none() && w.error.is_none());
     assert!(h.app.status.is_none(), "{:?}", h.app.status);
+}
+
+/// ProShop's size reaches the boxes of the form itself, once the drive answers.
+#[test]
+fn proshops_size_reaches_the_forms_boxes() {
+    use crate::manufacture_stock::{StockType, index_of};
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("solid.box", json!({"length": 7.75, "width": 5.5, "height": 0.5, "body_name": "Part"})).unwrap();
+    h.app.ui.tab = TAB.into();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.clone()) else { panic!("a setup form") };
+    let mut f = *f;
+    let doc = h.app.session.doc.clone();
+    let inch = |v: f64| length_input::shown(&doc, v * 25.4);
+    f.stock.kind = index_of(StockType::FixedBox);
+    pick_again(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(7.75), inch(5.5), inch(0.5)], "the part's until ProShop's is read");
+    let row = json!({"shape": "box", "unit": "in", "height": 0.75, "width": 5.625, "length": 8.0, "sure": true, "typed": ".75 x 5.625 x 8"});
+    let file = json!({"format": "millmold-part-stock", "version": 1, "read_at": "2026-12-23T09:40:00-05:00", "part": "TEST-1", "part_stock": [row]});
+    let read = solidcraft_engine::cmd::manufacture_output::part_stock::parse(file.to_string().as_bytes());
+    f.stock.proshop = crate::manufacture_part_stock::PartStockFields::as_read(read.map(Some));
+    follow_stock_sizes(&h.app, &mut f);
+    assert_eq!(f.stock.size, [inch(8.0), inch(5.625), inch(0.75)]);
 }

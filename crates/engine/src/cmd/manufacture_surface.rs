@@ -31,14 +31,16 @@ use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
+use solidcraft_doc::manufacture::Manufacture;
 use solidcraft_doc::manufacture::model::{
-    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Stock, Strategy,
-    SurfaceGroup, SurfaceRole, Tool, ToolKind, Toolpath,
+    BlendOrder, Boundary3d, Finding, FindingKind, FlowLines, Machine, Move, MoveKind, MoveRole, Operation, OperationKind, Passes, Setup, Stock,
+    Strategy, SurfaceGroup, SurfaceRole, Tool, ToolKind, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 use solidcraft_math::{Rigid3, Vec3};
 
 use super::manufacture_ceiling::setup_ceiling;
+use super::manufacture_stock_check::{no_holder, spindle_of};
 use super::manufacture_toolpath::{Frame, RefKind, locate};
 
 /// The largest square a section of the stock left is sampled in when the stock is too big for
@@ -95,7 +97,7 @@ pub(crate) fn generate_3d(
     stock: Option<&dyn Remaining>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
-    generate_3d_with(st, setups, setup, op, tool, stock, None, None, None, stop)
+    generate_3d_with(st, setups, setup, op, tool, stock, None, None, None, None, stop)
 }
 
 /// Whether the stock before an operation still stands above a height at a point, both in the
@@ -116,7 +118,8 @@ struct Caps<'a> {
 /// operation's avoid distances, and its retract and clearance heights over them; the finishing
 /// strategies drop every stretch that comes within those distances and link over the fixtures.
 /// `body_stock`: a stock body as it came, where `stock` doesn't read it (rest off); no path
-/// depends on it, only whether 3D Adaptive goes straight down into it is judged on it.
+/// depends on it, only whether 3D Adaptive goes straight down into it is judged on it. `machine`:
+/// the one the setup runs on, whose spindle is kept off the part and the stock with the holder.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn generate_3d_with(
     st: &ModelState,
@@ -128,10 +131,11 @@ pub(crate) fn generate_3d_with(
     body_stock: Option<&dyn Remaining>,
     fixtures: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
     filled: Option<Filled<'_>>,
+    machine: Option<&Machine>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let flag = stop.flag();
-    let made = make_3d(st, setups, setup, op, tool, stock, body_stock, fixtures, filled, stop);
+    let made = make_3d(st, setups, setup, op, tool, stock, body_stock, fixtures, filled, machine, stop);
     // Asked for after the strategy answers too: a kernel call stopped halfway answers as if it had
     // found nothing or could not, and either would read as a finished toolpath with nothing in it.
     let stopped = flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
@@ -226,6 +230,7 @@ fn make_3d(
     body_stock: Option<&dyn Remaining>,
     fixtures: Option<&(dyn solidcraft_cam_toolpath::fixtures::Fixtures + Sync)>,
     filled: Option<Filled<'_>>,
+    machine: Option<&Machine>,
     stop: Stop<'_>,
 ) -> Result<Option<(Toolpath, Vec<String>)>, String> {
     let (strategy, work_plane) = match &op.kind {
@@ -256,6 +261,8 @@ fn make_3d(
     }
     // Warnings about what was asked for and done another way.
     let mut asked = Vec::new();
+    // Said in red where the machine's spindle could not be kept off anything.
+    let mut unchecked: Option<Finding> = None;
     // The same, with lengths written in the reader's units (`{}` in the text).
     let mut measured: Vec<(String, Vec<f64>)> = Vec::new();
     if !(tolerance.is_finite() && tolerance > 0.0) {
@@ -406,7 +413,35 @@ fn make_3d(
         Some(p) => p,
         None => part,
     };
-    let stack = tool_stack(tool, passes, surfaces)?;
+    let mut stack = tool_stack(tool, passes, surfaces)?;
+    if let Some(machine) = machine {
+        // The highest thing there, for whether the spindle comes down to it at all.
+        let tops = [
+            part.bounds().map(|b| b.max[2]),
+            StockPrism::of(&setup.stock, work_plane.as_ref()).map(|p| p.top),
+            stock.and_then(Remaining::top),
+            body_stock.and_then(Remaining::top),
+            fixtures.and_then(solidcraft_cam_toolpath::fixtures::Fixtures::top),
+        ];
+        let highest = tops.into_iter().flatten().filter(|t| t.is_finite()).fold(passes.top, f64::max);
+        match spindle_rings(machine, tool, highest - (passes.bottom - stack.below_tip())) {
+            Spindle::Clear => {}
+            Spindle::Rings(rings, guess) => {
+                let clear: Vec<f64> = surfaces.iter().map(|g| offset_of(g).holder).collect();
+                stack = stack.under_spindle(&rings, &clear);
+                if guess {
+                    asked.push(format!(
+                        "The size of the {}'s spindle is a guess, not measured, and it is taken as round, as wide as its corners",
+                        machine.name
+                    ));
+                }
+            }
+            Spindle::NoShape(why) => asked.push(why),
+            Spindle::Unknown(why) => {
+                unchecked = Some(Finding { at: [0.0, 0.0, passes.bottom], kind: FindingKind::LeftUncut { why, lengths: Vec::new() } })
+            }
+        }
+    }
     // Whose outline bounds the tool: the picked faces', else the whole part's.
     let outlined: &dyn Surface = match picked.as_ref() {
         Some(p) if outlined_is_picked(Some(p)) => p,
@@ -493,7 +528,7 @@ fn make_3d(
     clock.lap("link height (over stock and fixtures)");
 
     let (moves, mut findings) = match strategy {
-        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, .. } => {
+        Strategy::Adaptive3d { optimal_load, fine_stepdown, flats, rest, .. } => {
             let cutter = Cutter::of(tool).map_err(|e| e.to_string())?;
             // A level just above each flat face, its stock to leave on top (George, 2026-12-10).
             // Picked faces and those of a surface group too, each with its own group's stock.
@@ -564,6 +599,10 @@ fn make_3d(
                 (None, Some(p)) => Some(rough3d::Outside { stock: p, standing: body_stock, fixtures, past_boundary }),
                 (None, None) => None,
             };
+            // Rest on with nothing cut before reads box stock too: round a blank close to the part
+            // the passes went all the way round it where only its corners held stock (George,
+            // 2026-12-24).
+            let left = stock.or(prism.as_ref().filter(|_| *rest).map(|p| p as &dyn Remaining));
             let got = rough3d::rough_outside(
                 &Solidcore,
                 part,
@@ -572,7 +611,7 @@ fn make_3d(
                 &regions,
                 &s,
                 &feeds,
-                stock,
+                left,
                 stop,
                 Some(&levels_at_once),
                 Some(&pieces_at_once),
@@ -807,6 +846,7 @@ fn make_3d(
         findings.insert(0, Finding { at, kind: nothing_cut(asked_top, asked_bottom, picked_heights, passes, whole, flat, corner) });
     }
     let at = moves.first().map_or([0.0; 3], |m| m.to);
+    findings.extend(unchecked);
     findings.extend(asked.into_iter().map(|text| Finding { at, kind: FindingKind::note(text, &[]) }));
     findings.extend(measured.into_iter().map(|(text, lengths)| Finding { at, kind: FindingKind::note(text, &lengths) }));
     let toolpath = Toolpath {
@@ -1100,19 +1140,83 @@ fn facets_of(
     Ok((Facets::new(triangles, bound).map_err(|e| e.to_string())?, bare, capped))
 }
 
+/// The machine a setup runs on, if one is picked.
+pub(crate) fn machine_of<'a>(mfg: &'a Manufacture, setup: &Setup) -> Option<&'a Machine> {
+    let id = setup.machine.as_deref()?;
+    mfg.machines.iter().find(|m| m.id == id)
+}
+
+/// Whether an operation is made here, and so keeps the machine's spindle off what is there.
+pub(crate) fn minds_spindle(op: &Operation) -> bool {
+    let (OperationKind::ThreeAxis(strategy) | OperationKind::Positional { strategy, .. }) = &op.kind else { return false };
+    matches!(
+        strategy,
+        Strategy::Adaptive3d { .. }
+            | Strategy::Parallel3d { .. }
+            | Strategy::SteepShallow3d { .. }
+            | Strategy::Contour3d { .. }
+            | Strategy::Flow3d { .. }
+            | Strategy::Blend3d { .. }
+    )
+}
+
+/// What a toolpath knows of the machine's spindle over its tool.
+enum Spindle {
+    /// It stays over everything there.
+    Clear,
+    /// The heights over the tip and the radii of what comes down to something, and whether its size
+    /// is a stand-in nobody measured.
+    Rings(Vec<(f64, f64)>, bool),
+    /// The machine has no spindle shape at all (the Mazak): said, and nothing to mend in the job.
+    NoShape(String),
+    /// Why it could not be kept off, in the person's words.
+    Unknown(String),
+}
+
+/// The `machine`'s spindle over `tool` where it goes `deep` below the highest thing there: only
+/// what comes down that far is looked at (George, 2026-12-24, on the holder: "it should only check
+/// ... if the tool goes below the stick out of the holder from the stock top").
+fn spindle_rings(machine: &Machine, tool: &Tool, deep: f64) -> Spindle {
+    let deep = deep + solidcraft_cam_toolpath::rough3d::HOLDER_CLEARANCE;
+    let holder: f64 = tool.holder.iter().flat_map(|h| &h.segments).map(|seg| seg.height).sum();
+    let face = tool.body_length + holder;
+    if face.is_finite() && face >= deep {
+        return Spindle::Clear;
+    }
+    if no_holder(tool) || !face.is_finite() {
+        return Spindle::Unknown(
+            "The spindle was not checked: the tool has no holder to say how far up the spindle is. Add its holder, or watch for it in Simulate"
+                .into(),
+        );
+    }
+    match spindle_of(machine) {
+        // Round, out to the corners of what is square: which way the head stands is not asked.
+        Ok((shape, guess)) => {
+            let rings: Vec<_> = shape.around().iter().map(|r| (face + r.from, r.radius)).filter(|(lift, _)| *lift < deep).collect();
+            if rings.is_empty() { Spindle::Clear } else { Spindle::Rings(rings, guess) }
+        }
+        Err(why) => {
+            let why = format!("The spindle was not checked: {why}. Watch for it in Simulate");
+            if solidcraft_cam_kinematics::spindle_bodies(machine).is_empty() { Spindle::NoShape(why) } else { Spindle::Unknown(why) }
+        }
+    }
+}
+
+/// How far the tool keeps off a surface group's faces.
+fn offset_of(g: &SurfaceGroup) -> Offset {
+    match g.role {
+        SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
+            Offset { radial: radial_stock_to_leave, axial: axial_stock_to_leave, holder: 0.0 }
+        }
+        SurfaceRole::Avoid { clearance } => Offset { radial: clearance, axial: clearance, holder: clearance },
+        SurfaceRole::Ride { offset } => Offset { radial: offset, axial: offset, holder: offset },
+    }
+}
+
 /// The tool with the operation's stock to leave on the part, and each surface group's own.
 fn tool_stack(tool: &Tool, passes: &Passes, surfaces: &[SurfaceGroup]) -> Result<Stack, String> {
     let base = Offset { radial: passes.radial_stock_to_leave, axial: passes.axial_stock_to_leave, holder: 0.0 };
-    let groups: Vec<Offset> = surfaces
-        .iter()
-        .map(|g| match g.role {
-            SurfaceRole::Cut { radial_stock_to_leave, axial_stock_to_leave } => {
-                Offset { radial: radial_stock_to_leave, axial: axial_stock_to_leave, holder: 0.0 }
-            }
-            SurfaceRole::Avoid { clearance } => Offset { radial: clearance, axial: clearance, holder: clearance },
-            SurfaceRole::Ride { offset } => Offset { radial: offset, axial: offset, holder: offset },
-        })
-        .collect();
+    let groups: Vec<Offset> = surfaces.iter().map(offset_of).collect();
     Stack::grouped(tool, base, &groups).map_err(|e| e.to_string())
 }
 
@@ -1482,16 +1586,17 @@ impl<'a> StockLeft<'a> {
         let slow = |q: &Question| matches!(q, Question::Section(_));
         was.questions.iter().filter(|(q, _)| !slow(q)).chain(was.questions.iter().filter(|(q, _)| slow(q))).all(|(q, a)| {
             !stopped()
-                && *a == match q {
-                    Question::Top => digest(&self.read_top()),
-                    Question::Near([x, y, r]) => digest(&self.read_near(f64::from_bits(*x), f64::from_bits(*y), f64::from_bits(*r))),
-                    Question::Section([low, high, tol]) => {
-                        let section = self.read_section(f64::from_bits(*low), f64::from_bits(*high), f64::from_bits(*tol));
-                        let d = digest(&section);
-                        self.sections.lock().unwrap_or_else(|p| p.into_inner()).insert(*q, section);
-                        d
+                && *a
+                    == match q {
+                        Question::Top => digest(&self.read_top()),
+                        Question::Near([x, y, r]) => digest(&self.read_near(f64::from_bits(*x), f64::from_bits(*y), f64::from_bits(*r))),
+                        Question::Section([low, high, tol]) => {
+                            let section = self.read_section(f64::from_bits(*low), f64::from_bits(*high), f64::from_bits(*tol));
+                            let d = digest(&section);
+                            self.sections.lock().unwrap_or_else(|p| p.into_inner()).insert(*q, section);
+                            d
+                        }
                     }
-                }
         })
     }
 

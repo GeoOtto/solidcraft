@@ -7,6 +7,7 @@ use super::*;
 #[test]
 fn a_cycle_time_reads_like_the_machines_clock() {
     assert_eq!(clock(0.0), "0:00");
+    assert_eq!((cut_clock(0.3).as_str(), cut_clock(0.0).as_str(), cut_clock(4.4).as_str()), ("<0:01", "0:00", "0:04"));
     assert_eq!(clock(4.4), "0:04");
     assert_eq!(clock(754.0), "12:34");
     assert_eq!(clock(3_725.0), "1:02:05");
@@ -277,6 +278,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
             step: Arc::default(),
+            found: Arc::default(),
             writing: Arc::default(),
             work: Work::new("a test's".into()),
         }
@@ -301,6 +303,7 @@ fn a_finished_run_becomes_the_last_answer_and_a_lost_one_says_so() {
             stop: Arc::new(AtomicBool::new(false)),
             done: rx,
             step: Arc::default(),
+            found: Arc::default(),
             writing: Arc::default(),
             work: Work::new("a test's".into()),
         }),
@@ -317,7 +320,8 @@ fn waiting(command: &str) -> (Running, std::sync::mpsc::Sender<Result<Value, Str
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let work = Work::new("a test's".into());
-    (Running { setup: "s".into(), command: command.into(), stop, done: rx, step: Arc::default(), writing: Arc::default(), work }, tx)
+    let (step, found, writing) = (Arc::default(), Arc::default(), Arc::default());
+    (Running { setup: "s".into(), command: command.into(), stop, done: rx, step, found, writing, work }, tx)
 }
 
 #[test]
@@ -441,7 +445,7 @@ fn while_a_simulation_is_open_the_simulate_button_is_the_way_out_of_it() {
 }
 
 #[test]
-fn simulate_issues_become_playback_marks_red_for_the_part_and_fixtures() {
+fn simulate_issues_become_playback_marks_red_for_what_is_hit_for_sure() {
     let v = json!({"issues": [
         {"operation": "op1", "kind": "gouge", "message": "Face, move 3: the tool cuts into the part", "move_index": 2},
         {"operation": "op1", "kind": "rapid_into_stock", "message": "Face, move 5: a rapid", "move_index": 4},
@@ -451,14 +455,15 @@ fn simulate_issues_become_playback_marks_red_for_the_part_and_fixtures() {
     ]});
     let marks = marks_of(&v);
     let seen: Vec<(&str, Option<usize>, bool)> = marks.iter().map(|m| (m.operation.as_str(), m.move_index, m.red)).collect();
-    let all = [("op1", Some(2), true), ("op1", Some(4), false), ("op2", Some(0), true), ("op3", None, false), ("op2", None, true)];
+    let all = [("op1", Some(2), true), ("op1", Some(4), true), ("op2", Some(0), true), ("op3", None, false), ("op2", None, true)];
     assert_eq!(seen, all, "one with no move is kept too");
     assert_eq!(marks[0].text, "Face, move 3: the tool cuts into the part");
     assert_eq!(problems_of(&v), vec![("op1".to_string(), 2), ("op2".to_string(), 2), ("op3".to_string(), 1)]);
     // A folded line (the stock check's "may touch" lines, one per operation) marks every move.
-    let v = json!({"issues": [{"operation": "op1", "kind": "holder_hits_stock", "message": "S&S: may touch", "move_index": 9, "also_at": [12, 40]}]});
+    let v = json!({"issues": [{"operation": "op1", "kind": "holder_hits_stock", "may_touch": true, "message": "S&S: may touch", "move_index": 9, "also_at": [12, 40]}]});
     let seen: Vec<(Option<usize>, bool)> = marks_of(&v).iter().map(|m| (m.move_index, m.again)).collect();
     assert_eq!(seen, vec![(Some(9), false), (Some(12), true), (Some(40), true)]);
+    assert!(marks_of(&v).iter().all(|m| !m.red), "it only may");
     assert_eq!(problems_of(&v), vec![("op1".to_string(), 1)], "one line, one problem");
     // Hostile answers never panic.
     for v in [
@@ -513,6 +518,7 @@ fn the_background_check_starts_after_a_quiet_moment_once_per_design_and_toolpath
         left: LeftUnchecked::default(),
         every: false,
         finished: true,
+        so_far: false,
     });
     assert!(!should_start(&c, Some("s"), true, rev, 20.0), "this design and these toolpaths are checked");
     assert!(should_start(&c, Some("other"), true, rev, 20.0), "another setup is not");
@@ -592,6 +598,7 @@ fn each_operation_gets_the_background_checks_mark_for_its_toolpath_as_it_is_now(
         left: LeftUnchecked::default(),
         every: false,
         finished: true,
+        so_far: false,
     });
     assert_eq!(operation_check(&h.app, "op1"), OpCheck::Clear);
     assert_eq!(operation_check(&h.app, "op2"), OpCheck::Problems(2));
@@ -685,7 +692,7 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     let (run, _tx) = waiting("cam.simulate");
     h.app.manufacture_actions.check = Check { all_made: true, ..Check::default() };
     h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
-    check_stopped(&mut h.app);
+    check_stopped(&mut h.app, &ctx);
     let c = &h.app.manufacture_actions.check;
     assert!(c.running.is_none() && c.done.as_ref().is_some_and(|d| d.revision == at && d.outcome.tone == Tone::Warning));
     assert!(c.done.as_ref().is_some_and(|d| d.left.all.is_some()), "a stopped check leaves no operation green");
@@ -697,6 +704,53 @@ fn a_finished_background_check_counts_problems_under_its_operations_until_the_de
     tx.send(Ok(json!({"issues": []}))).unwrap();
     check_tick(&mut h.app, &ctx, Some("s"), true);
     assert!(h.app.manufacture_actions.check.done.is_none());
+}
+
+/// The holder's hits are said as soon as the stock check has them, ten minutes before the part check
+/// ends (George, 2026-12-24), and never as a check that is done.
+#[test]
+fn the_stocks_hits_show_while_the_part_is_still_being_checked() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let ctx = egui::Context::default();
+    let at = revision(&h.app);
+    let line = "F1, move 3: the holder rubs material on a feed move, 0.5000 in deep";
+    let hit = json!({"operation": "", "kind": "holder_hits_stock", "message": line, "move_index": 2});
+    let (run, _tx) = waiting("cam.simulate");
+    *run.found.lock().unwrap() = Some(json!({"issues": [hit], "alerts": [line], "unchecked_whole": true}));
+    h.app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert_eq!(found_counts(&h.app, "s").red, 1, "in the list while the check goes on");
+    let c = &h.app.manufacture_actions.check;
+    assert!(c.running.is_some() && c.done.as_ref().is_some_and(|d| d.so_far && !d.finished && d.marks.iter().all(|m| m.red)));
+    assert!(found_for_post(&h.app, "s").is_none() && checked_now(&h.app, "s").is_none(), "not a check that is done");
+    // Its row is red; a toolpath nothing was found in is still being checked, never clear.
+    let p = path();
+    let c = &mut h.app.manufacture_actions.check;
+    c.now = vec![("op1".into(), p.clone()), ("op2".into(), p)];
+    let kept = c.done.clone();
+    if let Some(d) = c.done.as_mut() {
+        (d.toolpaths, d.problems) = (c.now.clone(), vec![("op1".into(), 1)]);
+    }
+    assert_eq!((operation_check(&h.app, "op1"), operation_check(&h.app, "op2")), (OpCheck::Problems(1), OpCheck::Checking));
+    let c = &mut h.app.manufacture_actions.check;
+    (c.now, c.done) = (Vec::new(), kept.clone());
+    // Stopped now: what it found stays, and it says it was stopped.
+    check_stopped(&mut h.app, &ctx);
+    assert_eq!(found_counts(&h.app, "s").red, 1);
+    let c = &h.app.manufacture_actions.check;
+    assert!(c.done.as_ref().is_some_and(|d| !d.so_far && !d.finished && d.left.all.is_some() && is_current(d, "s", at, &c.now, false)));
+    // Let go without its answer (a toolpath was being made): it is due again.
+    let c = &mut h.app.manufacture_actions.check;
+    (c.done, c.all_made, c.seen) = (kept, true, Some(((at, fingerprint(&Vec::new())), 0.0)));
+    assert!(should_start(c, Some("s"), true, at, CHECK_AFTER));
+    // The whole answer takes its place.
+    let (run, tx) = waiting("cam.simulate");
+    c.running = Some(Started { run, revision: at, toolpaths: Vec::new(), every: false });
+    tx.send(Ok(json!({"issues": [], "checked": true, "unchecked_whole": false}))).unwrap();
+    check_tick(&mut h.app, &ctx, Some("s"), true);
+    assert!(h.app.manufacture_actions.check.done.as_ref().is_some_and(|d| d.finished && !d.so_far));
+    assert_eq!(found_counts(&h.app, "s").red, 0);
 }
 
 /// A check of an edited design says nothing of the one undo puts back: the toolpaths are looked at
@@ -889,7 +943,7 @@ fn a_post_takes_nothing_from_a_check_that_was_stopped_or_failed() {
     // Still running, stopped, failed, and lost without an answer.
     let _tx = start(&mut h);
     assert_eq!(found_for_post(&h.app, "s"), None);
-    check_stopped(&mut h.app);
+    check_stopped(&mut h.app, &ctx);
     assert!(h.app.manufacture_actions.check.done.is_some());
     assert_eq!(found_for_post(&h.app, "s"), None);
     let tx = start(&mut h);

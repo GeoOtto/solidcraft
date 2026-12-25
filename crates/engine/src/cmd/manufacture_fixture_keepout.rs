@@ -30,7 +30,7 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::Vec3;
 
 use super::manufacture_fixture_files::{Stamps, model_paths};
-use super::manufacture_fixture_solids::{design_to_wcs, fixture_solids, sha256_hex, stock_inside};
+use super::manufacture_fixture_solids::{design_to_wcs, sha256_hex, solids_to_keep_off, stock_inside};
 use super::manufacture_fixture_steps::{self, Corners};
 use super::manufacture_soft_jaws::{Held, pockets};
 
@@ -197,7 +197,7 @@ fn jaw_of(u: &FixtureUse, body: &str) -> Option<&'static str> {
 /// its frame's matrix). `design` are the design's fixture bodies (`Setup.fixture_bodies`), by
 /// name, in design coordinates. `folder` is the fixture library folder and `stock_box` the
 /// stock's box when it is a body or an earlier setup's result, as for
-/// [`fixture_solids`]. A library fixture or a body that can't be read or measured is unchecked
+/// [`super::manufacture_fixture_solids::fixture_solids`]. A library fixture or a body that can't be read or measured is unchecked
 /// with its reason; so is every fixture when the placement is refused.
 pub fn fixture_keepout(
     setup: &Setup,
@@ -249,16 +249,17 @@ fn keepout_of(
     cancel: &dyn Fn() -> bool,
 ) -> FixtureKeepout {
     let mut out = FixtureKeepout { modelled: !setup.workholding.is_empty() || !setup.fixture_bodies.is_empty(), ..FixtureKeepout::default() };
-    match fixture_solids(setup, folder, stock_box, cancel) {
+    match solids_to_keep_off(setup, folder, stock_box, cancel) {
         Ok(solids) => {
             out.unchecked.extend(solids.unchecked.iter().map(|u| (u.fixture.clone(), u.reason.clone())));
             out.doubted.extend(solids.findings.iter().filter_map(|f| match f {
                 SetupFinding::PlaceGuessed { fixture } => Some((fixture.clone(), PLACE_GUESSED.to_string())),
                 _ => None,
             }));
+            out.doubted.extend(solids.as_drawn.iter().map(|u| (u.fixture.clone(), u.reason.clone())));
             if let Some(bodies) = stock {
                 let inside = stock_inside(setup, &solids, bodies, cancel);
-                // Where a guess puts it says nothing about the stock.
+                // Where a guess or old numbers put it says nothing more about the stock.
                 let guessed: Vec<String> = out.doubted.iter().map(|(fixture, _)| fixture.clone()).collect();
                 let sure = inside.iter().filter(|(fixture, _)| !guessed.contains(fixture));
                 out.doubted.extend(sure.map(|(fixture, body)| (fixture.clone(), stock_in(body))));

@@ -162,6 +162,176 @@ fn an_operation_says_how_long_its_toolpath_took_to_generate() {
 }
 
 #[test]
+fn a_toolpaths_row_and_its_setup_say_how_long_it_cuts() {
+    // George, 2026-12-24: "Something I use a lot that I'm not seeing is the toolpath cut time".
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
+    let time = shown_toolpaths(&h.app.session)[0].cut_time;
+    let clock = crate::manufacture_actions::cut_clock(time.total());
+    assert!(time.total() > 0.5, "{time:?}");
+    let made = Made::of(&h.app);
+    let row = made.cut_time(&[op.as_str()]).expect("a made toolpath has a cut time");
+    assert_eq!(row.short, clock);
+    // No machine on this setup: the hover says rapids are not in it and what to do about it.
+    assert_eq!(row.words, format!("{}\n{}", tr!("ui.cam.cut_time_hint_no_machine", time = &clock), tr!("ui.cam.cut_time_longer")));
+    // A setup with one not made yet says its total is not the whole of it.
+    let total = made.cut_time(&[op.as_str(), "not-made"]).unwrap();
+    assert_eq!(total.short, format!("{clock}+"));
+    assert!(total.words.ends_with(&*tr!("ui.cam.cut_time_missing", count = "1")), "{}", total.words);
+    assert!(made.cut_time(&["not-made"]).is_none());
+    // On screen with nothing picked or hovered: on the row and on its setup.
+    crate::manufacture_window::open(&mut h.app);
+    h.frames(3);
+    let mut shown = 0;
+    for s in &h.shapes {
+        crate::test_support::each_shape(&s.shape, &mut |s| shown += usize::from(matches!(s, egui::Shape::Text(t) if t.galley.text() == clock)));
+    }
+    assert_eq!(shown, 2, "{clock} on both rows");
+    // A changed toolpath's old time is gone until it is made again.
+    h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
+    assert!(Made::of(&h.app).cut_time(&[op.as_str()]).is_none());
+}
+
+/// The Manufacture panel and an open form in an inch job at a narrow panel's width, painted: the
+/// form's cut time is there before Save, from its own toolpath. Kept as pictures on request.
+#[test]
+fn the_panel_and_the_open_form_show_the_cut_time_in_a_narrow_panel() {
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    h.app.run("document.units", json!({"units": "in"})).unwrap();
+    h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    let passes = json!({"top": 21.0, "bottom": 20.0, "stepdown": 1.0, "stepover": 5.0, "radial_stock_to_leave": 0.0,
+        "axial_stock_to_leave": 0.0, "clearance_height": 35.0, "retract_height": 25.0, "ramp_angle": null, "lead_radius": 0.0});
+    let more = json!({"setup": setup, "tool": "T1", "kind": {"kind": "three_axis", "strategy": "face", "passes": passes},
+        "spindle_rpm": 8000.0, "cutting_feed": 1000.0, "plunge_feed": 300.0});
+    h.app.run("cam.operation.create", more).unwrap();
+    crate::manufacture_window::open(&mut h.app);
+    // Only the one made is wanted here: with live updates on the other would be made too.
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.live_on = false;
+        w.pick = Some(crate::manufacture_window::Pick::Operation(op.clone()));
+    }
+    h.frames(3);
+    let clock = crate::manufacture_actions::cut_clock(shown_toolpaths(&h.app.session)[0].cut_time.total());
+    let paint = |h: &mut Harness, name: &str, width: f32| {
+        let ctx = crate::fonts::test_context();
+        set_selected(&ctx, std::slice::from_ref(&op));
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 900.0));
+        let (mut textures, mut words) = (Default::default(), Vec::new());
+        for last in [false, false, false, true] {
+            let mut frame = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                ui.painter().rect_filled(screen, 0.0, Tokens::get().panel);
+                if h.app.manufacture.as_ref().is_some_and(|w| w.form.is_some()) {
+                    crate::manufacture_window::form_content(&mut h.app, ui);
+                } else {
+                    crate::manufacture_window::panel_content(&mut h.app, ui);
+                }
+            });
+            crate::ui_kit::test_textures_update(&mut textures, &frame.textures_delta);
+            frame.textures_delta.clear();
+            if !last {
+                continue;
+            }
+            for s in &frame.shapes {
+                crate::test_support::each_shape(&s.shape, &mut |s| {
+                    if let egui::Shape::Text(t) = s {
+                        words.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                    }
+                });
+            }
+            if let Some(dir) = std::env::var_os("SOLIDCRAFT_CUT_TIME_EVIDENCE") {
+                let path = std::path::Path::new(&dir).join(format!("{name}-{width}.png"));
+                crate::ui_kit::test_raster(&ctx, frame.shapes, frame.pixels_per_point, screen, &textures).save(path).unwrap();
+            }
+        }
+        words
+    };
+    for width in [300.0, 420.0] {
+        let words = paint(&mut h, "panel", width);
+        assert!(words.iter().any(|(t, at)| t.starts_with(&clock) && at.right() <= width), "{clock} at {width}: {words:?}");
+    }
+    // The form open on it with its feed changed: its own toolpath's time, before Save.
+    let program = h.app.run("cam.program", json!({})).unwrap()["program"].clone();
+    let mut form = crate::manufacture_operation_form::OperationForm::edit(&h.app.session.doc, &program, &op).unwrap();
+    form.cutting_feed = "10".into();
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.live_on = true;
+        w.form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    }
+    let made = |h: &Harness| h.app.manufacture.as_ref().and_then(|w| w.live.shown().filter(|(_, now)| *now).map(|(t, _)| t.cut_time.total()));
+    let from = std::time::Instant::now();
+    while made(&h).is_none() && from.elapsed().as_secs() < 60 {
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let slower = crate::manufacture_actions::cut_clock(made(&h).expect("the open form's toolpath is made"));
+    assert_ne!(slower, clock, "a slower feed takes longer");
+    for width in [300.0, 420.0] {
+        let words = paint(&mut h, "form", width);
+        let at = words.iter().find(|(t, _)| *t == slower).unwrap_or_else(|| panic!("{slower} at {width}: {words:?}")).1;
+        assert!(at.right() <= width && at.left() > 0.0, "{at:?}");
+    }
+}
+
+#[test]
+fn the_colour_key_puts_each_name_right_beside_its_line() {
+    // George, 2026-12-24: "Can you make this a little clearer?" Each line stood above its word.
+    let mut h = Harness::new();
+    let op = generated(&mut h);
+    set_selected(&h.ctx, std::slice::from_ref(&op));
+    let roles = roles_in(&drawn_toolpaths(&h.app, &h.ctx));
+    assert!(roles.len() >= 2, "{roles:?}");
+    for width in [150.0, 260.0, 600.0] {
+        let ctx = h.ctx.clone();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 600.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.set_max_width(width);
+            colour_key(&h.app, ui);
+        });
+        out.textures_delta.clear();
+        let (mut words, mut lines) = (Vec::new(), Vec::new());
+        for s in &out.shapes {
+            crate::test_support::each_shape(&s.shape, &mut |s| match s {
+                egui::Shape::Text(t) => words.push(t.visual_bounding_rect()),
+                egui::Shape::LineSegment { points, .. } => lines.push(*points),
+                _ => {}
+            });
+        }
+        assert_eq!(words.len(), roles.len(), "one name a kind of move drawn, at {width}");
+        for word in &words {
+            let beside = lines.iter().any(|[a, b]| word.y_range().contains(a.y) && b.x < word.left() && word.left() - b.x < 16.0);
+            assert!(beside, "a line right beside {word:?} at {width}: {lines:?}");
+        }
+    }
+    // Only the tail played (Verify Vera, 2026-12-24): the key stays, for the tail's colours.
+    let setup = h.app.session.doc.manufacture.setups[0].id.clone();
+    crate::manufacture_playback_view::start(&h.ctx, &setup, None);
+    crate::manufacture_window::open(&mut h.app);
+    crate::manufacture_window::tests::wait_for(&mut h, "playing", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+    set_selected(&h.ctx, std::slice::from_ref(&op));
+    let mut names = |lines: u8| {
+        h.app.preferences.cam_play_lines = lines;
+        let ctx = h.ctx.clone();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| colour_key(&h.app, ui));
+        out.textures_delta.clear();
+        let mut n = 0;
+        for s in &out.shapes {
+            crate::test_support::each_shape(&s.shape, &mut |s| n += usize::from(matches!(s, egui::Shape::Text(_))));
+        }
+        n
+    };
+    assert_eq!([names(0), names(1), names(2)], [roles.len(), roles.len(), 0], "All, Tail, None");
+    h.app.preferences.cam_play_lines = 0;
+    crate::manufacture_playback_view::exit(&h.ctx);
+    // An out-of-date toolpath is still drawn, faded: its colours stay in the key.
+    h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
+    assert!(drawn_toolpaths(&h.app, &h.ctx).is_empty() && !out_of_date_drawn(&h.app, &h.ctx).is_empty());
+}
+
+#[test]
 fn the_eyes_in_the_manufacture_tree_show_and_hide_each_operation_and_a_whole_setup() {
     let mut h = Harness::new();
     let op = generated(&mut h);
@@ -296,6 +466,7 @@ fn feeds_run_from_the_slow_end_of_the_scale_to_the_fast_end() {
         axis: None,
         findings: std::sync::Arc::new(Vec::new()),
         generate_time_s: 0.0,
+        cut_time: Default::default(),
     };
     // Rapids and unreadable feeds stay out of the range.
     let range = feed_range([&tp]).unwrap();

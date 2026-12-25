@@ -63,8 +63,9 @@ pub struct Joining {
 }
 
 /// The rows of one vise: where it is placed on the part, and the button that joins it. True when
-/// it is to be placed by itself again.
-pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Option<Joining>) -> bool {
+/// it is to be placed by itself again. With `drawn` false the vise is not on the screen to click a
+/// point of, so joining is not offered.
+pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Option<Joining>, drawn: bool) -> bool {
     let placed = match u.joined.as_ref().map(|j| &j.to) {
         None => tr!("ui.cam.fix_place_auto").to_string(),
         Some(ZeroPick::Part { body, .. }) => tr!("ui.cam.fix_place_joined", name = body.as_str()).to_string(),
@@ -72,6 +73,9 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Opti
     };
     if u.holds() {
         ui_kit::with_row_label_tooltip(ui, tr!("ui.cam.fix_place_tip"), |ui| ui_kit::value_row(ui, tr!("ui.cam.fix_place"), &placed));
+    }
+    if !drawn && joining.as_ref().is_some_and(|j| j.id == u.use_id()) {
+        *joining = None;
     }
     if let Some(j) = joining.as_ref().filter(|j| j.id == u.use_id()) {
         let now = if j.point.is_none() { tr!("ui.cam.fix_join_jaw") } else { tr!("ui.cam.fix_join_part") };
@@ -109,7 +113,7 @@ pub(crate) fn show_rows(ui: &mut egui::Ui, u: &mut UseFields, joining: &mut Opti
         }
         back = ui_kit::icon_label_button(ui, tr!("ui.cam.fix_join_back"), "undo", true, false).clicked();
     }
-    if ui_kit::icon_label_button(ui, label, "joint", true, false).on_hover_text(tr!("ui.cam.fix_join_tip")).clicked() {
+    if drawn && ui_kit::icon_label_button(ui, label, "joint", true, false).on_hover_text(tr!("ui.cam.fix_join_tip")).clicked() {
         *joining = Some(Joining { id: u.use_id().to_string(), point: None, wrong: None });
     }
     back

@@ -16,6 +16,7 @@ pub mod mazak;
 pub mod table_table;
 pub mod umc;
 
+pub use bodies::spindle_bodies;
 pub use frame::{Mat3, Pose, Vec3};
 pub use haas_vertical::{haas_shop_post_defaults, haas_verticals, super_mini_mill_2, timing, tool_setter, vf_2ss, vf_9, vm_3_2013, vm_3_2017, vm_6};
 pub use mazak::mazak_vc_ez_16x;

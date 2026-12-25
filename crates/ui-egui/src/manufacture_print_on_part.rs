@@ -36,6 +36,8 @@ struct Laying {
 }
 
 thread_local! {
+    /// "Along the tool" is on: how the view is looked at, so not saved in the design.
+    static ALONG_TOOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ASK: RefCell<Option<Ask>> = const { RefCell::new(None) };
     /// A print picked to lay, waiting for the file dialog to close: its plane and PDF.
     static PICKED: RefCell<Option<(String, u64, String)>> = const { RefCell::new(None) };
@@ -122,6 +124,27 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
             ask(Ask::Edit { params: json!({"plane": plane, "remove": true}) });
         }
     });
+    let print = record(app, plane);
+    ui.horizontal_wrapped(|ui| {
+        // Laid by an earlier build, the views only show whole.
+        if print.is_some_and(|r| r.laid.iter().any(|v| v.texts.is_some())) {
+            let on = print.is_some_and(|r| r.print_lines);
+            let chip = ui_kit::choice_chip(ui, "print_on_part:lines", tr!("ui.print_on_part.lines"), on);
+            if tip(chip, tr!("ui.print_on_part.lines_tip")).clicked() {
+                ask(Ask::Edit { params: json!({"plane": plane, "print_lines": !on}) });
+            }
+        }
+        // Only for a design being programmed; with several setups, one is picked first.
+        if !app.session.doc.manufacture.setups.is_empty() {
+            let known = crate::manufacture_print_dims::tool_axis(app).is_some();
+            let chip = ui_kit::choice_chip(ui, "print_on_part:along_tool", tr!("ui.print_on_part.along_tool"), along_tool());
+            let hint = if known { tr!("ui.print_on_part.along_tool_tip") } else { tr!("ui.print_on_part.along_tool_pick") };
+            if tip(chip, hint).clicked() {
+                ALONG_TOOL.with(|a| a.set(!a.get()));
+                ui.ctx().request_repaint();
+            }
+        }
+    });
     // Out to the biggest view's width: far enough to see round the part.
     let most = views.iter().map(|(_, _, c)| c.width).fold(1.0, f64::max);
     let now = views.iter().find_map(|(_, _, c)| solidcraft_engine::cmd::print_view_stands_off(&c.plane)).unwrap_or(0.0);
@@ -145,6 +168,11 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
         ask(Ask::Edit { params: json!({"plane": plane, "stand_off_mm": mm}) });
     }
     tip(slider, tr!("ui.print_on_part.slide_tip"));
+}
+
+/// Whether only the dimensions in line with the tool show ("Along the tool").
+pub(crate) fn along_tool() -> bool {
+    ALONG_TOOL.with(std::cell::Cell::get)
 }
 
 /// The canvas's corners while the slider that moves it is dragged.

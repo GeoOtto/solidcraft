@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use solidcraft_cam_sim::process::{self, OperationRun, ProcessOptions, SetupRun, snapshot_growth};
-use solidcraft_cam_sim::{ClosedMesh, Obstacle};
+use solidcraft_cam_sim::{Against, ClosedMesh, Obstacle};
 use solidcraft_doc::manufacture::model::{Setup, Stock, Tool, Toolpath};
 use solidcraft_doc::{Document, FeatureKind, MeshConvertMethod, MeshData};
 
@@ -45,7 +45,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "In-Process Stock 
     .contract(&CONTRACT)
     .output(output_schema_for::<StockToBody>)
     .params(
-        "setup: id; operation?: id (the stock after it; else after the whole setup); cell?: mm (0.05, at least 0.01); name? → body, feature, cell, grown_by, fit, oversize (the most it stands outside the real stock, mm), triangles, faces, volume (mm³), stored (native | step). The material left as a solid body in a component of its own named like it, in design coordinates, never smaller than the real stock. A snapshot: it does not follow later edits. One undo step",
+        "setup: id; operation?: id (the stock after it; else after the whole setup); cell?: mm (0.05, at least 0.01); name? → body, feature, cell, grown_by, fit, oversize (the most it stands outside the real stock, as measured, mm), triangles, faces, volume (mm³), stored (native | step). The material left as a solid body in a component of its own named like it, in design coordinates, never smaller than the real stock. A snapshot: it does not follow later edits. One undo step",
     )];
 
 /// What a run up to the asked stock needs: each setup's toolpaths with their tools.
@@ -172,35 +172,42 @@ fn mesh_box(m: &ClosedMesh) -> ([f64; 3], [f64; 3]) {
     (lo, hi)
 }
 
-/// How far `mesh.convert` (reconstruct, at a tolerance of `cell` or finer: [`fit_tolerances`])
+/// How far `mesh.convert` (reconstruct, at `tolerance` or finer: [`fit_tolerances`])
 /// may put a fitted face from the mesh it fits, for a mesh `diagonal` mm across: its doubt band,
 /// the larger of twice the tolerance and a thousandth of the diagonal (feature-mesh-fit `deviation::doubt_rel`). A face
 /// further off is left as the mesh's own facets.
-fn fit_bound(cell: f64, diagonal: f64) -> f64 {
-    (2.0 * cell).max(1e-3 * diagonal)
+fn fit_bound(tolerance: f64, diagonal: f64) -> f64 {
+    (2.0 * tolerance).max(1e-3 * diagonal)
 }
 
-/// The most the body stands outside the real stock: its growth, the fit, how far a point can be
-/// from its column's centre line, and what [`DexelStock::joined_where_it_touches`] adds (heights
-/// rounded out a quarter of a cell, and a cell filled where the stock only touched itself).
-///
-/// [`DexelStock::joined_where_it_touches`]: solidcraft_cam_sim::DexelStock::joined_where_it_touches
-fn oversize(cell: f64, grow: f64, fit: f64) -> f64 {
-    grow + fit + std::f64::consts::SQRT_2 * cell / 2.0 + 1.25 * cell
+/// The tolerances whose [`fit_bound`] the stock is grown for, in cells, tried in turn: the one the
+/// mesh is really fitted at first, then the whole cell, should a face come out further off than
+/// that ([`compared`]).
+const ROOMS: [f64; 2] = [FIRST_FIT, 1.0];
+
+/// The first tolerance the mesh is fitted at, in cells ([`fit_tolerances`]).
+const FIRST_FIT: f64 = 0.25;
+
+/// The most the body stands outside the real stock, from what was measured on columns `cell`
+/// apart: what lies between two columns, and between two heights along one, can be that much
+/// further off.
+fn oversize(measured: f64, cell: f64) -> f64 {
+    measured + (std::f64::consts::SQRT_2 + 1.0) * cell / 2.0
 }
 
 /// The stock as the closed mesh to convert, the growth it was made with and the fit bound it
 /// allows for. The growth depends on the mesh's size (through the fit bound), so it is sized
 /// from the stock before any cut (which holds every later stock), then checked on the mesh.
-fn stock_mesh(p: &Planned, cell: f64, cancel: &dyn Fn() -> bool) -> Result<(ClosedMesh, f64, f64)> {
+/// `room` is the tolerance the fit's bound is for ([`ROOMS`]), mm.
+fn stock_mesh(p: &Planned, cell: f64, room: f64, cancel: &dyn Fn() -> bool) -> Result<(ClosedMesh, f64, f64)> {
     let start = simulate(p, cell, 0.0, false, cancel)?;
     let (lo, hi) = start.bounds().ok_or_else(|| bad(CMD, "the stock has no material"))?;
     let d0 = diagonal([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
     // Growing by g moves each face of the box out by g, so the diagonal grows by at most 2·√3·g.
     // Joining rounds the heights out by at most a quarter of a cell more.
-    let mut fit = fit_bound(cell, d0);
+    let mut fit = fit_bound(room, d0);
     for _ in 0..3 {
-        fit = fit_bound(cell, d0 + 2.0 * 3f64.sqrt() * (snapshot_growth(cell, fit) + cell / 4.0));
+        fit = fit_bound(room, d0 + 2.0 * 3f64.sqrt() * (snapshot_growth(cell, fit) + cell / 4.0));
     }
     let grow = snapshot_growth(cell, fit);
     let stock = simulate(p, cell, grow, true, cancel)?;
@@ -208,7 +215,7 @@ fn stock_mesh(p: &Planned, cell: f64, cancel: &dyn Fn() -> bool) -> Result<(Clos
     let mesh = stock.body_mesh(MAX_TRIANGLES).map_err(|e| bad(CMD, e.to_string()))?;
     let (lo, hi) = mesh_box(&mesh);
     let d = diagonal(lo, hi);
-    if fit_bound(cell, d) > fit {
+    if fit_bound(room, d) > fit {
         return Err(bad(CMD, format!("the stock's mesh is {d:.3} mm across, more than the {d0:.3} mm its growth was sized for")));
     }
     Ok((mesh, grow, fit))
@@ -219,7 +226,7 @@ fn stock_mesh(p: &Planned, cell: f64, cancel: &dyn Fn() -> bool) -> Result<(Clos
 /// cell wide (or less, where the cut depths differ a little), and the solid is built through a
 /// STEP round trip that merges edges shorter than the fit tolerance: fitted at the cell itself, a
 /// pocket's stepped walls came back open ("an edge is used by one face only"). A finer fit puts
-/// the faces nearer the mesh, so [`fit_bound`] at the cell still holds.
+/// the faces nearer the mesh, so [`fit_bound`] at the first one still holds.
 fn fit_tolerances(mesh: &ClosedMesh, cell: f64) -> Vec<f64> {
     let shortest = mesh
         .triangles
@@ -231,7 +238,7 @@ fn fit_tolerances(mesh: &ClosedMesh, cell: f64) -> Vec<f64> {
         })
         .filter(|l| *l > 0.0)
         .fold(f64::INFINITY, f64::min);
-    let first = cell / 4.0;
+    let first = FIRST_FIT * cell;
     let mut out = vec![first];
     if shortest.is_finite() && shortest / 4.0 < first {
         out.push((shortest / 4.0).max(MIN_FIT_TOLERANCE));
@@ -245,7 +252,7 @@ const MIN_FIT_TOLERANCE: f64 = 1e-4;
 /// The closed mesh as a solid, converted by `mesh.convert` (reconstruct) in a scratch design of
 /// its own, frozen into the payload of a base feature. Each of [`fit_tolerances`] is tried until
 /// one builds; the last one's refusal is the answer when none does.
-fn convert(mesh: &ClosedMesh, cell: f64) -> Result<(Frozen, usize, f64)> {
+fn convert(mesh: &ClosedMesh, cell: f64) -> Result<Converted> {
     let mut last = None;
     for tolerance in fit_tolerances(mesh, cell) {
         match convert_at(mesh, tolerance) {
@@ -256,7 +263,94 @@ fn convert(mesh: &ClosedMesh, cell: f64) -> Result<(Frozen, usize, f64)> {
     Err(last.unwrap_or_else(|| bad(CMD, "the stock's mesh could not be made a solid")))
 }
 
-fn convert_at(mesh: &ClosedMesh, tolerance: f64) -> Result<(Frozen, usize, f64)> {
+/// A stock's mesh as a solid.
+struct Converted {
+    frozen: Frozen,
+    body: solidcraft_kernel::Body,
+    faces: usize,
+    volume: f64,
+    /// What it was fitted at, mm.
+    tolerance: f64,
+}
+
+/// How `body` compares with `real`, the stock as it is (not grown), or `None` once `cancel` has
+/// answered: read on facets no more than [`MEASURE_CHORD`] off its faces, else on its faces.
+fn compared(body: &solidcraft_kernel::Body, real: &process::InProcessStock, cancel: &dyn Fn() -> bool) -> Result<Option<Against>> {
+    let unread = |e: String| bad(CMD, format!("the stock's body could not be measured against the stock: {e}"));
+    let exact = solidcraft_cam_part::PartSolid::for_stock(vec![body.clone()]).map_err(|e| unread(e.to_string()))?.with_exact_within(f64::MAX);
+    let solid: Box<dyn Obstacle + Send + Sync> = match solidcraft_cam_part::FacetSolid::for_stock(exact, MEASURE_CHORD) {
+        Ok(facets) => Box::new(facets),
+        Err((exact, _)) => exact,
+    };
+    real.against(solid.as_ref(), cancel).map_err(|e| unread(e.to_string()))
+}
+
+/// How far the facets a finished body is measured on may stand off its faces, mm. Its faces are
+/// the stock's flats, which the facets are on.
+const MEASURE_CHORD: f64 = 1e-3;
+
+/// The longest piece of a column of the real stock that may be outside the body, mm: the kernel's
+/// own tolerance.
+const SHORT: f64 = 1e-6;
+
+/// The stock as it is, not grown, to measure the finished body by: with half the cell, or the cell
+/// itself where that is too much work.
+fn real_stock(p: &Planned, cell: f64, cancel: &dyn Fn() -> bool) -> Result<process::InProcessStock> {
+    let fine = simulate(p, cell / 2.0, 0.0, true, cancel);
+    if cancel() { fine } else { fine.or_else(|_| simulate(p, cell, 0.0, true, cancel)) }
+}
+
+/// The finished body, and how it was made.
+struct Fitted {
+    frozen: Frozen,
+    faces: usize,
+    volume: f64,
+    triangles: usize,
+    grow: f64,
+    fit: f64,
+    /// The most it was measured to stand off the real stock, mm.
+    off: f64,
+}
+
+/// The first of [`ROOMS`] whose mesh (`make`, given the room in mm) becomes a solid that holds all
+/// of `real`. A room that can't be made, converted or measured passes to the next; when none
+/// works the last one's reason is the answer. A stop ends it at once.
+fn fitted(
+    cell: f64,
+    real: &process::InProcessStock,
+    make: &dyn Fn(f64) -> Result<(ClosedMesh, f64, f64)>,
+    cancel: &dyn Fn() -> bool,
+    lap: &mut dyn FnMut(&str),
+) -> Result<Fitted> {
+    let mut why = None;
+    for room in ROOMS.map(|r| r * cell) {
+        let mut in_room = || {
+            let (mesh, grow, fit) = make(room)?;
+            let done = convert(&mesh, cell)?;
+            lap("stock grown and made a solid");
+            let seen = compared(&done.body, real, cancel)?.ok_or_else(|| bad(CMD, "cancelled"))?;
+            lap("solid measured against the stock");
+            // The bound the growth allowed for must be the one of the fit really used.
+            if !(seen.short <= SHORT && done.tolerance <= room) {
+                log::warn!("{CMD}: grown by {grow:.3} mm, the solid leaves out {:.4} mm of the stock", seen.short);
+                return Err(bad(CMD, "the solid came out smaller than the stock in places, so none was made: try another cell"));
+            }
+            let Converted { frozen, faces, volume, .. } = done;
+            Ok(Fitted { frozen, faces, volume, triangles: mesh.triangles.len(), grow, fit, off: seen.off })
+        };
+        match in_room() {
+            Ok(f) => return Ok(f),
+            Err(e) if cancel() => return Err(e),
+            Err(e) => {
+                log::warn!("{CMD}: with {room:.3} mm of room: {e}");
+                why = Some(e);
+            }
+        }
+    }
+    Err(why.unwrap_or_else(|| bad(CMD, "the stock's mesh could not be made a solid")))
+}
+
+fn convert_at(mesh: &ClosedMesh, tolerance: f64) -> Result<Converted> {
     const NAME: &str = "Stock";
     let mut doc = Document::default();
     let data = MeshData {
@@ -288,7 +382,7 @@ fn convert_at(mesh: &ClosedMesh, tolerance: f64) -> Result<(Frozen, usize, f64)>
     }
     let faces = body.body.face_count();
     let volume = solidcraft_kernel::measure(&body.body)?.volume;
-    Ok((freeze(&scratch, body)?, faces, volume))
+    Ok(Converted { frozen: freeze(&scratch, body)?, body: body.body.clone(), faces, volume, tolerance })
 }
 
 fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
@@ -301,9 +395,16 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "the history marker is rolled back: move it to the end first"));
     }
     let planned = plan(s, &r.setup, r.operation.as_deref())?;
-    let (mesh, grow, fit) = stock_mesh(&planned, cell, &|| false)?;
-    let triangles = mesh.triangles.len();
-    let (frozen, faces, volume) = convert(&mesh, cell)?;
+    let cancel = || false;
+    let mut clock = std::time::Instant::now();
+    let mut lap = |what: &str| {
+        log::info!("{CMD}: {what} in {:.2} s", clock.elapsed().as_secs_f64());
+        clock = std::time::Instant::now();
+    };
+    let real = real_stock(&planned, cell, &cancel)?;
+    lap("stock to measure by");
+    let make = |room: f64| stock_mesh(&planned, cell, room, &cancel);
+    let Fitted { frozen, faces, volume, triangles, grow, fit, off } = fitted(cell, &real, &make, &cancel, &mut lap)?;
     let state = s.model.state();
     let wanted = r.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| format!("In-process stock after {}", planned.label), str::to_owned);
     let mut doc = (*s.doc).clone();
@@ -343,7 +444,7 @@ fn to_body(s: &mut Session, p: &Value) -> Result<Value> {
         cell,
         grown_by: grow,
         fit,
-        oversize: oversize(cell, grow, fit) + planned.bodies.iter().map(|b| b.proud).fold(0.0, f64::max),
+        oversize: oversize(off, real.dexels.cell()) + planned.bodies.iter().map(|b| b.proud).fold(0.0, f64::max),
         triangles,
         faces,
         volume,

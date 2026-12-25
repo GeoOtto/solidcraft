@@ -9,6 +9,7 @@
 //! the [`Player`] and asking it for a stock are slow, so the window does both on a thread of
 //! its own; the pose and the tool's outline are cheap.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -16,10 +17,11 @@ pub use solidcraft_cam_sim::machine::{MachineAt, PlacedBody};
 use solidcraft_cam_sim::machine::{machine_at, nominal_offset, tool_lengths};
 use solidcraft_cam_sim::process::{ProcessOptions, wcs_frame};
 use solidcraft_cam_sim::{Piece, Playback, PlaybackOptions, PlayedPose, SimError, ToolPart};
-use solidcraft_doc::manufacture::model::{Machine, Vec3};
+use solidcraft_doc::manufacture::model::{Machine, Toolpath, Vec3};
 use solidcraft_math::Rigid3;
 
 use super::manufacture_stock_view::{DrawnTenon, STOPPED, ShownStock, Toolpaths, drawn, gather, shown};
+use super::manufacture_toolpath::{ShownRole, piece_role};
 use crate::Session;
 
 /// The most triangles a played stock is drawn with: fewer than a still stock's, because it is
@@ -69,6 +71,18 @@ pub struct ToolOutline {
     pub holder: Vec<[f64; 2]>,
 }
 
+/// Moves of one kind just behind the tool ([`Player::tail`]), in design coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TailPiece {
+    /// The kind they are drawn as, the same as the whole toolpath draws them.
+    pub role: ShownRole,
+    /// Drawn dashed.
+    pub rapid: bool,
+    /// mm/min; 0 for a rapid.
+    pub feed: f64,
+    pub points: Vec<Vec3>,
+}
+
 /// Getting a setup ready to play, on any thread.
 pub struct PlaybackJob {
     session: Session,
@@ -113,7 +127,7 @@ impl PlaybackJob {
     /// # Errors
     /// As [`PlaybackJob::build`].
     pub fn open(self, stop: &AtomicBool) -> Result<Player, String> {
-        let (playback, mut notes, tenon) = self.plan(None, stop)?;
+        let (playback, mut notes, tenon, roles) = self.plan(None, stop)?;
         let s = &self.session;
         let mfg = &s.doc.manufacture;
         let si = mfg.setups.iter().position(|x| x.id == self.setup).ok_or_else(|| format!("no setup {:?}", self.setup))?;
@@ -134,12 +148,12 @@ impl PlaybackJob {
             notes.extend(dropped.map(|why| format!("Where the work offset sits on the machine was not used: {why}")));
             played_machine(mfg, &placed, &ops, &mut notes)
         });
-        Ok(Player { current: RwLock::new(Arc::new(playback)), job: Mutex::new(self), ops, skipped, notes, tenon, machine })
+        Ok(Player { current: RwLock::new(Arc::new(playback)), job: Mutex::new(self), ops, skipped, notes, tenon, machine, roles })
     }
 
     /// The setup's playback on a grid of `cell` (`None`: cam-sim's own pick), not yet cut, with
-    /// the notes of reading the setup and its blank's tenon.
-    fn plan(&self, cell: Option<f64>, stop: &AtomicBool) -> Result<(Playback, Vec<String>, Option<DrawnTenon>), String> {
+    /// the notes of reading the setup, its blank's tenon and each played toolpath's moves' roles.
+    fn plan(&self, cell: Option<f64>, stop: &AtomicBool) -> Result<(Playback, Vec<String>, Option<DrawnTenon>, Roles), String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let s = &self.session;
         let st = s.world_state().map_err(|e| e.to_string())?;
@@ -154,13 +168,26 @@ impl PlaybackJob {
                 None => "nothing to play: no toolpath in this setup is generated".into(),
             });
         }
-        let options =
-            PlaybackOptions { process: ProcessOptions { cell, ..ProcessOptions::default() }, rapid_rate: RAPID_RATE, ..PlaybackOptions::default() };
+        // At the machine's own rapid rate the timeline reads what the toolpaths' rows say.
+        let rapid_rate = super::manufacture_toolpath::rapid_rate(mfg, &self.setup).unwrap_or(RAPID_RATE);
+        let spindles = super::manufacture_stock_check::spindles(mfg, &[si]);
+        let process = ProcessOptions { cell, spindles, ..ProcessOptions::default() };
+        let options = PlaybackOptions { process, rapid_rate, ..PlaybackOptions::default() };
         let Some(playback) = Playback::plan(&runs, &bodies, &options, &cancel).map_err(|e| e.to_string())? else {
             return Err(STOPPED.into());
         };
-        Ok((playback, notes, gathered.tenon()))
+        let roles = runs.last().map_or(&[][..], |r| &r.operations).iter().map(|o| (o.toolpath.operation.clone(), roles_of(o.toolpath))).collect();
+        Ok((playback, notes, gathered.tenon(), roles))
     }
+}
+
+/// What each move of each played toolpath is for, by the operation's id.
+type Roles = HashMap<String, Vec<ShownRole>>;
+
+/// What each move of `t` is for, as the drawn toolpath has it.
+fn roles_of(t: &Toolpath) -> Vec<ShownRole> {
+    let from = t.moves.first().into_iter().chain(&t.moves);
+    t.moves.iter().zip(from).map(|(m, before)| piece_role(m, false, before.to)).collect()
 }
 
 /// What it takes to draw the setup's machine moving: the machine, the setup's WCS in the design,
@@ -256,6 +283,7 @@ pub struct Player {
     /// The blank's dovetail tenon, shown on the drawn stock only.
     tenon: Option<DrawnTenon>,
     machine: Option<PlayedMachine>,
+    roles: Roles,
 }
 
 impl Player {
@@ -286,7 +314,7 @@ impl Player {
                     let (nx, ny) = end.dexels.dims();
                     let fits = used * (TRIANGLES_PER_COLUMN * (nx * ny) as f64 / MAX_PLAYED_TRIANGLES as f64).sqrt();
                     let cell = (used * 2.0).max(fits);
-                    let (coarser, _, _) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), stop)?;
+                    let (coarser, ..) = self.job.lock().unwrap_or_else(PoisonError::into_inner).plan(Some(cell), stop)?;
                     *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(coarser);
                 }
                 Err(e) => return Err(e.to_string()),
@@ -341,6 +369,29 @@ impl Player {
         self.playback().pose_at(t)
     }
 
+    /// The toolpath just behind the tool at `t`, oldest first, ending at the tip: `seconds` of the
+    /// clock, but at least `least` and at most `most` mm of travel, and only of the operation being
+    /// run. Cheap.
+    #[must_use]
+    pub fn tail(&self, t: f64, seconds: f64, least: f64, most: f64) -> Vec<TailPiece> {
+        let spans = self.playback().tail_at(t, seconds, least, most);
+        let roles = self.operation(t).and_then(|o| self.roles.get(&o.id));
+        let mut out: Vec<TailPiece> = Vec::new();
+        for s in &spans {
+            let role = match roles.and_then(|r| r.get(s.move_index)) {
+                // A cycle's moves to and from its R plane stay the cycle's.
+                Some(r) if !s.rapid || matches!(r, ShownRole::Cycle | ShownRole::Probe) => *r,
+                None if !s.rapid => ShownRole::Cut,
+                _ => ShownRole::Rapid,
+            };
+            match out.last_mut() {
+                Some(p) if (p.role, p.rapid, p.feed) == (role, s.rapid, s.feed) => p.points.push(s.to.into()),
+                _ => out.push(TailPiece { role, rapid: s.rapid, feed: s.feed, points: vec![s.from.into(), s.to.into()] }),
+            }
+        }
+        out
+    }
+
     /// The operation being run at `t`.
     #[must_use]
     pub fn operation(&self, t: f64) -> Option<&PlayerOp> {
@@ -358,6 +409,8 @@ impl Player {
                 ToolPart::Flutes => &mut out.flutes,
                 ToolPart::Shank => &mut out.shank,
                 ToolPart::Holder => &mut out.holder,
+                // No part of the tool: the machine around it is drawn by itself.
+                ToolPart::Spindle => continue,
             };
             let (h0, h1) = piece.h_range();
             let steps = if matches!(piece, Piece::Sphere { .. }) { BALL_STEPS } else { 1 };
@@ -394,11 +447,15 @@ impl Player {
     pub fn stock(&self, t: f64, stop: &AtomicBool) -> Result<ShownStock, String> {
         let cancel = || stop.load(Ordering::Relaxed);
         let playback = self.playback();
-        let Some(stock) = playback.stock_at(t, &cancel) else { return Err(STOPPED.into()) };
+        let Some(played) = playback.played_stock(t, &cancel) else { return Err(STOPPED.into()) };
+        let stock = played.stock;
         // Half cut, a stock can have more faces than at its end: it is given twice the room.
-        let picture = drawn(self.tenon, &stock).picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let drawn = drawn(self.tenon, &stock);
+        let picture = drawn.dexels.picture(MAX_PLAYED_TRIANGLES * 2).map_err(|e| e.to_string())?;
+        let struck = played.untouched.map(|u| picture.facing(&stock.dexels, &u)).unwrap_or_default();
+        let picture = picture.moved(&drawn.frame);
         let operation = self.operation(t).map_or(String::new(), |o| o.id.clone());
-        Ok(shown(&operation, picture, playback.cell(), Vec::new()))
+        Ok(ShownStock { struck: struck.into(), ..shown(&operation, picture, playback.cell(), Vec::new()) })
     }
 }
 

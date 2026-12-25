@@ -336,6 +336,7 @@ fn empty_def() -> FixtureDef {
         configs: Vec::new(),
         proshop: None,
         datums: Vec::new(),
+        nickname: None,
     }
 }
 

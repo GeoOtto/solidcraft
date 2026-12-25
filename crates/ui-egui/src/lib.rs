@@ -218,11 +218,13 @@ mod manage_dialogs_tests;
 pub mod manufacture_actions;
 mod manufacture_casting_form;
 mod manufacture_clear_heights;
+mod manufacture_contour_tabs;
 mod manufacture_cut_figure;
 mod manufacture_engrave_view;
 pub mod manufacture_feeds;
 mod manufacture_figure_words;
 mod manufacture_fixture_build;
+mod manufacture_fixture_hover;
 mod manufacture_fixture_jaw_edit;
 mod manufacture_fixture_library;
 mod manufacture_fixture_number;
@@ -5089,6 +5091,7 @@ impl SolveApp {
             v.extend(d.highlighted(&self.session));
         }
         v.extend(manufacture_inspect::highlighted(self));
+        v.extend(manufacture_casting_form::highlighted(self));
         v.extend(manufacture_print_rows::highlighted(self));
         v.extend(agent_chat::hovered_chip(self).iter().cloned());
         v.extend(agent_chat::model_changes_targets(self));

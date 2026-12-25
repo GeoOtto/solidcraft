@@ -175,9 +175,17 @@ pub struct Preview {
     pub jaws_above: Vec<JawsAbove>,
     /// The vises that must open further to hold the stock than they are listed to.
     pub open_too_far: Vec<SetupFinding>,
+    /// Of those, the ones (by what the setup knows them by) that open wide enough with both jaws
+    /// reversed, and how wide that is, mm.
+    pub wide_reversed: Vec<(String, f64)>,
+    /// What is wrong with jaws the setup reverses.
+    pub reversed: Vec<SetupFinding>,
     /// What is wrong with where vises are joined to the part or stock: jaws that miss it, or a
     /// point that is gone.
     pub joined: Vec<SetupFinding>,
+    /// Bodies the kernel can't measure (a damaged face), taken as big as their picture here: the
+    /// setup can't be saved with one as its stock until it is mended.
+    pub off_picture: Vec<String>,
 }
 
 /// A joint point of a fixture in the setup, to draw and click.
@@ -199,6 +207,11 @@ const ROUND_SIDES: usize = 48;
 /// The setup the form's `cam.setup.create` or `cam.setup.update` parameters `p` would make, as
 /// [`Preview`] draws it; nothing changes. Errors are the command's own words.
 pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
+    let (drawn, off_picture) = super::manufacture::picture::allowed(|| drawn(s, p));
+    drawn.map(|out| Preview { off_picture, ..out })
+}
+
+fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
     let setup = setup_preview(s, p).map_err(|e| e.to_string())?;
     let setup = super::manufacture_stock_joint::follow(s, &setup).into_owned();
     let w = &setup.wcs;
@@ -252,6 +265,18 @@ pub fn preview(s: &Session, p: &Value) -> Result<Preview, String> {
         out.joined = setup.findings.iter().chain(&placed.findings).filter(|f| of_a_joint(f)).cloned().collect();
         let too_far = |f: &&SetupFinding| matches!(f, SetupFinding::OpeningOutOfRange { .. });
         out.open_too_far = placed.findings.iter().filter(too_far).cloned().collect();
+        let of_reversed = |f: &&SetupFinding| matches!(f, SetupFinding::JawsNotReversed { .. } | SetupFinding::OpeningTooSmall { .. });
+        out.reversed = placed.findings.iter().filter(of_reversed).cloned().collect();
+        out.wide_reversed = setup
+            .workholding
+            .iter()
+            .filter_map(|u| {
+                let id = u.use_id();
+                let found = out.open_too_far.iter().find(|f| matches!(f, SetupFinding::OpeningOutOfRange { fixture, .. } if fixture == id))?;
+                let fitted = placed.fixtures.iter().find(|f| f.id == id).and_then(|f| f.jaw_set.as_deref());
+                Some((id.to_string(), super::manufacture_reversed_jaws::wide_enough(s, u, fitted, found)?))
+            })
+            .collect();
         let held = stock_holding(&setup.workholding, &setup.stock, box_of, &placed);
         if !held.holds.is_empty()
             && let Ok((_, top)) = solidcraft_cam_fixture::stock_bounds(&setup.stock, box_of)

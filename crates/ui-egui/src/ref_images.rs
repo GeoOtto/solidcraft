@@ -9,6 +9,7 @@ use cad_values::Vec3;
 use egui::{Color32, Mesh, Shape, TextureHandle, TextureId, pos2};
 use solidcraft_engine::doc::ids::ObjectId;
 use solidcraft_engine::doc::{blob::Blob, canvas::Canvas};
+use solidcraft_engine::geom::Vec3Geom as _;
 
 use crate::SolveApp;
 use crate::gpu::GpuImage;
@@ -19,6 +20,9 @@ const MAX_SIDE: u32 = 2048;
 /// Grid cells per side, so perspective views bend the image only slightly (CPU path).
 const CELLS: usize = 8;
 
+/// The strips of a print's view that show ([`crate::manufacture_print_dims::picture_texts`]).
+type Texts = Option<Arc<Vec<[f64; 5]>>>;
+
 /// Decoded pixels: (version, size, RGBA).
 type Decoded = (u64, [u32; 2], Arc<Vec<u8>>);
 
@@ -28,6 +32,8 @@ struct Cached {
     /// The orientation the pixels were turned by (#19112): a canvas can share its data with one turned
     /// otherwise (another open document's, or one saved before orientations were).
     orientation: u8,
+    /// The strips of a print's view that show, the rest of it clear.
+    texts: Texts,
     decoded: Option<Decoded>,
 }
 
@@ -70,28 +76,68 @@ fn decode_reference(bytes: &[u8]) -> Option<image::DynamicImage> {
 }
 
 /// `c`'s picture decoded and turned by its orientation (#19112), at most `MAX_SIDE` on a side.
-fn pixels(c: &Canvas) -> Option<Decoded> {
+fn pixels(app: &SolveApp, c: &Canvas) -> Option<Decoded> {
+    let texts = c.id.number().and_then(|id| crate::manufacture_print_dims::picture_texts(app, id));
     PIXELS.with(|m| {
         let mut m = m.borrow_mut();
         if let Some(cached) = m.get(&c.id)
             && std::ptr::eq(cached.data.as_bytes(), c.bytes())
             && cached.orientation == c.orientation
+            && cached.texts == texts
         {
             return cached.decoded.clone();
         }
         let d = decode_reference(c.bytes()).map(|mut i| {
             solidcraft_engine::render::image_orientation::turn(&mut i, c.orientation);
             let i = if i.width() > MAX_SIDE || i.height() > MAX_SIDE { i.thumbnail(MAX_SIDE, MAX_SIDE) } else { i };
-            let rgba = i.to_rgba8();
+            let mut rgba = i.to_rgba8();
+            if let Some(texts) = &texts {
+                only_strips(&mut rgba, texts);
+            }
             let v = VERSION.with(|v| {
                 v.set(v.get() + 1);
                 v.get()
             });
             (v, [rgba.width(), rgba.height()], Arc::new(rgba.into_raw()))
         });
-        m.insert(c.id, Cached { data: c.data.clone(), orientation: c.orientation, decoded: d.clone() });
+        m.insert(c.id, Cached { data: c.data.clone(), orientation: c.orientation, texts, decoded: d.clone() });
         d
     })
+}
+
+/// Clears `image` but for the strips: `[x0, y0, x1, y1, reach]`, ends as fractions of it from its top
+/// left and the reach to each side as one of its width.
+fn only_strips(image: &mut image::RgbaImage, strips: &[[f64; 5]]) {
+    let (w, h) = image.dimensions();
+    let (wide, high) = (f64::from(w), f64::from(h));
+    let mut kept = vec![false; w as usize * h as usize];
+    // A print's texts look at each of its pixels a few times over; a made-up file could ask for far more.
+    let mut left = kept.len() as u64 * 32;
+    for [x0, y0, x1, y1, reach] in strips {
+        let (a, b, reach) = (Vec3::new(x0 * wide, y0 * high, 0.0), Vec3::new(x1 * wide, y1 * high, 0.0), reach * wide);
+        if !(a.is_finite() && b.is_finite() && reach.is_finite()) {
+            continue;
+        }
+        let span = |p: f64, q: f64, most: u32| {
+            let most = f64::from(most);
+            ((p.min(q) - reach).clamp(0.0, most) as u32, (p.max(q) + reach + 1.0).clamp(0.0, most) as u32)
+        };
+        let ((from, across), (top, bottom)) = (span(a.x, b.x, w), span(a.y, b.y, h));
+        let Some(after) = left.checked_sub(u64::from(across.saturating_sub(from)) * u64::from(bottom.saturating_sub(top))) else { break };
+        left = after;
+        for y in top..bottom {
+            for x in from..across {
+                if Vec3::new(f64::from(x) + 0.5, f64::from(y) + 0.5, 0.0).dist_to_segment(a, b) <= reach
+                    && let Some(k) = kept.get_mut(y as usize * w as usize + x as usize)
+                {
+                    *k = true;
+                }
+            }
+        }
+    }
+    for (p, _) in image.pixels_mut().zip(kept).filter(|(_, k)| !k) {
+        p.0 = [0; 4];
+    }
 }
 
 fn forget_removed(app: &SolveApp) {
@@ -272,7 +318,16 @@ pub fn gpu_images(app: &SolveApp) -> Vec<GpuImage> {
         .into_iter()
         .filter(|(c, _, _)| c.opacity > 0.0)
         .flat_map(|(c, corners, region)| {
-            let Some((version, size, rgba)) = pixels(c) else { return Vec::new() };
+            // A print's leftover words read backward from behind.
+            let [bl, br, _, tl] = corners;
+            let words_only = c.id.number().is_some_and(|id| crate::manufacture_print_dims::picture_texts(app, id).is_some());
+            if words_only && (br - bl).cross(tl - bl).dot(app.cam.back()) <= 0.0 {
+                return Vec::new();
+            }
+            if c.id.number().is_some_and(|id| crate::manufacture_print_dims::off_the_tool(app, id, (br - bl).cross(tl - bl))) {
+                return Vec::new();
+            }
+            let Some((version, size, rgba)) = pixels(app, c) else { return Vec::new() };
             let region = placed_cover(corners, &region);
             let corners = corners.map(|p| [p.x as f32, p.y as f32, p.z as f32]);
             #[cfg(not(target_arch = "wasm32"))]
@@ -293,8 +348,8 @@ pub fn gpu_images(app: &SolveApp) -> Vec<GpuImage> {
         .collect()
 }
 
-fn texture(ctx: &egui::Context, c: &Canvas) -> Option<TextureId> {
-    let (version, [w, h], rgba) = pixels(c)?;
+fn texture(app: &SolveApp, ctx: &egui::Context, c: &Canvas) -> Option<TextureId> {
+    let (version, [w, h], rgba) = pixels(app, c)?;
     TEX.with(|t| {
         let mut t = t.borrow_mut();
         if let Some((v, h)) = t.get(&c.id)
@@ -391,7 +446,7 @@ pub fn show(app: &SolveApp, ui: &egui::Ui, painter: &egui::Painter, proj: &Proj)
     }
     forget_removed(app);
     for (c, corners, region) in placed_canvases(app) {
-        let Some(tex) = texture(ui.ctx(), c) else { continue };
+        let Some(tex) = texture(app, ui.ctx(), c) else { continue };
         paint_quad(painter, proj, corners, region.as_deref().map(Vec::as_slice), tex, c.opacity as f32);
         if let Some(image) = crate::browser_canvas::trace_overlay(app, c.id) {
             let tex = trace_texture(ui.ctx(), &image);
@@ -504,14 +559,14 @@ mod codec_tests {
         h.app.run("canvas.insert", json!({"path": crate::scenario::image_file(&red), "plane": "XY"})).unwrap();
         let first = super::gpu_images(&h.app).remove(0);
         assert_eq!(&first.rgba[..4], &[255, 0, 0, 255]);
-        let first_texture = super::texture(&h.ctx, &h.app.session.doc.canvases[0]).unwrap();
+        let first_texture = super::texture(&h.app, &h.ctx, &h.app.session.doc.canvases[0]).unwrap();
 
         crate::documents::open_tab(&mut h.app, solidcraft_engine::Session::default()).unwrap();
         h.app.run("canvas.insert", json!({"path": crate::scenario::image_file(&blue), "plane": "XY"})).unwrap();
         let second = super::gpu_images(&h.app).remove(0);
         assert_eq!(first.id, second.id, "each design starts with the same canvas id");
         assert_eq!(&second.rgba[..4], &[0, 0, 255, 255], "the second tab must show its blue picture");
-        let second_texture = super::texture(&h.ctx, &h.app.session.doc.canvases[0]).unwrap();
+        let second_texture = super::texture(&h.app, &h.ctx, &h.app.session.doc.canvases[0]).unwrap();
         assert_ne!(first.version, second.version);
         assert_ne!(first_texture, second_texture);
 
@@ -519,7 +574,7 @@ mod codec_tests {
         let restored = super::gpu_images(&h.app).remove(0);
         assert_eq!(&restored.rgba[..4], &[255, 0, 0, 255], "returning to the first tab must restore its red picture");
         assert_ne!(second.version, restored.version);
-        assert_ne!(second_texture, super::texture(&h.ctx, &h.app.session.doc.canvases[0]).unwrap());
+        assert_ne!(second_texture, super::texture(&h.app, &h.ctx, &h.app.session.doc.canvases[0]).unwrap());
     }
 
     #[test]
@@ -533,13 +588,13 @@ mod codec_tests {
         let valid = h.app.session.doc.canvases[0].clone();
         let mut invalid = valid.clone();
         invalid.data = vec![0; valid.data.len()].into();
-        assert!(super::pixels(&invalid).is_none());
-        assert!(super::pixels(&invalid.clone()).is_none());
+        assert!(super::pixels(&h.app, &invalid).is_none());
+        assert!(super::pixels(&h.app, &invalid.clone()).is_none());
 
-        let (version, size, rgba) = super::pixels(&valid).expect("different data must be decoded after a failure");
+        let (version, size, rgba) = super::pixels(&h.app, &valid).expect("different data must be decoded after a failure");
         assert_eq!(size, [2, 2]);
         assert_eq!(&rgba[..4], &[0, 0, 255, 255]);
-        let (reused_version, _, reused_rgba) = super::pixels(&valid.clone()).unwrap();
+        let (reused_version, _, reused_rgba) = super::pixels(&h.app, &valid.clone()).unwrap();
         assert_eq!(version, reused_version, "document clones share the immutable image data");
         assert!(std::sync::Arc::ptr_eq(&rgba, &reused_rgba));
     }

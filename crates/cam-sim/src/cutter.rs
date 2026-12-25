@@ -38,6 +38,17 @@ pub enum ToolPart {
     Shank,
     /// The holder, from the holder face up.
     Holder,
+    /// The machine's spindle, from its face up ([`Cutter::spindle_over`]): no part of the tool.
+    Spindle,
+}
+
+/// A piece of the machine's spindle and head as rings round its axis: `radius` from `from` to `to`
+/// above the spindle's face, mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpindleRing {
+    pub from: f64,
+    pub to: f64,
+    pub radius: f64,
 }
 
 /// One piece of the tool's profile, `h` measured along the axis from the tip.
@@ -90,6 +101,14 @@ impl Piece {
                     self.radius_at(h0).max(self.radius_at(h1))
                 }
             }
+        }
+    }
+
+    /// The largest radius of the piece from height `a` up to `b`, each clamped into it.
+    pub(crate) fn max_radius_in(&self, a: f64, b: f64) -> f64 {
+        match *self {
+            Piece::Sphere { hc, radius, h0, h1 } if a.max(h0) <= hc && hc <= b.min(h1) => radius,
+            _ => self.radius_at(a).max(self.radius_at(b)),
         }
     }
 
@@ -228,6 +247,33 @@ impl Cutter {
             bottom: BottomOnce::default(),
             flute_length: 0.0,
         }
+    }
+
+    /// The machine's spindle `rings` alone, where they stand over `tool`: their face on the top of
+    /// its holder.
+    ///
+    /// # Errors
+    /// What [`Cutter::from_tool`] refuses, and a ring whose sizes are not lengths.
+    pub fn spindle_over(tool: &Tool, rings: &[SpindleRing]) -> Result<Cutter, SimError> {
+        let face = Cutter::from_tool(tool)?.length();
+        let mut pieces = Vec::with_capacity(rings.len());
+        for r in rings {
+            if !(r.from.is_finite() && r.to.is_finite() && r.from >= 0.0 && r.to > r.from && r.radius.is_finite() && r.radius > 0.0) {
+                return Err(SimError::Tool { tool: tool.id.clone(), why: "the machine's spindle has a size that is not a length".into() });
+            }
+            pieces.push((ToolPart::Spindle, Piece::Frustum { h0: face + r.from, h1: face + r.to, r0: r.radius, r1: r.radius }));
+        }
+        Ok(Cutter { tool: tool.id.clone(), pieces, flute_length: 0.0, bottom: BottomOnce::default() })
+    }
+
+    /// What runs into the stock where nothing should cut, as one thing that cuts it, for a picture:
+    /// the tool above its flutes, and on a rapid (`whole`) the flutes too. `None` when there is
+    /// nothing there.
+    pub(crate) fn as_struck(&self, whole: bool) -> Option<Cutter> {
+        let own = self.pieces.iter().filter(|(part, _)| whole || *part != ToolPart::Flutes);
+        let pieces: Vec<_> = own.map(|&(_, piece)| (ToolPart::Flutes, piece)).collect();
+        let length = pieces.iter().map(|(_, p)| p.h_range().1).fold(0.0, f64::max);
+        (!pieces.is_empty()).then(|| Cutter { tool: self.tool.clone(), pieces, flute_length: length, bottom: BottomOnce::default() })
     }
 
     /// The part at the tool's top: its holder, or what it has without one.

@@ -318,6 +318,8 @@ fn linked_box(ui: &mut egui::Ui, label: &str, help: &str, text: &mut String, rea
 
 /// The surface speed box: SFM, or m/min in a metric design.
 pub(crate) fn surface_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    // Without its box nothing is being typed: Save never stops on one nobody can see.
+    form.links.unread[0] = None;
     let label = if length_input::unit(doc) == "in" { tr!("ui.cam_op_surface_sfm") } else { tr!("ui.cam_op_surface_m_min") };
     let Some(size) = tool_size(doc, form) else {
         ui_kit::value_row(ui, label, no_size_word(doc, form));
@@ -335,6 +337,7 @@ pub(crate) fn surface_row(doc: &Document, ui: &mut egui::Ui, form: &mut Operatio
 
 /// The chip load box: a tooth for mills, a turn for drills and the like. A tap's is its pitch.
 pub(crate) fn chip_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+    form.links.unread[1] = None;
     let size = tool_size(doc, form);
     let per_rev = size.is_some_and(|s| s.per_rev);
     let label = match (length_input::unit(doc) == "in", per_rev) {

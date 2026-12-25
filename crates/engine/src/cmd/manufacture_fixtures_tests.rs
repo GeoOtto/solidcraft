@@ -47,6 +47,7 @@ fn vise() -> FixtureDef {
         dovetail: None,
         configs: vec![],
         datums: vec![],
+        nickname: None,
     }
 }
 
@@ -106,7 +107,7 @@ fn a_named_vise_setup_is_saved_and_replaced_by_name() {
 }
 
 /// A setup keeps the vise as it took it, so a seat corrected in the library later is said; a new
-/// name or a saved vise setup is no other vise.
+/// name, a nickname or a saved vise setup is no other vise.
 #[test]
 fn a_vise_corrected_in_the_library_is_said_until_the_setup_takes_it() {
     let dir = folder();
@@ -125,6 +126,7 @@ fn a_vise_corrected_in_the_library_is_said_until_the_setup_takes_it() {
     let mut def = vise_json();
     (def["name"], def["source"]) = (json!("Kurt 6 in"), json!("measured"));
     def["configs"] = json!([{"name": "Turned", "turn": "r90"}]);
+    def["nickname"] = json!("The old Kurt");
     add(&def);
     assert_eq!(said(&s, &setup), []);
     def["seat"]["frame"]["origin"] = json!([0, 25, 50]);
@@ -367,6 +369,11 @@ fn a_setup_zero_goes_on_a_vises_named_places_and_never_moves_by_itself() {
     min[0] -= 20.0;
     assert!(matches!(check_setup(&s, &longer), ZeroCheck::Moved { by } if (by - 10.0).abs() < 1e-9), "{:?}", check_setup(&s, &longer));
     assert_eq!(origin(&s), stored);
+    // The fixed jaw turned end for end: its named face is at the back, so the pick says to pick again.
+    let mut turned = s.doc.manufacture.setups[0].clone();
+    let turn = json!({"bodies": ["Fixed"], "about": [0.0, -20.0, 0.0], "back": 10.0, "rise": 0.0});
+    turned.workholding[0].config.reversed = serde_json::from_value(json!({"fixed": true, "moving": false, "turns": [{"fixed": turn}]})).unwrap();
+    assert!(matches!(check_setup(&s, &turned), ZeroCheck::Unresolved(why) if why.contains("reversed") && why.contains("Pick the zero again")));
     // The vise taken out of the setup: the picks no longer resolve, and never land on another
     // fixture.
     let mut bare = s.doc.manufacture.setups[0].clone();

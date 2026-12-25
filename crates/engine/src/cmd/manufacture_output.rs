@@ -157,6 +157,9 @@ pub(crate) fn issue_of(operation: &str, name: &str, e: &cam_sim::SimEvent, units
     issue_on(operation, name, e, rapid, units)
 }
 
+/// The kind of a hit of the machine's spindle on the stock.
+pub(crate) const SPINDLE_HITS: &str = "spindle_hits_stock";
+
 /// What a red line of a hit on a rapid starts with, so it stands out from every other.
 pub(crate) const RAPID: &str = "RAPID ";
 
@@ -179,8 +182,11 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         ToolPart::Flutes => "the flutes",
         ToolPart::Shank => "the shank",
         ToolPart::Holder => "the holder",
+        ToolPart::Spindle => "the machine's spindle",
     };
     let (kind, what) = match e.kind {
+        K::RapidIntoStock { part: p @ ToolPart::Spindle } => (SPINDLE_HITS, part(p).to_string()),
+        K::StockCollision { part: p @ ToolPart::Spindle } => (SPINDLE_HITS, format!("{} hits the stock", part(p))),
         K::RapidIntoStock { part: p } => ("rapid_into_stock", part(p).to_string()),
         K::StockCollision { part: p } => ("holder_hits_stock", format!("{} rubs material on a feed move", part(p))),
         K::Gouge => ("gouge", CUTS_IN.to_string()),
@@ -206,7 +212,7 @@ pub(crate) fn issue_on(operation: &str, name: &str, e: &cam_sim::SimEvent, rapid
         _ => format!("{} deep", length_words(e.depth, units)),
     };
     let into = match kind {
-        "rapid_into_stock" => "through stock",
+        "rapid_into_stock" | SPINDLE_HITS => "through stock",
         "fixture" => "into a fixture",
         _ => "into the part",
     };
@@ -334,6 +340,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
     let kind_of = |k: &cam_sim::EventKind| match k {
         cam_sim::EventKind::Gouge => 0u8,
         cam_sim::EventKind::PartCollision { .. } => 1,
+        cam_sim::EventKind::FixtureCollision { part: cam_sim::ToolPart::Spindle } => 3,
         _ => 2,
     };
     let mut said = std::collections::BTreeSet::new();
@@ -350,6 +357,7 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                 at: wcs.as_ref().map_or([f64::NAN; 3], |f| f.point_in(design)),
                 within_erosion: false,
                 in_cut_skin: false,
+                in_earlier_cut_skin: false,
                 went_in: h.went_in,
             };
             let mut issue = issue_on(&h.operation, &name_of(&h.operation), &event, *rapid, units);
@@ -395,6 +403,10 @@ fn part_issues(s: &Session, setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
             operations.extend(loose.operations.into_iter().map(|op| (op, line.clone())));
             unchecked.push(line);
         }
+    }
+    if let Some(why) = super::manufacture_stock_check::no_spindle(&s.doc.manufacture, setup).filter(|_| !check.spindle_low.is_empty()) {
+        let names: Vec<String> = check.spindle_low.iter().map(|op| name_of(op)).collect();
+        warnings.push(format!("{why}, and a fixture near the tool stands higher than it comes in {}", names.join(", ")));
     }
     if !check.on_exact_faces.is_empty() {
         warnings.push(slow_check_line(&check.on_exact_faces));
@@ -632,11 +644,16 @@ fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
         .workholding
         .iter()
         .zip(&placed.fixtures)
-        .map(|(u, f)| sheet::SheetFixture {
-            id: f.id.clone(),
-            name: u.def.name.clone(),
-            jaws: f.jaw_set.clone(),
-            offset: u.offset.and_then(sheet::work_offset_code),
+        .map(|(u, f)| {
+            let set = f.jaw_set.as_ref().and_then(|n| u.def.jaw_sets.iter().find(|j| &j.name == n));
+            let how = [f.jaw_set.clone(), solidcraft_cam_fixture::reversed::words(u, set)];
+            let how: Vec<String> = how.into_iter().flatten().collect();
+            sheet::SheetFixture {
+                id: f.id.clone(),
+                name: u.def.name.clone(),
+                jaws: (!how.is_empty()).then(|| how.join(", ")),
+                offset: u.offset.and_then(sheet::work_offset_code),
+            }
         })
         .collect();
     sheet::SetupExtras { workholding, placement_findings: placed.findings, ..sheet::SetupExtras::default() }
@@ -1102,6 +1119,24 @@ fn simulate(s: &mut Session, p: &Value) -> Result<Value> {
     watched(|w| simulate_with(s, p, w))
 }
 
+/// What the stock check found, as `cam.simulate` answers it, for the window to show while the part
+/// is still being checked: that check took ten minutes more on a big casting, and the holder going
+/// into the stock was not said until it ended (George, 2026-12-24). `None` when it found nothing.
+fn stock_found(cmd: &str, setup: &Setup, stock: &StockCheck, hits: &[SimulationIssue], left_out: &[String], units: SheetUnits) -> Option<Value> {
+    if hits.is_empty() && stock.unchecked.is_empty() {
+        return None;
+    }
+    let found = SimulateResult {
+        setup: setup.id.clone(),
+        issues: hits.iter().chain(stock.issues.iter().filter(|i| !super::manufacture_stock_check::holds(&i.kind))).cloned().collect(),
+        alerts: alerts_of(&[], hits, &stock.unchecked, left_out, &[]),
+        unchecked: stock.unchecked.clone(),
+        unchecked_whole: true,
+        ..SimulateResult::default()
+    };
+    on_screen(cmd, found, units).ok()
+}
+
 /// `cam.simulate`, asking `cancel` between pieces of work.
 fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     const CMD: &str = "cam.simulate";
@@ -1117,6 +1152,11 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     let stock = stock_issues(s, &setup, &shared, w, units);
     let stock_hits = worst_first(stock.holding().cloned().collect());
     clock.lap("stock check, in all");
+    if !(w.cancel)()
+        && let Some(found) = stock_found(CMD, &setup, &stock, &stock_hits, &left_out, units)
+    {
+        (w.progress)(OutputStep::Found(Box::new(found)));
+    }
     let PartIssues { hits, notes, mut unchecked, mut operations, whole } = part_issues(s, &setup, &shared, w, r.check_every_operation, units);
     clock.lap("part check, in all");
     unchecked.extend(finding_holds(&setup, &shared, units));
@@ -1141,7 +1181,8 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
     out.unchecked_whole = whole;
     out.unchecked.splice(0..0, unchecked);
     out.alerts = alerts_of(&hits, &stock_hits, &out.unchecked, &left_out, &[]);
-    let listed: std::collections::BTreeSet<&str> = ["gouge", "part_collision", "fixture", "rapid_into_stock", "holder_hits_stock"].into();
+    let listed: std::collections::BTreeSet<&str> =
+        ["gouge", "part_collision", "fixture", "rapid_into_stock", "holder_hits_stock", SPINDLE_HITS].into();
     let (hit, other): (Vec<_>, Vec<_>) = hits.into_iter().chain(std::mem::take(&mut out.issues)).partition(|i| listed.contains(i.kind.as_str()));
     out.issues = worst_first(hit);
     out.issues.extend(other);
@@ -1156,6 +1197,26 @@ fn simulate_with(s: &mut Session, p: &Value, w: &Watch<'_>) -> Result<Value> {
 /// The setup's op number: its own, else `OP<n>` in its name, else the job's.
 pub(crate) fn op_number(setup: &Setup, job: &JobContext) -> Option<u32> {
     setup.op_number.or_else(|| sheet::op_number_in(&setup.name)).or(job.op_number)
+}
+
+/// The op number of the shop's main machining op, where a design's setups start (George, 2026-12-24:
+/// "the main machining op always starts at 50, but occasionally we'll start at 40 for like a
+/// pre-squaring or like dovetailing a piece").
+const MAIN_OP: u32 = 50;
+
+/// The op number a new setup starts with. The first is the op the Work Order was opened on, else
+/// the first op it plans a machine for, else [`MAIN_OP`]. The next is the Work Order's next planned
+/// op, else the next ten after the last setup's (40, 50, 60), never one a setup has already.
+pub fn next_op_number(s: &Session) -> u32 {
+    let own = |setup: &Setup| setup.op_number.or_else(|| sheet::op_number_in(&setup.name));
+    let used: Vec<u32> = s.doc.manufacture.setups.iter().filter_map(own).collect();
+    let mut planned: Vec<u32> = s.cam_job.machines.iter().filter_map(|machine| machine.op).collect();
+    planned.sort_unstable();
+    let Some(&last) = used.last() else {
+        return s.cam_job.op_number.or(planned.first().copied()).unwrap_or(MAIN_OP);
+    };
+    let tens = (1..).map_while(|n| (last / 10).checked_add(n)?.checked_mul(10));
+    planned.into_iter().filter(|op| *op > last).chain(tens).find(|op| !used.contains(op)).unwrap_or(MAIN_OP)
 }
 
 /// The folder in the job's sheet folder for programs of a setup with no op number, beside the
@@ -1639,6 +1700,9 @@ pub enum OutputStep {
     /// Checking operation `operation` (named), the `done + 1`th of `of`, against the part and
     /// fixtures.
     Part { done: usize, of: usize, operation: String },
+    /// What `cam.simulate` has found in the stock, in the shape of its answer, said before the part
+    /// is checked. The answer holds it all again.
+    Found(Box<Value>),
     /// Writing the program and its sheet. Said just before a stop is asked for the last time: one
     /// asked for before this was said writes nothing, so a window that hasn't heard it may say so
     /// without waiting for the answer.

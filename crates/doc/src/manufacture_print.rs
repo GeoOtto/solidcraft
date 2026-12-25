@@ -43,6 +43,10 @@ pub struct PrintRecord {
     /// The print's views laid over the model (`print.lay_views`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub laid: Vec<LaidView>,
+    /// Those views show all of the print's lines, as flat pictures. Off, each matched callout is
+    /// drawn on the face it is for, and only what the match does not cover is shown of the picture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub print_lines: bool,
     /// How those units were told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units_from: Option<UnitsFrom>,
@@ -97,10 +101,29 @@ pub struct LaidView {
     pub page: u32,
     /// The piece cut from it, as page fractions from the top-left (as [`PrintRow::area`] is).
     pub area: [f64; 4],
+    /// The texts on it and their leaders, so the picture can show some of them without the rest of
+    /// the view's lines. None: laid before these were kept, and shown whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texts: Option<Vec<LaidText>>,
 }
 
 /// Most views of one print laid over the model.
 pub const MAX_LAID: usize = 24;
+
+/// A text on a laid view, with its leader and frame.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LaidText {
+    /// The balloon it belongs to; none for a word that is no callout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+    /// The strips of the picture it covers: `[x0, y0, x1, y1, reach]`, the ends as fractions of the
+    /// picture from its top-left and the reach to each side as one of its width.
+    pub strips: Vec<[f64; 5]>,
+}
+
+/// Most texts kept of one laid view, and strips of one text.
+pub const MAX_LAID_TEXTS: usize = 1_000;
+pub const MAX_TEXT_STRIPS: usize = 48;
 
 /// One balloon of a print, as it stands on the model.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -393,7 +416,16 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
         p.views.truncate(4);
         p.laid.truncate(MAX_LAID);
         p.laid.retain(|v| v.area.iter().all(|a| (0.0..=1.0).contains(a)) && v.area[2] > v.area[0] && v.area[3] > v.area[1]);
-        p.laid.iter_mut().for_each(|v| cut(&mut v.side, &mut changed));
+        for v in &mut p.laid {
+            cut(&mut v.side, &mut changed);
+            for t in v.texts.iter_mut().flat_map(|t| {
+                t.truncate(MAX_LAID_TEXTS);
+                t
+            }) {
+                t.strips.truncate(MAX_TEXT_STRIPS);
+                t.strips.retain(|s| s.iter().all(|x| (-1.0..=2.0).contains(x)));
+            }
+        }
         p.ordinates.truncate(MAX_ORDINATES);
         for line in &mut p.ordinates {
             line.before.truncate(MAX_PRINT_ROWS);
