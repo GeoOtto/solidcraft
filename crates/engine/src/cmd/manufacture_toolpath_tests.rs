@@ -2361,6 +2361,22 @@ fn an_operation_before_a_rest_that_cannot_be_made_counts_as_cutting_nothing() {
     assert_eq!(skipped[0].0, name);
 }
 
+#[test]
+fn a_probe_before_a_rest_that_cannot_be_made_is_not_named_since_it_cuts_nothing() {
+    let (mut s, setup) = boss();
+    run(&mut s, "cam.tools.add", json!({"tools": [probe_tool("P")]}));
+    let probe = json!({"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": ["Part::no such face"]});
+    let probe = add_op_with(&mut s, &setup, "P", probe);
+    let rest = add_op(&mut s, &setup, boss_rough(true));
+    let g = run(&mut s, "cam.operation.generate", json!({"operation": probe}));
+    let made = g["generated"].as_array().unwrap().iter().any(|t| t["stats"]["moves"].as_u64() != Some(0));
+    assert!(!made, "the probe could be made after all: {g}");
+    assert_eq!(rest_skipped(&mut s, &rest), []);
+    let (si, oi) = s.doc.manufacture.find_operation(&probe).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().manufacture).setups[si].operations[oi].tool = "T9".into();
+    assert_eq!(rest_skipped(&mut s, &rest), []);
+}
+
 /// A size in why the one before cuts nothing is written out here too, for the setup sheet's line.
 #[test]
 fn a_rest_toolpath_names_the_size_in_why_the_one_before_it_is_empty() {
