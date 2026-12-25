@@ -336,7 +336,7 @@ fn side_by_side() {
         let held = most_memory();
         let t = std::time::Instant::now();
         let old = if std::env::var("STEER_NEW").is_ok() {
-            Ok(Default::default())
+            Err(solidcraft_cam_toolpath::ToolpathError::Cancelled)
         } else {
             adaptive::clear_level_air(
                 &K,
@@ -357,7 +357,11 @@ fn side_by_side() {
         let old_took = t.elapsed().as_secs_f64();
         let old_held = most_memory();
         let t = std::time::Instant::now();
-        let new = steer::clear_level(&K, &area, &case.stock, cutter, z, case.load * IN, &feeds(), &entry, Stop::NEVER, &air);
+        let new = if std::env::var("STEER_TODAY").is_ok() {
+            Err(solidcraft_cam_toolpath::ToolpathError::Cancelled)
+        } else {
+            steer::clear_level(&K, &area, &case.stock, cutter, z, case.load * IN, &feeds(), &entry, Stop::NEVER, &air)
+        };
         let new_took = t.elapsed().as_secs_f64();
         println!("most memory {held} MB before, {old_held} after today's, {} after the new", most_memory());
         println!("== {}", case.name);

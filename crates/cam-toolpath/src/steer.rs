@@ -1260,13 +1260,17 @@ impl<K: Regions> Level<'_, K> {
         // A hair of a last leg, up to stock where the pass begins, begins a little sooner.
         if let [.., a, b, c] = out[..]
             && b.dist(c) < CRUMB
-            && a.dist(b) > 3.0 * CRUMB
             && let (Some(back), Some(on)) = ((a - b).normalized(), (c - b).normalized())
         {
-            let from = b + back * (2.0 * CRUMB);
+            let short = a.dist(b) <= 3.0 * CRUMB;
+            let from = if short { a } else { b + back * (2.0 * CRUMB) };
             if self.straight(from, c, self.bite(c, on)? + GRAZE)? {
                 let last = out.len() - 2;
-                out[last] = from;
+                if short {
+                    out.remove(last);
+                } else {
+                    out[last] = from;
+                }
             }
         }
         Ok(out)
@@ -1411,7 +1415,30 @@ fn without_crumbs<K: Regions>(level: &Level<'_, K>, mut segs: Vec<Seg2>) -> Vec<
                 segs.remove(k + 1);
                 i = k;
             }
-            None => i += 1,
+            None => {
+                // Too sharp a bend for the whole of either neighbour: just enough of one of them.
+                let short = segs[i].length();
+                let with_some = |of: usize, ahead: bool| {
+                    let (crumb, other) = (segs.get(i)?, segs.get(of)?);
+                    let whole = other.length();
+                    [1.02 * CRUMB - short, CRUMB, 2.0 * CRUMB].into_iter().filter(|take| whole - take > 1.02 * CRUMB).find_map(|take| {
+                        let at = if ahead { take / whole } else { 1.0 - take / whole };
+                        let (first, second) = (other.part(0.0, at), other.part(at, 1.0));
+                        let (bit, rest) = if ahead { (first, second) } else { (second, first) };
+                        let one = if ahead { as_one(crumb, &bit) } else { as_one(&bit, crumb) }?;
+                        let fits = one.length() >= CRUMB && near(&one, crumb) && near(&one, &bit) && one.length() < 1.2 * (short + take);
+                        (fits && in_room(&one)).then_some((one, rest))
+                    })
+                };
+                if let Some((one, rest)) = i.checked_sub(1).and_then(|p| with_some(p, false)) {
+                    segs[i - 1] = rest;
+                    segs[i] = one;
+                } else if let Some((one, rest)) = with_some(i + 1, true) {
+                    segs[i] = one;
+                    segs[i + 1] = rest;
+                }
+                i += 1;
+            }
         }
     }
     segs
@@ -1576,6 +1603,22 @@ fn steps_on_walls<K: Regions>(
     Ok(out)
 }
 
+/// `segs` with a last line or arc shorter than [`CRUMB`] run on to that length, where there is room.
+fn with_end_run_out<K: Regions>(level: &Level<'_, K>, mut segs: Vec<Seg2>) -> Vec<Seg2> {
+    if let Some(last) = segs.last_mut().filter(|l| l.length() < CRUMB && l.length() > 0.5 * CRUMB) {
+        let more = 1.02 * CRUMB / last.length();
+        let longer = match last {
+            Seg2::Line { a, b } => Seg2::Line { a: *a, b: *a + (*b - *a) * more },
+            Seg2::Arc { center, radius, start, sweep } => Seg2::Arc { center: *center, radius: *radius, start: *start, sweep: *sweep * more },
+            _ => return segs,
+        };
+        if (1..=4).all(|i| level.may_stand(longer.point_at(f64::from(i) / 4.0), 0.0).unwrap_or(false)) {
+            *last = longer;
+        }
+    }
+    segs
+}
+
 /// The feed along a pass by its bites: slowed where they are over `limit`, `idle` times the cutting
 /// feed where there is none.
 fn paced(bites: &[(f64, f64)], limit: f64, idle: f64) -> Vec<(f64, f64, f64)> {
@@ -1609,7 +1652,7 @@ fn off_ends(paced: Vec<(f64, f64, f64)>, segs: &[Seg2]) -> Vec<(f64, f64, f64)> 
         ends.push(ends.last().copied().unwrap_or(0.0) + s.length());
     }
     let mut out = Vec::with_capacity(paced.len());
-    for (mut from, mut to, f) in paced {
+    for (i, &(mut from, mut to, f)) in paced.iter().enumerate() {
         if f > 1.0 {
             let before = ends.partition_point(|e| *e <= from + TOL).checked_sub(1).and_then(|i| ends.get(i));
             if let Some(e) = before.filter(|e| from - **e > TOL) {
@@ -1621,6 +1664,16 @@ fn off_ends(paced: Vec<(f64, f64, f64)>, segs: &[Seg2]) -> Vec<(f64, f64, f64)> 
             }
             if to - from < CRUMB {
                 continue;
+            }
+        } else {
+            // Slowed: out to that end instead, where the stretch beside it leaves room.
+            let before = ends.partition_point(|e| *e <= from + TOL).checked_sub(1).and_then(|i| ends.get(i));
+            if let Some(e) = before.filter(|e| from - **e < CRUMB && out.last().is_none_or(|l: &(f64, f64, f64)| l.1 <= **e)) {
+                from = *e;
+            }
+            let after = ends.get(ends.partition_point(|e| *e < to - TOL));
+            if let Some(e) = after.filter(|e| **e - to < CRUMB && paced.get(i + 1).is_none_or(|n| n.0 >= **e)) {
+                to = *e;
             }
         }
         out.push((from, to, f));
@@ -1843,10 +1896,11 @@ pub fn clear_level<K: Regions>(
         level.refresh_along(&points);
         at = points.last().copied();
         if link.len() > 1 || lifted {
-            let line = link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
+            let line = without_crumbs(&level, link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect());
             cut.push((Run { link: true, lifted, down: None, points: link }, line));
         }
-        let segs = fitted(&level, &points, stop)?;
+        let segs = with_end_run_out(&level, fitted(&level, &points, stop)?);
+        at = segs.last().map(|s| s.end()).or(at);
         cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, segs));
         vain.clear();
         hard = 0;
@@ -1869,7 +1923,7 @@ pub fn clear_level<K: Regions>(
         link.push(from);
         at = segs.last().map(|s| s.end());
         level.mark_along(&segs);
-        let line = link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
+        let line = without_crumbs(&level, link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect());
         cut.push((Run { link: true, lifted, down: None, points: link }, line));
         cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, segs));
     }
@@ -1883,7 +1937,7 @@ pub fn clear_level<K: Regions>(
             let Some((link, lifted, over)) = found else { continue };
             at = over.last().map(|s| s.end());
             level.mark_along(&over);
-            let line = link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
+            let line = without_crumbs(&level, link.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect());
             cut.push((Run { link: true, lifted, down: None, points: link }, line));
             cut.push((Run { link: false, lifted: false, down: None, points: Vec::new() }, over));
         }
