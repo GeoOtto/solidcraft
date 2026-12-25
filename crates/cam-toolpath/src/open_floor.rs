@@ -54,8 +54,11 @@ pub(crate) struct RunOff<'a> {
     pub within: Option<&'a [Region2]>,
     /// How far to run out over a lower floor: enough for the tool to leave the pick.
     pub over_part: f64,
-    /// How far to run out where the part ends: past the stock's edge.
+    /// How far to run out where the part ends: past the stock's edge, measured from the part's own
+    /// box. Farther where a side stands back from that box ([`way_out`]).
     pub past_part: f64,
+    /// The stock's edges; `None` where they aren't known.
+    pub stock: Option<crate::face::Rect>,
     /// The tool's radius: a lower ledge narrower than this counts as the part's end.
     pub radius: f64,
 }
@@ -270,7 +273,7 @@ enum Past {
 
 /// The strips straight out from the open stretches of the outline `outer`, square to it, and the
 /// corners between two that meet at an outside corner: those over a lower floor or as wide as one
-/// (`over_part`), and those out to the stock's edge where the part ends (`past_part`). Where runs
+/// (`over_part`), and those out to the stock's edge where the part ends ([`way_out`]). Where runs
 /// of small sides were made plain, the outline that way too.
 fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<(Strips, Option<Plainer>), ToolpathError> {
     // Counter-clockwise, so outward is on the right.
@@ -302,7 +305,8 @@ fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<
             stretches.push((piece, past));
         }
     }
-    let (small, (mut near, mut far), plain) = small_sides(kernel, &stretches, off)?;
+    let ways: Vec<f64> = stretches.iter().map(|(s, past)| if *past == Past::Nothing { way_out(s, off) } else { off.past_part }).collect();
+    let (small, (mut near, mut far), plain) = small_sides(kernel, &stretches, &ways, off)?;
     for (i, (s, past)) in stretches.iter().enumerate() {
         if *past == Past::Wall {
             continue;
@@ -311,18 +315,39 @@ fn strips_of<K: Regions>(kernel: &K, outer: &Loop2, off: &RunOff<'_>) -> Result<
         if !small[i] {
             near.extend(strip(s, off.over_part));
             if *past == Past::Nothing {
-                far.extend(strip(s, off.past_part));
+                far.extend(strip(s, ways[i]));
             }
         } else if small[after] {
             continue;
         }
+        let way = ways[i].max(ways[after]);
         let Some((next, after)) = stretches.get(after).filter(|(_, p)| *p != Past::Wall) else { continue };
         near.extend(corner(s, next, off.over_part));
         if (*past, *after) == (Past::Nothing, Past::Nothing) {
-            far.extend(corner(s, next, off.past_part));
+            far.extend(corner(s, next, way));
         }
     }
     Ok(((near, far), plain))
+}
+
+/// How far out of the side `s`, past which the part ends, the stock's edge is, with the room past
+/// it: a ledge that sticks out elsewhere makes the part's box say too little (Verify Vera on #850).
+/// Never less than the box says; and that alone where the part stands again farther out.
+fn way_out(s: &Seg2, off: &RunOff<'_>) -> f64 {
+    let Some(([x0, y0], [x1, y1])) = off.stock else { return off.past_part };
+    let corners = [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)];
+    let mut way = off.past_part;
+    for t in [0.02, 0.5, 0.98] {
+        let from = s.point_at(t);
+        let Some(out) = moved_out(s, off.radius).and_then(|m| (m.point_at(t) - from).normalized()) else { continue };
+        let far = corners.iter().map(|c| (*c - from).dot(out)).fold(0.0, f64::max) + off.over_part;
+        let ray = Seg2::Line { a: from + out * off.radius, b: from + out * far.max(2.0 * off.radius) };
+        if off.whole.iter().flat_map(|r| r.loops()).flat_map(|lp| &lp.segs).any(|k| !seg_meets_seg(&ray, k).is_empty()) {
+            return off.past_part;
+        }
+        way = way.max(far);
+    }
+    way
 }
 
 /// Strips over a lower floor or as wide as one, and those out to the stock's edge.
@@ -345,8 +370,13 @@ const ROUGH: f64 = 0.1;
 /// which `stretches` they cover, and the outline with those runs made plain. One strip a side
 /// would be hundreds of joins, which take long and which the kernel ends up refusing. So the
 /// outline is grown in one step instead, and what lies past a run is cut out of that, square off
-/// the run's two ends.
-fn small_sides<K: Regions>(kernel: &K, stretches: &[(Seg2, Past)], off: &RunOff<'_>) -> Result<(Vec<bool>, Strips, Option<Plainer>), ToolpathError> {
+/// the run's two ends. `ways`: how far out each stretch goes where the part ends.
+fn small_sides<K: Regions>(
+    kernel: &K,
+    stretches: &[(Seg2, Past)],
+    ways: &[f64],
+    off: &RunOff<'_>,
+) -> Result<(Vec<bool>, Strips, Option<Plainer>), ToolpathError> {
     let n = stretches.len();
     let is_small = |i: usize| stretches[i].1 != Past::Wall && stretches[i].0.length() < off.radius;
     let (runs, _) = runs_of(n, is_small);
@@ -365,7 +395,7 @@ fn small_sides<K: Regions>(kernel: &K, stretches: &[(Seg2, Past)], off: &RunOff<
     let grown = |reach: f64| -> Result<Vec<Region2>, ToolpathError> { boolean(&offset_regions(kernel, &plain, reach + rough)?, &core, BoolOp::Cut) };
     let near = grown(off.over_part)?;
     let edge = boolean(&offset_regions(kernel, &plain, rough + CLEARLY)?, &offset_regions(kernel, &plain, -(rough + 0.5 * CLEARLY))?, BoolOp::Cut)?;
-    let mut far: Option<Vec<Region2>> = None;
+    let mut far: Option<(f64, Vec<Region2>)> = None;
     let mut edges = Vec::new();
     for (first, count) in runs {
         let beside = |ring: &[Region2], reach: f64, (first, count): (usize, usize)| -> Result<Vec<Region2>, ToolpathError> {
@@ -418,10 +448,11 @@ fn small_sides<K: Regions>(kernel: &K, stretches: &[(Seg2, Past)], off: &RunOff<
         strips.0.extend(beside(&near, off.over_part, (first, count))?);
         edges.extend(beside(&edge, rough + CLEARLY, (first, count))?);
         for run in past_the_part(stretches, (first, count)) {
-            if far.is_none() {
-                far = Some(grown(off.past_part)?);
+            let way = (0..run.1).map(|k| ways[(run.0 + k) % n]).fold(off.past_part, f64::max);
+            if far.as_ref().is_none_or(|(w, _)| *w != way) {
+                far = Some((way, grown(way)?));
             }
-            strips.1.extend(beside(far.as_deref().unwrap_or_default(), off.past_part, run)?);
+            strips.1.extend(beside(far.as_ref().map(|f| f.1.as_slice()).unwrap_or_default(), way, run)?);
         }
         (0..count).for_each(|k| covered[(first + k) % n] = true);
     }

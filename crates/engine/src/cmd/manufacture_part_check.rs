@@ -1007,7 +1007,7 @@ impl<T: Obstacle + Sync> Obstacle for OwnedFramed<T> {
 /// The share of the check's tolerance the part's facets may stand off its faces: a value on the
 /// facets is at most 2 × (this × tolerance + the body's tolerance) below the true one, so a
 /// wall touched at the stock to leave stays clear of the tolerance and needs no exact measure.
-const FACET_SHARE: f64 = 0.125;
+pub(super) const FACET_SHARE: f64 = 0.125;
 
 /// The most moves left out that are each named; the rest are counted.
 const LEFT_OUT_NAMED: usize = 10;

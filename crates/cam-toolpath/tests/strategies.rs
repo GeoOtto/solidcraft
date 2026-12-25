@@ -7939,20 +7939,27 @@ fn an_open_side_of_short_sides_leaves_no_stock_beside_a_leaning_wall_or_past_a_l
     let line = cut(&region(rect(20.0, 0.0, 80.0, 50.0), vec![]), vec![wall(0.0, 20.4)], vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])], -30.0);
     assert!((near(&many) - near(&line)).abs() < 0.02, "{} beside the wall, {} with one line", near(&many), near(&line));
 
-    // The part ends past the first 40% of the curve; past the rest lies a ledge 15 wide. The way out
-    // is as far as the stock stands past the part's own box, so past the ledge's 25 and the tool.
+    // The part ends past the first 40% of the front; past the rest lies a ledge 15 wide, which the
+    // stock stands 25 past: out to the stock's edge beside it, 40 (Verify Vera on #850).
     let ledge = region(rect(44.0, -15.0, 100.0, 1.0), vec![]);
-    let over = cut(
-        &shape(front(20.0, 80.0, 300), &[v(80.0, 50.0), v(20.0, 50.0)]),
-        vec![wall(0.0, 20.0)],
-        whole().into_iter().chain([ledge]).collect(),
-        -40.0,
-    );
-    for (i, j) in (0..=20).flat_map(|i| (0..=40).map(move |j| (f64::from(i), f64::from(j)))) {
-        let (past, on) = (v(20.5 + 21.5 * i / 20.0, -32.0 * j / 40.0), v(44.5 + 35.0 * i / 20.0, -10.0 * j / 40.0));
-        assert!(gone(&over, past), "past the part, uncut at {past:?}");
-        assert!(gone(&over, on), "over the ledge, uncut at {on:?}");
+    let floors = [
+        (shape(front(20.0, 80.0, 300), &[v(80.0, 50.0), v(20.0, 50.0)]), whole()),
+        (region(rect(20.0, 0.0, 80.0, 50.0), vec![]), vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![])]),
+    ];
+    for (floor, part) in floors {
+        let over = cut(&floor, vec![wall(0.0, 20.0)], part.into_iter().chain([ledge.clone()]).collect(), -40.0);
+        for (i, j) in (0..=20).flat_map(|i| (0..=40).map(move |j| (f64::from(i), f64::from(j)))) {
+            let (past, on) = (v(20.5 + 21.5 * i / 20.0, -39.9 * j / 40.0), v(44.5 + 35.0 * i / 20.0, -10.0 * j / 40.0));
+            assert!(gone(&over, past), "past the part, uncut at {past:?}");
+            assert!(gone(&over, on), "over the ledge, uncut at {on:?}");
+        }
     }
+
+    // Past more of the part farther out lies nothing to clear.
+    let front = vec![region(rect(0.0, 0.0, 100.0, 50.0), vec![]), region(rect(0.0, -50.0, 100.0, -35.0), vec![])];
+    let notch = cut(&region(rect(20.0, 0.0, 80.0, 50.0), vec![]), vec![wall(0.0, 20.0)], front, -90.0);
+    let farthest = notch.iter().map(|q| q.y).fold(0.0, f64::min);
+    assert!(gone(&notch, v(50.0, -20.0)) && farthest > -50.0, "{farthest}, past the far side of the gap");
 
     // A round floor, the part standing over the quarter beside its back right.
     let c = v(50.0, 25.0);
