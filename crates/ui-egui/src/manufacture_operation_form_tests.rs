@@ -2883,6 +2883,34 @@ fn tools_suited_to_the_operation_come_first_and_a_new_operation_starts_on_one() 
     assert_eq!(OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Pocket).tool, "em10");
 }
 
+/// A saved Drill opened again has its holes' sizes, and a face left selected in the view is no click
+/// for it (trial part, 2026-12-25: "Click the holes' round walls" over holes that were picked).
+#[test]
+fn a_saved_drill_opened_again_has_its_holes_and_their_sizes() {
+    for strategy in [StrategyChoice::Drill, StrategyChoice::Bore] {
+        let (mut app, setup) = job();
+        let p = program(&mut app);
+        let mut form = OperationForm::new(&app.session.doc, &p, &setup, strategy);
+        let holes = all_holes(&mut app, &form);
+        form.geometry = vec![holes[0].0.clone()];
+        measure(&mut app, &mut form);
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+        let p = program(&mut app);
+        let mut edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+        let saved = (edit.top.clone(), edit.bottom.clone(), edit.geometry.clone());
+        let selected = top(&app);
+        run(&mut app, "select.set", json!({"items": [selected]}));
+        assert!(!app.session.selection.is_empty());
+        opened_again(&mut app, &mut edit);
+        live_pick(&mut app, &mut edit, false);
+        assert_eq!((edit.top.clone(), edit.bottom.clone(), edit.geometry.clone()), saved);
+        assert_eq!((edit.note.as_deref(), edit.diameters.clone()), (None, vec![holes[0].clone()]), "{strategy:?}");
+        refresh_shown(&app, &mut edit);
+        assert!(edit.shown.rows[0].label.contains("8 mm"), "{}", edit.shown.rows[0].label);
+    }
+}
+
 #[test]
 fn holes_of_the_same_diameter_or_in_a_range_come_in_one_press() {
     let (mut app, setup) = job();
