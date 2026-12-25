@@ -48,6 +48,24 @@ fn a_laid_view_takes_over_from_the_notes_and_links_with_the_list() {
     assert!(known(&h.app, |k| k.dims.iter().all(|d| d.on_view.is_none())));
     crate::browser::toggle_folder(&mut h.app, crate::browser::CANVASES);
 
+    // The print unticked in the panel: nothing of it on the part, neither its views, its dimensions
+    // nor the tags at a callout's places. One of its views asked for switches it on again.
+    let place = json!({"sub": 1, "at": [5.0, 5.0, 20.0], "out": [0.0, 0.0, 1.0]});
+    std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).prints[0].rows[0].places = vec![serde_json::from_value(place).unwrap()];
+    let set_off = |h: &mut crate::scenario::Harness, off: bool| {
+        h.app.run("annotation.plane.edit", json!({"plane": plane, "set": {"hidden": off}})).unwrap();
+        h.frames(2);
+    };
+    set_off(&mut h, true);
+    assert!(known(&h.app, |k| k.dims.iter().all(|d| d.on_view.is_none() && d.on_faces.is_empty() && d.numbered.is_empty())));
+    assert!(crate::ref_images::gpu_images(&h.app).is_empty(), "its views go with it");
+    let view = h.app.session.doc.manufacture.prints[0].laid[0].canvas;
+    ask(Ask::Edit { params: json!({"plane": plane, "canvases": [view], "visible": true}) });
+    h.frames(3);
+    assert!(!h.app.session.doc.annotations.plane(plane).unwrap().hidden);
+    assert!(known(&h.app, |k| k.dims.iter().all(|d| d.on_view.is_some()) && k.dims.iter().any(|d| !d.numbered.is_empty())));
+    assert!(!crate::ref_images::gpu_images(&h.app).is_empty());
+
     // A click with the list shut opens it, at the callout's line.
     manufacture_print_rows::close(&mut h.app);
     h.frames(1);

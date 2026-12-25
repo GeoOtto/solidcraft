@@ -209,6 +209,12 @@ fn only_along(_app: &SolveApp) -> Option<Vec3> {
     None
 }
 
+/// Whether canvas `canvas` is a view of a print that is switched off.
+pub(crate) fn of_print_off(app: &SolveApp, canvas: u64) -> bool {
+    let of = |r: &&PrintRecord| r.laid.iter().any(|v| v.canvas == canvas);
+    app.session.doc.manufacture.prints.iter().find(of).is_some_and(|r| crate::manufacture_print_on_part::switched_off(app, r))
+}
+
 /// Whether a laid view, not a section, whose front looks along `out` is hidden for not looking down the tool.
 pub(crate) fn off_the_tool(app: &SolveApp, canvas: u64, out: Vec3) -> bool {
     let Some(axis) = only_along(app) else { return false };
@@ -335,7 +341,9 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
         texts: HashMap::new(),
     };
     for print in &prints {
-        let mut views = if print.laid.is_empty() || canvases_hidden { HashMap::new() } else { on_views(app, print.plane) };
+        // Switched off, nothing of it shows: not its views either, nor the tags at its places.
+        let off = crate::manufacture_print_on_part::switched_off(app, print);
+        let mut views = if off || print.laid.is_empty() || canvases_hidden { HashMap::new() } else { on_views(app, print.plane) };
         for kept in &print.rows {
             let number = u64::from(kept.number);
             let note = match &kept.annotation {
@@ -385,7 +393,7 @@ fn work_out(app: &mut SolveApp, canvases_hidden: bool) -> Known {
                 status: status.map(str::to_owned),
                 on_view,
                 on_faces,
-                numbered: numbered(kept, &far_ends),
+                numbered: if off { Vec::new() } else { numbered(kept, &far_ends) },
                 note,
                 annotation,
             });
