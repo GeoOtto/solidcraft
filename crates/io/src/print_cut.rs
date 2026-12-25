@@ -15,11 +15,11 @@ const MARGIN_MM: f64 = 1.0;
 const INK_MM: f64 = 0.45;
 /// The dark edge round the ink, pixels.
 const EDGE_PX: usize = 2;
-/// The ink's colour, and its edge's.
-const INK: [u8; 3] = [255, 240, 178];
-const EDGE: [u8; 3] = [16, 20, 26];
+/// The ink's colour, and its edge's (the app draws the model's own annotations to match).
+pub const INK: [u8; 3] = [255, 240, 178];
+pub const EDGE: [u8; 3] = [16, 20, 26];
 /// How solid the edge is.
-const EDGE_ALPHA: f32 = 0.85;
+pub const EDGE_ALPHA: f32 = 0.85;
 /// Fainter ink than this is paper.
 const LEAST_INK: f32 = 0.06;
 
@@ -105,6 +105,75 @@ pub fn cut_view(picture: &PagePicture, page: &PageLines, spans: &[TextSpan], vie
     image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut png), &rgba, pw, ph, image::ExtendedColorType::Rgba8)
         .map_err(|e| IoError::Invalid(format!("the view's picture could not be written: {e}")))?;
     Ok(Cut { png, pixels: [pw, ph], rect })
+}
+
+/// A text of a view with its leader and frame, as strips of the view's picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextStrips {
+    /// The middle of the text on the sheet, millimetres, y up.
+    pub middle: [f64; 2],
+    /// `[x0, y0, x1, y1, reach]`: ends as fractions of the picture from its top left, and the reach to
+    /// each side as one of its width.
+    pub strips: Vec<[f64; 5]>,
+}
+
+/// How near a line's end a text's leader or frame starts, and the next line of a leader, millimetres.
+const LEADER_MM: f64 = 2.5;
+const MEETS_MM: f64 = 0.35;
+/// The lines a leader has after the one at the text: the shoulder's slanted run, then its arrow.
+const LEADER_RUNS: usize = 2;
+/// Most lines of one leader and frame.
+const MAX_LEADER: usize = 40;
+
+/// Each text of `view` with the lines that belong to it alone: the ones ending at it (a leader, a
+/// frame round it) and those that go on from their ends, to where the leader points.
+pub fn text_strips(page: &PageLines, spans: &[TextSpan], view: &FoundView, cut: &Cut) -> Vec<TextStrips> {
+    let [x0, y0, x1, y1] = cut.rect;
+    let (wide, high) = (x1 - x0, y1 - y0);
+    if !(wide > 0.0 && high > 0.0) {
+        return Vec::new();
+    }
+    let strip = |a: [f64; 2], b: [f64; 2], reach: f64| [(a[0] - x0) / wide, (y1 - a[1]) / high, (b[0] - x0) / wide, (y1 - b[1]) / high, reach / wide];
+    let lines: Vec<[[f64; 2]; 2]> = view.owned.lines.iter().filter_map(|i| page.lines.get(*i)).copied().collect();
+    let apart = |a: [f64; 2], b: [f64; 2]| sheet_length([a[0] - b[0], a[1] - b[1]]);
+    let mid = |a: [f64; 2], b: [f64; 2]| [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1])];
+    view.owned
+        .spans
+        .iter()
+        .filter_map(|i| spans.get(*i))
+        .map(|s| {
+            let (start, end) = (mid(s.corners[0], s.corners[3]), mid(s.corners[1], s.corners[2]));
+            let tall = apart(s.corners[0], s.corners[3]);
+            // Off the box round the text, along it and across.
+            let long = apart(start, end).max(1e-9);
+            let along = [(end[0] - start[0]) / long, (end[1] - start[1]) / long];
+            let from_text = |p: [f64; 2]| {
+                let d = [p[0] - start[0], p[1] - start[1]];
+                let (u, v) = (d[0] * along[0] + d[1] * along[1], (d[0] * along[1] - d[1] * along[0]).abs());
+                sheet_length([(-u).max(u - long).max(0.0), (v - tall * 0.5).max(0.0)])
+            };
+            let mut taken: Vec<usize> = Vec::new();
+            let mut ends: Vec<[f64; 2]> = Vec::new();
+            for (k, [a, b]) in lines.iter().enumerate() {
+                if taken.len() < MAX_LEADER && from_text(*a).min(from_text(*b)) <= LEADER_MM {
+                    taken.push(k);
+                    ends.extend([*a, *b]);
+                }
+            }
+            for _ in 0..LEADER_RUNS {
+                let mut next = Vec::new();
+                for (k, [a, b]) in lines.iter().enumerate() {
+                    if taken.len() < MAX_LEADER && !taken.contains(&k) && ends.iter().any(|e| apart(*e, *a).min(apart(*e, *b)) <= MEETS_MM) {
+                        taken.push(k);
+                        next.extend([*a, *b]);
+                    }
+                }
+                ends = next;
+            }
+            let leader = taken.iter().filter_map(|k| lines.get(*k)).map(|[a, b]| strip(*a, *b, INK_MM * 1.6));
+            TextStrips { middle: mid(start, end), strips: std::iter::once(strip(start, end, tall * 0.6)).chain(leader).collect() }
+        })
+        .collect()
 }
 
 /// What no view owns and that is not wholly inside the piece cut out: the sheet's border, the
