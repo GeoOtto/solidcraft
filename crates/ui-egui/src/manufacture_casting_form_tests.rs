@@ -228,3 +228,36 @@ fn faces_picked_by_hand_go_together() {
     assert!(after.picked.is_empty() && after.changes.len() == 1, "{:?}", after.changes);
     assert!((volume(&h, "Part casting") - part - std::f64::consts::PI * 0.25).abs() < 1e-6, "the bore only");
 }
+
+/// The whole feature under the pointer lights once the copy is read, off the window's thread; until
+/// then the face itself does.
+#[test]
+fn the_feature_under_the_pointer_lights_whole() {
+    let mut h = harness();
+    // A slot 2 in long, 0.5 in wide and 0.25 in deep: two walls, two round ends and a floor.
+    for (x, corner) in [(1.0, [1.0, 2.25, 0.75]), (1.0, [2.0, 2.25, 0.75])] {
+        let p = json!({"length": x * IN, "width": 0.5 * IN, "height": 0.25 * IN, "corner": corner.map(|c| c * IN), "operation": "cut", "targets": ["Part"]});
+        h.app.run("solid.box", p).unwrap();
+    }
+    copy_part(&mut h, Tool::Fill);
+    let (index, point) = {
+        let st = h.app.session.model.state();
+        let b = &st.body("Part casting").unwrap().body;
+        let at = |i: usize| match face_surface(b, i) {
+            Some(FaceSurface::Plane { point, normal }) if normal.vec().z.abs() > 0.9 && (point.z - 0.75 * IN).abs() < 1e-6 => Some((i, point)),
+            _ => None,
+        };
+        (0..b.face_count()).find_map(at).expect("the slot's floor")
+    };
+    for k in 0..500 {
+        h.app.viewport.hover = Some(Hit::Face { body: "Part casting".into(), index, point });
+        let lit = highlighted(&h.app);
+        assert!(lights(&h.app) && lit.iter().any(|s| matches!(s, Sel::Face { index: i, .. } if *i == index)));
+        if lit.len() == 5 {
+            return;
+        }
+        assert!(lit.len() == 1 && k < 499, "{lit:?}");
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

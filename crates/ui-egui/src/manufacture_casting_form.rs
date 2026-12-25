@@ -330,18 +330,66 @@ fn remove_picked(app: &mut SolveApp, ctx: &egui::Context, f: &CastingFields) {
     start(app, ctx, "cam.stock.fill_holes", json!({ "faces": faces, "just_these": true, "units": units }), Doing::Change);
 }
 
-/// The feature under the pointer, worked out once for each face pointed at.
-struct Pointed {
+/// How the faces of one copy join up, and the feature last pointed at on it.
+struct Joined {
+    body: String,
+    map: Reading,
+    pointed: Option<(usize, Vec<usize>)>,
+}
+
+/// A copy's [`FeatureMap`]: on a big casting it takes tenths of a second to read, so it is read off
+/// the window's thread.
+enum Reading {
+    #[cfg(not(target_arch = "wasm32"))]
+    Running(crate::starting::Worker<FeatureMap>),
+    Read(FeatureMap),
+    /// The copy is gone, or reading it failed: only the face under the pointer lights.
+    None,
+}
+
+/// The copies as they were read, for one state of one design.
+struct Maps {
     document: String,
     revision: u64,
-    body: String,
-    map: FeatureMap,
-    face: usize,
-    faces: Vec<usize>,
+    of: Vec<Joined>,
 }
 
 thread_local! {
-    static POINTED: RefCell<Option<Pointed>> = const { RefCell::new(None) };
+    static MAPS: RefCell<Option<Maps>> = const { RefCell::new(None) };
+}
+
+/// Has the features of `copies` read, so they light under the pointer. Every frame the tool is on.
+fn read_maps(app: &SolveApp, ctx: &egui::Context, copies: &[String]) {
+    let (document, revision) = (app.session.document_id.to_string(), app.session.doc_revision());
+    MAPS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let same = |k: &Maps| k.document == document && k.revision == revision && k.of.iter().map(|j| &j.body).eq(copies);
+        if !kept.as_ref().is_some_and(same) {
+            let of = copies.iter().map(|b| Joined { body: b.clone(), map: start_reading(app, ctx, b), pointed: None }).collect();
+            *kept = Some(Maps { document, revision, of });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        for j in kept.iter_mut().flat_map(|k| &mut k.of) {
+            if let Reading::Running(worker) = &j.map {
+                match worker.poll() {
+                    crate::starting::Poll::Running => {}
+                    crate::starting::Poll::Done(map) => j.map = Reading::Read(map),
+                    crate::starting::Poll::Failed => j.map = Reading::None,
+                }
+            }
+        }
+    });
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+fn start_reading(app: &SolveApp, ctx: &egui::Context, body: &str) -> Reading {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(read) = feature_map(&app.session, body)
+        && let Ok(worker) = crate::starting::Worker::spawn("cam-casting-features", ctx.clone(), read)
+    {
+        return Reading::Running(worker);
+    }
+    feature_map(&app.session, body).map_or(Reading::None, |read| Reading::Read(read()))
 }
 
 /// The face of a copy under the pointer while "Remove a Feature" is on.
@@ -379,22 +427,17 @@ pub(crate) fn highlighted(app: &SolveApp) -> Vec<Sel> {
     }
     let Some((body, face, point)) = pointed_at(app) else { return Vec::new() };
     let (document, revision) = (app.session.document_id.to_string(), app.session.doc_revision());
-    POINTED.with(|kept| {
+    let feature = MAPS.with(|kept| {
         let mut kept = kept.borrow_mut();
-        let same = |k: &&mut Pointed| k.document == document && k.revision == revision && k.body == body;
-        if let Some(k) = kept.as_mut().filter(same) {
-            if k.face != face {
-                (k.face, k.faces) = (face, feature_faces(&app.session, &k.map, body, face));
-            }
-        } else if let Some(map) = feature_map(&app.session, body) {
-            let faces = feature_faces(&app.session, &map, body, face);
-            *kept = Some(Pointed { document, revision, body: body.to_string(), map, face, faces });
-        } else {
-            *kept = None;
+        let j = kept.as_mut().filter(|k| k.document == document && k.revision == revision)?.of.iter_mut().find(|j| j.body == body)?;
+        let Reading::Read(map) = &j.map else { return None };
+        if j.pointed.as_ref().is_none_or(|(f, _)| *f != face) {
+            j.pointed = Some((face, feature_faces(&app.session, map, body, face)));
         }
-        let faces = kept.as_ref().map(|k| k.faces.clone()).unwrap_or_default();
-        faces.into_iter().map(|index| Sel::Face { body: body.to_string(), index, point }).collect()
-    })
+        j.pointed.as_ref().map(|(_, faces)| faces.clone())
+    });
+    // Until the copy is read, the face itself.
+    feature.unwrap_or_else(|| vec![face]).into_iter().map(|index| Sel::Face { body: body.to_string(), index, point }).collect()
 }
 
 /// Lights the face being moved, and nothing once there is none.
@@ -484,6 +527,9 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut CastingFields)
         ui_kit::text(ui, tr!("ui.cam.casting_click_from"), ui_kit::Text::Note("cam_casting_click"));
     }
     if f.tool == Some(Tool::Fill) {
+        if !f.by_hand && !busy() {
+            read_maps(app, &ctx, &f.copies);
+        }
         if !f.by_hand {
             ui_kit::checkbox(ui, tr!("ui.cam.casting_same_size"), &mut f.same_size).on_hover_text(tr!("ui.cam.casting_same_size_tip"));
         }

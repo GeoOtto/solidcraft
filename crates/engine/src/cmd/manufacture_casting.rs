@@ -428,9 +428,11 @@ fn feature_of(st: &ModelState, b: &ModelBody, map: &FeatureMap, clicked: usize) 
     (feature.len() > 1).then_some(Gone { faces: feature, diameter: None, axis: None })
 }
 
-/// How the faces of the copy `body` join up, to ask [`feature_faces`] of.
-pub fn feature_map(s: &Session, body: &str) -> Option<FeatureMap> {
-    s.model.state().body(body).map(|b| FeatureMap::of(&b.body))
+/// Reads how the faces of the copy `body` join up, to ask [`feature_faces`] of. The window has it
+/// run on another thread: a casting of 183 faces took .4 s in a debug build.
+pub fn feature_map(s: &Session, body: &str) -> Option<impl FnOnce() -> FeatureMap + Send + 'static + use<>> {
+    let solid = s.model.state().body(body)?.body.clone();
+    Some(move || FeatureMap::of(&solid))
 }
 
 /// The faces that go when face `face` of the copy `body` is clicked with "Remove a Feature", for
