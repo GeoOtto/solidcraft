@@ -132,38 +132,6 @@ impl<'a> Places<'a> {
         }
     }
 
-    /// Whether `p` is on a side of the region, as [`Regions::region_place`] tells a boundary: the
-    /// kernel is shown only the sides near `p`, each closed by two lines far from it.
-    ///
-    /// # Errors
-    /// The kernel refused.
-    pub(crate) fn on_side<K: Regions>(&self, kernel: &K, p: Vec2) -> Result<bool, ToolpathError> {
-        let k = (p.y - self.low) / self.band;
-        if !k.is_finite() || self.bands.is_empty() {
-            return Ok(kernel.region_place(self.region, p).map_err(ToolpathError::kernel)? == RegionPlace::Boundary);
-        }
-        if k < 0.0 || k >= self.bands.len() as f64 {
-            return Ok(false);
-        }
-        for &i in self.bands.get(k as usize).map_or(&[][..], Vec::as_slice) {
-            let Some((s, b, _)) = self.sides.get(i as usize) else { continue };
-            let clear = p.x > b.max.x + NEAR || p.x < b.min.x - NEAR || p.y < b.min.y - NEAR || p.y > b.max.y + NEAR;
-            if clear || s.distance_to(p) > NEAR {
-                continue;
-            }
-            // Past the side's own box, off to the side it does not run towards.
-            let (w, h) = (b.max.x - b.min.x, b.max.y - b.min.y);
-            let apex = if w > h { Vec2::new(p.x, b.max.y + w + 1.0) } else { Vec2::new(b.max.x + h + 1.0, p.y + 0.3 * h + 0.1) };
-            let (from, to) = (s.start(), s.end());
-            let segs = if from.dist(to) <= NEAR { vec![*s] } else { vec![*s, Seg2::Line { a: to, b: apex }, Seg2::Line { a: apex, b: from }] };
-            let alone = Region2 { outer: Loop2 { segs }, holes: Vec::new() };
-            if kernel.region_place(&alone, p).map_err(ToolpathError::kernel)? == RegionPlace::Boundary {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// How many times the region's loops wind round `p`: as [`crate::grow::winding`] says, its
     /// loops together (each hole the other way round from the outer loop).
     pub(crate) fn around(&self, p: Vec2) -> i64 {
@@ -240,7 +208,6 @@ mod tests {
                     let want = Solidcore.region_place(&region, p).expect("place");
                     assert_eq!(places.place(&Solidcore, p).expect("place"), want, "{p:?}");
                     assert_eq!(place_of(&Solidcore, &region, p).expect("place"), want, "{p:?}");
-                    assert_eq!(places.on_side(&Solidcore, p).expect("side"), want == RegionPlace::Boundary, "{p:?}");
                     if want != RegionPlace::Boundary {
                         assert_eq!(places.around(p), i64::from(want == RegionPlace::Inside), "{p:?}");
                     }
