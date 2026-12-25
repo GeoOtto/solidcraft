@@ -5,28 +5,25 @@
 //!
 //! The views are found and cut out on a worker thread (`print.lay_views`' slow part), then laid as
 //! one command. While the slider is dragged the views move on screen only; letting go is one
-//! `print.edit_views`, one undo step. A callout under the pointer on a laid view lights its row in
-//! the list, a click jumps to the row, and a row under the pointer outlines its callout on the part.
+//! `print.edit_views`, one undo step. The callouts on them are [`crate::manufacture_print_dims`]'s.
 
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use cad_values::{Loop2, Vec2};
+use cad_values::Vec3;
 use serde_json::{Value, json};
 use solidcraft_engine::cmd::print_progress::PrintStep;
 use solidcraft_engine::doc::canvas::{Canvas, CanvasCorners};
 use solidcraft_engine::doc::manufacture_print::PrintRecord;
-use solidcraft_kernel::affine::{loop_holds, loop_signed_area};
 
-use crate::viewport::Proj;
+use crate::manufacture_print_dims::switched_off;
 use crate::{SolveApp, manufacture_print_rows, ui_kit};
 
 const LAY: &str = "print.lay_views";
 const EDIT: &str = "print.edit_views";
-const ROWS: &str = "print.laid_rows";
 
 /// A click in the panel, run after it is drawn.
-enum Ask {
+pub(crate) enum Ask {
     Lay { plane: u64 },
     Edit { params: Value },
 }
@@ -39,28 +36,27 @@ struct Laying {
     done: Receiver<Result<(), String>>,
 }
 
-/// Where the callouts are over the part, as read at `revision`.
-struct Rows {
-    document: String,
-    revision: u64,
-    /// Plane, balloon number, and the callout's corners in the model.
-    at: Vec<(u64, u64, [[f64; 3]; 4])>,
-}
-
 thread_local! {
+    /// "Along the tool" is on: how the view is looked at, so not saved in the design.
+    static ALONG_TOOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ASK: RefCell<Option<Ask>> = const { RefCell::new(None) };
     /// A print picked to lay, waiting for the file dialog to close: its plane and PDF.
     static PICKED: RefCell<Option<(String, u64, String)>> = const { RefCell::new(None) };
     static LAYING: RefCell<Option<Laying>> = const { RefCell::new(None) };
     /// The slider being dragged: its design, print, and how far out the views stand meanwhile, mm.
     static SLIDING: RefCell<Option<(String, u64, f64)>> = const { RefCell::new(None) };
-    static ROWS_AT: RefCell<Option<Rows>> = const { RefCell::new(None) };
-    /// The callout under the pointer over the part, and whether it was clicked.
-    static HOVERED: RefCell<Option<((u64, u64), bool)>> = const { RefCell::new(None) };
 }
 
 fn record(app: &SolveApp, plane: u64) -> Option<&PrintRecord> {
     app.session.doc.manufacture.prints.iter().find(|p| p.plane == plane)
+}
+
+/// The steps that switch the print back on, for work that is to show some of it; none when it is on.
+fn switch_on(app: &SolveApp, plane: u64) -> Vec<(&'static str, Value)> {
+    let Some(print) = record(app, plane).filter(|r| switched_off(app, r)) else { return Vec::new() };
+    let planes = std::iter::once(print.plane).chain(print.views.iter().map(|v| v.plane));
+    let there = planes.filter(|id| app.session.doc.annotations.plane(*id).is_some());
+    there.map(|id| ("annotation.plane.edit", json!({"plane": id, "set": {"hidden": false}}))).collect()
 }
 
 /// The print's laid views the design still has: side, whether it shows, and its canvas.
@@ -88,7 +84,7 @@ fn side_label(side: &str) -> String {
     .to_string()
 }
 
-fn ask(ask: Ask) {
+pub(crate) fn ask(ask: Ask) {
     ASK.with(|a| *a.borrow_mut() = Some(ask));
 }
 
@@ -112,6 +108,7 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
         }
         return;
     }
+    let off = record(app, plane).is_some_and(|r| switched_off(app, r));
     let several = views.iter().any(|(_, page, _)| *page != views[0].1);
     ui.horizontal_wrapped(|ui| {
         for (side, page, canvas) in &views {
@@ -121,10 +118,11 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
             }
             let key = format!("print_on_part:{}", canvas.id);
             let hint = if side.starts_with("section ") { tr!("ui.print_on_part.section_tip") } else { tr!("ui.print_on_part.view_tip") };
-            if tip(ui_kit::choice_chip(ui, &key, &label, canvas.visible), hint).clicked()
+            let shown = canvas.visible && !off;
+            if tip(ui_kit::choice_chip(ui, &key, &label, shown), hint).clicked()
                 && let Some(id) = canvas.id.number()
             {
-                ask(Ask::Edit { params: json!({"plane": plane, "canvases": [id], "visible": !canvas.visible}) });
+                ask(Ask::Edit { params: json!({"plane": plane, "canvases": [id], "visible": !shown}) });
             }
         }
         if tip(ui_kit::icon_action(ui, tr!("ui.print_on_part.again"), "refresh", !busy, false), when_free(tr!("ui.print_on_part.again_tip")))
@@ -135,6 +133,27 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
         let remove = ui_kit::icon_action(ui, tr!("ui.print_on_part.remove"), "delete", !busy, false);
         if (if busy { tip(remove, tr!("ui.print_on_part.wait")) } else { remove }).clicked() {
             ask(Ask::Edit { params: json!({"plane": plane, "remove": true}) });
+        }
+    });
+    let print = record(app, plane);
+    ui.horizontal_wrapped(|ui| {
+        // Laid by an earlier build, the views only show whole.
+        if print.is_some_and(|r| r.laid.iter().any(|v| v.texts.is_some())) {
+            let on = print.is_some_and(|r| r.print_lines);
+            let chip = ui_kit::choice_chip(ui, "print_on_part:lines", tr!("ui.print_on_part.lines"), on);
+            if tip(chip, tr!("ui.print_on_part.lines_tip")).clicked() {
+                ask(Ask::Edit { params: json!({"plane": plane, "print_lines": !on}) });
+            }
+        }
+        // Only for a design being programmed; with several setups, one is picked first.
+        if !app.session.doc.manufacture.setups.is_empty() {
+            let known = crate::manufacture_print_dims::tool_axis(app).is_some();
+            let chip = ui_kit::choice_chip(ui, "print_on_part:along_tool", tr!("ui.print_on_part.along_tool"), along_tool());
+            let hint = if known { tr!("ui.print_on_part.along_tool_tip") } else { tr!("ui.print_on_part.along_tool_pick") };
+            if tip(chip, hint).clicked() {
+                ALONG_TOOL.with(|a| a.set(!a.get()));
+                ui.ctx().request_repaint();
+            }
         }
     });
     // Out to the biggest view's width: far enough to see round the part.
@@ -162,6 +181,11 @@ pub(crate) fn section(app: &SolveApp, ui: &mut egui::Ui, plane: u64) {
     tip(slider, tr!("ui.print_on_part.slide_tip"));
 }
 
+/// Whether only the dimensions in line with the tool show ("Along the tool").
+pub(crate) fn along_tool() -> bool {
+    ALONG_TOOL.with(std::cell::Cell::get)
+}
+
 /// The canvas's corners while the slider that moves it is dragged.
 pub(crate) fn slid(app: &SolveApp, canvas: &Canvas, corners: CanvasCorners) -> CanvasCorners {
     let Some((plane, mm)) =
@@ -174,6 +198,15 @@ pub(crate) fn slid(app: &SolveApp, canvas: &Canvas, corners: CanvasCorners) -> C
         return corners;
     }
     solidcraft_engine::cmd::print_view_slid(&canvas.plane, mm).map_or(corners, |by| corners.map(|p| p + by))
+}
+
+/// How far canvas `id` is moved on screen while the slider that moves it is dragged.
+pub(crate) fn slid_by(app: &SolveApp, id: u64) -> Vec3 {
+    if SLIDING.with(|s| s.borrow().is_none()) {
+        return Vec3::ZERO;
+    }
+    let canvas = app.session.doc.canvases.iter().find(|c| c.id.number() == Some(id));
+    canvas.map_or(Vec3::ZERO, |c| slid(app, c, [Vec3::ZERO; 4])[0])
 }
 
 /// Whether a canvas is a print's section, laid on the cut it shows: it stands just off the part's
@@ -190,7 +223,11 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     match ASK.with(|a| a.borrow_mut().take()) {
         Some(Ask::Lay { plane }) => lay(app, plane),
         Some(Ask::Edit { params }) => {
-            if let Err(e) = app.run(EDIT, params) {
+            // A view asked for shows, so the print it is of is on again.
+            let plane = params["plane"].as_u64().filter(|_| params["visible"] == true);
+            let mut steps = plane.map(|plane| switch_on(app, plane)).unwrap_or_default();
+            steps.push((EDIT, params));
+            if let Err(e) = app.run_as_one(&steps) {
                 app.set_status(e, true);
             }
             SLIDING.with(|s| *s.borrow_mut() = None);
@@ -203,7 +240,10 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         start(app, plane, pdf);
     }
     finish(app, ctx);
-    read_rows(app);
+    // A slider let go of by closing the panel it is in.
+    if !manufacture_print_rows::open(app) {
+        SLIDING.with(|s| *s.borrow_mut() = None);
+    }
 }
 
 /// Lay the print on `plane`: its PDF asked for when not known.
@@ -288,93 +328,14 @@ fn finish(app: &mut SolveApp, ctx: &egui::Context) {
                 text = format!("{text} {}", tr!("ui.print_on_part.switched_off", views = &off.join(", ")));
             }
             app.set_localized_status(text, !left.is_empty());
-        }
-    }
-}
-
-/// Where the callouts are over the part, read again when the design changes and only while the
-/// panel is open.
-fn read_rows(app: &mut SolveApp) {
-    let planes: Vec<u64> = app.session.doc.manufacture.prints.iter().filter(|p| !p.laid.is_empty()).map(|p| p.plane).collect();
-    if planes.is_empty() || !manufacture_print_rows::open(app) {
-        ROWS_AT.with(|r| *r.borrow_mut() = None);
-        HOVERED.with(|h| *h.borrow_mut() = None);
-        SLIDING.with(|s| *s.borrow_mut() = None);
-        return;
-    }
-    let (document, revision) = (app.session.document_id.clone(), app.session.revision);
-    if ROWS_AT.with(|r| r.borrow().as_ref().is_some_and(|k| k.document == document && k.revision == revision)) {
-        return;
-    }
-    let mut at = Vec::new();
-    for plane in planes {
-        let Ok(v) = app.run(ROWS, json!({"plane": plane})) else { continue };
-        for row in v["rows"].as_array().into_iter().flatten().filter(|r| r["shown"] == true) {
-            if let (Some(number), Ok(corners)) = (row["number"].as_u64(), serde_json::from_value(row["corners"].clone())) {
-                at.push((plane, number, corners));
+            let steps = switch_on(app, was.plane);
+            if let Err(e) = app.run_as_one(&steps) {
+                app.set_status(e, true);
             }
         }
     }
-    ROWS_AT.with(|r| *r.borrow_mut() = Some(Rows { document, revision, at }));
-}
-
-/// The callout under the pointer over the part, for the list to light; and whether it was
-/// clicked, for the list to jump to it (told once).
-pub(crate) fn hovered() -> Option<((u64, u64), bool)> {
-    HOVERED.with(|h| {
-        let mut h = h.borrow_mut();
-        let now = *h;
-        if let Some((_, clicked)) = h.as_mut() {
-            *clicked = false;
-        }
-        now
-    })
-}
-
-/// Outline the callout under the pointer, on the part or in the list.
-pub(crate) fn paint(app: &SolveApp, painter: &egui::Painter, proj: &Proj) {
-    let ctx = painter.ctx();
-    let sliding = SLIDING.with(|s| s.borrow().is_some());
-    let boxes: Vec<((u64, u64), Vec<egui::Pos2>)> = ROWS_AT.with(|r| {
-        let r = r.borrow();
-        let rows = r.as_ref().filter(|k| k.document == app.session.document_id && !sliding);
-        let on_screen = |(plane, number, corners): &(u64, u64, [[f64; 3]; 4])| {
-            let at: Option<Vec<egui::Pos2>> = corners.iter().map(|c| proj.on_screen_at(*c)).collect();
-            // A view seen from behind (through the part, or mirrored) points at nothing.
-            at.filter(|q| toward_us(q)).map(|q| ((*plane, *number), q))
-        };
-        rows.into_iter().flat_map(|k| &k.at).filter_map(on_screen).collect()
-    });
-    let pointer = ctx.pointer_hover_pos().filter(|p| painter.clip_rect().contains(*p) && ctx.layer_id_at(*p).is_none_or(|l| l == painter.layer_id()));
-    let under = pointer.and_then(|p| boxes.iter().find(|(_, q)| holds(q, p)).map(|(row, _)| *row));
-    let before = HOVERED.with(|h| h.borrow().map(|(row, _)| row));
-    if under != before {
-        ctx.request_repaint();
-    }
-    let clicked = under.is_some() && ctx.input(|i| i.pointer.primary_clicked());
-    HOVERED.with(|h| *h.borrow_mut() = under.map(|row| (row, clicked)));
-    let lit = under.or_else(|| manufacture_print_rows::row_under_pointer(app));
-    if let Some((_, q)) = lit.and_then(|row| boxes.iter().find(|(r, _)| *r == row)) {
-        let t = solidcraft_theme::Tokens::get();
-        painter.add(egui::Shape::convex_polygon(q.clone(), t.accent.gamma_multiply(0.18), egui::Stroke::new(2.0, t.accent)));
-    }
-}
-
-/// The box on the screen as a loop, y up as the kernel reads one.
-fn outline(q: &[egui::Pos2]) -> Loop2 {
-    Loop2::polygon(&q.iter().map(|p| Vec2::new(f64::from(p.x), -f64::from(p.y))).collect::<Vec<_>>())
-}
-
-/// Whether a box given counter-clockwise as its reader sees it faces the screen.
-fn toward_us(q: &[egui::Pos2]) -> bool {
-    loop_signed_area(&outline(q)).is_ok_and(|a| a.value > 1.0)
-}
-
-/// Whether `p` is in the box `q`.
-fn holds(q: &[egui::Pos2], p: egui::Pos2) -> bool {
-    loop_holds(&outline(q), Vec2::new(f64::from(p.x), -f64::from(p.y))) == Some(true)
 }
 
 #[cfg(test)]
 #[path = "manufacture_print_on_part_tests.rs"]
-mod tests;
+pub(crate) mod tests;

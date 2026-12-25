@@ -101,6 +101,7 @@ mod join_pieces;
 mod living_hinge;
 mod loft_handles;
 mod print_accept;
+mod print_faces;
 mod print_features;
 mod print_find;
 mod print_list;
