@@ -69,7 +69,7 @@ fn refused_edge(e: solidcore_tess::RefusedEdge) -> api::RefusedEdge {
 }
 
 fn over(o: solidcore_tess::OverTolerance) -> api::OverTolerance {
-    let solidcore_tess::OverTolerance { face, sag, unmeasured, tol, within, caps } = o;
+    let solidcore_tess::OverTolerance { face, sag, unmeasured, tol, within, caps, off } = o;
     let caps = caps
         .into_iter()
         .map(|c| match c {
@@ -77,7 +77,7 @@ fn over(o: solidcore_tess::OverTolerance) -> api::OverTolerance {
             solidcore_tess::Cap::Refine => api::Cap::Refine,
         })
         .collect();
-    api::OverTolerance { face, sag, unmeasured, tol, within, caps }
+    api::OverTolerance { face, sag, unmeasured, tol, within, caps, off }
 }
 
 fn capped(e: solidcore_tess::CappedEdge) -> api::CappedEdge {
@@ -143,6 +143,7 @@ mod tests {
                 tol: 0.25,
                 within: false,
                 caps: vec![solidcore_tess::Cap::GridThinned { asked: [9, 10], kept: [11, 12] }, solidcore_tess::Cap::Refine],
+                off: vec![(17, Some(0.5)), (18, None)],
             }],
             kept_strict: vec![solidcore_tess::RefusedEdge { edge: 13, reason: "d".into() }],
             edges_capped: vec![solidcore_tess::CappedEdge {
@@ -181,6 +182,7 @@ mod tests {
                 tol: 0.25,
                 within: false,
                 caps: vec![api::Cap::GridThinned { asked: [9, 10], kept: [11, 12] }, api::Cap::Refine],
+                off: vec![(17, Some(0.5)), (18, None)],
             }]
         );
         assert_eq!(api.kept_strict, vec![api::RefusedEdge { edge: 13, reason: "d".into() }]);
