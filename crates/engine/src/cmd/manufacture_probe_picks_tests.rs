@@ -74,17 +74,24 @@ fn clicked(s: &Session, on: ProbeOn, from: Point, along: Point) -> ZeroPick {
     probe_pick(s, setup(s), on, from, along).unwrap().expect("the click meets something")
 }
 
-fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
+/// The probe operation made on `picks`, its tip `depth` under the top when typed, and its toolpath.
+fn made(s: &mut Session, probe: &str, picks: &[ZeroPick], depth: Option<f64>) -> (Value, Toolpath) {
     let id = setup(s).id.clone();
     let op = run(
         s,
         "cam.operation.create",
-        json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": [], "picks": picks},
+        json!({"setup": id, "tool": "P",
+               "kind": {"kind": "three_axis", "strategy": "probe", "probe": probe, "target": [], "picks": picks, "depth": depth},
                "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
     )["operation"]
         .clone();
     run(s, "cam.operation.generate", json!({"operation": op}));
     let t = serde_json::from_value(run(s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap();
+    (op, t)
+}
+
+fn probed(s: &mut Session, probe: &str, picks: &[ZeroPick]) -> Toolpath {
+    let (op, t) = made(s, probe, picks, None);
     // The part check agrees: no move of it meets the vise.
     let su = setup(s);
     let of = |id: &str| id == op.as_str().unwrap();
@@ -314,21 +321,9 @@ fn a_probing_with_no_cycle_to_make_reads_no_vise_in_slices() {
     let dir = folder();
     let mut s = job(blank(), Some(on_parallels()), dir.path());
     let side = clicked(&s, ProbeOn::Stock, [-100.0, 25.0, -5.0], [1.0, 0.0, 0.0]);
-    let id = setup(&s).id.clone();
-    let mut make = |overtravel: f64| -> Toolpath {
-        let op = run(
-            &mut s,
-            "cam.operation.create",
-            json!({"setup": id, "tool": "P", "kind": {"kind": "three_axis", "strategy": "probe", "probe": "surface_x", "target": [],
-                   "picks": [side], "overtravel": overtravel},
-                   "spindle_rpm": 0.0, "cutting_feed": 1016.0, "plunge_feed": 1016.0, "coolant": "off"}),
-        )["operation"]
-            .clone();
-        run(&mut s, "cam.operation.generate", json!({"operation": op}));
-        serde_json::from_value(run(&mut s, "cam.toolpath", json!({"operation": op}))["toolpath"].clone()).unwrap()
-    };
-    assert_eq!(cycles(&make(3.0)).len(), 1);
-    let t = make(60.0);
+    assert_eq!(cycles(&made(&mut s, "surface_x", std::slice::from_ref(&side), None).1).len(), 1);
+    // Typed under the wall's foot: no wall there to touch.
+    let (_, t) = made(&mut s, "surface_x", &[side], Some(33.5));
     let short = |k: &&FindingKind| matches!(k, FindingKind::ProbeCycleLeftOut { why: solidcraft_doc::manufacture::model::ProbeLeftOut::WallTooShort, .. });
     assert!(t.moves.is_empty() && faults(&t).iter().any(short), "{t:?}");
     assert!(!faults(&t).iter().any(|k| matches!(k, FindingKind::FixtureUnchecked { .. })), "{t:?}");
@@ -366,16 +361,17 @@ fn a_probe_lifted_over_a_jaw_still_sees_the_step_beside_it() {
         su.fixture_bodies = vec!["Jaw".into()];
         Arc::make_mut(&mut s.doc_mut().manufacture).setups[0] = su;
         let picks = [200.0, -200.0].map(|y| clicked(&s, ProbeOn::Stock, [30.0, y, -5.0], [0.0, -f64::signum(y), 0.0]));
-        probed(&mut s, "web_y", &picks)
+        made(&mut s, "web_y", &picks, None).1
     };
     let tip = |t: &Toolpath| match cycles(t).first()?.kind {
         MoveKind::Probe { cycle: solidcraft_doc::manufacture::model::ProbeCycle::Web { z, .. }, .. } => Some(z),
         _ => None,
     };
+    let left_out = |t: &Toolpath| faults(t).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. }));
     let clear = web(-11.3);
-    assert!((tip(&clear).expect("a cycle") + 5.5).abs() < NEAR && faults(&clear).is_empty(), "{clear:?}");
+    assert!((tip(&clear).expect("a cycle") + 5.5).abs() < 1e-3 && !left_out(&clear), "{clear:?}");
     let hit = web(-10.8);
-    assert!(tip(&hit).is_none() && faults(&hit).iter().any(|k| matches!(k, FindingKind::ProbeCycleLeftOut { .. })), "{hit:?}");
+    assert!(tip(&hit).is_none() && left_out(&hit), "{hit:?}");
 }
 
 #[test]

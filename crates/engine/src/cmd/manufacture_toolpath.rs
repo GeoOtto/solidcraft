@@ -2340,7 +2340,7 @@ pub(super) type Window = ([f64; 2], [f64; 2]);
 
 /// Where a probe whose tip stays in the box from `low` to `high` can be, seen from above: that box
 /// and the probe's widest part round it.
-pub(super) fn probe_window(low: cad_geom::Vec3, high: cad_geom::Vec3, bands: &[solidcraft_cam_toolpath::probe::ToolBand]) -> Window {
+pub(super) fn probe_window(low: [f64; 3], high: [f64; 3], bands: &[solidcraft_cam_toolpath::probe::ToolBand]) -> Window {
     let wide = bands.iter().map(|b| b.radius).fold(0.0, f64::max);
     ([low[0] - wide, low[1] - wide], [high[0] + wide, high[1] + wide])
 }

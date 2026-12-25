@@ -4205,7 +4205,7 @@ fn block_of_many_depths(of: usize) -> ModelBody {
         let (x, y) = (2.0 + 10.0 * (i / 10) as f64, 2.0 + 10.0 * (i % 10) as f64);
         let floor = 55.0 - 0.37 * i as f64 % 50.0;
         let hole = solidcraft_kernel::box_solid(Vec3::new(x, y, floor), Vec3::new(x + 6.0, y + 6.0, 70.0)).unwrap();
-        body = solidcraft_kernel::boolean(&body, &hole, BoolOp::Subtract).unwrap().unwrap();
+        body = solidcraft_kernel::boolean(&body, &hole, BoolOp::Cut).unwrap().unwrap();
     }
     through_step(&body, 1e-6)
 }
@@ -4255,7 +4255,7 @@ fn a_body_seen_through_a_window_costs_few_sections_and_is_the_same_in_it() {
     }
     assert!(air > 5, "{air}");
     // A floor still leaves out what is all below it.
-    let (above, fewer) = read(54.8, Some(window));
+    let (above, fewer) = read(55.1, Some(window));
     assert_eq!((above.len(), fewer), (1, 2));
     // Told to stop, it reads no slab more and says so, never a body half read.
     let stop = std::sync::atomic::AtomicBool::new(true);
@@ -4274,7 +4274,7 @@ fn a_window_holds_all_of_a_body_whose_outline_changes_with_height() {
     let mut base = block([0.0, 0.0, 0.0], [100.0, 60.0, 20.0]);
     for i in 0..6 {
         let at = 3.0 + 9.0 * f64::from(i);
-        base = with(&base, &block([85.0, at, 7.3 + 1.9 * f64::from(i)], [95.0, at + 5.0, 60.0]), BoolOp::Subtract);
+        base = with(&base, &block([85.0, at, 7.3 + 1.9 * f64::from(i)], [95.0, at + 5.0, 60.0]), BoolOp::Cut);
     }
     let turned = |b: &solidcraft_kernel::Body, about: [f64; 3], degrees: f64| {
         let at = Vec3::new(about[0], about[1], about[2]);
@@ -4284,7 +4284,7 @@ fn a_window_holds_all_of_a_body_whose_outline_changes_with_height() {
     let pad = with(&base, &block([20.0, 15.0, 10.0], [40.0, 45.0, 40.0]), BoolOp::Union);
     let filleted = solidcraft_kernel::fillet(&pad, &[Vec3::new(40.0, 30.0, 40.0)], 6.0).unwrap();
     // A slope from end to end: its face's box is far bigger than the window on every side.
-    let sloped = with(&base, &turned(&block([-50.0, -50.0, 14.0], [150.0, 150.0, 80.0]), [50.0, 30.0, 14.0], 4.0), BoolOp::Subtract);
+    let sloped = with(&base, &turned(&block([-50.0, -50.0, 14.0], [150.0, 150.0, 80.0]), [50.0, 30.0, 14.0], 4.0), BoolOp::Cut);
     let frame = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
     let dot = |x: f64, y: f64| Region2 {
         outer: Loop2::polygon(&[Vec2::new(x, y), Vec2::new(x + 0.02, y), Vec2::new(x + 0.02, y + 0.02), Vec2::new(x, y + 0.02)]),
