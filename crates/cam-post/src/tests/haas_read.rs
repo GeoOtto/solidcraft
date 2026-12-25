@@ -369,7 +369,7 @@ fn a_block_the_reader_does_not_know_is_named_by_line_and_the_rest_still_reads() 
     // know, each on its own line before the cut.
     let mut lines: Vec<&str> = text.lines().collect();
     let at = lines.iter().position(|l| l.starts_with("G01")).unwrap();
-    for bad in ["G12 I0.5 D1", "X#101", "M97 P100"] {
+    for bad in ["G12 I0.5 D1", "X#101", "M77"] {
         lines.insert(at, bad);
     }
     let text = lines.join("\n");
@@ -379,6 +379,13 @@ fn a_block_the_reader_does_not_know_is_named_by_line_and_the_rest_still_reads() 
     assert!(r.findings.iter().all(|f| matches!(f, NcFinding::Unread { .. })));
     assert_eq!(r.motions.len(), clean.motions.len());
     round_trip(&r, &tp);
+    // Another program may leave the axes anywhere: the ones not written again after it are not
+    // known, not where they were.
+    let r = read(&vf2(), &text.replace("M77", "M97 P100"), std::slice::from_ref(&tp));
+    assert_eq!(r.motions.len(), clean.motions.len());
+    let cut = r.motions.iter().find(|m| m.line > at + 3 && m.kind == NcMotionKind::Linear).unwrap();
+    assert_eq!((cut.target.x, cut.target.y, cut.target.z), (Some(IN), None, None));
+    assert!(cut.unknown.contains(&'Y') && cut.unknown.contains(&'Z') && !cut.unknown.contains(&'X'), "{:?}", cut.unknown);
 }
 
 /// The findings' lines and whys, for the typed-line tests.

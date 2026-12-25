@@ -9,12 +9,15 @@
 //! three-axis toolpath. A block under `G254`/`G234`, or with a rotary turned, is not followed yet.
 //!
 //! The moves come in stretches ([`ProgramRun`]). Where the tool's place stops being known (a `G53`
-//! or `G28` move, engraved text, a probing cycle, a block the reader could not read) a stretch
-//! ends, and nothing is drawn or cut across the break: the machine made moves there that are not
-//! known. A tool change, another length or work offset, and an operation's comment end one too.
+//! or `G28` move, engraved text, a block the reader could not read) a stretch ends, and nothing is
+//! drawn or cut across the break: the machine made moves there that are not known. A tool change,
+//! another length or work offset, and an operation's comment end one too. A probing cycle ends
+//! where it started, so it is listed and the stretch goes on.
 //! Every line that cuts or feeds and is not in a stretch is in [`ProgramMoves::not_followed`], with
 //! why, never left out quietly. Going to and coming from a machine position (`G53 Z0`, `G28`) is
 //! not listed: the machine's travel check reads those.
+
+use std::collections::BTreeMap;
 
 use solidcraft_cam_model::{Move, MoveKind, MoveRole, NcFinding, NcMode, NcMotion, NcMotionKind, NcReadBack, RapidMode, Vec3, WorkOffset};
 
@@ -44,6 +47,9 @@ pub struct ProgramMoves {
     pub runs: Vec<ProgramRun>,
     /// The lines not followed, with why, merged where one reason runs on.
     pub not_followed: Vec<NotChecked>,
+    /// Lines that are followed, with something to know about them (units not stated, a check the
+    /// control makes at the machine, a turn by a probed angle read as none).
+    pub remarks: Vec<NotChecked>,
 }
 
 /// What a stretch holds the same from its first move to its last.
@@ -57,32 +63,55 @@ pub fn program_moves(program: &NcReadBack, rapid: RapidMode) -> ProgramMoves {
     let mut open: Option<Held> = None;
     // Lines the reader could not read: what the machine did there is not known.
     let mut unread: Vec<usize> = Vec::new();
+    // What the reader says about each line it did read, until the line's moves are looked at.
+    let mut said: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for f in &program.findings {
-        let why = match f {
+        match f {
             NcFinding::Unread { line, text, why } => {
                 unread.push(*line);
-                format!("could not be read ({text}): {why}")
+                out.not_followed.push(NotChecked { from: *line, to: *line, why: format!("could not be read ({text}): {why}") });
             }
-            NcFinding::NotFollowed { what, .. } => what.clone(),
-        };
-        out.not_followed.push(NotChecked { from: f.line(), to: f.line(), why });
+            NcFinding::NotFollowed { line, what } => said.entry(*line).or_default().push(what.clone()),
+        }
     }
     unread.sort_unstable();
-    let mut last_line = 0;
+    let mut unread = unread.into_iter().peekable();
+    let mut sections = program.sections.iter().map(|s| s.line).enumerate().peekable();
+    let mut now = Now::default();
+    // A line only read in part: the stretch ends after it too.
+    let mut half_read: Option<usize> = None;
+    // The last line in the list of those not followed.
+    let mut listed = 0;
     for m in &program.motions {
-        if unread.iter().any(|&u| u > last_line && u <= m.line) {
+        // (Line by line with the motions, which come in the program's order.)
+        if half_read.is_some_and(|line| line < m.line) {
             open = None;
+            half_read = None;
         }
-        last_line = m.line;
-        match step(program, m, open.as_ref()) {
+        while let Some(line) = unread.next_if(|u| *u <= m.line) {
+            open = None;
+            if line == m.line {
+                (half_read, listed) = (Some(line), line);
+            }
+        }
+        while let Some((k, _)) = sections.next_if(|(_, line)| *line <= m.line) {
+            now.section = Some(k);
+        }
+        now.rotaries(m);
+        match step(&now, m, open.as_ref()) {
             Step::Stays => {}
             Step::Breaks => open = None,
-            Step::Skipped(why) => {
-                open = None;
-                // (The reader has often said it already, in words of its own.)
-                if program.findings.iter().all(|f| f.line() != m.line) {
-                    not_followed(&mut out.not_followed, m.line, why);
+            Step::Skipped { why, stays } => {
+                if !stays {
+                    open = None;
                 }
+                // In the reader's own words where it has said something of the line.
+                match said.remove(&m.line) {
+                    Some(own) => own.into_iter().for_each(|why| not_followed(&mut out.not_followed, m.line, why)),
+                    None if listed == m.line => {}
+                    None => not_followed(&mut out.not_followed, m.line, why),
+                }
+                listed = m.line;
             }
             Step::Moves(held, to, kind) => {
                 if open.as_ref() != Some(&held) {
@@ -104,8 +133,30 @@ pub fn program_moves(program: &NcReadBack, rapid: RapidMode) -> ProgramMoves {
             }
         }
     }
+    out.remarks = said.into_iter().flat_map(|(line, all)| all.into_iter().map(move |why| NotChecked { from: line, to: line, why })).collect();
     out.not_followed.sort_by_key(|n| n.from);
     out
+}
+
+/// What holds where the program is being read.
+#[derive(Default)]
+struct Now {
+    section: Option<usize>,
+    /// B and C: last moved in machine coordinates (`G53`), so where they are in the work offset's
+    /// is not known.
+    in_machine: [bool; 2],
+}
+
+impl Now {
+    /// A rotary written in the work offset's coordinates, or sent home, is known again.
+    fn rotaries(&mut self, m: &NcMotion) {
+        let home = matches!(m.kind, NcMotionKind::Home { .. });
+        for (lost, at) in self.in_machine.iter_mut().zip([m.target.b, m.target.c]) {
+            if at.is_some() {
+                *lost = matches!(m.mode, NcMode::Machine) && !home;
+            }
+        }
+    }
 }
 
 /// What one motion does to the stretch.
@@ -114,30 +165,45 @@ enum Step {
     Stays,
     /// It goes where these coordinates don't say; nothing was cut.
     Breaks,
-    /// A line that should be played and can't be.
-    Skipped(String),
+    /// A line that should be played and can't be. `stays` when the tool is back where it was after
+    /// it, so the stretch goes on.
+    Skipped {
+        why: String,
+        stays: bool,
+    },
     Moves(Held, Vec3, MoveKind),
 }
 
-fn step(program: &NcReadBack, m: &NcMotion, open: Option<&Held>) -> Step {
+impl Step {
+    fn skipped(why: impl Into<String>) -> Step {
+        Step::Skipped { why: why.into(), stays: false }
+    }
+}
+
+fn step(now: &Now, m: &NcMotion, open: Option<&Held>) -> Step {
     let kind = match &m.kind {
         NcMotionKind::Rapid => MoveKind::Rapid,
         NcMotionKind::Linear => MoveKind::Linear,
         NcMotionKind::Arc { center, normal, ccw } => MoveKind::Arc { center: *center, normal: *normal, ccw: *ccw },
         NcMotionKind::Dwell { .. } | NcMotionKind::Stop { .. } | NcMotionKind::SpindleStop => return Step::Stays,
         NcMotionKind::Home { .. } | NcMotionKind::ToolChange { .. } | NcMotionKind::ProgramEnd => return Step::Breaks,
-        NcMotionKind::Engrave { .. } => return Step::Skipped("engraved text: the control draws the letters itself".into()),
-        NcMotionKind::Probe { program } => return Step::Skipped(format!("a probing cycle (P{program}): the probe finds its own way")),
+        NcMotionKind::Engrave { .. } => return Step::skipped("engraved text: the control draws the letters itself"),
+        NcMotionKind::Probe { program } => {
+            return Step::Skipped { why: format!("a probing cycle (P{program}): the probe finds its own way"), stays: true };
+        }
     };
     let offset = match m.mode {
         NcMode::Work { offset } => offset,
         NcMode::Machine => return Step::Breaks,
         NcMode::Dwo { .. } | NcMode::Tcpc { .. } => {
-            return Step::Skipped("the table is turned (G254 or G234): not played from the program yet".into());
+            return Step::skipped("the table is turned (G254 or G234): not played from the program yet");
         }
     };
+    if now.in_machine != [false; 2] || m.unknown.iter().any(|a| matches!(a, 'B' | 'C')) {
+        return Step::skipped("how a rotary is turned is not known: it last moved in machine coordinates (G53) or on a line that was not read");
+    }
     if [m.target.b, m.target.c].into_iter().flatten().any(|a| a.abs() > 1e-9) {
-        return Step::Skipped("a rotary is turned: not played from the program yet".into());
+        return Step::skipped("a rotary is turned: not played from the program yet");
     }
     let feeds = !matches!(kind, MoveKind::Rapid);
     let known = m.unknown.iter().all(|a| !matches!(a, 'X' | 'Y' | 'Z'));
@@ -145,16 +211,15 @@ fn step(program: &NcReadBack, m: &NcMotion, open: Option<&Held>) -> Step {
         (Some(to), Some(tool), Some(h)) if to.iter().all(|v| v.is_finite()) => {
             // An arc needs where it starts.
             if matches!(kind, MoveKind::Arc { .. }) && open.is_none() {
-                return Step::Skipped("an arc from a place that is not known".into());
+                return Step::skipped("an arc from a place that is not known");
             }
-            let section = program.sections.iter().rposition(|s| s.line <= m.line);
-            Step::Moves((section, tool, offset, h), to, kind)
+            Step::Moves((now.section, tool, offset, h), to, kind)
         }
         // A rapid on the way there (X and Y with Z still home, before the tool's length is on).
         _ if !feeds => Step::Breaks,
-        (None, ..) => Step::Skipped("where the tool is is not known here".into()),
-        (_, None, _) => Step::Skipped("no tool is in the spindle yet".into()),
-        _ => Step::Skipped("no tool length is on (G43), so how low the tool is is not known".into()),
+        (None, ..) => Step::skipped("where the tool is is not known here"),
+        (_, None, _) => Step::skipped("no tool is in the spindle yet"),
+        _ => Step::skipped("no tool length is on (G43), so how low the tool is is not known"),
     }
 }
 
@@ -257,7 +322,9 @@ mod tests {
         home.mode = NcMode::Machine;
         let mut probe = to(14, NcMotionKind::Probe { program: 9811 }, [0.0; 3]);
         probe.unknown = vec!['Z'];
-        let mut after = to(15, Linear, [2.0, 0.0, 1.0]);
+        // The protected move after a cycle goes on from where the cycle started.
+        let touched = to(15, Linear, [50.0, 9.0, 5.0]);
+        let mut after = to(16, Linear, [2.0, 0.0, 1.0]);
         after.unknown = vec!['Z'];
         let p = read(vec![
             to(8, Rapid, [0.0, 0.0, 5.0]),
@@ -266,17 +333,18 @@ mod tests {
             at(11, Rapid, Some(50.0), Some(0.0), None),
             to(12, Rapid, [50.0, 0.0, 5.0]),
             probe,
+            touched,
             after,
-            to(16, Linear, [3.0, 0.0, 1.0]),
+            to(17, Linear, [3.0, 0.0, 1.0]),
         ]);
         let m = program_moves(&p, RapidMode::PerAxis);
         assert_eq!(
             m.runs.iter().map(ends).collect::<Vec<_>>(),
-            [vec![[0.0, 0.0, 5.0], [5.0, 0.0, 0.0]], vec![[50.0, 0.0, 5.0]], vec![[3.0, 0.0, 1.0]]]
+            [vec![[0.0, 0.0, 5.0], [5.0, 0.0, 0.0]], vec![[50.0, 0.0, 5.0], [50.0, 9.0, 5.0]], vec![[3.0, 0.0, 1.0]]]
         );
         // Going home and coming back is no line left out; the probe, the cut after it with Z not
         // known, and the cut that starts nowhere are.
-        assert_eq!(m.not_followed.iter().map(|n| (n.from, n.to)).collect::<Vec<_>>(), [(14, 14), (15, 15), (16, 16)], "{m:?}");
+        assert_eq!(m.not_followed.iter().map(|n| (n.from, n.to)).collect::<Vec<_>>(), [(14, 14), (16, 16), (17, 17)], "{m:?}");
     }
 
     #[test]
@@ -305,5 +373,52 @@ mod tests {
         assert_eq!(m.runs.iter().map(ends).collect::<Vec<_>>(), [vec![[0.0, 0.0, 5.0]], vec![[5.0, 0.0, 5.0]]]);
         assert_eq!(m.not_followed.iter().map(|n| n.from).collect::<Vec<_>>(), [9, 12, 13], "{m:?}");
         assert!(m.not_followed[0].why.contains("G187 P9"));
+        // A line read in part (its move, then a code that is not known) ends the stretch after it.
+        p.findings = vec![NcFinding::Unread { line: 8, text: "G00 X0. M77".into(), why: "no such code".into() }];
+        let m = program_moves(&p, RapidMode::PerAxis);
+        assert_eq!(m.runs.iter().map(ends).collect::<Vec<_>>(), [vec![[0.0, 0.0, 5.0]], vec![[5.0, 0.0, 5.0]]]);
+    }
+
+    #[test]
+    fn a_rotary_moved_in_machine_coordinates_is_not_taken_as_not_turned() {
+        use NcMotionKind::{Linear, Rapid};
+        let tilt = |line: usize, b: f64| {
+            let mut m = at(line, Rapid, None, None, None);
+            (m.mode, m.target.b) = (NcMode::Machine, Some(b));
+            m
+        };
+        let mut home = at(12, NcMotionKind::Home { axes: vec!['B'] }, None, None, None);
+        (home.mode, home.target.b) = (NcMode::Machine, Some(0.0));
+        let mut written = to(16, Rapid, [4.0, 0.0, 5.0]);
+        written.target.b = Some(0.0);
+        let p = read(vec![
+            to(8, Rapid, [0.0, 0.0, 5.0]),
+            tilt(9, 0.5),
+            to(10, Rapid, [1.0, 0.0, 5.0]),
+            to(11, Linear, [1.0, 0.0, 0.0]),
+            home,
+            to(13, Rapid, [2.0, 0.0, 5.0]),
+            tilt(14, 0.0),
+            to(15, Linear, [3.0, 0.0, 5.0]),
+            written,
+        ]);
+        let m = program_moves(&p, RapidMode::PerAxis);
+        assert_eq!(m.runs.iter().map(ends).collect::<Vec<_>>(), [vec![[0.0, 0.0, 5.0]], vec![[2.0, 0.0, 5.0]], vec![[4.0, 0.0, 5.0]]]);
+        assert_eq!(m.not_followed.iter().map(|n| (n.from, n.to)).collect::<Vec<_>>(), [(10, 11), (15, 15)], "{m:?}");
+        assert!(m.not_followed[0].why.contains("G53"), "{m:?}");
+    }
+
+    #[test]
+    fn a_line_followed_with_a_remark_is_not_listed_as_left_out() {
+        use NcMotionKind::{Linear, Rapid};
+        let mut lost = to(9, Linear, [1.0, 0.0, 0.0]);
+        lost.unknown = vec!['X', 'Y'];
+        let mut p = read(vec![to(8, Rapid, [0.0, 0.0, 5.0]), lost]);
+        let says = |line: usize, what: &str| NcFinding::NotFollowed { line, what: what.into() };
+        p.findings = vec![says(7, "a check"), says(8, "units not stated"), says(9, "off the line")];
+        let m = program_moves(&p, RapidMode::PerAxis);
+        let list = |l: &[NotChecked]| l.iter().map(|n| (n.from, n.why.clone())).collect::<Vec<_>>();
+        assert_eq!(list(&m.remarks), [(7, "a check".to_string()), (8, "units not stated".to_string())]);
+        assert_eq!(list(&m.not_followed), [(9, "off the line".to_string())]);
     }
 }

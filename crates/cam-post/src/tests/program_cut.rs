@@ -152,3 +152,47 @@ fn a_long_program_of_short_lines_cuts_like_its_toolpath() {
     let (n, most) = apart(&a, &b);
     assert!(n <= 40, "{n} columns differ, by up to {most} mm");
 }
+
+/// Hand-typed lines after which an axis is not where the program last wrote it: the cut after
+/// each is listed, and no stretch has a move to the old place.
+#[test]
+fn a_cut_from_a_place_the_program_does_not_give_is_listed_and_never_cut_at_the_old_place() {
+    let head = "G20\n(CUT)\nT1 M06\nG90 G54 G00 X0. Y0.\nG43 H1 Z.1\nG01 Z-.1 F10.\n";
+    let moves = |typed: &str| {
+        let read = read_back(&format!("{head}{typed}"), &vf2(), &["CUT"]);
+        let m = program_moves(&read, RapidMode::PerAxis);
+        let ends: Vec<[f64; 3]> = m.runs.iter().flat_map(|r| r.moves.iter().map(|m| m.to.map(|v| (v / IN * 1e3).round() / 1e3))).collect();
+        (ends, m.not_followed.iter().flat_map(|n| n.from..=n.to).collect::<Vec<usize>>())
+    };
+    let before = [[0.0, 0.0, 0.1], [0.0, 0.0, -0.1]];
+    // Followed, to see the rest are not.
+    let (ends, list) = moves("G01 X3.\n");
+    assert!(ends.len() == 3 && ends[2] == [3.0, 0.0, -0.1] && list.is_empty(), "{ends:?} {list:?}");
+    for typed in [
+        // An arc by R is not read, and Y is not known after it.
+        "G02 X2. Y2. R1.\nG01 X3.\n",
+        // By a variable, and in an expression.
+        "G01 Y#101\nX3.\n",
+        "G01 Y[1.+#101]\nX3.\n",
+        // Another program.
+        "M98 P1000\nG01 X3.\n",
+        "G65 P9999\nG01 X3.\n",
+        // Home, by a line that is not read.
+        "G28\nG01 X3.\n",
+        // Another work offset, another tool length, none: where the tool is was written in the old.
+        "G55\nG01 X3.\n",
+        "G154 P2\nG01 X3.\n",
+        "G43 H2\nG01 X3.\n",
+        "G49\nG01 X3.\n",
+    ] {
+        let (ends, list) = moves(typed);
+        assert_eq!(ends, before, "{typed}");
+        assert!(list.contains(&8), "{typed}: {list:?}");
+    }
+    // Every axis written again is known again; the same offset and length written again lose
+    // nothing.
+    let (ends, _) = moves("G02 X2. Y2. R1.\nG00 X3. Y1.\nG01 X4.\n");
+    assert_eq!(ends[2..], [[3.0, 1.0, -0.1], [4.0, 1.0, -0.1]]);
+    let (ends, list) = moves("G54 G43 H1\nG01 X3.\n");
+    assert!(ends.len() == 3 && list.is_empty(), "{ends:?} {list:?}");
+}
