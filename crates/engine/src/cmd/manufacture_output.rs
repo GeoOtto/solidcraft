@@ -441,7 +441,7 @@ fn post_program(
 /// The programs of `toolpaths`, leaving out each operation the post refuses (a move or code the
 /// control has no correct form for), with the id and a line of each one left out. Refused as a
 /// whole only when nothing can be posted for a reason that is not one operation's (no machine).
-fn post_what_can_be(
+pub(crate) fn post_what_can_be(
     m: &Manufacture,
     setup: &Setup,
     numbers: &[u32],
@@ -1521,4 +1521,4 @@ impl Watch<'static> {
 
 #[cfg(test)]
 #[path = "manufacture_output_tests.rs"]
-mod tests;
+pub(crate) mod tests;
