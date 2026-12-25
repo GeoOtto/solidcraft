@@ -179,8 +179,6 @@ pub struct Preview {
     pub made: Option<Arc<(Setup, Option<StockBox>)>>,
     /// The vises whose jaws stand above the stock or the part, by the library's jaw heights.
     pub jaws_above: Vec<JawsAbove>,
-    /// What the earlier setup's toolpaths leave where the vise is placed on the finished part.
-    pub left_where_held: Vec<SetupFinding>,
     /// The bar under the part there is to hold it by while its sides get cut, mm ([`bar_under`]).
     pub bar_under: Option<f64>,
     /// The vises that must open further to hold the stock than they are listed to, or are opened
@@ -297,7 +295,6 @@ fn drawn(s: &Session, p: &Value) -> Result<Preview, String> {
         if let Some(stock) = &stock_at {
             let held = stock_holding(&setup.workholding, &setup.stock, box_of, &placed);
             out.jaws_above = held.jaws_above(stock, part_at.as_ref());
-            out.left_where_held = super::manufacture_stock_holding::left_where_held(s, &setup, &held);
         }
     }
     if let Some((min, max)) = stock_at {

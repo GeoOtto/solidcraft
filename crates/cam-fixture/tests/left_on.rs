@@ -107,3 +107,25 @@ fn a_round_over_a_side_is_followed_the_way_it_turns() {
     let other = leaves(spot(), FRONT, &turn(false), &tool);
     assert!(other.is_none_or(|by| by > 20.0), "{other:?}");
 }
+
+/// The setup form asks this of every toolpath of the last setup: a long one of arcs far from the
+/// side is passed over without following them.
+#[test]
+fn arcs_nowhere_near_the_side_are_not_followed() {
+    let mut p = path(&[(0.0, 200.0, -10.0)]);
+    for i in 0..200_000 {
+        let x = if i % 2 == 0 { 10.0 } else { 0.0 };
+        p.moves.push(Move {
+            kind: MoveKind::Arc { center: Vec3::new(5.0, 200.0, -10.0).into(), normal: UP.into(), ccw: true },
+            to: Vec3::new(x, 200.0, -10.0).into(),
+            axis: UP.into(),
+            feed: 500.0,
+            role: Default::default(),
+        });
+    }
+    // The side faces them from 200 away.
+    let started = std::time::Instant::now();
+    let back = Vec3::new(0.0, 1.0, 0.0);
+    assert_eq!(leaves(front(), back, &p, &mill(ToolKind::FlatEndMill)), None);
+    println!("{} ms", started.elapsed().as_millis());
+}

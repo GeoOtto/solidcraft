@@ -12,7 +12,6 @@
     "ui.cam.zero_on_fixture_tip": "Puts zero on this fixture's own places (for a vise: the fixed jaw face, the bed and the center), in place of the picks listed.",
     "ui.cam.zero_pick_line": "{n}. {what}",
     "ui.cam.zero_pick_pins": "{n}. {pins}: {what}",
-    "ui.cam.zero_pick_remove": "Remove",
     "ui.cam.zero_pick_remove_tip": "Takes this pick out of the list.",
     "ui.cam.zero_picks_full": "A zero takes at most {most} picks. Remove one first.",
     "ui.cam.zero_picks_none": "Pick what zero sits on: faces, edges, a corner, a side of the stock, or a fixture's own places.",

@@ -654,6 +654,9 @@ fn setup_findings_reach_the_sheet() {
     assert_eq!(from_json(&to_json(&sheet).unwrap()).unwrap(), sheet);
     let grip = setup_finding(&SetupFinding::GripTooShallow { fixture: "v".into(), grip: 2.54, min: 5.08 }, DisplayUnits::Inches);
     assert!(grip.text.contains("0.1000\"") && grip.text.contains("0.2000\""), "{}", grip.text);
+    // Under what holds anything at all, that is the number to reach.
+    let grip = setup_finding(&SetupFinding::GripTooShallow { fixture: "v".into(), grip: 0.762, min: 3.0 }, DisplayUnits::Inches);
+    assert!(grip.text.contains("0.0300\"") && grip.text.contains("0.0394\" at the very least"), "{}", grip.text);
     // A zero that followed another setup's, in the design's units (George, 2026-12-21).
     let followed = setup_finding(&SetupFinding::ZeroFollowed { from: "OP 50".into(), by: 0.254 }, DisplayUnits::Inches);
     assert_eq!(followed.kind, "zero_followed");

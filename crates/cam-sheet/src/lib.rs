@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use solidcraft_cam_model::{
-    Compensation, Coolant, Finding, FindingKind, FixtureUse, JointMiss, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
+    Compensation, Coolant, Finding, FindingKind, FixtureUse, JointMiss, LEAST_GRIP, Machine, NcTime, NotTimed, Operation, OperationKind, Setup, SetupFinding, SoftJawNote, Stock, Strategy,
     Tool, ToolKind, Toolpath, Vec3, WorkOffset,
 };
 use solidcraft_math::prelude::*;
@@ -759,6 +759,15 @@ pub fn by_name(f: &SetupFinding, workholding: &[FixtureUse]) -> SetupFinding {
 pub fn setup_finding(f: &SetupFinding, units: impl Into<SheetUnits>) -> SheetFinding {
     let units = units.into();
     let (kind, text) = match f {
+        SetupFinding::GripTooShallow { fixture, grip, min } if *grip < LEAST_GRIP => (
+            "grip_too_shallow",
+            format!(
+                "{fixture}: grip {}, too little to hold anything: {} at the very least, and the library's guide is {} or more",
+                length(*grip, units, true),
+                length(LEAST_GRIP, units, true),
+                length(*min, units, true)
+            ),
+        ),
         SetupFinding::GripTooShallow { fixture, grip, min } => (
             "grip_too_shallow",
             format!("{fixture}: grip {}, the library's guide is {} or more", length(*grip, units, true), length(*min, units, true)),

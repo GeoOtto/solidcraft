@@ -663,6 +663,13 @@ fn a_vise_on_what_an_earlier_setup_left_closes_on_the_part() {
     let doc = inch_doc();
     let mut f = WorkholdingFields { last_stock: true, ..Default::default() };
     f.uses.push(fresh_use(&doc, &vise(), &f));
+    // On the stock while it isn't known, or known not to be, that its sides are cut to size.
+    for cut in [None, Some(false)] {
+        f.sides_cut = cut;
+        follow_stock(&doc, &mut f);
+        assert_eq!(config_of(&doc, &f.uses[0]).unwrap().opening, Opening::ToStock);
+    }
+    f.sides_cut = Some(true);
     follow_stock(&doc, &mut f);
     let c = config_of(&doc, &f.uses[0]).unwrap();
     assert_eq!((c.opening, c.name.as_str()), (Opening::ToPart, "Turned"), "still the saved setup");
