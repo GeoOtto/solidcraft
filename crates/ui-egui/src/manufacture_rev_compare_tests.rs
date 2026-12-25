@@ -10,11 +10,11 @@ fn plate(h: &mut crate::scenario::Harness, name: &str, corner: [f64; 3], diamete
     let [x, y, z] = corner;
     let app = &mut h.app;
     app.run("solid.box", json!({"length": 100, "width": 60, "height": 20, "corner": corner, "body_name": name})).unwrap();
-    app.run("solid.box", json!({"length": 15, "width": 60, "height": 5, "corner": [x, y, z + 15.0], "operation": "cut", "bodies": [name]})).unwrap();
+    app.run("solid.box", json!({"length": 15, "width": 60, "height": 5, "corner": [x, y, z + 15.0], "operation": "cut", "targets": [name]})).unwrap();
     let mut hole = |at: [f64; 2], d: f64| {
         app.run(
             "solid.cylinder",
-            json!({"center": [x + at[0], y + at[1], z - 5.0], "diameter": d, "height": 40, "operation": "cut", "bodies": [name]}),
+            json!({"base": [x + at[0], y + at[1], z - 5.0], "diameter": d, "height": 40, "operation": "cut", "targets": [name]}),
         )
         .unwrap();
     };

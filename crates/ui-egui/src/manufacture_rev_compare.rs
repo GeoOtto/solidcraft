@@ -27,6 +27,7 @@ use solidcraft_engine::geom::Mesh;
 use solidcraft_engine::schema::rev_compare::{RevChange, RevKind, RevPart, RevWhat};
 use solidcraft_kernel::api::record::Vec3;
 
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::viewport::Proj;
 use crate::{SolveApp, ui_kit};
 
@@ -496,7 +497,7 @@ fn draw(app: &mut SolveApp, ctx: &egui::Context, card: &mut Card) -> bool {
                     }
                 }
                 if ui_kit::icon_label_button(ui, tr!("ui.rev_compare.bring_in"), "import", true, false)
-                    .on_hover_text(tr!("ui.rev_compare.bring_in_tip"))
+                    .backing_on_hover_text(tr!("ui.rev_compare.bring_in_tip"))
                     .clicked()
                 {
                     ask = Some(Ask::BringIn);
