@@ -1807,7 +1807,12 @@ fn an_engravings_stroke_rapids_up_out_of_its_own_line() {
         )
     };
     let stroke = |x: f64| {
-        vec![rapid([x, 20.0, 22.0]), mv(MoveKind::Linear, [x, 20.0, 19.5], 100.0), mv(MoveKind::Linear, [x, 26.0, 19.5], 400.0), rapid([x, 26.0, 22.0])]
+        vec![
+            rapid([x, 20.0, 22.0]),
+            mv(MoveKind::Linear, [x, 20.0, 19.5], 100.0),
+            mv(MoveKind::Linear, [x, 26.0, 19.5], 400.0),
+            rapid([x, 26.0, 22.0]),
+        ]
     };
     let run = |strokes: Vec<Move>| {
         let mut stock = DexelStock::from_stock(&SetupStockKind::Box { min: [0.0; 3], max: [100.0, 40.0, 20.0], tenon: None }, 0.5).unwrap();
@@ -1851,7 +1856,11 @@ fn a_shank_no_wider_than_the_cut_brushing_its_own_skin_is_counted_not_red() {
     };
     let r = step_down(10.0, false);
     assert!(shank_hits(&r).is_empty(), "{:?}", r.events);
-    assert!(r.skin_brushes.iter().any(|b| b.move_index == 6 && matches!(b.kind, EventKind::StockCollision { part: ToolPart::Shank })), "{:?}", r.skin_brushes);
+    assert!(
+        r.skin_brushes.iter().any(|b| b.move_index == 6 && matches!(b.kind, EventKind::StockCollision { part: ToolPart::Shank })),
+        "{:?}",
+        r.skin_brushes
+    );
     assert!(r.skin_brushes.iter().all(|b| b.within_erosion && b.depth <= 1.2 + 1e-9));
     // A shank 0.1 wider than the cut reaches past what its own flutes took: red.
     let r = step_down(10.1, false);
@@ -3649,7 +3658,11 @@ fn a_hit_within_the_erosion_is_a_cuts_skin_only_where_a_cut_has_been() {
         crate::sim::simulate_eroded_from(&path(moves), &flat(10.0), &mut stock, &SimOptions::default(), erode, origin).unwrap()
     };
     let rapid_hits = |r: &SimReport| -> Vec<(usize, bool, bool)> {
-        r.events.iter().filter(|e| matches!(e.kind, EventKind::RapidIntoStock { .. })).map(|e| (e.move_index, e.within_erosion, e.in_cut_skin)).collect()
+        r.events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::RapidIntoStock { .. }))
+            .map(|e| (e.move_index, e.within_erosion, e.in_cut_skin))
+            .collect()
     };
     // A rapid 0.1 mm into the top no cut has touched: within the erosion, not a cut's skin.
     let uncut = vec![rapid([50.0, 20.0, 30.0]), rapid([50.0, 20.0, 19.9])];

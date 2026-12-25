@@ -415,8 +415,7 @@ fn post_what_can_be(
 /// left out by the program itself with a warning.
 fn nothing_posted(toolpaths: &[Toolpath], programs: &[cam_post::Program], refused: &[(String, String)]) -> bool {
     let left_out = |id: &str| {
-        refused.iter().any(|(r, _)| r == id)
-            || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
+        refused.iter().any(|(r, _)| r == id) || programs.iter().flat_map(|p| &p.warnings).any(|w| w.left_out && w.operation.as_deref() == Some(id))
     };
     toolpaths.iter().all(|t| left_out(&t.operation))
 }
@@ -703,7 +702,10 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
                         model::ProbeLeftOut::TooNarrow => "too narrow for the stylus",
                         model::ProbeLeftOut::NotSupported => "this probe cycle is not posted yet",
                     };
-                    format!("{op}: probe cycle not posted, {} at {feature} ({why}), so the work offset is not checked there", sheet::probe_name(*cycle))
+                    format!(
+                        "{op}: probe cycle not posted, {} at {feature} ({why}), so the work offset is not checked there",
+                        sheet::probe_name(*cycle)
+                    )
                 }
                 FindingKind::ScribeLineLeftOut { line, why } if line.is_empty() => format!("{op}: nothing scribed ({why})"),
                 FindingKind::ScribeLineLeftOut { line, why } => format!("{op}: scribe line {line} not marked ({why})"),

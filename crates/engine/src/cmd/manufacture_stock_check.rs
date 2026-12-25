@@ -361,12 +361,7 @@ pub(crate) fn thin_layer_note(name: &str, moves: &[(usize, f64)], edge: f64, uni
 /// the margin of the check's cells; the caller folds each kind apart. Lines in stock no cut has reached are never called the check's
 /// own extra material (Iggy, 2026-12-20: Bill read "at most 10.412 mm deep" on 102936's Steep and
 /// Shallow rapids as a real depth).
-pub(crate) fn fold_may_touch(
-    name: &str,
-    lines: Vec<(SimulationIssue, bool)>,
-    edge: f64,
-    units: impl Into<SheetUnits>,
-) -> Option<SimulationIssue> {
+pub(crate) fn fold_may_touch(name: &str, lines: Vec<(SimulationIssue, bool)>, edge: f64, units: impl Into<SheetUnits>) -> Option<SimulationIssue> {
     let units = units.into();
     let uncut = lines.iter().any(|(_, u)| *u);
     // Said of the kind the line names only: a length along the move for stock no cut has

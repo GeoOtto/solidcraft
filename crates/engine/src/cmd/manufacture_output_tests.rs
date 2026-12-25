@@ -1584,7 +1584,10 @@ fn a_toolpath_made_without_an_unchecked_fixture_is_said_in_red() {
     }];
     let found = finding_holds(&su, &[(op.clone(), Arc::new(probe))], DisplayUnits::Millimetres);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].contains("probe cycle not posted") && found[0].contains("part::slot") && found[0].contains("too narrow for the stylus"), "{found:?}");
+    assert!(
+        found[0].contains("probe cycle not posted") && found[0].contains("part::slot") && found[0].contains("too narrow for the stylus"),
+        "{found:?}"
+    );
     assert!(!found[0].contains("does not know"), "{found:?}");
     let mut bore = hand_path(&op);
     bore.findings = vec![Finding { at: [0.0; 3], kind: FindingKind::CoreLeft { diameter: 25.4, loose: true } }];
@@ -1659,7 +1662,14 @@ fn a_height_that_could_not_be_worked_out_is_said_and_posted_end_to_end() {
 
 #[test]
 fn an_issue_at_a_move_carries_the_move_for_the_playback() {
-    let e = cam_sim::SimEvent { move_index: 6, kind: cam_sim::EventKind::Gouge, depth: 0.2, at: [1.0, 2.0, 3.0], within_erosion: false, in_cut_skin: false };
+    let e = cam_sim::SimEvent {
+        move_index: 6,
+        kind: cam_sim::EventKind::Gouge,
+        depth: 0.2,
+        at: [1.0, 2.0, 3.0],
+        within_erosion: false,
+        in_cut_skin: false,
+    };
     let issue = issue_of("op1", "Face", &e, DisplayUnits::Millimetres);
     assert_eq!((issue.move_index, issue.kind.as_str()), (Some(6), "gouge"));
     assert!(issue.message.contains("move 7"), "{}", issue.message);
@@ -1788,7 +1798,14 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     use cam_sim::{EventKind, SimEvent, ToolPart};
     let lines: Vec<_> = (0..1200)
         .map(|k| {
-            let e = SimEvent { move_index: 10 + k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.01 + k as f64 * 1e-5, at: [0.0; 3], within_erosion: true, in_cut_skin: false };
+            let e = SimEvent {
+                move_index: 10 + k,
+                kind: EventKind::StockCollision { part: ToolPart::Shank },
+                depth: 0.01 + k as f64 * 1e-5,
+                at: [0.0; 3],
+                within_erosion: true,
+                in_cut_skin: false,
+            };
             (issue_of("op", "BM 3.175 S&S", &e, DisplayUnits::Inches), true)
         })
         .collect();
@@ -1805,7 +1822,14 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     assert!(one.message.contains(&super::length_words(0.01 + 1199.0 * 1e-5, DisplayUnits::Inches)), "{}", one.message);
     assert_eq!(one.kind, "holder_hits_stock");
     // A lone one stays as it was.
-    let e = SimEvent { move_index: 3, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.02, at: [0.0; 3], within_erosion: true, in_cut_skin: false };
+    let e = SimEvent {
+        move_index: 3,
+        kind: EventKind::StockCollision { part: ToolPart::Shank },
+        depth: 0.02,
+        at: [0.0; 3],
+        within_erosion: true,
+        in_cut_skin: false,
+    };
     let lone = issue_of("op", "F", &e, DisplayUnits::Inches);
     let folded = crate::cmd::manufacture_stock_check::fold_may_touch("F", vec![(lone.clone(), true)], 0.21, DisplayUnits::Inches);
     assert_eq!(folded, Some(crate::schema::manufacture_output::SimulationIssue { depth: None, ..lone }));
@@ -1815,12 +1839,23 @@ fn twelve_hundred_may_touch_lines_fold_into_one_that_marks_every_move() {
     // Within the cells' margin only: said as the margin, with a real depth.
     let margin: Vec<_> = (0..3)
         .map(|k| {
-            let e = SimEvent { move_index: k, kind: EventKind::StockCollision { part: ToolPart::Shank }, depth: 0.1, at: [0.0; 3], within_erosion: false, in_cut_skin: false };
+            let e = SimEvent {
+                move_index: k,
+                kind: EventKind::StockCollision { part: ToolPart::Shank },
+                depth: 0.1,
+                at: [0.0; 3],
+                within_erosion: false,
+                in_cut_skin: false,
+            };
             (issue_of("op", "F", &e, DisplayUnits::Millimetres), false)
         })
         .collect();
     let m = crate::cmd::manufacture_stock_check::fold_may_touch("F", margin, 0.21, DisplayUnits::Millimetres).unwrap();
-    assert!(m.message.contains("may touch the stock on 3 moves, from move 1, within the stock check's") && m.message.contains("0.100 mm deep"), "{}", m.message);
+    assert!(
+        m.message.contains("may touch the stock on 3 moves, from move 1, within the stock check's") && m.message.contains("0.100 mm deep"),
+        "{}",
+        m.message
+    );
     assert_eq!(m.depth, Some(0.1));
 }
 
