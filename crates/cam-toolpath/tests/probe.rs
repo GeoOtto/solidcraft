@@ -10,7 +10,7 @@ use solidcraft_cam_model::{
 };
 use solidcraft_cam_model::{FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, ModelRef, Opening, QuarterTurn};
 use solidcraft_cam_toolpath::probe::{
-    Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, STOCK_NOTE, ToolBand, WALL_MARGIN, lowest_tip, onto_stock, past_the_foot, probe, tool_bands,
+    Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, STOCK_NOTE, ToolBand, WALL_MARGIN, onto_stock, past_the_foot, probe, tip_box, tool_bands,
 };
 use solidcraft_cam_toolpath::{Geometry, ToolpathError, drill, generate};
 use solidcraft_kernel::backend::Solidcore;
@@ -890,7 +890,7 @@ fn a_bore_with_a_short_wall_is_touched_halfway_down_it() {
         assert_cycle(&moves, [0.0, 0.0, tip], &ProbeCycle::Bore { diameter: d });
     }
     // Seen from below, everything 1 mm under the tip still counts.
-    assert!((lowest_tip(&K, &bore, &hole(d, foot), &ball()).unwrap() + 4.9525).abs() < 1e-9);
+    assert!((tip_box(&K, &bore, &hole(d, foot), &ball()).unwrap().0[2] + 4.9525).abs() < 1e-9);
     // A vise's jaw or a parallel standing under the hole, .9 mm below the tip: left out; 1.1: made.
     for (gap, made) in [(0.9, false), (1.1, true)] {
         let mut with = part.to_vec();
