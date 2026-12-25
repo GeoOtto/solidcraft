@@ -5302,3 +5302,53 @@ fn a_retract_out_of_its_own_cut_asks_the_part_only_for_the_column_above_the_tool
     assert!(plain.min_clearance[2].is_some());
     assert_eq!((said.cells_searched, &said.events, &said.min_clearance), (plain.cells_searched, &plain.events, &plain.min_clearance));
 }
+
+#[test]
+fn an_engraving_into_the_part_at_its_depth_is_no_gouge_and_its_strokes_lift_out_clear() {
+    // A 1/16 ball engraving 0.005 in into the part's top read "the tool cuts into the part", or
+    // "RAPID into the part" where each stroke rapids straight up out of the line it cut, inside
+    // the one engraving move. The engine takes the flutes in by the engraving's depth; the
+    // stroke's lift is a retract out of its own cut.
+    let depth = 0.127;
+    let engraving = |bottom: f64| {
+        let strokes = vec![
+            rapid([10.0, 10.0, 22.5]),
+            mv(MoveKind::Linear, [10.0, 10.0, bottom], 100.0),
+            mv(MoveKind::Linear, [16.0, 10.0, bottom], 400.0),
+            rapid([16.0, 10.0, 22.5]),
+        ];
+        let text = mv(
+            MoveKind::TextEngrave {
+                content: EngraveContent::Text { text: "-".into() },
+                height: 3.0,
+                angle: 0.0,
+                depth: 20.0 - bottom,
+                retract: 22.5,
+                plunge_feed: 100.0,
+                sharp_corners: true,
+                strokes,
+            },
+            [10.0, 10.0, 20.0],
+            400.0,
+        );
+        path(vec![rapid([10.0, 10.0, 30.0]), rapid([10.0, 10.0, 22.5]), text])
+    };
+    let ball = tool(ToolKind::BallEndMill, 1.5875, 0.79375, 3.0, 30.0, 3.175);
+    let block = || SaysMisses(BoxSolid { min: Vec3::new(0.0, 0.0, 0.0), max: Vec3::new(50.0, 30.0, 20.0) });
+    let marking = PartCheckOptions { radial_stock_to_leave: -depth, axial_stock_to_leave: -depth, ..PartCheckOptions::default() };
+    let r = check_part(&engraving(20.0 - depth), &ball, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    // Deeper than it was asked to mark: a gouge.
+    let r = check_part(&engraving(20.0 - 3.0 * depth), &ball, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::Gouge)), "{:?}", r.events);
+    // The same under a holder with a groove, narrower over its flange: no one look clears such a
+    // tool, and the lifts read "RAPID into the part".
+    let mut grooved = ball.clone();
+    let ring = |height: f64, d: f64| HolderSegment { height, lower_diameter: d, upper_diameter: d };
+    let segments = vec![ring(20.0, 40.0), ring(4.0, 30.0), ring(10.0, 40.0)];
+    grooved.holder = Some(Holder { description: String::new(), product_id: None, segments });
+    let r = check_part(&engraving(20.0 - depth), &grooved, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.is_empty(), "{:?}", r.events);
+    let r = check_part(&engraving(20.0 - 3.0 * depth), &grooved, Some(&block()), None, &marking).unwrap();
+    assert!(r.events.iter().any(|e| matches!(e.kind, EventKind::Gouge)), "{:?}", r.events);
+}

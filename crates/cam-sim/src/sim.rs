@@ -1380,6 +1380,8 @@ struct PartPlan {
     /// sample plate, Steep and Shallow's and 3D Contour's retracts, each starting on the part,
     /// took most of their checks).
     climbs: Vec<Option<(Vec3, f64, f64)>>,
+    /// Whether each span is a retract straight up out of its own cut, whatever the tool's shape.
+    lifts: Vec<bool>,
     /// Each span with how many steps it is checked in (its poses are one more).
     spans: Vec<(Span, usize)>,
     left_out: Vec<MoveLeftOut>,
@@ -1414,12 +1416,13 @@ impl PartPlan {
         let by_part: Vec<(ToolPart, Vec<Surface>)> = PARTS.iter().map(|&p| (p, surfaces(&cutter, p))).filter(|(_, s)| !s.is_empty()).collect();
         let widens = cutter.widens_whole();
         let (length, wide) = (cutter.length(), cutter.max_radius(|_| true));
-        let climbs = (0..spans.len())
-            .map(|k| {
-                let (span, _) = spans.get(k)?;
-                let (before, _) = spans.get(k.checked_sub(1)?)?;
-                (widens && straight_up(before, span)).then(|| (span.from + Vec3::Z * length, span.to.z - span.from.z, wide))
-            })
+        let lifts: Vec<bool> = (0..spans.len())
+            .map(|k| k.checked_sub(1).and_then(|b| spans.get(b)).zip(spans.get(k)).is_some_and(|((before, _), (span, _))| straight_up(before, span)))
+            .collect();
+        let climbs = spans
+            .iter()
+            .zip(&lifts)
+            .map(|((span, _), lift)| (widens && *lift).then(|| (span.from + Vec3::Z * length, span.to.z - span.from.z, wide)))
             .collect();
         Ok(PartPlan {
             cutter,
@@ -1432,6 +1435,7 @@ impl PartPlan {
             cap: options.max_events,
             flutes_on_feeds: options.flutes_on_feeds,
             climbs,
+            lifts,
             spans,
             left_out,
         })
@@ -1628,7 +1632,16 @@ impl PartPlan {
                     let Some(bounds) = self.cutter.bounds(pose.tip, pose.axis, |k| k == *part_kind) else { continue };
                     let grow = !span.rapid && *part_kind == ToolPart::Flutes;
                     if let Some(obstacle) = part.filter(|_| (self.flutes_on_feeds || !grow) && !climb_clear) {
-                        let (r, a) = if grow { (radial, axial) } else { (0.0, 0.0) };
+                        // Up out of its own cut the flutes start as deep in the part as that cut
+                        // was asked to go (stock below nothing), and are no deeper there: an
+                        // engraving with a tool narrower somewhere up its holder, which no one
+                        // look clears, read "RAPID into the part".
+                        let lifts = *part_kind == ToolPart::Flutes && self.lifts.get(k).copied().unwrap_or(false);
+                        let (r, a) = match (grow, lifts) {
+                            (true, _) => (radial, axial),
+                            (false, true) => (radial.min(0.0), axial.min(0.0)),
+                            (false, false) => (0.0, 0.0),
+                        };
                         // Only the flutes' clearance is measured; for the shank and holder all
                         // that is reported is whether they meet the part, so their search stops
                         // at the tolerance instead of the clearance limit (102936's Steep and
