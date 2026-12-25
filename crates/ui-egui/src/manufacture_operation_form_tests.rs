@@ -895,6 +895,44 @@ fn a_new_drilling_picks_every_hole_its_drill_fits() {
     assert_eq!(form.geometry.len(), 1);
 }
 
+/// A new drilling leaves out a hole the tool can only reach through the part, and says so (Bill,
+/// 2026-12-25: it took one under a web and went through the web). A click still picks it.
+#[test]
+fn a_new_drilling_leaves_out_a_hole_with_part_over_it() {
+    let (mut app, setup) = job();
+    // The same size up from the bottom, 8 mm short of the top; and one of 5 mm, alone in its size.
+    run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 12, "base": [8, 8, 0], "operation": "cut", "targets": ["Part"]}));
+    run(&mut app, "solid.cylinder", json!({"diameter": 5, "height": 12, "base": [32, 8, 0], "operation": "cut", "targets": ["Part"]}));
+    let drill = |id: &str, number: u32, d: f64| {
+        let mut t = end_mill();
+        (t["id"], t["number"], t["kind"], t["diameter"]) = (json!(id), json!(number), json!("drill"), json!(d));
+        t["tip_angle"] = json!(118f64.to_radians());
+        t
+    };
+    run(&mut app, "cam.tools.add", json!({"tools": [drill("dr8", 8, 8.0), drill("dr5", 5, 5.0)]}));
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Drill);
+    let covered = |size: &str| tr!("ui.cam_op_holes_covered", count = "1", size = size).to_string();
+    form.tool = "dr8".into();
+    holes_for_tool(&mut app, &mut form);
+    assert_eq!(form.geometry.len(), 2, "every hole stays until the part is read");
+    drop_covered(&mut app, None, &mut form);
+    assert_eq!((form.geometry.len(), form.diameters.len()), (1, 1), "{:?}", form.geometry);
+    assert_eq!((form.note.as_deref(), form.auto_holes_said.ends_with(&covered("8 mm"))), (None, true), "{}", form.auto_holes_said);
+    let every: Vec<String> = all_holes(&mut app, &form).into_iter().filter(|(_, d)| (d - 8.0).abs() < 1e-6).map(|(r, _)| r).collect();
+    assert_eq!(every.len(), 2);
+    // Added by hand, it stays.
+    add_holes(&mut app, &mut form, |d| (d - 8.0).abs() < 1e-6);
+    form.auto_holes = false;
+    drop_covered(&mut app, None, &mut form);
+    assert_eq!(form.geometry.len(), 2);
+    (form.auto_holes, form.tool) = (true, "dr5".into());
+    holes_for_tool(&mut app, &mut form);
+    drop_covered(&mut app, None, &mut form);
+    assert!(form.geometry.is_empty() && !form.auto_holes);
+    assert_eq!(form.note, Some(covered("5 mm")));
+}
+
 /// A drilling can chamfer its holes' top edges (George, 2026-12-07; contract #236): sized by
 /// width or top diameter, a hole picked by a click on its top edge, no tap while it chamfers, and a
 /// chamfering tool's size never picks holes. It saves and reads back.
@@ -5335,8 +5373,24 @@ fn a_new_drilling_takes_its_point_through_holes_open_below_and_no_others() {
     // A blind one: the part closes it 5 mm up.
     let (mut app, setup) = job();
     run(&mut app, "solid.cylinder", json!({"diameter": 8, "height": 5, "base": [20, 15, 0], "operation": "join", "targets": ["Part"]}));
-    let form = form_of(&mut app, &setup);
+    let mut form = form_of(&mut app, &setup);
     assert!(!form.tip_through, "open {:?}", form.open_under.read);
+    // Nothing goes through here, so nothing is said of it. With through holes beside it, they are
+    // counted, until the point goes through anyway or the drill goes to the stock's bottom.
+    let doc = &app.session.doc;
+    assert_eq!(form.held_by_blind(doc), 0);
+    let under = |form: &mut OperationForm, open: &[f64]| form.open_under.read = Some(open.to_vec());
+    under(&mut form, &[0.0, 1e6, 1e6]);
+    assert!(!form.point_clears(doc));
+    assert_eq!(form.held_by_blind(doc), 2);
+    form.tip_through = true;
+    assert_eq!(form.held_by_blind(doc), 0);
+    (form.tip_through, form.drill_depth) = (false, 1);
+    assert_eq!(form.held_by_blind(doc), 0);
+    form.drill_depth = 0;
+    under(&mut form, &[1e6, 1e6]);
+    assert!(form.point_clears(doc));
+    assert_eq!(form.held_by_blind(doc), 0, "through holes alone go through by themselves");
 }
 
 /// The look-alike's walk, 2026-12-25: a contour picked by a slot's floor edge started on Outside, in

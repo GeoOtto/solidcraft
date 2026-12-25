@@ -642,7 +642,9 @@ pub struct OperationForm {
     pub tip_through: bool,
     /// Drilling: how far (mm) the drill can go on under every picked hole before it meets the
     /// part; none where a hole can't be read, or while they are being read ([`refresh_under`]).
-    pub(crate) open_under: PartRead<f64>,
+    pub(crate) open_under: PartRead<Vec<f64>>,
+    /// Which of the holes picked by itself the part is over ([`drop_covered`]).
+    pub(crate) under_metal: PartRead<Vec<bool>>,
     /// Where the walls that hang from a contour's picked edges end (`walls_foot`), mm.
     pub(crate) walls_foot: Option<f64>,
     /// What it was read for.
@@ -1190,6 +1192,7 @@ impl OperationForm {
             drill_depth: 0,
             tip_through: false,
             open_under: PartRead::default(),
+            under_metal: PartRead::default(),
             walls_foot: None,
             walls_read: None,
             break_through: len(0.0),
@@ -2396,15 +2399,27 @@ impl OperationForm {
     /// a countersink below included (a drill stopped where the countersink starts leaves the hole
     /// closed). Never for a hole chamfer, whose depth is the chamfer's, or a tap.
     pub(crate) fn point_clears(&self, doc: &Document) -> bool {
-        let point = || {
-            let t = doc.manufacture.tool(&self.tool)?;
-            let half = t.tip_angle.filter(|a| *a > 1e-3 && *a <= std::f64::consts::PI)? / 2.0;
-            Some(t.diameter / 2.0 / cad_geom::det::DetMath::det_tan(half))
-        };
-        self.strategy == StrategyChoice::Drill
-            && !self.hole_chamfer
-            && CYCLES.get(self.cycle) != Some(&"tap")
-            && self.open_under.read.zip(point()).is_some_and(|(open, point)| point > 1e-6 && open >= point)
+        self.open_past_point(doc).is_some_and(|(open, of)| open == of && of > 0)
+    }
+
+    /// How many of the picked holes the drill's point can go out through the bottom of, and of how
+    /// many. `None` where there is no such going through, or the holes aren't read yet.
+    fn open_past_point(&self, doc: &Document) -> Option<(usize, usize)> {
+        if self.strategy != StrategyChoice::Drill || self.hole_chamfer || CYCLES.get(self.cycle) == Some(&"tap") {
+            return None;
+        }
+        let t = doc.manufacture.tool(&self.tool)?;
+        let half = t.tip_angle.filter(|a| *a > 1e-3 && *a <= std::f64::consts::PI)? / 2.0;
+        let point = t.diameter / 2.0 / cad_geom::det::DetMath::det_tan(half);
+        let under = self.open_under.read.as_ref().filter(|_| point > 1e-6)?;
+        Some((under.iter().filter(|open| **open >= point).count(), under.len()))
+    }
+
+    /// How many through holes stop at their bottom because blind ones are drilled with them: the
+    /// box that lets the point through is for all the holes at once.
+    pub(crate) fn held_by_blind(&self, doc: &Document) -> usize {
+        let through = self.tip_through || self.drill_depth == 1;
+        self.open_past_point(doc).filter(|(open, of)| !through && open < of).map_or(0, |(open, _)| open)
     }
 
     /// Whether a 2D adaptive clears round the picks from outside the stock: as ticked or saved,
@@ -2490,9 +2505,11 @@ impl OperationForm {
         }
     }
 
-    /// Whether Tip through the bottom still waits for the holes to be read ([`refresh_under`]).
+    /// Whether the picks or Tip through the bottom still wait for the holes to be read
+    /// ([`drop_covered`], [`refresh_under`]).
     fn looking_under(&self) -> bool {
-        self.strategy == StrategyChoice::Drill && self.open_under.job.is_some() && !my_defaults::tip_owned(self)
+        let tip = self.open_under.job.is_some() && !my_defaults::tip_owned(self);
+        self.strategy == StrategyChoice::Drill && (tip || self.auto_holes && self.under_metal.job.is_some())
     }
 
     /// Whether the bottom is as low as the tool's tip goes to finish the whole of the picked faces.
@@ -4230,6 +4247,7 @@ pub(crate) fn show(
     form.library.refresh(app, ui.ctx());
     crate::frame_watch::step(app, "toolpath form: feeds, heights, tool library");
     holes_for_tool(app, form);
+    drop_covered(app, Some(ui.ctx()), form);
     refresh_under(app, Some(ui.ctx()), form);
     my_defaults::tip_by_holes(&app.session.doc, form);
     refresh_shown(app, form);
@@ -5160,6 +5178,37 @@ fn read_by(kind: &Value, passes: &[&str]) -> Value {
     by
 }
 
+/// Takes out of the holes a new drilling picked by itself the ones the tool could only reach through
+/// the part, as a web over them (Bill, 2026-12-25), once they are read ([`PartRead::follow`]), and
+/// says how many went. Until then every hole stays; one picked by hand always does.
+pub(crate) fn drop_covered(app: &mut SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
+    if form.strategy != StrategyChoice::Drill || !form.auto_holes {
+        return form.under_metal.clear();
+    }
+    let by = json!({"setup": form.setup, "plane": form.plane(), "holes": form.geometry});
+    let key = (app.session.uid, app.session.revision, String::new(), by);
+    let (plane, holes) = (form.plane().copied(), form.geometry.clone());
+    form.under_metal.follow(ctx, key, || {
+        let st = app.session.world_state().ok()?;
+        let setup = app.session.doc.manufacture.setup(&form.setup)?.clone();
+        Some(move |stop: &AtomicBool| solidcraft_engine::cmd::manufacture_toolpath::holes_under_metal(&st, &setup, plane.as_ref(), &holes, stop))
+    });
+    let Some(covered) = form.under_metal.read.as_ref().filter(|covered| covered.contains(&true)) else { return };
+    let mut each = covered.iter();
+    form.geometry.retain(|_| each.next() != Some(&true));
+    let gone = covered.iter().filter(|c| **c).count();
+    measure(app, form);
+    let size = app.session.doc.manufacture.tool(&form.tool).map_or_else(String::new, |t| length_input::shown(&app.session.doc, t.diameter));
+    let left_out = tr!("ui.cam_op_holes_covered", count = &gone.to_string(), size = &size).to_string();
+    form.auto_holes = !form.geometry.is_empty();
+    if form.auto_holes {
+        let picked = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size);
+        form.auto_holes_said = format!("{picked}\n{left_out}");
+    } else {
+        form.note = Some(left_out);
+    }
+}
+
 /// Read again how far each picked hole of a new drilling is open below it, when the holes, the plane
 /// or the design changed ([`PartRead::follow`]).
 pub(crate) fn refresh_under(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut OperationForm) {
@@ -5883,15 +5932,14 @@ pub(crate) fn holes_for_tool(app: &mut SolveApp, form: &mut OperationForm) {
         return;
     }
     let Some(d) = app.session.doc.manufacture.tool(&form.tool).map(|t| t.diameter).filter(|d| *d > 0.0) else { return };
-    form.geometry.clear();
-    add_holes(app, form, |h| (h - d).abs() <= DRILL_FITS);
+    form.geometry = all_holes(app, form).into_iter().filter(|(_, h)| (h - d).abs() <= DRILL_FITS).map(|(r, _)| r).collect();
+    measure(app, form);
     form.auto_holes = !form.geometry.is_empty();
     let size = length_input::shown(&app.session.doc, d);
-    let said = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string();
     // No hole its size is a thing to see; holes found are told in the hover.
     if form.auto_holes {
         form.note = None;
-        form.auto_holes_said = said;
+        form.auto_holes_said = tr!("ui.cam_op_holes_for_tool", count = &form.geometry.len().to_string(), size = &size).to_string();
     } else {
         form.note = Some(tr!("ui.cam_op_no_hole_for_tool", size = &size).to_string());
     }
@@ -6654,6 +6702,11 @@ fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
             my_defaults::row(doc, ui, form, Own::TipThrough, |ui, form| {
                 tip(ui, tr!("ui.cam_op_tip_tip_through"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_tip_through"), &mut form.tip_through))
             });
+            let held = form.held_by_blind(doc);
+            if held > 0 {
+                let line = tr!("ui.cam_op_through_held", count = &held.to_string());
+                tip(ui, tr!("ui.cam_op_tip_through_held"), |ui| ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning));
+            }
         }
         layout::watch(ui, hot, CutDim::Through, |ui| {
             my_defaults::row(doc, ui, form, Own::BreakThrough, |ui, form| {

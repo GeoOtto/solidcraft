@@ -1826,16 +1826,40 @@ pub fn probe_kind_of(st: &ModelState, setup: &Setup, plane: Option<&super::manuf
     })
 }
 
-/// How far (mm) a drill can go on past the floor of every one of `holes` before the part is under
-/// it: 0 as soon as one is blind. `None` with no hole, one that can't be read, or once `stop` is set.
+/// How far (mm) a drill can go on past the floor of each of `holes` before the part is under it: 0
+/// for a blind one. `None` with one that can't be read, or once `stop` is set.
 pub fn open_under(
     st: &ModelState,
     setup: &Setup,
     plane: Option<&super::manufacture_plane::Plane>,
     holes: &[String],
     stop: &std::sync::atomic::AtomicBool,
-) -> Option<f64> {
+) -> Option<Vec<f64>> {
     open_under_by(st, setup, plane, holes, stop, true)
+}
+
+/// Which of `holes` a tool can't get to straight down their axis: the part is over them (a web that
+/// closes the bore above, a hole drilled in from the other side). Only the part counts, not stock
+/// still to be cut. It is [`open_under`]'s look with the frame turned over, so a counterbore or a
+/// countersink over the hole is open. `None` as there.
+pub fn holes_under_metal(
+    st: &ModelState,
+    setup: &Setup,
+    plane: Option<&super::manufacture_plane::Plane>,
+    holes: &[String],
+    stop: &std::sync::atomic::AtomicBool,
+) -> Option<Vec<bool>> {
+    let f = super::manufacture_plane::frame_of(setup, plane)?;
+    let over = Frame { y: f.y.map(|v| -v), z: f.z.map(|v| -v), ..f };
+    let rooms = rooms_of(st, &setup.part_bodies, &over);
+    let covered = |reference: &String| {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let (h, _, own) = drill_hole(st, &setup.part_bodies, &over, reference, false).ok()?;
+        Some(open_to_the_bottom(st, &setup.part_bodies, &over, &h, &own, &rooms) < solidcraft_cam_toolpath::drill::OPEN_ALL)
+    };
+    holes.iter().map(covered).collect()
 }
 
 /// [`open_under`], with the quick look at the faces' boxes or, for the tests, by the lines alone.
@@ -1846,22 +1870,17 @@ pub(crate) fn open_under_by(
     holes: &[String],
     stop: &std::sync::atomic::AtomicBool,
     by_boxes: bool,
-) -> Option<f64> {
+) -> Option<Vec<f64>> {
     let frame = super::manufacture_plane::frame_of(setup, plane)?;
     let rooms = if by_boxes { rooms_of(st, &setup.part_bodies, &frame) } else { BTreeMap::new() };
-    let mut least = None;
-    for reference in holes {
+    let open = |reference: &String| {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
         let (h, _, own) = drill_hole(st, &setup.part_bodies, &frame, reference, false).ok()?;
-        let open = open_to_the_bottom(st, &setup.part_bodies, &frame, &h, &own, &rooms);
-        if open <= 0.0 {
-            return Some(0.0);
-        }
-        least = Some(least.map_or(open, |l: f64| l.min(open)));
-    }
-    least
+        Some(open_to_the_bottom(st, &setup.part_bodies, &frame, &h, &own, &rooms).max(0.0))
+    };
+    holes.iter().map(open).collect()
 }
 
 /// A cylindrical face along the tool axis as a hole: its axis, top and depth in `frame`.

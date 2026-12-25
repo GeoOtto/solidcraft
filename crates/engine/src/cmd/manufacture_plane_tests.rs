@@ -919,7 +919,7 @@ fn what_is_under_a_hole_is_the_same_told_by_boxes_or_by_lines() {
             for (nth, (f, [low, high])) in walls.iter().enumerate() {
                 let hole = [format_geometry_ref("Part", &names[*f])];
                 let stop = std::sync::atomic::AtomicBool::new(false);
-                let told = |by_boxes: bool| open_under_by(&st, setup, plane.as_ref(), &hole, &stop, by_boxes);
+                let told = |by_boxes: bool| open_under_by(&st, setup, plane.as_ref(), &hole, &stop, by_boxes).map(|open| open[0]);
                 let (boxes, lines) = (told(true), told(false));
                 let wall = format!("{way}, {what}, wall Z{low:.3} to Z{high:.3}");
                 if boxes != lines {
@@ -940,4 +940,58 @@ fn what_is_under_a_hole_is_the_same_told_by_boxes_or_by_lines() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Which holes a tool can only reach through the part (Bill, 2026-12-25: a new drilling took the
+/// hole under a web by itself and went through the web): on a 40 x 40 plate from Z10 to Z20.
+#[test]
+fn a_hole_with_part_over_it_is_told_from_one_a_tool_gets_to() {
+    use crate::cmd::manufacture_toolpath::holes_under_metal;
+    let mut s = Session::default();
+    let block = |at: [f64; 3], size: [f64; 3], operation: &str| {
+        let mut p = json!({"length": size[0], "width": size[1], "height": size[2], "corner": at, "operation": operation});
+        p[if operation == "new" { "body_name" } else { "targets" }] = if operation == "new" { json!("Part") } else { json!(["Part"]) };
+        p
+    };
+    run(&mut s, "solid.box", block([0.0, 0.0, 10.0], [40.0, 40.0, 10.0], "new"));
+    let mut round = |d: f64, h: f64, at: [f64; 3]| {
+        run(&mut s, "solid.cylinder", json!({"diameter": d, "height": h, "base": at, "operation": "cut", "targets": ["Part"]}));
+    };
+    round(5.0, 10.0, [6.0, 6.0, 10.0]); // through
+    round(5.0, 6.0, [16.0, 6.0, 14.0]); // blind, from above
+    round(5.0, 6.0, [26.0, 6.0, 10.0]); // blind, from below
+    round(5.0, 6.0, [6.0, 20.0, 10.0]); // through, under a bigger bore
+    round(9.0, 4.0, [6.0, 20.0, 16.0]);
+    round(5.0, 6.0, [20.0, 20.0, 10.0]); // through, under a smaller bore
+    round(3.0, 4.0, [20.0, 20.0, 16.0]);
+    round(5.0, 10.0, [33.0, 33.0, 10.0]); // closed by a web from Z13 to Z15
+    run(&mut s, "solid.box", block([29.0, 29.0, 13.0], [8.0, 8.0, 2.0], "join"));
+    let setup = run(&mut s, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let st = s.world_state().unwrap();
+    let b = st.body("Part").unwrap();
+    let names = solidcraft_doc::naming::face_names(b);
+    let setup = s.doc.manufacture.setup(&setup).unwrap();
+    // Every 5 mm wall by where it stands and its lowest point, from above and with the part turned over.
+    let mut walls = Vec::new();
+    for (f, name) in names.iter().enumerate() {
+        let Some(FaceSurface::Cylinder { origin, radius, .. }) = solidcraft_kernel::face_surface(&b.body, f) else { continue };
+        if (radius - 2.5).abs() < 1e-6 {
+            let edges = b.edge_points();
+            let of = edges.iter().filter(|(faces, _)| faces.iter().any(|x| *x as usize == f));
+            let low = of.flat_map(|(_, points)| points.iter().map(|p| p.z)).fold(f64::MAX, f64::min);
+            walls.push(([origin.x, origin.y, low].map(|v| (v * 1000.0).round() / 1000.0), format_geometry_ref("Part", name)));
+        }
+    }
+    let refs: Vec<String> = walls.iter().map(|(_, r)| r.clone()).collect();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let covered = |plane| -> Vec<[f64; 3]> {
+        let mut out: Vec<[f64; 3]> =
+            holes_under_metal(&st, setup, plane, &refs, &stop).unwrap().into_iter().zip(&walls).filter(|(c, _)| *c).map(|(_, (at, _))| *at).collect();
+        out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        out.dedup();
+        out
+    };
+    assert_eq!(covered(None), [[20.0, 20.0, 10.0], [26.0, 6.0, 10.0], [33.0, 33.0, 10.0]]);
+    let over = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+    assert_eq!(covered(Some(&over)), [[16.0, 6.0, 14.0], [33.0, 33.0, 15.0]]);
 }
