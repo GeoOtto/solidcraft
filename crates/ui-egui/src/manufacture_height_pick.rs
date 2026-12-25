@@ -13,7 +13,7 @@ use solidcraft_engine::doc::manufacture::model::Setup;
 use solidcraft_engine::geom::Vec3Geom as _;
 
 use crate::SolveApp;
-use crate::manufacture_operation_form::{HeightPick, OperationForm, PartRead, PickInto, put_height};
+use crate::manufacture_operation_form::{HeightPick, OperationForm, PartRead, PickInto, PickedHeight, put_height};
 use crate::manufacture_window::Form;
 use crate::viewport::Proj;
 
@@ -34,7 +34,7 @@ struct Waiting {
     which: HeightPick,
     click: ViewClick,
     /// What the click selected of the design: how far along the ray, and its height or why none.
-    part: Option<(f64, Result<f64, String>)>,
+    part: Option<(f64, Result<PickedHeight, String>)>,
 }
 
 impl HeightClick {
@@ -45,7 +45,7 @@ impl HeightClick {
 
     /// Takes `z`, the height of what the same click selected of the design at `point`, to weigh
     /// against the workholding; `false` when no click is being read.
-    pub(crate) fn take_part(&mut self, point: Option<Vec3>, z: Result<f64, String>) -> bool {
+    pub(crate) fn take_part(&mut self, point: Option<Vec3>, z: Result<PickedHeight, String>) -> bool {
         let Some(w) = &mut self.waits else { return false };
         let (o, d) = (Vec3::from(w.click.origin), Vec3::from(w.click.direction));
         let away = point.map_or(f64::INFINITY, |p| (p - o).dot(d) / d.len());
@@ -120,7 +120,7 @@ fn answer(app: &mut SolveApp, ctx: Option<&egui::Context>) {
         Some(move |stop: &AtomicBool| Some(look.and_then(|l| l.click(&click, &|| stop.load(Ordering::Relaxed)))))
     });
     let (settled, met) = (hit.settled(&key), hit.read.clone());
-    let end = |h: &HeightHit| if which == HeightPick::Top { h.z_max } else { h.z_min };
+    let end = |h: &HeightHit| PickedHeight { z: if which == HeightPick::Bottom { h.z_min } else { h.z_max }, from: h.from.clone() };
     let z = match (met, w.part) {
         _ if !settled || w.which != which => None,
         (Some(Ok(Some(h))), Some((away, part))) if away <= h.away => Some(part.or(Ok(end(&h)))),
@@ -131,7 +131,7 @@ fn answer(app: &mut SolveApp, ctx: Option<&egui::Context>) {
         (Some(Err(why)), None) => Some(Err(why)),
         (None, None) => Some(Err(tr!("ui.cam_op_probe_unread_fixture").to_string())),
     };
-    let z = z.map(|z| z.map(|z| crate::length_input::shown(&app.session.doc, z)));
+    let doc = std::sync::Arc::clone(&app.session.doc);
     let Some(f) = form_mut(app) else { return };
     f.height_click.hit = hit;
     if !settled {
@@ -141,7 +141,7 @@ fn answer(app: &mut SolveApp, ctx: Option<&egui::Context>) {
     match z {
         Some(Ok(z)) => {
             f.pick_into = PickInto::Geometry;
-            put_height(f, which, z);
+            put_height(&doc, f, which, z);
         }
         // Still waiting, with why: the next click is another try.
         Some(Err(why)) => f.note = Some(why),

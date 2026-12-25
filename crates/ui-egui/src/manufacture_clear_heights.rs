@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use solidcraft_engine::cmd::manufacture_clear_top::{ClearAsk, begin_clear_heights};
+use solidcraft_engine::cmd::manufacture_height_levels::HeightLevelsNow;
 use solidcraft_engine::cmd::manufacture_toolpath::toolpaths_made;
 use solidcraft_engine::doc::Document;
 use solidcraft_engine::schema::manufacture_toolpath::{ClearHeights, Highest, StandsHighest, StockRead};
@@ -34,6 +35,8 @@ struct Waiting {
     /// [`toolpaths_made`] as it was asked.
     made: u64,
     since: web_time::Instant,
+    /// The levels, ready before the rest.
+    levels: Arc<OnceLock<Option<HeightLevelsNow>>>,
     slot: Arc<OnceLock<Option<ClearHeights>>>,
     _stop: Arc<StopWhenDropped>,
 }
@@ -54,6 +57,8 @@ pub(crate) struct Held {
     asked: Option<Asked>,
     made: u64,
     answer: Option<ClearHeights>,
+    /// The levels the heights can be measured from.
+    levels: Option<HeightLevelsNow>,
     waiting: Option<Waiting>,
     /// The form's toolpath is made, or being made, from the heights as they are.
     pub(crate) in_use: bool,
@@ -62,6 +67,11 @@ pub(crate) struct Held {
 impl Held {
     pub(crate) fn answer(&self) -> Option<&ClearHeights> {
         self.answer.as_ref()
+    }
+
+    /// The levels the form's heights can be measured from, once read.
+    pub(crate) fn levels(&self) -> Option<&HeightLevelsNow> {
+        self.levels.as_ref()
     }
 
     /// How much longer the form's toolpath should wait for the heights being read: made before they
@@ -82,6 +92,10 @@ impl Held {
     pub(crate) fn read_once(&mut self, app: &SolveApp, ctx: Option<&egui::Context>, ask: ClearAsk) -> bool {
         let asked = Asked { ask, design: app.session.work_revision(), folder: app.session.cam_fixture_folder.clone() };
         let mut came = false;
+        let levels = self.waiting.as_ref().filter(|w| w.asked == asked).and_then(|w| w.levels.get().copied());
+        if let Some(levels) = levels {
+            self.levels = levels;
+        }
         if let Some(w) = self.waiting.take() {
             if let Some(answer) = w.slot.get().filter(|_| w.asked == asked) {
                 came = true;
@@ -93,7 +107,7 @@ impl Held {
         }
         let same_frame = |a: &Asked| a.ask.setup == asked.ask.setup && a.ask.work_plane == asked.ask.work_plane;
         if !self.asked.as_ref().is_some_and(same_frame) {
-            self.answer = None;
+            (self.answer, self.levels) = (None, None);
         }
         // The stock left is known once the toolpaths before it are made. It is never over the raw
         // stock, so it only brings the retract down: no reason to make a good toolpath again. It is
@@ -108,8 +122,15 @@ impl Held {
         if let Some(ctx) = ctx {
             let stop = Arc::new(AtomicBool::new(false));
             let set = Arc::clone(&stop);
-            if let Some(slot) = crate::manufacture_shop_feeds::beside(ctx, move || job.run(&set).ok()) {
-                self.waiting = Some(Waiting { asked, made, since: web_time::Instant::now(), slot, _stop: Arc::new(StopWhenDropped(stop)) });
+            let levels = Arc::new(OnceLock::new());
+            let (say, wake) = (Arc::clone(&levels), ctx.clone());
+            let work = move || {
+                let _ = say.set(job.levels(&set));
+                wake.request_repaint();
+                job.run(&set).ok()
+            };
+            if let Some(slot) = crate::manufacture_shop_feeds::beside(ctx, work) {
+                self.waiting = Some(Waiting { asked, made, since: web_time::Instant::now(), levels, slot, _stop: Arc::new(StopWhenDropped(stop)) });
             } else {
                 // As many as may run are out: asked again shortly.
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -118,6 +139,7 @@ impl Held {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = ctx;
+        self.levels = job.levels(&AtomicBool::new(false));
         let answer = job.run(&AtomicBool::new(false)).ok();
         (self.asked, self.made, self.answer) = (Some(asked), made, answer);
         true

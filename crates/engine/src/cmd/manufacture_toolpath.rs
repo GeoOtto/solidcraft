@@ -5165,7 +5165,9 @@ fn key_in(s: &Session, mfg: &solidcraft_doc::manufacture::Manufacture, op_id: &s
         // A jaw a probe touches or passes stands where the stock's box puts it, also for stock from
         // an earlier setup or a body, which the setup's own text doesn't tell (Verify Vera).
         let probing = is_probing(&op);
-        let stock_box = if probing { fixture_stock_box(s, setup) } else { None };
+        // So does a height measured from what holds the part.
+        let placed = probing || super::manufacture_height_levels::from_fixtures(&op);
+        let stock_box = if placed { fixture_stock_box(s, setup) } else { None };
         super::manufacture_fixture_keepout::fixture_keepout_key_from(setup, files, stock_box, &frame).hash(&mut h);
     }
     // A rebuilt operation's kept compare names its original and the original's tool, so its
@@ -6321,7 +6323,10 @@ fn make_and_keep(
     let op = &setup.operations[oi];
     // Heights given as references are worked out again now; one that can't be keeps the last
     // absolute heights and becomes a finding.
-    let (resolved, unresolved) = super::manufacture_heights::resolved_operation(st, &super::manufacture_heights::measurable(s, setup), op);
+    let (resolved, unresolved) = {
+        let fixtures = |from: &_| super::manufacture_height_levels::fixture_level(s, st, setup, op, from);
+        super::manufacture_heights::resolved_operation(st, &super::manufacture_heights::measurable(s, setup), op, &fixtures)
+    };
     let op = resolved.as_ref().unwrap_or(op);
     // A Manual NC entry has no tool (plan "Manual NC"); every other strategy needs its tool.
     let manual = solidcraft_doc::manufacture::is_manual_nc(op);

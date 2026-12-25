@@ -146,7 +146,7 @@ fn an_operation_without_references_is_left_as_typed() {
     assert!(height_findings(&g).is_empty());
     let st = s.world_state().unwrap();
     let su = s.doc.manufacture.setup(&setup).unwrap();
-    assert!(resolve(&st, su, &su.operations[0]).is_none());
+    assert!(resolve(&st, su, &su.operations[0], NO_FIXTURES).is_none());
     let before = s.doc_revision();
     assert_eq!(run(&mut s, "cam.operation.resolve_heights", json!({})), json!({"changed": [], "unresolved": []}));
     assert_eq!(s.doc_revision(), before);
@@ -164,7 +164,7 @@ fn a_tilted_operation_measures_its_heights_along_its_own_tool_axis() {
     add_op(&mut s, &setup, kind);
     let st = s.world_state().unwrap();
     let su = s.doc.manufacture.setup(&setup).unwrap();
-    let h = resolve(&st, su, &su.operations[0]).unwrap().unwrap();
+    let h = resolve(&st, su, &su.operations[0], NO_FIXTURES).unwrap().unwrap();
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
     assert!(near(h.top, 0.0) && near(h.bottom, -40.0) && near(h.clearance, 12.0) && near(h.retract, -42.0), "{h:?}");
 }

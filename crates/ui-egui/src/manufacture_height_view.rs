@@ -61,7 +61,7 @@ pub(crate) enum Height {
 pub(crate) const HEIGHTS: [Height; 4] = [Height::Clearance, Height::Retract, Height::Top, Height::Bottom];
 
 impl Height {
-    fn text(self, f: &OperationForm) -> &str {
+    pub(crate) fn text(self, f: &OperationForm) -> &str {
         match self {
             Height::Clearance => &f.clearance,
             Height::Retract => &f.retract,
@@ -70,12 +70,32 @@ impl Height {
         }
     }
 
-    fn text_mut(self, f: &mut OperationForm) -> &mut String {
+    pub(crate) fn text_mut(self, f: &mut OperationForm) -> &mut String {
         match self {
             Height::Clearance => &mut f.clearance,
             Height::Retract => &mut f.retract,
             Height::Top => &mut f.top,
             Height::Bottom => &mut f.bottom,
+        }
+    }
+
+    /// What the form last filled its box with.
+    pub(crate) fn filled_mut(self, f: &mut OperationForm) -> &mut Option<String> {
+        match self {
+            Height::Clearance => &mut f.filled.clearance,
+            Height::Retract => &mut f.filled.retract,
+            Height::Top => &mut f.filled.top,
+            Height::Bottom => &mut f.filled.bottom,
+        }
+    }
+
+    /// Whether its box still holds what the form filled in.
+    pub(crate) fn is_filled(self, f: &OperationForm) -> bool {
+        match self {
+            Height::Clearance => f.filled.clearance.as_ref() == Some(&f.clearance),
+            Height::Retract => f.filled.retract.as_ref() == Some(&f.retract),
+            Height::Top => f.filled.top.as_ref() == Some(&f.top),
+            Height::Bottom => f.filled.bottom.as_ref() == Some(&f.bottom),
         }
     }
 

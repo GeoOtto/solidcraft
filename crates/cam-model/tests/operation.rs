@@ -244,7 +244,16 @@ fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     assert_eq!(serde_json::from_value::<HeightRefs>(json).unwrap(), refs);
 
     let face = |f: &str| (f == "Part::f3").then_some(12.0);
-    let levels = HeightLevels { model_top: Some(20.0), model_bottom: Some(0.0), stock_top: Some(21.0), stock_bottom: Some(-1.0), face: &face };
+    let jaw = || F::FixtureFace { fixture: "vise-2".into(), body: "Fixed jaw".into(), face: "f5".into() };
+    let fixture = |from: &F| if *from == jaw() { Some(25.0) } else { Some(30.0) };
+    let levels = HeightLevels {
+        model_top: Some(20.0),
+        model_bottom: Some(0.0),
+        stock_top: Some(21.0),
+        stock_bottom: Some(-1.0),
+        fixture: &fixture,
+        face: &face,
+    };
     assert_eq!(refs.resolve(&levels), Ok(ResolvedHeights { top: 20.5, bottom: 14.5, clearance: 50.0, retract: 14.0 }));
 
     // A face that is gone, or a level that isn't known, names the height it stops.
@@ -253,6 +262,20 @@ fn height_refs_round_trip_and_resolve_from_their_levels_top_first() {
     assert_eq!(refs.resolve(&no_face), Err(UnresolvedHeight { height: "retract", from: F::Face { face: "Part::f3".into() } }));
     let no_stock = HeightLevels { stock_top: None, face: &face, ..no_face };
     assert_eq!(refs.resolve(&no_stock), Err(UnresolvedHeight { height: "top", from: F::StockTop }));
+
+    let over_vise =
+        HeightRefs { top: r(F::Absolute, 0.0), bottom: r(F::FixtureTop, 1.5), clearance: r(F::Absolute, 50.0), retract: r(F::Absolute, 40.0) };
+    assert_eq!(serde_json::to_value(&over_vise).unwrap()["bottom"]["from"], serde_json::json!({"kind": "fixture_top"}));
+    assert_eq!(over_vise.resolve(&no_stock).map(|h| h.bottom), Ok(31.5));
+    let on_jaw = HeightRefs { bottom: r(jaw(), 0.5), ..over_vise.clone() };
+    let json = serde_json::to_value(&on_jaw).unwrap();
+    let named = serde_json::json!({"kind": "fixture_face", "fixture": "vise-2", "body": "Fixed jaw", "face": "f5"});
+    assert_eq!(json["bottom"]["from"], named);
+    assert_eq!(serde_json::from_value::<HeightRefs>(json).unwrap(), on_jaw);
+    assert_eq!(on_jaw.resolve(&no_stock).map(|h| h.bottom), Ok(25.5));
+    let none = |_: &F| None;
+    let no_vise = HeightLevels { fixture: &none, ..no_stock };
+    assert_eq!(over_vise.resolve(&no_vise), Err(UnresolvedHeight { height: "bottom", from: F::FixtureTop }));
 }
 
 #[test]

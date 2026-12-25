@@ -53,6 +53,7 @@ use solidcraft_cam_library::shop_defaults::ShopDefaults;
 use crate::SolveApp;
 use crate::length_input;
 use crate::manufacture_cut_figure::CutDim;
+use crate::manufacture_height_view::Height;
 use crate::manufacture_operation_layout::{self as layout, Choosing, SpeedLinks};
 use crate::manufacture_shop_feeds::{ShopField, ShopValue, Source};
 use crate::ui_kit;
@@ -642,6 +643,8 @@ pub struct OperationForm {
     /// How the tool goes with the picked walls, and the tabs a contour round them starts with
     /// ([`refresh_tool_fit`]).
     pub(crate) tool_fit: PartRead<PicksRead>,
+    /// The levels of the fixture faces its heights are measured from.
+    pub(crate) fixture_faces: PartRead<Vec<(HeightFrom, f64)>>,
     pub bore_direction: usize,
     /// Trace: how far below the curves the tip runs, and a chamfer along them (its width in
     /// `chamfer_width`; the tip offset stays 0, the strategy takes no other).
@@ -815,6 +818,8 @@ pub struct OperationForm {
     pub(crate) shop_feeds: crate::manufacture_shop_feeds::Held,
     /// What stands highest over the operation: its clearance and retract go over it.
     pub(crate) clear: crate::manufacture_clear_heights::Held,
+    /// What each height is measured from, when it is neither typed nor filled in.
+    pub(crate) heights_from: crate::manufacture_height_from::HeightsFrom,
     /// The speeds, feeds and cuts as the form last filled them itself, in [`ShopField::ALL`]'s
     /// order; `None` for a box it never filled. One still holding that text follows the table.
     pub(crate) shop_filled: [Option<String>; 5],
@@ -1113,6 +1118,7 @@ impl OperationForm {
             bore_count: WorkedOut::default(),
             drill_deep: WorkedOut::default(),
             tool_fit: PartRead::default(),
+            fixture_faces: PartRead::default(),
             bore_direction: 0,
             axial_offset: len(0.0),
             trace_chamfer: false,
@@ -1219,6 +1225,7 @@ impl OperationForm {
             filled: Filled::default(),
             shop_feeds: Default::default(),
             clear: Default::default(),
+            heights_from: Default::default(),
             shop_filled: Default::default(),
             cutting_feed_unseen: false,
             shop_as_saved: false,
@@ -1671,6 +1678,7 @@ impl OperationForm {
         self.filled.clearance = follows(|r| &r.clearance).then(|| self.clearance.clone());
         self.filled.retract = follows(|r| &r.retract).then(|| self.retract.clone());
         self.filled.bottom = follows(|r| &r.bottom).then(|| self.bottom.clone());
+        self.heights_from = crate::manufacture_height_from::HeightsFrom::saved(doc, p);
         self.ramp = p.ramp_angle.is_some();
         if let Some(a) = p.ramp_angle {
             self.ramp_angle = format!("{} deg", trim_number(a.to_degrees()));
@@ -1981,7 +1989,6 @@ impl OperationForm {
     /// 2026-12-17): a contour's stepdown is the full depth (one pass) unless the tool gives one, a
     /// bore's pitch 10% of the tool, and the hole size range the tool's diameter. A box the
     /// person typed in stays; one still holding the driven value follows its source.
-    #[cfg(test)]
     pub(crate) fn drive_defaults(&mut self, doc: &Document) {
         self.follow_values(doc, false);
     }
@@ -2041,6 +2048,7 @@ impl OperationForm {
     /// [`Self::drive_defaults`], with a box left blank while someone is `typing`; the boxes that
     /// follow the typed one still do.
     fn follow_values(&mut self, doc: &Document, typing: bool) {
+        crate::manufacture_height_from::settle(doc, self, typing);
         let diameter = doc.manufacture.tool(&self.tool).map(|t| t.diameter).filter(|d| *d > 0.0);
         let shown = |mm: f64| length_input::shown(doc, mm);
         self.take_clear(doc, typing);
@@ -2323,7 +2331,7 @@ impl OperationForm {
     pub(crate) fn wait_for_heights(&self) -> Option<std::time::Duration> {
         let filled = |text: &str, by_form: &Option<String>| by_form.as_deref() == Some(text);
         let ours = filled(&self.clearance, &self.filled.clearance) || filled(&self.retract, &self.filled.retract);
-        self.clear.wait().filter(|_| ours && self.strategy.has_passes())
+        self.clear.wait().filter(|_| (ours || self.heights_from.waits()) && self.strategy.has_passes())
     }
 
     /// The clearance and retract over what the engine says stands highest, where nobody typed one
@@ -2478,7 +2486,7 @@ impl OperationForm {
             let own_bottoms = self.strategy == StrategyChoice::Bore && ours(&self.bottom, &self.filled.bottom);
             let follows = [own_bottoms, ours(&self.clearance, &self.filled.clearance), ours(&self.retract, &self.filled.retract)];
             Ok(Passes {
-                height_refs: height_refs(&base, [top, bottom, clearance_height, retract_height], follows),
+                height_refs: crate::manufacture_height_from::refs(doc, self, [top, bottom, clearance_height, retract_height], follows),
                 top,
                 bottom,
                 stepdown,
@@ -2938,6 +2946,7 @@ impl OperationForm {
             self.clearance = len(clearance);
             self.retract = len(retract);
         }
+        self.heights_from.read_again();
     }
 
     /// The operation as the form holds it now, unsaved, with its setup's id: what a toolpath made
@@ -3220,24 +3229,6 @@ fn keep_saved(saved: &Value, now: &mut Value) {
         }
         _ => {}
     }
-}
-
-/// The height references saved with `[top, bottom, clearance, retract]`: which of the last three
-/// `follows` (the bottom: each bored hole's own; the others: what stands highest), and the levels
-/// `base` was saved with where its number wasn't changed on the form. `None` when there is
-/// neither: plain heights.
-fn height_refs(base: &Passes, now: [f64; 4], follows: [bool; 3]) -> Option<Box<HeightRefs>> {
-    let was = [base.top, base.bottom, base.clearance_height, base.retract_height];
-    let refs = base.height_refs.as_deref();
-    let saved = refs.map_or([None; 4], |r| [Some(&r.top), Some(&r.bottom), Some(&r.clearance), Some(&r.retract)]);
-    let follows = [false, follows[0], follows[1], follows[2]];
-    let one = |i: usize| match saved[i] {
-        Some(r) if r.from != HeightFrom::Absolute && !follows[i] && (now[i] - was[i]).abs() < 1e-3 => HeightRef { follows: false, ..r.clone() },
-        _ => HeightRef { from: HeightFrom::Absolute, offset: now[i], follows: follows[i] },
-    };
-    let made = HeightRefs { top: one(0), bottom: one(1), clearance: one(2), retract: one(3) };
-    let plain = [&made.top, &made.bottom, &made.clearance, &made.retract].iter().all(|r| r.from == HeightFrom::Absolute && !r.follows);
-    (!plain).then(|| Box::new(made))
 }
 
 /// Passes with nothing set, under the form's values for a new operation. Every field is named, so
@@ -3731,11 +3722,13 @@ pub(crate) fn read_clear(app: &SolveApp, ctx: Option<&egui::Context>, form: &mut
     if form.clear.read_once(app, ctx, ask) {
         form.take_clear(&app.session.doc, true);
     }
+    crate::manufacture_height_from::read_faces(app, ctx, form);
+    crate::manufacture_height_from::settle(&app.session.doc, form, true);
 }
 
 /// The clearance and retract boxes: the hover says what each stands over, and a height below it
 /// says so under the box.
-fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
+fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) -> Option<Press> {
     use crate::manufacture_clear_heights::{below, hover, unread};
     use solidcraft_engine::schema::manufacture_toolpath::{StandsHighest, StockRead};
     let clear = form.clear.answer().cloned();
@@ -3754,13 +3747,18 @@ fn clear_rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm) {
             ui_kit::status_line(ui, &line, ui_kit::StatusTone::Error);
         }
     };
-    tip(ui, &hover(tr!("ui.cam_op_tip_clearance"), over(false), None), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_clearance"), &mut form.clearance));
+    let help = hover(tr!("ui.cam_op_tip_clearance"), over(false), None);
+    let mut press = height_row(ui, form, HeightPick::Clearance, tr!("ui.cam_op_clearance"), &help);
     warn(ui, form, &form.clearance, false);
-    tip(ui, &hover(tr!("ui.cam_op_tip_retract"), over(true), clear.as_ref()), |ui| ui_kit::expr_row(ui, tr!("ui.cam_op_retract"), &mut form.retract));
+    crate::manufacture_height_from::rows(doc, ui, form, Height::Clearance);
+    let help = hover(tr!("ui.cam_op_tip_retract"), over(true), clear.as_ref());
+    press = height_row(ui, form, HeightPick::Retract, tr!("ui.cam_op_retract"), &help).or(press);
     warn(ui, form, &form.retract, true);
+    crate::manufacture_height_from::rows(doc, ui, form, Height::Retract);
     if let Some((line, why)) = clear.as_ref().and_then(unread) {
         ui_kit::status_line(ui, &line, ui_kit::StatusTone::Warning).on_hover_text(why);
     }
+    press
 }
 
 /// Read the machine's library once each time its folder or name changes (it reads the shared
@@ -3928,6 +3926,8 @@ pub(crate) fn show(
     let was = form.followers();
     let mut press = draw(app, ui, program, form);
     form.keep_typed(&was);
+    // An offset typed as Enter saves goes into its height first.
+    crate::manufacture_height_from::settle(&app.session.doc, form, true);
     crate::frame_watch::step(app, "toolpath form: its rows");
     let does = enter_does(ui, form, focus);
     let enter = does != EnterDoes::Nothing && enter_pressed(ui);
@@ -4038,6 +4038,10 @@ pub(crate) fn show(
             }
             let tool = program_of(program).tool(&form.tool).cloned();
             form.switch_strategy(&app.session.doc, tool.as_ref(), choice);
+            if choice == StrategyChoice::Bore {
+                // The holes carried over are read for each its own bottom.
+                measure(app, form);
+            }
         }
     }
     open
@@ -4074,6 +4078,27 @@ pub enum HeightPick {
     Top,
     /// The bottom: the lowest point of what was clicked.
     Bottom,
+    Clearance,
+    Retract,
+}
+
+impl HeightPick {
+    fn height(self) -> Height {
+        match self {
+            HeightPick::Top => Height::Top,
+            HeightPick::Bottom => Height::Bottom,
+            HeightPick::Clearance => Height::Clearance,
+            HeightPick::Retract => Height::Retract,
+        }
+    }
+}
+
+/// A height taken from a click, mm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PickedHeight {
+    pub z: f64,
+    /// The flat face it is on, for the height to go on following.
+    pub from: Option<HeightFrom>,
 }
 
 /// Take what was just clicked in the view into the form, then clear the selection, so picking
@@ -4105,7 +4130,7 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
                 match z {
                     Ok(z) => {
                         form.pick_into = PickInto::Geometry;
-                        put_height(form, which, length_input::shown(&app.session.doc, z));
+                        put_height(&app.session.doc, form, which, z);
                     }
                     // Still waiting for a click that gives one.
                     Err(why) => form.note = Some(why),
@@ -4135,7 +4160,7 @@ pub(crate) fn live_pick(app: &mut SolveApp, form: &mut OperationForm, alone: boo
 ///
 /// # Errors
 /// What to click, when nothing clicked has a height.
-fn selected_height(app: &mut SolveApp, form: &OperationForm, which: HeightPick) -> Result<f64, String> {
+fn selected_height(app: &mut SolveApp, form: &OperationForm, which: HeightPick) -> Result<PickedHeight, String> {
     use solidcraft_engine::doc::naming;
     let need = || tr!("ui.cam_op_height_need_pick").to_string();
     let refs: Vec<String> = {
@@ -4153,17 +4178,22 @@ fn selected_height(app: &mut SolveApp, form: &OperationForm, which: HeightPick) 
     if refs.is_empty() {
         return Err(need());
     }
+    // One face square to the tool is a level the height can go on following.
+    let one_face = matches!(app.session.selection.as_slice(), [Sel::Face { .. }]);
     let mut params = json!({"setup": form.setup, "refs": refs});
     if let (Some((origin, x_axis, z_axis)), Some(o)) = (form.plane(), params.as_object_mut()) {
         o.insert("work_plane".into(), json!({"origin": origin, "x_axis": x_axis, "z_axis": z_axis}));
     }
     let answer = app.run("cam.geometry.measure", params).map_err(|_| need())?;
     let items = answer.get("items").and_then(Value::as_array).into_iter().flatten();
+    let level = |i: &Value| Some((i.get("z_max")?.as_f64()? - i.get("z_min")?.as_f64()?).abs() < 1e-6);
+    let flat = one_face && items.clone().all(|i| level(i) == Some(true));
     let z = match which {
-        HeightPick::Top => items.filter_map(|i| i.get("z_max").and_then(Value::as_f64)).reduce(f64::max),
         HeightPick::Bottom => items.filter_map(|i| i.get("z_min").and_then(Value::as_f64)).reduce(f64::min),
+        _ => items.filter_map(|i| i.get("z_max").and_then(Value::as_f64)).reduce(f64::max),
     };
-    z.filter(|z| z.is_finite()).ok_or_else(need)
+    let z = z.filter(|z| z.is_finite()).ok_or_else(need)?;
+    Ok(PickedHeight { z, from: refs.into_iter().next().filter(|_| flat).map(|face| HeightFrom::Face { face }) })
 }
 
 /// The pass angle (radians) that runs along what was clicked; `None` when it gives no way to run.
@@ -4181,11 +4211,8 @@ fn selected_angle(app: &SolveApp, form: &OperationForm) -> Option<f64> {
 }
 
 /// Puts a picked height in its box, as the box shows it.
-pub(crate) fn put_height(form: &mut OperationForm, which: HeightPick, shown: String) {
-    match which {
-        HeightPick::Top => form.top = shown,
-        HeightPick::Bottom => form.bottom = shown,
-    }
+pub(crate) fn put_height(doc: &Document, form: &mut OperationForm, which: HeightPick, at: PickedHeight) {
+    crate::manufacture_height_from::picked(doc, form, which.height(), at.z, at.from);
     form.note = None;
 }
 
@@ -4761,6 +4788,11 @@ impl<T: Clone + Send + Sync + 'static> PartRead<T> {
     /// Whether the read for `key` has ended, with an answer or without one.
     pub(crate) fn settled(&self, key: &ReadKey) -> bool {
         self.built_from.as_ref() == Some(key)
+    }
+
+    /// Whether the read last asked for has ended, with an answer or without one.
+    pub(crate) fn ended(&self) -> bool {
+        self.built_from.is_some()
     }
 
     /// Nothing to read: no answer, and the one being read is stopped.
@@ -5834,7 +5866,9 @@ fn draw(app: &SolveApp, ui: &mut egui::Ui, program: &Value, form: &mut Operation
             draw_probe_more(doc, ui, form);
         }
         if form.strategy.has_passes() {
-            clear_rows(doc, ui, form);
+            if let Some(p) = clear_rows(doc, ui, form) {
+                press = p;
+            }
             tip(ui, tr!("ui.cam_op_tip_ramp"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_ramp"), &mut form.ramp));
             if form.ramp {
                 tip(ui, tr!("ui.cam_op_tip_ramp_angle"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_ramp_angle"), &mut form.ramp_angle));
@@ -6184,9 +6218,15 @@ fn draw_drill_depths(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm
 fn draw_depths(doc: &Document, p: &Manufacture, ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>) -> Press {
     let mut press = Press::None;
     for which in [HeightPick::Top, HeightPick::Bottom] {
-        if let Some(p) = height_row(ui, form, hot, which) {
+        let (dim, label, help) = match which {
+            HeightPick::Top => (CutDim::Top, tr!("ui.cam_op_top"), tr!("ui.cam_op_tip_top")),
+            _ if form.strategy == StrategyChoice::Bore => (CutDim::Bottom, tr!("ui.cam_op_bottom"), tr!("ui.cam_op_tip_bore_bottom")),
+            _ => (CutDim::Bottom, tr!("ui.cam_op_bottom"), tr!("ui.cam_op_tip_bottom")),
+        };
+        if let Some(p) = layout::watch(ui, hot, dim, |ui| height_row(ui, form, which, label, help)) {
             press = p;
         }
+        crate::manufacture_height_from::rows(doc, ui, form, which.height());
     }
     match form.strategy {
         StrategyChoice::Parallel | StrategyChoice::Bore => {}
@@ -6296,28 +6336,21 @@ fn stepover_row(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, hot
     *form.shop_text(ShopField::Stepover) != before
 }
 
-/// The top or bottom, with a button to pick it on the model. While picking, what to click and a
-/// way back.
-fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, hot: &mut Option<CutDim>, which: HeightPick) -> Option<Press> {
-    let (dim, label, help) = match which {
-        HeightPick::Top => (CutDim::Top, tr!("ui.cam_op_top"), tr!("ui.cam_op_tip_top")),
-        HeightPick::Bottom => {
-            let help = if form.strategy == StrategyChoice::Bore { tr!("ui.cam_op_tip_bore_bottom") } else { tr!("ui.cam_op_tip_bottom") };
-            (CutDim::Bottom, tr!("ui.cam_op_bottom"), help)
-        }
-    };
+/// A height, with a button to pick it on the model. While picking, what to click and a way back.
+fn height_row(ui: &mut egui::Ui, form: &mut OperationForm, which: HeightPick, label: &str, help: &str) -> Option<Press> {
     let picking = form.pick_into == PickInto::Height(which);
-    let text = match which {
-        HeightPick::Top => &mut form.top,
-        HeightPick::Bottom => &mut form.bottom,
-    };
+    let text = which.height().text_mut(form);
     let mark = ui_kit::RowMark { icon: "select", tip: tr!("ui.cam_op_height_pick"), button: true };
-    let (_, pressed) =
-        layout::watch(ui, hot, dim, |ui| tip(ui, help, |ui| ui_kit::marked_signed_row(ui, label, text, "", (!picking).then_some(mark))));
+    let (_, pressed) = tip(ui, help, |ui| ui_kit::marked_signed_row(ui, label, text, "", (!picking).then_some(mark)));
     if picking {
         let says = if form.height_click.reading() { tr!("ui.cam_op_probe_reading_fixture") } else { tr!("ui.cam_op_height_picking") };
         ui_kit::status_line(ui, says, ui_kit::StatusTone::Dim);
-        let id = if which == HeightPick::Top { "cam_op_pick_top_cancel" } else { "cam_op_pick_bottom_cancel" };
+        let id = match which {
+            HeightPick::Top => "cam_op_pick_top_cancel",
+            HeightPick::Bottom => "cam_op_pick_bottom_cancel",
+            HeightPick::Clearance => "cam_op_pick_clearance_cancel",
+            HeightPick::Retract => "cam_op_pick_retract_cancel",
+        };
         return action(ui, id, tr!("ui.cam_op_height_pick_cancel"), tr!("ui.cam_op_tip_pick_cancel")).then_some(Press::PickInto(PickInto::Geometry));
     }
     pressed.then_some(Press::PickInto(PickInto::Height(which)))

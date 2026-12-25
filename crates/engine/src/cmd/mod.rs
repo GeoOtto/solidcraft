@@ -337,6 +337,7 @@ pub mod manufacture_fixture_solids;
 pub mod manufacture_fixture_view;
 mod manufacture_fixtures;
 pub mod manufacture_generate_order;
+pub mod manufacture_height_levels;
 pub mod manufacture_height_pick;
 mod manufacture_heights;
 mod manufacture_import_compare;

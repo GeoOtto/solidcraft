@@ -411,6 +411,22 @@ impl ProbeLook {
         }
     }
 
+    /// A point and the normal of the flat fixture face `pick` names, as it stands now, in design
+    /// coordinates; `None` when it is gone, not flat or can't be read. `as_drawn`: a model unchanged
+    /// on disk is not read again.
+    pub(super) fn flat_face(&self, pick: &ZeroPick, as_drawn: bool, cancel: &dyn Fn() -> bool) -> Option<(Vec3, Vec3)> {
+        let standing = if as_drawn {
+            Standing::of_picks(self, std::slice::from_ref(pick), cancel)
+        } else {
+            Standing::new(&self.st, &self.setup, &self.bar, self.folder.as_deref().map(Path::new), self.stock_box, cancel)
+        };
+        let f = standing.find(pick).ok()?;
+        match solidcraft_kernel::face_surface(&f.body.body, f.face)? {
+            FaceSurface::Plane { normal, point } => Some((point, normal.vec())),
+            _ => None,
+        }
+    }
+
     /// [`stock_edges`]' answer.
     pub fn stock_edges(&self) -> Vec<Vec<Point>> {
         let solids = stock_solids(&self.st, &self.bar, &self.setup.wcs).unwrap_or_default();
