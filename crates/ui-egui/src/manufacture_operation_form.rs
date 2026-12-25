@@ -946,6 +946,13 @@ pub struct Filled {
     pub teeth_per_step: Option<String>,
 }
 
+/// The boxes that follow a source as they stood before the rows were drawn
+/// ([`OperationForm::keep_typed`]).
+struct Followers {
+    of: (String, StrategyChoice),
+    held: [Option<String>; 21],
+}
+
 /// What the picked flat faces say of where a pocket or 2D adaptive starts, mm in the form's frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PickedFlats {
@@ -2127,6 +2134,58 @@ impl OperationForm {
     /// person typed in stays; one still holding the driven value follows its source.
     pub(crate) fn drive_defaults(&mut self, doc: &Document) {
         self.follow_values(doc, false);
+    }
+
+    /// Every box that follows a source, with what it holds and what the form last put in it.
+    fn boxes_that_follow(&mut self) -> [(&String, &mut Option<String>); 21] {
+        let spacing = if self.is_adaptive() { &self.optimal_load } else { &self.stepover };
+        let [rpm, cutting, plunge, stepdown, across] = &mut self.shop_filled;
+        let f = &mut self.filled;
+        [
+            (&self.spindle_rpm, rpm),
+            (&self.cutting_feed, cutting),
+            (&self.plunge_feed, plunge),
+            (&self.stepdown, stepdown),
+            (spacing, across),
+            (&self.top, &mut f.top),
+            (&self.bottom, &mut f.bottom),
+            (&self.clearance, &mut f.clearance),
+            (&self.retract, &mut f.retract),
+            (&self.stepdown, &mut f.stepdown),
+            (&self.bore_pitch, &mut f.bore_pitch),
+            (&self.hole_from, &mut f.hole_from),
+            (&self.hole_to, &mut f.hole_to),
+            (&self.radial_stock, &mut f.radial_stock),
+            (&self.axial_stock, &mut f.axial_stock),
+            (&self.pitch, &mut f.pitch),
+            (&self.major, &mut f.major),
+            (&self.thread_depth, &mut f.thread_depth),
+            (&self.thread_top, &mut f.thread_top),
+            (&self.thread_bottom, &mut f.thread_bottom),
+            (&self.teeth_per_step, &mut f.teeth_per_step),
+        ]
+    }
+
+    /// What [`Self::keep_typed`] needs from before the rows are drawn: the tool and type, and what
+    /// each box that follows a source holds (`None` where it no longer follows).
+    fn followers(&mut self) -> Followers {
+        let of = (self.tool.clone(), self.strategy);
+        let held = self.boxes_that_follow().map(|(text, last)| last.clone().filter(|l| l == text));
+        Followers { of, held }
+    }
+
+    /// A box changed by hand while the rows were drawn follows its source no more, also when what
+    /// is typed ends up the number the form had put there: a depth typed over the same depth stays
+    /// when a pick is added. One a row filled itself, or a new tool or type did, still follows.
+    fn keep_typed(&mut self, was: &Followers) {
+        if (&was.of.0, was.of.1) != (&self.tool, self.strategy) {
+            return;
+        }
+        for ((text, last), was) in self.boxes_that_follow().into_iter().zip(&was.held) {
+            if was.is_some() && *last == *was && last.as_ref() != Some(text) {
+                *last = None;
+            }
+        }
     }
 
     /// [`Self::drive_defaults`], with a box left blank while someone is `typing`; the boxes that
@@ -4299,7 +4358,9 @@ pub(crate) fn show(
     let top = ui.next_widget_position();
     form.hole_boxes = None;
     crate::frame_watch::step(app, "toolpath form: before its rows");
+    let was = form.followers();
     let mut press = draw(app, ui, program, form);
+    form.keep_typed(&was);
     if !matches!(press, Press::None) {
         // The picks are lit before the rows are drawn: a cleared list goes dark on the next frame.
         ui.ctx().request_repaint();
