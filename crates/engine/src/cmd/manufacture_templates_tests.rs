@@ -282,7 +282,11 @@ fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
             .collect::<Vec<_>>()
     };
     // Made in the middle vise, with G54 typed: it runs in G55, and the reply says so.
-    let reply = run(&mut s, "cam.setup.create", json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": three(1), "wcs": {"offset": g(54)}}));
+    let reply = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": three(1), "wcs": {"offset": g(54)}}),
+    );
     assert_eq!(reply["offset_changed"], "work offset changed from G54 to G55: vise-2 holds the stock");
     let made = reply["setup"].as_str().unwrap().to_string();
     let n = |number| WorkOffset::Standard { number };
@@ -355,7 +359,10 @@ fn a_template_of_three_vises_with_no_places_stands_the_others_on_the_table_besid
     assert!((b.origin[1] - a.origin[1]).abs() < 1e-6 && (b.origin[2] - a.origin[2]).abs() < 1e-6, "{a:?} {b:?}");
     assert!(!setup.findings.iter().any(|f| matches!(f, SetupFinding::StockHeldTwice { .. })), "{:?}", setup.findings);
     let offsets: Vec<_> = setup.workholding.iter().map(|u| u.offset).collect();
-    assert_eq!(offsets, [Some(WorkOffset::Standard { number: 54 }), Some(WorkOffset::Standard { number: 55 }), Some(WorkOffset::Standard { number: 56 })]);
+    assert_eq!(
+        offsets,
+        [Some(WorkOffset::Standard { number: 54 }), Some(WorkOffset::Standard { number: 55 }), Some(WorkOffset::Standard { number: 56 })]
+    );
 }
 
 #[test]
@@ -468,4 +475,49 @@ fn a_template_keeps_a_vises_zero_places_with_its_work_offset() {
     let id = only_setup(&e).id.clone();
     run(&mut e, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [1.0, 2.0, 3.0]}}));
     assert!(!unset(&e), "a zero typed for the job settles it: {:?}", only_setup(&e).findings);
+}
+
+/// Zero on stock sides and the vise's bed, one of them a typed distance off, means the same on
+/// every job: the template keeps it. What it can't keep is answered.
+#[test]
+fn a_template_keeps_a_zero_on_stock_sides_and_says_what_it_leaves_out() {
+    let dir = folder();
+    std::fs::write(dir.path().join("vise.step"), b"vise model").unwrap();
+    run(&mut Session::default(), "cam.fixtures.add", json!({"folder": path(&dir), "fixture": vise()}));
+    let library = run(&mut Session::default(), "cam.fixtures.library", json!({"folder": path(&dir)}))["fixtures"][0].clone();
+    let side = |axis: &str, side: &str| json!({"on": "side", "of": "stock", "axis": axis, "side": side});
+    let bed = json!({"on": "axes", "axes": ["z"], "pick": {"on": "datum", "fixture": "vise-1", "datum": "vise:bed"}});
+    let picks = json!([side("x", "min"), {"on": "away", "axis": "y", "by": 5.0, "pick": side("y", "mid")}, bed]);
+    let params = json!({
+        "wcs": {"origin_at": {"at": "picks", "picks": picks}},
+        "stock_around": {"side": 2, "top": 1, "bottom": 3},
+        "workholding": [{"id": "vise-1", "def": library, "config": {}}],
+    });
+    let mut a = with_part(40.0);
+    let made = run(&mut a, "cam.setup.create", params.clone())["setup"].clone();
+    let saved = run(&mut a, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "Sides"}));
+    assert_eq!(saved["left_out"], json!([]));
+    let from = json!({"folder": path(&dir), "template": "sides"});
+    let (mut b, mut c) = (with_part(70.0), with_part(70.0));
+    assert_eq!(run(&mut b, "cam.setup.from_template", from.clone())["findings"], json!([]));
+    run(&mut c, "cam.setup.create", params);
+    assert_eq!(only_setup(&b).wcs, only_setup(&c).wcs);
+    assert_eq!(only_setup(&b).zero_from, only_setup(&c).zero_from);
+    assert_eq!(only_setup(&b).zero_from.as_ref().map(Vec::len), Some(3));
+
+    // A side this job can't give leaves only the zero to set: the vise stays.
+    let file = dir.path().join("templates/sides.json");
+    let mut odd: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    odd["zero_from"] = json!([side("x", "min")]);
+    std::fs::write(&file, serde_json::to_vec(&odd).unwrap()).unwrap();
+    let mut d = with_part(70.0);
+    let findings = run(&mut d, "cam.setup.from_template", from)["findings"].clone();
+    assert!(findings[0].as_str().unwrap().contains("set the zero for this job"), "{findings}");
+    assert_eq!((only_setup(&d).workholding.len(), &only_setup(&d).zero_from), (1, &None));
+    assert!(only_setup(&d).findings.iter().any(|f| matches!(f, solidcraft_doc::manufacture::model::SetupFinding::ZeroNotFromTemplate { .. })));
+
+    // Zero set another way is one job's: it is answered as left out.
+    let id = only_setup(&d).id.clone();
+    let saved = run(&mut d, "cam.setup.save_template", json!({"folder": path(&dir), "setup": id, "name": "No zero"}));
+    assert_eq!(saved["left_out"], json!(["zero"]));
 }

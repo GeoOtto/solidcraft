@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use solidcraft_cam_fixture::zero_places::VisePlace;
 use solidcraft_cam_fixture::{self as fixture, LIBRARY_FILE};
-use solidcraft_doc::manufacture::model::{FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick};
+use solidcraft_doc::manufacture::model::{
+    FixtureConfig, FixtureDef, FixtureGroup, FixtureUse, Frame, Setup, SetupFinding, Stock, StockRule, Vec3, WorkOffset, ZeroPick,
+};
 
 use super::CommandSpec;
 use crate::params::bad;
@@ -69,7 +71,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .output(output_schema_for::<SetupTemplateSaved>)
         .noundo()
         .doc_only()
-        .params("folder; setup: id; name; id? (from the name); notes?; default?; replace? → template: id, replaced"),
+        .params("folder; setup: id; name; id? (from the name); notes?; default?; replace? → template: id, replaced, left_out: [stock | design_fixtures | joints | zero] (what the setup has that a template can't keep)"),
 ];
 
 fn one() -> u32 {
@@ -130,9 +132,9 @@ pub struct Template {
     pub offset: Option<WorkOffset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workholding: Vec<TemplateFixture>,
-    /// The zero, by named places on the template's own fixtures (`ZeroPick::Datum`: "fixed jaw
-    /// face, vise bed, center"). Picks on a part or a stock belong to one job and are never
-    /// kept in a template.
+    /// The zero, by what every job has: named places on the template's own fixtures ("fixed jaw
+    /// face, vise bed, center") and sides of the stock or the part, each maybe a typed distance
+    /// off ([`any_job_has`]). Picks on one job's faces are never kept in a template.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zero_from: Vec<ZeroPick>,
     /// Operations a setup starts with (probing, later); kept, not used yet.
@@ -304,7 +306,18 @@ fn fill_of(s: &Session, folder: &str, t: &Template) -> (Map<String, Value>, Valu
             }
             o => o,
         };
-        uses.push(FixtureUse { id: w.id.clone(), def: def.clone(), config: w.config.clone(), at: w.at, offset, idle: w.idle, group: w.group.clone(), joined: None, piece: None, jaws: None });
+        uses.push(FixtureUse {
+            id: w.id.clone(),
+            def: def.clone(),
+            config: w.config.clone(),
+            at: w.at,
+            offset,
+            idle: w.idle,
+            group: w.group.clone(),
+            joined: None,
+            piece: None,
+            jaws: None,
+        });
     }
     // A second or third vise with no place of its own (a VF-2SS template's three vises, G54 to
     // G56): the first holds the stock, the next stand on the table beside the one before, as Add
@@ -392,11 +405,51 @@ struct Left {
     zero: Option<String>,
 }
 
+/// The pick inside one that sets only some axes or stands a typed distance off.
+fn innermost(mut pick: &ZeroPick) -> &ZeroPick {
+    while let ZeroPick::Axes { pick: inner, .. } | ZeroPick::Away { pick: inner, .. } = pick {
+        pick = inner;
+    }
+    pick
+}
+
+/// Whether a zero pick means the same on another job: a fixture's named place, or a side of the
+/// stock's or the part's box.
+fn any_job_has(pick: &ZeroPick) -> bool {
+    matches!(innermost(pick), ZeroPick::Datum { .. } | ZeroPick::Side { .. })
+}
+
+/// The zero a template keeps of `setup`: its picks when every one means the same on another job.
+fn kept_zero(setup: &Setup) -> Option<&Vec<ZeroPick>> {
+    setup.zero_from.as_ref().filter(|picks| !picks.is_empty() && picks.iter().all(any_job_has))
+}
+
+/// What a template made of `setup` leaves out, for the person saving it to be told.
+#[must_use]
+pub fn left_out(setup: &Setup) -> Vec<TemplateLeaves> {
+    let mut out = Vec::new();
+    if matches!(setup.stock, Stock::Body { .. } | Stock::FromSetup { .. }) {
+        out.push(TemplateLeaves::Stock);
+    }
+    if !setup.fixture_bodies.is_empty() {
+        out.push(TemplateLeaves::DesignFixtures);
+    }
+    if setup.workholding.iter().any(|u| u.joined.is_some()) {
+        out.push(TemplateLeaves::Joints);
+    }
+    if kept_zero(setup).is_none() {
+        out.push(TemplateLeaves::Zero);
+    }
+    out
+}
+
 /// What a template's zero pick names that the filled fixtures lack, in words; `None` when it is
-/// there. Only named places of fixtures are kept in a template, so any other pick counts as gone.
+/// there. A pick no template keeps counts as gone.
 fn zero_place_gone(pick: &ZeroPick, uses: &[FixtureUse]) -> Option<String> {
-    let ZeroPick::Datum { fixture, datum } = pick else {
-        return Some("a pick that is not a fixture's named place".into());
+    let (fixture, datum) = match innermost(pick) {
+        ZeroPick::Datum { fixture, datum } => (fixture, datum),
+        ZeroPick::Side { .. } => return None,
+        _ => return Some("a pick that is not a fixture's named place or a side".into()),
     };
     let Some(u) = uses.iter().find(|u| u.use_id() == fixture) else {
         return Some(format!("fixture {fixture:?}"));
@@ -499,7 +552,28 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(CMD, "`setup` must be an object of cam.setup.create parameters")),
     }
     let params = Value::Object(params);
-    let made = match super::manufacture::setup_create(s, &params) {
+    let picked_zero = |p: &Value| p["wcs"]["origin_at"]["at"] == "picks";
+    let without_zero = |p: &Value| {
+        let mut p = p.clone();
+        if let Some(w) = p.get_mut("wcs").and_then(Value::as_object_mut) {
+            w.remove("origin_at");
+        }
+        p
+    };
+    let first = super::manufacture::setup_create(s, &params);
+    // A zero this job's stock or part can't give is left to set; everything else is kept.
+    let first = match first {
+        Err(e) if left.zero.is_none() && picked_zero(&params) => match super::manufacture::setup_create(s, &without_zero(&params)) {
+            Ok(v) => {
+                findings.push(format!("the template's zero could not be set ({e}): set the zero for this job"));
+                left.zero = Some(e.to_string());
+                Ok(v)
+            }
+            Err(_) => Err(e),
+        },
+        first => first,
+    };
+    let made = match first {
         Ok(v) => v,
         // The fixtures can't be placed on this part's stock: the setup is still made, without them.
         Err(e) if params.get("workholding").is_some() => {
@@ -543,7 +617,7 @@ fn from_template(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The template a setup's choices make.
-fn template_of(setup: &solidcraft_doc::manufacture::model::Setup, id: String, name: String) -> Template {
+fn template_of(setup: &Setup, id: String, name: String) -> Template {
     let stock = match &setup.stock {
         Stock::Body { .. } | Stock::FromSetup { .. } => None,
         other => Some(other.clone()),
@@ -574,10 +648,7 @@ fn template_of(setup: &solidcraft_doc::manufacture::model::Setup, id: String, na
                 extra: Map::new(),
             })
             .collect(),
-        zero_from: match &setup.zero_from {
-            Some(picks) if picks.iter().all(|p| matches!(p, ZeroPick::Datum { .. })) => picks.clone(),
-            _ => Vec::new(),
-        },
+        zero_from: kept_zero(setup).cloned().unwrap_or_default(),
         operations: Vec::new(),
         extra: Map::new(),
     }
@@ -593,6 +664,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let id = template_id(r.id.as_deref().unwrap_or(name))
         .ok_or_else(|| bad(CMD, format!("`id`: use letters and digits (up to {MAX_ID_CHARS}), with - between words")))?;
     let setup = s.doc.manufacture.setups.iter().find(|x| x.id == r.setup).ok_or_else(|| bad(CMD, format!("no setup {:?}", r.setup)))?;
+    let leaves = left_out(setup);
     let mut template = template_of(setup, id.clone(), name.to_string());
     template.notes = r.notes.unwrap_or_default().trim().to_string();
     template.default = r.default;
@@ -640,7 +712,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         };
         bad(CMD, format!("can't write {path:?}: {e}{lost}"))
     })?;
-    Ok(json!({ "template": id, "replaced": replaced }))
+    Ok(json!({ "template": id, "replaced": replaced, "left_out": leaves }))
 }
 
 #[cfg(test)]

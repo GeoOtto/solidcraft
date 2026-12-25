@@ -376,7 +376,7 @@ pub mod manufacture_stock_holding;
 pub mod manufacture_stock_joint;
 pub mod manufacture_stock_view;
 pub(crate) mod manufacture_surface;
-mod manufacture_templates;
+pub mod manufacture_templates;
 mod manufacture_thread_name;
 pub mod manufacture_tool_files;
 pub mod manufacture_toolpath;
