@@ -7195,7 +7195,10 @@ pub(crate) fn library_fixture_hits(
     let folder = s.cam_fixture_folder.as_deref().map(std::path::Path::new);
     // Soft jaws as they are cut: the blank would stand in the pocket the part sits in.
     let held = if soft_jaws::wanted(&setup.workholding) { s.world_state().ok().map(|st| soft_jaws::held(setup, &st)) } else { None };
-    let mut keepout = fixture_keepout_as_cut(setup, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
+    // The design's fixture bodies are the part check's own, not asked about here: said as not read,
+    // they would be said as not checked, which they are.
+    let library = Setup { fixture_bodies: Vec::new(), ..setup.clone() };
+    let mut keepout = fixture_keepout_as_cut(&library, &[], folder, fixture_stock_box(s, setup), &to_frame, held.as_ref(), cancel);
     keepout.avoid = solidcraft_doc::manufacture::model::FixtureAvoid { radial: 0.0, axial: 0.0 };
     let as_drawn = keepout.doubted.iter().filter(|(_, why)| solidcraft_doc::manufacture::model::kept_off_as_drawn(why));
     let unread = keepout.unchecked.iter().chain(as_drawn).cloned().collect();
