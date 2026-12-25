@@ -7135,7 +7135,7 @@ fn opened_before(s: &Session, st: &ModelState, setup: &Setup, oi: usize, frame: 
     false
 }
 
-/// The orange line on each bore a probe measures with its tip past the wall's foot
+/// The red line on each bore a probe measures with its tip past the wall's foot
 /// ([`solidcraft_cam_toolpath::probe::past_the_foot`]) while the stock before this toolpath may
 /// still stand there, or can't be read. The ball touches it before the wall. The stock is the
 /// conservative copy: its own skin round the wall and off the foot is not counted, up to `RING`
@@ -7188,7 +7188,8 @@ fn under_short_walls(
         let there = Remaining::section(left, low, high, SQUARE).ok()?;
         let hole = Region2 { outer: Loop2::circle(p.center, radius), holes: Vec::new() };
         // One the kernel can't tell apart counts as there.
-        let stands = there.iter().any(|r| Solidcore.regions_overlap(r, &hole, 1e-6) != Some(false));
+        let stands = there.iter().any(|r| Solidcore.regions_overlap(r, &hole, 1e-6) != Some(false))
+            && !left.only_foil((p.center.x, p.center.y), radius, (low, high));
         // Clear inside, but the ring next to the wall is not looked at: too wide a one is no answer.
         (stands || p.radius - radius <= RING).then_some(stands)
     };
@@ -7204,13 +7205,17 @@ fn under_short_walls(
             }
             let there = Remaining::section(left, low, top, SQUARE).ok()?;
             let way = Region2 { outer: Loop2::circle(Vec2::new(at[0], at[1]), radius), holes: Vec::new() };
-            Some(there.iter().any(|r| Solidcore.regions_overlap(r, &way, 1e-6) != Some(false)))
+            let meets = there.iter().any(|r| Solidcore.regions_overlap(r, &way, 1e-6) != Some(false));
+            Some(meets && !left.only_foil((at[0], at[1]), radius, (low, top)))
         };
         if *ball <= wide {
             return None;
         }
         Some(meets(at[2] + ball, ball - wide)? || meets(at[2] + left.floor_skin(), SQUARE)?)
     };
+    // Red, as the probe may come down on metal: Simulate and Post say only the red ones (Bill on
+    // small-45, 2026-12-25: the program probed a covered bore with no word).
+    let red = |at: [f64; 3], why: &str, lengths: Vec<f64>| Finding { at, kind: FindingKind::ProbeWarning { why: why.into(), lengths } };
     let mut said = Vec::new();
     let mut covering: Vec<[f64; 3]> = Vec::new();
     for i in &into {
@@ -7220,7 +7225,7 @@ fn under_short_walls(
             None => "Couldn't check for stock still standing over this one, where the probe comes down. Cut it before probing.",
         };
         covering.push(i.0);
-        said.push(Finding { at: i.0, kind: FindingKind::note(text, &[]) });
+        said.push(red(i.0, text, Vec::new()));
     }
     for p in past.iter().filter(|p| !covering.iter().any(|c| (c[0] - p.center.x).hypot(c[1] - p.center.y) < 1e-3)) {
         let text = match stands(p) {
@@ -7228,7 +7233,7 @@ fn under_short_walls(
             Some(true) => "Stock may still stand under this hole's wall, where the probe goes ({} past it). Cut it before probing.",
             None => "Couldn't check for stock still standing under this hole's wall, where the probe goes ({} past it). Cut it before probing.",
         };
-        said.push(Finding { at: [p.center.x, p.center.y, p.tip], kind: FindingKind::note(text, &[p.foot - p.tip]) });
+        said.push(red([p.center.x, p.center.y, p.tip], text, vec![p.foot - p.tip]));
     }
     if stopped(stop) { Err(STOPPED.into()) } else { Ok(said) }
 }
