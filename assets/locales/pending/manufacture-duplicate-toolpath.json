@@ -1,0 +1,58 @@
+{
+  "en": {
+    "cmd.cam.operation.duplicate": "Duplicate Toolpath",
+    "operation_word.cmd.cam.operation.duplicate": "Duplicate Operation",
+    "ui.cam.duplicate": "Duplicate",
+    "ui.cam_op_pick_next_bottom": "The next click sets the Bottom height.",
+    "ui.cam_op_pick_next_top": "The next click sets the Top height."
+  },
+  "ar": {
+    "cmd.cam.operation.duplicate": "تكرار مسار الأداة",
+    "operation_word.cmd.cam.operation.duplicate": "تكرار العملية",
+    "ui.cam.duplicate": "تكرار",
+    "ui.cam_op_pick_next_bottom": "النقرة التالية تحدد ارتفاع القاع.",
+    "ui.cam_op_pick_next_top": "النقرة التالية تحدد ارتفاع الأعلى."
+  },
+  "de": {
+    "cmd.cam.operation.duplicate": "Werkzeugweg duplizieren",
+    "operation_word.cmd.cam.operation.duplicate": "Operation duplizieren",
+    "ui.cam.duplicate": "Duplizieren",
+    "ui.cam_op_pick_next_bottom": "Der nächste Klick setzt die Höhe Unten.",
+    "ui.cam_op_pick_next_top": "Der nächste Klick setzt die Höhe Oben."
+  },
+  "he": {
+    "cmd.cam.operation.duplicate": "שכפול מסלול כלי",
+    "operation_word.cmd.cam.operation.duplicate": "שכפול פעולה",
+    "ui.cam.duplicate": "שכפול",
+    "ui.cam_op_pick_next_bottom": "הלחיצה הבאה קובעת את גובה התחתית.",
+    "ui.cam_op_pick_next_top": "הלחיצה הבאה קובעת את גובה העליון."
+  },
+  "ja": {
+    "cmd.cam.operation.duplicate": "ツールパスを複製",
+    "operation_word.cmd.cam.operation.duplicate": "加工工程を複製",
+    "ui.cam.duplicate": "複製",
+    "ui.cam_op_pick_next_bottom": "次のクリックで底の高さを決めます。",
+    "ui.cam_op_pick_next_top": "次のクリックで上の高さを決めます。"
+  },
+  "ko": {
+    "cmd.cam.operation.duplicate": "공구 경로 복제",
+    "operation_word.cmd.cam.operation.duplicate": "가공 작업 복제",
+    "ui.cam.duplicate": "복제",
+    "ui.cam_op_pick_next_bottom": "다음 클릭으로 바닥 높이를 정합니다.",
+    "ui.cam_op_pick_next_top": "다음 클릭으로 위 높이를 정합니다."
+  },
+  "vi": {
+    "cmd.cam.operation.duplicate": "Nhân đôi đường chạy dao",
+    "operation_word.cmd.cam.operation.duplicate": "Nhân đôi nguyên công",
+    "ui.cam.duplicate": "Nhân đôi",
+    "ui.cam_op_pick_next_bottom": "Lần nhấp tiếp theo đặt chiều cao đáy.",
+    "ui.cam_op_pick_next_top": "Lần nhấp tiếp theo đặt chiều cao đỉnh."
+  },
+  "zh": {
+    "cmd.cam.operation.duplicate": "复制刀具路径",
+    "operation_word.cmd.cam.operation.duplicate": "复制加工操作",
+    "ui.cam.duplicate": "复制",
+    "ui.cam_op_pick_next_bottom": "下一次单击设置底部高度。",
+    "ui.cam_op_pick_next_top": "下一次单击设置顶部高度。"
+  }
+}

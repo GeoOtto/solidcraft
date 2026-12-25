@@ -520,6 +520,12 @@ pub fn smooth_chain(st: &ModelState, s: &Session, setup: &str, plane: Option<&Pl
     run_through(st, s, setup, plane, body, edge, false).edges
 }
 
+/// The level edges that run on smoothly from edge `edge`, its wall kept on the one side: one
+/// click's worth of an open chain, never the whole loop round a face with corners in it.
+pub fn open_run(st: &ModelState, s: &Session, setup: &str, plane: Option<&Plane>, body: &str, edge: usize) -> Vec<usize> {
+    run_through(st, s, setup, plane, body, edge, true).edges
+}
+
 /// Whether a contour round the closed level loop edge `edge` lies in runs inside it, going by the
 /// wall that meets that edge: the tool keeps to the wall's air side, so a pocket or a window is
 /// cut inside its edges and a boss or the part's outside round them. `None` where the edges don't

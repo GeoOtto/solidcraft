@@ -25,6 +25,7 @@ const SETUP_REFIT: TypedContract<SetupRef> = TypedContract::new();
 const OP_CREATE: TypedContract<OperationCreateParams> = TypedContract::new();
 const OP_UPDATE: TypedContract<OperationUpdateParams> = TypedContract::new();
 const OP_DELETE: TypedContract<OperationDeleteParams> = TypedContract::new();
+const OP_DUPLICATE: TypedContract<OperationDuplicateParams> = TypedContract::new();
 const OP_MOVE: TypedContract<OperationMoveParams> = TypedContract::new();
 const TOOLS_ADD: TypedContract<ToolsAddParams> = TypedContract::new();
 const TOOLS_IMPORT: TypedContract<ToolsImportParams> = TypedContract::new();
@@ -67,6 +68,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&OP_DELETE)
         .output(output_schema_for::<Deleted>)
         .params("operation: id; also?: [operation id] (deleted with it, one undo) → deleted: id"),
+    CommandSpec::new("cam.operation.duplicate", "Duplicate Toolpath", crate::checked!("cam.operation.duplicate", operation_duplicate))
+        .icon("copy")
+        .contract(&OP_DUPLICATE)
+        .output(output_schema_for::<OperationId>)
+        .params("operation: id (copied to right after it, everything on it the same) → operation: the copy's id"),
     CommandSpec::new("cam.operation.move", "Move Toolpath", crate::checked!("cam.operation.move", operation_move))
         .icon("move")
         .contract(&OP_MOVE)
@@ -1646,6 +1652,36 @@ fn operation_delete(s: &mut Session, p: &Value) -> Result<Value> {
         setup.operation_checked(&gone.id);
     }
     Ok(json!({ "deleted": r.operation }))
+}
+
+fn operation_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "cam.operation.duplicate";
+    let r: OperationDuplicateParams = crate::schema::read(CMD, p)?;
+    let (si, oi) = find_operation(CMD, s, &r.operation)?;
+    let setup = &s.doc.manufacture.setups[si];
+    if setup.operations.len() >= mfg::MAX_OPERATIONS {
+        return Err(bad(CMD, "too many toolpaths in this setup"));
+    }
+    let mut copy = setup.operations[oi].clone();
+    copy.name = copy_name(&copy.name, |name| setup.operations.iter().any(|o| o.name == name));
+    copy.id = new_id(s, "op")?;
+    let id = copy.id.clone();
+    manufacture(s).setups[si].operations.insert(oi + 1, copy);
+    Ok(json!({ "operation": id }))
+}
+
+/// A copy's name: the first one's with the next number no other has, as a form numbers its own
+/// (`EM .5 Face`, then `EM .5 Face 1`). A name too long to take one keeps as it is.
+fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = match name.rsplit_once(' ') {
+        Some((base, n)) if n.len() < 4 && n.parse::<u32>().is_ok() && taken(base) => base,
+        _ => name,
+    };
+    (1..=mfg::MAX_OPERATIONS + 1)
+        .map(|n| format!("{base} {n}"))
+        .find(|name| !taken(name))
+        .filter(|name| check_name("cam.operation.duplicate", name).is_ok())
+        .unwrap_or_else(|| name.to_string())
 }
 
 fn operation_move(s: &mut Session, p: &Value) -> Result<Value> {
