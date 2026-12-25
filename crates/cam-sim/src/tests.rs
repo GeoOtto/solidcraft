@@ -1617,6 +1617,13 @@ fn a_flat_at_a_chamfer_mills_tip_is_drawn_and_none_or_zero_is_a_sharp_point() {
     t.tip_diameter = Some(50.0);
     let c = Cutter::from_tool(&t).unwrap();
     assert!(near(c.flute_radius_at(0.0), 3.175, 1e-12) && near(c.flute_radius_at(5.0), 3.175, 1e-12));
+    // A center drill's is its pilot, which goes ahead of the cone: no flat, or more stock would go
+    // than the tool cuts.
+    t.kind = ToolKind::CenterDrill;
+    t.tip_diameter = Some(0.508);
+    let sharp = Tool { tip_diameter: None, ..t.clone() };
+    assert_eq!(Cutter::from_tool(&t).unwrap().pieces(), Cutter::from_tool(&sharp).unwrap().pieces());
+    assert_eq!(Cutter::eroded_flutes(&t, 0.5).unwrap().unwrap().pieces(), Cutter::eroded_flutes(&sharp, 0.5).unwrap().unwrap().pieces());
 }
 
 /// Two 10 mm slots 10 deep along X leave a fin 0.4 thick (y 20.55 to 20.95) between them, which

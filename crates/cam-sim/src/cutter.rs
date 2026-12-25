@@ -244,8 +244,13 @@ fn default_tip_angle(kind: ToolKind) -> f64 {
     degrees.to_radians()
 }
 
-/// The radius of the flat at a pointed tool's tip, never past its flutes: 0 for a sharp one.
+/// The radius of the flat at a pointed tool's tip, never past its flutes: 0 for a sharp one. On a
+/// center drill the tip diameter is the pilot's, no flat: a cone as wide as that at the very tip
+/// would take away stock the tool leaves.
 fn point_flat(tool: &Tool) -> f64 {
+    if tool.kind == ToolKind::CenterDrill {
+        return 0.0;
+    }
     tool.tip_diameter.filter(|d| d.is_finite() && *d > 0.0).map_or(0.0, |d| d.min(tool.diameter) / 2.0)
 }
 
