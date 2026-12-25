@@ -3086,7 +3086,9 @@ fn a_new_leads_radius_is_the_shops_share_of_the_tools_diameter() {
 fn a_new_chamfer_leads_on_and_off_and_a_saved_one_keeps_what_it_had() {
     let (mut app, setup) = job();
     let p = program(&mut app);
-    let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    click_edge(&mut app, |q| q.y.abs() < 1e-9 && (q.z - 20.0).abs() < 1e-9);
+    live_pick(&mut app, &mut form, false);
     let leads = form.kind(&app.session.doc).unwrap()["leads"].clone();
     assert!((leads["radius"].as_f64().unwrap() - 2.5).abs() < 1e-9 && leads["lead_out"] == json!(true), "{leads}");
     let (id, mut params) = form.command(&app.session.doc).unwrap();
