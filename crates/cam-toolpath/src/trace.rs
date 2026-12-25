@@ -13,7 +13,7 @@
 //!
 //! **Chamfer.** With a chamfer, the last level is where a pointed tool's tip is `width / tan a`
 //! below the top (`a` half the tip angle: [`crate::chamfer::chamfer_geometry`], the formula
-//! Chamfer2d uses), so the cone meets the top face `width` from the edge. A trace has no side
+//! Chamfer2d uses; less half a flat at the tip), so the cone meets the top face `width` from the edge. A trace has no side
 //! shift, so a tip offset would cut a chamfer of another width than the one asked: a nonzero tip
 //! offset is refused by name.
 //!
@@ -32,7 +32,7 @@ use solidcraft_kernel_api::regions::Regions;
 use solidcraft_math::prelude::*;
 
 use crate::build::Path;
-use crate::chamfer::chamfer_geometry;
+use crate::chamfer::{chamfer_geometry, tip_flat};
 use crate::clip;
 use crate::fixtures::KeepOut;
 use crate::geom2::split_full_circles;
@@ -239,7 +239,12 @@ fn prepare(curves: &[Vec<Seg2>], spec: &TraceSpec, passes: &Passes, tool: &Tool)
             let Some(tip) = tool.tip_angle else {
                 return Err(ToolpathError::Parameter { name: "tool tip angle (none, for a chamfer)", value: f64::NAN });
             };
-            let (depth, _) = chamfer_geometry(width, tip_offset, tip / 2.0, tool.diameter / 2.0)?;
+            // On the edge the flat cuts its own radius of the width.
+            let flat = tip_flat(tool);
+            if flat >= width {
+                return Err(ToolpathError::Parameter { name: "chamfer width (not over half the flat at the tool's tip)", value: width });
+            }
+            let (depth, _) = chamfer_geometry(width - flat, tip_offset, tip / 2.0, tool.diameter / 2.0, flat)?;
             passes.top - depth
         }
         None => passes.bottom,

@@ -1218,16 +1218,17 @@ fn edges_off_faces(body: &solidcraft_kernel::Body) -> (f64, usize) {
                 let dist =
                     |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])).sqrt();
                 // 4096 points along each use (finer than the engine's one per 0.5 mm on these
-                // parts), and each vertex against the face's boundary at its end.
+                // parts).
                 let steps = 4096;
                 for k in 0..=steps {
                     let (c, q) = at(t0 + (t1 - t0) * f64::from(k) / f64::from(steps));
                     worst = worst.max(dist(c, q));
                 }
-                for (v, t) in [(edge.vertices.first(), t0), (edge.vertices.last(), t1)] {
-                    if let Some(&v) = v {
-                        worst = worst.max(dist(rec.vertices[v as usize].point, at(t).1));
-                    }
+                // Each vertex against the nearer end: vertices need not run the interval's way.
+                let (q0, q1) = (at(t0).1, at(t1).1);
+                for &v in &edge.vertices {
+                    let p = rec.vertices[v as usize].point;
+                    worst = worst.max(dist(p, q0).min(dist(p, q1)));
                 }
             }
         }

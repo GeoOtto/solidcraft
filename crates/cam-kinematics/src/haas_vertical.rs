@@ -22,8 +22,8 @@
 //! in each function's notes for the tool library and the setup sheet.
 //!
 //! Machine coordinates follow the UMCs' convention: home 0, travel negative. `proshop_resources`
-//! holds each machine's ProShop work cell number (the part of the resource name before the first
-//! `_`: `VM-05_VF2A_Haas` is `VM-05`), from the shop's ProShop resource list.
+//! is empty: which work cell a machine is in the shop's own system is kept in the shop's file
+//! (`machine_resources` in `shop-defaults.json`).
 
 use solidcraft_cam_model::{Axis, AxisKind, Machine, MachineTiming, PostOptions, RotaryLimits, TableTop};
 
@@ -49,7 +49,6 @@ fn linear(address: char, direction: [f64; 3], travel_mm: f64) -> Axis {
 fn vertical(
     id: &str,
     name: &str,
-    resource: &str,
     travel_in: [f64; 3],
     table_in: [f64; 3],
     rpm: f64,
@@ -83,7 +82,7 @@ fn vertical(
         pivot_measured: false,
         post_defaults: haas_shop_post_defaults(),
         home_centre: None,
-        proshop_resources: vec![resource.into()],
+        proshop_resources: Vec::new(),
         tool_library: None,
         // Taken, not published: the middle of the table is under the spindle at half of X and
         // half of Y travel.
@@ -120,47 +119,47 @@ pub fn haas_shop_post_defaults() -> PostOptions {
     }
 }
 
-/// Haas VF-2SS (ProShop VM-05), the first machine SolidCraft CAM is planned for: travel
+/// Haas VF-2SS, the first machine SolidCraft CAM is planned for: travel
 /// 30 x 16 x 20 in, 12,000 rpm 40-taper, 1,400 ipm rapids, 833 ipm cutting, 30+1 side-mount
 /// tool changer.
 #[must_use]
 pub fn vf_2ss() -> Machine {
-    vertical("haas-vf-2ss", "Haas VF-2SS", "VM-05", [30.0, 16.0, 20.0], [36.0, 14.0, 24.0], 12_000.0, 1400.0, 833.0, true, Some(1.6))
+    vertical("haas-vf-2ss", "Haas VF-2SS", [30.0, 16.0, 20.0], [36.0, 14.0, 24.0], 12_000.0, 1400.0, 833.0, true, Some(1.6))
 }
 
-/// Haas VM-3 2013 (ProShop VM-01), on the Classic Haas control (posted by the NGC post, which
+/// Haas VM-3 2013, on the Classic Haas control (posted by the NGC post, which
 /// runs on it): travel 40 x 26 x 25 in, 12,000 rpm 40-taper, 710 ipm rapids, 500 ipm cutting,
 /// 30+1 side-mount tool changer.
 #[must_use]
 pub fn vm_3_2013() -> Machine {
-    vertical("haas-vm-3-2013", "Haas VM-3 (2013)", "VM-01", [40.0, 26.0, 25.0], [54.0, 25.0, 29.2], 12_000.0, 710.0, 500.0, false, Some(2.8))
+    vertical("haas-vm-3-2013", "Haas VM-3 (2013)", [40.0, 26.0, 25.0], [54.0, 25.0, 29.2], 12_000.0, 710.0, 500.0, false, Some(2.8))
 }
 
-/// Haas VM-3 2017 (ProShop VM-03): as the 2013 one, on the NGC control.
+/// Haas VM-3 2017: as the 2013 one, on the NGC control.
 #[must_use]
 pub fn vm_3_2017() -> Machine {
-    vertical("haas-vm-3-2017", "Haas VM-3 (2017)", "VM-03", [40.0, 26.0, 25.0], [54.0, 25.0, 29.2], 12_000.0, 710.0, 500.0, false, Some(2.8))
+    vertical("haas-vm-3-2017", "Haas VM-3 (2017)", [40.0, 26.0, 25.0], [54.0, 25.0, 29.2], 12_000.0, 710.0, 500.0, false, Some(2.8))
 }
 
-/// Haas VF-9 (ProShop VM-02): travel 84 x 40 x 30 in, 8,100 rpm 40-taper, 600 ipm rapids,
+/// Haas VF-9: travel 84 x 40 x 30 in, 8,100 rpm 40-taper, 600 ipm rapids,
 /// 500 ipm cutting, 30+1 side-mount tool changer.
 #[must_use]
 pub fn vf_9() -> Machine {
-    vertical("haas-vf-9", "Haas VF-9", "VM-02", [84.0, 40.0, 30.0], [84.0, 36.0, 34.0], 8100.0, 600.0, 500.0, false, Some(2.8))
+    vertical("haas-vf-9", "Haas VF-9", [84.0, 40.0, 30.0], [84.0, 36.0, 34.0], 8100.0, 600.0, 500.0, false, Some(2.8))
 }
 
-/// Haas VM-6 (ProShop VM-04): travel 64 x 32 x 30 in, 12,000 rpm 40-taper, 600 ipm rapids,
+/// Haas VM-6: travel 64 x 32 x 30 in, 12,000 rpm 40-taper, 600 ipm rapids,
 /// 500 ipm cutting, 30+1 side-mount tool changer.
 #[must_use]
 pub fn vm_6() -> Machine {
-    vertical("haas-vm-6", "Haas VM-6", "VM-04", [64.0, 32.0, 30.0], [64.0, 28.0, 34.0], 12_000.0, 600.0, 500.0, true, Some(2.8))
+    vertical("haas-vm-6", "Haas VM-6", [64.0, 32.0, 30.0], [64.0, 28.0, 34.0], 12_000.0, 600.0, 500.0, true, Some(2.8))
 }
 
-/// Haas Super Mini Mill 2 (ProShop VM-06, the shop's SMM2SS): travel 20 x 16 x 14 in,
+/// Haas Super Mini Mill 2 (the shop's SMM2SS): travel 20 x 16 x 14 in,
 /// 10,000 rpm 40-taper, 1,200 ipm rapids, 833 ipm cutting, 20-pocket carousel.
 #[must_use]
 pub fn super_mini_mill_2() -> Machine {
-    vertical("haas-smm2", "Haas Super Mini Mill 2", "VM-06", [20.0, 16.0, 14.0], [40.0, 14.0, 18.0], 10_000.0, 1200.0, 833.0, true, None)
+    vertical("haas-smm2", "Haas Super Mini Mill 2", [20.0, 16.0, 14.0], [40.0, 14.0, 18.0], 10_000.0, 1200.0, 833.0, true, None)
 }
 
 /// The shop's own machine with this id.

@@ -369,7 +369,7 @@ fn a_block_the_reader_does_not_know_is_named_by_line_and_the_rest_still_reads() 
     // know, each on its own line before the cut.
     let mut lines: Vec<&str> = text.lines().collect();
     let at = lines.iter().position(|l| l.starts_with("G01")).unwrap();
-    for bad in ["G12 I0.5 D1", "X#101", "M97 P100"] {
+    for bad in ["G12 I0.5 D1", "X#101", "M77"] {
         lines.insert(at, bad);
     }
     let text = lines.join("\n");
@@ -379,6 +379,13 @@ fn a_block_the_reader_does_not_know_is_named_by_line_and_the_rest_still_reads() 
     assert!(r.findings.iter().all(|f| matches!(f, NcFinding::Unread { .. })));
     assert_eq!(r.motions.len(), clean.motions.len());
     round_trip(&r, &tp);
+    // Another program may leave the axes anywhere: the ones not written again after it are not
+    // known, not where they were.
+    let r = read(&vf2(), &text.replace("M77", "M97 P100"), std::slice::from_ref(&tp));
+    assert_eq!(r.motions.len(), clean.motions.len());
+    let cut = r.motions.iter().find(|m| m.line > at + 3 && m.kind == NcMotionKind::Linear).unwrap();
+    assert_eq!((cut.target.x, cut.target.y, cut.target.z), (Some(IN), None, None));
+    assert!(cut.unknown.contains(&'Y') && cut.unknown.contains(&'Z') && !cut.unknown.contains(&'X'), "{:?}", cut.unknown);
 }
 
 /// The findings' lines and whys, for the typed-line tests.
@@ -755,4 +762,13 @@ fn two_operations_of_one_name_in_a_row_are_two_starts() {
     let r = crate::haas::read_back(text, &m, &["Face", "Drill", "Drill"]);
     let starts: Vec<(usize, &str)> = r.sections.iter().map(|s| (s.line, s.name.as_str())).collect();
     assert_eq!(starts, [(4, "FACE"), (6, "DRILL"), (8, "DRILL")]);
+}
+
+#[test]
+fn a_rotary_lost_on_a_line_not_read_is_known_again_once_it_is_sent_home() {
+    let r = read_back("G20\nG90 G54 G00 X0. Y0. B0. C0.\nM98 P1000\nG00 X1.\nG91 G28 B0 C0\nG90 X2.", &umc(), &[]);
+    let on = |line: usize| r.motions.iter().find(|m| m.line == line).unwrap();
+    assert!(on(4).unknown.contains(&'B') && on(4).unknown.contains(&'C') && on(4).target.b.is_none(), "{:?}", on(4));
+    assert!(!on(6).unknown.contains(&'B') && !on(6).unknown.contains(&'C'), "{:?}", on(6));
+    assert_eq!((on(6).target.b, on(6).target.c), (Some(0.0), Some(0.0)));
 }

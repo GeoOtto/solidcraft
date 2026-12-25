@@ -7257,6 +7257,7 @@ dependencies = [
  "solidcraft-cam-engrave",
  "solidcraft-cam-kinematics",
  "solidcraft-cam-model",
+ "solidcraft-cam-sim",
  "solidcraft-math",
  "thiserror 2.0.21",
 ]

@@ -641,6 +641,34 @@ fn finishing_rapids_stop_over_the_stock_left_and_say_when_nothing_was_roughed() 
     }
 }
 
+/// An edge's vertices may be listed against its interval's direction: each is measured from the
+/// end of the face's boundary it is nearer, so a sound edge reads no gap (it read its whole
+/// length, and the toolpath stood that far off the part), and a vertex off its end reads that much.
+#[test]
+fn an_edge_listed_backwards_measures_no_gap() {
+    use solidcraft_kernel_api::record::brep::Loop;
+    let plate = solidcraft_kernel::box_solid(solidcraft_kernel_api::Vec3::ZERO, solidcraft_kernel_api::Vec3::new(152.4, 101.6, 19.05)).unwrap();
+    let rec = plate.record();
+    let mut uses = 0;
+    for face in &rec.faces {
+        let surface = solidcraft_kernel::probe::surface_eval(face.parameters()).unwrap();
+        for lp in &face.loops {
+            let Loop::Edges { edges } = lp else { continue };
+            for oe in edges {
+                let edge = &rec.edges[oe.edge as usize];
+                let [a, b] = [edge.vertices[0], edge.vertices[1]].map(|v| rec.vertices[v as usize].point);
+                let gap = |ends| use_off_face(&surface, edge, &oe.pcurve, ends).unwrap();
+                assert!(gap([Some(a), Some(b)]) < 1e-9);
+                assert!(gap([Some(b), Some(a)]) < 1e-9, "backwards: {}", gap([Some(b), Some(a)]));
+                let moved = [a[0], a[1], a[2] + 0.004];
+                assert!((gap([Some(b), Some(moved)]) - 0.004).abs() < 1e-9);
+                uses += 1;
+            }
+        }
+    }
+    assert_eq!(uses, 24, "a box's 12 edges, each used by two faces");
+}
+
 /// How far a toolpath feeds (mm), cuts and plunges alike.
 fn fed_length(t: &Toolpath) -> f64 {
     let mut at: Option<[f64; 3]> = None;

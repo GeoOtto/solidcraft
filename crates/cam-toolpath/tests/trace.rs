@@ -151,6 +151,14 @@ fn a_chamfer_mill_goes_to_the_chamfer2d_depth() {
     let spot = tool(6.0, Some(std::f64::consts::FRAC_PI_3));
     let moves = run(&edge, &TraceSpec { chamfer: Some((0.5, 0.0)), ..Default::default() }, &passes(), &spot);
     assert!((lowest(&moves) + 0.5 / (std::f64::consts::PI / 6.0).det_tan()).abs() < 1e-9);
+    // A flat of 0.4 at the tip cuts 0.2 of the width by itself on the edge: 0.3 deep for the same
+    // 0.5, and no width as small as the flat's own.
+    let mut blunt = tool(6.0, Some(std::f64::consts::FRAC_PI_2));
+    blunt.tip_diameter = Some(0.4);
+    let moves = run(&edge, &TraceSpec { chamfer: Some((0.5, 0.0)), ..Default::default() }, &passes(), &blunt);
+    assert!((lowest(&moves) + 0.3).abs() < 1e-9, "{}", lowest(&moves));
+    assert!(moves.iter().all(|m| m.to[1].abs() < 1e-9), "the axis stays on the line: {moves:?}");
+    assert!(trace(&edge, &TraceSpec { chamfer: Some((0.2, 0.0)), ..Default::default() }, &passes(), &blunt, &FEEDS, Stop::NEVER).is_err());
     // An axial offset of 0.3 takes the last level 0.3 lower: -2.3 without a chamfer.
     let moves = run(&edge, &TraceSpec { axial_offset: 0.3, ..Default::default() }, &passes(), &tool(3.0, None));
     assert!((lowest(&moves) + 2.3).abs() < 1e-9);

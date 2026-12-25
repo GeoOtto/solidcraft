@@ -588,6 +588,8 @@ pub struct RunTool {
     pub corner: f64,
     /// Half a pointed tool's included angle.
     pub half_angle: Option<f64>,
+    /// The radius of the flat at a pointed tool's tip, 0 for a sharp one.
+    pub flat: f64,
     /// Each pass's distance from the edge to the tool's axis (away from the part) and its tip's
     /// depth below the top.
     pub passes: Vec<(f64, f64)>,
@@ -598,7 +600,7 @@ impl RunTool {
     fn signed_distance(&self, off: f64, up: f64) -> f64 {
         if let Some(half) = self.half_angle {
             let (sin, cos) = (half.det_sin(), half.det_cos());
-            return (off * cos - up * sin).max(off - self.radius);
+            return ((off - self.flat) * cos - up * sin).max(off - self.radius).max(-up);
         }
         let (x, y) = (off - (self.radius - self.corner), self.corner - up);
         x.max(0.0).det_hypot(y.max(0.0)) + x.max(y).min(0.0) - self.corner
