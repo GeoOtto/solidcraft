@@ -9,7 +9,7 @@
 //! wrong.
 
 use solidcraft_cam_sim::machine::{NotChecked, ProgramMoves, ProgramRun, program_moves};
-use solidcraft_doc::manufacture::model::{Move, Operation, Setup, Toolpath, Vec3};
+use solidcraft_doc::manufacture::model::{Machine, Move, Operation, Setup, Toolpath, Vec3};
 
 use super::manufacture_stock_view::STOPPED;
 use crate::Session;
@@ -74,6 +74,11 @@ pub(super) struct ProgramRuns {
     ops: Vec<ProgramOp>,
 }
 
+/// Whether the programs `machine` runs can be read back and played: only a Haas's so far.
+pub(super) fn reads_back(machine: &Machine) -> bool {
+    machine.post == "haas-ngc"
+}
+
 impl ProgramRuns {
     /// Posts `setup` (as readers take it) in memory and reads it back. What is played from its
     /// toolpath all the same is said in `notes`.
@@ -90,7 +95,7 @@ impl ProgramRuns {
     ) -> Result<ProgramRuns, String> {
         let mfg = &s.doc.manufacture;
         let machine = setup.machine.as_deref().and_then(|id| mfg.machines.iter().find(|m| m.id == id)).ok_or("the setup has no machine")?;
-        if machine.post != "haas-ngc" {
+        if !reads_back(machine) {
             return Err(format!("the {}'s programs can't be read back yet, only a Haas's", machine.name));
         }
         let live: Vec<&Operation> = setup.operations.iter().filter(|o| !o.suppressed).collect();

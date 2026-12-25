@@ -216,6 +216,12 @@ pub(crate) fn played_line(ctx: &egui::Context) -> Option<usize> {
     Some(player.line(st.at)?.line)
 }
 
+/// Whether the switch stands on G-code, for tests.
+#[cfg(test)]
+pub(crate) fn plays_program(ctx: &egui::Context) -> bool {
+    state(ctx).lock().is_ok_and(|st| st.program)
+}
+
 /// How many marks the playback of `setup` has, for tests; `None`: it says "Not checked".
 #[cfg(test)]
 pub(crate) fn marks_held(app: &SolveApp, ctx: &egui::Context, setup: &str) -> Option<usize> {
@@ -235,13 +241,13 @@ fn open(app: &SolveApp, ctx: &egui::Context, st: &mut State, setup: &str, go_on:
     st.go_on = go_on;
     st.on = true;
     let key = (app.session.uid, app.session.doc_revision(), setup.to_string());
-    // Unless picked: the program where there is a machine to post for (George, 2026-12-25). One whose
-    // programs can't be read back plays its toolpaths, and a line says so.
-    let machine = || app.session.doc.manufacture.setup(setup).is_some_and(|s| s.machine.is_some());
-    st.program = st.picked.unwrap_or_else(machine);
     let job = match begin_playback(&app.session, setup) {
-        Ok(job) if st.program => job.from_program(),
-        Ok(job) => job,
+        Ok(job) => {
+            // Unless picked: the G-code with a Haas, the toolpaths with no machine or one whose
+            // programs can't be read back (George, 2026-12-25).
+            st.program = st.picked.unwrap_or_else(|| job.has_program());
+            if st.program { job.from_program() } else { job }
+        }
         Err(e) => {
             st.failed = Some(e);
             return;

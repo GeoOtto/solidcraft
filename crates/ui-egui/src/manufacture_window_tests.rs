@@ -821,6 +821,16 @@ fn simulate_after_the_toolpaths_are_made_plays_the_setup() {
     wait(&mut h, "playing on the machine", &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
     h.frames(2);
     assert!(crate::manufacture_playback_view::played_line(&h.ctx).is_some(), "it starts on the G-code");
+    // A Mazak's programs can't be read back yet: it opens on the toolpaths.
+    for (made_by, from_program) in [("mazak-smooth", false), ("haas-ngc", true)] {
+        std::sync::Arc::make_mut(&mut h.app.session.doc_mut().manufacture).machines[0].post = made_by.into();
+        h.frames(2);
+        h.step(&json!({"click": {"handle": "cam:simulate"}})).unwrap();
+        wait(&mut h, made_by, &|h| crate::manufacture_playback_view::phase(&h.ctx) == "playing");
+        h.frames(2);
+        assert_eq!(crate::manufacture_playback_view::played_line(&h.ctx).is_some(), from_program, "{made_by}");
+        assert_eq!(crate::manufacture_playback_view::plays_program(&h.ctx), from_program, "{made_by}");
+    }
     // At a speed picked by hand, which is kept.
     assert_ne!(crate::manufacture_playback_view::speed_picked(&h.ctx), 100.0);
     h.step(&json!({"click": {"handle": "dialog:Speed"}})).unwrap();
