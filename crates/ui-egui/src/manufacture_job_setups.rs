@@ -59,7 +59,8 @@ impl Start {
 
     /// Works the words out again when the design, the form's `params` or ProShop's answer changed.
     fn refresh(&mut self, app: &SolveApp, params: &Value) {
-        let from = json!([app.session.doc_revision(), self.form.stock.proshop.key(), params]);
+        let proshop = &self.form.stock.proshop;
+        let from = json!([app.session.doc_revision(), proshop.reading(), proshop.key(), params]);
         if self.words.0 != from {
             self.words = (from, manufacture_window::start_stock_words(app, &self.form, params));
         }
