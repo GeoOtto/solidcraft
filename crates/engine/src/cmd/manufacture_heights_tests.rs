@@ -102,6 +102,30 @@ fn a_height_from_a_picked_face_reads_its_level_and_keeps_the_last_heights_once_i
 }
 
 #[test]
+fn one_lost_height_keeps_its_number_and_the_others_go_on() {
+    let (mut s, setup) = plate();
+    // The clearance from a face of a vise that is not in the setup any more.
+    let gone = json!({"from": {"kind": "fixture_face", "fixture": "vise-1", "body": "Jaw", "face": "f1"}, "offset": 5.0});
+    let refs = json!({"top": from("stock_top", 0.0), "bottom": from("model_top", 0.0), "clearance": gone, "retract": from("top", 3.0)});
+    let op = add_op(&mut s, &setup, json!({"kind": "three_axis", "strategy": "face", "passes": passes_with(refs)}));
+    let g = generated(&mut s, &op);
+    assert_eq!(height_findings(&g).iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["clearance"], "{g}");
+    assert!((g["stats"]["z_min"].as_f64().unwrap() - 20.0).abs() < 1e-9, "the bottom is the part's top: {g}");
+    let r = run(&mut s, "cam.operation.resolve_heights", json!({}));
+    assert_eq!((&r["changed"], &r["unresolved"][0]["height"]), (&json!([op.clone()]), &json!("clearance")), "{r}");
+    assert_eq!(saved_heights(&s, &op), (21.0, 20.0, 65.0, 24.0));
+
+    // A thicker bar takes the top and the retract with it; the clearance is where it was.
+    run(&mut s, "cam.setup.update", json!({"setup": setup, "stock_around": {"side": 2.0, "top": 10.0, "bottom": 0.0}}));
+    assert_eq!(height_findings(&generated(&mut s, &op)).len(), 1);
+    assert_eq!(run(&mut s, "cam.operation.resolve_heights", json!({}))["changed"], json!([op.clone()]));
+    assert_eq!(saved_heights(&s, &op), (30.0, 20.0, 65.0, 33.0));
+    // So does a taller part, whose stock goes with it, in the same step.
+    run(&mut s, "solid.box", json!({"length": 5, "width": 5, "height": 2, "corner": [0, 0, 20], "operation": "join", "targets": ["Part"]}));
+    assert_eq!(saved_heights(&s, &op), (32.0, 22.0, 65.0, 35.0));
+}
+
+#[test]
 fn resolved_heights_out_of_order_keep_the_last_heights() {
     let (mut s, setup) = plate();
     // The bottom 5 above the part's top, over a top at the part's top.
@@ -164,7 +188,8 @@ fn a_tilted_operation_measures_its_heights_along_its_own_tool_axis() {
     add_op(&mut s, &setup, kind);
     let st = s.world_state().unwrap();
     let su = s.doc.manufacture.setup(&setup).unwrap();
-    let h = resolve(&st, su, &su.operations[0], NO_FIXTURES).unwrap().unwrap();
+    let Heights { now: h, lost } = resolve(&st, su, &su.operations[0], NO_FIXTURES).unwrap();
+    assert!(lost.is_empty(), "{lost:?}");
     let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
     assert!(near(h.top, 0.0) && near(h.bottom, -40.0) && near(h.clearance, 12.0) && near(h.retract, -42.0), "{h:?}");
 }
