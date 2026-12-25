@@ -809,6 +809,8 @@ pub struct OperationForm {
     pub step_up: bool,
     pub fine_stepdown: String,
     pub flats: bool,
+    /// 3D Adaptive: the trial switch, cut by the new passes. Off on every new toolpath.
+    pub new_passes: bool,
     /// Steep and Shallow: spiral down the steep walls.
     pub spiral: bool,
     pub parallel_angle: String,
@@ -1306,6 +1308,7 @@ impl OperationForm {
             step_up: true,
             fine_stepdown: len(0.508),
             flats: true,
+            new_passes: false,
             spiral: false,
             parallel_angle: "45 deg".into(),
             slope: STEEP_SLOPE.into(),
@@ -1692,7 +1695,7 @@ impl OperationForm {
                     self.rigid = r;
                 }
             }
-            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, rest } => {
+            Strategy::Adaptive3d { faces, passes, optimal_load, tolerance, boundary, surfaces, fine_stepdown, flats, rest, new_passes } => {
                 self.rough_rest = *rest;
                 self.optimal_load = len(*optimal_load);
                 self.step_up = fine_stepdown.is_some();
@@ -1700,6 +1703,7 @@ impl OperationForm {
                     self.fine_stepdown = len(*f);
                 }
                 self.flats = *flats;
+                self.new_passes = *new_passes;
                 self.read_3d(doc, faces, passes, *tolerance, boundary, surfaces, None);
             }
             Strategy::Parallel3d { faces, passes, angle, tolerance, boundary, surfaces, direction, cap_openings, cover_undrilled } => {
@@ -2879,6 +2883,7 @@ impl OperationForm {
                     rest: self.rough_rest,
                     fine_stepdown,
                     flats: self.flats,
+                    new_passes: self.new_passes,
                 }
             }
             StrategyChoice::Parallel => {
@@ -7866,7 +7871,10 @@ fn draw_3d_more(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, off
         tip(ui, tr!("ui.cam_op_tip_tolerance"), |ui| ui_kit::expr_row_positive(ui, tr!("ui.cam_op_tolerance"), &mut form.tolerance))
     });
     shop_note(ui, off, Rare::Tolerance);
-    if form.strategy != StrategyChoice::Adaptive3d {
+    if form.strategy == StrategyChoice::Adaptive3d {
+        // A trial: no default of its own, so no toolpath is on it unless it was ticked there.
+        tip(ui, tr!("ui.cam_op_tip_new_passes"), |ui| ui_kit::checkbox(ui, tr!("ui.cam_op_new_passes"), &mut form.new_passes));
+    } else {
         let directions = [tr!("ui.cam_op_direction_climb"), tr!("ui.cam_op_direction_conventional"), tr!("ui.cam_op_direction_both")];
         my_defaults::row(doc, ui, form, Own::CutDirection, |ui, form| {
             tip(ui, tr!("ui.cam_op_tip_cut_direction"), |ui| {

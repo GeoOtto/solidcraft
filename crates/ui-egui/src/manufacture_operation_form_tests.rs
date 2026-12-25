@@ -1958,6 +1958,37 @@ fn a_thread_mills_boxes_show_what_it_will_cut() {
     assert_eq!(other.thread_depth, "");
 }
 
+/// The trial box for the new Adaptive passes is off on a new toolpath, an unticked one saves as it did
+/// before the box was there, and a ticked one stays ticked through a reopen and another Save.
+#[test]
+fn the_trial_box_for_the_new_adaptive_passes_stays_as_saved() {
+    let (mut app, setup) = job();
+    let p = program(&mut app);
+    let mut form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Adaptive3d);
+    assert!(!form.new_passes, "a trial: off");
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    let op = run(&mut app, id, params)["operation"].as_str().unwrap().to_string();
+    assert!(program(&mut app)["setups"][0]["operations"][0]["kind"].get("new_passes").is_none(), "older versions read it as before");
+    let p = program(&mut app);
+    form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert!(!form.new_passes);
+    form.new_passes = true;
+    for time in ["ticked", "reopened and saved with another box changed"] {
+        form.rough_rest = time == "ticked";
+        let (id, params) = form.command(&app.session.doc).unwrap();
+        assert_eq!(params["kind"]["new_passes"], true, "{time}");
+        run(&mut app, id, params);
+        let p = program(&mut app);
+        form = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+        assert!(form.new_passes, "{time}");
+    }
+    form.new_passes = false;
+    let (id, params) = form.command(&app.session.doc).unwrap();
+    run(&mut app, id, params);
+    let p = program(&mut app);
+    assert!(!OperationForm::edit(&app.session.doc, &p, &op).unwrap().new_passes, "off again");
+}
+
 #[test]
 fn a_3d_operation_takes_its_tolerance_boundary_and_face_groups_and_reads_back() {
     let (mut app, setup) = job();

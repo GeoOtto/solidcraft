@@ -12,8 +12,8 @@ use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
     BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION,
-    NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT, Spread, UNDER_FIXTURE_NOTE,
-    WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
+    NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT, STEERED_LEVELS_NOTE, STEERED_OFF_NOTE,
+    Spread, UNDER_FIXTURE_NOTE, WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -105,6 +105,19 @@ fn feeds() -> Feeds {
     }
 }
 
+thread_local! {
+    /// The trial switch in this thread's [`settings`]: today's tests are run again with it on.
+    static TRIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Today's `tests` with the new Adaptive passes in place of today's.
+fn with_the_trial_on(tests: &[fn()]) {
+    TRIAL.set(true);
+    for t in tests {
+        t();
+    }
+}
+
 fn settings() -> Rough3d {
     Rough3d {
         top: 16.0,
@@ -122,6 +135,7 @@ fn settings() -> Rough3d {
         floors: Vec::new(),
         body_over: None,
         foot_cut: None,
+        steered: TRIAL.get(),
     }
 }
 
@@ -648,12 +662,27 @@ fn levels_worked_out_at_once_give_the_same_toolpath_as_one_after_another() {
     assert!(stopped.is_err());
 }
 
+/// A 10 x 8 in plate, 1/4 in end mill, 2 in deep (George, 2026-12-07), as it is and with a smaller
+/// block each depth, so no two levels share their passes; with the trial's new passes too.
 #[test]
-#[ignore = "timing: a 10 x 8 in plate, 1/4 in end mill, 2 in deep (George, 2026-12-07)"]
+#[ignore = "timing"]
 fn big_plate_timing() {
+    for (stepped, steered) in [(false, false), (false, true), (true, false), (true, true)] {
+        eprintln!("every level its own: {stepped}, new passes: {steered}");
+        time_big_plate(stepped, steered);
+    }
+}
+
+fn time_big_plate(stepped: bool, steered: bool) {
     let plate = ok(solidcraft_kernel::box_solid(Vec3::new(0.0, 0.0, -60.0), Vec3::new(252.0, 202.0, -50.8)));
-    let block = ok(solidcraft_kernel::box_solid(Vec3::new(60.0, 50.0, -50.8), Vec3::new(190.0, 150.0, 0.0)));
-    let part = Part3d::read(&[plate.record(), block.record()], &Frame::IDENTITY).unwrap();
+    let step = if stepped { 3.0 } else { 0.0 };
+    let block = |i: u32| {
+        let (at, z) = (step * f64::from(i), -6.35 * f64::from(i));
+        ok(solidcraft_kernel::box_solid(Vec3::new(84.0 - at, 74.0 - at, z - 6.35), Vec3::new(166.0 + at, 126.0 + at, z)))
+    };
+    let blocks: Vec<_> = (0..8).map(block).collect();
+    let records: Vec<_> = std::iter::once(&plate).chain(&blocks).map(|b| b.record()).collect();
+    let part = Part3d::read(&records, &Frame::IDENTITY).unwrap();
     let tool = flat_tool(6.35);
     let stack = Stack::of(&tool, 0.0).unwrap();
     let cutter = Cutter::of(&tool).unwrap();
@@ -679,14 +708,15 @@ fn big_plate_timing() {
         floors: Vec::new(),
         body_over: None,
         foot_cut: None,
+        steered,
     };
     let t0 = std::time::Instant::now();
     let all =
         rough_spread(&K, &part, &stack, cutter, std::slice::from_ref(&region), &s, &feeds(), None, Stop::NEVER, Some(&on_threads), None).unwrap();
-    eprintln!("at once: {:.1} s, {} moves, {} findings", t0.elapsed().as_secs_f64(), all.moves.len(), all.findings.len());
+    println!("at once: {:.1} s, {} moves, {} findings", t0.elapsed().as_secs_f64(), all.moves.len(), all.findings.len());
     let t0 = std::time::Instant::now();
     let one = rough(&K, &part, &stack, cutter, &[region], &s, &feeds(), None, Stop::NEVER).unwrap();
-    eprintln!("one after another: {:.1} s", t0.elapsed().as_secs_f64());
+    println!("one after another: {:.1} s", t0.elapsed().as_secs_f64());
     assert_eq!(one, all);
 }
 
@@ -3643,4 +3673,116 @@ fn passes_stay_beside_the_stock_that_is_left_and_do_not_go_round_the_part() {
     // Five levels of a lump 6 by 20: 1,721 when all the open air round the part was joined to it.
     let long = cut_length(&got.moves);
     assert!(long < 1350.0, "{long:.0} of cutting moves for the lump");
+}
+
+/// Whether `got` says `line`, in however many places.
+fn says(got: &solidcraft_cam_toolpath::rough3d::Roughed, line: &str) -> usize {
+    got.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == line)).count()
+}
+
+/// The trial switch: every level is cut by the new passes, nothing is left over that today's reach,
+/// the part's last check passes, and no worker count changes a move.
+#[test]
+fn the_new_passes_cut_every_level_and_stay_off_the_part() {
+    let (tool, stock) = (flat_tool(10.0), BoxStock { half: 25.0, top: 16.0 });
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    for part in [dome_on_plate(), boss_on_plate(14.0)] {
+        let go = |steered: bool, outside: bool, spread: Option<Spread>| {
+            let s = Rough3d { steered, style: FrontStyle::Sharp, ..settings() };
+            let outside = outside.then_some(Outside { stock: &stock, standing: None, fixtures: None, past_boundary: true });
+            rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER, spread, None, outside).unwrap()
+        };
+        for outside in [false, true] {
+            let (new, today) = (go(true, outside, None), go(false, outside, None));
+            assert_ne!(new.moves, today.moves, "the switch does something");
+            assert_eq!(new, go(true, outside, Some(&on_threads)));
+            assert_eq!((says(&new, STEERED_LEVELS_NOTE), says(&new, STEERED_OFF_NOTE)), (0, 0), "{:?}", new.findings);
+            assert!(!new.findings.iter().any(|f| matches!(f.kind, FindingKind::Unreached)), "{:?}", new.findings);
+            assert!(verify(&part, &stack, None, &new.moves, None, 0.1, Stop::NEVER).is_ok());
+            // Every place today's passes come to is within the tool of a new one: no stock is left.
+            let at = |got: &solidcraft_cam_toolpath::rough3d::Roughed, z: f64| -> Vec<(Vec2, Vec2)> {
+                let flat = |p: [f64; 3]| Vec2::new(p[0], p[1]);
+                level_cuts(&got.moves).into_iter().filter(|c| (c.1[2] - z).abs() < 1e-9).map(|(a, b)| (flat(a), flat(b))).collect()
+            };
+            for z in [12.0, 8.0, 4.0] {
+                let (new, today) = (at(&new, z), at(&today, z));
+                assert!(!new.is_empty() && !today.is_empty(), "both cut at {z}");
+                for (_, p) in today.iter().filter(|c| c.1.x.abs() < 24.0 && c.1.y.abs() < 24.0) {
+                    let off = new.iter().map(|&(a, b)| Seg2::Line { a, b }.distance_to(*p)).fold(f64::INFINITY, f64::min);
+                    assert!(off < 5.0, "at {z} nothing comes nearer to {p:?} than {off}");
+                }
+            }
+        }
+    }
+}
+
+/// The new passes clear, name and keep off what today's do. Left out are the tests with a number set
+/// for today's passes: how near a dome or a round blank's wall the last pass comes, how many lifts,
+/// the least inches a face takes, and a drawn region held to a millionth (the new ones keep to
+/// .0002 mm).
+#[test]
+fn the_new_passes_do_rest_roughing_as_todays_do() {
+    with_the_trial_on(&[
+        rest_roughing_cuts_only_where_material_is_left,
+        a_ledge_left_between_two_levels_is_cleared_at_the_lower_one,
+        a_wall_skin_is_not_cut_again_and_a_real_layer_on_a_wall_still_is,
+    ]);
+}
+
+#[test]
+fn the_new_passes_name_what_they_have_no_room_for_as_todays_do() {
+    with_the_trial_on(&[
+        stock_left_where_there_is_no_room_to_get_in_is_said_by_how_far_it_stands,
+        levels_that_could_not_be_cleared_say_how_much_is_left,
+        a_pocket_left_uncut_is_not_a_way_down_for_the_levels_above,
+        a_block_over_an_open_hole_is_faced_from_one_side,
+    ]);
+}
+
+#[test]
+fn the_new_passes_clear_the_floor_by_a_corner_radius_as_todays_do() {
+    with_the_trial_on(&[the_rounds_closing_in_on_a_middle_stop_when_nothing_is_left]);
+}
+
+#[test]
+fn the_new_passes_keep_the_holder_and_the_shank_off_as_todays_do() {
+    with_the_trial_on(&[
+        the_holder_stays_off_stock_still_standing_and_what_it_leaves_is_said,
+        a_low_hop_goes_over_a_fixture_the_passes_are_not_kept_off,
+    ]);
+}
+
+/// What the new passes don't do is cut as before the switch, with one line said.
+#[test]
+fn both_ways_is_cut_by_todays_passes_and_said_once() {
+    let part = boss_on_plate(14.0);
+    let tool = flat_tool(10.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let both = Feeds { both_ways: true, ..feeds() };
+    let go = |steered: bool| {
+        let s = Rough3d { steered, ..settings() };
+        rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &both, None, Stop::NEVER).unwrap()
+    };
+    let (on, off) = (go(true), go(false));
+    assert_eq!(on.moves, off.moves);
+    assert_eq!((says(&on, STEERED_OFF_NOTE), says(&off, STEERED_OFF_NOTE)), (1, 0));
+}
+
+/// Stop is heard inside a level the new passes are on.
+#[test]
+fn a_stop_is_heard_while_the_new_passes_are_worked_out() {
+    let part = boss_on_plate(14.0);
+    let tool = flat_tool(4.0);
+    let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+    let s = Rough3d { steered: true, ae: 0.2, stepdown: 12.0, ..settings() };
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|t| {
+        let worker = t.spawn(|| rough(&K, &part, &stack, cutter, &[square(38.0)], &s, &feeds(), None, Stop::on(&stop)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let asked = std::time::Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        let got = worker.join().unwrap();
+        assert!(matches!(got, Err(Rough3dError::Toolpath(ToolpathError::Cancelled)) | Err(Rough3dError::Surface(_))), "it ended before the stop");
+        assert!(asked.elapsed().as_secs_f64() < 1.0, "{:?}", asked.elapsed());
+    });
 }

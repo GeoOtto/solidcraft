@@ -300,7 +300,7 @@ fn plan_entering<K: Regions>(
 ///
 /// Entered by a plunge (`plunge`, no ramp angle), the smaller rings of [`PLUNGE_RING_RADII`]
 /// follow, for a tool not known to be unable to cut at its centre.
-fn helix_radii(helix: Option<f64>, cutter: Cutter, plunge: bool) -> Vec<f64> {
+pub(crate) fn helix_radii(helix: Option<f64>, cutter: Cutter, plunge: bool) -> Vec<f64> {
     let smaller = HELIX_RADII.iter().map(|f| f * cutter.radius);
     let mut radii: Vec<f64> = match helix {
         Some(h) if cutter.centre_cutting == Some(false) => return vec![h],
@@ -3403,7 +3403,7 @@ fn reached_the_wall<K: Regions>(
 
 /// How far from its centre's path (mm) a tool of radius `r` with the corner radius `corner` (`r` for
 /// a ball) cuts the floor to within [`FLOOR_RIDGE_LEAST`]: `r` for a flat end.
-fn floor_reach(r: f64, corner: f64) -> f64 {
+pub(crate) fn floor_reach(r: f64, corner: f64) -> f64 {
     let corner = corner.clamp(0.0, r.max(0.0));
     let rise = corner - FLOOR_RIDGE_LEAST.min(corner);
     r - corner + (corner * corner - rise * rise).max(0.0).sqrt()
@@ -3411,7 +3411,7 @@ fn floor_reach(r: f64, corner: f64) -> f64 {
 
 /// Half the gap between two passes, as a fraction of the load. A hair over half: at half exactly
 /// the two sides of an ordinary gap just touch.
-const HALF_LOAD: f64 = 0.52;
+pub(crate) const HALF_LOAD: f64 = 0.52;
 
 /// Takes off the peak a ball or a nearly round bull nose leaves in the middle of the ring it came
 /// down on (.67 mm for a 10 mm ball on a 5 mm ring): rings further in, twice `reach` apart, until
@@ -3598,7 +3598,7 @@ thread_local! {
 }
 
 /// `regions` grown by `d`: exactly without booleans where [`crate::grow`] can, else by booleans.
-fn grow<K: Regions>(kernel: &K, regions: &[Region2], d: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
+pub(crate) fn grow<K: Regions>(kernel: &K, regions: &[Region2], d: f64, stop: Stop) -> Result<Vec<Region2>, ToolpathError> {
     match crate::grow::grow_exactly(regions, d) {
         Some(g) => Ok(g),
         None => offset_regions_until(kernel, regions, d, stop),
@@ -3822,7 +3822,7 @@ fn body(s: &Seg2, ae: f64) -> Result<Region2, ToolpathError> {
 /// An entry helix's centre and centre-path radius in `piece`: the centre deep inside the piece
 /// (see [`deepest_point`]) and the first of `radii` whose circle fits round it there, accepted
 /// exactly (the centre lies inside the piece, at least that radius from every boundary piece).
-fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
+pub(crate) fn entry(piece: &Region2, r: f64, radii: &[f64], stop: Stop) -> Result<(Vec2, f64), ToolpathError> {
     let candidates = deepest_point(piece, r, stop)?;
     for &h in radii {
         for &(c, depth) in &candidates {
@@ -4892,7 +4892,7 @@ fn cut_worked<K: Regions>(
                 enter_above(&mut path, hs, z_above, i > 0, passes, &link_feeds);
             }
             if piece.seed.is_none() {
-                descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes, feeds, &[]);
+                descend_on_loop(&mut path, &piece.helix_loop(), z_above, z, passes.ramp_angle, feeds, &[]);
                 over_the_middle(&mut path, piece, z, floor_reach(cutter.radius, cutter.corner).max(HALF_LOAD * ae), feeds);
             }
             // Where the last chain ended at this level, and its direction there.
@@ -5176,7 +5176,7 @@ fn cut_worked<K: Regions>(
                     } else {
                         let q = chain.segs.first().map(|s| s.start()).unwrap_or(q);
                         enter_above(&mut path, q, z_above, i > 0, passes, &link_feeds);
-                        descend_on_loop(&mut path, &chain.segs, z_above, z, passes, feeds, slowed);
+                        descend_on_loop(&mut path, &chain.segs, z_above, z, passes.ramp_angle, feeds, slowed);
                     }
                     if let Some((_, stock)) = &mut standing {
                         stock.cut(segs);
@@ -5377,6 +5377,8 @@ pub fn clear_level_air<K: Regions>(
 /// may share one.
 pub struct Kept {
     passes: Held<PassesOf, Worked>,
+    /// The same of the trial's passes ([`crate::steer`]).
+    pub(crate) steered: Held<SteeredOf, crate::steer::Laid>,
     /// What the tool stays out of beside the stock, by the stock's sections and what they grow by.
     pub(crate) covers: Held<Vec<(Vec<Region2>, f64)>, Vec<Region2>>,
     /// A level's bounds grown by the reach, by the stock left there and the bounds.
@@ -5387,10 +5389,12 @@ pub struct Kept {
 
 /// What a level's passes come from: its area, the stock and the air beside it.
 type PassesOf = (Vec<Region2>, Option<Vec<Region2>>, Option<Vec<Region2>>);
+/// The same, and the ramp angle and helix it comes down by.
+type SteeredOf = (PassesOf, [Option<f64>; 2]);
 
 impl Default for Kept {
     fn default() -> Kept {
-        Kept { passes: Held::new(true), covers: Held::new(true), reaches: Held::new(true), airs: Held::new(true) }
+        Kept { passes: Held::new(true), steered: Held::new(true), covers: Held::new(true), reaches: Held::new(true), airs: Held::new(true) }
     }
 }
 
@@ -5398,12 +5402,12 @@ impl Kept {
     /// Shares nothing: what a test compares the shared passes with.
     #[cfg(test)]
     pub(crate) fn alone() -> Kept {
-        Kept { passes: Held::new(false), covers: Held::new(false), reaches: Held::new(false), airs: Held::new(false) }
+        Kept { passes: Held::new(false), steered: Held::new(false), covers: Held::new(false), reaches: Held::new(false), airs: Held::new(false) }
     }
     /// How many sets of passes, and of areas joined to their air, are held.
     #[cfg(test)]
     pub(crate) fn sets(&self) -> [usize; 2] {
-        [self.passes.len(), self.airs.len()]
+        [self.passes.len() + self.steered.len(), self.airs.len()]
     }
 }
 
@@ -5690,8 +5694,16 @@ fn pass_beside<K: Regions>(kernel: &K, ran: &[Seg2], within: &[Region2], q: Vec2
     Ok(None)
 }
 
-fn descend_on_loop(path: &mut Path, segs: &[Seg2], z_from: f64, z: f64, passes: &Passes, feeds: &Feeds, slowed: &[(f64, f64, f64)]) {
-    match passes.ramp_angle {
+pub(crate) fn descend_on_loop(
+    path: &mut Path,
+    segs: &[Seg2],
+    z_from: f64,
+    z: f64,
+    ramp_angle: Option<f64>,
+    feeds: &Feeds,
+    slowed: &[(f64, f64, f64)],
+) {
+    match ramp_angle {
         Some(angle) => {
             let rest = path.ramp_on_loop(segs, z_from, z, angle);
             // The rest starts where the ramp reached the floor: the slow stretches move with it.
@@ -6255,7 +6267,7 @@ fn sweep_off<K: Regions>(kernel: &K, material: &[Region2], s: &Seg2, r: f64, sto
     cut(kernel, material, &union_all(kernel, segment_band(s, r)?, stop)?)
 }
 
-fn cut<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<Vec<Region2>, ToolpathError> {
+pub(crate) fn cut<K: Regions>(kernel: &K, a: &[Region2], b: &[Region2]) -> Result<Vec<Region2>, ToolpathError> {
     if a.is_empty() || b.is_empty() {
         return Ok(a.to_vec());
     }

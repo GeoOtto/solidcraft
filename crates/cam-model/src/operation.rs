@@ -510,6 +510,10 @@ pub enum Strategy {
         /// Saved files read off.
         #[serde(default)]
         flats: bool,
+        /// The trial switch of 3D Adaptive (George, 2026-12-25: "Let's do all three"): the passes
+        /// are steered by the stock left standing. Off, and not written, unless ticked.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_passes: bool,
     },
     /// Parallel finishing: lines `passes.stepover` apart (measured flat) at `angle` (radians,
     /// counter-clockwise from +X seen from +Z), followed over the faces.

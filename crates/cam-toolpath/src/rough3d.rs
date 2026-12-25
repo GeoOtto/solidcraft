@@ -115,6 +115,10 @@ pub struct Rough3d {
     /// The deepest stepdown whose next level cuts that foot away ([`solidcraft_cam_model::Tool::stepdown_cutting_foot`]);
     /// `None`, a sharp corner leaves none.
     pub foot_cut: Option<f64>,
+    /// The trial switch: every level is cut by [`crate::steer`], the tool steered by the stock left
+    /// standing. What it can't do is cut the way it is with this off, and said ([`STEERED_OFF_NOTE`],
+    /// [`STEERED_LEVELS_NOTE`]).
+    pub steered: bool,
 }
 
 /// The moves and what the strategy has to say about them.
@@ -266,6 +270,13 @@ pub const BOTTOM_LEFT_NOTE: &str = "Up to {} of stock is left above the lowest l
 /// Stock left past what was asked, where the tool has no room to get in, stands no more than this
 /// (mm, .020 in) before it is said (Vera, 2026-12-24: judged by the metal, not the area).
 const SLIVER_STANDS: f64 = 0.508;
+
+/// The trial switch is on, and this toolpath asks for something the new passes don't do.
+pub const STEERED_OFF_NOTE: &str = "The new Adaptive passes don't cut both ways yet: today's passes are used here";
+
+/// The trial switch is on, and the new passes found no way on a level: the first one.
+pub const STEERED_LEVELS_NOTE: &str =
+    "The new Adaptive passes can't cut every level of this toolpath: from height {}, today's passes are used where they can't";
 
 /// The plain line where more than that stands, the most on any level.
 pub const SLIVER_LEFT_NOTE: &str = "Up to {} of stock is left at height {}, past what was asked: the tool has no room to get in there";
@@ -571,17 +582,35 @@ enum Stands {
     Whole,
 }
 
-/// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`] and [`WALL_SKIN_NOTE`] once, for the most on any level, and
+/// The feed, in percent, a [`crate::steer::FULL_WIDTH_NOTE`] line says.
+fn full_width_share(text: &str) -> Option<u32> {
+    text.strip_prefix(crate::steer::FULL_WIDTH_NOTE)?.strip_suffix('%')?.parse().ok()
+}
+
+/// [`SLIVER_LEFT_NOTE`], [`COARSE_NOTE`], [`WALL_SKIN_NOTE`] and [`STEERED_LEVELS_NOTE`] once, for the most on any level, and
 /// [`UNDER_FIXTURE_NOTE`] once for each fixture, over all the levels it is in the way of.
 fn said_once(found: Vec<Finding>) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::with_capacity(found.len());
     for f in found {
-        let the_most = |t: &str| [SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE].contains(&t);
+        let the_most = |t: &str| [SLIVER_LEFT_NOTE, COARSE_NOTE, WALL_SKIN_NOTE, STEERED_LEVELS_NOTE].contains(&t);
         let one_line = |t: &str| the_most(t) || t.ends_with(UNDER_FIXTURE_NOTE);
         let FindingKind::Note { text, lengths } = &f.kind else {
             out.push(f);
             continue;
         };
+        // Slowed in a narrow gap: the slowest feed of any level.
+        if let Some(share) = full_width_share(text) {
+            let same = |k: &Finding| match &k.kind {
+                FindingKind::Note { text, .. } => full_width_share(text),
+                _ => None,
+            };
+            match out.iter_mut().find_map(|k| same(k).map(|was| (k, was))) {
+                Some((k, was)) if share < was => *k = f,
+                Some(_) => {}
+                None => out.push(f),
+            }
+            continue;
+        }
         let kept = out.iter_mut().find(|k| one_line(text) && matches!(&k.kind, FindingKind::Note { text: t, .. } if t == text));
         match kept {
             Some(kept) if the_most(text) => {
@@ -1254,6 +1283,12 @@ fn rough_with<K: Regions + Sync>(
         && let Some((floor, left)) = left_on_floors(&zs, s)
     {
         out.findings.push(Finding { at: [0.0, 0.0, floor], kind: FindingKind::note(FLOOR_LEFT_NOTE, &[left, floor]) });
+    }
+    if s.steered
+        && feeds.both_ways
+        && let Some(first) = out.moves.first()
+    {
+        out.findings.push(Finding { at: first.to, kind: FindingKind::note(STEERED_OFF_NOTE, &[]) });
     }
     out.findings = said_once(std::mem::take(&mut out.findings));
     // A corner or note met again on every level is listed once (Theo's `across_levels`).
@@ -2284,23 +2319,33 @@ impl<K: Regions + Sync> Job<'_, K> {
             // share shown holds still until it passes where the first got to.
             let clearing = |f: f64| progress(LEVEL_OUTLINE_SHARE + (1.0 - LEVEL_OUTLINE_SHARE) * f);
             progress(LEVEL_OUTLINE_SHARE);
-            match clear_level_kept(
-                kernel,
-                Area::ToolCentre(&area),
-                material_here.as_deref(),
-                cutter,
-                z,
-                s.ae,
-                feeds,
-                &entry,
-                s.style,
-                stop,
-                &clearing,
-                pieces,
-                air.as_deref(),
-                kept,
-            ) {
+            let steered =
+                if s.steered && !feeds.both_ways { self.steered(&area, material_here.as_deref(), z, &entry, stop, air.as_deref())? } else { None };
+            let by_todays = s.steered && !feeds.both_ways && steered.is_none();
+            let made = match steered {
+                Some(made) => Ok(made),
+                None => clear_level_kept(
+                    kernel,
+                    Area::ToolCentre(&area),
+                    material_here.as_deref(),
+                    cutter,
+                    z,
+                    s.ae,
+                    feeds,
+                    &entry,
+                    s.style,
+                    stop,
+                    &clearing,
+                    pieces,
+                    air.as_deref(),
+                    kept,
+                ),
+            };
+            match made {
                 Ok(Cleared { moves, findings, mut uncut, unreached }) => {
+                    if by_todays {
+                        out.findings.push(Finding { at: [first[0], first[1], z], kind: FindingKind::note(STEERED_LEVELS_NOTE, &[z]) });
+                    }
                     uncut.append(&mut standing);
                     let moves = self.off_the_feet(moves, z, &here, &area, material_here.as_deref());
                     sums.lap(&mut t, "clearing (2D adaptive)");
@@ -2383,6 +2428,38 @@ impl<K: Regions + Sync> Job<'_, K> {
             }
         }
         Ok(out)
+    }
+
+    /// The level `z` cut by [`crate::steer`] (the trial switch). `None` where it can't: today's
+    /// passes cut it then.
+    fn steered(
+        &self,
+        area: &[Region2],
+        material: Option<&[Region2]>,
+        z: f64,
+        entry: &Entry,
+        stop: Stop,
+        air: Option<&[Region2]>,
+    ) -> Result<Option<Cleared>, Rough3dError> {
+        let down = [entry.ramp_angle, entry.helix_diameter];
+        let got = self.kept.steered.get(
+            |((a, m, b), d)| a == area && m.as_deref() == material && b.as_deref() == air && *d == down,
+            || ((area.to_vec(), material.map(<[Region2]>::to_vec), air.map(<[Region2]>::to_vec)), down),
+            || {
+                // Not known, stock stands wherever the tool reaches.
+                let everywhere = match material {
+                    Some(_) => Vec::new(),
+                    None => crate::adaptive::grow(self.kernel, area, self.cutter.radius, stop)?,
+                };
+                let material = material.unwrap_or(&everywhere);
+                crate::steer::laid(self.kernel, area, material, self.cutter, self.s.ae, self.feeds, entry, stop, air.unwrap_or(&[]))
+            },
+        );
+        match got {
+            Ok(laid) => Ok(Some(laid.at(z, self.feeds, entry).0)),
+            Err(ToolpathError::Cancelled) => Err(ToolpathError::Cancelled.into()),
+            Err(_) => Ok(None),
+        }
     }
 
     /// The rest roughing's area at the level `z`, its band read up to `band_top`: where the
@@ -3250,6 +3327,7 @@ mod tests {
             floors: Vec::new(),
             body_over: None,
             foot_cut: None,
+            steered: false,
         }
     }
 
@@ -3278,23 +3356,23 @@ mod tests {
         let part = solidcraft_cam_surface::Part3d::read(&[body.record()], &solidcraft_cam_surface::Frame::IDENTITY).unwrap();
         let tool = flat_tool(10.0);
         let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
-        let s = bar_settings();
         let area = [block([-31.0, -26.0], [31.0, 26.0])];
         let kernel = solidcraft_kernel::backend::Solidcore;
-        let made = |jaw: f64, kept: &Kept| {
+        let made = |steered: bool, jaw: f64, kept: &Kept| {
+            let s = Rough3d { steered, ..bar_settings() };
             let jaw = Jaw(jaw);
             let outside = Outside { stock: &Bar, standing: None, fixtures: Some(&jaw), past_boundary: true };
             let stop = solidcraft_cam_surface::Stop::NEVER;
             rough_with(&kernel, &part, &stack, cutter, &area, &s, &feeds(), None, stop, None, None, Some(outside), kept).unwrap()
         };
         // Under every level, up to between two of them, and over them all.
-        for (jaw, sets) in [(-10.0, [1, 1]), (10.0, [2, 2]), (18.0, [1, 1])] {
+        for (steered, jaw, sets) in [false, true].into_iter().flat_map(|on| [(on, -10.0, [1, 1]), (on, 10.0, [2, 2]), (on, 18.0, [1, 1])]) {
             let kept = Kept::default();
-            let (shared, alone) = (made(jaw, &kept), made(jaw, &Kept::alone()));
+            let (shared, alone) = (made(steered, jaw, &kept), made(steered, jaw, &Kept::alone()));
             assert!(shared.moves.len() > 60);
-            assert_eq!(shared.moves, alone.moves, "jaw up to {jaw}");
-            assert_eq!(shared.findings, alone.findings, "jaw up to {jaw}");
-            assert_eq!(kept.sets(), sets, "jaw up to {jaw}");
+            assert_eq!(shared.moves, alone.moves, "trial {steered}, jaw up to {jaw}");
+            assert_eq!(shared.findings, alone.findings, "trial {steered}, jaw up to {jaw}");
+            assert_eq!(kept.sets(), sets, "trial {steered}, jaw up to {jaw}");
         }
     }
 
