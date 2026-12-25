@@ -561,6 +561,43 @@ fn a_check_that_did_not_finish_never_reads_as_nothing_found() {
     assert_eq!(marks_held(&h.app, &ctx, "s"), None);
 }
 
+/// A toolpath is clear only from a check that finished on it as it is, found nothing in it and left
+/// nothing of the setup unchecked.
+#[test]
+fn a_toolpath_is_clear_only_when_all_of_it_was_checked_as_it_is_now() {
+    crate::i18n::install();
+    let mut h = crate::scenario::Harness::new();
+    let at = revision(&h.app);
+    let now: Toolpaths = vec![("op1".into(), path()), ("op2".into(), path())];
+    let done = Checked {
+        setup: "s".into(),
+        revision: at,
+        toolpaths: now.clone(),
+        outcome: quiet_outcome(),
+        problems: vec![("op1".into(), 2)],
+        marks: Vec::new(),
+        marked_on: fingerprint(&now),
+        every: false,
+        finished: true,
+        left: 0,
+    };
+    let mut with = |change: &dyn Fn(&mut Checked)| {
+        let mut d = done.clone();
+        change(&mut d);
+        h.app.manufacture_actions.check = Check { now: now.clone(), done: Some(d), ..Check::default() };
+        ["op1", "op2", "gone"].map(|op| operation_clear(&h.app, op))
+    };
+    assert_eq!(with(&|_| ()), [false, true, false], "nothing found in the second alone");
+    let none = [false; 3];
+    assert_eq!(with(&|d| d.left = 1), none, "part of the setup could not be checked");
+    assert_eq!(with(&|d| d.finished = false), none, "stopped");
+    assert_eq!(with(&|d| d.outcome.tone = Tone::Warning), none, "it ended on a warning");
+    assert_eq!(with(&|d| d.toolpaths[1].1 = path()), none, "made again since");
+    // Only a clamp moved: the toolpaths are what they were, the design isn't.
+    assert_eq!(with(&|d| d.revision = (at.0, at.1.wrapping_add(1))), none);
+    assert_eq!(with(&|d| d.every = true), none, "checked with the other setting");
+}
+
 /// "No gouges" beside the bar is only of what the check could look at: how much it couldn't is said
 /// with it, while the check holds.
 #[test]

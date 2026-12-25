@@ -762,7 +762,18 @@ pub(crate) fn check_stopped(app: &mut SolveApp, ctx: &egui::Context) {
     let marked_on = fingerprint(&toolpaths);
     let every = started.every;
     let id = setup.clone();
-    c.done = Some(Checked { setup, revision: at, toolpaths, outcome, problems: Vec::new(), marks: Vec::new(), marked_on, every, finished: false, left: 0 });
+    c.done = Some(Checked {
+        setup,
+        revision: at,
+        toolpaths,
+        outcome,
+        problems: Vec::new(),
+        marks: Vec::new(),
+        marked_on,
+        every,
+        finished: false,
+        left: 0,
+    });
     crate::manufacture_playback_view::set_marks(app, ctx, &id, None);
 }
 
@@ -776,6 +787,24 @@ pub(crate) fn operation_problems(app: &SolveApp, operation: &str) -> usize {
         .filter(|d| d.revision == at && d.every == c.every && same_toolpath(&d.toolpaths, &c.now, operation))
         .and_then(|d| d.problems.iter().find(|(o, _)| o == operation))
         .map_or(0, |(_, n)| *n)
+}
+
+/// Whether the last check looked at `operation` as it is now and found nothing, with nothing of the
+/// setup left unchecked: what couldn't be looked at isn't tied to one toolpath, so while there is
+/// any of it none of them reads as clear.
+pub(crate) fn operation_clear(app: &SolveApp, operation: &str) -> bool {
+    let at = revision(app);
+    let c = &app.manufacture_actions.check;
+    c.done.as_ref().is_some_and(|d| {
+        d.finished
+            && d.left == 0
+            && d.outcome.tone != Tone::Warning
+            && d.revision == at
+            && d.every == c.every
+            && path_of(&c.now, operation).is_some()
+            && same_toolpath(&d.toolpaths, &c.now, operation)
+            && !d.problems.iter().any(|(o, _)| o == operation)
+    })
 }
 
 /// Whether the design was opened for a job with a folder to file into.

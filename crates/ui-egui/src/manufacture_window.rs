@@ -1639,13 +1639,16 @@ enum RowList {
 }
 
 /// What stands at the end of a toolpath's row: how many problems it has in red, and how many
-/// warnings in yellow, each only when there are some. A Generate or a check that ends changes the
-/// numbers and never moves a row, which a line under it did.
+/// warnings in yellow, each only when there are some; with neither, a green check once the
+/// background check has looked at all of it. A Generate or a check that ends changes the marks and
+/// never moves a row, which a line under it did.
 struct Marks {
     /// How many problems the background check found in it as it is now.
     found: usize,
     /// What its own making gave: red where some of the work was not done or not checked.
     own: crate::manufacture_warnings::Counts,
+    /// Checked as it is now, with nothing found and nothing left unchecked.
+    clear: bool,
 }
 
 impl Marks {
@@ -1661,7 +1664,18 @@ impl Marks {
     /// The room they take, points: a name gets the rest of the row.
     fn room(&self, ui: &egui::Ui) -> f32 {
         let width = |n: usize| if n > 0 { count_galley(ui, n, egui::Color32::PLACEHOLDER).size().x + Self::GAP } else { 0.0 };
-        width(self.red()) + width(self.own.other)
+        let check = if self.shows_check() { Self::check_side() + Self::GAP } else { 0.0 };
+        width(self.red()) + width(self.own.other) + check
+    }
+
+    /// Whether the green check stands there: never beside a count.
+    fn shows_check(&self) -> bool {
+        self.clear && self.red() == 0 && self.own.other == 0
+    }
+
+    /// The green check's side, points.
+    fn check_side() -> f32 {
+        solidcraft_theme::Tokens::get().space_14
     }
 
     /// Draws them at the end of `row`; the list a click asked for.
@@ -1669,6 +1683,13 @@ impl Marks {
         let t = solidcraft_theme::Tokens::get();
         let mut asked = None;
         let mut right = row.right() - 0.5 * Self::GAP;
+        if self.shows_check() {
+            let side = Self::check_side();
+            let spot = egui::Rect::from_center_size(egui::pos2(right - 0.5 * side, row.center().y), egui::Vec2::splat(side));
+            ui_kit::icons::paint_ink(ui.painter(), spot, "check", t.form_success);
+            crate::scenario::publish_target(&format!("cam:checked:{key}"), spot);
+            ui.interact(spot, ui.scope_id().with(("cam_checked_mark", key)), egui::Sense::hover()).on_hover_text(tr!("ui.cam.row_checked"));
+        }
         if self.red() > 0 {
             let spot = row_count(ui, row, right, self.red(), t.error);
             crate::scenario::publish_target(&format!("cam:problems:{key}"), spot);
@@ -1821,6 +1842,7 @@ fn program_view(
             let marks = Marks {
                 found: if suppressed { 0 } else { crate::manufacture_actions::operation_problems(app, &oid) },
                 own: if suppressed || making { Default::default() } else { made.warnings(&oid) },
+                clear: !suppressed && !making && crate::manufacture_actions::operation_clear(app, &oid),
             };
             let mark = marks.room(ui);
             let room = mark + cut_time_room(ui, cut_time.as_ref());

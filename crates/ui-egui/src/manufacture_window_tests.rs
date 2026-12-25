@@ -1403,7 +1403,7 @@ fn a_toolpaths_problems_are_counted_in_its_row_and_open_the_list() {
 #[test]
 fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave() {
     use crate::manufacture_warnings::Counts;
-    let marks = |found, red, other| Marks { found, own: Counts { red, other } };
+    let marks = |found, red, other| Marks { found, own: Counts { red, other }, clear: false };
     let drawn = |m: &Marks| {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 200.0));
@@ -1435,4 +1435,22 @@ fn a_row_counts_problems_and_warnings_apart_and_a_name_gets_the_room_they_leave(
     }
     let clear = drawn(&marks(0, 0, 0));
     assert!(clear.len() == 1 && clear[0].1 > some[0].1 && some[0].1 > most[0].1, "{clear:?} {some:?} {most:?}");
+}
+
+/// The green check has its own room, and gives way to any count.
+#[test]
+fn a_checked_row_gets_its_mark_and_never_beside_a_count() {
+    use crate::manufacture_warnings::Counts;
+    let mut rooms = Vec::new();
+    let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let room = |found, red, other, clear| Marks { found, own: Counts { red, other }, clear }.room(ui);
+        let [plain, checked] = [false, true].map(|clear| room(0, 0, 0, clear));
+        assert_eq!(plain, 0.0);
+        assert!(checked > 0.0);
+        for (found, red, other) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            assert_eq!(room(found, red, other, true), room(found, red, other, false));
+        }
+        rooms.push(checked);
+    });
+    assert!(!rooms.is_empty(), "drawn");
 }

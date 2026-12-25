@@ -1,0 +1,26 @@
+{
+  "en": {
+    "ui.cam.row_checked": "Checked: no gouges or collisions found"
+  },
+  "ar": {
+    "ui.cam.row_checked": "تم الفحص: لم يُعثر على حفر زائد أو تصادمات"
+  },
+  "de": {
+    "ui.cam.row_checked": "Geprüft: keine Konturverletzungen oder Kollisionen gefunden"
+  },
+  "he": {
+    "ui.cam.row_checked": "נבדק: לא נמצאו חריצות יתר או התנגשויות"
+  },
+  "ja": {
+    "ui.cam.row_checked": "確認済み: 食い込みや衝突は見つかりませんでした"
+  },
+  "ko": {
+    "ui.cam.row_checked": "검사 완료: 과절삭이나 충돌이 없습니다"
+  },
+  "vi": {
+    "ui.cam.row_checked": "Đã kiểm tra: không thấy cắt lẹm hay va chạm"
+  },
+  "zh": {
+    "ui.cam.row_checked": "已检查：未发现过切或碰撞"
+  }
+}
