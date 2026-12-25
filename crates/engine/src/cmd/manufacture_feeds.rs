@@ -156,6 +156,13 @@ fn stamps(folder: &str) -> Stamps {
     (is, files)
 }
 
+/// The speeds and feeds table's group and hardness band for a material's words; `None` for one it
+/// doesn't know.
+#[must_use]
+pub fn material_group(text: &str) -> Option<(&'static str, &'static str)> {
+    shop_feeds::material_group(text)
+}
+
 /// Reads the shop's speeds and feeds in `folder` when they changed, and keeps them for a command
 /// told `feeds_folder_as_read`; answers whether the folder could be reached. For a form to call
 /// beside the window, so its Save never waits on a shared drive.

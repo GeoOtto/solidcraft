@@ -242,3 +242,73 @@ fn a_saved_later_setup_draws_its_vise() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A new setup's form, open, with the library's vise added and waiting for a click for zero.
+fn zero_waits_for_a_click(root: &Path) -> Harness {
+    use crate::manufacture_window::Form;
+    let _ = std::fs::remove_dir_all(root);
+    std::fs::create_dir_all(root).unwrap();
+    let def = serde_json::from_value(library_with_a_vise(root)).unwrap();
+    let mut h = crate::manufacture_fixture_build::tests::setup_open(false);
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    crate::manufacture_fixture_build::tests::typed(&mut h, |doc, f| {
+        crate::manufacture_fixture_build::add(doc, &mut f.workholding, &def);
+    });
+    h.frames(3);
+    let Some(Form::Setup(f)) = h.app.manufacture.as_mut().and_then(|w| w.form.as_mut()) else { panic!("the setup form") };
+    f.place.pick = Some(crate::manufacture_setup::PickFor::Spot);
+    f.place.spot_axes = [true, false, false];
+    h
+}
+
+/// George's 2-10865 (2026-12-24): zero wouldn't go on the vise's bed, and nothing said why. A click
+/// on the bed sets Z there whichever axes are ticked, one on a jaw takes the jaws' top, and one on
+/// the vise's front says what can be used.
+#[test]
+fn a_click_on_the_vises_bed_sets_zs_zero() {
+    use crate::manufacture_setup::{AxisFrom, Origin, datum_pick};
+    use crate::manufacture_window::Form;
+    crate::i18n::install();
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-zero-click-{}", std::process::id()));
+    let mut h = zero_waits_for_a_click(&root);
+    h.step(&json!({"call": "ui.view", "params": {"view": "top"}})).unwrap();
+    h.frames(60);
+    let form = |h: &Harness| {
+        let Some(Form::Setup(f)) = h.app.manufacture.as_ref().and_then(|w| w.form.as_ref()) else { panic!("the setup form") };
+        (f.place.clone(), f.preview.clone().and_then(|(_, p)| p).expect("the setup reads"))
+    };
+    let (_, drawn) = form(&h);
+    let vise = drawn.zero_places.iter().find(|p| p.place == "vise:bed").expect("the bed").clone();
+    let made = drawn.made.clone().unwrap();
+    let solidcraft_engine::doc::manufacture::model::Stock::Box { min, max, .. } = &made.0.stock else { panic!("{:?}", made.0.stock) };
+    // The setup's axes are the design's; the bed is known in the design.
+    let o = made.0.wcs.origin;
+    let middle = [0, 1].map(|k| o[k] + f64::midpoint(min[k], max[k]));
+    let bed_z = vise.point[2];
+    // Beside the stock, between the jaws.
+    h.step(&json!({"click": {"world": [o[0] + max[0] + 8.0, middle[1], bed_z]}})).unwrap();
+    h.frames(3);
+    let (place, _) = form(&h);
+    let bed = datum_pick(&vise.fixture, "vise:bed");
+    assert_eq!(place.missed, None);
+    let Origin::Axes(rows) = &place.origin else { panic!("{:?}", place.origin) };
+    assert_eq!(rows[2], AxisFrom::Spot(Some(bed)), "{rows:?}");
+    // The jaws hold the stock clear of the bed, and zero went down to it.
+    let read = form(&h).1.made.unwrap().0.wcs.origin;
+    assert!(bed_z < o[2] + min[2] - 1.0 && (read[2] - bed_z).abs() < 1e-6, "{read:?} {vise:?}");
+    // The moving jaw's top, well behind its face.
+    h.step(&json!({"click": {"world": [middle[0], o[1] + max[1] + 15.0, bed_z + 40.0]}})).unwrap();
+    h.frames(3);
+    let (on_jaw, _) = form(&h);
+    let Origin::Axes(rows) = &on_jaw.origin else { panic!("{:?}", on_jaw.origin) };
+    assert_eq!(rows[2], AxisFrom::Spot(Some(datum_pick(&vise.fixture, "vise:jaw_top"))), "{rows:?}");
+    // The vise's front, under the bed: none of its places.
+    h.step(&json!({"call": "ui.view", "params": {"view": "front"}})).unwrap();
+    h.frames(60);
+    h.step(&json!({"click": {"world": [middle[0], middle[1], bed_z - 25.0]}})).unwrap();
+    h.frames(3);
+    let (after, _) = form(&h);
+    assert_eq!(after.origin, on_jaw.origin, "nothing moved");
+    assert!(after.missed.is_some_and(|w| w.contains("Test vise")), "said why");
+    let _ = std::fs::remove_dir_all(&root);
+}

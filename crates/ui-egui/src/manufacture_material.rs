@@ -45,6 +45,8 @@ pub struct MaterialFields {
     read_from: Option<String>,
     /// The answer on its way, and since when.
     waiting: Option<(Arc<OnceLock<Read>>, web_time::Instant)>,
+    /// The folder was read and holds no materials file.
+    no_file: bool,
     /// Why the list is empty or short.
     pub note: Option<String>,
     /// The text the pick last followed, so a hand pick stands until the text changes.
@@ -97,6 +99,7 @@ impl MaterialFields {
 
     /// Puts an answer in as the list, with a note when it is short or didn't come.
     fn take(&mut self, answer: Read) {
+        self.no_file = matches!(&answer, Some(Ok(a)) if a["found"] == false);
         let (list, note) = match answer {
             Some(Ok(answer)) => read_answer(&answer),
             Some(Err(why)) => (Vec::new(), Some(tr!("ui.cam.material_not_read", reason = &why).to_string())),
@@ -119,6 +122,18 @@ impl MaterialFields {
         let hit = self.list.iter().position(|e| !e.missing && (normalise(&e.name) == want || e.aliases.iter().any(|a| normalise(a) == want)));
         if let Some(i) = hit {
             self.pick = i + 1;
+        }
+    }
+
+    /// Why the list has nothing in it, and what to do, when that is known.
+    fn empty_words(&self) -> Option<String> {
+        if self.waiting.is_some() || self.note.is_some() || !self.list.is_empty() {
+            return None;
+        }
+        match self.read_from.as_deref()? {
+            "" => Some(tr!("ui.cam.material_empty_no_folder").to_string()),
+            folder if self.no_file => Some(tr!("ui.cam.material_empty_no_file", folder = folder).to_string()),
+            folder => Some(tr!("ui.cam.material_empty_file", folder = folder).to_string()),
         }
     }
 
@@ -152,7 +167,7 @@ pub fn read_answer(answer: &Value) -> (Vec<Entry>, Option<String>) {
         })
         .collect();
     let left_out = answer["problems"].as_array().map_or(0, Vec::len);
-    // A folder with no materials file is not a fault: the material is typed.
+    // A folder with no materials file is not a fault: the form says so where its list would be.
     let note = (left_out > 0).then(|| tr!("ui.cam.material_left_out", n = &left_out.to_string()).to_string());
     (list, note)
 }
@@ -179,7 +194,7 @@ pub fn refresh(app: &SolveApp, ctx: Option<&egui::Context>, f: &mut MaterialFiel
         return;
     }
     f.read_from = Some(folder.to_owned());
-    (f.waiting, f.note) = (None, None);
+    (f.waiting, f.note, f.no_file) = (None, None, false);
     if folder.is_empty() {
         f.set_list(Vec::new());
         return;
@@ -232,6 +247,15 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, f: &mut MaterialFields) {
         },
     );
     f.follow_text();
+    // What the typed words are cut as, so a grade the list lacks isn't taken for unknown.
+    if f.pick == 0
+        && let Some((group, _)) = solidcraft_engine::cmd::manufacture_feeds::material_group(&f.text)
+    {
+        ui_kit::text(ui, &tr!("ui.cam.material_cut_as", group = group), ui_kit::Text::Note("cam_material_cut_as"));
+    }
+    if let Some(why) = f.empty_words() {
+        ui_kit::text(ui, &why, ui_kit::Text::Note("cam_material_empty"));
+    }
     if let Some(note) = &f.note {
         ui_kit::text(ui, note, ui_kit::Text::Note("cam_material_note"));
     }
