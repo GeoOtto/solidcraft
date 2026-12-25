@@ -7689,6 +7689,81 @@ fn an_open_side_of_hundreds_of_short_sides_is_run_off_and_its_walls_kept() {
     }
 }
 
+/// Small sides that go round a corner of the floor close beside a wall, and right round a ring
+/// (Verify Vera, 2026-12-25): cleared past them all round, never in front of the wall.
+#[test]
+fn hundreds_of_short_sides_round_a_corner_or_a_ring_are_run_off_all_round() {
+    let r = tool().diameter / 2.0;
+    let arc = |c: Vec2, r: f64, from: f64, to: f64, n: usize| -> Vec<Vec2> {
+        let at = |i: usize| from + (to - from) * i as f64 / n as f64;
+        (0..=n).map(|i| v(c.x + r * at(i).det_cos(), c.y + r * at(i).det_sin())).collect()
+    };
+    // From the wall along the front, round the corner, and up the left side.
+    let mut corner: Vec<Vec2> = (0..20).map(|i| v(60.0 - 0.5 * f64::from(i), 0.0)).collect();
+    corner.extend(arc(v(50.0, 4.0), 4.0, 1.5 * PI, PI, 60));
+    corner.extend((1..=92).map(|i| v(46.0, 4.0 + 0.5 * f64::from(i))));
+    corner.push(v(60.0, 50.0));
+    let wall = region(rect(60.0, 0.0, 100.0, 50.0), vec![]);
+    let c = v(50.0, 25.0);
+    let mut round = arc(c, 22.0, 0.0, TAU, 500);
+    round.pop();
+    let ring = region(Loop2::polygon(&round), vec![circle(c, 8.0)]);
+    let corner = region(Loop2::polygon(&corner), vec![]);
+    for (name, floor, walls, right) in [("corner", corner, vec![wall], 60.0), ("ring", ring, vec![], 103.0)] {
+        for (kind, s) in [
+            ("pocket", Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false }),
+            (
+                "adaptive",
+                Strategy::Adaptive2d {
+                    faces: vec![],
+                    passes: passes(0.0, -5.0, 5.0, 4.0),
+                    optimal_load: 2.0,
+                    from_outside: false,
+                    heavy_bite: Default::default(),
+                    rest: false,
+                },
+            ),
+        ] {
+            let (mut setup, mut geo) = open_floor(floor.clone(), walls.clone());
+            setup.stock = Stock::Box { min: [20.0, -10.0, -20.0], max: [103.0, 53.0, 0.0], tenon: None };
+            geo.obstacles[0].regions = walls.iter().cloned().chain([region(floor.outer.clone(), vec![])]).collect();
+            let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
+            assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::Note { .. })), "{name}, {kind}: {:?}", tp.findings);
+            let cut = cut_points_at(&tp.moves, -5.0, 0.5);
+            let most = cut.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max);
+            assert!(walls.is_empty() || most <= right - r + 0.02, "{name}, {kind}: at x {most}, past the wall");
+            for (i, j) in (0..=20).flat_map(|i| (0..=30).map(move |j| (f64::from(i), f64::from(j)))) {
+                let q = v(20.5 + (right - 21.0) * i / 20.0, -9.5 + 62.0 * j / 30.0);
+                assert!(cut.iter().any(|c| c.dist(q) <= r + 0.05), "{name}, {kind}: uncut at {q:?}");
+            }
+        }
+    }
+}
+
+/// Where the kernel won't work the open sides out, a floor with nothing standing near is grown past
+/// the stock all round instead (Verify Vera, 2026-12-25); beside a wall it is cut as picked, and said.
+#[test]
+fn an_open_floor_the_kernel_refuses_is_grown_all_round_unless_a_wall_stands_near() {
+    let r = tool().diameter / 2.0;
+    let wall = region(rect(0.0, 0.0, 40.0, 50.0), vec![]);
+    for walls in [vec![], vec![wall]] {
+        let left = if walls.is_empty() { 0.0 } else { 40.0 };
+        let (setup, geo) = open_floor(region(rect(left, 0.0, 100.0, 50.0), vec![]), walls.clone());
+        let kernel = Refusing { asked: 0.into(), after: 0, of: if walls.is_empty() { 1 } else { 2 } };
+        let s = Strategy::Pocket2d { faces: vec![], passes: passes(0.0, -5.0, 5.0, 4.0), rest: false };
+        let tp = generate(&kernel, &setup, &op(s), &tool(), &geo).unwrap();
+        let said = tp.findings.iter().any(|f| format!("{:?}", f.kind).contains("could not be worked out"));
+        assert_eq!(said, !walls.is_empty(), "{:?}", tp.findings);
+        let cut = cut_points_at(&tp.moves, -5.0, 0.5);
+        let (y0, y1) = cut.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.y), b.max(q.y)));
+        if walls.is_empty() {
+            assert!(y0 - r < -3.0 && y1 + r > 53.0, "y {y0} to {y1}");
+        } else {
+            assert!(cut.iter().all(|q| q.x >= left + r - 0.02), "into the wall");
+        }
+    }
+}
+
 /// The stock over a hole in an open floor goes with the floor, and a boss standing in one stays.
 #[test]
 fn an_open_floor_is_cleared_over_its_holes_too() {

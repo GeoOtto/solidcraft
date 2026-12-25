@@ -75,82 +75,110 @@ pub(crate) fn run_off<K: Regions>(
     let mut out: Vec<Region2> = Vec::new();
     let mut ran_off = false;
     for (i, pick) in picked.iter().enumerate() {
-        let one = std::slice::from_ref(pick);
         let mut area = vec![pick.clone()];
         let side = sides.get(i).copied().unwrap_or_default();
         if side.run_off() {
-            let less;
-            let part = if side == FloorSides::CutInto && !off.standing.is_empty() {
-                let left = boolean(off.standing, one, BoolOp::Cut)?;
-                // Not worth the toolpath: a part the kernel can't trim this way stays as read.
-                less = without_strips(kernel, pick, &left).unwrap_or(left);
-                &less
-            } else {
-                off.standing
+            let run = match straight_out(kernel, pick, side, off) {
+                Ok(run) => run,
+                Err(e) => Some(grown_out(kernel, pick, off).ok().flatten().ok_or(e)?),
             };
-            let (plain_pick, rough) = plain(pick, off.radius);
-            let mut inside = offset_regions(kernel, &[plain_pick], -(rough + CLEARLY))?;
-            if inside.is_empty() && rough > 0.0 {
-                inside = offset_regions(kernel, one, -CLEARLY)?;
-            }
-            let stands_on = !inside.is_empty() && !part.is_empty() && !boolean(&inside, part, BoolOp::Intersect)?.is_empty();
-            if !inside.is_empty() && !stands_on {
-                let ((near, far), outline) = strips_of(kernel, &pick.outer, &RunOff { standing: part, ..*off })?;
-                let union = |strips: Vec<Region2>| -> Result<Vec<Region2>, ToolpathError> {
-                    let mut all: Vec<Region2> = Vec::new();
-                    for s in strips {
-                        all = if all.is_empty() { vec![s] } else { boolean(&all, &[s], BoolOp::Union)? };
-                    }
-                    Ok(all)
-                };
-                let (mut strips, mut far) = (union(near)?, union(far)?);
-                for h in &pick.holes {
-                    let over = over_hole(kernel, h, off.over_part)?;
-                    strips = if strips.is_empty() { over } else { boolean(&strips, &over, BoolOp::Union)? };
-                }
-                if !far.is_empty() && !off.whole.is_empty() {
-                    let whole: Vec<Region2> = off.whole.iter().map(|r| plain(r, off.radius).0).collect();
-                    far = boolean(&far, &whole, BoolOp::Cut)?;
-                }
-                if !far.is_empty() {
-                    strips = if strips.is_empty() { far } else { boolean(&strips, &far, BoolOp::Union)? };
-                }
-                if let Some(within) = off.within
-                    && !strips.is_empty()
-                {
-                    strips = boolean(&strips, within, BoolOp::Intersect)?;
-                }
-                if !part.is_empty() && !strips.is_empty() {
-                    strips = boolean(&strips, part, BoolOp::Cut)?;
-                }
-                // The strips reach over a plain outline's edge from inside the pick, so it does for
-                // the pick; where it lies a hair past it, the part is taken away.
-                let mut grown = match &outline {
-                    _ if strips.is_empty() => Vec::new(),
-                    None => boolean(one, &strips, BoolOp::Union)?,
-                    Some(outer) => boolean(&[Region2 { outer: outer.clone(), holes: pick.holes.clone() }], &strips, BoolOp::Union)?,
-                };
-                if outline.is_some() && !part.is_empty() && !grown.is_empty() {
-                    grown = boolean(&grown, part, BoolOp::Cut)?;
-                }
-                let mut kept = Vec::new();
-                for piece in grown {
-                    if !boolean(std::slice::from_ref(&piece), &inside, BoolOp::Intersect)?.is_empty() {
-                        kept.push(piece);
-                    }
-                }
-                let (outer, rough) = plain(&Region2 { outer: pick.outer.clone(), holes: Vec::new() }, off.radius);
-                let past = offset_regions(kernel, &[outer], rough + CLEARLY)?;
-                if !kept.is_empty() && !boolean(&kept, &past, BoolOp::Cut)?.is_empty() {
-                    area = kept;
-                    ran_off = true;
-                }
+            if let Some(run) = run {
+                area = run;
+                ran_off = true;
             }
         }
         // Areas run off beside each other overlap; picks left as they are stay as they were.
         out = if ran_off && !out.is_empty() { boolean(&out, &area, BoolOp::Union)? } else { out.into_iter().chain(area).collect() };
     }
     Ok((out, ran_off))
+}
+
+/// `pick` carried straight out of its open sides; `None` where it stays as picked.
+fn straight_out<K: Regions>(kernel: &K, pick: &Region2, side: FloorSides, off: &RunOff<'_>) -> Result<Option<Vec<Region2>>, ToolpathError> {
+    let boolean = |a: &[Region2], b: &[Region2], op: BoolOp| kernel.region_boolean(a, b, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
+    let one = std::slice::from_ref(pick);
+    let less;
+    let part = if side == FloorSides::CutInto && !off.standing.is_empty() {
+        let left = boolean(off.standing, one, BoolOp::Cut)?;
+        // Not worth the toolpath: a part the kernel can't trim this way stays as read.
+        less = without_strips(kernel, pick, &left).unwrap_or(left);
+        &less
+    } else {
+        off.standing
+    };
+    let (plain_pick, rough) = plain(pick, off.radius);
+    let mut inside = offset_regions(kernel, &[plain_pick], -(rough + CLEARLY))?;
+    if inside.is_empty() && rough > 0.0 {
+        inside = offset_regions(kernel, one, -CLEARLY)?;
+    }
+    let stands_on = !inside.is_empty() && !part.is_empty() && !boolean(&inside, part, BoolOp::Intersect)?.is_empty();
+    if !inside.is_empty() && !stands_on {
+        let ((near, far), outline) = strips_of(kernel, &pick.outer, &RunOff { standing: part, ..*off })?;
+        let union = |strips: Vec<Region2>| -> Result<Vec<Region2>, ToolpathError> {
+            let mut all: Vec<Region2> = Vec::new();
+            for s in strips {
+                all = if all.is_empty() { vec![s] } else { boolean(&all, &[s], BoolOp::Union)? };
+            }
+            Ok(all)
+        };
+        let (mut strips, mut far) = (union(near)?, union(far)?);
+        for h in &pick.holes {
+            let over = over_hole(kernel, h, off.over_part)?;
+            strips = if strips.is_empty() { over } else { boolean(&strips, &over, BoolOp::Union)? };
+        }
+        if !far.is_empty() && !off.whole.is_empty() {
+            let whole: Vec<Region2> = off.whole.iter().map(|r| plain(r, off.radius).0).collect();
+            far = boolean(&far, &whole, BoolOp::Cut)?;
+        }
+        if !far.is_empty() {
+            strips = if strips.is_empty() { far } else { boolean(&strips, &far, BoolOp::Union)? };
+        }
+        if let Some(within) = off.within
+            && !strips.is_empty()
+        {
+            strips = boolean(&strips, within, BoolOp::Intersect)?;
+        }
+        if !part.is_empty() && !strips.is_empty() {
+            strips = boolean(&strips, part, BoolOp::Cut)?;
+        }
+        // The strips reach over a plain outline's edge from inside the pick, so it does for
+        // the pick; where it lies a hair past it, the part is taken away.
+        let mut grown = match &outline {
+            _ if strips.is_empty() => Vec::new(),
+            None => boolean(one, &strips, BoolOp::Union)?,
+            Some(outer) => boolean(&[Region2 { outer: outer.clone(), holes: pick.holes.clone() }], &strips, BoolOp::Union)?,
+        };
+        if outline.is_some() && !part.is_empty() && !grown.is_empty() {
+            grown = boolean(&grown, part, BoolOp::Cut)?;
+        }
+        let mut kept = Vec::new();
+        for piece in grown {
+            if !boolean(std::slice::from_ref(&piece), &inside, BoolOp::Intersect)?.is_empty() {
+                kept.push(piece);
+            }
+        }
+        let (outer, rough) = plain(&Region2 { outer: pick.outer.clone(), holes: Vec::new() }, off.radius);
+        let past = offset_regions(kernel, &[outer], rough + CLEARLY)?;
+        if !kept.is_empty() && !boolean(&kept, &past, BoolOp::Cut)?.is_empty() {
+            return Ok(Some(kept));
+        }
+    }
+    Ok(None)
+}
+
+/// `pick` grown all round past the stock in one step, for one the kernel can't carry straight out
+/// of its sides. `None` where the part stands as near: growing goes round the end of a wall.
+fn grown_out<K: Regions>(kernel: &K, pick: &Region2, off: &RunOff<'_>) -> Result<Option<Vec<Region2>>, ToolpathError> {
+    let boolean = |a: &[Region2], b: &[Region2], op: BoolOp| kernel.region_boolean(a, b, op, BOOLEAN_TOLERANCE).map_err(ToolpathError::kernel);
+    let outer = Region2 { outer: pick.outer.clone(), holes: Vec::new() };
+    let mut grown = offset_regions(kernel, &[outer], off.over_part.max(off.past_part))?;
+    if !off.standing.is_empty() && !boolean(&grown, off.standing, BoolOp::Intersect)?.is_empty() {
+        return Ok(None);
+    }
+    if let Some(within) = off.within {
+        grown = boolean(&grown, within, BoolOp::Intersect)?;
+    }
+    Ok((!grown.is_empty()).then_some(grown))
 }
 
 /// `part` (what is left of it beside `pick`) less the strips thinner than [`CLEARLY`] along the
