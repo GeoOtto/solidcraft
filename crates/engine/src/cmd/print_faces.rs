@@ -28,10 +28,11 @@ use std::sync::{Arc, Weak};
 use cad_geom::callout_place::{self as place, End, Levels, Place, SAME_MM, Sheet, Span, parallel};
 use cad_values::Vec3;
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture_print::{MAX_CANDIDATE_PARTS, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize};
+use solidcraft_doc::manufacture_print::{MAX_CANDIDATE_PARTS, MAX_ROW_CANDIDATES, PrintCandidate, PrintFace, PrintPlace, PrintRow, PrintSize};
 use solidcraft_kernel::{EdgeCurveKind, FaceSurface};
 
-use super::print_match::MAX_FACES;
+use super::print_accept::limits_hold;
+use super::print_match::{LIMIT_SLACK_MM, MAX_FACES, as_written};
 use crate::schema::print_features::{PrintFacePlace, PrintFarEnd};
 
 /// The sizes measured straight from one thing to another.
@@ -135,10 +136,9 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
     let Some(size) = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside")) else { return Vec::new() };
     let Some(cand) = size.candidates.first() else { return Vec::new() };
     let round = radius_of(cand);
-    // Measured between faces a person picked, it is for those and no other of its size.
-    let only = size.by_hand.then_some(0);
+    let alike = Alike::same(size, None);
     // Every round of that size: the callout's is told by its leader, or where it stands.
-    let own = round.map_or_else(Vec::new, |radius| rounds_of(rims, &size.candidates, radius, only));
+    let own = if round.is_some() { rounds_of(rims, size, &alike) } else { Vec::new() };
     let view = sheet.toward();
     let sheet = if round.is_some() { place::round_sheet(&own, sheet) } else { Some(sheet) };
     let Some(sheet) = sheet else { return Vec::new() };
@@ -152,7 +152,7 @@ pub(super) fn places(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f6
             (Some(_), _) => place::round_place(&own, sheet, lines),
             (_, "bolt_circle") => ring_place(st, rims, cand, sheet),
             (_, what) if LINEAR.contains(&what) => {
-                let spans = Spans::of(st, rims, size, cand.size, only, &sheet).spans;
+                let spans = Spans::of(st, rims, size, &alike, &sheet).spans;
                 // Where the print's lines end; those not read, where the callout stands.
                 let span = told.span(&sheet, &spans).or_else(|| place::best_span(&sheet, &spans));
                 span.and_then(|s| place::between(&sheet, s.along, &s.a, &s.b))
@@ -178,6 +178,77 @@ impl Told {
     }
 }
 
+/// Which of a row's sizes its callout could be for.
+struct Alike {
+    /// Their numbers in the row, the one it is matched to first.
+    sizes: Vec<usize>,
+    /// The row lists only the first of its sizes, and one it leaves out could be meant too.
+    cut: bool,
+}
+
+impl Alike {
+    /// Those as large as the one it is matched to; `pick` keeps to one, and so do faces a person
+    /// picked: it is for those and no other of its size.
+    fn same(size: &PrintSize, pick: Option<usize>) -> Self {
+        let sizes = match (pick.or(size.by_hand.then_some(0)), size.candidates.first()) {
+            (Some(k), _) => vec![k],
+            (None, Some(first)) => numbers(size, |c| (c.size - first.size).abs() <= SAME_MM),
+            (None, None) => Vec::new(),
+        };
+        Self { sizes, cut: false }
+    }
+
+    /// Those too that read as the print has it: both 1.125 and 1.130 are "1.13". Not where several
+    /// sizes fit, for a person picks one of them then.
+    fn as_printed(row: &PrintRow, pick: Option<usize>) -> Self {
+        let Some(size) = row.size.as_ref() else { return Self { sizes: Vec::new(), cut: false } };
+        let same = Self::same(size, pick);
+        let (Some(first), Some(last), Some(nominal)) = (size.candidates.first(), size.candidates.last(), size.nominal) else { return same };
+        if pick.is_some() || size.by_hand || size.status == "several" {
+            return same;
+        }
+        let off = |c: &PrintCandidate| (c.size - nominal).abs();
+        let half = rounds_within(row, nominal).unwrap_or(0.0) + LIMIT_SLACK_MM;
+        // Not one the print's own limits rule out, when they allow the one it is matched to.
+        let holds = |c: &PrintCandidate| limits_hold(c, size).unwrap_or(true);
+        let allowed = |c: &PrintCandidate| holds(c) || !holds(first);
+        let sizes = numbers(size, |c| (c.size - first.size).abs() <= SAME_MM || (off(c) <= half && allowed(c)));
+        // The nearest are listed first, so a full list whose last is farther off holds them all.
+        let cut = size.candidates.len() >= MAX_ROW_CANDIDATES && off(last) <= half.max(off(first) + LIMIT_SLACK_MM) && allowed(last);
+        Self { sizes, cut }
+    }
+
+    /// These, a list a size, the one the row is matched to first.
+    fn by_size(&self, size: &PrintSize) -> Vec<Self> {
+        let mut lists: Vec<(f64, Self)> = Vec::new();
+        for (k, c) in self.of(size) {
+            match lists.iter_mut().find(|(of, _)| (of - c.size).abs() <= SAME_MM) {
+                Some((_, list)) => list.sizes.push(k),
+                None => lists.push((c.size, Self { sizes: vec![k], cut: false })),
+            }
+        }
+        lists.into_iter().map(|(_, list)| list).collect()
+    }
+
+    fn of<'a>(&'a self, size: &'a PrintSize) -> impl Iterator<Item = (usize, &'a PrintCandidate)> {
+        self.sizes.iter().filter_map(|k| Some((*k, size.candidates.get(*k)?)))
+    }
+}
+
+fn numbers(size: &PrintSize, wanted: impl Fn(&PrintCandidate) -> bool) -> Vec<usize> {
+    size.candidates.iter().enumerate().filter(|(_, c)| wanted(c)).map(|(k, _)| k).collect()
+}
+
+/// How far off a size still rounds to a row's number as printed, mm. None where the print doesn't
+/// give its places (a fraction).
+fn rounds_within(row: &PrintRow, nominal_mm: f64) -> Option<f64> {
+    let f = row.listed.as_ref()?;
+    let places = i32::try_from(f.places?).ok()?;
+    // The unit it is printed in, by its own number.
+    let unit = nominal_mm / f.nominal.filter(|n| n.abs() > f64::EPSILON)?;
+    Some(as_written(Some(places), false) * unit.abs())
+}
+
 /// Every place on the part a linear size could be, and what each was measured on.
 #[derive(Default)]
 struct Spans {
@@ -196,14 +267,12 @@ struct SpanOf {
 }
 
 impl Spans {
-    /// Those of the linear sizes of a row that are `size`; `only` keeps to one of them. Every flat
-    /// face of the bodies it was found on is looked at, for a size names the first few of its places;
-    /// one measured by hand keeps to its own faces.
-    fn of(st: &ModelState, rims: &Rims, row: &PrintSize, size: f64, only: Option<usize>, sheet: &Sheet) -> Self {
-        let mut spans = Self::default();
-        let picked = |k: usize| only.is_none_or(|o| o == k);
-        let linear = |c: &PrintCandidate| is_linear(&c.what) && (c.size - size).abs() <= SAME_MM;
-        for (k, c) in row.candidates.iter().enumerate().filter(|(k, c)| picked(*k) && linear(c)) {
+    /// Those of a row's linear sizes among `alike`. Every flat face of the bodies one was found on is
+    /// looked at, for a size names the first few of its places; one measured by hand keeps to its own
+    /// faces.
+    fn of(st: &ModelState, rims: &Rims, row: &PrintSize, alike: &Alike, sheet: &Sheet) -> Self {
+        let mut spans = Self { more: alike.cut, ..Self::default() };
+        for (k, c) in alike.of(row).filter(|(_, c)| is_linear(&c.what)) {
             let before = spans.of.len();
             let own = row.by_hand.then(|| Flats::of_size(st, c));
             let near = Near { st, rims, flats: own.as_ref().unwrap_or(&rims.flats), cand: c, sheet };
@@ -229,11 +298,21 @@ impl Spans {
     }
 }
 
-/// The rims of every round size of `candidates` with this radius; `only` keeps to one of them.
-fn rounds_of(rims: &Rims, candidates: &[PrintCandidate], radius: f64, only: Option<usize>) -> Vec<place::Rim> {
-    let same = |(k, c): &(usize, &PrintCandidate)| only.is_none_or(|o| o == *k) && radius_of(c).is_some_and(|r| (r - radius).abs() <= SAME_MM);
-    let alike: Vec<&PrintCandidate> = candidates.iter().enumerate().filter(same).map(|(_, c)| c).collect();
-    rims.rims.iter().filter(|r| is_of(r, &alike, radius)).map(|r| r.circle).collect()
+/// The rims of every round size of a row among `alike`.
+fn rounds_of(rims: &Rims, size: &PrintSize, alike: &Alike) -> Vec<place::Rim> {
+    let round: Vec<(&PrintCandidate, f64)> = alike.of(size).filter_map(|(_, c)| Some((c, radius_of(c)?))).collect();
+    rims.rims.iter().filter(|r| round.iter().any(|(c, radius)| is_of(r, c, *radius))).map(|r| r.circle).collect()
+}
+
+/// How many rounds on the part these rims are: one axis with two of the sizes on it is two.
+fn count_rounds(mut rims: Vec<place::Rim>) -> usize {
+    let mut count = 0;
+    while let Some(radius) = rims.first().map(|r| r.radius) {
+        let (same, rest): (Vec<_>, Vec<_>) = rims.into_iter().partition(|r| (r.radius - radius).abs() <= SAME_MM);
+        count += place::count_rounds(&same);
+        rims = rest;
+    }
+    count
 }
 
 /// The size and place a callout stands at.
@@ -254,10 +333,8 @@ pub(super) struct Spot {
 pub(super) fn stands_at(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Option<usize>, corners: [[f64; 3]; 4], told: &Told) -> Option<Spot> {
     let sheet = Sheet::of(corners.map(Vec3::from))?;
     let size = row.size.as_ref()?;
-    // Measured between faces a person picked, it is for those and no other of its size.
-    let pick = pick.or(size.by_hand.then_some(0));
-    let first = pick.unwrap_or(0);
-    let cand = size.candidates.get(first)?;
+    let alike = Alike::as_printed(row, pick);
+    let cand = size.candidates.get(pick.unwrap_or(0))?;
     let spot = |k: usize, faces: &dyn Fn(&PrintFace) -> bool, at: &dyn Fn(&[f64; 3]) -> bool| {
         let mut here = size.candidates.get(k)?.clone();
         here.faces.retain(faces);
@@ -265,39 +342,47 @@ pub(super) fn stands_at(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Opti
         Some(Spot { index: k, here, along: None })
     };
     // A length's place, told by the print; none when a place meant may be one not listed.
-    let length = |mm: f64| {
-        let all = Spans::of(st, rims, size, mm, pick, &sheet);
+    let length = || {
+        let all = Spans::of(st, rims, size, &alike, &sheet);
         let span = told.span(&sheet, &all.spans).filter(|_| !all.more)?;
         let of = all.of.get(all.spans.iter().position(|s| std::ptr::eq(s, span))?)?;
         let here = PrintCandidate { faces: of.faces.clone(), at: of.at.clone(), ..size.candidates.get(of.cand)?.clone() };
         Some(Spot { index: of.cand, here, along: Some(span.along) })
     };
-    if let Some(radius) = radius_of(cand) {
+    if radius_of(cand).is_some() {
         // Taken for a round with no sign on the print, but drawn between two faces.
-        if let Some(spot) = maybe_length(row, pick).and_then(length) {
+        if maybe_length(row, &alike)
+            && let Some(spot) = length()
+        {
             return Some(spot);
         }
-        let own = rounds_of(rims, &size.candidates, radius, pick);
+        if alike.cut {
+            return None;
+        }
+        let own = rounds_of(rims, size, &alike);
         let rim = place::rim_pointed_at(&own, &sheet, &told.lines)?;
         let on_rim = |p: Vec3, axis: Vec3| parallel(axis, rim.axis) && place::on_line(p, rim.center, rim.axis);
+        let there: Vec<place::Rim> = own.iter().filter(|r| on_rim(r.center, r.axis)).copied().collect();
+        // Two of the sizes on one axis: a leader's end doesn't tell them apart.
+        if count_rounds(there) > 1 {
+            return None;
+        }
         // The size the row is matched to stays when it has that place.
-        let holds = |k: &usize| rounds_of(rims, &size.candidates, radius, Some(*k)).iter().any(|r| on_rim(r.center, r.axis));
-        let k = std::iter::once(first).chain((0..size.candidates.len()).filter(|k| pick.is_none_or(|p| p == *k))).find(holds)?;
+        let holds = |k: &usize| rounds_of(rims, size, &Alike { sizes: vec![*k], cut: false }).iter().any(|r| on_rim(r.center, r.axis));
+        let k = alike.sizes.iter().copied().find(holds)?;
         let on_axis = |f: &PrintFace| axis_of(st, &f.body, f.index).is_some_and(|(o, a)| on_rim(o, a));
         return spot(k, &on_axis, &|at| on_rim(Vec3::from(*at), rim.axis));
     }
     if !is_linear(&cand.what) {
         return None;
     }
-    length(cand.size)
+    length()
 }
 
-/// The size of a length a row could be though it is matched to a round one: the print shows no
+/// Whether a row could be a length though it is matched to a round size: the print shows no
 /// diameter sign, and the part has a length of that size too.
-fn maybe_length(row: &PrintRow, pick: Option<usize>) -> Option<f64> {
-    let size = row.size.as_ref().filter(|z| pick.is_none() && z.kind == "diameter")?;
-    let first = size.candidates.first().filter(|_| super::print_rows::no_sign(row))?;
-    size.candidates.iter().find(|c| is_linear(&c.what) && (c.size - first.size).abs() <= SAME_MM).map(|c| c.size)
+fn maybe_length(row: &PrintRow, alike: &Alike) -> bool {
+    row.size.as_ref().is_some_and(|z| z.kind == "diameter" && super::print_rows::no_sign(row) && alike.of(z).any(|(_, c)| is_linear(&c.what)))
 }
 
 /// Whether a size is a length from one thing to another.
@@ -305,30 +390,46 @@ fn is_linear(what: &str) -> bool {
     LINEAR.contains(&what) || what == "edge_distance"
 }
 
-/// How many places on the part have a row's size, as far as [`stands_at`] tells them apart: 1 for a
-/// size at one place, and for the kinds it doesn't (a chamfer, an angle, a bolt circle).
+/// How many places on the part have a row's size, or one that rounds to it as printed, as far as
+/// [`stands_at`] tells them apart: 1 for a size at one place, and for the kinds it doesn't (a chamfer,
+/// an angle, a bolt circle).
 pub(super) fn places_with(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Option<usize>) -> usize {
     let Some(size) = row.size.as_ref() else { return 1 };
-    let pick = pick.or(size.by_hand.then_some(0));
     let Some(cand) = size.candidates.get(pick.unwrap_or(0)) else { return 1 };
-    let count = match radius_of(cand) {
-        Some(radius) => {
-            place::count_rounds(&rounds_of(rims, &size.candidates, radius, pick))
-                + maybe_length(row, pick).map_or(0, |mm| lengths(st, rims, size, mm, pick))
-        }
-        None if !is_linear(&cand.what) => 1,
-        None => lengths(st, rims, size, cand.size, pick),
+    let alike = Alike::as_printed(row, pick);
+    let round = radius_of(cand).is_some();
+    if !round && !is_linear(&cand.what) {
+        return 1;
+    }
+    let count = |alike: &Alike| {
+        let lengths = if !round || maybe_length(row, alike) { lengths(st, rims, size, alike) } else { 0 };
+        lengths + if round { count_rounds(rounds_of(rims, size, alike)) } else { 0 }
     };
-    count.max(1)
+    if alike.cut {
+        return count(&alike).max(more_than(size));
+    }
+    // "2X" says which of the sizes is meant, when the part has only that one twice.
+    let said = usize::try_from(size.count).unwrap_or(0);
+    let each = if said > 1 { alike.by_size(size) } else { Vec::new() };
+    if each.len() > 1 && each.iter().map(&count).enumerate().all(|(k, n)| (k == 0) == (n == said)) {
+        return said;
+    }
+    count(&alike).max(1)
 }
 
-/// How many places on the part have a length of this size. Holes one distance from a round part's
+/// One place more than a callout says: a list cut short is always in doubt, also for a callout over
+/// several places.
+fn more_than(size: &PrintSize) -> usize {
+    usize::try_from(size.count).map_or(2, |n| n.max(1) + 1)
+}
+
+/// How many places on the part have one of these lengths. Holes one distance from a round part's
 /// axis are one place: turning the part takes one to the next.
-fn lengths(st: &ModelState, rims: &Rims, size: &PrintSize, mm: f64, pick: Option<usize>) -> usize {
+fn lengths(st: &ModelState, rims: &Rims, size: &PrintSize, alike: &Alike) -> usize {
     let (mut turned, mut rest, mut more) = (Vec::new(), Vec::new(), false);
     // Each view sees the lengths along it; one seen by two views is one place.
     for sheet in &Sheet::standard() {
-        let seen = Spans::of(st, rims, size, mm, pick, sheet);
+        let seen = Spans::of(st, rims, size, alike, sheet);
         more |= seen.more;
         for (span, of) in seen.spans.into_iter().zip(&seen.of) {
             let from_axis = size.candidates.get(of.cand).is_some_and(|c| c.what == FROM_AXIS);
@@ -336,8 +437,7 @@ fn lengths(st: &ModelState, rims: &Rims, size: &PrintSize, mm: f64, pick: Option
         }
     }
     let count = usize::from(!turned.is_empty()) + place::count_spans_besides(&rest, &turned);
-    // A list cut short is always in doubt, also for a callout over several places.
-    let least = if more && !rest.is_empty() { usize::try_from(size.count).map_or(2, |n| n.max(1) + 1) } else { 1 };
+    let least = if more && !rest.is_empty() { more_than(size) } else { 1 };
     count.max(least)
 }
 
@@ -352,9 +452,11 @@ fn round_about(st: &ModelState, rims: &Rims, of: &SpanOf) -> bool {
 /// the one the print means was not found.
 pub(super) fn drawn_elsewhere(st: &ModelState, rims: &Rims, row: &PrintRow, pick: Option<usize>, corners: [[f64; 3]; 4], told: &Told) -> bool {
     let (Some(sheet), Some(size)) = (Sheet::of(corners.map(Vec3::from)), row.size.as_ref().filter(|z| !z.by_hand)) else { return false };
-    let Some(cand) = size.candidates.get(pick.unwrap_or(0)).filter(|c| is_linear(&c.what)) else { return false };
-    let views = Sheet::standard();
-    let all: Vec<Span> = views.iter().flat_map(|view| Spans::of(st, rims, size, cand.size, pick, view).spans).collect();
+    if !size.candidates.get(pick.unwrap_or(0)).is_some_and(|c| is_linear(&c.what)) {
+        return false;
+    }
+    let (views, alike) = (Sheet::standard(), Alike::as_printed(row, pick));
+    let all: Vec<Span> = views.iter().flat_map(|view| Spans::of(st, rims, size, &alike, view).spans).collect();
     !all.is_empty() && all.iter().all(|s| place::drawn_another_way(&sheet, &told.lines, s.along))
 }
 
@@ -374,24 +476,30 @@ pub(super) fn in_doubt(st: &ModelState, rims: &Rims, row: &PrintRow) -> Option<u
     u32::try_from(places_with(st, rims, row, None)).ok().filter(|n| *n > size.count.max(1))
 }
 
+/// Whether the part has another size that reads as a row's does on the print, or may have.
+pub(super) fn another_reads_same(row: &PrintRow) -> bool {
+    let all = Alike::as_printed(row, None);
+    all.cut || row.size.as_ref().is_some_and(|z| all.sizes.len() > Alike::same(z, None).sizes.len())
+}
+
 /// The way a row's linear size runs in the model, as the view its box `corners` is on shows it: by
 /// the place the print's lines tell, else only when every place of that size runs the same way (the
 /// nearest alone could be another one's).
 pub(super) fn runs(st: &ModelState, rims: &Rims, row: &PrintRow, corners: [[f64; 3]; 4], told: &Told) -> Option<[f64; 3]> {
     let sheet = Sheet::of(corners.map(Vec3::from))?;
     let size = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside"))?;
-    let cand = size.candidates.first().filter(|c| is_linear(&c.what))?;
-    let all = Spans::of(st, rims, size, cand.size, size.by_hand.then_some(0), &sheet);
+    size.candidates.first().filter(|c| is_linear(&c.what))?;
+    // One accepted is for the size it was accepted with.
+    let alike = if row.accepted { Alike::same(size, None) } else { Alike::as_printed(row, None) };
+    let all = Spans::of(st, rims, size, &alike, &sheet);
     if all.more {
         return None;
     }
     if let Some(span) = told.span(&sheet, &all.spans) {
         return Some(span.along.into());
     }
-    // Measured between faces a person picked, it is for those and no other of its size.
-    let meant = if size.by_hand { 1 } else { size.candidates.len() };
     let mut ways: Vec<Vec3> = all.spans.iter().map(|s| s.along).collect();
-    for c in size.candidates.iter().take(meant).filter(|c| (c.size - cand.size).abs() <= SAME_MM) {
+    for (_, c) in alike.of(size) {
         // It could be a bore's diameter, which has no way of its own.
         if !is_linear(&c.what) {
             return None;
@@ -481,18 +589,29 @@ fn sides_of(text: &str) -> (bool, bool) {
 }
 
 /// Whether a rim is one of a round size: on a face it was measured on, or round a place of it.
-fn is_of(rim: &Rim, alike: &[&PrintCandidate], radius: f64) -> bool {
-    let of = |cand: &PrintCandidate| {
-        cand.faces.iter().any(|f| f.index == rim.face && f.body == rim.body)
-            || cand.at.iter().any(|at| place::on_line(rim.circle.center, Vec3::from(*at), rim.circle.axis))
-    };
-    (rim.circle.radius - radius).abs() <= SAME_MM && alike.iter().any(|c| of(c))
+fn is_of(rim: &Rim, cand: &PrintCandidate, radius: f64) -> bool {
+    (rim.circle.radius - radius).abs() <= SAME_MM
+        && (cand.faces.iter().any(|f| f.index == rim.face && f.body == rim.body)
+            || cand.at.iter().any(|at| place::on_line(rim.circle.center, Vec3::from(*at), rim.circle.axis)))
 }
 
 /// The rim of a hole at `at`, seen end on, nearest its mouth on the side looked at.
 fn hole_at(rims: &Rims, cand: &PrintCandidate, at: Vec3, n: Vec3) -> Option<place::Rim> {
     let on_part = |r: &&Rim| cand.faces.is_empty() || cand.faces.iter().any(|f| f.body == r.body);
     place::outermost(rims.rims.iter().filter(on_part).map(|r| r.circle).filter(|r| place::on_line(r.center, at, n)), n)
+}
+
+/// The center of a round's own end toward `n`, where that end is open: a hole's mouth, on a step or
+/// not. None for one closed there (a hole drilled from the other side).
+pub(super) fn mouth(st: &Arc<ModelState>, body: &str, center: Vec3, radius: f64, n: [f64; 3]) -> Option<[f64; 3]> {
+    /// How far past the end is looked, mm.
+    const PAST: f64 = 0.01;
+    let n = Vec3::from(n);
+    let rims = Rims::of(st);
+    let own = |r: &place::Rim| (r.radius - radius).abs() <= SAME_MM && place::on_line(r.center, center, n);
+    let end = place::outermost(rims.rims.iter().filter(|r| r.body == body).map(|r| r.circle).filter(own), n)?.center;
+    let past = st.body(body)?.body.classify_point(end + n * PAST).ok()?;
+    (past == solidcraft_kernel::PointClass::Outside).then(|| end.into())
 }
 
 /// The axis of a round face: a point on it and its direction.

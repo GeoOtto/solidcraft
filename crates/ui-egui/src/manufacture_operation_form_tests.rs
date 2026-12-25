@@ -1640,6 +1640,25 @@ fn a_floor_click_not_square_to_the_tool_says_how_far_it_is_turned() {
     assert_eq!((picked.refs.len(), picked.why), (1, None));
 }
 
+/// A bore on a tilted face, walked by hand 2026-12-25: a click on its wall answered "click the
+/// holes' round walls", the very thing just done.
+#[test]
+fn a_hole_click_not_along_the_tool_says_how_far_it_is_tilted() {
+    use cad_geom::det::DetMath;
+    let (app, setup) = job();
+    let st = app.session.world_state().unwrap();
+    let hole = faces(&app).into_iter().find(|(_, s)| matches!(s, Some(FaceSurface::Cylinder { .. }))).unwrap().0;
+    let (sin, cos) = 30f64.to_radians().det_sin_cos();
+    let plane = ([0.0, 0.0, 0.0], [cos, 0.0, -sin], [sin, 0.0, cos]);
+    let at = Level { session: &app.session, state: &st, setup: &setup, plane: Some(&plane), walls: true };
+    let picked = refs_from_selection(&at, std::slice::from_ref(&hole), Geometry::Holes);
+    assert!(picked.refs.is_empty());
+    assert_eq!(picked.why.as_deref(), Some(tr!("ui.cam_op_why_wall_tilted", angle = "30").as_ref()));
+    // A flat face is no hole, tilted or not.
+    let picked = refs_from_selection(&at, &[top(&app)], Geometry::Holes);
+    assert_eq!((picked.refs.len(), picked.why), (0, None));
+}
+
 #[test]
 fn an_adaptive_clear_takes_a_tenth_of_the_tool_and_keeps_its_heavy_cut_choice() {
     let (mut app, setup) = job();

@@ -291,11 +291,14 @@ pub struct PrintCrop {
 /// An extra annotation plane of a print, facing one view.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PrintView {
-    /// `top` or `right` (the print plane itself faces front).
+    /// `top` or `right` (the print plane itself faces front); with ` step` after it, one of that
+    /// view's at a step of the part, for sizes that start there.
     pub view: String,
     pub plane: u64,
 }
 
+/// Most extra planes a print keeps.
+pub const MAX_PRINT_VIEWS: usize = 16;
 /// Most sizes a row keeps for a person to pick from, and most faces or points each keeps.
 pub const MAX_ROW_CANDIDATES: usize = 8;
 pub const MAX_CANDIDATE_PARTS: usize = 16;
@@ -417,7 +420,7 @@ pub fn tidy_prints(prints: &mut Vec<PrintRecord>) -> Vec<String> {
             changed.push(format!("print {}: rows past the first {MAX_PRINT_ROWS} dropped", p.part));
             p.rows.truncate(MAX_PRINT_ROWS);
         }
-        p.views.truncate(4);
+        p.views.truncate(MAX_PRINT_VIEWS);
         p.laid.truncate(MAX_LAID);
         p.laid.retain(|v| v.area.iter().all(|a| (0.0..=1.0).contains(a)) && v.area[2] > v.area[0] && v.area[3] > v.area[1]);
         for v in &mut p.laid {

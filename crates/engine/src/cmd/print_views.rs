@@ -312,13 +312,24 @@ pub(super) fn tell_doubts(s: &mut Session, index: usize) {
         let rims = super::print_faces::Rims::of(&st);
         let numbers: Vec<(u32, Option<usize>)> = asked.iter().map(|r| (r.number, None)).collect();
         let standing = standing_at(s, record, &numbers);
+        let sized = |r: &PrintRow, k: usize| r.size.as_ref().and_then(|z| z.candidates.get(k)).map(|c| c.size);
+        // The print's lines tell the size it was accepted with (that one is first).
+        let its_size = |r: &PrintRow| {
+            let told = standing.get(&r.number).and_then(|t| t.spot.as_ref()).and_then(|spot| sized(r, spot.index));
+            told.zip(sized(r, 0)).is_some_and(|(told, own)| (told - own).abs() <= cad_geom::callout_place::SAME_MM)
+        };
         // A round's leader tells the same as when it was accepted.
-        let led = |r: &PrintRow| standing.get(&r.number).and_then(|t| t.spot.as_ref()).is_some_and(|spot| spot.along.is_none());
+        let led = |r: &PrintRow| its_size(r) && standing.get(&r.number).and_then(|t| t.spot.as_ref()).is_some_and(|spot| spot.along.is_none());
+        // Another size of the part reads the same on the print, and its lines don't say this one.
+        let reads_same = |r: &PrintRow| {
+            let t = standing.get(&r.number).filter(|t| t.laid && !its_size(r) && super::print_faces::another_reads_same(r))?;
+            u32::try_from(t.places).ok().filter(|n| *n > r.size.as_ref().map_or(1, |z| z.count.max(1)))
+        };
         let elsewhere = |r: &PrintRow| {
             let places = r.size.as_ref().map_or(1, |z| z.count.max(1));
             standing.get(&r.number).filter(|t| t.elsewhere).map(|_| places.saturating_add(1))
         };
-        let doubt = |r: &PrintRow| Some((r.number, super::print_faces::in_doubt(&st, &rims, r).or_else(|| elsewhere(r))?));
+        let doubt = |r: &PrintRow| Some((r.number, super::print_faces::in_doubt(&st, &rims, r).or_else(|| elsewhere(r)).or_else(|| reads_same(r))?));
         asked.into_iter().filter(|r| !led(r)).filter_map(doubt).collect::<Vec<(u32, u32)>>()
     };
     if doubts.is_empty() {
