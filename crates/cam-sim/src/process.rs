@@ -36,8 +36,17 @@ pub fn wcs_frame(wcs: &Wcs) -> Result<Rigid3, SimError> {
 /// # Errors
 /// As [`wcs_frame`], or a work plane whose axes are not square.
 pub fn toolpath_frame(wcs: &Wcs, toolpath: &Toolpath) -> Result<Rigid3, SimError> {
+    plane_frame(wcs, toolpath.work_plane)
+}
+
+/// The frame of a work plane given in `wcs` (origin, X, Z; `None`: the WCS itself) as a motion to
+/// the design's: what [`toolpath_frame`] reads from a toolpath, for an operation before it has one.
+///
+/// # Errors
+/// As [`toolpath_frame`].
+pub fn plane_frame(wcs: &Wcs, work_plane: Option<([f64; 3], [f64; 3], [f64; 3])>) -> Result<Rigid3, SimError> {
     let to_design = wcs_frame(wcs)?;
-    let Some((o, x, z)) = toolpath.work_plane else { return Ok(to_design) };
+    let Some((o, x, z)) = work_plane else { return Ok(to_design) };
     let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let (o, x, z) = (v(o), v(x), v(z));
     let plane = Rigid3::frame(o, x, z.cross(x))
@@ -89,6 +98,23 @@ impl InProcessStock {
     /// As [`DexelStock::solid_mesh`].
     pub fn solid_mesh(&self, max_triangles: usize) -> Result<crate::ClosedMesh, SimError> {
         Ok(self.dexels.solid_mesh(max_triangles)?.moved(&self.frame))
+    }
+
+    /// The material as a picture in the design's coordinates ([`DexelStock::picture`]).
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn picture(&self, max_triangles: usize) -> Result<crate::StockPicture, SimError> {
+        Ok(self.dexels.picture(max_triangles)?.moved(&self.frame))
+    }
+
+    /// The closed mesh to make a solid body of: the material joined wherever it only touched itself
+    /// ([`DexelStock::joined_where_it_touches`]), in the design's coordinates.
+    ///
+    /// # Errors
+    /// As [`DexelStock::solid_mesh`].
+    pub fn body_mesh(&self, max_triangles: usize) -> Result<crate::ClosedMesh, SimError> {
+        Ok(self.dexels.joined_where_it_touches().solid_mesh(max_triangles)?.moved(&self.frame))
     }
 
     /// The stock read in another frame, given as a motion from it to the design's (a
@@ -348,13 +374,14 @@ fn auto_cell(options: &ProcessOptions, w: f64, h: f64) -> Result<f64, SimError> 
     }
 }
 
-/// A setup's starting stock.
+/// A setup's starting stock, or `None` when `cancel` answered while a body was being read.
 pub(crate) fn start_stock<'a>(
     setup: &Setup,
     earlier_end: &dyn Fn(&str) -> Option<&'a InProcessStock>,
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
-) -> Result<InProcessStock, SimError> {
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<InProcessStock>, SimError> {
     let named = |why: String| SimError::Stock(format!("setup {}: {why}", setup.id));
     // A grid too fine for the stock stays "too much work", so a caller can try a larger cell.
     let named_err = |e: SimError| match e {
@@ -372,24 +399,28 @@ pub(crate) fn start_stock<'a>(
         Stock::Box { min, max, .. } => {
             let cell = auto_cell(options, max[0] - min[0], max[1] - min[1])?;
             let (min, max) = (min.map(|v| v - g), max.map(|v| v + g));
-            Ok(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(named_err)?, frame })
+            Ok(Some(InProcessStock { dexels: DexelStock::boxed(min, max, cell).map_err(named_err)?, frame }))
         }
         Stock::Cylinder { center, radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * radius, 2.0 * radius)?;
             let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
             let dexels = DexelStock::round(*center, radius + g, 0.0, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
-            Ok(InProcessStock { dexels, frame })
+            Ok(Some(InProcessStock { dexels, frame }))
         }
         Stock::Tube { center, outer_radius, inner_radius, z_min, z_max } => {
             let cell = auto_cell(options, 2.0 * outer_radius, 2.0 * outer_radius)?;
             let pad = if conservative { conservative_erosion(cell) } else { 0.0 };
             let inner = if inner_radius - g > 0.0 { inner_radius - g } else { 0.0 };
             let dexels = DexelStock::round(*center, outer_radius + g, inner, z_min - g, z_max + g, cell, pad).map_err(named_err)?;
-            Ok(InProcessStock { dexels, frame })
+            Ok(Some(InProcessStock { dexels, frame }))
         }
-        Stock::Body { body } => {
-            let solid =
-                bodies.iter().find(|(name, _)| name == body).map(|(_, s)| *s).ok_or_else(|| named(format!("no solid was given for body {body}")))?;
+        stock @ Stock::Body { .. } => {
+            let name = stock.solid_name().unwrap_or_default();
+            let solid = bodies
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, s)| *s)
+                .ok_or_else(|| named(format!("no solid was given for body {}", stock.bodies().join(", "))))?;
             // The body's box in the WCS: its design box's corners brought in, plus a margin.
             let (lo, hi) = solid.bounds();
             let back = frame.inverse();
@@ -407,8 +438,8 @@ pub(crate) fn start_stock<'a>(
             let pad = if conservative { conservative_erosion(cell) + cell / 100.0 } else { 0.0 };
             let (min, max) = (min - Vec3::new(pad, pad, pad), max + Vec3::new(pad, pad, pad));
             let grown = Grown(solid, g + pad);
-            let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell).map_err(named_err)?;
-            Ok(InProcessStock { dexels, frame })
+            let dexels = DexelStock::from_solid(&grown, &frame, [min.x, min.y, min.z], [max.x, max.y, max.z], cell, cancel).map_err(named_err)?;
+            Ok(dexels.map(|dexels| InProcessStock { dexels, frame }))
         }
         Stock::FromSetup { setup: earlier, cuts } => {
             let mut stock =
@@ -426,14 +457,14 @@ pub(crate) fn start_stock<'a>(
                 };
                 stock.dexels.saw_cut(p, n).map_err(named_err)?;
             }
-            Ok(stock)
+            Ok(Some(stock))
         }
     }
 }
 
 /// A solid grown by `.1` all round: its signed distance less the growth, which is exact in sign
 /// for the grown solid and changes no faster than the solid's own.
-struct Grown<'a>(&'a dyn Obstacle, f64);
+struct Grown<'a>(&'a (dyn Obstacle + Sync), f64);
 
 impl Obstacle for Grown<'_> {
     fn signed_distance(&self, p: Vec3) -> Result<f64, crate::ObstacleError> {
@@ -476,7 +507,8 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
 }
 
 /// Simulates every setup in order and keeps the stock before and after each operation.
-/// `bodies` gives a solid (in the design's coordinates) for each body a [`Stock::Body`] names.
+/// `bodies` gives a solid (in the design's coordinates) for each [`Stock::Body`], under its
+/// [`Stock::solid_name`]: all of its bodies as one solid.
 /// `cancel` is asked before each operation; once it answers true the run stops and says so.
 ///
 /// Nothing stops the run before the end (George's rule, 2026-12-08: Simulate runs to the end and
@@ -490,7 +522,7 @@ pub(crate) fn into_stock(toolpath: &Toolpath, wcs: &Wcs, stock_frame: &Rigid3) -
 /// cell: nothing can be made, and a coarser cell may do.
 pub fn run(
     setups: &[SetupRun<'_>],
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessStock, SimError> {
@@ -523,7 +555,7 @@ pub fn run(
 /// As [`run`].
 pub fn run_ends(
     setups: &[SetupRun<'_>],
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessEnds, SimError> {
@@ -543,7 +575,7 @@ pub fn run_ends(
 pub fn run_from(
     prior: &ProcessEnds,
     setups: &[SetupRun<'_>],
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
 ) -> Result<ProcessEnds, SimError> {
@@ -582,7 +614,7 @@ fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, 
         }
         let ids: Vec<&str> = s.operations.iter().map(|o| o.toolpath.operation.as_str()).collect();
         if e.operations.len() > ids.len() || e.operations.iter().zip(&ids).any(|(o, id)| o.operation != *id) {
-            return Err(not_prefix(format!("its operations of setup {id} are not this job's first ones")));
+            return Err(not_prefix(format!("its toolpaths of setup {id} are not this job's first ones")));
         }
         next += 1;
         if e.operations.len() < ids.len() {
@@ -603,7 +635,7 @@ fn resume_point(prior: &ProcessEnds, setups: &[SetupRun<'_>]) -> Result<Resume, 
 #[allow(clippy::type_complexity)]
 fn run_core(
     setups: &[SetupRun<'_>],
-    bodies: &[(&str, &dyn Obstacle)],
+    bodies: &[(&str, &(dyn Obstacle + Sync))],
     options: &ProcessOptions,
     cancel: &dyn Fn() -> bool,
     mut ends: ProcessEnds,
@@ -631,8 +663,12 @@ fn run_core(
             },
             _ => {
                 let earlier_end = |id: &str| ends.setups.iter().find(|e| e.setup == id).map(|e| &e.end);
-                let start = match start_stock(s.setup, &earlier_end, bodies, options) {
-                    Ok(start) => start,
+                let start = match start_stock(s.setup, &earlier_end, bodies, options, cancel) {
+                    Ok(Some(start)) => start,
+                    Ok(None) => {
+                        ends.complete = false;
+                        return Ok(ends);
+                    }
                     // A grid past the work cap: nothing can be made at this cell, and the caller
                     // may try a coarser one.
                     Err(e @ SimError::TooMuchWork(_)) => return Err(e),
@@ -763,6 +799,21 @@ impl StockView<'_> {
     /// [`SimError::Option`] when the view's Z is not along the stock's (up or down, as in its own
     /// setup or flipped): a tilted view reads [`StockView::section_at`] instead.
     pub fn top_at(&self, x: f64, y: f64) -> Result<Option<f64>, SimError> {
+        self.top_near(x, y, 0.0)
+    }
+
+    /// As [`StockView::top_at`], over every point within `r` of `(x, y)` (a tool's disc): no
+    /// material within that distance is higher. A column counts when its grown square comes
+    /// within `r` of the point: the disc, not its bounding square (whose corners reach 1.41 `r`
+    /// and read a finished wall beside the tool as stock under it).
+    ///
+    /// # Errors
+    /// As [`StockView::top_at`], and [`SimError::Option`] for an `r` that is not a finite number,
+    /// zero or above.
+    pub fn top_near(&self, x: f64, y: f64, r: f64) -> Result<Option<f64>, SimError> {
+        if !(r.is_finite() && r >= 0.0) {
+            return Err(SimError::Option { name: "radius", why: "it must be a finite number, zero or above".into() });
+        }
         let zs = self.to_stock.vector(Vec3::Z);
         let up = if (zs - Vec3::Z).len() < 1e-9 {
             true
@@ -774,7 +825,11 @@ impl StockView<'_> {
         let p = self.to_stock.point(Vec3::new(x, y, 0.0));
         let s = self.stock;
         let cell = s.cell();
-        let (g, gz) = self.growth();
+        let (gs, gz) = self.growth();
+        let g = gs + r;
+        // A column's material fills its square grown by `gs`; the disc reaches it when the square
+        // is within `r` of the point (a hair over, never under).
+        let reach = r * r * (1.0 + 1e-9) + 1e-18;
         let (nx, ny) = s.dims();
         let (c0, d0) = s.center(0, 0);
         let idx = |v: f64, o: f64, n: usize| -> (usize, usize) {
@@ -787,6 +842,12 @@ impl StockView<'_> {
         let mut best: Option<f64> = None;
         for j in j0..j1 {
             for i in i0..i1 {
+                let (cx, cy) = s.center(i, j);
+                let dx = ((cx - p.x).abs() - gs).max(0.0);
+                let dy = ((cy - p.y).abs() - gs).max(0.0);
+                if dx * dx + dy * dy > reach {
+                    continue;
+                }
                 let col = s.column(i, j);
                 // Up the view is up the stock: the highest top; flipped: the lowest bottom.
                 let v = if up { col.last().map(|iv| iv.1 + gz - p.z) } else { col.first().map(|iv| p.z - (iv.0 - gz)) };

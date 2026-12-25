@@ -26,6 +26,7 @@ use solidcraft_math::prelude::*;
 use crate::ToolpathError;
 use crate::adaptive::split_at_points;
 use crate::geom2::{arc_meets_seg, check_regions, seg_meets_seg, split_full_circles};
+use crate::place::Places;
 
 /// The engagement angle (radians, 0 to 2 pi; 0 to pi with a direction) of a tool of `radius` at
 /// `centre` against `material`. With `direction`, only the half of the circle ahead of the
@@ -222,7 +223,8 @@ impl SegGrid {
 
 /// [`engagement_after`] with the curves looked up in grids: `walls` holds the loops of `floor`
 /// and `removed` (in buckets at least the radius wide) and `swept` the sweep so far (buckets at
-/// least twice the radius wide). The same answer, without scanning every segment per sample.
+/// least twice the radius wide), `places` the regions of `floor` and of `removed` laid out for
+/// asking. The same answer, without scanning every segment per sample.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn engagement_in_grids<K: Regions>(
     kernel: &K,
@@ -230,12 +232,14 @@ pub(crate) fn engagement_in_grids<K: Regions>(
     removed: &[Region2],
     walls: &SegGrid,
     swept: &SegGrid,
+    places: &[Vec<Places<'_>>; 2],
     centre: Vec2,
     radius: f64,
     direction: Vec2,
 ) -> Result<f64, ToolpathError> {
     let near_swept = swept.near(centre, 2.0 * radius);
-    let material = Material::new(kernel, floor, removed, &near_swept, centre, radius)?;
+    let mut material = Material::new(kernel, floor, removed, &near_swept, centre, radius)?;
+    material.places = Some(places);
     let Some(front) = direction.normalized().map(|u| u.angle()) else {
         return Err(ToolpathError::Parameter { name: "direction of travel", value: 0.0 });
     };
@@ -286,9 +290,29 @@ pub fn uncut_area<K: Regions>(
     centre: Vec2,
     radius: f64,
 ) -> Result<f64, ToolpathError> {
-    let material = Material::new(kernel, floor, removed, swept, centre, radius)?;
-    let reach = radius + 1e-9;
-    let mut curves: Vec<Seg2> = vec![Seg2::Arc { center: centre, radius, start: 0.0, sweep: TAU }];
+    uncut_area_near(kernel, floor, removed, swept, centre, radius, radius)
+}
+
+/// [`uncut_area`] inside the disc of radius `disc` round `centre`, whatever the radius `tool` of the
+/// tool that made the sweeps.
+pub fn uncut_area_near<K: Regions>(
+    kernel: &K,
+    floor: &[Region2],
+    removed: &[Region2],
+    swept: &[Seg2],
+    centre: Vec2,
+    tool: f64,
+    disc: f64,
+) -> Result<f64, ToolpathError> {
+    if !(disc.is_finite() && disc > 0.0) {
+        return Err(ToolpathError::Parameter { name: "radius looked round", value: disc });
+    }
+    let mut material = Material::new(kernel, floor, removed, swept, centre, tool)?;
+    if disc > tool {
+        material.near = swept.iter().filter(|s| s.distance_to(centre) < tool + disc + 1e-9).collect();
+    }
+    let reach = disc + 1e-9;
+    let mut curves: Vec<Seg2> = vec![Seg2::Arc { center: centre, radius: disc, start: 0.0, sweep: TAU }];
     for c in material.curves() {
         if c.distance_to(centre) > reach {
             continue;
@@ -330,7 +354,7 @@ pub fn uncut_area<K: Regions>(
     for piece in &pieces {
         let Some(n) = piece.derivative(0.5).normalized().map(|u| u.perp()) else { continue };
         let m = piece.point_at(0.5);
-        let side = |q: Vec2| -> Result<bool, ToolpathError> { Ok(q.dist(centre) < radius && material.holds(q)?) };
+        let side = |q: Vec2| -> Result<bool, ToolpathError> { Ok(q.dist(centre) < disc && material.holds(q)?) };
         let (left, right) = (side(m + n * 1e-6)?, side(m - n * 1e-6)?);
         if left && !right {
             area += piece.area_term();
@@ -352,6 +376,8 @@ struct Material<'a, K> {
     /// The swept segments near enough to reach the tool's disc.
     near: Vec<&'a Seg2>,
     radius: f64,
+    /// `floor`'s regions and `removed`'s, laid out for asking many times.
+    places: Option<&'a [Vec<Places<'a>>; 2]>,
 }
 
 impl<'a, K: Regions> Material<'a, K> {
@@ -369,7 +395,7 @@ impl<'a, K: Regions> Material<'a, K> {
         }
         // Only a segment within two radii of the centre can sweep any of the tool's disc.
         let near = swept.iter().filter(|s| s.distance_to(centre) < 2.0 * radius + 1e-9).collect();
-        Ok(Material { kernel, floor, removed, near, radius })
+        Ok(Material { kernel, floor, removed, near, radius, places: None })
     }
 
     /// Every curve that can carry the material's boundary near the tool.
@@ -388,13 +414,26 @@ impl<'a, K: Regions> Material<'a, K> {
         if self.near.iter().any(|s| s.distance_to(q) <= self.radius + SWEEP_SLACK) {
             return Ok(false);
         }
+        if let Some([floor, removed]) = self.places {
+            for region in removed {
+                if region.place(self.kernel, q)? != RegionPlace::Outside {
+                    return Ok(false);
+                }
+            }
+            for region in floor {
+                if region.place(self.kernel, q)? == RegionPlace::Inside {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
         for region in self.removed {
-            if self.kernel.region_place(region, q).map_err(ToolpathError::kernel)? != RegionPlace::Outside {
+            if crate::place::place_of(self.kernel, region, q)? != RegionPlace::Outside {
                 return Ok(false);
             }
         }
         for region in self.floor {
-            if self.kernel.region_place(region, q).map_err(ToolpathError::kernel)? == RegionPlace::Inside {
+            if crate::place::place_of(self.kernel, region, q)? == RegionPlace::Inside {
                 return Ok(true);
             }
         }

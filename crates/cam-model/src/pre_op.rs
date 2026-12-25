@@ -7,8 +7,8 @@
 //! leaves stock on: it keeps the whole box as material, the tenon's flank wedges included
 //! (`cam_sim`'s stock from a box with a tenon).
 
-use cad_geom::det::DetMath;
 use crate::{OperationKind, Setup, SetupFinding, Stock, StockAxis, Strategy, Tenon, Vec3};
+use cad_geom::det::DetMath;
 
 /// How far a blank's or a tenon's length may differ between the two setups, mm.
 pub const PRE_OP_LENGTH_TOL: f64 = 0.01;
@@ -39,16 +39,44 @@ pub fn pre_op_findings(setups: &[Setup], setup: &Setup) -> Vec<SetupFinding> {
 }
 
 impl Setup {
-    /// A copy with [`pre_op_findings`] added to its findings, for what reports a setup (the sheet,
-    /// Post and Simulate warnings).
+    /// A copy with [`pre_op_findings`], [`Setup::offset_findings`] and [`Setup::run_findings`]
+    /// added to its findings, for what reports a setup (the sheet, Post and Simulate warnings).
     pub fn with_pre_op_findings(&self, setups: &[Setup]) -> Setup {
         let mut out = self.clone();
-        for f in pre_op_findings(setups, self) {
+        for f in pre_op_findings(setups, self).into_iter().chain(self.offset_findings()).chain(self.run_findings()) {
             if !out.findings.contains(&f) {
                 out.findings.push(f);
             }
         }
         out
+    }
+}
+
+impl Setup {
+    /// The setup's offset against the one of the fixture holding its stock: one
+    /// [`SetupFinding::OffsetDiffersFromFixture`] when they differ, else none.
+    #[must_use]
+    pub fn offset_findings(&self) -> Vec<SetupFinding> {
+        match crate::holding_use(&self.workholding) {
+            Some(u) => match u.offset {
+                Some(o) if o != self.wcs.offset => {
+                    vec![SetupFinding::OffsetDiffersFromFixture { fixture: u.use_id().to_string(), fixture_offset: o, setup_offset: self.wcs.offset }]
+                }
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        }
+    }
+
+    /// Sets `wcs.offset` to the offset of the fixture holding the stock, when it has one and it
+    /// differs. Gives the offset it replaced, so the command that called it can say so in its
+    /// reply: a work offset never changes without a word (Verify Vera). Commands call it when a
+    /// setup's workholding is made, or another fixture (or offset) holds the stock.
+    pub fn follow_holding_offset(&mut self) -> Option<crate::WorkOffset> {
+        match crate::holding_use(&self.workholding).and_then(|u| u.offset) {
+            Some(o) if o != self.wcs.offset => Some(std::mem::replace(&mut self.wcs.offset, o)),
+            _ => None,
+        }
     }
 }
 
@@ -82,7 +110,7 @@ fn differences(held: &Setup, pre: &Setup) -> Option<String> {
     }
     // The tenon: the pre-op's dovetail flanks operation's own copy.
     let Some(cut) = pre_op_tenon(pre) else {
-        what.push("no dovetail flanks operation in the pre-op");
+        what.push("no dovetail flanks toolpath in the pre-op");
         return Some(what.join(", "));
     };
     if (want.width - cut.width).abs() > PRE_OP_LENGTH_TOL {

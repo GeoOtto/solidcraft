@@ -92,10 +92,6 @@ pub enum PostError {
     MissingTool { operation: String, tool: String },
     #[error("work offset {0} does not exist on the control: use G54 to G59, or extended P1 to P99 (G154)")]
     WorkOffset(String),
-    #[error(
-        "operation `{0}` asks for cutter compensation `{1}` at the control (G41/G42); its toolpath is already offset by the computer, so posting it would cut a whole tool radius too much. Set it to Computer."
-    )]
-    Compensation(String, String),
     #[error("toolpath `{0}`: {1}")]
     Toolpath(String, String),
     #[error("toolpath `{0}` tilts the tool, and no rotary kinematics was given for machine `{1}`")]
@@ -145,6 +141,25 @@ impl PostWarning {
         let t = if self.left_out { format!("{op} LEFT OUT: {}", self.text) } else { format!("WARNING {op}: {}", self.text) };
         t.to_uppercase()
     }
+}
+
+/// The red line for a tool that runs with an offset number that is not its own tool number, or
+/// `None` when they match: T6 with H5 is cut with whatever length is stored for T5, which can
+/// crash (Integrator Iggy, 2026-12-23: a library tool added at another number kept its old H and
+/// D). Said for a tool set that way on purpose too: the programmer answers for it, and the
+/// program is posted as it stands. `posts_d` is whether this control's post writes the tool's
+/// diameter offset anywhere.
+pub(crate) fn offset_warning(tool: &Tool, posts_d: bool) -> Option<PostWarning> {
+    let (t, h, d) = (tool.number, tool.length_offset, tool.diameter_offset);
+    let wrong = match (h != t, posts_d && d != t) {
+        (false, false) => return None,
+        (true, false) => format!("H{h} is not T{t}'s own offset"),
+        (false, true) => format!("D{d} is not T{t}'s own offset"),
+        (true, true) => format!("H{h} and D{d} are not T{t}'s own offsets"),
+    };
+    let runs = if posts_d { format!("H{h} and D{d}") } else { format!("H{h}") };
+    let text = format!("T{t} ({}) runs with {runs}: {wrong}", tool.description);
+    Some(PostWarning { operation: None, text, left_out: false })
 }
 
 /// One program of a job: what [`post_programs`] returns for each file to send to the machine.

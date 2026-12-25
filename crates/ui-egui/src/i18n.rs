@@ -1717,6 +1717,7 @@ mod tests {
             "licence",
             "neighbouring",
             "millimetres",
+            "millimetre",
             "modelled",
             "moulded",
             "cancelling",
@@ -1731,12 +1732,25 @@ mod tests {
             for name in names {
                 rest = rest.replace(name, "");
             }
+            // A `{placeholder}` is a name in the code, never shown.
+            for name in placeholders(text) {
+                rest = rest.replace(&format!("{{{name}}}"), "");
+            }
             let words = rest.split(|c: char| !c.is_ascii_alphabetic()).map(str::to_ascii_lowercase);
             if let Some(word) = words.into_iter().find(|w| british.contains(&w.as_str())) {
                 found.push(format!("{id}: {word}"));
             }
         });
         assert!(found.is_empty(), "British spelling in English: {found:#?}");
+        // The material left after cutting is "In-process stock" in every English text (George,
+        // 2026-12-09), never "stock as cut".
+        let mut as_cut = Vec::new();
+        solidcraft_ui_text::each_english_message(|id, text| {
+            if text.to_ascii_lowercase().contains("stock as cut") {
+                as_cut.push(id.to_string());
+            }
+        });
+        assert!(as_cut.is_empty(), "say In-process stock: {as_cut:?}");
         let uk = Locale::for_language("en-GB");
         assert_eq!(
             Locale::for_language("en").text("help.sketch.circle.center"),

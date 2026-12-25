@@ -27,6 +27,13 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 - Each moves file: 64 MiB. The cap applies to Millmold's stored copy of the moves too.
 - All moves files together: 512 MiB. This counts each file read **and** Millmold's stored copy, so keep the raw moves to roughly half of it.
 
+**Opening an export.** `cam.job.open` (File > Open Fusion Export..., or starting the app with `--cam-job "<folder>"`) makes a new, unsaved design from the export: its model first, then the job. It needs `model`. The design that is open is never touched, and nothing is written to the export.
+
+- The folder may be the export itself, a folder of exports, or a part's folder: the newest export in `<part>/CAM_Data/Fusion export/` is opened then.
+- Write an export as `<name>.partial` and rename it last. A folder ending in `.partial` is never opened.
+- An export inside `<part>/CAM_Data/Fusion export/` belongs to that part: the design's programs go to that part's `G-Code` folder, unless the app was started for a job.
+- The answer lists the toolpaths that can be edited, the locked ones, and those left out with the reason.
+
 **Unknown keys** are refused, so a misspelled key is caught, never silently dropped. In an operation or its `work_plane`, that operation is left out, named with the key. In a setup, its stock, a body, a program or a fixture, the whole job is refused. Only the top level of `job.json` ignores unknown keys. Spell keys exactly as written here.
 
 ## `job.json`
@@ -38,7 +45,7 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 | `source` | string, ≤ 2000 chars | no | Free text naming the exporter and the source file. Shown, never parsed. |
 | `model` | string (path) | no | The part's model file, for example `"model.step"`. |
 | `setups` | list, ≤ 200 | yes | See *Setups*. |
-| `tools` | list, ≤ 5000 | yes | Each tool exactly as a `solidcraft-tool-library/1` file holds it, in **millimetres and radians** whatever `units` says. That is the same converter as the K: tool library export (proshop-project #13). Each tool has a unique `id`. Give the **document's own tool**: its stick-out, holder and lengths. A library match is only a link, and a difference becomes a finding. A tool that fails the library checks is left out, with every operation that uses it. |
+| `tools` | list, ≤ 5000 | yes | Each tool exactly as a `solidcraft-tool-library/1` file holds it, in **millimetres and radians** whatever `units` says. That is the same converter as the K: tool library export (proshop-project #13). Each tool has a unique `id`. Give the **document's own tool**: its stick-out, holder and lengths. A library match is only a link, and a difference becomes a finding. A chamfer mill's point goes in `tip_angle`, the angle across the point (a 45 degree a side tool is π/2). A per-side `taper_angle`, as Fusion states it, is also read: alone it gives the point, and beside a `tip_angle` that disagrees, `tip_angle` is used and the import says both numbers. A tool that fails the library checks is left out, with every operation that uses it. |
 | `operations` | list, ≤ 500 | yes | In program order. See *Operations*. |
 | `bodies` | list, ≤ 5000 | no | The model's bodies, `{ "name", "role", "source" }`. `name` is unique, at most 200 chars, as the model file names the body. `role` is `"part"`, `"stock"`, `"fixture"` or `"other"`. `source` is free text, shown only. A setup's `part_bodies`, `fixture_bodies` and `body` stock may name only these. |
 | `programs` | list, ≤ 500 | no | The source's NC programs, `{ "name", "number", "comment", "operations": [op ids] }`. `number` is optional, 1-99999 (0 is not a program). These are shown and kept for the sheet only: Millmold's own O-number rule decides the posted programs. An id that wasn't imported becomes a note. |
@@ -55,7 +62,8 @@ Paths are relative to the folder, with `/` separators. A path is refused when it
 | `stock` | object | no | See *Stock*. Left out: Millmold sizes a box around the part and says so. |
 | `op_number` | integer 1-9999 | no | The ProShop op number, for example 50. |
 | `machine` | string | no | A **Millmold machine id**, mapped by the exporter through an exact table and never guessed. If the design has no such machine, it becomes a note and no machine is set. |
-| `part_bodies`, `fixture_bodies` | [body names] | no | Names from `bodies`. A name the design doesn't have becomes a note. |
+| `part_bodies`, `fixture_bodies` | [body names] | no | Names from `bodies`. A name the design doesn't have becomes a note. A STEP file keeps a solid once however often it is placed, so one name stands for every placement: in `fixture_bodies` all of them become fixtures, with a note; in `part_bodies` it is one of them, the first unless `part_placement` says which. |
+| `part_placement` | whole number from 1 | no | Which placement of the setup's part body this setup cuts, counted in the model file's order. Only with exactly one name in `part_bodies`; leave it out for the first; when there are several, a note then says that only the first is the setup's part. |
 | `fixtures` | list, ≤ 200 | no | `{ "library": "<Millmold fixture library id>", "body": "<body name>"? }`. The id comes through an exact table. These aren't placed yet: the setup notes them, and the listed `body`, if any, is what the part check sees. |
 
 ### Stock
@@ -125,7 +133,7 @@ This is the source operation in Millmold's own terms, mapped by the exporter. On
 
 | Key | Type | Meaning |
 |---|---|---|
-| `kind` | `"face"`, `"contour2d"`, `"pocket2d"` or `"drill"` | More kinds are added one small PR at a time, in the plan's order (chamfer, bore, 2D adaptive, trace, slot, thread mill, 3D adaptive, parallel, probe, manual NC). |
+| `kind` | `"face"`, `"contour2d"`, `"pocket2d"`, `"drill"` or `"chamfer2d"` | More kinds are added one small PR at a time, in the plan's order (bore, 2D adaptive, trace, slot, thread mill, 3D adaptive, parallel, probe, manual NC). |
 | `source_type` | string | The source's operation type name. Shown only. |
 | `top`, `bottom`, `clearance`, `retract`, `feed_height` | number | Heights along the op's tool axis, in its frame (the same frame as its moves), in the job's units. `bottom` ≤ `top`. `feed_height` is not negative. An out-of-date op **needs** `top` and `bottom`. |
 | `stepdown`, `stepover` | number | Above 0. |
@@ -133,11 +141,30 @@ This is the source operation in Millmold's own terms, mapped by the exporter. On
 | `ramp_angle` | number, degrees from flat | Above 0 and at most 90. To plunge, **leave it out**: 0 refuses the block. |
 | `side` | `"outside"`, `"inside"` or `"on"` | Contour side. If it's missing, Millmold reads it from the moves. With no moves and no side, the op is left out, never guessed. |
 | `cycle` | as in *Moves* | Drill cycle. Here `dwell_s` is 0 to 60. |
+| `chamfer_width` | number | `chamfer2d` only, and **required** there: the chamfer's width on the top face, above 0. |
+| `tip_offset` | number | `chamfer2d` only: how far the tool's point runs below the chamfer's lower edge, 0 or more. Left out: Millmold's default (0.5 mm), named. |
 | `gaps` | [string], ≤ 200 | The exporter's own lines on what it could not map, in shop words. No empty lines, each ≤ 2000 chars. |
 | `source_settings` | object | The source's setting names and values. Shown only. At most 200 entries and 32,000 chars as JSON. |
 | `picks.edges` | list, ≤ 10,000 | Model coordinates. Each is `{"kind":"line","from","to"}` (longer than 0.001 mm) or `{"kind":"arc","from","to","center","normal"}` (anticlockwise about the unit `normal` from `from` to `to`; both ends on one circle within 0.001 mm, in the plane square to `normal`). |
 | `picks.faces` | list, ≤ 10,000 | `{"samples": [[x,y,z], ...]}`: 1 to 1,000 points (empty is refused) the exporter sampled inside each picked face's trim, in model coordinates. |
-| `picks.holes` | list, ≤ 10,000 | `{"at", "axis", "depth", "diameter"?}`: `at` is where the cycle starts on the hole's axis, `axis` is a unit vector pointing out of the hole, and `depth` (above 0) is drilled below `at`. Model coordinates. |
+| `picks.holes` | list, ≤ 10,000 | `{"at", "axis", "depth", "diameter"?}`: `at` is where the cycle starts on the hole's axis, `axis` is a unit vector pointing out of the hole, and `depth` (above 0) is drilled below `at`, to the point of the tool. Model coordinates. |
+
+Each kind reads these fields and picks:
+
+| Kind | Picks | Fields it reads |
+|---|---|---|
+| `face` | none (the setup's stock top) | `top`, `bottom`, heights, `stepdown`, `stepover`, `floor_stock` |
+| `contour2d` | `edges`, the chain cut: whole closed loops only for now (an open chain keeps the op as its imported toolpath, with a note, until an open-chain contour is built) | as `face`, plus `side`, `wall_stock`, `ramp_angle` |
+| `pocket2d` | `faces`, the floors | as `face`, plus `wall_stock`, `ramp_angle` |
+| `drill` | `holes` | `cycle`. Each hole's `depth` sets how deep: what it goes past the floor of the model's hole becomes the drill's point and break-through. The op stays locked, with the reason, when its holes go past their floors by different amounts or stop short of them. |
+| `chamfer2d` | `edges`, the top edges chamfered | `chamfer_width`, `tip_offset`. The depth follows from them and the tool's tip angle, so the heights and step-downs don't apply. The tool must have a tip angle (chamfer mill, spot drill, countersink): with any other tool the op stays locked, and the report says why. |
+
+An example `chamfer2d` block, in inches: a 0.008 in edge break round the top of a 14 by 13.75 by 0.75 in plate (only the first of the four top edges is shown):
+
+```json
+{ "kind": "chamfer2d", "source_type": "2D Chamfer", "chamfer_width": 0.008, "tip_offset": 0.03,
+  "picks": { "edges": [ { "kind": "line", "from": [-7, -6.875, 0.75], "to": [7, -6.875, 0.75] } ] } }
+```
 
 The block, `picks`, and each curve, face and hole refuse unknown keys, so a misspelled key is caught rather than ignored. A block that fails any of these rules leaves its operation locked only. An out-of-date operation has no locked moves to fall back on, so it is left out entirely.
 

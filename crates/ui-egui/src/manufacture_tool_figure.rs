@@ -3,6 +3,7 @@
 //! with the keyboard lights up, so a programmer sees which length a box means (George,
 //! 2026-12-06). Our own drawing, in the Hole dialog's figure style (`ui_kit::hole_figure`).
 
+use cad_geom::det::DetMath;
 use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use solidcraft_engine::doc::manufacture::model::ToolKind;
 use solidcraft_theme::Tokens;
@@ -71,7 +72,7 @@ fn head(p: &egui::Painter, tip: Pos2, from: Pos2, col: Color32) {
 }
 
 /// A dimension line from `a` to `b` with arrowheads at both ends; returns its middle.
-fn dimension(p: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) -> Pos2 {
+pub(crate) fn dimension(p: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) -> Pos2 {
     p.line_segment([a, b], stroke);
     let d = (b - a).normalized();
     if a.distance(b) < 14.0 {
@@ -134,8 +135,8 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, size: &ToolSize, slots: &[(
         _ => 0.0,
     };
     let point_h = match end {
-        End::Cone { .. } => (rd - tip_r) / half_angle(90.0).tan(),
-        End::DrillPoint => rd / half_angle(118.0).tan(),
+        End::Cone { .. } => (rd - tip_r) / half_angle(90.0).det_tan(),
+        End::DrillPoint => rd / half_angle(118.0).det_tan(),
         End::Ball => rd,
         _ => 0.0,
     }
@@ -164,7 +165,7 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, size: &ToolSize, slots: &[(
             half.push(pos2(rd, tip - rc));
             for k in 1..=6 {
                 let a = std::f32::consts::FRAC_PI_2 * k as f32 / 6.0;
-                half.push(pos2(rd - rc + rc * a.cos(), tip - rc + rc * a.sin()));
+                half.push(pos2(rd - rc + rc * a.det_cos(), tip - rc + rc * a.det_sin()));
             }
             half.push(pos2(0.0, tip));
         }
@@ -172,7 +173,7 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, size: &ToolSize, slots: &[(
             half.push(pos2(rd, body_end));
             for k in 1..=10 {
                 let a = std::f32::consts::FRAC_PI_2 * k as f32 / 10.0;
-                half.push(pos2(rd * a.cos(), body_end + rd * a.sin()));
+                half.push(pos2(rd * a.det_cos(), body_end + rd * a.det_sin()));
             }
         }
         End::Cone { .. } => {
@@ -243,7 +244,7 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, size: &ToolSize, slots: &[(
             End::Ball => (pos2(cx, body_end), rd),
             _ => (pos2(cx + rd - rc, tip - rc), rc.max(2.0)),
         };
-        let at = |a: f32| c + vec2(a.cos(), a.sin()) * r;
+        let at = |a: f32| c + vec2(a.det_cos(), a.det_sin()) * r;
         let arc: Vec<Pos2> = (0..=8).map(|k| at(std::f32::consts::FRAC_PI_2 * k as f32 / 8.0)).collect();
         p.add(Shape::line(arc, Stroke::new(st.width + 0.8, st.color)));
         let on = at(std::f32::consts::FRAC_PI_4);
@@ -259,11 +260,11 @@ pub fn paint(p: &egui::Painter, pic: Rect, end: End, size: &ToolSize, slots: &[(
             _ => pos2(cx, tip),
         };
         let r = (point_h * 0.9).max(8.0);
-        let flank = ((rd - tip_r) / point_h.max(0.5)).atan();
+        let flank = ((rd - tip_r) / point_h.max(0.5)).det_atan();
         let down = std::f32::consts::FRAC_PI_2;
         let a0 = down + std::f32::consts::PI - flank;
         let a1 = down + std::f32::consts::PI + flank;
-        let at = |a: f32| apex + vec2(a.cos(), a.sin()) * r;
+        let at = |a: f32| apex + vec2(a.det_cos(), a.det_sin()) * r;
         let arc: Vec<Pos2> = (0..=12).map(|k| at(a0 + (a1 - a0) * k as f32 / 12.0)).collect();
         if let (Some(a), Some(b)) = (arc.first(), arc.last()) {
             head(p, *a, arc[2], st.color);

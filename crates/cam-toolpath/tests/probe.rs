@@ -9,7 +9,9 @@ use solidcraft_cam_model::{
     Setup, Stock, Strategy, Tool, ToolKind, Wcs, WorkOffset,
 };
 use solidcraft_cam_model::{FixtureConfig, FixtureDef, FixtureKind, FixtureUse, Frame, ModelRef, Opening, QuarterTurn};
-use solidcraft_cam_toolpath::probe::{Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, ToolBand, WALL_MARGIN, onto_stock, probe, tool_bands};
+use solidcraft_cam_toolpath::probe::{
+    Obstacle, ObstacleKind, ProbeFeature, ProbeTarget, STOCK_NOTE, ToolBand, WALL_MARGIN, onto_stock, probe, tool_bands,
+};
 use solidcraft_cam_toolpath::{Geometry, ToolpathError, drill, generate};
 use solidcraft_kernel::backend::Solidcore;
 
@@ -33,8 +35,10 @@ fn settings(kind: ProbeKind) -> Probe {
         feed: FEED,
         clearance: RC,
         from_stock: false,
+        stock_left: 0.0,
         update: Default::default(),
         angle: Default::default(),
+        print: Default::default(),
     }
 }
 
@@ -215,12 +219,38 @@ fn a_pocket_starts_at_its_centre_at_the_measuring_height() {
     let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &walls, &pocketed(), &ball(), SAFE).unwrap();
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 40.0 });
-    // 26 mm wide is under 2r + 2Q = 26.32: too narrow, left out.
+    // 6 mm wide is under 2r + WALL_MARGIN = 7: too narrow, left out. (The overtravel runs into
+    // the material, so it does not count: 26 mm, under 2r + 2Q, is measured.)
     let narrow =
-        [target("a", side(ProbeAxis::X, 1.0, 27.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 53.0, (10.0, 40.0), -15.0, 0.0))];
+        [target("a", side(ProbeAxis::X, 1.0, 37.0, (10.0, 40.0), -15.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 43.0, (10.0, 40.0), -15.0, 0.0))];
+    let (moves, findings) = probe(
+        &K,
+        &settings(ProbeKind::PocketX),
+        &[
+            target("a", side(ProbeAxis::X, 1.0, 27.0, (10.0, 40.0), -15.0, 0.0)),
+            target("b", side(ProbeAxis::X, -1.0, 53.0, (10.0, 40.0), -15.0, 0.0)),
+        ],
+        &[],
+        &ball(),
+        SAFE,
+    )
+    .unwrap();
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 26.0 });
     let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &narrow, &[], &ball(), SAFE).unwrap();
     assert!(moves.is_empty());
     assert_eq!(left_out(&findings), vec![("a, b".to_string(), ProbeLeftOut::TooNarrow)]);
+    // 7.5 mm wide: 1.5 mm to spare, under TIGHT_ROOM: probed, with a note to check the first run.
+    let tight = [
+        target("a", side(ProbeAxis::X, 1.0, 36.25, (10.0, 40.0), -15.0, 0.0)),
+        target("b", side(ProbeAxis::X, -1.0, 43.75, (10.0, 40.0), -15.0, 0.0)),
+    ];
+    let (moves, findings) = probe(&K, &settings(ProbeKind::PocketX), &tight, &[], &ball(), SAFE).unwrap();
+    assert_cycle(&moves, [40.0, 25.0, -7.0], &ProbeCycle::Pocket { axis: ProbeAxis::X, width: 7.5 });
+    assert!(
+        matches!(&findings[..], [f] if matches!(&f.kind, FindingKind::Note { text, lengths } if text == solidcraft_cam_toolpath::probe::TIGHT_NOTE && (lengths[0] - 1.5).abs() < 1e-9)),
+        "{findings:?}"
+    );
     // 6 mm deep: the tip at -7 would be below the floor at -6, so the wall is too short.
     let shallow =
         [target("a", side(ProbeAxis::X, 1.0, 20.0, (10.0, 40.0), -6.0, 0.0)), target("b", side(ProbeAxis::X, -1.0, 60.0, (10.0, 40.0), -6.0, 0.0))];
@@ -375,9 +405,9 @@ fn an_internal_corner_starts_inside_both_walls_above_the_floor() {
 }
 
 #[test]
-fn a_tool_offset_update_rides_on_the_bore_cycle_and_is_refused_on_any_other() {
+fn a_tool_offset_update_rides_on_the_bore_cycle_and_is_refused_on_a_surface() {
     use solidcraft_cam_model::ProbeUpdate;
-    let update = ProbeUpdate::ToolOffset { tool: "em-6".into(), null_band: 0.0 };
+    let update = ProbeUpdate::ToolOffset { tool: "em-6".into(), null_band: 0.0, limit: 0.127 };
     let bore =
         [target("part::bore", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 30.0, internal: true, bottom: -20.0, top: 0.0 })];
     let mut s = settings(ProbeKind::Bore);
@@ -393,7 +423,60 @@ fn a_tool_offset_update_rides_on_the_bore_cycle_and_is_refused_on_any_other() {
     s.update = update;
     let east = target("e", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0));
     let r = probe(&K, &s, &[east], &[], &ball(), SAFE);
-    assert!(matches!(&r, Err(ToolpathError::Probe(why)) if why.contains("bore or a boss")), "{r:?}");
+    assert!(matches!(&r, Err(ToolpathError::Probe(why)) if why.contains("only from a size")), "{r:?}");
+}
+
+#[test]
+fn two_bores_in_one_operation_correct_the_tool_once() {
+    // Both bores carry the same tool error e: correcting from each would move the offset by 2e.
+    // The first corrects, the second is checked to the same limit.
+    use solidcraft_cam_model::ProbeUpdate;
+    let bore = |name: &str, x: f64| {
+        target(name, ProbeFeature::Cylinder { center: Vec2::new(x, 25.0), diameter: 30.0, internal: true, bottom: -20.0, top: 0.0 })
+    };
+    let mut s = settings(ProbeKind::Bore);
+    s.update = ProbeUpdate::ToolOffset { tool: "em-6".into(), null_band: 0.0, limit: 0.05 };
+    let (moves, _) = probe(&K, &s, &[bore("a", 20.0), bore("b", 70.0)], &[], &ball(), SAFE).unwrap();
+    let updates: Vec<_> = moves
+        .iter()
+        .filter_map(|m| match &m.kind {
+            MoveKind::Probe { update, .. } => Some(update.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates, vec![s.update.clone(), ProbeUpdate::CheckSize { tolerance: 0.05 }]);
+}
+
+#[test]
+fn stock_left_is_measured_as_part_of_the_size() {
+    // 0.25 left all round: a 30 bore is expected at 29.5, a 30 boss at 30.5, a web 0..100 at
+    // 100.5, a pocket 0..100 at 99.5, a top at 0 at 0.25.
+    let cycle = |kind: ProbeKind, targets: &[ProbeTarget]| {
+        let mut s = settings(kind);
+        s.stock_left = 0.25;
+        let (moves, findings) = probe(&K, &s, targets, &[], &ball(), SAFE).unwrap();
+        assert!(findings.is_empty(), "{findings:?}");
+        moves
+            .iter()
+            .find_map(|m| match &m.kind {
+                MoveKind::Probe { cycle, .. } => Some(cycle.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let round =
+        |internal: bool| [target("c", ProbeFeature::Cylinder { center: Vec2::new(50.0, 25.0), diameter: 30.0, internal, bottom: -20.0, top: 0.0 })];
+    assert_eq!(cycle(ProbeKind::Bore, &round(true)), ProbeCycle::Bore { diameter: 29.5 });
+    assert!(matches!(cycle(ProbeKind::Boss, &round(false)), ProbeCycle::Boss { diameter, .. } if diameter == 30.5));
+    let walls = |out: f64| {
+        [target("w", side(ProbeAxis::X, -out, 0.0, (0.0, 50.0), -20.0, 0.0)), target("e", side(ProbeAxis::X, out, 100.0, (0.0, 50.0), -20.0, 0.0))]
+    };
+    assert!(matches!(cycle(ProbeKind::WebX, &walls(1.0)), ProbeCycle::Web { width, .. } if width == 100.5));
+    assert!(matches!(cycle(ProbeKind::PocketX, &walls(-1.0)), ProbeCycle::Pocket { width, .. } if width == 99.5));
+    // Not a length above or at 0: refused by name.
+    let mut s = settings(ProbeKind::Bore);
+    s.stock_left = -0.1;
+    assert!(matches!(probe(&K, &s, &round(true), &[], &ball(), SAFE), Err(ToolpathError::Parameter { .. })));
 }
 
 #[test]
@@ -422,16 +505,60 @@ fn from_stock_measures_the_stock_box_and_checks_against_it() {
         target("part::top", ProbeFeature::Top { z: 0.0, outline: vec![rect(0.0, 0.0, 100.0, 50.0)] }),
         target("part::east", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -20.0, 0.0)),
     ];
-    let (t, obs) = onto_stock(&picks, &block(), &stock).unwrap();
+    let (t, obs) = onto_stock(ProbeKind::SurfaceX, &picks, &block(), &stock).unwrap();
     assert_eq!(t[1].feature, side(ProbeAxis::X, 1.0, 101.0, (-1.0, 51.0), -21.0, 1.0));
     assert!(obs.iter().all(|o| o.kind == ObstacleKind::Fixture || o.name == "stock"));
     let (moves, findings) = probe(&K, &settings(ProbeKind::SurfaceZ), &t[..1], &obs, &ball(), SAFE).unwrap();
     assert!(findings.is_empty());
     // The stock top's middle (50, 25), tip R above Z1.
     assert_cycle(&moves, [50.0, 25.0, 6.08], &ProbeCycle::Surface { axis: ProbeAxis::Z, target: 1.0 });
+    // The stock's own top, width and four sides need no picks, and wrong ones don't matter: this
+    // part has one wall. X 102 wide about 50, Y 52 about 25.
+    for (kind, names) in [
+        (ProbeKind::SurfaceZ, &["stock top"][..]),
+        (ProbeKind::WebX, &["stock X-", "stock X+"]),
+        (ProbeKind::WebY, &["stock Y-", "stock Y+"]),
+        (ProbeKind::RectBoss, &["stock X-", "stock X+", "stock Y-", "stock Y+"]),
+    ] {
+        for picks in [&[][..], &picks[1..]] {
+            let (t, obs) = onto_stock(kind, picks, &block(), &stock).unwrap();
+            assert_eq!(t.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), names);
+            let (moves, findings) = probe(&K, &settings(kind), &t, &obs, &ball(), SAFE).unwrap();
+            assert!(findings.is_empty(), "{kind:?}: {findings:?}");
+            let widths: Vec<(ProbeAxis, f64)> = moves
+                .iter()
+                .filter_map(|m| match &m.kind {
+                    MoveKind::Probe { cycle: ProbeCycle::Web { axis, width, .. }, .. } => Some((*axis, *width)),
+                    _ => None,
+                })
+                .collect();
+            let (x, y) = ((ProbeAxis::X, 102.0), (ProbeAxis::Y, 52.0));
+            let want = match kind {
+                ProbeKind::WebX => vec![x],
+                ProbeKind::WebY => vec![y],
+                ProbeKind::RectBoss => vec![x, y],
+                _ => vec![],
+            };
+            assert_eq!(widths, want, "{kind:?}");
+        }
+    }
+    // Little clearance on a saw-cut blank is named, and still probed.
+    let (t, obs) = onto_stock(ProbeKind::WebX, &[], &[], &stock).unwrap();
+    let mut close = settings(ProbeKind::WebX);
+    (close.from_stock, close.clearance) = (true, 2.0);
+    let (moves, findings) = probe(&K, &close, &t, &obs, &ball(), SAFE).unwrap();
+    assert!(moves.iter().any(|m| matches!(m.kind, MoveKind::Probe { .. })));
+    assert_eq!(findings.iter().map(|f| f.kind.clone()).collect::<Vec<_>>(), [FindingKind::note(STOCK_NOTE, &[2.0])]);
+    // A round blank is a boss of its own.
+    let round = Stock::Cylinder { center: [5.0, 6.0, 0.0], radius: 20.0, z_min: -30.0, z_max: 0.0 };
+    let (t, _) = onto_stock(ProbeKind::Boss, &[], &[], &round).unwrap();
+    assert_eq!(t[0].feature, ProbeFeature::Cylinder { center: Vec2::new(5.0, 6.0), diameter: 40.0, internal: false, bottom: -30.0, top: 0.0 });
+    // One side of a box is still a pick, asked for in words.
+    let why = onto_stock(ProbeKind::SurfaceX, &[], &[], &stock).unwrap_err().to_string();
+    assert!(why.contains("facing each side of the stock"), "{why}");
     // A bore has no place on a box stock.
     let bore = [target("b", ProbeFeature::Cylinder { center: Vec2::new(0.0, 0.0), diameter: 10.0, internal: true, bottom: -5.0, top: 0.0 })];
-    assert!(matches!(onto_stock(&bore, &[], &stock), Err(ToolpathError::Probe(_))));
+    assert!(matches!(onto_stock(ProbeKind::Bore, &bore, &[], &stock), Err(ToolpathError::Probe(_))));
 }
 
 fn probe_tool() -> Tool {
@@ -474,6 +601,7 @@ fn probe_tool() -> Tool {
 fn probe_op(p: Probe) -> Operation {
     Operation {
         fixture_avoid: None,
+        free_feed: None,
         fixtures_ignored: Vec::new(),
         id: "probe1".into(),
         name: "Probe top".into(),
@@ -488,6 +616,7 @@ fn probe_op(p: Probe) -> Operation {
         suppressed: false,
         edits: Vec::new(),
         feeds_source: Default::default(),
+        feeds_filled: Vec::new(),
         imported: None,
     }
 }
@@ -503,12 +632,15 @@ fn probe_setup() -> Setup {
         stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0], tenon: None },
         stock_rule: None,
         fixture_bodies: vec![],
+        fixture_links: vec![],
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,
+        run_on: Vec::new(),
+        run_order: Default::default(),
         operations: vec![],
         material: None,
         material_text: None,
@@ -540,7 +672,7 @@ fn generate_makes_a_probing_toolpath_with_no_spindle_or_coolant_and_only_with_a_
     let made = generate(&K, &probe_setup(), &op, &mill, &geo).expect("generate never refuses");
     assert!(made.moves.is_empty());
     assert!(
-        matches!(&made.findings[..], [f] if matches!(&f.kind, solidcraft_cam_model::FindingKind::NotMade { why, .. } if why.starts_with("No probe cycles made: tool"))),
+        matches!(&made.findings[..], [f] if matches!(&f.kind, solidcraft_cam_model::FindingKind::NotMade { why, .. } if why.starts_with("Nothing probed: tool"))),
         "{:?}",
         made.findings
     );
@@ -633,6 +765,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let tp = generate(&K, &probe_setup(), &op, &probe_tool(), &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
     let vise = FixtureDef {
+        proshop: None,
         id: "vise-6".into(),
         name: "6 in vise".into(),
         kind: FixtureKind::Vise,
@@ -652,6 +785,8 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let config = FixtureConfig {
         name: String::new(),
         jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
         opening: Opening::Value { mm: 0.0 },
         grip: None,
         turn: QuarterTurn::R0,
@@ -659,7 +794,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         parallels: None,
     };
     let mut held = probe_setup();
-    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() }];
+    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None }];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     // The cycle is still made (the toolpath default), and the vise is named at its start as not
     // checked, which holds Post.
@@ -684,9 +819,9 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
             .collect()
     };
     held.workholding = vec![
-        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() },
-        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into() },
-        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into() },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into(), offset: None },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into(), offset: None },
     ];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(fixtures(&tp), ["vise-6", "vise-6#2"]);
@@ -695,14 +830,20 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let mut bare = vise.clone();
     bare.id = String::new();
     held.workholding = vec![
-        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() },
-        FixtureUse { def: bare, config: config.clone(), at: None, id: String::new() },
+        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None },
+        FixtureUse { def: bare, config: config.clone(), at: None, id: String::new(), offset: None },
     ];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
     assert!(matches!(&tp.findings[0].kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"));
     assert!(tp.findings[0].kind.holds_post());
-    held.workholding.push(FixtureUse { def: vise, config: held.workholding[0].config.clone(), at: Some(Frame::IDENTITY), id: String::new() });
+    held.workholding.push(FixtureUse {
+        def: vise,
+        config: held.workholding[0].config.clone(),
+        at: Some(Frame::IDENTITY),
+        id: String::new(),
+        offset: None,
+    });
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(fixtures(&tp), ["vise-6", "workholding"]);
 }

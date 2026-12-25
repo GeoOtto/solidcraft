@@ -21,6 +21,37 @@ pub struct Toolpath {
     /// not know a finding's kind shows it as it is (its kind and point) rather than dropping it.
     #[serde(default)]
     pub findings: Vec<Finding>,
+    /// Only for an operation whose compensation is Control (cam-plan "Plan - Cutter
+    /// compensation"): the moves the post writes, one for one with `moves` (same count, kinds and
+    /// markers), with the compensated stretch on the part profile plus stock rather than the tool
+    /// centre. `moves` stays the nominal tool-centre path, so every check reads the path the
+    /// control will cut (George: "it should check as if it is using computer"). `None` otherwise.
+    /// Only the post reads it, after [`check_control_profile`].
+    #[serde(default)]
+    pub control_profile: Option<Vec<Move>>,
+}
+
+/// Whether `profile` can stand beside `moves` as a Control toolpath's posted moves: the same
+/// count, the same kind of move at each place (markers with the same side), and both lists'
+/// markers well placed ([`compensation_spans`]). Where the points sit is the post's to prove,
+/// since it knows the tool radius.
+pub fn check_control_profile(moves: &[Move], profile: &[Move]) -> Result<(), String> {
+    if moves.len() != profile.len() {
+        return Err(format!("the control profile has {} moves, the toolpath {}", profile.len(), moves.len()));
+    }
+    for (i, (a, b)) in moves.iter().zip(profile).enumerate() {
+        let same = match (&a.kind, &b.kind) {
+            (MoveKind::Compensation { side: x }, MoveKind::Compensation { side: y }) => x == y,
+            (MoveKind::Arc { ccw: x, .. }, MoveKind::Arc { ccw: y, .. }) => x == y,
+            (x, y) => std::mem::discriminant(x) == std::mem::discriminant(y),
+        };
+        if !same {
+            return Err(format!("move {}: the control profile's move is not the same kind as the toolpath's", i + 1));
+        }
+    }
+    compensation_spans(moves)?;
+    compensation_spans(profile)?;
+    Ok(())
 }
 
 /// Something a strategy reports about its own toolpath, at a point in the toolpath's frame.
@@ -71,6 +102,11 @@ pub enum FindingKind {
     /// A hole or notch narrower than `needs` (mm, the room the tool's centre needs there): its
     /// edge is left uncut.
     TooNarrow { needs: f64 },
+    /// A bore's passes, counted in from the wall, stop short of the middle: a core `diameter`
+    /// across (mm) is left standing at `at`, cut round in solid. `loose`: nothing of the part
+    /// holds it from below (a through hole), so it can come loose. Red. Decided 2026-12-23
+    /// (integrator, Verify Vera).
+    CoreLeft { diameter: f64, loose: bool },
     /// The tool's shank or holder, not its flutes, set the height here, so the floor is left up
     /// to `lift` mm above where the flutes alone would reach (`at` is where the lift is greatest
     /// along that stretch). Material is left; the part is never cut into. Decided 2026-12-05
@@ -132,16 +168,57 @@ pub enum FindingKind {
     /// it, naming the pick. `at` is the frame's origin: a pick that can't be read has no place. Work not done ranks
     /// red (Verify Vera on #283): Post holds it.
     PickLeftOut { pick: String, why: String },
+    /// Part of what was asked for is not cut, and the rest is: where the cut stops and what would
+    /// finish it, `why` written like a [`FindingKind::Note`]'s, its lengths in `lengths` (mm). `at`
+    /// is a place that is left. Red: work not done.
+    LeftUncut {
+        why: String,
+        #[serde(default)]
+        lengths: Vec<f64>,
+    },
+    /// The step-down typed (or saved) cuts `cut` (mm) deep at a time, and the tool has only
+    /// `flutes` (mm) of flute: the shank meets the material above them. It is cut as typed. `at`
+    /// is where the operation starts cutting (George, 2026-12-23).
+    DeeperThanFlutes { cut: f64, flutes: f64 },
+    /// The operation was cut without keeping off the part body `body`: its shape could not be
+    /// read where the strategy needed it (a mesh body, a body the kernel could not section), so
+    /// the cut may reach into it. `why` is one plain sentence naming the body; `at` the frame's
+    /// origin. Red: nothing else would catch it (Verify Vera on #539).
+    PartNotKept { body: String, why: String },
+    /// A 2D chamfer saved before its Width meant the extra cut past a chamfer already modelled
+    /// in the part (George, 2026-12-22): it is cut as it was, `width` (mm) from the sharp edge,
+    /// over the model's own `modelled` (mm), never twice as wide. Red until the operation is
+    /// opened, its Width changed and saved; it still posts.
+    ChamferWidthUnconfirmed { width: f64, modelled: f64 },
     /// Cutting near `at` was left out because the tool (flutes, shank or holder, each over its
     /// own heights) would reach the setup's fixture `fixture` (its `FixtureUse::use_id`, so one of several
     /// like fixtures is told from the others). `length` is the path left
     /// out at feed (mm), or 0 for a skipped hole or a floor piece. Decided 2026-12-06
     /// (integrator; plan "Fixture keep-out for 2.5D toolpaths").
     FixtureBlocked { fixture: String, length: f64 },
+    /// A hole is drilled although the tool goes `depth` (mm) into the setup's fixture (or other
+    /// part body) `fixture` on the way to its bottom: a parallel or a jaw under it, most often
+    /// (George, 2026-12-24: a drill through the part in a vise made no toolpath at all). `at` is
+    /// the hole's middle where the tool first touches it. Red.
+    DrillsIntoFixture { fixture: String, depth: f64 },
+    /// Cutting near `at` was left out because the tool would cut into `body`, another part body
+    /// of the setup than the ones the operation's picks are on (George's comparison part 3,
+    /// 2026-12-22: a contour round a plate ran through the corner bodies beside it). `length` is
+    /// the path left out at feed (mm), or 0 for a skipped hole or a floor piece. Red.
+    PartBlocked { body: String, length: f64 },
     /// The setup's fixture `fixture` (its `FixtureUse::use_id`) could not be checked (`reason`: its model is missing, has
     /// changed, or was not read), so this toolpath was made as if it were absent. Post holds a
     /// program with one until it is checked.
     FixtureUnchecked { fixture: String, reason: String },
+    /// A finishing toolpath goes through stock no operation before it has taken: the rapids it
+    /// would have made there (plunges, between passes, up out of a pass) were fed instead, `length` (mm)
+    /// of them in all, from `at`. The roughing is missing or runs after it, so the finishing tool
+    /// cuts the full stock (Verify Vera, 2026-12-10). Red: Post holds the program.
+    UnroughedStock { length: f64 },
+    /// A thread mill comes down in a hole nothing before it has opened: `stands` (mm) of
+    /// material may still stand where it comes down, which it feeds through and can't cut. `at`
+    /// is the hole, at the material's top.
+    HoleNotOpen { stands: f64 },
     /// One of the operation's heights given as a reference (`Passes.height_refs`) could not be
     /// worked out now (`height`: `top`, `bottom`, `clearance` or `retract`; `why`: one plain
     /// sentence, such as a picked face no longer on the part), so the toolpath was made from the
@@ -271,7 +348,16 @@ impl FindingKind {
             | Self::LockedHolderUnproved { .. }
             | Self::NotMade { .. }
             | Self::PickLeftOut { .. }
+            | Self::CoreLeft { .. }
+            | Self::LeftUncut { .. }
+            | Self::ChamferWidthUnconfirmed { .. }
             | Self::AngleProbeNotFirst { .. }
+            | Self::UnroughedStock { .. }
+            | Self::DrillsIntoFixture { .. }
+            | Self::HoleNotOpen { .. }
+            | Self::DeeperThanFlutes { .. }
+            | Self::PartNotKept { .. }
+            | Self::PartBlocked { .. }
             | Self::Other => true,
             Self::ManualPassThrough { .. }
             | Self::CornerEngagement { .. }
@@ -318,6 +404,31 @@ pub fn engrave_left_out_text(cut: &str, left_out: &[LeftOutChar]) -> String {
     }
     let them = if left_out.len() == 1 { "it" } else { "them" };
     format!("Engraving \"{quoted}\" (left out: {}; the engraving cycle can't cut {them}).", named.join(", "))
+}
+
+/// Why cutter compensation asked for was not placed on a loop, a pass or a whole operation: each
+/// is the text of a [`FindingKind::Note`] the strategy leaves where it cut as Computer instead.
+/// The post reads them ([`comp_left_off`]): a path with no compensation is the tool centre's own,
+/// right for the tool's own size, so it can be posted without G41/G42.
+pub mod comp_notes {
+    pub const NO_ROOM: &str = "No room for the cutter comp lead: this loop is cut without comp (no G41/G42), as Computer";
+    pub const ON_EDGE: &str = "A contour on the edge has no side for cutter comp: it is cut without comp (no G41/G42), as Computer";
+    pub const LIFTED: &str = "Cutter comp is off on passes that lift over tabs or round fixtures: they are cut as Computer";
+    pub const NOT_BUILT: &str = "Cutter comp at the control isn't built for this toolpath yet: it is cut as Computer (no G41/G42)";
+    pub const CHAMFER_CONTROL: &str = "Control comp isn't offered on a chamfer (the chamfer tool runs closer to the edge than its radius): it is cut as Computer (no G41/G42). Use Wear to adjust it at the machine";
+    pub const TIGHT_CORNER: &str = "This loop can't be offset by the tool radius for Control comp (a corner tighter than the tool): it is cut without comp (no G41/G42), as Computer";
+    pub const OPEN_CHAIN: &str =
+        "Cutter comp isn't built for edges cut from end to end (Open chain) yet: they are cut without comp (no G41/G42), as Computer";
+    pub const CONE: &str = "Cutter comp at the control can't size a cone: this one is cut without comp (no G41/G42), as Computer";
+    pub(super) const ALL: [&str; 8] = [NO_ROOM, ON_EDGE, LIFTED, NOT_BUILT, CHAMFER_CONTROL, TIGHT_CORNER, OPEN_CHAIN, CONE];
+}
+
+/// Whether the strategy says it left cutter compensation off somewhere in this toolpath
+/// ([`comp_notes`]). A toolpath with neither markers nor such a note says nothing: it may be old
+/// or imported, its moves perhaps on the part's edge.
+#[must_use]
+pub fn comp_left_off(findings: &[Finding]) -> bool {
+    findings.iter().any(|f| matches!(&f.kind, FindingKind::Note { text, .. } if comp_notes::ALL.contains(&text.as_str())))
 }
 
 /// A note's sentence with each `{}` replaced, in order, by its length written by `length` (which
@@ -451,7 +562,7 @@ impl Move {
             MoveKind::Rapid => return ShownMove::Rapid,
             MoveKind::Cycle { .. } | MoveKind::TextEngrave { .. } => return ShownMove::Drill,
             MoveKind::Probe { .. } | MoveKind::ProbeMove => return ShownMove::Probe,
-            MoveKind::Manual { .. } | MoveKind::Section { .. } => return ShownMove::None,
+            MoveKind::Manual { .. } | MoveKind::Section { .. } | MoveKind::Compensation { .. } => return ShownMove::None,
             MoveKind::Linear | MoveKind::Arc { .. } => {}
         }
         match self.role {
@@ -566,6 +677,96 @@ pub enum MoveKind {
         name: String,
         finishing: bool,
     },
+    /// A cutter compensation marker (cam-plan "Plan - Cutter compensation"), like `Section` a
+    /// mark between moves whose `to`, `axis` and `feed` mean nothing. `Some(side)`: the next move
+    /// is the straight `Linear` lead-in on which the control turns compensation on (Haas G41 for
+    /// `Left`, G42 for `Right`). `None`: the next move is the straight `Linear` lead-out on which
+    /// it turns it off (G40). Placed only when the operation's compensation is not `Computer`;
+    /// [`compensation_spans`] is the one check of how markers may sit.
+    Compensation {
+        side: Option<CompSide>,
+    },
+}
+
+impl MoveKind {
+    /// A mark between moves rather than a move (`Section`, `Compensation`): its `to`, `axis` and
+    /// `feed` mean nothing, and a reader that follows the tool skips it.
+    pub fn is_marker(&self) -> bool {
+        matches!(self, MoveKind::Section { .. } | MoveKind::Compensation { .. })
+    }
+}
+
+/// Which side of the motion the tool sits on while the control compensates, seen along the
+/// motion from above the tool. With the spindle turning clockwise (M03), `Left` is climb
+/// milling, on an outside contour and on an inside wall alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompSide {
+    Left,
+    Right,
+}
+
+/// One compensated stretch of a toolpath's moves, by index into `moves`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompSpan {
+    pub side: CompSide,
+    /// The lead-in move, right after the `Some(side)` marker.
+    pub lead_in: usize,
+    /// The lead-out move, right after the `None` marker.
+    pub lead_out: usize,
+}
+
+/// The compensated stretches of `moves`, or why the markers are not where they may be: every
+/// `Some` marker is followed by a `Linear` lead-in and later by a `None` marker and a `Linear`
+/// lead-out; between them only `Linear`, `Arc` and `Section` moves; no marker outside a pair.
+/// Every reader of a toolpath (post, simulation, setup sheet) calls this before trusting one, so
+/// a hand-edited toolpath cannot carry a stretch the post would not have accepted. Lengths and
+/// planes are the post's to check.
+pub fn compensation_spans(moves: &[Move]) -> Result<Vec<CompSpan>, String> {
+    let mut spans = Vec::new();
+    let mut open: Option<(CompSide, usize)> = None;
+    let mut i = 0;
+    while i < moves.len() {
+        let Some(m) = moves.get(i) else { break };
+        let n = i + 1;
+        match (&m.kind, open) {
+            (MoveKind::Compensation { side: Some(side) }, None) => {
+                if !matches!(moves.get(n).map(|m| &m.kind), Some(MoveKind::Linear)) {
+                    return Err(format!("move {n}: compensation must turn on on a straight lead-in (a linear move)"));
+                }
+                open = Some((*side, n));
+                i = n + 1;
+                continue;
+            }
+            (MoveKind::Compensation { side: Some(_) }, Some(_)) => {
+                return Err(format!("move {n}: compensation is turned on again before it was turned off"));
+            }
+            (MoveKind::Compensation { side: None }, Some((side, lead_in))) => {
+                if !matches!(moves.get(n).map(|m| &m.kind), Some(MoveKind::Linear)) {
+                    return Err(format!("move {n}: compensation must turn off on a straight lead-out (a linear move)"));
+                }
+                spans.push(CompSpan { side, lead_in, lead_out: n });
+                open = None;
+                i = n + 1;
+                continue;
+            }
+            (MoveKind::Compensation { side: None }, None) => {
+                return Err(format!("move {n}: compensation is turned off where it was not on"));
+            }
+            (MoveKind::Linear | MoveKind::Arc { .. } | MoveKind::Section { .. }, Some(_)) => {}
+            (MoveKind::Rapid, Some(_)) => return Err(format!("move {n}: a rapid move while compensation is on")),
+            (MoveKind::Cycle { .. }, Some(_)) => return Err(format!("move {n}: a drilling cycle while compensation is on")),
+            (MoveKind::TextEngrave { .. }, Some(_)) => return Err(format!("move {n}: engraving while compensation is on")),
+            (MoveKind::ProbeMove | MoveKind::Probe { .. }, Some(_)) => return Err(format!("move {n}: a probe move while compensation is on")),
+            (MoveKind::Manual { .. }, Some(_)) => return Err(format!("move {n}: a manual NC entry while compensation is on")),
+            (_, None) => {}
+        }
+        i = n;
+    }
+    if open.is_some() {
+        return Err("the toolpath ends with compensation still on".into());
+    }
+    Ok(spans)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

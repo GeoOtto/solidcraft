@@ -14,6 +14,7 @@ fn inch_doc() -> Document {
 
 fn vise() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "kurt6".into(),
         name: "6 in Kurt".into(),
         kind: FixtureKind::Vise,
@@ -24,7 +25,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
         jaw_sets: vec![],
         seat: Some(Seat {
             frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
@@ -43,7 +44,7 @@ fn vise() -> FixtureDef {
 #[test]
 fn parallels_and_an_opening_are_sent_in_millimetres() {
     let doc = inch_doc();
-    let mut u = fresh_use(&doc, &vise());
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     assert_eq!((u.config, u.turn), (1, 1), "a new fixture comes in its first saved setup");
     u.parallels = true;
     u.parallel_height = "1".into();
@@ -69,7 +70,7 @@ fn parallels_and_an_opening_are_sent_in_millimetres() {
 #[test]
 fn a_saved_setup_keeps_its_name_only_while_left_as_saved() {
     let doc = inch_doc();
-    let u = fresh_use(&doc, &vise());
+    let u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     assert_eq!(config_of(&doc, &u).unwrap().name, "Turned");
     let turned_back = UseFields { turn: 0, ..u.clone() };
     assert_eq!(config_of(&doc, &turned_back).unwrap().name, "");
@@ -82,7 +83,7 @@ fn an_edit_sends_the_workholding_only_when_it_changed() {
     let doc = inch_doc();
     let fresh = WorkholdingFields::default();
     assert_eq!(workholding_param(&doc, &fresh).unwrap(), None, "a new setup with no fixture sends none");
-    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise())], ..Default::default() };
+    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
     let sent = workholding_param(&doc, &f).unwrap().unwrap();
     let back: Vec<FixtureUse> = serde_json::from_value(sent.clone()).unwrap();
     assert_eq!((back.len(), back[0].def.id.as_str(), back[0].config.name.as_str()), (1, "kurt6", "Turned"));
@@ -194,12 +195,88 @@ fn a_folder_of_models_with_no_library_list_says_so() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_second_of_one_vise_stands_on_the_table_by_its_own_name_and_typed_place() {
+    let doc = inch_doc();
+    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
+    assert!(!f.uses[0].table && f.uses[0].place_beside.is_none(), "the first holds the stock");
+    let second = fresh_use(&doc, &vise(), &f);
+    assert_eq!((second.use_id(), second.table, second.place_beside.as_deref()), ("kurt6-2", true, Some("kurt6")));
+    f.uses.push(second);
+    // Until its place is worked out it is not sent, so the rest of the setup can be drawn.
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    assert_eq!(sent.len(), 1);
+    // Its place, as the engine would give it (inches typed after), a quarter turn.
+    let u = &mut f.uses[1];
+    u.place_beside = None;
+    u.table_base = Some(Frame { origin: [175.4, 0.0, -80.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] });
+    (u.table_x, u.table_y, u.table_z) = ("8".into(), "-1".into(), "-3".into());
+    u.table_turn = 1;
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    assert_eq!((sent[1].id.as_str(), sent[0].at), ("kurt6-2", None));
+    let at = sent[1].at.unwrap();
+    let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+    assert!(close(at.origin, [203.2, -25.4, -76.2]) && close(at.x_axis, [0.0, 1.0, 0.0]) && close(at.z_axis, [0.0, 0.0, 1.0]), "{at:?}");
+    // Read back for an edit: it stands on the table where it was put.
+    let again = edit_fields(&doc, &json!({"workholding": sent}));
+    assert!(again.uses[1].table && !again.uses[0].table);
+    assert_eq!(again.uses[1].use_id(), "kurt6-2");
+    let back: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &again).unwrap()).unwrap();
+    assert!(close(back[1].at.unwrap().origin, at.origin) && close(back[1].at.unwrap().x_axis, at.x_axis));
+    // A place that is no length is refused, by name.
+    f.uses[1].table_y = "here".into();
+    assert!(list_param(&doc, &f).unwrap_err().contains("6 in Kurt"));
+    // Back to holding the stock: sent without a place.
+    f.uses[1].table = false;
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    assert_eq!(sent[1].at, None);
+}
+
+#[test]
+fn a_new_setup_reads_the_fixture_library_with_the_fixture_part_folded() {
+    let root = solidcraft_engine::io::vfs::temp_dir().join(format!("sc-workholding-folded-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    library_with_a_vise(&root);
+    let mut h = Harness::new();
+    // Tall enough that the whole form shows: the heading below is clicked where it stands.
+    h.call("ui.resize", json!({"width": 1600, "height": 2400}));
+    h.app.home.open = false;
+    h.app.preferences.cam_fixture_library = root.to_string_lossy().into_owned();
+    h.app.run("solid.box", json!({"length": 40, "width": 30, "height": 20})).unwrap();
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    let choose = tr!("ui.cam.fix_library_choose").to_string();
+    assert!(h.widget(&choose).is_some(), "the Fixture part starts open");
+    // Fold it: egui keeps the fold for the next setup form.
+    let heading = crate::scenario::rect_of(&format!("dialog:section:{}", tr!("ui.cam.fix_heading"))).expect("the Fixture heading");
+    let c = heading.center();
+    h.step(&json!({"click": [c.x, c.y]})).unwrap();
+    h.frames(2);
+    assert!(h.widget(&choose).is_none(), "the Fixture part is folded");
+    // The next new setup, with Fixture still folded, still reads the library (its Add list and
+    // its folded summary come from it).
+    if let Some(w) = h.app.manufacture.as_mut() {
+        w.form = None;
+    }
+    h.app.start("cam.setup.create");
+    h.frames(2);
+    assert!(h.widget(&choose).is_none(), "still folded");
+    let f = match h.app.manufacture.as_ref().and_then(|w| w.form.clone()) {
+        Some(crate::manufacture_window::Form::Setup(f)) => *f,
+        other => panic!("a setup form: {other:?}"),
+    };
+    assert!(f.workholding.read, "the library is read with its part folded");
+    assert_eq!(f.workholding.library.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["kurt6"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Parallels ticked with no height take the shop's height (Preferences > Manufacture); a typed
 /// one stays through off and on, and with no shop height the row is left to type.
 #[test]
 fn ticking_parallels_fills_in_the_shops_height() {
     let doc = inch_doc();
-    let mut u = fresh_use(&doc, &vise());
+    let mut u = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     u.parallels = false;
     u.parallel_height.clear();
     tick_parallels(&mut u, "1.5");
@@ -209,9 +286,50 @@ fn ticking_parallels_fills_in_the_shops_height() {
     tick_parallels(&mut u, "1.5");
     tick_parallels(&mut u, "1.5");
     assert_eq!(u.parallel_height, "2");
-    let mut none = fresh_use(&doc, &vise());
+    let mut none = fresh_use(&doc, &vise(), &WorkholdingFields::default());
     none.parallels = false;
     none.parallel_height.clear();
     tick_parallels(&mut none, "");
     assert!(none.parallels && none.parallel_height.is_empty());
+}
+
+/// Three vises, one per work offset: each typed offset is sent and read back, a wrong one is
+/// refused by the fixture's name, and the setup's offset follows the vise holding the stock
+/// only when that vise (or its offset) changes.
+#[test]
+fn each_vise_carries_its_work_offset_and_the_setup_follows_the_one_holding_the_stock() {
+    let doc = inch_doc();
+    let mut f = WorkholdingFields { uses: vec![fresh_use(&doc, &vise(), &WorkholdingFields::default())], ..Default::default() };
+    for _ in 0..2 {
+        let mut next = fresh_use(&doc, &vise(), &f);
+        next.place_beside = None;
+        (next.table_x, next.table_y, next.table_z) = ("8".into(), "0".into(), "-3".into());
+        f.uses.push(next);
+    }
+    for (u, typed) in f.uses.iter_mut().zip(["G54", "g55", "56"]) {
+        u.offset = typed.into();
+    }
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    let g = |number| Some(WorkOffset::Standard { number });
+    assert_eq!(sent.iter().map(|u| u.offset).collect::<Vec<_>>(), [g(54), g(55), g(56)]);
+    let again = edit_fields(&doc, &json!({"workholding": sent}));
+    assert_eq!(again.uses.iter().map(|u| u.offset.as_str()).collect::<Vec<_>>(), ["G54", "G55", "G56"]);
+    // Opening an edit takes the holder as it is: the setup's typed offset stays.
+    let mut again = again;
+    assert_eq!(followed_offset(&mut again), None);
+    // A new setup's first vise with an offset: the setup follows it once.
+    assert_eq!(followed_offset(&mut f).as_deref(), Some("G54"));
+    assert_eq!(followed_offset(&mut f), None);
+    // The stock moved to the second vise: the setup runs in G55.
+    f.uses[0].table = true;
+    (f.uses[0].table_x, f.uses[0].table_y, f.uses[0].table_z) = ("-8".into(), "0".into(), "-3".into());
+    f.uses[1].table = false;
+    assert_eq!(followed_offset(&mut f).as_deref(), Some("G55"));
+    // Blank: none sent, and the setup's offset is left as typed.
+    f.uses[1].offset = " ".into();
+    assert_eq!(followed_offset(&mut f), None);
+    let sent: Vec<FixtureUse> = serde_json::from_value(list_param(&doc, &f).unwrap()).unwrap();
+    assert_eq!(sent[1].offset, None);
+    f.uses[2].offset = "G60".into();
+    assert!(list_param(&doc, &f).unwrap_err().contains("6 in Kurt"));
 }

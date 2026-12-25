@@ -39,6 +39,11 @@ pub(crate) struct State {
     pub(crate) running: Option<Running>,
     /// The check that runs in the background.
     pub(crate) check: Check,
+    /// Simulate pressed while its setup's toolpaths were being generated: the setup and the
+    /// operation to start at, played once they are made.
+    pub(crate) simulate_after: Option<(String, Option<String>)>,
+    /// What the next post is for, and the short part name being typed.
+    pub(crate) post_as: crate::manufacture_post_as::State,
 }
 
 /// A design as a check saw it: the session and its revision.
@@ -64,6 +69,9 @@ pub(crate) struct Check {
     pub(crate) off: bool,
     /// The check running now.
     pub(crate) running: Option<Started>,
+    /// A person asked for that one (Simulate, Check now): it goes on with the switch off, and
+    /// beside a toolpath being made.
+    pub(crate) asked: bool,
     /// The last check that ended.
     pub(crate) done: Option<Checked>,
     /// The design and its toolpaths last seen (revision, a fingerprint of the toolpaths), and the
@@ -76,7 +84,13 @@ pub(crate) struct Check {
     /// Preferences' "Check every operation for gouges", as of this frame: a check made with the
     /// other setting is not this one (Bench Ben on #481).
     pub(crate) every: bool,
+    /// The next check waits for memory, and when (frame time) that was last looked at: on a
+    /// computer low on it the check would take what the window and the toolpaths need.
+    pub(crate) waits: Option<f64>,
 }
+
+/// How often, s, a check waiting for memory looks again.
+const MEMORY_LOOK_S: f64 = 1.0;
 
 /// A background check that is running, and what it was started on.
 pub(crate) struct Started {
@@ -299,7 +313,13 @@ pub(crate) fn simulated(setup: &str, v: &Value) -> Outcome {
         words = format!("{words} {w}.");
     }
     // The red lines say what was not checked; the notes keep only what they don't.
-    let notes = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    let mut notes: Vec<String> = unchecked.into_iter().filter(|u| !alerts.contains(u)).collect();
+    // The time is never shown as the whole time.
+    let leaves_out = strings(v, "cycle_time_leaves_out");
+    if !leaves_out.is_empty() {
+        // First, so it is never among the notes folded away.
+        notes.insert(0, tr!("manufacture.output.time_leaves_out", list = &leaves_out.join(", ")));
+    }
     Outcome { setup: setup.into(), text: words, tone, hits: hits_of(v.get("issues")), held: false, alerts, notes }
 }
 
@@ -416,6 +436,9 @@ fn launch(app: &mut SolveApp, setup: &str, command: &str, params: Value) {
         Ok(Some(r)) => app.manufacture_actions.running = Some(r),
         Ok(None) => {
             let answer = app.run(command, params);
+            if command == "cam.post" {
+                crate::manufacture_post_as::answered(&mut app.manufacture_actions.post_as, setup, &answer);
+            }
             app.manufacture_actions.last = Some(outcome_of(setup, command, answer));
         }
         Err(e) => app.manufacture_actions.last = Some(failed(setup, e)),
@@ -432,6 +455,9 @@ pub(crate) fn tick(state: &mut State) {
         Err(mpsc::TryRecvError::Disconnected) => Err(tr!("manufacture.output.lost").to_string()),
     };
     if let Some(r) = state.running.take() {
+        if r.command == "cam.post" {
+            crate::manufacture_post_as::answered(&mut state.post_as, &r.setup, &answer);
+        }
         state.last = Some(outcome_of(&r.setup, &r.command, answer));
     }
 }
@@ -585,13 +611,15 @@ fn checked(app: &mut SolveApp, ctx: &egui::Context, setup: &str, at: Revision, s
 }
 
 /// Starts the check of `setup` on the design as it is now (Simulate, Check now, or the quiet
-/// moment after an edit). In the browser it runs at once.
+/// moment after an edit). In the browser it runs at once. A person asked for it, unless the
+/// caller then says not ([`Check::asked`]).
 pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
     let at = revision(app);
     let (toolpaths, _) = toolpaths_of(app, setup);
     let every = app.preferences.cam_check_every_operation;
-    let params = json!({ "setup": setup, "check_every_operation": every });
+    let params = output_params(app, setup);
     app.manufacture_actions.check.running = None;
+    app.manufacture_actions.check.asked = true;
     match spawn(app, setup, "cam.simulate", &params) {
         Ok(Some(run)) => app.manufacture_actions.check.running = Some(Started { run, revision: at, toolpaths, every }),
         Ok(None) => {
@@ -606,6 +634,13 @@ pub(crate) fn check_now(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
 /// is no longer the one shown, takes back the marks of an operation whose toolpath changed, and
 /// starts a check after a quiet moment.
 pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<&str>, has_operations: bool) {
+    // A Simulate that waited for Generate plays once its toolpaths are made.
+    if let Some((id, op)) = app.manufacture_actions.simulate_after.clone()
+        && !crate::manufacture_generate::making_setup(app, &id)
+    {
+        simulate_from(app, ctx, &id, op.as_deref());
+    }
+    let making = crate::manufacture_generate::making_any(app);
     let at = revision(app);
     let time = ctx.input(|i| i.time);
     let (now, all_made) = match setup {
@@ -627,8 +662,12 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
         match r.done.try_recv() {
             Ok(answer) => finished = Some(answer),
             Err(mpsc::TryRecvError::Disconnected) => finished = Some(Err(tr!("manufacture.output.lost").to_string())),
-            // Dropping it stops its worker.
-            Err(mpsc::TryRecvError::Empty) if started.revision != at || Some(r.setup.as_str()) != setup || c.off || started.every != c.every => {
+            // Dropping it stops its worker. A toolpath being made has the computer to itself: on a
+            // small PC the check of the one before it made it take three times as long (ShopPC-01,
+            // 2026-12-23). The check starts again once it is made.
+            Err(mpsc::TryRecvError::Empty)
+                if started.revision != at || Some(r.setup.as_str()) != setup || started.every != c.every || (!c.asked && (c.off || making)) =>
+            {
                 c.running = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -655,11 +694,23 @@ pub(crate) fn check_tick(app: &mut SolveApp, ctx: &egui::Context, setup: Option<
     if let Some((id, marks)) = remark {
         crate::manufacture_playback_view::set_marks(app, ctx, &id, marks);
     }
+    let c = &mut app.manufacture_actions.check;
+    let due = setup.is_some() && !making && should_start(c, setup, has_operations, at, time);
+    if !due {
+        c.waits = None;
+    } else if c.waits.is_none_or(|t| time - t >= MEMORY_LOOK_S) {
+        c.waits = solidcraft_engine::cmd::manufacture_memory::low().then_some(time);
+    }
+    if c.waits.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(MEMORY_LOOK_S));
+        return;
+    }
     let c = &app.manufacture_actions.check;
     if let Some(id) = setup
-        && should_start(c, setup, has_operations, at, time)
+        && due
     {
         check_now(app, ctx, id);
+        app.manufacture_actions.check.asked = false;
     } else if !c.off && c.all_made && c.running.is_none() && has_operations {
         // Asked again once the quiet moment is over, so the check starts without a mouse move.
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(CHECK_AFTER));
@@ -713,12 +764,24 @@ pub(crate) fn post(app: &mut SolveApp, setup: &str, setup_name: &str) {
     });
 }
 
+/// What Simulate and Post are both told: the setup, and what Preferences says of the check and of
+/// dimensions in both units (the switch the model's own dimensions use).
+fn output_params(app: &SolveApp, setup: &str) -> Value {
+    json!({
+        "setup": setup,
+        "check_every_operation": app.preferences.cam_check_every_operation,
+        "dual_units": app.preferences.dimension_dual_units
+    })
+}
+
 /// Runs `cam.post`: it always writes the program (unless stopped) and lists what the checks
 /// found in red.
 fn post_to(app: &mut SolveApp, setup: &str, path: Option<String>) {
-    let mut params = json!({ "setup": setup, "check_every_operation": app.preferences.cam_check_every_operation });
+    let mut params = output_params(app, setup);
     if let Some(path) = &path {
         params["path"] = json!(path);
+    } else {
+        crate::manufacture_post_as::add_to(app, setup, &mut params);
     }
     launch(app, setup, "cam.post", params);
 }
@@ -758,9 +821,10 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
     tick(&mut app.manufacture_actions);
     check_tick(app, ui.ctx(), setup, has_operations);
     let busy = app.manufacture_actions.running.is_some();
+    let making = setup.is_some_and(|id| crate::manufacture_generate::making_setup(app, id));
     let pick_first = setup.is_none().then(|| tr!("manufacture.output.pick_setup"));
     ui.horizontal(|ui| {
-        let mut simulate_button = ui_kit::button(ui, tr!("manufacture.output.simulate"), ui_kit::Button::Enabled(has_operations))
+        let mut simulate_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.simulate"), "cam_simulate", has_operations, false)
             .on_hover_text(tr!("manufacture.output.simulate_hover").to_string());
         crate::scenario::publish_target("cam:simulate", simulate_button.rect);
         if let Some(why) = &pick_first {
@@ -771,9 +835,12 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         {
             simulate(app, ui.ctx(), id);
         }
-        let mut post_button = ui_kit::button(ui, tr!("manufacture.output.post"), ui_kit::Button::Enabled(has_operations && !busy));
+        let mut post_button = ui_kit::icon_label_button(ui, tr!("manufacture.output.post"), "cam_post", has_operations && !busy && !making, false);
         if let Some(why) = &pick_first {
             post_button = post_button.on_disabled_hover_text(why.to_string());
+        } else if making {
+            // Posting now would make the toolpaths a second time on the window's thread.
+            post_button = post_button.on_disabled_hover_text(tr!("ui.cam.post_waits_generate").to_string());
         }
         if let Some(id) = setup
             && post_button.clicked()
@@ -813,6 +880,11 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui, setup: Option<&str>) {
         ui_kit::status_line(ui, tr!("manufacture.output.nothing_to_cut"), ui_kit::StatusTone::Dim);
         return;
     }
+    if app.manufacture_actions.simulate_after.as_ref().is_some_and(|(id, _)| id == setup) {
+        ui_kit::status_line(ui, tr!("ui.cam.simulate_waits_generate"), ui_kit::StatusTone::Dim);
+    }
+    let files_into_job = has_sheet_folder(app);
+    crate::manufacture_post_as::show(app, ui, setup, files_into_job);
     if let Some(job) = app.session.cam_job.title() {
         ui_kit::status_line(ui, &tr!("manufacture.output.files_for", job = &job), ui_kit::StatusTone::Dim);
     }
@@ -831,6 +903,13 @@ pub(crate) fn simulate(app: &mut SolveApp, ctx: &egui::Context, setup: &str) {
 /// [`simulate`], the playback starting at `operation` (Simulate on an operation's right-click
 /// menu); the check covers the whole setup, as the operations before it shape its stock.
 pub(crate) fn simulate_from(app: &mut SolveApp, ctx: &egui::Context, setup: &str, operation: Option<&str>) {
+    // While Generate makes its toolpaths, it waits: reading the setup now would make the same
+    // toolpaths a second time (Ben, #460).
+    if crate::manufacture_generate::making_setup(app, setup) {
+        app.manufacture_actions.simulate_after = Some((setup.to_string(), operation.map(str::to_string)));
+        return;
+    }
+    app.manufacture_actions.simulate_after = None;
     crate::manufacture_playback_view::open_at(app, ctx, setup, operation);
     let at = revision(app);
     let c = &app.manufacture_actions.check;
@@ -874,12 +953,15 @@ fn check_lines(app: &mut SolveApp, ui: &mut egui::Ui, setup: &str) {
         outcome_lines(app, ui, &done.outcome);
         return;
     }
-    let (off, all_made) = (c.off, c.all_made);
+    let (off, all_made, waits) = (c.off, c.all_made, c.waits.is_some());
     let mut now = false;
     ui.horizontal(|ui| {
         if off {
             now = ui_kit::button(ui, tr!("manufacture.output.check_now"), ui_kit::Button::Small).clicked();
             ui_kit::status_line(ui, tr!("manufacture.output.check_off"), ui_kit::StatusTone::Dim);
+        } else if waits {
+            now = ui_kit::button(ui, tr!("manufacture.output.check_now"), ui_kit::Button::Small).clicked();
+            ui_kit::status_line(ui, tr!("ui.cam.check_low_memory"), ui_kit::StatusTone::Dim);
         } else if !all_made {
             ui_kit::status_line(ui, tr!("manufacture.output.check_waiting"), ui_kit::StatusTone::Dim);
         } else {

@@ -12,6 +12,11 @@
 //! every cell agrees except three misprints in that copy (E7 over 315 mm, K6 over 6 to 10 mm, f6
 //! over 120 to 180 mm) and js/JS of odd tolerances, which it gives as ±IT/2 exactly, as here.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the standard's formulas against whole-micrometre rows: a last bit of the platform's libm changes nothing"
+)]
+
 use solidcraft_iso_fits::{Class, FitKind, FitsError, Grade, deviations, fit, mm_from_inch, parse_fit, standard_tolerance};
 
 fn dev(class: &str, mm: f64) -> (f64, f64) {

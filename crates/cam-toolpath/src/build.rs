@@ -23,6 +23,13 @@ pub(crate) struct Path {
     role: MoveRole,
 }
 
+/// The feed of a helix falling at `angle` that cuts all the way round: the cutting feed, held so
+/// that the tool never goes straight down faster than the plunge feed, and never under the ramp's.
+pub(crate) fn helix_feed(feeds: &Feeds, angle: f64) -> f64 {
+    let down = feeds.plunge / angle.det_sin().max(f64::MIN_POSITIVE);
+    feeds.cutting.min(down).max(feeds.ramp)
+}
+
 impl Path {
     pub fn new(feeds: Feeds) -> Path {
         Path { moves: Vec::new(), pos: None, feeds, pending: None, role: MoveRole::Auto }
@@ -57,6 +64,13 @@ impl Path {
         self.moves.push(Move { role: MoveRole::Auto, kind: MoveKind::Section { name: name.to_owned(), finishing }, to, axis: AXIS, feed: 0.0 });
     }
 
+    /// A cutter compensation marker at the current point (`None` turns it off); the next move
+    /// must be the straight lead-in or lead-out.
+    pub fn compensation(&mut self, side: Option<solidcraft_cam_model::CompSide>) {
+        let to = self.pos.unwrap_or([0.0; 3]);
+        self.moves.push(Move { role: MoveRole::Auto, kind: MoveKind::Compensation { side }, to, axis: AXIS, feed: 0.0 });
+    }
+
     pub fn rapid(&mut self, to: Vec3) {
         if self.pos.is_some_and(|p| same(p, to)) {
             return;
@@ -66,6 +80,12 @@ impl Path {
         if let Some((name, finishing)) = self.pending.take() {
             self.section(&name, finishing);
         }
+    }
+
+    /// Forgets every move after the first `mark`.
+    pub fn back_to(&mut self, mark: usize) {
+        self.moves.truncate(mark);
+        self.pos = self.moves.last().map(|m| m.to);
     }
 
     pub fn line(&mut self, to: Vec3, feed: f64) {
@@ -109,6 +129,16 @@ impl Path {
                 self.line_as([e.x, e.y, z1], feed, role);
             }
         }
+    }
+
+    /// The quarter turn, standing upright along X, down onto a pass that starts at `at` or
+    /// (`down` false) up off one that ends there. `out` is which way is away from the pass along
+    /// X (1 or -1): the arc's other end is `radius` that way and `radius` up.
+    pub fn upright_arc(&mut self, at: Vec3, out: f64, radius: f64, down: bool, feed: f64) {
+        let (to, role) = if down { (at, MoveRole::LeadIn) } else { ([at[0] + out * radius, at[1], at[2] + radius], MoveRole::LeadOut) };
+        let kind = MoveKind::Arc { center: [at[0], at[1], at[2] + radius], normal: [0.0, 1.0, 0.0], ccw: (out > 0.0) == down };
+        self.moves.push(Move { role, kind, to, axis: AXIS, feed });
+        self.pos = Some(to);
     }
 
     /// Cuts `segs` at `z`.
@@ -170,6 +200,18 @@ impl Path {
                 self.rapid([p.x, p.y, retract]);
             }
         }
+        self.down_from(p, retract, z);
+    }
+
+    /// Straight down over `p` from `from` to `z`: at rapid to the feed plane when it lies between
+    /// them, then at the plunge feed.
+    pub fn down_from(&mut self, p: Vec2, from: f64, z: f64) {
+        if let Some(fp) = self.feeds.feed_plane
+            && fp < from
+            && fp > z
+        {
+            self.rapid([p.x, p.y, fp]);
+        }
         let f = self.feeds.plunge;
         self.line([p.x, p.y, z], f);
     }
@@ -178,6 +220,19 @@ impl Path {
     /// `z_to` at `angle`, going round as often as needed, and returns the segment list the cut
     /// at `z_to` must follow to finish the loop from where the ramp ended.
     pub fn ramp_on_loop(&mut self, segs: &[Seg2], z_from: f64, z_to: f64, angle: f64) -> Vec<Seg2> {
+        self.ramp_on_loop_at(segs, z_from, z_to, angle, self.feeds.ramp)
+    }
+
+    /// [`Path::ramp_on_loop`] for a pass along a wall: one that goes at least once all round on the
+    /// way down is the cut itself, not a way in, and runs at [`helix_feed`] (SurfCAM row 39,
+    /// 2026-12-23: a 3,861 in helix ran at the plunge feed, 128 min in place of 43).
+    pub fn helix_on_loop(&mut self, segs: &[Seg2], z_from: f64, z_to: f64, angle: f64) -> Vec<Seg2> {
+        let round = (z_from - z_to) / angle.det_tan() >= crate::geom2::length(segs) - TOL;
+        let feed = if round { helix_feed(&self.feeds, angle) } else { self.feeds.ramp };
+        self.ramp_on_loop_at(segs, z_from, z_to, angle, feed)
+    }
+
+    fn ramp_on_loop_at(&mut self, segs: &[Seg2], z_from: f64, z_to: f64, angle: f64, f: f64) -> Vec<Seg2> {
         let total = crate::geom2::length(segs);
         let drop = z_from - z_to;
         if total <= TOL || drop <= TOL {
@@ -185,7 +240,6 @@ impl Path {
         }
         let run = drop / angle.det_tan();
         let mut done = 0.0;
-        let f = self.feeds.ramp;
         let mut guard = 0usize;
         loop {
             for (i, s) in segs.iter().enumerate() {

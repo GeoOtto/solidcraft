@@ -8,14 +8,18 @@
 //! Millmold's default, becomes a gap line (a red finding on the toolpath). An operation nothing
 //! it was picked on matches stays a locked toolpath only, with the reason in the report.
 
+use cad_geom::det::DetMath;
 use solidcraft_cam_import::{PickCurve, PickHole, Rebuild, RebuildKind};
 use solidcraft_doc::ModelState;
-use solidcraft_doc::manufacture::model::{DrillCycle, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind};
+use solidcraft_doc::manufacture::model::{
+    DEFAULT_CHAMFER_CUSP, DrillCycle, EdgeProfile, Leads, Move, MoveKind, Operation, OperationKind, Passes, Setup, Side, Strategy, Tool, ToolKind,
+};
 use solidcraft_kernel::{FaceSurface, Solidcore};
 use solidcraft_kernel_api::regions::{RegionPlace, Regions};
 use solidcraft_kernel_api::{Region2, Seg2, Vec2, Vec3};
 
 use super::manufacture_toolpath::{self, format_geometry_ref};
+use super::manufacture_true_shape as true_shape;
 
 /// How far exported geometry may be from the design's and still be the same, mm (0.0005 in).
 pub(super) const MATCH_TOL: f64 = 0.0127;
@@ -24,6 +28,8 @@ const CURVE_SAMPLES: usize = 9;
 /// Clearance and retract above the top when the job gave none, mm (as a new operation's form).
 const CLEARANCE_ABOVE: f64 = 10.0;
 const RETRACT_ABOVE: f64 = 5.0;
+/// A chamfer's tip offset when the job gave none, mm (as a new chamfer's form).
+const TIP_OFFSET: f64 = 0.5;
 /// How far a drill's diameter may be from its hole's before it is named, mm (0.001 in).
 const DRILL_FIT: f64 = 0.0254;
 /// How far the original's tool centre may be from a tool radius (plus wall stock) off the picked
@@ -73,7 +79,7 @@ fn square_to(a: P) -> P {
 /// they meet.
 fn sweep(from: P, to: P, center: P, normal: P) -> f64 {
     let (a, b) = (sub(from, center), sub(to, center));
-    let s = dot(cross(a, b), normal).atan2(dot(a, b));
+    let s = dot(cross(a, b), normal).det_atan2(dot(a, b));
     if s.abs() < 1e-12 && len(sub(from, to)) <= MATCH_TOL {
         std::f64::consts::TAU
     } else if s <= 0.0 {
@@ -95,7 +101,7 @@ fn samples(c: &PickCurve) -> Vec<P> {
             (0..=n)
                 .map(|i| {
                     let t = total * i as f64 / n as f64;
-                    add(center, add(mul(a, t.cos()), mul(b, t.sin())))
+                    add(center, add(mul(a, t.det_cos()), mul(b, t.det_sin())))
                 })
                 .collect()
         }
@@ -120,9 +126,32 @@ fn distance(p: P, c: &PickCurve) -> f64 {
                 return (r * r + h * h).sqrt().min(ends);
             }
             let at = sweep(from, add(center, flat), center, normal);
-            if at <= sweep(from, to, center, normal) + 1e-12 { ((len(flat) - r).powi(2) + h * h).sqrt().min(ends) } else { ends }
+            if at <= sweep(from, to, center, normal) + 1e-12 { ((len(flat) - r).det_powi(2) + h * h).sqrt().min(ends) } else { ends }
         }
     }
+}
+
+/// How many ends of the picked curves meet no other end (within [`MATCH_TOL`]): an open chain
+/// has two, a closed loop none. A curve that closes on itself (a full circle) meets itself. A
+/// curve listed twice, either way round, counts once, so it never closes a chain by itself.
+pub(super) fn open_ends(picks: &[PickCurve]) -> usize {
+    let mut once: Vec<(&PickCurve, Vec<P>)> = Vec::new();
+    for c in picks {
+        let at = samples(c);
+        let near = |(a, b): (&P, &P)| len(sub(*a, *b)) <= MATCH_TOL;
+        let same = |o: &[P]| o.len() == at.len() && (o.iter().zip(&at).all(near) || o.iter().rev().zip(&at).all(near));
+        if !once.iter().any(|(_, o)| same(o)) {
+            once.push((c, at));
+        }
+    }
+    let ends: Vec<P> = once
+        .iter()
+        .flat_map(|(c, _)| match **c {
+            PickCurve::Line { from, to } | PickCurve::Arc { from, to, .. } => [from, to],
+        })
+        .collect();
+    // An end is open when an odd number of ends (itself among them) sit on it.
+    ends.iter().filter(|e| ends.iter().filter(|o| len(sub(**e, **o)) <= MATCH_TOL).count() % 2 == 1).count()
 }
 
 /// The design edges lying on the picked curves, and how many curves are not all on them.
@@ -138,9 +167,8 @@ fn match_edges(st: &ModelState, bodies: &[String], picks: &[PickCurve]) -> (Vec<
             let Some(curve) = b.body.edge_curve(e) else { continue };
             let [t0, t1] = curve.interval();
             let n = CURVE_SAMPLES - 1;
-            let lies = (0..=n).all(|i| {
-                curve.point(t0 + (t1 - t0) * i as f64 / n as f64).is_some_and(|q| picks.iter().any(|c| distance(of(q), c) <= MATCH_TOL))
-            });
+            let lies = (0..=n)
+                .all(|i| curve.point(t0 + (t1 - t0) * i as f64 / n as f64).is_some_and(|q| picks.iter().any(|c| distance(of(q), c) <= MATCH_TOL)));
             if lies {
                 on.push(e);
                 if let Some(n) = names.get(e) {
@@ -180,11 +208,11 @@ fn seg_near(seg: &Seg2, p: [f64; 2]) -> Option<(f64, f64)> {
             let l2 = dx * dx + dy * dy;
             let t = if l2 > 0.0 { (((p[0] - a.x) * dx + (p[1] - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
             let (qx, qy) = (a.x + dx * t, a.y + dy * t);
-            Some((((p[0] - qx).powi(2) + (p[1] - qy).powi(2)).sqrt(), t * l2.sqrt()))
+            Some((((p[0] - qx).det_powi(2) + (p[1] - qy).det_powi(2)).sqrt(), t * l2.sqrt()))
         }
         Seg2::Arc { center, radius, start, sweep } => {
             let (vx, vy) = (p[0] - center.x, p[1] - center.y);
-            let ang = vy.atan2(vx);
+            let ang = vy.det_atan2(vx);
             // How far round from the start, in the arc's own direction.
             let turn = |a: f64| {
                 let d = (a - start) * sweep.signum();
@@ -194,7 +222,7 @@ fn seg_near(seg: &Seg2, p: [f64; 2]) -> Option<(f64, f64)> {
             let r = (vx * vx + vy * vy).sqrt();
             let end = |t: f64| {
                 let a = start + t * sweep;
-                ((p[0] - center.x - radius * a.cos()).powi(2) + (p[1] - center.y - radius * a.sin()).powi(2)).sqrt()
+                ((p[0] - center.x - radius * a.det_cos()).det_powi(2) + (p[1] - center.y - radius * a.det_sin()).det_powi(2)).sqrt()
             };
             if along <= sweep.abs() {
                 Some(((r - radius).abs(), along * radius))
@@ -209,7 +237,7 @@ fn seg_near(seg: &Seg2, p: [f64; 2]) -> Option<(f64, f64)> {
 
 fn seg_length(seg: &Seg2) -> Option<f64> {
     match *seg {
-        Seg2::Line { a, b } => Some(((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()),
+        Seg2::Line { a, b } => Some(((b.x - a.x).det_powi(2) + (b.y - a.y).det_powi(2)).sqrt()),
         Seg2::Arc { radius, sweep, .. } => Some(radius * sweep.abs()),
         _ => None,
     }
@@ -246,7 +274,7 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
                     }));
                 }
                 MoveKind::Arc { center, normal, ccw } if normal[2].abs() > 1.0 - 1e-9 => {
-                    let (a0, a1) = ((from[1] - center[1]).atan2(from[0] - center[0]), (to[1] - center[1]).atan2(to[0] - center[0]));
+                    let (a0, a1) = ((from[1] - center[1]).det_atan2(from[0] - center[0]), (to[1] - center[1]).det_atan2(to[0] - center[0]));
                     let turn = if (normal[2] > 0.0) == ccw { 1.0 } else { -1.0 };
                     let mut sweep = ((a1 - a0) * turn).rem_euclid(std::f64::consts::TAU);
                     if sweep < 1e-12 {
@@ -256,7 +284,7 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
                     let n = ((r * sweep / step).ceil() as usize).clamp(1, 10_000);
                     out.extend((1..=n).map(|i| {
                         let a = a0 + turn * sweep * i as f64 / n as f64;
-                        [center[0] + r * a.cos(), center[1] + r * a.sin()]
+                        [center[0] + r * a.det_cos(), center[1] + r * a.det_sin()]
                     }));
                 }
                 MoveKind::Arc { .. } => out.push([to[0], to[1]]),
@@ -278,9 +306,22 @@ fn cutting_points(moves: &[Move], step: f64) -> Vec<[f64; 2]> {
 /// that loop in the plane square to the tool axis; it is then inside or outside that loop. Each
 /// loop needs at least [`SIDE_MIN_POINTS`] such points, spread over at least half its length, all
 /// on one side, and every loop the same side. Otherwise `Err` says why.
-fn side_from_moves(st: &ModelState, setup: &Setup, original: &Operation, edges: &[String], moves: &[Move], offset: f64) -> Result<Side, &'static str> {
+fn side_from_moves(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    edges: &[String],
+    moves: &[Move],
+    offset: f64,
+) -> Result<Side, &'static str> {
     let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original).map_err(|_| "its work plane can't be read")?;
-    let (regions, _, _) = manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges).map_err(|_| "its picked edges don't close into level loops")?;
+    let found =
+        manufacture_toolpath::edge_loops(st, &setup.part_bodies, &frame, edges, true).map_err(|_| "its picked edges don't close into level loops")?;
+    // An edge whose loop doesn't close is a finding to a contour; here every loop must close.
+    if !found.findings.is_empty() {
+        return Err("its picked edges don't close into level loops");
+    }
+    let regions: Vec<_> = found.loops.into_iter().map(|(r, _, _)| r).collect();
     let mut loops = Vec::new();
     for region in regions {
         let length = region.outer.segs.iter().map(seg_length).sum::<Option<f64>>().ok_or("its loops hold curves this check can't measure yet")?;
@@ -355,34 +396,97 @@ fn match_faces(st: &ModelState, bodies: &[String], picks: &[Vec<P>]) -> (Vec<Str
     (refs, unmatched)
 }
 
-/// The cylinder wall of each picked hole: coaxial with it, and holding a point on its wall halfway
-/// down the drilled depth (so a counterbore's wider wall above is passed over). With its radius.
-fn match_hole(st: &ModelState, bodies: &[String], h: &PickHole) -> Option<(String, f64)> {
+/// Where down the drilled depth a hole's wall is looked for: halfway first, so a counterbore's
+/// wider wall above is passed over, then nearer the top (a drill that runs on far past the part)
+/// and nearer the bottom (a spot drill under a countersink).
+const WALL_AT: [f64; 7] = [0.5, 0.375, 0.25, 0.125, 0.625, 0.75, 0.875];
+
+/// The cylinder wall of a picked hole: coaxial with it, and holding a point on its wall at one of
+/// [`WALL_AT`]. Away from halfway only a wall as wide as the job's hole or the drill (`across`,
+/// mm) is taken, never whatever wall is there. With its radius.
+fn match_hole(st: &ModelState, bodies: &[String], h: &PickHole, across: f64) -> Option<(String, f64)> {
     let side = square_to(h.axis);
     let other = cross(h.axis, side);
+    let mut walls = Vec::new();
     for name in bodies {
         let Some(b) = st.body(name) else { continue };
-        let names = solidcraft_doc::naming::face_names(b);
         for f in 0..b.body.face_count() {
-            let Some(FaceSurface::Cylinder { origin, axis, radius }) = solidcraft_kernel::face_surface(&b.body, f) else { continue };
+            let Some(FaceSurface::Cylinder { origin, axis, radius }) = true_shape::face_surface(&b.body, f) else { continue };
             let axis = of(axis.vec());
             if dot(axis, h.axis).abs() < 1.0 - 1e-9 {
                 continue;
             }
             let off = sub(h.at, of(origin));
-            if len(sub(off, mul(axis, dot(off, axis)))) > MATCH_TOL {
-                continue;
+            if len(sub(off, mul(axis, dot(off, axis)))) <= MATCH_TOL {
+                walls.push((name, b, f, radius));
             }
-            let mid = sub(h.at, mul(h.axis, h.depth / 2.0));
-            let on_wall = [side, mul(side, -1.0), other, mul(other, -1.0)].into_iter().any(|u| {
-                b.body.faces_within(vec3(add(mid, mul(u, radius))), MATCH_TOL).is_ok_and(|on| on.iter().any(|(g, _)| *g == f))
-            });
-            if on_wall {
-                return names.get(f).map(|n| (format_geometry_ref(name, n), radius));
+        }
+    }
+    let fits = |radius: f64| [h.diameter.unwrap_or(across), across].iter().any(|d| (d - 2.0 * radius).abs() <= DRILL_FIT);
+    for (k, share) in WALL_AT.into_iter().enumerate() {
+        let at = sub(h.at, mul(h.axis, h.depth * share));
+        for (name, b, f, radius) in &walls {
+            let on_wall = || {
+                [side, mul(side, -1.0), other, mul(other, -1.0)]
+                    .into_iter()
+                    .any(|u| b.body.faces_within(vec3(add(at, mul(u, *radius))), MATCH_TOL).is_ok_and(|on| on.iter().any(|(g, _)| g == f)))
+            };
+            if (k == 0 || fits(*radius)) && on_wall() {
+                return solidcraft_doc::naming::face_names(b).get(*f).map(|n| (format_geometry_ref(name, n), *radius));
             }
         }
     }
     None
+}
+
+/// How far past the floor of each hole the original drilled (mm, below 0 when it stopped short),
+/// from `drilled`: each matched hole's name with the job's own hole. The rebuilt operation drills
+/// every hole to its floor and one amount past it, so the holes must agree, or it would drill
+/// some of them to a depth nobody asked for. `Err` says why it stays a locked toolpath.
+fn past_the_floor(
+    st: &ModelState,
+    setup: &Setup,
+    original: &Operation,
+    drilled: &[(String, &PickHole)],
+    gaps: &mut Vec<String>,
+) -> Result<f64, String> {
+    let frame = manufacture_toolpath::Frame::of_operation(&setup.wcs, original)?;
+    let (mut least, mut most, mut above) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+    for (name, h) in drilled {
+        let (hole, ..) = manufacture_toolpath::drill_hole(st, &setup.part_bodies, &frame, name, false)?;
+        let start = frame.height(vec3(h.at));
+        let past = (hole.top - hole.depth) - (start - h.depth);
+        (least, most) = (least.min(past), most.max(past));
+        above = above.max(start - hole.top);
+    }
+    if most - least > MATCH_TOL {
+        return Err(format!(
+            "its holes are drilled to different depths past their floors ({} to {}), and Millmold drills them all alike",
+            mm(least),
+            mm(most)
+        ));
+    }
+    if least < -MATCH_TOL {
+        return Err(format!("it stops {} above the floor of its hole, and Millmold drills a hole to its floor", mm(-least)));
+    }
+    if above > MATCH_TOL {
+        gaps.push(format!(
+            "it starts at the top of the hole it is matched to, {} below where the original starts (higher where stock is still standing over it)",
+            mm(above)
+        ));
+    }
+    Ok(most)
+}
+
+/// [`Strategy::Drill`]'s `tip_through` and `break_through` for a drill going `past` (mm) the floor
+/// of its holes: its whole point and what is left over, or that much alone when it is less than the
+/// point (or the tool has none, or taps).
+fn through(cycle: DrillCycle, tool: &Tool, past: f64) -> (bool, f64) {
+    let past = if past <= MATCH_TOL { 0.0 } else { past };
+    match solidcraft_cam_toolpath::drill::extra_depth(cycle, true, 0.0, tool) {
+        Ok(point) if point > MATCH_TOL && past >= point - MATCH_TOL => (true, if past - point <= MATCH_TOL { 0.0 } else { past - point }),
+        _ => (false, past),
+    }
 }
 
 /// What an imported operation is rebuilt as.
@@ -426,6 +530,9 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
     if !(low.is_finite() && high.is_finite()) {
         return Err("its original toolpath has no cutting moves to rebuild from".into());
     }
+    if r.kind == RebuildKind::Chamfer2d {
+        return chamfer(st, setup, original, tool, r, gaps);
+    }
     let top = r.heights.top.unwrap_or_else(|| {
         defaults.push("top");
         high
@@ -449,7 +556,9 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
     let full_depth = (top - bottom).max(MATCH_TOL);
     let stepdown_default = match r.kind {
         // One full-depth pass for a contour or a face unless the tool says otherwise (George, 2026-12-07).
-        RebuildKind::Contour2d | RebuildKind::Face => preset.and_then(|p| p.stepdown).unwrap_or(full_depth),
+        // A contour's is left alone (0), so it is held to the flutes and never read as typed.
+        RebuildKind::Contour2d => preset.and_then(|p| p.stepdown).unwrap_or(0.0),
+        RebuildKind::Face => preset.and_then(|p| p.stepdown).unwrap_or(full_depth),
         _ => preset.and_then(|p| p.stepdown).unwrap_or(d * 0.5),
     };
     let share = if r.kind == RebuildKind::Face { 0.7 } else { 0.4 };
@@ -467,15 +576,27 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
         ramp_angle: r.ramp_angle,
         lead_radius: d * 0.25,
         helix_diameter: None,
-        feed_height: r.heights.feed_height,
+        // The 2.5D strategies refuse a set feed height until they are built for it, so it would
+        // leave the rebuilt operation empty: it is left out and named. Without it the tool comes
+        // down from the retract height at the plunge feed.
+        feed_height: None,
         height_refs: None,
         leads: Some(Leads::for_tool(d)),
     };
+    if let Some(f) = r.heights.feed_height {
+        gaps.push(format!("its feed height ({} above the top) was left out: Millmold feeds down from the retract height", mm(f)));
+    }
     let strategy = match r.kind {
-        RebuildKind::Face => Strategy::Face { passes },
+        RebuildKind::Face => Strategy::Face { passes, ends: None },
         RebuildKind::Contour2d => {
             if r.edges.is_empty() {
                 return Err("the job gave no picked edges for its contour".into());
+            }
+            // Millmold's 2D contour cuts whole loops: an open chain would be cut all the way
+            // round (integrator, 2026-12-20). Kept as the imported toolpath until an open-chain
+            // contour is built; never made a Trace, which has no radius offset.
+            if open_ends(&r.edges) > 0 {
+                return Err("its picked edges are an open chain, and an open-chain contour is not supported yet".into());
             }
             let (edges, unmatched) = match_edges(st, bodies, &r.edges);
             if edges.is_empty() {
@@ -494,7 +615,17 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 }
             };
             defaults.push("leads");
-            Strategy::Contour2d { edges, passes, side, stepovers: 1, finish_passes: 0, finish_stepover: 0.0, tabs: None, entry: None }
+            Strategy::Contour2d {
+                edges,
+                passes,
+                side,
+                stepovers: 1,
+                finish_passes: 0,
+                finish_stepover: 0.0,
+                tabs: None,
+                entry: None,
+                open_chain: false,
+            }
         }
         RebuildKind::Pocket2d => {
             if r.faces.is_empty() {
@@ -510,6 +641,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
             defaults.push("leads");
             Strategy::Pocket2d { faces, passes, rest: false }
         }
+        RebuildKind::Chamfer2d => return chamfer(st, setup, original, tool, r, gaps),
         RebuildKind::Drill => {
             if r.holes.is_empty() {
                 return Err("the job gave no holes for its drilling".into());
@@ -519,9 +651,10 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                 DrillCycle::Drill { dwell_s: 0.0 }
             });
             let mut holes = Vec::new();
+            let mut drilled = Vec::new();
             let mut missing = 0;
             for h in &r.holes {
-                match match_hole(st, bodies, h) {
+                match match_hole(st, bodies, h, tool.diameter) {
                     None => missing += 1,
                     Some((name, radius)) => {
                         if let Some(dia) = h.diameter
@@ -534,6 +667,7 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                         if drilling && tool.kind == ToolKind::Drill && (tool.diameter - 2.0 * radius).abs() > DRILL_FIT {
                             gaps.push(format!("the {} drill does not fit the hole {name}, {} across", mm(tool.diameter), mm(2.0 * radius)));
                         }
+                        drilled.push((name.clone(), h));
                         if !holes.contains(&name) {
                             holes.push(name);
                         }
@@ -558,16 +692,67 @@ pub(super) fn rebuild(st: &ModelState, setup: &Setup, original: &Operation, tool
                     None => gaps.push("the tap has no pitch, so its feed can't be checked".into()),
                 }
             }
-            Strategy::Drill { holes, cycle, chamfer: None }
+            let (tip_through, break_through) = through(cycle, tool, past_the_floor(st, setup, original, &drilled, &mut gaps)?);
+            // A drill has no heights, step-downs or stock to leave: only the cycle can be a default.
+            defaults.retain(|d| *d == "cycle");
+            Strategy::Drill { holes, cycle, chamfer: None, tip_through, break_through, to_stock_bottom: false, feed_height: None }
         }
     };
+    finish(original, strategy, gaps, &defaults)
+}
+
+/// The rebuilt operation in `original`'s frame, with the defaults it took named once.
+fn finish(original: &Operation, strategy: Strategy, mut gaps: Vec<String>, defaults: &[&str]) -> Result<Rebuilt, String> {
     if !defaults.is_empty() {
         gaps.push(format!("Millmold's default was used for: {}", defaults.join(", ")));
     }
     let kind = match &original.kind {
         OperationKind::ThreeAxis(_) => OperationKind::ThreeAxis(strategy),
-        OperationKind::Positional { origin, x_axis, z_axis, .. } => OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy },
-        OperationKind::MultiAxis(_) => return Err("a multi-axis operation is not rebuilt yet".into()),
+        OperationKind::Positional { origin, x_axis, z_axis, .. } => {
+            OperationKind::Positional { origin: *origin, x_axis: *x_axis, z_axis: *z_axis, strategy }
+        }
+        OperationKind::MultiAxis(_) => return Err("a multi-axis toolpath is not rebuilt yet".into()),
     };
     Ok(Rebuilt { kind, gaps })
+}
+
+/// A chamfer on the picked edges. It takes no passes: its depth comes from its width, its tip
+/// offset and the tool's tip angle, from the top of the edges it is on, so the job's heights
+/// and step-downs don't apply. The cut is compared with the original's like any other.
+fn chamfer(st: &ModelState, setup: &Setup, original: &Operation, tool: &Tool, r: &Rebuild, mut gaps: Vec<String>) -> Result<Rebuilt, String> {
+    let Some(width) = r.chamfer_width else {
+        return Err("the job gave no chamfer width".into());
+    };
+    // Only a pointed tool cuts a chamfer of a known width.
+    if !tool.tip_angle.is_some_and(|a| a > 0.0 && a < std::f64::consts::PI) {
+        return Err("its tool has no tip angle, so it can't cut a chamfer".into());
+    }
+    if r.edges.is_empty() {
+        return Err("the job gave no picked edges for its chamfer".into());
+    }
+    let (edges, unmatched) = match_edges(st, &setup.part_bodies, &r.edges);
+    if edges.is_empty() {
+        return Err("none of its picked edges are on this model".into());
+    }
+    if unmatched > 0 {
+        gaps.push(format!("{unmatched} of {} picked curves are not on this model", r.edges.len()));
+    }
+    let mut defaults = vec!["leads"];
+    let tip_offset = r.tip_offset.unwrap_or_else(|| {
+        defaults.push("tip offset");
+        TIP_OFFSET
+    });
+    // As a new chamfer: the width goes past a chamfer already in the model.
+    let strategy = Strategy::Chamfer2d {
+        edges,
+        width,
+        tip_offset,
+        leads: Some(Leads::for_tool(tool.diameter)),
+        profile: EdgeProfile::Chamfer,
+        cusp: DEFAULT_CHAMFER_CUSP,
+        past_model: true,
+        // Edges that don't close are cut alone, never the whole loop they are on.
+        open_chain: open_ends(&r.edges) > 0,
+    };
+    finish(original, strategy, gaps, &defaults)
 }

@@ -28,7 +28,7 @@ use solidcraft_doc::manufacture::model::{Tool, ToolSource};
 
 use super::CommandSpec;
 use super::design_link::{resolve, same_file, stored};
-use super::manufacture::manufacture;
+use super::manufacture::{manufacture, replace_tool};
 use super::manufacture_tools::{folder_path, load};
 use crate::params::bad;
 use crate::schema::manufacture_tools::*;
@@ -54,10 +54,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("folder: the shared tool library folder → tools: [{tool, number, library, master, status, job, master_changed, conflict, reason?}]"),
     CommandSpec::new("cam.tools.take_master", "Take Master Tool Changes", crate::checked!("cam.tools.take_master", take_cmd))
+        .icon("import")
         .contract(&TAKE)
         .output(output_schema_for::<ToolMasterTaken>)
         .params("folder; tool: a linked job tool's id → tool, fields (taken from the master), kept (job changes kept)"),
     CommandSpec::new("cam.tools.send_master", "Send Tool Changes To Master", crate::checked!("cam.tools.send_master", send_cmd))
+        .icon("export")
         .contract(&SEND)
         .output(output_schema_for::<ToolMasterSent>)
         .params("folder; tool: a linked job tool's id (refused when a setting changed on both sides) → tool, library, fields, backup. Writes the shared library file"),
@@ -70,6 +72,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .doc_only()
         .params("path: a saved job file → library (as a link keeps it: relative to the open job where it can be), name, tools, left_out. Reads only its tools"),
     CommandSpec::new("cam.tools.library_copy", "Copy Tools Between Libraries", crate::checked!("cam.tools.library_copy", copy_cmd))
+        .icon("copy")
         .contract(&COPY)
         .output(output_schema_for::<ToolLibraryCopied>)
         .params("folder; from?: a library (left out: the job's tools, then linked to the copies); to: a library; tools: [id]; remove?: move instead of copy → tools (ids written), to, from, moved, backups. Writes the shared library files"),
@@ -242,10 +245,8 @@ fn linked(cmd: &str, s: &Session, id: &str) -> Result<Tool> {
 }
 
 fn replace_job_tool(s: &mut Session, t: Tool) {
-    let m = manufacture(s);
-    if let Some(slot) = m.tools.iter_mut().find(|x| x.id == t.id) {
-        *slot = t;
-    }
+    // Every caller read the tool from the job, so it is there.
+    let _ = replace_tool(manufacture(s), t);
 }
 
 fn take_cmd(s: &mut Session, p: &Value) -> Result<Value> {

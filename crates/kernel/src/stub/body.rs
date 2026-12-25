@@ -1658,6 +1658,18 @@ pub fn face_surface(b: &Body, face: usize) -> Option<FaceSurface> {
     }
 }
 
+/// [`face_surface`]: this build recognises no shape in a spline.
+#[must_use]
+pub fn face_surface_within(b: &Body, face: usize, _tolerance: f64) -> Option<FaceSurface> {
+    face_surface(b, face)
+}
+
+/// No circle: this build reads none.
+#[must_use]
+pub fn edge_circle_within(_b: &Body, _edge: usize, _tolerance: f64) -> Option<solidcraft_kernel_api::picks::EdgeCircle> {
+    None
+}
+
 /// The closest points between faces `faces` of `a` and faces `to` of `b`.
 ///
 /// # Errors

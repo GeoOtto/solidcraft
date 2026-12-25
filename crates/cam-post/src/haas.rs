@@ -34,6 +34,10 @@
 //!   going down, safe whether G00 runs as a straight line or a dog-leg (Haas Setting 335).
 //! - A drilling cycle's R plane must be at or above the hole's top: the cycle reaches R at rapid.
 //! - Contour smoothing `G187 P<level>` per section when [`PostOptions::smoothing`] is set.
+//! - Cutter compensation (cam-plan "Plan - Cutter compensation"): Wear and Inverse wear post
+//!   `G01 G41|G42 D<n> X Y` on each straight lead-in and `G01 G40 X Y` on each lead-out; Control
+//!   posts the part-edge profile the same way once it is proved to be the checked tool-centre path
+//!   offset by the tool radius. Computer (the default) posts no G41/G42.
 //! - Engraved text as Haas's own cycle, `G47` (mill G-codes, "G47 Text Engraving (Group 00)"):
 //!   `P0` the text as typed, `P1` a serial number the control counts up in macro variable #599,
 //!   one `#` per digit; then `G80`. No date mode until a Haas page for one is cited.
@@ -45,8 +49,8 @@
 use cad_geom::det::DetMath;
 use cad_values::Vec3;
 use solidcraft_cam_model::{
-    AngleUse, AxisKind, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind, Passes, ProbeAxis,
-    ProbeCycle, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, WorkOffset,
+    AngleUse, AxisKind, CompSide, CompSpan, Compensation, Coolant, DrillCycle, EngraveContent, Machine, ManualAction, Move, MoveKind, OperationKind,
+    Passes, PostLeftOut, ProbeAxis, ProbeCycle, ProbePrint, ProbeUpdate, Strategy, Tool, ToolKind, Toolpath, Visit, WorkOffset, post_slot,
 };
 use solidcraft_math::Vec3Geom;
 
@@ -73,7 +77,7 @@ struct Engraving<'m> {
 
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 
-pub use crate::haas_read::{CYCLE_DELTA_Z_IN, read_back, read_back_probed};
+pub use crate::haas_read::{CYCLE_DELTA_Z_IN, operation_comment, read_back, read_back_posted, read_back_probed};
 
 /// Whether `tp` is a Manual NC entry's toolpath (it holds a [`MoveKind::Manual`] move).
 /// Why `tp` is left out, as the warning says it: for a Manual NC stop or optional stop, also that
@@ -101,7 +105,10 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
     if runs.len() > 1 {
         return Err(PostError::SeveralPrograms(runs.len()));
     }
-    post_one(job, None, &Carry::default())
+    let (corrections, held) = tool_corrections(job);
+    let (text, mut warnings) = with_checks_only(job, &held, |job| post_one(job, None, &Carry::default()))?;
+    warnings.extend(corrections);
+    Ok((text, warnings))
 }
 
 /// Post `job` for a Haas NGC mill as one or more programs. A tool marked
@@ -115,7 +122,19 @@ pub fn post_with_warnings(job: &PostJob<'_>) -> Result<(String, Vec<crate::PostW
 /// program runs, so a hand-loaded program says at its start which tool to put away and at its
 /// end which to put back before the next program; the post does not guess any other procedure.
 pub fn post_programs(job: &PostJob<'_>) -> Result<Vec<crate::Program>, PostError> {
-    post_programs_with(job, post_one)
+    let (corrections, held) = tool_corrections(job);
+    let mut programs = with_checks_only(job, &held, |job| post_programs_with(job, post_one))?;
+    // Over the whole job: the cut before the probe and the finish after it may be in different
+    // programs. Each lands on the program its probe is in, the first when that isn't told apart.
+    // Haas only: the Mazak post leaves every probing operation out.
+    for w in corrections {
+        let shown = w.operation.as_deref().map(|id| format!("({})", crate::op_name(&job.setups, id)));
+        let at = programs.iter().position(|p| shown.as_deref().is_some_and(|s| p.text.contains(s))).unwrap_or(0);
+        if let Some(p) = programs.get_mut(at) {
+            p.warnings.push(w);
+        }
+    }
+    Ok(programs)
 }
 
 /// One program of a job as text; the second argument is `Some` for a hand-loaded tool's program
@@ -133,7 +152,193 @@ pub(crate) struct Carry {
     pub turned: Vec<(usize, f64)>,
     /// Setups that go on in a later program (so the measured angle is kept, not cleared).
     pub continues: Vec<usize>,
+    /// Setups whose work offset's C was turned by an angle measured in an earlier program, so
+    /// this program takes it back off at the setup's end (unless the setup goes on).
+    pub turned_c: Vec<usize>,
+    /// In a split job, the probe this program's last tool stages for the next run: only the
+    /// job's last program, and only when the job's first program starts with that probe. Unused
+    /// (`split` false) in a job that is one program, which finds its own.
+    pub next_run_probe: Option<u32>,
+    pub split: bool,
 }
+
+/// Whether a cut follows the D a probe corrects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FollowsD {
+    Yes,
+    /// Inverse wear: more in D moves the tool toward the wall, against the probe's correction.
+    Backwards,
+    /// Its compensation is Computer.
+    Computer,
+    /// Compensation is asked for, but no cut of it got G41/G42 (no room for the leads, or a
+    /// strategy that places none).
+    NotPlaced,
+}
+
+/// What to know before a probe corrects a tool: the first run, and every way the correction
+/// would be wrong or do nothing. A size measured off a cut the control didn't offset by the
+/// tool's D holds the whole tool error, wear already in D included, so adding it corrects twice;
+/// a finish that doesn't use D never sees it. With it, the probe operations whose correction no
+/// later cut would use: they check the size and write nothing to the tool (Vera, 2026-12-23), or
+/// D would carry it into the next job.
+fn tool_corrections(job: &PostJob<'_>) -> (Vec<crate::PostWarning>, Vec<String>) {
+    let all: Vec<(&crate::PostSetup<'_>, &Toolpath)> =
+        job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp))).filter(|(_, tp)| !has_no_moves(tp)).collect();
+    let corrects = |tp: &Toolpath| {
+        tp.moves.iter().find_map(|m| match &m.kind {
+            MoveKind::Probe { update: ProbeUpdate::ToolOffset { tool, .. }, .. } => Some(tool.clone()),
+            _ => None,
+        })
+    };
+    let operation = |s: &crate::PostSetup<'_>, tp: &Toolpath| s.setup.operations.iter().find(|o| o.id == tp.operation).cloned();
+    let strategy = |s: &crate::PostSetup<'_>, tp: &Toolpath| operation(s, tp).and_then(|o| o.kind.strategy().cloned());
+    let cuts_walls = |s: &crate::PostSetup<'_>, tp: &Toolpath| strategy(s, tp).is_some_and(|k| k.wall_cut().is_some());
+    let follows_d = |s: &crate::PostSetup<'_>, tp: &Toolpath| match operation(s, tp).map(|o| o.compensation) {
+        None | Some(Compensation::Computer) => FollowsD::Computer,
+        Some(_) if !solidcraft_cam_model::compensation_spans(&tp.moves).is_ok_and(|spans| !spans.is_empty()) => FollowsD::NotPlaced,
+        Some(Compensation::InverseWear) => FollowsD::Backwards,
+        Some(Compensation::Wear | Compensation::Control) => FollowsD::Yes,
+    };
+    // A cut with G41/G42 on some of its loops only: which of them the probe measures isn't known.
+    let partly = |s: &crate::PostSetup<'_>, tp: &Toolpath| {
+        matches!(follows_d(s, tp), FollowsD::Yes | FollowsD::Backwards) && solidcraft_cam_model::comp_left_off(&tp.findings)
+    };
+    let length = |mm: f64| match job.options.units {
+        Units::Inch => format!("{} in", num(mm / MM_PER_INCH, 4)),
+        Units::Millimetre => format!("{} mm", num(mm, 3)),
+    };
+    let mut out = Vec::new();
+    let mut held = Vec::new();
+    for (i, (probe_setup, tp)) in all.iter().enumerate() {
+        let Some(id) = corrects(tp) else { continue };
+        let Some(tool) = job.tools.iter().find(|t| t.id == id) else { continue };
+        let (t, d) = (format!("T{}", tool.number), tool.diameter_offset);
+        let mut warn = |text: String| out.push(crate::PostWarning::about(&tp.operation, text));
+        // The cuts the correction is for: the walls the tool cuts after the probe, or any cut of
+        // it when none is known to be a wall.
+        let later = |walls: bool| -> Vec<(FollowsD, &str)> {
+            let cuts = all.iter().skip(i + 1).filter(|(s, a)| a.tool == id && (!walls || cuts_walls(s, a)));
+            cuts.map(|(s, a)| (follows_d(s, a), crate::op_name(&job.setups, &a.operation))).collect()
+        };
+        let after = Some(later(true)).filter(|v| !v.is_empty()).unwrap_or_else(|| later(false));
+        let ignores_d = |f: FollowsD| matches!(f, FollowsD::Computer | FollowsD::NotPlaced);
+        let names = |cuts: &[(FollowsD, &str)]| cuts.iter().map(|(_, n)| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+        let ignoring: Vec<(FollowsD, &str)> = after.iter().copied().filter(|(f, _)| ignores_d(*f)).collect();
+        if !after.is_empty() && ignoring.len() == after.len() {
+            let placed = ignoring.iter().any(|(f, _)| *f == FollowsD::NotPlaced);
+            let how = if placed { "it got no G41/G42 (its own note says why)" } else { "set its compensation to Wear" };
+            warn(format!(
+                "doesn't correct {t}: no cut by {t} after it uses cutter comp at the control ({}: {how}), so the correction would do nothing now and stay in D{d} for the next job. The size is only checked",
+                names(&ignoring)
+            ));
+            held.push(tp.operation.clone());
+            continue;
+        }
+        warn(format!(
+            "corrects {t}'s diameter offset D{d} at the machine: single-block the first run and check that D{d} moves the right way and by the right amount. The probe's own setup decides whether it writes a radius or a diameter, in wear or geometry, and that isn't confirmed for this machine"
+        ));
+        // The cut that made the size: the last wall the tool cut, or its last cut of any kind.
+        let by_tool = |walls: bool| all.iter().take(i).rposition(|(s, b)| b.tool == id && (!walls || cuts_walls(s, b)));
+        let before = by_tool(true).or_else(|| by_tool(false));
+        let inverse = |name: &str| {
+            format!(
+                "corrects {t}, but `{name}` runs in Inverse wear: the correction goes the wrong way there (more in D{d} moves the tool toward the wall). Set that operation's compensation to Wear"
+            )
+        };
+        match before.and_then(|b| all.get(b)) {
+            None => warn(format!("corrects {t}, but {t} cuts nothing before this probe: the size it measures is another tool's")),
+            Some((s, b)) => {
+                let name = crate::op_name(&job.setups, &b.operation);
+                match follows_d(s, b) {
+                    FollowsD::Yes => {}
+                    FollowsD::Backwards => warn(inverse(name)),
+                    FollowsD::Computer => warn(format!(
+                        "corrects {t} from a size cut by `{name}`, which doesn't use cutter comp at the control: wear already in D{d} would be corrected twice. Set that operation's compensation to Wear"
+                    )),
+                    FollowsD::NotPlaced => warn(format!(
+                        "corrects {t} from a size cut by `{name}`, which got no G41/G42 (its own note says why): wear already in D{d} would be corrected twice"
+                    )),
+                }
+                // The size expected is the finished one plus the stock that cut was to leave.
+                let expected = match strategy(probe_setup, tp) {
+                    Some(Strategy::Probe(p)) => Some(p.stock_left),
+                    _ => None,
+                };
+                let left = strategy(s, b).and_then(|k| k.wall_cut().map(|(left, _)| left));
+                if let (Some(expected), Some(left)) = (expected, left)
+                    && (expected - left).abs() > STOCK_LEFT_SAME
+                {
+                    warn(format!(
+                        "expects {} left on each wall, but `{name}` leaves {}: {t} would be corrected by twice the difference. Set the probe's Stock left to match",
+                        length(expected),
+                        length(left)
+                    ));
+                }
+            }
+        }
+        if all.iter().take(i).skip(before.map_or(0, |b| b + 1)).any(|(_, b)| corrects(b).as_deref() == Some(id.as_str())) {
+            warn(format!("corrects {t} a second time with no cut by {t} between: the same error would be added twice"));
+        }
+        if after.is_empty() {
+            warn(format!("corrects {t}, but {t} cuts nothing after this probe: only the next part gets the correction"));
+        }
+        if !ignoring.is_empty() {
+            warn(format!("corrects {t}, but not for {}: no G41/G42 there, so the correction doesn't change its size", names(&ignoring)));
+        }
+        for (_, name) in after.iter().filter(|(f, _)| *f == FollowsD::Backwards) {
+            warn(inverse(name));
+        }
+        // The cut that made the size and the cuts it is for, with G41/G42 on only some loops.
+        let some = all.iter().enumerate().filter(|(n, (s, b))| b.tool == id && (Some(*n) == before || *n > i) && partly(s, b));
+        for (_, (_, b)) in some {
+            let name = crate::op_name(&job.setups, &b.operation);
+            warn(format!(
+                "corrects {t}, but some loops of `{name}` got no G41/G42 (its own notes say which): if the size measured is on one of those, the correction is added twice or does nothing. Measure a loop that has G41/G42, or make room for the others"
+            ));
+        }
+    }
+    (out, held)
+}
+
+/// Posts `job` with the corrections of the probe operations named in `held` turned into checks of
+/// the size, to the correction's own limit.
+fn with_checks_only<T>(job: &PostJob<'_>, held: &[String], post: impl FnOnce(&PostJob<'_>) -> T) -> T {
+    if held.is_empty() {
+        return post(job);
+    }
+    let toolpaths: Vec<Vec<Toolpath>> = job
+        .setups
+        .iter()
+        .map(|s| {
+            let mut paths = s.toolpaths.to_vec();
+            for tp in paths.iter_mut().filter(|tp| held.contains(&tp.operation)) {
+                for m in &mut tp.moves {
+                    if let MoveKind::Probe { update, .. } = &mut m.kind
+                        && let ProbeUpdate::ToolOffset { limit, .. } = update
+                    {
+                        *update = ProbeUpdate::CheckSize { tolerance: *limit };
+                    }
+                }
+            }
+            paths
+        })
+        .collect();
+    let setups = job.setups.iter().zip(&toolpaths).map(|(s, toolpaths)| crate::PostSetup { setup: s.setup, toolpaths }).collect();
+    post(&PostJob {
+        program_number: job.program_number,
+        comment: job.comment.clone(),
+        machine: job.machine,
+        tools: job.tools,
+        setups,
+        kinematics: job.kinematics,
+        options: job.options.clone(),
+        program_names: job.program_names.clone(),
+    })
+}
+
+/// Two stock amounts closer than this (mm) are the same: a value typed in inches comes back a
+/// rounding away.
+const STOCK_LEFT_SAME: f64 = 1.0e-3;
 
 /// [`post_programs`] for any control: the split into programs is the same, and `post_one` writes
 /// each in its control's words.
@@ -154,6 +359,8 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
         return Err(PostError::ProgramNames { given: job.program_names.len(), pieces: runs.len() });
     }
     let mut out = Vec::with_capacity(runs.len());
+    // The probe the job's first program starts with, if it does.
+    let first_probe = runs.first().and_then(|r| first_tool(job, r)).filter(|t| t.kind == ToolKind::Probe && !t.manual_tool_change).map(|t| t.number);
     // The changer tool the control believes is in the spindle.
     let mut in_spindle: Option<u32> = None;
     for (i, run) in runs.iter().enumerate() {
@@ -169,7 +376,10 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
             return Err(PostError::ProgramNumberTwice(number));
         }
         let mut setups = Vec::new();
-        let mut carry = Carry::default();
+        let mut carry = Carry { split: true, ..Carry::default() };
+        if i + 1 == runs.len() {
+            carry.next_run_probe = first_probe;
+        }
         for (si, from, to) in &run.ranges {
             let (Some(s), true) = (job.setups.get(*si), from <= to) else { continue };
             if let Some(toolpaths) = s.toolpaths.get(*from..*to) {
@@ -177,6 +387,10 @@ pub(crate) fn post_programs_with(job: &PostJob<'_>, post_one: PostOne) -> Result
                 // still in the variable, and this program's operations turn by it too.
                 if let Some(tol) = s.toolpaths.get(..*from).and_then(|before| before.iter().rev().find_map(rotate_tolerance)) {
                     carry.turned.push((setups.len(), tol));
+                }
+                // An angle probe that turned the offset's C in an earlier program: still turned.
+                if c_square_to_z(job.machine) && s.toolpaths.get(..*from).is_some_and(|before| before.iter().any(turns_c)) {
+                    carry.turned_c.push(setups.len());
                 }
                 // The setup goes on in a later program: its angle is kept for it.
                 if runs.iter().skip(i + 1).any(|r| r.ranges.iter().any(|(s2, f2, t2)| s2 == si && f2 < t2)) {
@@ -232,6 +446,14 @@ pub fn plan_programs(job: &PostJob<'_>) -> Result<Vec<crate::Piece>, PostError> 
     Ok(out)
 }
 
+/// The first tool a run uses (Manual NC entries, which have none, are passed over).
+fn first_tool<'t>(job: &PostJob<'t>, run: &Run) -> Option<&'t Tool> {
+    run.ranges.iter().find_map(|(si, from, to)| {
+        let toolpaths = job.setups.get(*si)?.toolpaths.get(*from..*to)?;
+        toolpaths.iter().filter(|tp| !is_manual(tp)).find_map(|tp| job.tools.iter().find(|t| t.id == tp.tool))
+    })
+}
+
 /// The number of the last tool a run uses (Manual NC entries, which have none, are passed over).
 fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
     run.ranges.iter().rev().find_map(|(si, from, to)| {
@@ -240,7 +462,8 @@ fn last_tool(job: &PostJob<'_>, run: &Run) -> Option<u32> {
     })
 }
 
-fn program_name(comment: &str, hand: Option<u32>) -> String {
+/// The name of one program of a split job: the job's `comment`, with the hand-loaded tool's number.
+pub fn program_name(comment: &str, hand: Option<u32>) -> String {
     match hand {
         Some(n) if comment.trim().is_empty() => format!("T{n} BY HAND"),
         Some(n) => format!("{comment} - T{n} BY HAND"),
@@ -372,7 +595,8 @@ struct Haas<'a> {
     pos: Option<Vec3>,
     /// The tool axis in WCS, in a simultaneous toolpath.
     axis: Option<Vec3>,
-    /// The spindle speed of the current toolpath, for tapping feeds.
+    /// The spindle speed of the current toolpath as its S word posts it (whole rpm), for tapping
+    /// feeds.
     rpm: f64,
     /// Z is at machine home (`G53 Z0.`) and nothing has moved it since.
     retracted: bool,
@@ -382,6 +606,9 @@ struct Haas<'a> {
     handover: Option<u32>,
     /// The tool in the spindle was loaded by hand.
     hand_loaded: Option<u32>,
+    /// The words the next `Linear` move carries: `G41 D<n>`/`G42 D<n>` on a lead-in, `G40` on a
+    /// lead-out.
+    comp_word: Option<Vec<String>>,
     /// The rotary brakes are released (they are normally engaged).
     brakes_released: bool,
     /// A tool has been called in this program (so an optional stop before a tool change is due).
@@ -400,6 +627,8 @@ struct Haas<'a> {
     rotate: bool,
     /// `G68` is in force (cancelled by `G69`).
     g68: bool,
+    /// The single-block line before the first `G68` is written (once a program).
+    g68_said: bool,
     /// What this program of a split job knows of the others.
     carry: Carry,
     /// The tolerance (degrees) of the angle that turns the current setup, if one does, measured
@@ -410,8 +639,28 @@ struct Haas<'a> {
     check_vacant: bool,
     /// A probe cycle has set this setup's work offset already (an angle probe should come first).
     offset_probed: bool,
+    /// An angle probe in the current probing operation has added the part's angle to the work
+    /// offset's C, and the table has not turned by it yet (it turns at the next toolpath).
+    c_pending: bool,
+    /// The operation whose angle turned C in this setup, and whether X and Y have been probed
+    /// since the table turned (in a later operation).
+    c_turned: Option<(String, [bool; 2])>,
+    /// The work offset's C is turned by [`ANGLE_VAR`] (a G10 written, or carried from an earlier
+    /// program): the `G10` register words that take it back off at the setup's end.
+    c_register: Option<[String; 2]>,
+    /// The machine's C turns the table about Z when every rotary is at 0, so an angle probed
+    /// there is a turn about C.
+    c_square: bool,
     /// What the programmer must know about this program, in program order.
     warnings: Vec<crate::PostWarning>,
+    /// The work offset said after an operation's name while a setup that runs in several vises
+    /// is written (`Setup::runs`), so the operator sees which part each pass is on.
+    run_label: Option<String>,
+    /// The setup being written runs in several vises: an angle that would turn the program is
+    /// only checked (each part needs its own angle, and one variable serves the program).
+    several_runs: bool,
+    /// Of those, by tool: every vise is cut with a tool before any is measured.
+    runs_by_tool: bool,
 }
 
 impl<'a> Haas<'a> {
@@ -450,17 +699,26 @@ impl<'a> Haas<'a> {
             handover: None,
             stage: None,
             hand_loaded: None,
+            comp_word: None,
             brakes_released: false,
             tools_seen: false,
             stopped: false,
             spindle_off: true,
             rotate: false,
             g68: false,
+            g68_said: false,
             carry: Carry::default(),
             turn_tolerance: None,
             check_vacant: false,
             offset_probed: false,
+            c_pending: false,
+            c_turned: None,
+            c_register: None,
+            c_square: c_square_to_z(job.machine),
             warnings: Vec::new(),
+            run_label: None,
+            several_runs: false,
+            runs_by_tool: false,
         }
     }
 
@@ -697,30 +955,24 @@ impl<'a> Haas<'a> {
                 continue;
             }
             for tp in s.toolpaths {
-                if has_no_moves(tp) {
-                    order.push(Err(no_moves_why(crate::op_name(&job.setups, &tp.operation))));
-                    continue;
-                }
-                // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
-                if is_manual(tp) {
-                    order.push(validate(tp).map(|()| None));
-                    continue;
-                }
-                let Ok(tool) = find_tool(job.tools, tp) else {
-                    order.push(Err(format!("its tool `{}` is not in the job's tools", tp.tool)));
-                    continue;
+                // The shared left-out rule (cam-model `post_slot`, one rule for the post,
+                // Simulate's check and its playback), in this post's words.
+                let tool = match post_slot(tp, job.tools) {
+                    Ok(Some(tool)) => tool,
+                    // A Manual NC entry has no tool (Ok(None)); one that doesn't check is left out.
+                    Ok(None) => {
+                        order.push(validate(tp).and_then(|()| break_check_tool(job.machine, job.tools, tp)).map(|()| None));
+                        continue;
+                    }
+                    Err(PostLeftOut::NoMoves) => {
+                        order.push(Err(no_moves_why(crate::op_name(&job.setups, &tp.operation))));
+                        continue;
+                    }
+                    Err(PostLeftOut::ToolMissing) => {
+                        order.push(Err(format!("its tool `{}` is not in the job's tools", tp.tool)));
+                        continue;
+                    }
                 };
-                // Every toolpath is offset by the computer until its strategy honours another
-                // choice (cam-plan/INTERFACES.md), so G41/G42 is never posted.
-                if let Some(op) = s.setup.operations.iter().find(|o| o.id == tp.operation)
-                    && op.compensation != Compensation::Computer
-                {
-                    order.push(Err(format!(
-                        "cutter compensation {:?} at the control (G41/G42) is not written by this post yet, and its toolpath is already offset by the computer; set it to Computer",
-                        op.compensation
-                    )));
-                    continue;
-                }
                 // Tools are told apart by number: two with one number get no M06 between them.
                 if let Some(other) = order.iter().flatten().flatten().find(|t| t.number == tool.number && t.id != tool.id) {
                     let text = format!(
@@ -766,6 +1018,21 @@ impl<'a> Haas<'a> {
         if job.options.write_machine_name {
             self.w.comment(&job.machine.name);
         }
+        // Before the tool list, where the operator reads first: a tool on another tool's offsets.
+        // The tools the program runs, and those whose diameter offset a probe corrects (`T`).
+        let corrected = job.setups.iter().flat_map(|s| s.toolpaths).zip(order.iter()).filter(|(_, slot)| slot.is_ok()).flat_map(|(tp, _)| &tp.moves);
+        let corrected = corrected.filter_map(|m| match &m.kind {
+            MoveKind::Probe { update: ProbeUpdate::ToolOffset { tool, .. }, .. } => job.tools.iter().find(|t| t.id == *tool),
+            _ => None,
+        });
+        let mut runs: Vec<&Tool> = order.iter().flatten().flatten().copied().chain(corrected).collect();
+        runs.sort_by_key(|t| t.number);
+        for w in runs.into_iter().filter_map(|t| crate::offset_warning(t, true)) {
+            if !self.warnings.contains(&w) {
+                self.w.long_comment(&format!("WARNING: {}", w.text));
+                self.warnings.push(w);
+            }
+        }
         // Each tool's lowest tip Z over the program, per work offset (the shop's programs list
         // it, so the operator can check the stick-out): `None` once a toolpath of that tool on
         // that offset has no plain work Z. Z in one offset says nothing of Z in another, so a
@@ -774,7 +1041,6 @@ impl<'a> Haas<'a> {
         let paths = job.setups.iter().flat_map(|s| s.toolpaths.iter().map(move |tp| (s, tp)));
         for ((s, tp), slot) in paths.zip(order.iter()) {
             if let Ok(Some(t)) = slot {
-                let at = work_offset(s.setup.wcs.offset).map(|w| w.join(" ")).unwrap_or_default();
                 let z = lowest_z(tp);
                 let tool = match lowest.iter_mut().position(|(n, _)| *n == t.number) {
                     Some(i) => &mut lowest[i].1,
@@ -784,9 +1050,13 @@ impl<'a> Haas<'a> {
                         &mut lowest[last].1
                     }
                 };
-                match tool.iter_mut().find(|(o, _)| *o == at) {
-                    Some((_, low)) => *low = low.zip(z).map(|(a, b)| a.min(b)),
-                    None => tool.push((at, z)),
+                // Each run cuts the same numbers in its own offset.
+                for run in s.setup.runs() {
+                    let at = work_offset(run.offset).map(|w| w.join(" ")).unwrap_or_default();
+                    match tool.iter_mut().find(|(o, _)| *o == at) {
+                        Some((_, low)) => *low = low.zip(z).map(|(a, b)| a.min(b)),
+                        None => tool.push((at, z)),
+                    }
                 }
             }
         }
@@ -835,48 +1105,111 @@ impl<'a> Haas<'a> {
             self.turn_tolerance = carried.or_else(|| s.toolpaths.iter().find_map(rotate_tolerance));
             self.offset_probed = false;
             self.w.comment(&op);
-            // Empty only for a setup whose operations are all left out (see above).
-            let offset = work_offset(s.setup.wcs.offset).unwrap_or_default();
-            for tp in s.toolpaths {
+            // Each run is the setup's part in one vise, in its own work offset (`Setup::runs`,
+            // plan "Several parts per run"); one run is the setup as it always was. Empty only
+            // for a setup whose operations are all left out (see above).
+            let runs: Vec<(Vec<String>, Option<String>)> = {
+                let runs = s.setup.runs();
+                let several = runs.len() > 1;
+                runs.iter().filter_map(|r| work_offset(r.offset).ok().map(|w| (w.clone(), several.then(|| w.join(" "))))).collect()
+            };
+            let runs = if runs.is_empty() { vec![(work_offset(s.setup.wcs.offset).unwrap_or_default(), None)] } else { runs };
+            self.several_runs = runs.len() > 1;
+            self.runs_by_tool = self.several_runs && s.setup.run_order == solidcraft_cam_model::RunOrder::ByTool;
+            if self.several_runs {
+                // Turning is left out (Verify Vera, #624): the angle probes are posted check-only.
+                self.rotate = false;
+                self.check_vacant = false;
+                self.turn_tolerance = None;
+                // Only the vises whose place on the table isn't known yet (all of them while the
+                // setup's own isn't): with every place known, the machine check replays them all.
+                let own_placed = s.setup.offset_place.is_some();
+                let others: Vec<String> = s
+                    .setup
+                    .runs()
+                    .iter()
+                    .skip(1)
+                    .filter(|r| !own_placed || !s.setup.run_on.iter().any(|o| o.use_id == r.use_id && o.offset_place.is_some()))
+                    .filter_map(|r| work_offset(r.offset).ok().map(|w| w.join(" ")))
+                    .collect();
+                if !others.is_empty() {
+                    let text = format!("{op}: {TRAVEL_NOT_CHECKED} ({})", others.join(", "));
+                    if !self.warnings.iter().any(|w| w.text == text) {
+                        self.warnings.push(crate::PostWarning { operation: None, text, left_out: false });
+                    }
+                }
+            }
+            // The offset's C was turned in an earlier program: check it was, and take it back off
+            // at this setup's end. Never in several vises, where the angle is only checked.
+            self.c_register = None;
+            if !self.several_runs
+                && self.carry.turned_c.contains(&si)
+                && let Some(register) = runs.first().and_then(|(offset, _)| offset_register_words(offset))
+            {
+                self.w.block(&[format!("IF[{ANGLE_VAR}EQ#0]#3000=1(PROBE THE ANGLE FIRST)")]);
+                self.c_register = Some(register);
+            }
+            let base = index;
+            let count = s.toolpaths.len();
+            let visits = visits_of(order.get(base..base + count).unwrap_or_default(), runs.len(), s.setup.run_order);
+            for (k, &(j, run)) in visits.iter().enumerate() {
+                let (Some(tp), Some((offset, label))) = (s.toolpaths.get(j), runs.get(run)) else { continue };
+                index = base + j;
                 let tool = match order.get(index) {
                     Some(Ok(Some(t))) => *t,
                     Some(Ok(None)) => {
-                        index += 1;
                         if let Some(MoveKind::Manual { action }) = tp.moves.iter().map(|m| &m.kind).find(|k| matches!(k, MoveKind::Manual { .. })) {
-                            self.manual(action);
+                            self.manual(&tp.operation, action);
                         }
                         continue;
                     }
                     Some(Err(why)) => {
-                        index += 1;
                         self.leave_out(tp, left_out_why(tp, why));
                         continue;
                     }
                     None => return Err(PostError::Toolpath(tp.operation.clone(), "no tool".into())),
                 };
-                // The next tool is staged only if the changer holds it.
-                let next = order
-                    .iter()
-                    .skip(index + 1)
-                    .flatten()
-                    .flatten()
-                    .find(|t| t.number != tool.number)
-                    .filter(|t| !t.manual_tool_change)
-                    .map(|t| t.number);
-                if let Err(e) = self.toolpath(tp, tool, next, &offset) {
+                // The next tool is staged only if the changer holds it: the next visit's in this
+                // setup, else the next operation's after it.
+                let later_here = visits.iter().skip(k + 1).filter_map(|&(j2, _)| order.get(base + j2)).flatten().flatten();
+                let after = order.iter().skip(base + count).flatten().flatten();
+                let next = match later_here.chain(after).find(|t| t.number != tool.number) {
+                    Some(t) => (!t.manual_tool_change).then_some(t.number),
+                    None => probe_for_next_run(order, tool, &self.carry),
+                };
+                // A toolpath with no operation in the setup (a test, a hand-made file) is Computer.
+                let comp = s.setup.operations.iter().find(|o| o.id == tp.operation).map_or(Compensation::Computer, |o| o.compensation);
+                self.run_label = label.clone();
+                let done = self.toolpath(tp, tool, next, offset, comp);
+                self.run_label = None;
+                if let Err(e) = done {
                     let why = match e {
                         PostError::Toolpath(_, why) => why,
                         other => other.to_string(),
                     };
                     return Ok(Some((index, why)));
                 }
-                index += 1;
             }
+            // The table turned by the angle about the C centre, which moves the part's zero unless
+            // it sits there: X and Y must be probed after the turn.
+            if let Some((op, probed)) = self.c_turned.take()
+                && probed != [true; 2]
+            {
+                self.warn_once(&op, NOT_PROBED_AFTER_TURN.into());
+            }
+            index = base + count;
             // The setup's last operation in its last program: the angle is cleared, so a later
             // program can't turn by a part that is no longer there.
             if self.rotate && !self.carry.continues.contains(&si) {
                 self.rotation_off();
                 self.w.block(&[format!("{ANGLE_VAR}=#0")]);
+            }
+            // The offset's C goes back to the shop's own value after the setup's last operation,
+            // so the next part is measured from it and #520 is that part's own angle.
+            if !self.carry.continues.contains(&si)
+                && let Some(register) = self.c_register.take()
+            {
+                self.restore_c(&register);
             }
         }
         self.end();
@@ -889,6 +1222,10 @@ impl<'a> Haas<'a> {
     /// goes first, so X0. Y0. is its zero even at the top of a program.
     fn rotation_on(&mut self, offset: &[String]) {
         if self.rotate && !self.g68 {
+            // Said in the program itself, once, where the operator reads it at the control.
+            if !std::mem::replace(&mut self.g68_said, true) {
+                self.w.comment(ROTATE_FIRST_RUN_LINE);
+            }
             let mut words = vec!["G90".to_string()];
             words.extend(offset.iter().cloned());
             self.w.block(&words);
@@ -901,6 +1238,17 @@ impl<'a> Haas<'a> {
             self.w.block(&["G68".to_string(), "X0.".into(), "Y0.".into(), format!("R{ANGLE_VAR}")]);
             self.g68 = true;
         }
+    }
+
+    /// `G10 <register> G91 C-#520`, `G90`, `#520=#0`: the measured angle taken back off the work
+    /// offset's C, which is then the shop's own again.
+    fn restore_c(&mut self, register: &[String; 2]) {
+        let mut g10 = vec!["G10".to_string()];
+        g10.extend(register.iter().cloned());
+        g10.extend(["G91".to_string(), format!("C-{ANGLE_VAR}")]);
+        self.w.block(&g10);
+        self.w.block(&["G90"]);
+        self.w.block(&[format!("{ANGLE_VAR}=#0")]);
     }
 
     /// `G69` if `G68` is in force.
@@ -971,6 +1319,15 @@ impl<'a> Haas<'a> {
         crate::op_name(&self.job.setups, &tp.operation)
     }
 
+    /// The operation's name as its comment shows it: with the work offset after it while a setup
+    /// that runs in several vises is written (`FACE - G55`).
+    fn shown_name(&self, tp: &Toolpath) -> String {
+        match &self.run_label {
+            Some(label) => format!("{} - {label}", self.name(tp)),
+            None => self.name(tp).to_string(),
+        }
+    }
+
     /// The program's units and safe-start block: written at the top, and again after typed lines,
     /// which may have left any of these modes changed (Verify Vera on #313).
     fn safe_start(&mut self) {
@@ -981,6 +1338,15 @@ impl<'a> Haas<'a> {
         self.w.block(&["G00", "G17", "G40", "G49", "G80", "G90", "G94", "G98"]);
         self.motion = Some("G00");
         self.plane_code = "G17";
+    }
+
+    /// Back to `G17` when an upright arc left `G18` or `G19` on. Every operation starts in it, and
+    /// canned cycles, engraved text, `G68`, macros and typed lines are never run in another plane.
+    fn flat_plane(&mut self) {
+        if self.plane_code != "G17" {
+            self.w.block(&["G17"]);
+            self.plane_code = "G17";
+        }
     }
 
     fn end(&mut self) {
@@ -1021,13 +1387,14 @@ impl<'a> Haas<'a> {
                 self.w.comment(&format!("PUT T{n} BACK BEFORE THE NEXT PROGRAM"));
             }
         }
+        self.flat_plane();
         self.w.block(&["M30"]);
         self.w.raw("%");
     }
 
     // ----- one toolpath ------------------------------------------------------------------------
 
-    fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String]) -> Result<(), PostError> {
+    fn toolpath(&mut self, tp: &Toolpath, tool: &Tool, next: Option<u32>, offset: &[String], comp: Compensation) -> Result<(), PostError> {
         let err = |m: String| PostError::Toolpath(tp.operation.clone(), m);
         validate(tp).map_err(err)?;
         self.facing = self.is_facing(tp);
@@ -1055,7 +1422,7 @@ impl<'a> Haas<'a> {
             return Err(err("tool number 0 cannot be called with M06".into()));
         }
         coolant_codes(tp.coolant).map_err(err)?;
-        let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
+        let Some(first) = tp.moves.iter().position(|m| !m.kind.is_marker()) else {
             self.w.comment(&format!("{} - NO MOVES", self.name(tp)));
             return Ok(());
         };
@@ -1065,14 +1432,39 @@ impl<'a> Haas<'a> {
         {
             return Err(err(why));
         }
-        self.rpm = rpm;
+        // Compensation asked for, but none placed: posted as the tool centre's own path when the
+        // toolpath says so itself (Vera, 2026-12-23). Under Control without that word, it may be
+        // an old or imported path on the part's edge, which `comp_plan` leaves out.
+        let placed = solidcraft_cam_model::compensation_spans(&tp.moves).map_err(err)?.len();
+        let off = comp != Compensation::Computer && placed == 0 && tp.control_profile.is_none();
+        let comp = if off && solidcraft_cam_model::comp_left_off(&tp.findings) { Compensation::Computer } else { comp };
+        let plan = self.comp_plan(tp, tool, comp, &frame).map_err(err)?;
+        if off {
+            let text = "cut without G41: changing the wear offset won't change its size".to_string();
+            self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+        } else if comp != Compensation::Computer && solidcraft_cam_model::comp_left_off(&tp.findings) {
+            // Some of its holes or loops have G41 and some don't: which ones, by place, in one line.
+            let mut places: Vec<String> = Vec::new();
+            for f in tp.findings.iter().filter(|f| solidcraft_cam_model::comp_left_off(std::slice::from_ref(*f))) {
+                let place = format!("X{} Y{}", self.len(f.at[0]), self.len(f.at[1]));
+                if !places.contains(&place) {
+                    places.push(place);
+                }
+            }
+            let text = without_g41(&places, tp.work_plane.is_some());
+            self.warnings.push(crate::PostWarning::about(&tp.operation, text));
+        }
+        self.rpm = rpm.round();
         self.clamp_noted = false;
 
         let changed_tool = self.tool != Some(tool.number);
         if changed_tool {
-            self.tool_change(tool, next, self.name(tp));
+            self.tool_change(tool, next, &self.shown_name(tp));
         } else {
-            self.w.comment(self.name(tp));
+            self.w.comment(&self.shown_name(tp));
+        }
+        if plan.helix {
+            self.w.comment(COMP_HELIX_FIRST_RUN);
         }
         // Sections before the first move still set the smoothing level.
         let lead_finishing = tp.moves.iter().take(first).rev().find_map(|m| match &m.kind {
@@ -1080,11 +1472,24 @@ impl<'a> Haas<'a> {
             _ => None,
         });
         let first_move = tp.moves.get(first).ok_or_else(|| err("no first move".into()))?;
+        self.flat_plane();
         self.rotation_on(offset);
         let finishing = self.op_finishing.or(lead_finishing).unwrap_or(false);
         self.approach(tp, tool, &frame, first_move, offset, !changed_tool, finishing)?;
 
-        for m in tp.moves.iter().skip(first) {
+        // Control posts its profile (checked against `moves` in `comp_plan`); the moves before
+        // the first lead-in are the same in both.
+        for (i, m) in plan.moves.iter().enumerate().skip(first) {
+            if plan.skip.contains(&i) {
+                continue;
+            }
+            if let Some((_, code)) = plan.lead_ins.iter().find(|(at, _)| *at == i) {
+                // An upright arc before it leaves G18 or G19 on; comp works in G17.
+                self.flat_plane();
+                self.comp_word = Some(vec![(*code).to_string(), format!("D{}", tool.diameter_offset)]);
+            } else if plan.lead_outs.contains(&i) {
+                self.comp_word = Some(vec!["G40".to_string()]);
+            }
             match &frame {
                 Frame::Tcpc { plane } => self.tcpc_move(tp, m, plane)?,
                 _ => self.move_3x(tp, tool, m, &frame)?,
@@ -1110,11 +1515,7 @@ impl<'a> Haas<'a> {
             None => None,
         };
         let up = Vec3::new(0.0, 0.0, 1.0);
-        let tilted = tp
-            .moves
-            .iter()
-            .filter(|m| !matches!(m.kind, MoveKind::Section { .. }))
-            .any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
+        let tilted = tp.moves.iter().filter(|m| !m.kind.is_marker()).any(|m| Vec3::from(m.axis).normalized().is_some_and(|a| !same_dir(a, up)));
         if tilted {
             if self.rotaries.is_empty() || !self.machine().tcpc {
                 return Err(err(format!(
@@ -1257,7 +1658,7 @@ impl<'a> Haas<'a> {
     /// from machine Z home, since the operator may jog, unclamp or change things during a stop.
     /// After typed lines the tool in the spindle is forgotten too (a typed `M06` or a macro may
     /// have changed it), so the next operation always writes `T M06`.
-    fn manual(&mut self, action: &ManualAction) {
+    fn manual(&mut self, operation: &str, action: &ManualAction) {
         if let ManualAction::Comment { text } = action {
             self.w.comment(text);
             return;
@@ -1271,6 +1672,9 @@ impl<'a> Haas<'a> {
             self.dwo = false;
         }
         self.retract_z();
+        if matches!(action, ManualAction::PassThrough { .. } | ManualAction::BreakCheck { .. }) {
+            self.flat_plane();
+        }
         match action {
             ManualAction::Comment { .. } => {}
             ManualAction::Stop { text } => {
@@ -1284,6 +1688,37 @@ impl<'a> Haas<'a> {
             }
             // Always with a decimal point, so the control reads seconds, never milliseconds.
             ManualAction::Dwell { seconds } => self.w.block(&["G04".to_string(), format!("P{}", num(*seconds, 3))]),
+            // Renishaw H-2000-6223 (Haas VF controls), p. 6-2: `G65 P9853 B T H`, `B1.` the
+            // length (pp. 5-10 to 5-12), `H` the breakage tolerance in program units; no `M`, so
+            // a broken tool raises alarm 1099 BROKEN TOOL and stops the program (p. 7-3). The
+            // cycle takes the tool from the changer (p. 5-9) and ends in a G28 that cancels the
+            // length offset (p. 3-7): the tool is forgotten, so the next operation writes
+            // `T M06` and `G43 H` again. The tool was found before anything was written.
+            ManualAction::BreakCheck { tool, tolerance } => {
+                // "Probe cycles cannot be used while co-ordinate rotation is in force"
+                // (H-2000-6222, as for P9843): the next operation turns again from #520.
+                self.rotation_off();
+                if solidcraft_cam_kinematics::tool_setter(self.job.machine).is_none() {
+                    let text = format!(
+                        "nothing says whether {} has a tool setter on its table: without one, take the tool break check out",
+                        self.job.machine.name
+                    );
+                    self.warnings.push(crate::PostWarning::about(operation, text));
+                }
+                // O9850 homes only Z and Y (H-2000-6223 p. 5-9): the table stays where the last
+                // operation left it, and a tilted table or part can be in the tool's way to the
+                // setter. Said, never moved on our own guess (Vera on #604).
+                if self.angles.as_deref().is_some_and(|a| a.iter().any(|v| v.abs() > 1e-6)) {
+                    let text = "the table is tilted when the tool goes to the tool setter; check the path";
+                    self.warnings.push(crate::PostWarning::about(operation, text));
+                }
+                if let Some(t) = tool.as_deref().and_then(|id| self.job.tools.iter().find(|t| t.id == id)) {
+                    self.w.comment(&format!("BREAK CHECK T{}", t.number));
+                    self.w.block(&["G65".to_string(), "P9853".into(), "B1.".into(), format!("T{}.", t.number), format!("H{}", self.len(*tolerance))]);
+                }
+                self.tool = None;
+                self.stopped = false;
+            }
             ManualAction::PassThrough { lines } => {
                 // Typed lines run unrotated; the next operation turns the program again.
                 self.rotation_off();
@@ -1299,7 +1734,7 @@ impl<'a> Haas<'a> {
         }
         // Typed lines may leave units, plane, comp, length offset, cycle, absolute/incremental,
         // feed mode or return plane changed: the safe-start block goes again.
-        let typed = matches!(action, ManualAction::PassThrough { .. });
+        let typed = matches!(action, ManualAction::PassThrough { .. } | ManualAction::BreakCheck { .. });
         // Forget everything modal: the next operation states it all again.
         self.motion = None;
         self.lin = [None, None, None];
@@ -1324,7 +1759,7 @@ impl<'a> Haas<'a> {
     /// shop's programs do this before drilling).
     fn op_smoothing(&mut self, tp: &Toolpath, finishing: bool) {
         let drills_only = tp.moves.iter().any(|m| matches!(m.kind, MoveKind::Cycle { .. }))
-            && tp.moves.iter().all(|m| matches!(m.kind, MoveKind::Cycle { .. } | MoveKind::Rapid | MoveKind::Section { .. }));
+            && tp.moves.iter().all(|m| m.kind.is_marker() || matches!(m.kind, MoveKind::Cycle { .. } | MoveKind::Rapid));
         if drills_only && self.job.options.smoothing.is_some() {
             self.finishing = finishing;
             self.w.block(&["G187"]);
@@ -1521,6 +1956,130 @@ impl<'a> Haas<'a> {
         }
     }
 
+    // ----- cutter compensation (cam-plan "Plan - Cutter compensation") ------------------------
+
+    /// What a toolpath posts for its operation's compensation, or why it cannot be posted.
+    /// - Computer: no markers and no control profile; the moves as they are.
+    /// - Wear / Inverse wear: the moves (the tool centre at nominal size), with `G41`/`G42 D` on
+    ///   each lead-in (Inverse wear the opposite code) and `G40` on each lead-out.
+    /// - Control: the control profile, after proving it is the moves offset by the tool radius;
+    ///   so the program that runs is the path every check read (George: "it should check as if
+    ///   it is using computer").
+    ///
+    /// Each span: straight leads in the XY plane with no Z change, at least [`COMP_LEAD_MIN`]
+    /// long (Control: the tool radius more); inside, only level XY lines and XY arcs, the tool
+    /// axis up; not under TCPC; D1 to D200. Under Wear and Inverse wear an arc may also change Z
+    /// (a bore's helix), so the lead-out may sit lower than the lead-in: Haas mill training manual
+    /// (Productivity, "Mill Programming 2026"), pp. 21-22, programs O60023 and O60024, `G41 D01` on
+    /// a straight and then `G03 X0.5 Y0 I0 J0.25 Z-0.5`, `G02 J-0.962 Z-1.0625`. Control's part
+    /// edge is proven level by level, so its arcs stay level.
+    fn comp_plan<'t>(&self, tp: &'t Toolpath, tool: &Tool, comp: Compensation, frame: &Frame) -> Result<CompPlan<'t>, String> {
+        let spans = solidcraft_cam_model::compensation_spans(&tp.moves)?;
+        let radius = tool.diameter / 2.0;
+        let moves: &'t [Move] = match (comp, &tp.control_profile) {
+            (Compensation::Computer, _) if !spans.is_empty() => {
+                return Err("the toolpath has cutter compensation markers, but its compensation is set to Computer".into());
+            }
+            (Compensation::Computer | Compensation::Wear | Compensation::InverseWear, Some(_)) => {
+                return Err("a control profile is only for Control compensation".into());
+            }
+            // With or without markers: posted plain, the nominal moves would run the tool's centre
+            // on the part edge. A locked (imported) toolpath never has a profile, and until the
+            // 2D strategies write one (cam-toolpath-comp, #406) no generated toolpath has either.
+            (Compensation::Control, None) => {
+                return Err("Control compensation needs the part edge the control offsets, and this toolpath has none: set the operation's \
+                     compensation to Computer or Wear (or make it again once Control compensation is built)"
+                    .into());
+            }
+            (Compensation::Control, Some(profile)) => {
+                solidcraft_cam_model::check_control_profile(&tp.moves, profile)?;
+                profile
+            }
+            _ => &tp.moves,
+        };
+        if spans.is_empty() {
+            return Ok(CompPlan { moves, lead_ins: Vec::new(), lead_outs: Vec::new(), skip: Vec::new(), helix: false });
+        }
+        if matches!(frame, Frame::Tcpc { .. }) {
+            return Err("cutter compensation is not posted with a tilting tool axis (TCPC)".into());
+        }
+        if !(1..=200).contains(&tool.diameter_offset) {
+            return Err(format!("tool T{} has diameter offset D{}; Haas takes D1 to D200", tool.number, tool.diameter_offset));
+        }
+        let lead_min = match comp {
+            Compensation::Control => radius + COMP_LEAD_MIN,
+            _ => COMP_LEAD_MIN,
+        };
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let mut lead_ins = Vec::new();
+        let mut lead_outs = Vec::new();
+        let mut helix = false;
+        for span in &spans {
+            // The tip before the lead-in: the last move that went somewhere.
+            let before = moves.iter().take(span.lead_in).rev().find(|m| !m.kind.is_marker()).map(|m| Vec3::from(m.to));
+            let Some(mut at) = before else {
+                return Err(format!("move {}: compensation turns on before the tool has been anywhere", span.lead_in + 1));
+            };
+            for (i, m) in moves.iter().enumerate().take(span.lead_out + 1).skip(span.lead_in) {
+                if m.kind.is_marker() {
+                    continue;
+                }
+                let n = i + 1;
+                let to = Vec3::from(m.to);
+                if !same_dir(Vec3::from(m.axis), up) {
+                    return Err(format!("move {n}: the tool axis tilts while compensation is on"));
+                }
+                if (to.z - at.z).abs() > 1.0e-6 {
+                    if comp == Compensation::Control {
+                        return Err(format!("move {n}: Z changes while Control compensation is on; set the operation's compensation to Wear"));
+                    }
+                    if !matches!(m.kind, MoveKind::Arc { .. }) {
+                        return Err(format!(
+                            "move {n}: Z changes on a straight move while compensation is on; only an arc round the tool may go down"
+                        ));
+                    }
+                    helix = true;
+                }
+                match &m.kind {
+                    MoveKind::Linear => {
+                        let len = Vec3::new(to.x - at.x, to.y - at.y, 0.0).len();
+                        if (i == span.lead_in || i == span.lead_out) && len < lead_min - 1.0e-9 {
+                            let which = if i == span.lead_in { "lead-in" } else { "lead-out" };
+                            return Err(format!("move {n}: the compensation {which} is {len:.3} mm long; it must be at least {lead_min:.3} mm"));
+                        }
+                        if len < 1.0e-9 {
+                            return Err(format!("move {n}: a move with no XY travel while compensation is on"));
+                        }
+                    }
+                    MoveKind::Arc { center, normal, ccw } => {
+                        let Some(("G17", sign)) = principal_plane(Vec3::from(*normal)) else {
+                            return Err(format!("move {n}: an arc not in the XY plane while compensation is on"));
+                        };
+                        if comp == Compensation::Control {
+                            let c = Vec3::from(*center);
+                            let r = Vec3::new(at.x - c.x, at.y - c.y, 0.0).len();
+                            if tool_inside_arc(span.side, *ccw, sign) && r <= radius + 1.0e-9 {
+                                return Err(format!(
+                                    "move {n}: an arc of radius {r:.3} mm with the tool on its inside, no larger than the tool's {radius:.3} mm radius"
+                                ));
+                            }
+                        }
+                    }
+                    _ => return Err(format!("move {n}: only straight moves and arcs may run while compensation is on")),
+                }
+                at = to;
+            }
+            // With M03, Left is climb (G41); Inverse wear writes the opposite code.
+            let left = span.side == CompSide::Left;
+            let code = if left == (comp != Compensation::InverseWear) { "G41" } else { "G42" };
+            lead_ins.push((span.lead_in, code));
+            lead_outs.push(span.lead_out);
+        }
+        // Last, so a span's own rule (a lead too short, an arc too tight) is the reason given.
+        let skip = if comp == Compensation::Control { check_profile_offset(&tp.moves, moves, &spans, radius)? } else { Vec::new() };
+        Ok(CompPlan { moves, lead_ins, lead_outs, skip, helix })
+    }
+
     // ----- probing (Renishaw Inspection Plus macros) ---------------------------------------------
 
     /// A probing toolpath (plan: `cam-plan/Plan - Probing (2026-12-06).md`). After the tool change
@@ -1561,7 +2120,7 @@ impl<'a> Haas<'a> {
         let up = Vec3::new(0.0, 0.0, 1.0);
         for (i, m) in tp.moves.iter().enumerate() {
             match &m.kind {
-                MoveKind::Section { .. } => continue,
+                MoveKind::Section { .. } | MoveKind::Compensation { .. } => continue,
                 MoveKind::Rapid | MoveKind::ProbeMove | MoveKind::Probe { .. } => {}
                 _ => {
                     return Err(err(format!(
@@ -1575,13 +2134,18 @@ impl<'a> Haas<'a> {
             }
         }
         let s = probe_offset_word(offset).map_err(err)?;
+        // Printing the result is the operation's setting, written after each cycle's update.
+        let print = match self.job.setups.iter().flat_map(|s| s.setup.operations.iter()).find(|o| o.id == tp.operation).map(|o| &o.kind) {
+            Some(OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. }) => p.print,
+            _ => ProbePrint::Off,
+        };
         // What each cycle updates is checked before any line is written.
         for (i, m) in tp.moves.iter().enumerate() {
             if let MoveKind::Probe { cycle, update, .. } = &m.kind {
                 self.probe_update_words(cycle, update, &s).map_err(|why| err(format!("move {}: {why}", i + 1)))?;
             }
         }
-        let Some(first) = tp.moves.iter().position(|m| !matches!(m.kind, MoveKind::Section { .. })) else {
+        let Some(first) = tp.moves.iter().position(|m| !m.kind.is_marker()) else {
             self.w.comment(&format!("{} - NO MOVES", self.name(tp)));
             return Ok(());
         };
@@ -1607,7 +2171,7 @@ impl<'a> Haas<'a> {
         // the program again. Off before the tool change, like any setting of the cut.
         self.rotation_off();
         if self.tool != Some(tool.number) {
-            self.tool_change(tool, next, self.name(tp));
+            self.tool_change(tool, next, &self.shown_name(tp));
         } else {
             self.cancel_cycle();
             self.coolant_off();
@@ -1616,8 +2180,9 @@ impl<'a> Haas<'a> {
                 self.dwo = false;
             }
             self.retract_z();
-            self.w.comment(self.name(tp));
+            self.w.comment(&self.shown_name(tp));
         }
+        self.flat_plane();
         self.rpm = 0.0;
         self.clamp_noted = false;
 
@@ -1674,10 +2239,44 @@ impl<'a> Haas<'a> {
                     if self.pos.is_none_or(|p| (p - to).len() > 1.0e-6) {
                         self.protected(to, m.feed);
                     }
-                    let updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
+                    // Every vise's part was cut before the first is measured, so each vise's probe
+                    // would correct the same tool offset again for the same error: only checked.
+                    let checked;
+                    let update = match update {
+                        ProbeUpdate::ToolOffset { limit, .. } if self.runs_by_tool => {
+                            self.warn_once(&tp.operation, CORRECTION_SEVERAL_RUNS.into());
+                            checked = ProbeUpdate::CheckSize { tolerance: *limit };
+                            &checked
+                        }
+                        other => other,
+                    };
+                    let mut updates = self.probe_update_words(cycle, update, &s).map_err(err)?;
+                    // The manual's W (p. 3-3, "Print data"; each cycle's page, e.g. p. 7-15):
+                    // W1. feature number +1, W2. component number +1 and feature number 1. The
+                    // shop's bore checks end `T4. V0. W2.`.
+                    match print {
+                        ProbePrint::Off => {}
+                        ProbePrint::NextFeature => updates.push("W1.".into()),
+                        ProbePrint::NextComponent => updates.push("W2.".into()),
+                    }
                     let words = self.probe_cycle_words(cycle, *overtravel, *clearance, shift, &updates).map_err(err)?;
+                    if let ProbeCycle::Angle { angle, .. } = cycle
+                        && angle.apply == AngleUse::TurnC
+                        && self.c_square
+                        && !self.several_runs
+                        && offset_register_words(offset).is_some()
+                    {
+                        // A second angle in the same setup measures from the shop's own C.
+                        if let Some(register) = self.c_register.take() {
+                            self.restore_c(&register);
+                        }
+                        // #520 is kept at power off: a run stopped between the G10 and the
+                        // restore leaves the offset turned, and this stops the next run.
+                        self.w.block(&[format!("IF[{ANGLE_VAR}NE#0]#3000=3(OFFSET C STILL TURNED BY LAST RUN)")]);
+                    }
                     self.w.block(&words);
                     self.after_macro();
+                    self.size_stop(cycle, update);
                     match cycle {
                         ProbeCycle::Angle { axis, nominal_deg, angle, .. } => {
                             // The manual's O9843 refuses a zero X or Y (alarm 91, "X0/Y0 INPUT NOT
@@ -1688,6 +2287,7 @@ impl<'a> Haas<'a> {
                             }
                             match angle.apply {
                                 AngleUse::CheckOnly => {}
+                                AngleUse::Rotate | AngleUse::TurnC if self.several_runs => self.warn_once(&tp.operation, ANGLE_SEVERAL_RUNS.into()),
                                 AngleUse::Rotate => {
                                     if self.offset_probed {
                                         self.warn_once(&tp.operation, ANGLE_NOT_FIRST.into());
@@ -1700,11 +2300,48 @@ impl<'a> Haas<'a> {
                                     self.rotate = true;
                                     self.warn_once(&tp.operation, ROTATE_FIRST_RUN.into());
                                 }
-                                AngleUse::TurnC => self.warn_once(&tp.operation, ANGLE_NOT_APPLIED.into()),
+                                AngleUse::TurnC => match offset_register_words(offset) {
+                                    Some(register) if self.c_square => {
+                                        if self.offset_probed {
+                                            self.warn_once(&tp.operation, ANGLE_NOT_FIRST.into());
+                                        }
+                                        // How far the part is turned, counterclockwise positive
+                                        // (as for G68). C+ turns the platter clockwise seen from
+                                        // above (George, 2026-12-05), so adding the angle to the
+                                        // offset's C turns the part back square. Added here and
+                                        // taken back off after the setup's last operation, so the
+                                        // offset starts every run at the shop's value and #520
+                                        // (and its tolerance check) is this part's own angle.
+                                        self.w.block(&[format!("{ANGLE_VAR}=[#189-{}]", num(*nominal_deg, 3))]);
+                                        self.w.block(&[format!(
+                                            "IF[ABS[{ANGLE_VAR}]GT{}]#3000=2(ANGLE OUT OF TOLERANCE)",
+                                            num(angle.tolerance_deg, 3)
+                                        )]);
+                                        let mut g10 = vec!["G10".to_string()];
+                                        g10.extend(register.iter().cloned());
+                                        g10.extend(["G91".to_string(), format!("C{ANGLE_VAR}")]);
+                                        self.w.block(&g10);
+                                        self.w.block(&["G90"]);
+                                        // The table turns when the next operation states its C.
+                                        self.c_pending = true;
+                                        self.c_register = Some(register);
+                                        self.c_turned = Some((tp.operation.clone(), [false; 2]));
+                                        self.warn_once(&tp.operation, TURN_C_FIRST_RUN.into());
+                                    }
+                                    _ if self.rotaries.contains(&'C') => self.warn_once(&tp.operation, ANGLE_NOT_SQUARE_TO_C.into()),
+                                    _ => self.warn_once(&tp.operation, ANGLE_NO_C_TABLE.into()),
+                                },
                             }
                         }
                         _ if matches!(update, ProbeUpdate::WorkOffset) => {
                             self.offset_probed = true;
+                            if self.c_pending {
+                                self.warn_once(&tp.operation, PROBED_BEFORE_TURN.into());
+                            } else if let Some((_, probed)) = &mut self.c_turned {
+                                let [x, y] = sets_xy(cycle);
+                                probed[0] |= x;
+                                probed[1] |= y;
+                            }
                             if let Some(tol) = self.turn_tolerance
                                 && let Some(text) = self.touch_far_from_zero(cycle, to, shift, tol)
                             {
@@ -1713,8 +2350,10 @@ impl<'a> Haas<'a> {
                         }
                         _ => {}
                     }
-                    // Every cycle ends back at its start (the manual's cycles return to it).
-                    self.pos = Some(to);
+                    // Every cycle ends back at its start (the manual's cycles return to it). One
+                    // that moved the work offset leaves the same numbers at another place, so the
+                    // next move is written even to the same X Y Z (Verify Vera, #530).
+                    self.pos = (!matches!(update, ProbeUpdate::WorkOffset)).then_some(to);
                     self.lin = [Some(self.len(to.x)), Some(self.len(to.y)), Some(self.len(to.z))];
                 }
                 _ => {}
@@ -1722,6 +2361,7 @@ impl<'a> Haas<'a> {
         }
         self.w.block(&["G65", "P9833"]);
         self.after_macro();
+        self.c_pending = false;
         Ok(())
     }
 
@@ -1827,12 +2467,13 @@ impl<'a> Haas<'a> {
         Ok(w)
     }
 
-    /// The words that say what a cycle's result updates: `S` for the setup's work offset, or
-    /// `T<diameter offset>. V<null band>` for a tool's offset (manual p. 3-3: T "is the tool
+    /// The words that say what a cycle's result updates: `S` for the setup's work offset, `H<size
+    /// tolerance>` for a size check that updates nothing (p. 3-2; no S beside it, which is alarm
+    /// 91, p. 10-3), or `T<diameter offset>. V<null band> U<limit>` for a tool's offset (manual p. 3-3: T "is the tool
     /// offset number to be updated", V "the tolerance zone where no tool offset adjustment
-    /// occurs"; written with a decimal point as in the manual's P9814 line, p. 7-10). A tool
-    /// offset is for a bore or a boss only, of a tool in the job that is not the probe, with a
-    /// diameter offset the control has.
+    /// occurs", U the size error past which nothing is updated; written with a decimal point as in
+    /// the manual's P9814 line, p. 7-10). A tool offset is for one measured size only, of a tool
+    /// in the job that is not the probe, with a diameter offset the control has.
     fn probe_update_words(&self, cycle: &ProbeCycle, update: &ProbeUpdate, s: &str) -> Result<Vec<String>, String> {
         // O9843 sets no offset of its own (manual p. 9-38: no S or T input); what is done with the
         // angle is written after it.
@@ -1840,13 +2481,21 @@ impl<'a> Haas<'a> {
             return match update {
                 ProbeUpdate::WorkOffset => Ok(Vec::new()),
                 ProbeUpdate::ToolOffset { .. } => Err("an angle probe does not update a tool offset".into()),
+                ProbeUpdate::CheckSize { .. } => Err("an angle probe does not measure a size".into()),
             };
         }
+        let sized = matches!(cycle, ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. } | ProbeCycle::Web { .. } | ProbeCycle::Pocket { .. });
         match update {
             ProbeUpdate::WorkOffset => Ok(vec![s.to_string()]),
-            ProbeUpdate::ToolOffset { tool, null_band } => {
-                if !matches!(cycle, ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. }) {
-                    return Err("a probe updates a tool offset only from a bore or a boss".into());
+            ProbeUpdate::CheckSize { tolerance } => {
+                if !sized {
+                    return Err("a size is checked on a bore, a boss, a web or a pocket".into());
+                }
+                Ok(vec![format!("H{}", self.bound("size tolerance", *tolerance)?)])
+            }
+            ProbeUpdate::ToolOffset { tool, null_band, limit } => {
+                if !sized {
+                    return Err("a probe corrects a tool only from a bore, a boss, a web or a pocket".into());
                 }
                 let Some(t) = self.job.tools.iter().find(|t| &t.id == tool) else {
                     return Err(format!("the tool whose offset the probe updates ({tool}) is not in the job"));
@@ -1860,9 +2509,48 @@ impl<'a> Haas<'a> {
                 if !(null_band.is_finite() && *null_band >= 0.0) {
                     return Err(format!("the probe's null band must be a length not below 0, not {null_band}"));
                 }
-                Ok(vec![format!("T{}.", t.diameter_offset), format!("V{}", self.len(*null_band))])
+                if *limit <= *null_band {
+                    return Err(format!("the most the probe may correct a tool by must be above its null band {null_band}, not {limit}"));
+                }
+                Ok(vec![
+                    format!("T{}.", t.diameter_offset),
+                    format!("V{}", self.len(*null_band)),
+                    format!("U{}", self.bound("limit on a tool correction", *limit)?),
+                ])
             }
         }
+    }
+
+    /// A size error's bound in the program's units. Refused when it isn't a length above 0 once
+    /// rounded: a bound of 0 would stop the machine on every part.
+    fn bound(&self, name: &str, mm: f64) -> Result<String, String> {
+        let word = self.len(mm);
+        if mm.is_finite() && mm > 0.0 && word != self.len(0.0) {
+            Ok(word)
+        } else {
+            Err(format!("the probe's {name} must be a length above 0, not {mm}"))
+        }
+    }
+
+    /// The program's own stop after a cycle that checks a size or corrects a tool: the size the
+    /// cycle measured (#188, manual p. 4-2) against the size it was given, so nothing hangs on
+    /// how or with which sign the macro states its error. The macro's H and U stops can be set to
+    /// only raise a flag (O9724's #170, Appendix C), and its stop past U goes on at Cycle Start
+    /// with the tool uncorrected (chapter 10). So past the limit this is an alarm that needs a
+    /// reset: the finish pass can't run on a bad measurement. A size out of tolerance is a
+    /// message stop: the operator looks at the part and decides.
+    fn size_stop(&mut self, cycle: &ProbeCycle, update: &ProbeUpdate) {
+        let nominal = match *cycle {
+            ProbeCycle::Bore { diameter } | ProbeCycle::Boss { diameter, .. } => diameter,
+            ProbeCycle::Web { width, .. } | ProbeCycle::Pocket { width, .. } => width,
+            _ => return,
+        };
+        let (bound, stop) = match update {
+            ProbeUpdate::WorkOffset => return,
+            ProbeUpdate::CheckSize { tolerance } => (*tolerance, "#3006=1(SIZE OUT OF TOLERANCE)"),
+            ProbeUpdate::ToolOffset { limit, .. } => (*limit, "#3000=4(TOOL CORRECTION OVER LIMIT)"),
+        };
+        self.w.block(&[format!("IF[ABS[#188-{}]GT{}]{stop}", self.len(nominal), self.len(bound))]);
     }
 
     // ----- moves -------------------------------------------------------------------------------
@@ -1877,6 +2565,8 @@ impl<'a> Haas<'a> {
         let to = Vec3::from(m.to);
         match &m.kind {
             MoveKind::Section { name, finishing } => self.section(name, *finishing),
+            // Markers: `toolpath` turned them into the lead-in's and lead-out's words.
+            MoveKind::Compensation { .. } => {}
             // Only in a probing toolpath, posted by `probe_toolpath`.
             MoveKind::ProbeMove | MoveKind::Probe { .. } => {
                 return Err(err("a probe move outside a probing toolpath".into()));
@@ -1885,6 +2575,7 @@ impl<'a> Haas<'a> {
             MoveKind::Manual { .. } => return Err(err("a Manual NC entry inside a toolpath that cuts".into())),
             MoveKind::TextEngrave { content, height, angle, depth, retract, plunge_feed, sharp_corners, strokes: _ } => {
                 self.cancel_cycle();
+                self.flat_plane();
                 let e = Engraving {
                     content,
                     height: *height,
@@ -1911,7 +2602,18 @@ impl<'a> Haas<'a> {
             MoveKind::Linear => {
                 self.cancel_cycle();
                 let p = self.map_point(frame, to);
-                self.linear(p, m.feed);
+                match self.comp_word.take() {
+                    // A lead-in or lead-out: always a whole block, X and Y stated, with its code.
+                    Some(code) => {
+                        let mut b = vec![self.force_motion("G01")];
+                        b.extend(code);
+                        b.extend(self.xy_words(p));
+                        b.extend(self.lin_words(p, [false; 3]));
+                        b.push(self.feed_word(m.feed));
+                        self.w.block(&b);
+                    }
+                    None => self.linear(p, m.feed),
+                }
                 self.pos = Some(to);
             }
             MoveKind::Arc { center, normal, ccw } => {
@@ -1919,7 +2621,9 @@ impl<'a> Haas<'a> {
                 let start = self.pos.ok_or_else(|| err("an arc follows a drilling cycle or nothing; its start is unknown".into()))?;
                 let arc = Arc::new(start, to, Vec3::from(*center), Vec3::from(*normal), *ccw).map_err(err)?;
                 let n_out = self.map(frame, arc.normal, false);
-                match principal_plane(n_out) {
+                // Haas G68 page: the plane must not change while a rotation is in force, so an
+                // upright arc is cut as short lines then.
+                match principal_plane(n_out).filter(|(code, _)| *code == "G17" || !self.g68) {
                     Some((code, sign)) => {
                         let pieces = match self.job.options.max_arc_sweep {
                             Some(max) if max.is_finite() && max > 1.0e-3 => {
@@ -1986,6 +2690,7 @@ impl<'a> Haas<'a> {
                         ),
                     );
                 }
+                self.flat_plane();
                 let top = self.map_point(frame, to);
                 let bottom = self.map_point(frame, to - Vec3::new(0.0, 0.0, *depth));
                 let r = self.map_point(frame, Vec3::new(to.x, to.y, *retract));
@@ -1995,9 +2700,12 @@ impl<'a> Haas<'a> {
                     DrillCycle::Peck { peck } => ("G83", self.peck_word(tp, *peck)?, m.feed),
                     DrillCycle::ChipBreak { peck } => ("G73", self.peck_word(tp, *peck)?, m.feed),
                     DrillCycle::Tap { .. } => {
+                        // From the S word as posted, a whole number: the tap must feed one pitch a
+                        // turn at the speed the control runs. With no pitch on the tool, the
+                        // move's own feed a turn is kept.
                         let feed = match tool.thread_pitch {
                             Some(pitch) if pitch.is_finite() && pitch > 0.0 => pitch * self.rpm,
-                            _ => m.feed,
+                            _ => m.feed / tp.spindle_rpm * self.rpm,
                         };
                         ("G84", String::new(), feed)
                     }
@@ -2222,6 +2930,7 @@ impl<'a> Haas<'a> {
         match &m.kind {
             // Probe moves never reach here: a toolpath holding one is posted by `probe_toolpath`.
             MoveKind::Section { .. }
+            | MoveKind::Compensation { .. }
             | MoveKind::Cycle { .. }
             | MoveKind::TextEngrave { .. }
             | MoveKind::ProbeMove
@@ -2281,7 +2990,7 @@ impl<'a> Haas<'a> {
 /// operation it could make nothing for still arrives here). It is left out of the program by
 /// name, with no tool change or spindle block for it.
 pub(crate) fn has_no_moves(tp: &Toolpath) -> bool {
-    tp.moves.iter().all(|m| matches!(m.kind, MoveKind::Section { .. }))
+    tp.moves.iter().all(|m| m.kind.is_marker())
 }
 
 /// The left-out warning for a toolpath with no moves.
@@ -2291,6 +3000,40 @@ pub(crate) fn no_moves_why(name: &str) -> String {
 
 pub(crate) fn find_tool<'t>(tools: &'t [Tool], tp: &Toolpath) -> Result<&'t Tool, PostError> {
     tools.iter().find(|t| t.id == tp.tool).ok_or_else(|| PostError::MissingTool { operation: tp.operation.clone(), tool: tp.tool.clone() })
+}
+
+/// The probe a program starts with, staged by its last tool so the next run's probe is ready
+/// (George, 2026-12-21: "always", as the shop's own programs do). Asked only after the
+/// program's last tool, and only when the program's first tool is a probe the changer holds, and never the tool in the spindle.
+/// A job split for hand-loaded tools stages it only at the end of its last program (Verify Vera).
+fn probe_for_next_run(order: &[Result<Option<&Tool>, String>], tool: &Tool, carry: &Carry) -> Option<u32> {
+    // A split job: only its last program stages, and only the probe its first program starts with.
+    if carry.split {
+        return carry.next_run_probe.filter(|&n| n != tool.number);
+    }
+    order
+        .iter()
+        .flatten()
+        .flatten()
+        .next()
+        .filter(|t| t.kind == ToolKind::Probe && !t.manual_tool_change && t.number != tool.number)
+        .map(|t| t.number)
+}
+
+/// The order a setup's operations are cut in over its runs, as (operation, run) pairs: the
+/// shared [`solidcraft_cam_model::run_visits`], so the post and Simulate cut in one order. An
+/// operation with a tool cuts in every run, a Manual NC entry is typed, an operation left out is
+/// said once.
+fn visits_of(order: &[Result<Option<&Tool>, String>], runs: usize, by: solidcraft_cam_model::RunOrder) -> Vec<(usize, usize)> {
+    let slots: Vec<Visit> = order
+        .iter()
+        .map(|slot| match slot {
+            Ok(Some(_)) => Visit::Cuts,
+            Ok(None) => Visit::Typed,
+            Err(_) => Visit::LeftOut,
+        })
+        .collect();
+    solidcraft_cam_model::run_visits(&slots, runs, by)
 }
 
 /// The words that select a work offset: `G54`-`G59`, or `G154 P1`-`P99` for the extended ones.
@@ -2304,9 +3047,52 @@ fn work_offset(offset: WorkOffset) -> Result<Vec<String>, PostError> {
     })
 }
 
-/// The warning on an angle probe set to turn C, until that is posted (angle plan step 6): the
-/// angle is measured and checked against its tolerance only.
-pub(crate) const ANGLE_NOT_APPLIED: &str = "measures the part's angle and stops the program past its tolerance, but does not turn C by it yet";
+/// The warning on an angle probe set to turn C on a machine with no C table (or an offset no
+/// `G10` can write): the angle is measured and checked against its tolerance only.
+pub(crate) const ANGLE_NO_C_TABLE: &str =
+    "is set to turn C, but this machine has no C table: it measures the part's angle and stops the program past its tolerance only";
+
+/// The first-run check for a program that turns C by a measured angle (angle plan step 6;
+/// George 2026-12-19: tilted G254 programs cut square with the angle in the offset's C).
+pub(crate) const TURN_C_FIRST_RUN: &str = "adds the part's measured angle to the work offset's C (G10), so every toolpath after it, G254 included, cuts from the turned table, and takes it back off after the setup's last toolpath: single-block the first run and check #189, #520 and the offset's C after the probe. The alarm OFFSET C STILL TURNED BY LAST RUN means a run stopped before the angle came back off: subtract #520 from the offset's C, then set #520 vacant (#520=#0) and run again";
+
+/// An angle probe set to turn C where the probe's frame is not square to C (the C axis is not
+/// along Z with every rotary at 0): #189 is not a turn about C, so it measures and checks only.
+pub(crate) const ANGLE_NOT_SQUARE_TO_C: &str = "is set to turn C, but this machine's C is not square to the probe with the table at 0: it measures the part's angle and stops the program past its tolerance only";
+
+/// An angle that turned C with X or Y not probed in a later operation of the setup.
+pub(crate) const NOT_PROBED_AFTER_TURN: &str = "turns the table about the C centre, which moves the part's zero unless it sits on that centre, and X and Y are not both probed after it: probe them in a toolpath after the angle probe";
+
+/// Whether `machine` has a C table axis along Z (either way) with every rotary at 0, so an angle
+/// probed square to the table is a turn about C.
+fn c_square_to_z(machine: &solidcraft_cam_model::Machine) -> bool {
+    machine.table_axes.iter().any(|a| {
+        a.kind == AxisKind::Rotary
+            && a.address.eq_ignore_ascii_case(&'C')
+            && Vec3::from(a.direction).normalized().is_some_and(|d| same_dir(d, Vec3::new(0.0, 0.0, 1.0)) || same_dir(d, Vec3::new(0.0, 0.0, -1.0)))
+    })
+}
+
+/// Whether `tp` holds an angle probe set to turn C.
+fn turns_c(tp: &Toolpath) -> bool {
+    tp.moves.iter().any(|m| matches!(&m.kind, MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply == AngleUse::TurnC))
+}
+
+/// Which of X and Y a probe cycle that sets the work offset sets.
+fn sets_xy(cycle: &ProbeCycle) -> [bool; 2] {
+    match cycle {
+        ProbeCycle::Surface { axis, .. } | ProbeCycle::Web { axis, .. } | ProbeCycle::Pocket { axis, .. } => {
+            [*axis == ProbeAxis::X, *axis == ProbeAxis::Y]
+        }
+        ProbeCycle::Bore { .. } | ProbeCycle::Boss { .. } | ProbeCycle::Corner { .. } => [true, true],
+        ProbeCycle::Angle { .. } => [false, false],
+    }
+}
+
+/// A probe that sets the work offset after the angle in the same probing operation: it measures
+/// before the table turns.
+pub(crate) const PROBED_BEFORE_TURN: &str =
+    "sets X, Y or Z before the table turns by the measured angle (it turns at the next toolpath): probe them in a toolpath after the angle probe";
 
 /// Where the measured angle error is kept for `G68 ... R`: the first of the user variables kept
 /// at power off that Renishaw's macros leave alone (#520-#539, manual p. ii, Haas
@@ -2316,8 +3102,30 @@ pub(crate) const ANGLE_VAR: &str = "#520";
 /// How far (mm, 0.0005 in) a probe's setting may move under the measured angle before it warns.
 const TOUCH_OFF_LIMIT: f64 = 0.0127;
 
+/// Said before an operation that goes down a helix with compensation on: not proved at the shop's
+/// machines yet (Verify Vera, 2026-12-23).
+pub(crate) const COMP_HELIX_FIRST_RUN: &str = "CUTTER COMP ON A HELIX - SINGLE BLOCK THE FIRST RUN";
+
 /// The first-run check for a program that turns by a measured angle.
-pub(crate) const ROTATE_FIRST_RUN: &str = "turns the operations after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
+/// The program comment before the first `G68` from an angle probe (Iggy, 2026-12-21: the first
+/// real-machine run single-blocks, said in the program).
+pub(crate) const ROTATE_FIRST_RUN_LINE: &str = "SINGLE BLOCK THE FIRST RUN - G68 TURNS BY THE PROBED ANGLE";
+
+pub(crate) const ROTATE_FIRST_RUN: &str = "turns the toolpaths after it by the part's measured angle (G68, needs the control's Rotation and Scaling option): single-block the first run and check #189 and #520 on the macro variables page after the probe";
+
+/// An angle probe set to turn the program, in a setup that runs in several vises: one angle
+/// variable serves the whole program, so the angle is only checked (Verify Vera, #624).
+pub(crate) const ANGLE_SEVERAL_RUNS: &str = "the setup runs in several vises and each part would need its own angle, so turning by the measured angle is left out: the angle is only checked against its tolerance";
+
+/// A probe set to correct a tool's diameter offset, in a setup that cuts every vise with a tool
+/// before the next: each vise's probe would add the same error to that one offset.
+pub(crate) const CORRECTION_SEVERAL_RUNS: &str = "the setup cuts every vise with a tool before the next, so each vise's probe would correct the same tool offset again: the size is only checked (against the most it may correct by). Run the setup by part to correct the tool";
+
+/// A setup run in several vises: some vises' offsets have no place on the table yet (or the
+/// setup's own hasn't), so nothing checks the program reaches them (Verify Vera, #624). With every
+/// place typed the engine's machine check replays each offset (Sim Simone, #639) and this is not said.
+pub(crate) const TRAVEL_NOT_CHECKED: &str =
+    "travel is not checked in the other vises' work offsets until their places on the table are known: check the program reaches each part";
 
 /// An angle probe set to rotate that comes after the setup's X, Y or Z were probed.
 pub(crate) const ANGLE_NOT_FIRST: &str =
@@ -2350,7 +3158,7 @@ fn smoothing_class(s: &Strategy) -> Option<bool> {
 pub(crate) const ANGLE_AT_ZERO: &str =
     "the angle probe's face is at X0 or Y0, which the Renishaw cycle may refuse (alarm 91); check it on the first run";
 
-/// The tolerance of the angle probe in `tp` that turns the operations after it (`G68`), if any.
+/// The tolerance of the angle probe in `tp` that turns the toolpaths after it (`G68`), if any.
 fn rotate_tolerance(tp: &Toolpath) -> Option<f64> {
     tp.moves.iter().find_map(|m| match &m.kind {
         MoveKind::Probe { cycle: ProbeCycle::Angle { angle, .. }, .. } if angle.apply == AngleUse::Rotate => Some(angle.tolerance_deg),
@@ -2372,7 +3180,7 @@ fn rotation_refuses(tp: &Toolpath, frame: &Frame) -> Option<String> {
 
 /// The lowest Z the tool's tip reaches in `tp`, mm in the setup's work coordinates (the tool
 /// list's `ZMIN`): a hole's bottom, a web's or boss's measuring height, and for an arc off the XY
-/// plane its centre less its radius (it may dip below both ends). `None` for a toolpath on a turned
+/// plane its bottom where it passes it (it may dip below both ends). `None` for a toolpath on a turned
 /// plane or with a tilted tool, where the program's Z is not the work Z, and for engraving (the
 /// control's own letters).
 fn lowest_z(tp: &Toolpath) -> Option<f64> {
@@ -2388,16 +3196,23 @@ fn lowest_z(tp: &Toolpath) -> Option<f64> {
         }
     };
     let mut low: Option<f64> = None;
+    let mut last: Option<Vec3> = None;
     for m in &tp.moves {
+        let from = last;
+        if !(m.kind.is_marker() || matches!(m.kind, MoveKind::Manual { .. })) {
+            last = Some(Vec3::from(m.to));
+        }
         let z = match &m.kind {
-            MoveKind::Section { .. } | MoveKind::Manual { .. } => continue,
+            MoveKind::Section { .. } | MoveKind::Compensation { .. } | MoveKind::Manual { .. } => continue,
             MoveKind::TextEngrave { .. } => return None,
             _ if !same_dir(Vec3::from(m.axis), up) => return None,
             MoveKind::Cycle { depth, .. } => m.to[2] - depth,
             MoveKind::Probe { cycle: ProbeCycle::Web { z, .. } | ProbeCycle::Boss { z, .. }, .. } => z.min(m.to[2]),
-            MoveKind::Arc { center, normal, .. } if normal[2].abs() < 1.0 - 1.0e-9 => {
-                let r = (Vec3::from(m.to) - Vec3::from(*center)).len();
-                (center[2] - r).min(m.to[2])
+            // Smoothed 3D passes are shallow arcs of many feet of radius: the bottom of the whole
+            // circle is far below the part, so only the stretch cut counts.
+            MoveKind::Arc { center, normal, ccw } if normal[2].abs() < 1.0 - 1.0e-9 => {
+                let arc = from.and_then(|s| Arc::new(s, Vec3::from(m.to), Vec3::from(*center), Vec3::from(*normal), *ccw).ok());
+                arc.map_or(m.to[2], |a| a.lowest_z().min(m.to[2]))
             }
             _ => m.to[2],
         };
@@ -2407,6 +3222,22 @@ fn lowest_z(tp: &Toolpath) -> Option<f64> {
         low = Some(low.map_or(z, |l| l.min(z)));
     }
     low.map(|l| l + shift)
+}
+
+/// The register words of `G10` for the offset the setup cuts from (Haas G10 page): `L2 P1`-`P6`
+/// for G54-G59, `L20 P1`-`P99` for G154 P1-P99. `None` for anything else.
+fn offset_register_words(offset: &[String]) -> Option<[String; 2]> {
+    match offset {
+        [g] => g
+            .strip_prefix('G')
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|n| (54..=59).contains(n))
+            .map(|n| ["L2".to_string(), format!("P{}", n - 53)]),
+        [g, p] if g == "G154" => {
+            p.strip_prefix('P').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=99).contains(n)).map(|n| ["L20".to_string(), format!("P{n}")])
+        }
+        _ => None,
+    }
 }
 
 /// The macros' S word for the offset the setup cuts from (manual p. 3-2): S1.-S6. for G54-G59 (with the
@@ -2475,7 +3306,268 @@ pub(crate) fn orthonormal(o: [f64; 3], x: [f64; 3], z: [f64; 3]) -> Result<(Vec3
     Ok((o, x, y, z))
 }
 
-/// Every number a toolpath carries is finite and every feed move has a feed.
+/// What a toolpath posts for compensation (`comp_plan`): its moves, and the indices of each
+/// lead-in (with its G41/G42) and lead-out.
+struct CompPlan<'t> {
+    moves: &'t [Move],
+    lead_ins: Vec<(usize, &'static str)>,
+    lead_outs: Vec<usize>,
+    /// Control: the profile's corner arcs, which are not posted (`check_profile_offset`).
+    skip: Vec<usize>,
+    /// Whether an arc goes down with compensation on (a bore's helix).
+    helix: bool,
+}
+
+/// Whether the tool runs on the inside of an XY arc: the side it sits on is the side the arc
+/// turns toward. `sign` is the normal's Z sign (+1 up); `ccw` is seen from the normal.
+fn tool_inside_arc(side: CompSide, ccw: bool, sign: f64) -> bool {
+    let turns_left = ccw == (sign > 0.0);
+    turns_left == (side == CompSide::Left)
+}
+
+/// The unit tangent and the unit normal toward the tool's side of an XY move at one of its ends
+/// (`at_end`), from `from` to `to`: a line's own direction; an arc's direction about its centre,
+/// whose normal is then radial. `None` for a move with no XY travel or an arc of no radius.
+fn side_frame(kind: &MoveKind, from: Vec3, to: Vec3, at_end: bool, side: CompSide) -> Option<(Vec3, Vec3)> {
+    let xy = |v: Vec3| Vec3::new(v.x, v.y, 0.0);
+    let ccw_of = |v: Vec3| Vec3::new(-v.y, v.x, 0.0);
+    let cw_of = |v: Vec3| Vec3::new(v.y, -v.x, 0.0);
+    let t = match kind {
+        MoveKind::Linear => xy(to - from).normalized()?,
+        MoveKind::Arc { center, normal, ccw } => {
+            let r = xy((if at_end { to } else { from }) - Vec3::from(*center)).normalized()?;
+            let turns_left = *ccw == (normal[2] > 0.0);
+            if turns_left { ccw_of(r) } else { cw_of(r) }
+        }
+        _ => return None,
+    };
+    let n = if side == CompSide::Left { ccw_of(t) } else { cw_of(t) };
+    Some((t, n))
+}
+
+/// A Control profile is its toolpath's moves with each compensated point moved the tool radius
+/// back across the tool's side (cam-plan "Plan - Cutter compensation", Post). Proved two ways:
+/// - each move: along a line the centre path is `radius` from the profile's line on the tool's
+///   side; each arc is concentric, `radius` larger with the tool outside it or smaller inside;
+/// - each point, tied to its own profile point (Vera on #120): the centre point is the profile
+///   point plus `radius` along the normal, on the tool's side, of the profile move ending there
+///   and of the one starting there (the lead-in's end only by the move after it, the lead-out's
+///   start only by the move before it, as the control turns compensation on and off). Where the
+///   two normals differ the profile has a sharp corner: turning toward the tool, the centre
+///   point is where the two offset moves meet (both move checks, on the tool's side of both
+///   normals); turning away, the centre path must go round it on its own move, a corner arc of
+///   the tool radius about the corner, which the profile carries as an arc of no radius there.
+///
+/// Outside the spans every point is the same in both. Returns the profile's corner arcs, which
+/// are not posted: at an outside corner the control goes round by itself.
+fn check_profile_offset(moves: &[Move], profile: &[Move], spans: &[CompSpan], radius: f64) -> Result<Vec<usize>, String> {
+    let tol = PROFILE_TOLERANCE;
+    let xy = |v: Vec3| Vec3::new(v.x, v.y, 0.0);
+    let side_name = |s: CompSide| if s == CompSide::Left { "left" } else { "right" };
+    let mut corners = Vec::new();
+    let mut prev: Option<(Vec3, Vec3)> = None;
+    for (i, (c, p)) in moves.iter().zip(profile).enumerate() {
+        if c.kind.is_marker() {
+            continue;
+        }
+        let n = i + 1;
+        let (ct, pt) = (Vec3::from(c.to), Vec3::from(p.to));
+        let span = spans.iter().find(|s| s.lead_in <= i && i < s.lead_out);
+        match span {
+            None => {
+                if (ct - pt).len() > 1.0e-6 {
+                    return Err(format!("move {n}: the control profile differs from the toolpath where compensation is off"));
+                }
+            }
+            Some(s) if i == s.lead_in => {}
+            Some(s) => {
+                let Some((cs, ps)) = prev else {
+                    return Err(format!("move {n}: compensated move with no start"));
+                };
+                match (&c.kind, &p.kind) {
+                    (MoveKind::Linear, MoveKind::Linear) => {
+                        let dir = xy(pt) - xy(ps);
+                        let len = dir.len();
+                        if len < 1.0e-9 {
+                            return Err(format!("move {n}: a profile move with no XY travel"));
+                        }
+                        for point in [cs, ct] {
+                            let rel = xy(point) - xy(ps);
+                            let cross = dir.x * rel.y - dir.y * rel.x;
+                            let off = cross / len;
+                            let want = if s.side == CompSide::Left { radius } else { -radius };
+                            if (off - want).abs() > tol {
+                                return Err(format!(
+                                    "move {n}: the tool centre is {:.4} mm from the profile on the {} side; it must be the tool radius {radius:.4} mm on the {} side",
+                                    off.abs(),
+                                    if off >= 0.0 { "left" } else { "right" },
+                                    side_name(s.side)
+                                ));
+                            }
+                        }
+                    }
+                    (MoveKind::Arc { center: cc, ccw, normal }, MoveKind::Arc { center: pc, .. }) => {
+                        let (cc, pc) = (Vec3::from(*cc), Vec3::from(*pc));
+                        if (xy(cc) - xy(pc)).len() > tol {
+                            return Err(format!("move {n}: the profile's arc is not concentric with the toolpath's"));
+                        }
+                        let sign = Vec3::from(*normal).z.signum();
+                        let rp = (xy(pt) - xy(pc)).len();
+                        let rc = (xy(ct) - xy(cc)).len();
+                        let inside = tool_inside_arc(s.side, *ccw, sign);
+                        let want = if inside { rp - radius } else { rp + radius };
+                        if (rc - want).abs() > tol {
+                            return Err(format!(
+                                "move {n}: the toolpath's arc radius {rc:.4} mm is not the profile's {rp:.4} mm offset by the tool radius"
+                            ));
+                        }
+                        if rp <= tol {
+                            // A corner arc: the profile stays on its corner while the centre
+                            // goes round it, away from the tool, less than half a turn.
+                            if (xy(ps) - xy(pc)).len() > tol || inside {
+                                return Err(format!("move {n}: an arc of no radius in the profile that is not a corner the tool goes round"));
+                            }
+                            let (a, b) = (xy(cs) - xy(cc), xy(ct) - xy(cc));
+                            let turn = (a.x * b.y - a.y * b.x).det_atan2(a.dot(b));
+                            let sweep = if *ccw == (sign > 0.0) { turn } else { -turn };
+                            if sweep < 0.0 {
+                                return Err(format!("move {n}: the corner arc goes the long way round its corner"));
+                            }
+                            corners.push(i);
+                        }
+                    }
+                    _ => return Err(format!("move {n}: the control profile's move is not the same kind as the toolpath's")),
+                }
+            }
+        }
+        prev = Some((ct, pt));
+    }
+
+    // Each compensated point against its own profile point.
+    for s in spans {
+        // The span's moves (index, centre end, profile end, profile kind), with the point before
+        // the lead-in first, so each move's start is the entry before it.
+        let before = moves.iter().zip(profile).take(s.lead_in).rev().find(|(m, _)| !m.kind.is_marker());
+        let Some((bc, bp)) = before else {
+            return Err(format!("move {}: compensation turns on before the tool has been anywhere", s.lead_in + 1));
+        };
+        let mut seq = vec![(s.lead_in, Vec3::from(bc.to), Vec3::from(bp.to), &bp.kind)];
+        seq.extend(
+            moves
+                .iter()
+                .zip(profile)
+                .enumerate()
+                .take(s.lead_out + 1)
+                .skip(s.lead_in)
+                .filter(|(_, (m, _))| !m.kind.is_marker())
+                .map(|(i, (m, p))| (i, Vec3::from(m.to), Vec3::from(p.to), &p.kind)),
+        );
+        // seq[1] is the lead-in, the last entry the lead-out.
+        let last = seq.len().saturating_sub(1);
+        for k in 1..last {
+            let (Some(&(_, _, ps, _)), Some(&(i, ct, pt, kind)), Some(&(o, _, po, kind_o))) = (seq.get(k - 1), seq.get(k), seq.get(k + 1)) else {
+                break;
+            };
+            let n = i + 1;
+            let rel = xy(ct) - xy(pt);
+            let (corner_in, corner_out) = (corners.contains(&i), corners.contains(&o));
+            if corner_in && corner_out {
+                return Err(format!("move {n}: two corner arcs in a row"));
+            }
+            if (k == 1 && corner_out) || (k + 1 == last && corner_in) {
+                return Err(format!("move {n}: a corner arc next to a compensation lead; the lead must meet a profile move"));
+            }
+            let incoming = if k == 1 || corner_in { None } else { side_frame(kind, ps, pt, true, s.side) };
+            let outgoing = if k + 1 == last || corner_out { None } else { side_frame(kind_o, pt, po, false, s.side) };
+            let at = |nn: Vec3| -> Result<(), String> {
+                let miss = (rel - nn * radius).len();
+                if miss > tol {
+                    return Err(format!(
+                        "move {n}: the tool centre is {miss:.4} mm from where the tool radius {radius:.4} mm puts it off this profile point, on the {} side",
+                        side_name(s.side)
+                    ));
+                }
+                Ok(())
+            };
+            match (incoming, outgoing) {
+                (Some((t1, n1)), Some((t2, n2))) => {
+                    if (n1 - n2).len() * radius <= tol {
+                        at(n1)?;
+                        at(n2)?;
+                    } else if (t1.x * t2.y - t1.y * t2.x > 0.0) == (s.side == CompSide::Left) {
+                        // Toward the tool: where the offset moves meet (checked above), on the
+                        // tool's side of both.
+                        if rel.dot(n1) <= 0.0 || rel.dot(n2) <= 0.0 {
+                            return Err(format!("move {n}: at this inside corner the tool centre is not on the tool's side of the profile"));
+                        }
+                    } else {
+                        return Err(format!(
+                            "move {n}: the profile turns a sharp outside corner here; the toolpath must go round it on a corner arc of the tool radius"
+                        ));
+                    }
+                }
+                (Some((_, nn)), None) | (None, Some((_, nn))) => at(nn)?,
+                (None, None) => return Err(format!("move {n}: a compensated point with no profile move to set its side")),
+            }
+        }
+    }
+    Ok(corners)
+}
+
+/// The shortest straight lead on which the control turns compensation on or off, beyond the tool
+/// radius for Control (cam-plan "Plan - Cutter compensation": 0.1 in), mm.
+pub(crate) const COMP_LEAD_MIN: f64 = 2.54;
+
+/// How far a Control profile point may be from where the tool radius puts it, mm.
+const PROFILE_TOLERANCE: f64 = 1.0e-3;
+
+/// A toolpath that asks the control for cutter compensation (a compensation span or a Control
+/// profile), refused by name, for a post that does not write G41/G42 yet (the Mazak's).
+pub(crate) fn refuse_control_comp(tp: &Toolpath) -> Result<(), String> {
+    let spans = solidcraft_cam_model::compensation_spans(&tp.moves)?;
+    if !spans.is_empty() || tp.control_profile.is_some() {
+        return Err(
+            "this toolpath asks the control for cutter compensation (G41/G42), which this post does not write yet; set its compensation to Computer"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// A tool break check's tool, as the job has it: why it is left out when the machine has no tool
+/// setter, or when it names none (no tool
+/// before it, plan "Manual NC finish"), one the job doesn't have, a probe (never sent to the
+/// tool setter) or a hand-loaded tool (the cycle's O9850 takes the tool from the changer,
+/// H-2000-6223 p. 5-9). Any other toolpath passes.
+pub(crate) fn break_check_tool(machine: &Machine, tools: &[Tool], tp: &Toolpath) -> Result<(), String> {
+    for m in &tp.moves {
+        if let MoveKind::Manual { action: ManualAction::BreakCheck { tool, .. } } = &m.kind {
+            if solidcraft_cam_kinematics::tool_setter(machine) == Some(false) {
+                return Err(format!("the tool break check needs a tool setter on the table, and {} has none", machine.name));
+            }
+            match tool {
+                None => return Err("the tool break check has no tool before it to check".into()),
+                Some(id) => match tools.iter().find(|t| &t.id == id) {
+                    None => return Err(format!("the tool break check's tool `{id}` is not in the job's tools")),
+                    Some(t) if t.kind == ToolKind::Probe => {
+                        return Err(format!("the tool break check can't check a probe (T{}): a probe never goes to the tool setter", t.number));
+                    }
+                    Some(t) if t.manual_tool_change => {
+                        return Err(format!(
+                            "the tool break check can't check a hand-loaded tool (T{}): the cycle takes the tool from the tool changer",
+                            t.number
+                        ));
+                    }
+                    Some(_) => {}
+                },
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every number a toolpath carries (its control profile's too) is finite, every feed move has a
+/// feed, and its compensation markers sit where they may (`compensation_spans`).
 pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
     if let Some((o, x, z)) = &tp.work_plane
@@ -2485,7 +3577,7 @@ pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
     }
     // A Manual NC entry's toolpath holds that one move (and sections), nothing that cuts.
     if is_manual(tp) {
-        let others = tp.moves.iter().filter(|m| !matches!(m.kind, MoveKind::Section { .. })).count();
+        let others = tp.moves.iter().filter(|m| !m.kind.is_marker()).count();
         if others != 1 {
             return Err("a Manual NC entry must be its toolpath's only move".into());
         }
@@ -2498,8 +3590,18 @@ pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
         }
         return Ok(());
     }
-    for (i, m) in tp.moves.iter().enumerate() {
-        if matches!(m.kind, MoveKind::Section { .. }) {
+    solidcraft_cam_model::compensation_spans(&tp.moves)?;
+    validate_moves(&tp.moves)?;
+    if let Some(profile) = &tp.control_profile {
+        validate_moves(profile).map_err(|e| format!("control profile: {e}"))?;
+    }
+    Ok(())
+}
+
+fn validate_moves(moves: &[Move]) -> Result<(), String> {
+    let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+    for (i, m) in moves.iter().enumerate() {
+        if m.kind.is_marker() {
             continue;
         }
         if !finite(&m.to) || !finite(&m.axis) {
@@ -2527,4 +3629,26 @@ pub(crate) fn validate(tp: &Toolpath) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The most places named in one warning.
+const PLACES_NAMED: usize = 6;
+
+/// The warning for the holes or loops cut without G41 while others of the same toolpath have it,
+/// by `places` (each once). On a tilted plane the program's X and Y are turned, so only how many.
+pub(crate) fn without_g41(places: &[String], tilted: bool) -> String {
+    let which = match places {
+        [_] if tilted => "one of its holes or loops is".to_string(),
+        many if tilted => format!("{} of its holes or loops are", many.len()),
+        [one] => format!("the one at {one} is"),
+        many => {
+            let named = many.iter().take(PLACES_NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
+            match many.len().saturating_sub(PLACES_NAMED) {
+                0 => format!("the {} at {named} are", many.len()),
+                more => format!("{} holes or loops, at {named} and {more} more places, are", many.len()),
+            }
+        }
+    };
+    let size = if places.len() == 1 { "its size" } else { "their size" };
+    format!("{which} cut without G41: changing the wear offset won't change {size}")
 }
