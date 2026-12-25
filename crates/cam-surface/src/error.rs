@@ -25,10 +25,22 @@ pub enum SurfaceError {
 
 /// A value that can't be used, in words: a length in inches (George reads these in the panel).
 fn unusable(name: &str, value: f64) -> String {
-    let length = !["slope", "frame axes", "facet count", "region"].iter().any(|n| name.starts_with(n));
+    let length = !["slope", "frame", "facet count", "region"].iter().any(|n| name.starts_with(n));
     if length && value.is_finite() {
         format!("the {name} of {:.4} in can't be used", value / 25.4)
     } else {
         format!("the {name} can't be used ({value})")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unusable;
+
+    #[test]
+    fn only_a_length_is_told_in_inches() {
+        assert_eq!(unusable("stepdown", 25.4), "the stepdown of 1.0000 in can't be used");
+        assert_eq!(unusable("frame Z axis", 0.5), "the frame Z axis can't be used (0.5)");
+        assert_eq!(unusable("frame axes (not square)", 0.5), "the frame axes (not square) can't be used (0.5)");
     }
 }
