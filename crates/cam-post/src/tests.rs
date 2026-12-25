@@ -4239,3 +4239,24 @@ fn two_operations_with_one_name_are_said() {
     assert_eq!(said.len(), 1, "{warnings:?}");
     assert_eq!(said[0].operation.as_deref(), Some("op-2"));
 }
+
+/// 2-10865 OP60 probed by typed lines: their tool is in the list the operator loads from, with no
+/// lowest Z made up for it, and the tool change after them has its optional stop.
+#[test]
+fn a_tool_typed_lines_call_is_listed_and_the_next_tool_change_stops() {
+    use solidcraft_cam_model::ManualAction;
+    let stops = PostOptions { optional_stop: true, ..PostOptions::default() };
+    let run = |m: &Machine, paths: &[Toolpath]| run_with(m, 54, paths, stops.clone(), Some(&TestTable)).unwrap();
+    let typed = |t: &str| manual_nc("Probe bore", ManualAction::PassThrough { lines: vec![format!("{t} M06"), "G65 P9832".into()] });
+    let text = run(&vf2(), &[typed("T3"), cut("Face", "em")]);
+    let list: Vec<&str> = text.lines().filter(|l| l.starts_with("(T")).collect();
+    assert!(list.len() == 2 && list[0].starts_with("(T1 ") && list[1].starts_with("(T3 ") && list[1].contains("1/4-20 TAP"), "{text}");
+    assert!(list[0].contains("ZMIN") && !list[1].contains("ZMIN"), "{text}");
+    assert_block(&text, &["(FACE)", "M01", "T1 M06"]);
+    // One nobody knows is named all the same.
+    let text = run(&vf2(), &[typed("T24"), cut("Face", "em")]);
+    assert!(text.contains("(T24 - CALLED BY TYPED LINES, NOT IN THE TOOL LIST)"), "{text}");
+    // Typed lines that call no tool: nothing listed, and no stop before the program's first tool.
+    let text = run(&vf2(), &[manual_nc("Air", ManualAction::PassThrough { lines: vec!["M50".into()] }), cut("Face", "em")]);
+    assert!(!text.contains("M01") && text.lines().filter(|l| l.starts_with("(T")).count() == 1, "{text}");
+}

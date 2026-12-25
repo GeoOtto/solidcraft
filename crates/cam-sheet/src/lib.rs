@@ -508,6 +508,22 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
         if tool.is_none() && !manual {
             warnings.push(format!("{}: {} uses tool {tool_id:?}, which is not in the document", setup.name, op.name));
         }
+        // The tools its typed lines call go in the list the machinist loads from.
+        let typed = typed_tools(op);
+        for n in &typed {
+            match input.tools.iter().find(|t| t.number == *n) {
+                Some(t) => {
+                    if let Some(entry) = tool_entry(&mut tools, t, input, &setup.name, warnings) {
+                        entry.operations.push(op.name.clone());
+                    }
+                    if last_tool.as_deref().is_some_and(|l| l != t.id) {
+                        tool_changes += 1;
+                    }
+                    last_tool = Some(t.id.clone());
+                }
+                None => warnings.push(format!("{}: {} calls T{n}, which is not in the tool list", setup.name, op.name)),
+            }
+        }
         let m = path.map(motion::of_toolpath).unwrap_or_default();
         total.add(&m);
         let spindle = path.map_or(op.spindle_rpm, |t| t.spindle_rpm);
@@ -520,16 +536,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             last_tool = Some(tool_id.to_string());
         }
         if let Some(t) = tool {
-            let entry = match tools.iter().position(|x| x.id == t.id) {
-                Some(i) => tools.get_mut(i),
-                None => {
-                    let mut entry = sheet_tool(t);
-                    entry.picture = input.tool_pictures.get(&t.id).and_then(|n| plain_file_name(&setup.name, n, warnings));
-                    tools.push(entry);
-                    tools.last_mut()
-                }
-            };
-            if let Some(entry) = entry {
+            if let Some(entry) = tool_entry(&mut tools, t, input, &setup.name, warnings) {
                 entry.operations.push(op.name.clone());
                 entry.cutting_distance += m.cutting_distance;
                 entry.rapid_distance += m.rapid_distance;
@@ -543,7 +550,7 @@ fn build_setup(input: &SheetInput<'_>, position: usize, setup: &Setup, warnings:
             name: op.name.clone(),
             strategy: strategy_words(op),
             orientation: orientation_words(op).to_string(),
-            tool_number: tool.map(|t| t.number),
+            tool_number: tool.map(|t| t.number).or(typed.first().copied()),
             tool_id: tool_id.to_string(),
             compensation: op.compensation,
             spindle_rpm: spindle,
@@ -1062,6 +1069,33 @@ fn length_one(mm: f64, units: DisplayUnits, unit: bool) -> String {
 /// Sizes as the shop writes them: `4.5" x 2.25" x 1"`.
 fn size(mm: &[f64], units: SheetUnits) -> String {
     mm.iter().map(|v| length(*v, units, true)).collect::<Vec<_>>().join(" x ")
+}
+
+/// `t`'s row in a setup's tool list, added when it is not there yet.
+fn tool_entry<'a>(
+    tools: &'a mut Vec<SheetTool>,
+    t: &Tool,
+    input: &SheetInput<'_>,
+    setup: &str,
+    warnings: &mut Vec<String>,
+) -> Option<&'a mut SheetTool> {
+    match tools.iter().position(|x| x.id == t.id) {
+        Some(i) => tools.get_mut(i),
+        None => {
+            let mut entry = sheet_tool(t);
+            entry.picture = input.tool_pictures.get(&t.id).and_then(|n| plain_file_name(setup, n, warnings));
+            tools.push(entry);
+            tools.last_mut()
+        }
+    }
+}
+
+/// The numbers of the tools a Manual NC entry's typed lines call; none for any other operation.
+fn typed_tools(op: &Operation) -> Vec<u32> {
+    match &op.kind {
+        OperationKind::ThreeAxis(Strategy::ManualNc(m)) | OperationKind::Positional { strategy: Strategy::ManualNc(m), .. } => m.tools_called(),
+        _ => Vec::new(),
+    }
 }
 
 fn sheet_tool(t: &Tool) -> SheetTool {
