@@ -1004,6 +1004,16 @@ fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String],
     Ok(out)
 }
 
+/// How low the tip of a tool with a ball or corner radius `radius` goes to touch the whole of the
+/// face `reference`, in `frame`; `None` for an edge, or a face that can't be read or reached.
+pub(super) fn tip_low(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str, radius: f64) -> Option<f64> {
+    let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
+    let record = b.body.record();
+    let outward = flow::outward_faces(&[record]).get(face).copied().unwrap_or(true);
+    let alone = Part3d::read_face(record.faces.get(face)?, &SurfaceFrame::new(frame.origin, frame.x, frame.z).ok()?)?;
+    flow::lowest_tip(&alone, FlowFace { face: 0, outward }, radius)
+}
+
 /// The tool's round end as it meets each face of `follow`: a face in a surface group of its own
 /// keeps that group's stock.
 fn cutters_for(stack: &Stack, follow: &[FlowFace], part: &Part3d) -> Result<Cutters, String> {
