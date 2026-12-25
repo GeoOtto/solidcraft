@@ -3827,7 +3827,7 @@ fn a_chamfers_way_on_and_off_keeps_off_metal_across_a_slot() {
     let off_plate = |p: [f64; 3]| (-p[0]).max(p[0] - 40.0).max(-p[1]).max(p[1] - 30.0);
     for t in [ball, mill] {
         // Walls all round the plate `slot` away, or only along its right side.
-        let made = |slot: f64, all_round: bool, known: bool| {
+        let made_under = |compensation: Compensation, slot: f64, all_round: bool, known: bool| {
             let far = 80.0;
             let wall = if all_round {
                 region(rect(-far, -far, 40.0 + far, 30.0 + far), vec![rect(-slot, -slot, 40.0 + slot, 30.0 + slot)])
@@ -3857,8 +3857,9 @@ fn a_chamfers_way_on_and_off_keeps_off_metal_across_a_slot() {
                 cusp: 0.0254,
                 open_chain: false,
             };
-            generate(&K, &setup(), &op(s), &t, &geo).unwrap()
+            generate(&K, &setup(), &Operation { compensation, ..op(s) }, &t, &geo).unwrap()
         };
+        let made = |slot: f64, all_round: bool, known: bool| made_under(Compensation::Computer, slot, all_round, known);
         // How far the tool stays off the wall at depth, at the height just under the top; below 0 it cuts it.
         let room = |tp: &Toolpath, slot: f64, all_round: bool| {
             let gap = |p: [f64; 3]| if all_round { slot - off_plate(p) } else { 40.0 + slot - p[0] };
@@ -3878,8 +3879,75 @@ fn a_chamfers_way_on_and_off_keeps_off_metal_across_a_slot() {
         let (known, unknown) = (made(tight, true, true), made(tight, true, false));
         assert!(room(&unknown, tight, true) < -0.1, "{:?}: {}", t.kind, room(&unknown, tight, true));
         assert!(room(&known, tight, true) >= -1e-3, "{:?}: {}", t.kind, room(&known, tight, true));
+        // Wear comp's way on and off the same: from the side with room, and none where nothing fits.
+        if t.tip_angle.is_some() {
+            for wear in [Compensation::Wear, Compensation::InverseWear] {
+                let tp = made_under(wear, tight, false, true);
+                assert!(leads(&tp) > 0 && room(&tp, tight, false) >= -1e-3, "{wear:?}: {}", room(&tp, tight, false));
+                let (known, unknown) = (made_under(wear, tight, true, true), made_under(wear, tight, true, false));
+                assert!(room(&unknown, tight, true) < -0.1, "{wear:?}: {}", room(&unknown, tight, true));
+                assert!(room(&known, tight, true) >= -1e-3, "{wear:?}: {}", room(&known, tight, true));
+                assert_eq!(leads(&known), 0, "{wear:?}");
+                assert!(!known.findings.is_empty(), "{wear:?}");
+            }
+        }
         // With the wall far off nothing changes.
         assert_eq!(made(30.0, true, true).moves, made(30.0, true, false).moves);
+    }
+}
+
+/// A chamfer already on the model, cut past its width: the part's own outline just under the top stands
+/// farther from the pass by that much and is still the edge being cut, so with nothing else near the
+/// moves are the same as without it (Verify Vera). A hole's comes in two halves.
+#[test]
+fn a_modelled_chamfers_own_outline_takes_no_lead_away() {
+    let half = |r: f64, a: f64| Seg2::Arc { center: v(20.0, 15.0), radius: r, start: a, sweep: PI };
+    let hole = |r: f64| Loop2 { segs: vec![half(r, 0.0), half(r, PI)] };
+    let pocket = |cut: f64| rect(3.0 - cut, 3.0 - cut, 12.0 + cut, 27.0 + cut);
+    // The tool's own lead, and one smaller than the width cut past the model's chamfer: beside a
+    // pocket's corner that one stays nearer the next side than the cone is wide.
+    let small = Leads { radius: 0.1, straight: 0.1, ..Leads::for_tool(6.35) };
+    for (compensation, leads) in [Compensation::Computer, Compensation::Wear].into_iter().flat_map(|c| [(c, Leads::for_tool(6.35)), (c, small)]) {
+        for modelled in [0.0, 0.762] {
+            let made = |known: bool| {
+                // At `z` the model's chamfer has cut the plate back, and the hole open, by what is left of it.
+                let at = |z: f64| {
+                    let cut = (modelled + z).max(0.0);
+                    let part = region(rect(cut, cut, 40.0 - cut, 30.0 - cut), vec![hole(6.0 + cut), pocket(cut)]);
+                    OwnSection { name: "Part".into(), regions: vec![part], bottom: z, top: z, over: Some(0.0) }
+                };
+                let geo = Geometry {
+                    regions: vec![region(rect(0.0, 0.0, 40.0, 30.0), vec![])],
+                    region_tops: vec![0.0],
+                    region_chamfers: vec![modelled],
+                    openings: vec![region(hole(6.0), vec![]), region(pocket(0.0), vec![])],
+                    opening_tops: vec![0.0; 2],
+                    opening_chamfers: vec![modelled; 2],
+                    top: Some(0.0),
+                    beside: if known { vec![at(-0.02), at(-0.6), at(-1.2)] } else { vec![] },
+                    ..Default::default()
+                };
+                let mut mill = tool();
+                mill.kind = ToolKind::ChamferMill;
+                mill.diameter = 6.35;
+                mill.corner_radius = 0.0;
+                mill.tip_angle = Some(FRAC_PI_2);
+                let s = Strategy::Chamfer2d {
+                    past_model: true,
+                    edges: vec![],
+                    width: 0.254,
+                    tip_offset: 0.3,
+                    leads: Some(leads),
+                    profile: EdgeProfile::Chamfer,
+                    cusp: 0.0254,
+                    open_chain: false,
+                };
+                generate(&K, &setup(), &Operation { compensation, ..op(s) }, &mill, &geo).unwrap()
+            };
+            let (with, without) = (made(true), made(false));
+            assert!(with.moves.iter().any(|m| m.role == MoveRole::LeadIn), "{compensation:?} {modelled} {leads:?}");
+            assert_eq!(with.moves, without.moves, "{compensation:?} {modelled} {leads:?}");
+        }
     }
 }
 

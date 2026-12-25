@@ -112,6 +112,9 @@ pub fn tip_depth(tool: &Tool, profile: EdgeProfile, width: f64, tip_offset: f64)
 pub struct WaysOn<'a> {
     pub comp: &'a crate::comp::Comp,
     pub beside: &'a [crate::fixtures::OwnSection],
+    /// The width of the chamfer already on the model there: the part's own outline just under the top is
+    /// that much farther from the pass.
+    pub modelled: f64,
 }
 
 /// The radius of the flat at `tool`'s tip, 0 for a sharp one. A center drill's tip diameter is its
@@ -177,7 +180,7 @@ pub fn chamfer_around<K: Regions>(
     tip_offset: f64,
     heights: ChamferHeights,
     keep: Option<&crate::fixtures::KeepOut>,
-    (comp, leads): (Option<&crate::comp::Comp>, Option<WaysOn<'_>>),
+    (comp, leads): (Option<WaysOn<'_>>, Option<WaysOn<'_>>),
     feeds: &Feeds,
     stop: Stop,
 ) -> Result<(Vec<Move>, Vec<Finding>), ToolpathError> {
@@ -208,9 +211,10 @@ pub fn chamfer_around<K: Regions>(
     let mut log = crate::comp::CompLog::default();
     // The cone's radius `up` from the tip, and its body's over that.
     let wide = |up: f64| (tip_flat(tool) + up * (tip / 2.0).tan()).min(tool.diameter / 2.0);
-    let leads = leads
-        .filter(|_| comp.is_none())
-        .map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), (offset, width + offset)).beside(l.beside, (top, z), wide));
+    let steps = (offset, width + offset);
+    let room = |l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), steps).beside(l, (top, z), wide);
+    let leads = leads.filter(|_| comp.is_none()).map(room);
+    let comp = comp.map(|c| (c.comp, room(c)));
     // The first place the lead's arc has no room, and the radius asked for.
     let mut straight = None;
     let outer = crate::contour::CentreLoops { loops: Vec::new(), keep: Some((centres.around, RegionPlace::Outside)), entry: None };
@@ -237,10 +241,12 @@ pub fn chamfer_around<K: Regions>(
             continue;
         }
         let Some(p) = segs.first().map(|s| s.start()) else { continue };
-        match (comp, &cp) {
-            (Some(c), CentrePath::Round(lp, place)) => {
+        match (&comp, &cp) {
+            (Some((c, room)), CentrePath::Round(lp, place)) => {
                 let kept = if *place == RegionPlace::Inside { &within } else { &outer };
-                if let Some((segs, leads)) = crate::contour::comp_start(kernel, lp, kept, c, c.tool_radius, |_, _| true)? {
+                if let Some((segs, leads)) =
+                    crate::contour::comp_start(kernel, lp, kept, c, c.tool_radius, |pieces, p| room.off_metal(pieces, p, &lp.segs))?
+                {
                     crate::comp::cut(&mut path, &segs, &leads, z, z, None, (retract, clearance), false)?;
                     continue;
                 }
@@ -357,6 +363,8 @@ struct LeadRoom<'a, K> {
     reach: f64,
     /// The outlines of the metal beside the edges, each with the tool's radius at its height.
     beside: Vec<(Seg2, f64)>,
+    /// The width of the chamfer already on the model.
+    modelled: f64,
 }
 
 impl<'a, K: Regions> LeadRoom<'a, K> {
@@ -377,13 +385,14 @@ impl<'a, K: Regions> LeadRoom<'a, K> {
             outline.extend(areas.flat_map(|r| r.loops()).flat_map(|l| l.segs.iter().copied()));
         }
         let (outer, within) = (kept(around, RegionPlace::Outside), kept(centres.inside.clone(), RegionPlace::Inside));
-        LeadRoom { kernel, leads: ways.comp, fence, outer, within, chains, outline, offset, reach, beside: Vec::new() }
+        LeadRoom { kernel, leads: ways.comp, fence, outer, within, chains, outline, offset, reach, beside: Vec::new(), modelled: 0.0 }
     }
 
-    /// With the metal of `sections` read for edges at `top` to keep off, for a tip at `z` and a tool
+    /// With the metal beside edges at `top` that `ways` holds to keep off, for a tip at `z` and a tool
     /// `wide(h)` in radius `h` over it.
-    fn beside(mut self, sections: &[crate::fixtures::OwnSection], (top, z): (f64, f64), wide: impl Fn(f64) -> f64) -> Self {
-        for s in sections.iter().filter(|s| s.over.is_some_and(|o| (o - top).abs() < SAME_LEVEL) && s.top > z) {
+    fn beside(mut self, ways: WaysOn<'_>, (top, z): (f64, f64), wide: impl Fn(f64) -> f64) -> Self {
+        self.modelled = if ways.modelled.is_finite() { ways.modelled.max(0.0) } else { 0.0 };
+        for s in ways.beside.iter().filter(|s| s.over.is_some_and(|o| (o - top).abs() < SAME_LEVEL) && s.top > z) {
             let radius = wide(s.top - z);
             self.beside.extend(s.regions.iter().flat_map(|r| r.loops()).flat_map(|l| &l.segs).map(|e| (*e, radius)));
         }
@@ -396,7 +405,7 @@ impl<'a, K: Regions> LeadRoom<'a, K> {
         self.beside.iter().all(|(edge, radius)| {
             let need = radius.min(edge.distance_to(p)) - REACH_SLACK;
             pieces.iter().all(|s| crate::grow::seg_gap(s, edge) >= need)
-                || along.iter().any(|s| crate::grow::seg_gap(s, edge) <= self.offset.abs() + READ_OFF)
+                || along.iter().any(|s| crate::grow::seg_gap(s, edge) <= self.offset.abs() + self.modelled + READ_OFF)
         })
     }
 
@@ -769,7 +778,7 @@ pub fn chamfer_stepped<K: Regions>(
         };
         let follow = fence.is_empty() && paths.len() == ends.len();
         let wide = |up: f64| radius_at(radius, tool.corner_radius, up);
-        let room = leads.map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), at_top).beside(l.beside, (top, z), wide));
+        let room = leads.map(|l| LeadRoom::new(kernel, l, &centres, &fence, (regions, openings, chains), at_top).beside(l, (top, z), wide));
         let mut next_ends = Vec::new();
         let mut next_stood = Vec::new();
         for (i, cp) in paths.iter().enumerate() {
