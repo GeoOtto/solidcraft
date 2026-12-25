@@ -3231,25 +3231,15 @@ fn facing_steps_down_where_each_level_ends_and_runs_back() {
 }
 
 #[test]
-fn facing_in_steps_with_no_workholding_names_the_step_downs_red_once() {
-    // Verify Vera on #542: the step-downs past the stock's end are not checked against a vise
-    // when none is modelled: one red warning, at the first one. One level has none.
+fn facing_in_steps_with_no_workholding_says_nothing_of_it() {
+    // George's card (2026-12-25): "No line at all" where the setup has no vise or fixture.
     let face_op = |bottom: f64| {
         let s = Strategy::Face { passes: passes(0.0, bottom, 0.25, 2.0), ends: None };
         generate(&K, &setup(), &op(s), &tool(), &Geometry::default()).unwrap()
     };
-    let unchecked = |tp: &Toolpath| {
-        tp.findings
-            .iter()
-            .filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"))
-            .map(|f| f.at)
-            .collect::<Vec<_>>()
-    };
+    let unchecked = |tp: &Toolpath| tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })).count();
     let tp = face_op(-1.0);
-    let at = unchecked(&tp);
-    assert_eq!(at.len(), 1, "{:?}", tp.findings);
-    assert!((at[0][2] + 0.5).abs() < 1e-9 && (at[0][0] < 0.0 || at[0][0] > 100.0), "at the first step down past the stock: {:?}", at[0]);
-    assert!(unchecked(&face_op(-0.25)).is_empty());
+    assert_eq!(unchecked(&tp), 0, "{:?}", tp.findings);
 }
 
 // ---- slot ----------------------------------------------------------------------------------
@@ -5099,10 +5089,8 @@ fn a_contour_inside_a_slot_open_at_both_ends_runs_the_walls_out_past_the_stock()
     // It comes down out on a run-out, in the air past the stock (Verify Vera on #541).
     let down = tp.moves.iter().find(|m| matches!(m.kind, MoveKind::Linear) && m.to[2] < 0.0).unwrap();
     assert!(down.to[1] < 0.0 || down.to[1] > 50.0, "first cut down at {:?}", down.to);
-    // No workholding modelled: the run-outs beside the stock are named red, once.
-    let unchecked =
-        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).count();
-    assert_eq!(unchecked, 1, "{:?}", tp.findings);
+    // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+    assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
     // Without the open sides, the loop runs round the floor's ends, short of them by r.
     let (lo, hi) = span(&contour(Vec::new(), Vec::new()), 20.0 + r);
     assert!(lo >= r - 1e-6 && hi <= 40.0 - r + 1e-6, "{lo} {hi}");
@@ -7712,11 +7700,8 @@ fn adaptive_from_outside_comes_down_beside_the_stock_and_clears_round_the_part()
             assert!(off < 5.0, "an arc in the air from {:?} to {:?}", w[0].to, w[1].to);
         }
     }
-    // Nothing modelled holding it: one red warning to check the open sides.
-    let red: Vec<_> =
-        tp.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding")).collect();
-    assert_eq!(red.len(), 1, "{:?}", tp.findings);
-    assert!(red[0].kind.holds_post());
+    // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+    assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", tp.findings);
 }
 
 #[test]
@@ -8328,8 +8313,8 @@ fn a_floor_with_open_sides_is_cleared_off_them_and_never_into_the_part() {
             let tp = generate(&K, &setup, &op(s), &tool(), &geo).unwrap();
             assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::NotMade { .. })), "{name}: {:?}", tp.findings);
             assert_eq!(uncut(&K, &floor, &tp.moves, r, -5.0), None, "{name}");
-            // No vise in the setup: one red line about the open sides.
-            assert_eq!(tp.findings.iter().filter(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })).count(), 1, "{name}: {:?}", tp.findings);
+            // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+            assert!(!tp.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{name}: {:?}", tp.findings);
             // Arcs sampled as well: the tool's center never nearer a wall than its radius.
             for w in &boxes {
                 let near = nearest_below(&tp, [w[0], w[1], -5.0], [w[2], w[3], 0.0]);

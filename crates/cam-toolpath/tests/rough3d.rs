@@ -923,11 +923,8 @@ fn an_open_level_is_entered_from_outside_the_stock_straight_down_in_the_air() {
     for z in [12.0, 8.0, 4.0] {
         assert!(cuts.iter().any(|(_, q)| (q[2] - z).abs() < 1e-9 && q[0].abs() < 25.0 && q[1].abs() < 25.0), "the level at {z} cuts into the stock");
     }
-    // With no fixture modeled, one red warning for the whole toolpath.
-    let warned: Vec<_> =
-        got.findings.iter().filter(|f| matches!(&f.kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == NO_WORKHOLDING)).collect();
-    assert_eq!(warned.len(), 1, "{:?}", got.findings);
-    assert!(warned[0].kind.holds_post());
+    // Nothing said of a vise the setup doesn't have (George's card, 2026-12-25).
+    assert!(!got.findings.iter().any(|f| matches!(f.kind, FindingKind::FixtureUnchecked { .. })), "{:?}", got.findings);
     // Every move is clear of the part.
     let tool = flat_tool(10.0);
     let stack = Stack::of(&tool, 0.0).unwrap();

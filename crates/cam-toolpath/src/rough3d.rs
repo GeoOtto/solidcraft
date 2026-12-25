@@ -708,8 +708,8 @@ pub struct Outside<'a> {
     /// judged on it (never where the tool goes). `None`: on the stock left, else on `stock`.
     pub standing: Option<&'a dyn Remaining>,
     /// The setup's fixtures, kept out of the same way (their avoid distances, [`Fixtures::avoid`], past each part).
-    /// `None`, or none checked: entered from outside anyway, with one red warning (George's card,
-    /// 2026-12-09: "Yes, with a red warning").
+    /// None checked: entered from outside anyway, with one red warning. `None`, no vise or fixture
+    /// in the setup: nothing is said (George's card, 2026-12-25: "No line at all").
     pub fixtures: Option<&'a (dyn Fixtures + Sync)>,
     /// Whether the tool's center may go past the boundary to come in from beside the stock. Not
     /// past a region the person drew: it holds the tool's center, and a level comes in from the
@@ -728,7 +728,7 @@ const FIXTURES_NOT_KEPT_OFF: &str = "the tool could not be kept out of the fixtu
 /// The same at a ledge between two levels, which is then left as the levels leave it.
 const LEDGE_NOT_KEPT_OFF: &str = "the tool could not be kept out of the fixtures at a ledge between two depths, so that ledge is left as it is";
 
-/// The name the red warning gives when no fixture was checked.
+/// The name the red warning gives when none of the setup's fixtures was checked.
 pub const NO_WORKHOLDING: &str = "workholding";
 
 /// [`rough_spread`], entering each level from outside the stock where it is open to the side
@@ -2647,7 +2647,10 @@ impl<K: Regions + Sync> Job<'_, K> {
         if let Some(f) = o.fixtures {
             findings.extend(crate::fixtures::unchecked_findings(f, [0.0, 0.0, z]));
         }
-        if !checked && let Some(p) = air.first().and_then(|r| r.outer.segs.first()).map(|s| s.start()) {
+        if o.fixtures.is_some()
+            && !checked
+            && let Some(p) = air.first().and_then(|r| r.outer.segs.first()).map(|s| s.start())
+        {
             findings.push(Finding {
                 at: [p.x, p.y, z],
                 kind: FindingKind::FixtureUnchecked {
