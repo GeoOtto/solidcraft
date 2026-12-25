@@ -1048,20 +1048,14 @@ pub fn probe<K: Regions>(
     Ok((moves, findings))
 }
 
-/// How low anything counts for the cycles `settings` asks for on `targets` (in the toolpath's
-/// frame): the lowest the tip goes and the room asked for under it ([`FIXTURE_GAP`],
-/// [`WALL_MARGIN`]). An obstacle all below it is never met. `None` when there is no cycle, or
-/// when they can't be planned ([`probe`] then says why).
-#[must_use]
-pub fn lowest_tip<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], bands: &[ToolBand]) -> Option<f64> {
-    tip_box(kernel, settings, targets, bands).map(|(low, _)| low[2])
-}
-
 /// The box round everywhere the tip goes in the cycles `settings` asks for on `targets`, its low
 /// and high corners (the clearance height taken as 0, so only its bottom is a real height, with
 /// the room asked for under the tip): every
 /// move, the ones between the cycles too, is a straight line between two of its places. An
-/// obstacle further outside it than the probe is wide, seen from above, is never met.
+/// obstacle further outside it than the probe is wide, seen from above, is never met, and neither
+/// is one all below it. A depth lifted over a fixture ([`FIXTURE_GAP`]) ends higher than its top.
+/// `None` when there is no cycle, or when they can't be planned ([`probe`] then says why):
+/// obstacles only ever take cycles away.
 #[must_use]
 pub fn tip_box<K: Regions>(kernel: &K, settings: &Probe, targets: &[ProbeTarget], bands: &[ToolBand]) -> Option<(Vec3, Vec3)> {
     let (moves, _) = probe(kernel, settings, targets, &[], bands, 0.0).ok()?;
