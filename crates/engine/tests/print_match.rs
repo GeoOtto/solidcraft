@@ -1259,6 +1259,28 @@ fn a_matched_callout_goes_on_the_face_it_is_for() {
     assert!((depth(&off[0]) - 37.0).abs() < 1e-6 && (depth(&off[1]) + 25.0).abs() < 1e-6, "{off:?}");
 }
 
+/// Two equal holes and a callout midway with no leader: nothing tells which it is for, so it stays on
+/// the sheet; one that says it is for both goes on one of them.
+#[test]
+fn a_hole_size_midway_between_two_goes_on_neither_unless_it_is_for_both() {
+    for (text, ends) in [("\u{d8}.394", 0), ("2X \u{d8}.394", 2), ("\u{d8}.394 TYP", 2)] {
+        let mut s = drilled_block();
+        let folder = tempfile::tempdir().unwrap();
+        let print = folder.path().join("2-99995_Rev_A.pdf");
+        // Its middle over x = 30, the holes at 15 and 45.
+        let left = 300.0 + 30.0 * PT as f32 - 2.75 * text.chars().count() as f32;
+        std::fs::write(&print, block_pages_with(1, "", &[(left, 450.0 + 28.0 * PT as f32, text)])).unwrap();
+        let pdf = print.to_string_lossy().to_string();
+        let plane = run(&mut s, "print.read", json!({"path": &pdf}))["plane"].as_u64().unwrap();
+        run(&mut s, "print.lay_views", json!({"plane": plane, "pdf": &pdf}));
+        let row = s.doc.manufacture.prints[0].rows.iter().find(|r| r.text.contains(".394")).unwrap().clone();
+        assert!(row.size.as_ref().is_some_and(|z| z.status == "matched"), "{row:?}");
+        let rows = run(&mut s, "print.laid_rows", json!({"plane": plane}));
+        let laid = rows["rows"].as_array().unwrap().iter().find(|r| r["number"] == row.number).unwrap();
+        assert_eq!(laid["on_faces"].as_array().map_or(0, Vec::len), ends, "{text}: {laid}");
+    }
+}
+
 /// One size in two spots on the part: Accept puts the dimension on the spot the print's callout
 /// stands at, also when a person picked the size; with the print not laid on the part there is
 /// nothing to tell by, and it goes on one of them.

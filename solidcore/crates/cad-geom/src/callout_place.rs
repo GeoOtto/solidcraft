@@ -418,11 +418,13 @@ pub fn count_rounds(rims: &[Rim]) -> usize {
 }
 
 /// The place of a round's size, its rims given: at the one its callout's `leader` ends at on the
-/// print, else the one it stands nearest to, on its end toward the reader, with a leader.
-pub fn round_place(rims: &[Rim], sheet: Sheet, leader_ends: &[Vec3]) -> Option<Place> {
+/// print, else the one it plainly stands nearest to, on its end toward the reader, with a leader.
+/// `any`: it is for every one of them, so the nearest does. None where neither tells which: a right
+/// size on the wrong hole looks right.
+pub fn round_place(rims: &[Rim], sheet: Sheet, leader_ends: &[Vec3], any: bool) -> Option<Place> {
     let n = sheet.toward();
     let nearest =
-        rim_pointed_at(rims, &sheet, leader_ends).or_else(|| nearest_rim(rims, &sheet, false))?;
+        rim_pointed_at(rims, &sheet, leader_ends).or_else(|| nearest_rim(rims, &sheet, !any))?;
     let own = rims.iter().copied().filter(|r| parallel(r.axis, n));
     let rim = outermost(own.filter(|r| on_line(r.center, nearest.center, n)), n)?;
     let mut place = Place::on(&sheet, rim.center);
@@ -1008,7 +1010,7 @@ mod tests {
             axis: Vec3::Z,
             radius: 5.0,
         };
-        let place = round_place(&[rim(0.0), rim(12.0)], callout(30.0, 0.0), &[]).unwrap();
+        let place = round_place(&[rim(0.0), rim(12.0)], callout(30.0, 0.0), &[], false).unwrap();
         // On the end toward the reader; from the rim to a little short of the words.
         assert_eq!(place.sheet.middle, Vec3::new(30.0, 0.0, 12.0));
         assert_eq!(
@@ -1059,8 +1061,12 @@ mod tests {
         assert_eq!(at(nearest_rim(&two, &sheet, true)), Some(60.0));
         assert_eq!(at(nearest_rim(&two, &callout(30.0, 12.0), true)), None);
         assert!(nearest_rim(&two, &callout(30.0, 12.0), false).is_some());
-        let tip = |leader: &[Vec3]| round_place(&two, sheet, leader).unwrap().arrows[0][0].x;
+        let tip = |leader: &[Vec3]| round_place(&two, sheet, leader, false).unwrap().arrows[0][0].x;
         assert!(tip(&ends) < 10.0 && tip(&[]) > 50.0);
+        // Between them with no leader, it is on neither, unless it is for both.
+        let between = callout(30.0, 12.0);
+        assert!(round_place(&two, between, &[], false).is_none());
+        assert!(round_place(&two, between, &[], true).is_some());
     }
 
     #[test]
