@@ -9,7 +9,14 @@
 //!
 //! Every decision reads exact geometry: the stock is made as a solid, the fixtures come from their
 //! models, and the probe's moves are checked against both.
+//!
+//! Stock an earlier setup left is the bar that setup's own stock was ([`Bar`]): its sides, where
+//! they are and what they are called, are exact. How much of a side the toolpaths before the
+//! probing left is only in the simulation, which never shows less than is there; a side is touched
+//! only where it surely still stands ([`left_of`]), for past its end the probe would touch the
+//! part instead and call it the bar.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -19,19 +26,29 @@ use solidcraft_cam_fixture::place::{place, rigid};
 use solidcraft_cam_fixture::reversed;
 use solidcraft_cam_surface::Stop;
 use solidcraft_cam_toolpath::probe::{self, Obstacle, ObstacleKind, ProbeFeature, ProbeTarget};
+use solidcraft_cam_toolpath::remaining::Remaining;
 use solidcraft_cam_toolpath::{Geometry, Loop2, Region2, Vec2};
-use solidcraft_doc::manufacture::model::{Finding, FindingKind, FixtureUse, Probe, ProbeAxis, Setup, Stock, Tool, Vec3 as Point, Wcs, ZeroGeometry, ZeroPick};
+use solidcraft_doc::manufacture::Manufacture;
+use solidcraft_doc::manufacture::model::{
+    Finding, FindingKind, FixtureUse, Operation, OperationKind, Probe, ProbeAxis, ProbeKind, SawCut, Setup, Stock, Strategy, Tool, Vec3 as Point,
+    Wcs, ZeroGeometry, ZeroPick,
+};
 use solidcraft_doc::naming::face_names;
 use solidcraft_doc::{ModelBody, ModelState};
+use solidcraft_geom::Vec3Geom as _;
 use solidcraft_kernel::affine::distance_along;
 use solidcraft_kernel::{Body, BoolOp, FaceSurface, Solidcore};
 use solidcraft_kernel_api::Vec3;
+use solidcraft_kernel_api::regions::Regions as _;
 
 use super::manufacture::{from_wcs, stock_as_box};
 use super::manufacture_fixture_solids::{FixtureSolids, box_stock_solid, design_to_wcs, fixture_solids, read_model_for_picture, solids_where};
 use super::manufacture_fixture_view::wcs_to_design;
 use super::manufacture_soft_jaws as soft_jaws;
-use super::manufacture_toolpath::{Frame, STOPPED, Window, fixture_stock_box, prisms_above, probe_target, probe_window, same_bore, stopped};
+use super::manufacture_surface::StockLeft;
+use super::manufacture_toolpath::{
+    Frame, STOPPED, Window, fixture_stock_box, prisms_above, probe_target, probe_window, same_bore, stock_before_operation, stopped,
+};
 use crate::Session;
 
 /// The round side of a cylinder or tube stock, as a pick's axis name.
@@ -100,13 +117,61 @@ struct StockSolid {
     own: bool,
 }
 
-/// The stock as exact solids. A box, a cylinder and a tube have their sides named in the setup's
-/// axes; a face that is none of them (a dovetail's flank) has no name.
+/// What a setup's stock is cut from: its own stock, or for one an earlier setup left the stock the
+/// first of them started with, and what was sawn off by hand on the way.
+struct Bar {
+    stock: Stock,
+    /// The axes `stock` is given in.
+    wcs: Wcs,
+    /// In design coordinates.
+    cuts: Vec<SawCut>,
+}
+
+impl Bar {
+    /// The stock of `setup`; still [`Stock::FromSetup`] when the setup it comes from is not one
+    /// before it in the program.
+    fn of(mfg: &Manufacture, setup: &Setup) -> Bar {
+        let mut bar = Bar { stock: setup.stock.clone(), wcs: setup.wcs.clone(), cuts: Vec::new() };
+        let mut at = mfg.setups.iter().position(|x| x.id == setup.id).unwrap_or(mfg.setups.len());
+        while let Stock::FromSetup { setup: earlier, cuts } = &bar.stock {
+            let Some(k) = mfg.setups.iter().take(at).position(|x| x.id == *earlier) else { break };
+            let Some(from) = mfg.setups.get(k) else { break };
+            bar.cuts.extend(cuts.iter().cloned());
+            (bar.stock, bar.wcs, at) = (from.stock.clone(), from.wcs.clone(), k);
+        }
+        bar
+    }
+}
+
+/// `solid` without what is on the far side of a saw cut.
 ///
 /// # Errors
-/// In words: the stock comes from an earlier setup, a body of it is gone or is a mesh, or the
+/// The cut's direction is no direction, the kernel's refusal, or nothing is left, in words.
+fn sawn(solid: &Body, cut: &SawCut) -> Result<Body, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("the stock's saw cut: {e}");
+    let n = v(cut.normal);
+    if !(n.len().is_finite() && n.len() > 1e-9) {
+        return Err(failed(&"it has no direction"));
+    }
+    let (n, at) = (n / n.len(), v(cut.point));
+    let b = solid.exact_bounds().map_err(|e| failed(&e))?;
+    // Far enough past every corner of it, seen from the cut.
+    let far = (b.max - b.min).len() + ((b.min + b.max) * 0.5 - at).len() + 1.0;
+    let side = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let x = side.cross(n);
+    let axes = Wcs { origin: cut.point, x_axis: p(x / x.len()), z_axis: p(n), offset: Default::default() };
+    let away = solidcraft_kernel::box_solid(Vec3::new(-far, -far, 0.0), Vec3::new(far, far, far)).map_err(|e| failed(&e))?;
+    let away = solidcraft_kernel::transform_matrix(&away, wcs_to_design(&axes)).map_err(|e| failed(&e))?;
+    solidcraft_kernel::boolean(solid, &away, BoolOp::Cut).map_err(|e| failed(&e))?.ok_or_else(|| failed(&"nothing is left of the stock"))
+}
+
+/// The stock as exact solids. A box, a cylinder and a tube have their sides named in the axes of
+/// `wcs`, the setup that asks; a face that is none of them (a dovetail's flank) has no name.
+///
+/// # Errors
+/// In words: the setup the stock comes from is gone, a body of it is gone or is a mesh, or the
 /// kernel's refusal.
-fn stock_solids(st: &ModelState, stock: &Stock, wcs: &Wcs) -> Result<Vec<StockSolid>, String> {
+fn stock_solids(st: &ModelState, Bar { stock, wcs: given_in, cuts }: &Bar, wcs: &Wcs) -> Result<Vec<StockSolid>, String> {
     let round = |center: Point, radius: f64, low: f64, high: f64| {
         solidcraft_kernel::cylinder(Vec3::new(center[0], center[1], low), Vec3::new(0.0, 0.0, 1.0), radius, high - low)
             .map_err(|e| format!("the stock: {e}"))
@@ -114,7 +179,10 @@ fn stock_solids(st: &ModelState, stock: &Stock, wcs: &Wcs) -> Result<Vec<StockSo
     let mut hole = None;
     let solid = match stock {
         Stock::FromSetup { .. } => {
-            return Err("the stock from an earlier setup has no exact faces to probe: pick the part or the fixture".into());
+            return Err("the setup this stock comes from is not in the program before this one: pick the part or the fixture".into());
+        }
+        Stock::Body { .. } if !cuts.is_empty() => {
+            return Err("the stock is a body of the design sawn between the setups, so its faces are not known: pick the part or the fixture".into());
         }
         Stock::Body { .. } => {
             return stock
@@ -140,10 +208,15 @@ fn stock_solids(st: &ModelState, stock: &Stock, wcs: &Wcs) -> Result<Vec<StockSo
                 .ok_or("the stock tube has no wall")?
         }
     };
+    let mut solid = solidcraft_kernel::transform_matrix(&solid, wcs_to_design(given_in)).map_err(|e| format!("the stock: {e}"))?;
+    for cut in cuts {
+        solid = sawn(&solid, cut)?;
+    }
+    let turned = design_to_wcs(wcs);
     let names = (0..solid.face_count())
         .map(|f| match solidcraft_kernel::face_surface(&solid, f) {
             Some(FaceSurface::Plane { normal, .. }) => {
-                let n = p(normal.vec());
+                let n: Point = std::array::from_fn(|i| row(&turned, p(normal.vec()), i));
                 let sides = [("x", 0), ("y", 1), ("z", 2)];
                 let side = sides.iter().find(|(_, i)| n[*i].abs() > 1.0 - 1e-9);
                 side.map_or(String::new(), |(axis, i)| format!("{}{axis}", if n[*i] > 0.0 { '+' } else { '-' }))
@@ -158,8 +231,7 @@ fn stock_solids(st: &ModelState, stock: &Stock, wcs: &Wcs) -> Result<Vec<StockSo
             _ => String::new(),
         })
         .collect();
-    let placed = solidcraft_kernel::transform_matrix(&solid, wcs_to_design(wcs)).map_err(|e| format!("the stock: {e}"))?;
-    Ok(vec![StockSolid { body: ModelBody::new("stock".into(), placed, 0), names, own: false }])
+    Ok(vec![StockSolid { body: ModelBody::new("stock".into(), solid, 0), names, own: false }])
 }
 
 /// The stock's face where a ray from the view (`origin`, `direction`, in design coordinates) first
@@ -169,8 +241,14 @@ fn stock_solids(st: &ModelState, stock: &Stock, wcs: &Wcs) -> Result<Vec<StockSo
 /// The stock has no exact faces, or the ray meets one that has no name (a dovetail's flank), in
 /// words.
 pub fn stock_from_click(st: &ModelState, stock: &Stock, wcs: &Wcs, origin: Point, direction: Point) -> Result<Option<StockClick>, String> {
+    let bar = Bar { stock: stock.clone(), wcs: wcs.clone(), cuts: Vec::new() };
+    bar_from_click(st, &bar, wcs, origin, direction)
+}
+
+/// [`stock_from_click`] on `bar`, its faces named in the axes of `wcs`.
+fn bar_from_click(st: &ModelState, bar: &Bar, wcs: &Wcs, origin: Point, direction: Point) -> Result<Option<StockClick>, String> {
     let (o, d) = (v(origin), v(direction));
-    let solids = stock_solids(st, stock, wcs)?;
+    let solids = stock_solids(st, bar, wcs)?;
     let hit = solids.iter().filter_map(|s| nearest(&s.body.body, o, d).map(|h| (s, h))).min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0));
     let Some((s, (_, face, at))) = hit else { return Ok(None) };
     let name =
@@ -257,6 +335,7 @@ pub struct ProbeLook {
     st: Arc<ModelState>,
     /// Its joined vises where they stand now.
     setup: Setup,
+    bar: Bar,
     folder: Option<String>,
     stock_box: Option<StockBox>,
 }
@@ -270,7 +349,8 @@ pub fn begin_probe_look(s: &Session, setup: &Setup, library: bool) -> Result<Pro
     let st = s.world_state().map_err(|e| e.to_string())?;
     let setup = super::manufacture_stock_joint::follow(s, setup).into_owned();
     let stock_box = if library && !setup.workholding.is_empty() { fixture_stock_box(s, &setup) } else { None };
-    Ok(ProbeLook { st, setup, folder: s.cam_fixture_folder.clone(), stock_box })
+    let bar = Bar::of(&s.doc.manufacture, &setup);
+    Ok(ProbeLook { st, setup, bar, folder: s.cam_fixture_folder.clone(), stock_box })
 }
 
 /// The pick a click in the view makes for a probing in `setup`, from the ray under the pointer in
@@ -307,7 +387,7 @@ impl ProbeLook {
     pub fn click(&self, on: ProbeOn, origin: Point, direction: Point) -> Result<Option<ZeroPick>, String> {
         let (st, setup) = (&*self.st, &self.setup);
         if on == ProbeOn::Stock {
-            let hit = stock_from_click(st, &setup.stock, &setup.wcs, origin, direction)?;
+            let hit = bar_from_click(st, &self.bar, &setup.wcs, origin, direction)?;
             return match hit {
                 Some(StockClick { geometry: ZeroGeometry::Face { name }, body: None, .. }) if name == "-z" => {
                     Err("the probe can't reach the bottom of the stock".into())
@@ -343,7 +423,7 @@ impl ProbeLook {
 
     /// [`stock_edges`]' answer.
     pub fn stock_edges(&self) -> Vec<Vec<Point>> {
-        let solids = stock_solids(&self.st, &self.setup.stock, &self.setup.wcs).unwrap_or_default();
+        let solids = stock_solids(&self.st, &self.bar, &self.setup.wcs).unwrap_or_default();
         solids.iter().flat_map(|x| x.body.body.edge_faces_and_points()).map(|(_, pts)| pts.into_iter().map(p).collect()).collect()
     }
 
@@ -384,7 +464,7 @@ struct Found {
 }
 
 impl<'a> Standing<'a> {
-    fn new(st: &'a ModelState, setup: &'a Setup, folder: Option<&Path>, stock_box: Option<StockBox>, cancel: &dyn Fn() -> bool) -> Self {
+    fn new(st: &'a ModelState, setup: &'a Setup, bar: &Bar, folder: Option<&Path>, stock_box: Option<StockBox>, cancel: &dyn Fn() -> bool) -> Self {
         let mut fixtures = fixture_solids(setup, folder, stock_box, cancel);
         // Soft jaws are as they are cut, or the blank would stand in the pocket the part sits in.
         if let Ok(solids) = &mut fixtures
@@ -392,7 +472,7 @@ impl<'a> Standing<'a> {
         {
             soft_jaws::cut_to_part(solids, setup, &soft_jaws::held(setup, st), cancel);
         }
-        Standing { st, setup, stock: stock_solids(st, &setup.stock, &setup.wcs), fixtures, to_design: wcs_to_design(&setup.wcs) }
+        Standing { st, setup, stock: stock_solids(st, bar, &setup.wcs), fixtures, to_design: wcs_to_design(&setup.wcs) }
     }
 
     /// Only what `picks` are on, for the view: a model unchanged on disk is not read again.
@@ -406,7 +486,7 @@ impl<'a> Standing<'a> {
         } else {
             Err("it has no fixture".into())
         };
-        let stock = if on_stock { stock_solids(st, &setup.stock, &setup.wcs) } else { Ok(Vec::new()) };
+        let stock = if on_stock { stock_solids(st, &look.bar, &setup.wcs) } else { Ok(Vec::new()) };
         Standing { st, setup, stock, fixtures, to_design: wcs_to_design(&setup.wcs) }
     }
 
@@ -485,8 +565,8 @@ impl<'a> Standing<'a> {
                         Ok(Found { body: s.body.clone(), face, name: called, fixture: None })
                     }
                     (Some(_), Some(_)) => Err("more than one of the stock's bodies has this face: make the stock one body to probe it".into()),
-                    (None, _) => Err(match &self.setup.stock {
-                        Stock::Body { .. } => "that face is no longer on the stock: pick it again".into(),
+                    (None, _) => Err(match solids.first() {
+                        Some(s) if s.own => "that face is no longer on the stock: pick it again".into(),
                         _ => format!("the stock has no {name:?} side now: pick it again"),
                     }),
                 }
@@ -523,6 +603,111 @@ impl<'a> Standing<'a> {
             _ => Err("a probe's picks here are on the stock or a fixture".into()),
         }
     }
+}
+
+/// An operation that probes a side or the top of the stock without picks (`Probe::from_stock`), in
+/// a setup whose stock an earlier one left, as the same operation with that stock's sides picked.
+/// The box round such a stock is the whole bar, and a side of the bar may be cut away for most of
+/// its height ([`left_of`]). Any other operation as it is.
+pub(super) fn by_sides<'a>(setup: &Setup, op: &'a Operation) -> Cow<'a, Operation> {
+    let whole = |p: &Probe| p.from_stock && p.picks.is_empty() && p.probe.found_on_stock();
+    let mut out = Cow::Borrowed(op);
+    if !matches!(setup.stock, Stock::FromSetup { .. })
+        || !matches!(&op.kind, OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. } if whole(p))
+    {
+        return out;
+    }
+    if let OperationKind::ThreeAxis(Strategy::Probe(p)) | OperationKind::Positional { strategy: Strategy::Probe(p), .. } = &mut out.to_mut().kind {
+        let sides: &[&str] = match p.probe {
+            ProbeKind::SurfaceZ => &["+z"],
+            ProbeKind::WebX => &["-x", "+x"],
+            ProbeKind::WebY => &["-y", "+y"],
+            ProbeKind::RectBoss => &["-x", "+x", "-y", "+y"],
+            _ => &[],
+        };
+        p.picks = sides.iter().map(|name| ZeroPick::Stock { geometry: ZeroGeometry::Face { name: (*name).into() } }).collect();
+        if p.probe == ProbeKind::Boss {
+            p.picks.push(ZeroPick::Stock { geometry: ZeroGeometry::Axis { name: ROUND_SIDE.into() } });
+        }
+    }
+    out
+}
+
+/// What the toolpaths before a probing surely left of `feature`, a side or the top of the bar,
+/// where the ball (its radius `ball`) comes to it; `None` for nothing. A wall keeps its place and
+/// loses height, a top keeps its height and loses room.
+///
+/// # Errors
+/// The simulated stock can't be read, in words.
+fn left_of(left: &StockLeft<'_>, feature: &ProbeFeature, probe: ProbeKind, ball: f64) -> Result<Option<ProbeFeature>, String> {
+    /// How far (mm) inside a wall the stock behind it is asked for.
+    const INSIDE: f64 = 1e-3;
+    /// The squares (mm) the stock's section under a top is read in.
+    const SQUARE: f64 = 0.1;
+    let wall = |spots: &[(f64, f64)], (bottom, top): (f64, f64)| {
+        let mut stands = vec![(bottom, top)];
+        for &(x, y) in spots {
+            stands = both(&stands, &surely(&left.upright(x, y), left.floor_skin(), (bottom, top)));
+        }
+        tallest(&stands)
+    };
+    Ok(match feature.clone() {
+        ProbeFeature::Side { axis, outward, at, along, bottom, top } => {
+            // A corner and an angle touch the wall away from its middle: all of it has to stand.
+            let middle = (along.0 + along.1) / 2.0;
+            let (from, to) = match probe {
+                ProbeKind::CornerExternal | ProbeKind::CornerInternal | ProbeKind::AngleX | ProbeKind::AngleY => (along.0 + INSIDE, along.1 - INSIDE),
+                _ => ((middle - ball).max(along.0 + INSIDE), (middle + ball).min(along.1 - INSIDE)),
+            };
+            let steps = ((to - from) / ball.max(1.0)).ceil().clamp(2.0, 1000.0);
+            let inside = at - outward * INSIDE;
+            let spots: Vec<(f64, f64)> = (0..=steps as usize)
+                .map(|i| from + (to - from) * i as f64 / steps)
+                .map(|q| if axis == ProbeAxis::X { (inside, q) } else { (q, inside) })
+                .collect();
+            wall(&spots, (bottom, top)).map(|(bottom, top)| ProbeFeature::Side { axis, outward, at, along, bottom, top })
+        }
+        ProbeFeature::Cylinder { center, diameter, internal, bottom, top } => {
+            let r = diameter / 2.0 + if internal { INSIDE } else { -INSIDE };
+            let spots = [(r, 0.0), (0.0, r), (-r, 0.0), (0.0, -r)].map(|(x, y)| (center.x + x, center.y + y));
+            wall(&spots, (bottom, top)).map(|(bottom, top)| ProbeFeature::Cylinder { center, diameter, internal, bottom, top })
+        }
+        ProbeFeature::Top { z, .. } => {
+            // Shown up to this much wider than it is, so its holes that much smaller.
+            let wide = left.wall_skin() + left.section_spread(SQUARE);
+            let at = |z: f64| -> Result<Vec<Region2>, String> {
+                let there = left.section(z - INSIDE, z, SQUARE)?;
+                solidcraft_cam_toolpath::offset::offset_regions(&Solidcore, &there, -wide).map_err(|e| e.to_string())
+            };
+            // A hole cut from under right up to the top still shows a skin over it: what stands at
+            // the top stands that much under it too.
+            let (top, under) = (at(z)?, at(z - left.floor_skin() - INSIDE)?);
+            let outline = Solidcore.region_boolean(&top, &under, BoolOp::Intersect, 1e-6).map_err(|e| e.to_string())?;
+            (!outline.is_empty()).then_some(ProbeFeature::Top { z, outline })
+        }
+    })
+}
+
+/// The heights of `spans` that surely stand, of a wall from `ends.0` to `ends.1`: a span that ends
+/// short of the wall's own end was cut there, and is shown up to `skin` longer than it is.
+fn surely(spans: &[(f64, f64)], skin: f64, ends: (f64, f64)) -> Vec<(f64, f64)> {
+    /// How near (mm) a height counts as the wall's own end.
+    const SAME: f64 = 1e-4;
+    let low = |z: f64| if z <= ends.0 + SAME { ends.0 } else { z + skin };
+    let high = |z: f64| if z >= ends.1 - SAME { ends.1 } else { z - skin };
+    spans.iter().map(|&(a, b)| (low(a), high(b))).filter(|(a, b)| b > a).collect()
+}
+
+/// The heights in both `a` and `b`.
+fn both(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    a.iter().flat_map(|p| b.iter().map(|q| (p.0.max(q.0), p.1.min(q.1)))).filter(|(lo, hi)| hi > lo).collect()
+}
+
+/// The highest of `spans` a ball can be put against, else the tallest.
+fn tallest(spans: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let tall = |s: &(f64, f64)| s.1 - s.0;
+    let fits = spans.iter().filter(|s| tall(s) >= 2.0 * probe::EDGE_ROOM).max_by(|a, b| a.1.total_cmp(&b.1));
+    fits.or_else(|| spans.iter().max_by(|a, b| tall(a).total_cmp(&tall(b)))).copied()
 }
 
 /// A box as a prism in the toolpath's frame, from corners in design coordinates; `None` for no
@@ -631,6 +816,7 @@ pub(super) fn read(
     s: &Session,
     st: &ModelState,
     setup: &Setup,
+    (oi, work_plane): (usize, Option<(Point, Point, Point)>),
     frame: &Frame,
     settings: &Probe,
     tool: &Tool,
@@ -646,7 +832,7 @@ pub(super) fn read(
     }
     let folder = s.cam_fixture_folder.as_deref().map(Path::new);
     let setup = &*super::manufacture_stock_joint::follow(s, setup);
-    let standing = Standing::new(st, setup, folder, fixture_stock_box(s, setup), &|| stopped(stop));
+    let standing = Standing::new(st, setup, &Bar::of(&s.doc.manufacture, setup), folder, fixture_stock_box(s, setup), &|| stopped(stop));
     if stopped(stop) {
         return Err(STOPPED.into());
     }
@@ -656,8 +842,42 @@ pub(super) fn read(
     let mut left: Vec<String> = Vec::new();
     let mut picked: Vec<String> = Vec::new();
     let mut said = Vec::new();
+    // Read again whenever an operation before this one changes (`reads_earlier`).
+    let on_left = matches!(setup.stock, Stock::FromSetup { .. }) && settings.picks.iter().any(|p| matches!(p, ZeroPick::Stock { .. }));
+    let before = on_left.then(|| stock_before_operation(s, st, setup, oi, stop));
+    if stopped(stop) {
+        return Err(STOPPED.into());
+    }
+    let before = before.transpose();
+    let remains = match &before {
+        Ok(None) => Ok(None),
+        Ok(Some((ends, _))) => ends
+            .after_setup(&setup.id)
+            .ok_or_else(|| "the simulation did not reach this setup".to_string())
+            .and_then(|stock| StockLeft::new(stock, setup, work_plane))
+            .map(Some),
+        Err(why) => Err(why.clone()),
+    };
+    if let Ok(Some((_, skipped))) = &before
+        && !skipped.is_empty()
+    {
+        let names = skipped.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        said.push(FindingKind::note(
+            format!("Not counted in what is left of the stock, as it has no toolpath: {names}. The probe may meet less stock there"),
+            &[],
+        ));
+    }
+    let ball = tool.diameter / 2.0;
     for pick in &settings.picks {
         let read = standing.find(pick).and_then(|f| Ok((probe_target(frame, &f.body, f.face, "this pick")?, f)));
+        let read = read.and_then(|(feature, f)| match (&remains, pick) {
+            (Ok(Some(left)), ZeroPick::Stock { .. }) => match left_of(left, &feature, settings.probe, ball)? {
+                Some(feature) => Ok((feature, f)),
+                None => Err(format!("the toolpaths before this one left nothing of the {} to probe: pick the part there", f.name)),
+            },
+            (Err(why), ZeroPick::Stock { .. }) => Err(format!("what is left of the {} could not be read ({why})", f.name)),
+            _ => Ok((feature, f)),
+        });
         match read {
             Ok((feature, f)) => {
                 if standing.turned_away(&f, &feature, frame) && !said.iter().any(|k| matches!(k, FindingKind::ProbeTurnedJaw { jaw } if *jaw == f.name)) {

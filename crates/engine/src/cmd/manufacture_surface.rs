@@ -1688,6 +1688,14 @@ impl<'a> StockLeft<'a> {
         answer
     }
 
+    /// The heights the stock stands at over `(x, y)`, low to high: exact where nothing cut it, and
+    /// up to [`Remaining::floor_skin`] more than is there where something did. Not one of the
+    /// questions written down ([`StockLeft::asked`]): for a toolpath whose key holds every
+    /// operation the stock comes from.
+    pub(crate) fn upright(&self, x: f64, y: f64) -> Vec<(f64, f64)> {
+        self.view.line(Vec3::new(x, y, 0.0), Vec3::Z)
+    }
+
     /// [`Remaining::section`], worked out.
     fn read_section(&self, low: f64, high: f64, tol: f64) -> Result<Vec<Region2>, String> {
         // Never refused for size (George, 2026-12-07: a 10 x 8 in plate at 0.004 in was): a

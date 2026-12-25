@@ -1037,3 +1037,29 @@ fn a_typed_depth_is_where_the_tip_goes() {
     assert!(findings.is_empty(), "{findings:?}");
     assert_cycle(&moves, [0.0, 0.0, -5.0], &ProbeCycle::Bore { diameter: 30.0 });
 }
+
+#[test]
+fn a_short_side_of_the_stock_is_touched_halfway_down_unless_a_ledge_is_beside_it() {
+    // What is left of a bar's side after the first setup: 3 mm of it, over a part 2 mm narrower.
+    let t = [target("stock +X", side(ProbeAxis::X, 1.0, 100.0, (0.0, 50.0), -3.0, 0.0))];
+    let mut s = settings(ProbeKind::SurfaceX);
+    s.picks = vec![solidcraft_cam_model::ZeroPick::Stock { geometry: solidcraft_cam_model::ZeroGeometry::Face { name: "+x".into() } }];
+    let slab = |below: f64| {
+        vec![
+            prism(ObstacleKind::Part, "stock", vec![rect(0.0, 0.0, 100.0, 50.0)], -3.0, 0.0),
+            prism(ObstacleKind::Part, "stock", vec![rect(0.0, 0.0, below, 50.0)], -20.0, -3.0),
+        ]
+    };
+    let (moves, findings) = probe(&K, &s, &t, &slab(98.0), &ball(), SAFE).unwrap();
+    assert!(
+        findings.is_empty() && moves.iter().any(|m| matches!(m.kind, MoveKind::Probe { .. }) && (m.to[2] + 4.5).abs() < 1e-9),
+        "{moves:?} {findings:?}"
+    );
+    // A ledge that stands out under it is in the ball's way.
+    let (moves, findings) = probe(&K, &s, &t, &slab(104.0), &ball(), SAFE).unwrap();
+    assert!(moves.is_empty() && !left_out(&findings).is_empty(), "{findings:?}");
+    // The part's own side that short is still left out.
+    s.picks.clear();
+    let (_, findings) = probe(&K, &s, &t, &slab(98.0), &ball(), SAFE).unwrap();
+    assert_eq!(left_out(&findings), vec![("stock +X".to_string(), ProbeLeftOut::WallTooShort)]);
+}
