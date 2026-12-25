@@ -355,9 +355,9 @@ pub(crate) fn simulate_asked(
     let climbs: Vec<Option<f64>> = (0..spans.len()).map(|k| retract_climb(spans, &toolpath.moves, k)).collect();
     // The same columns less the erosion, to tell the check's own skin from material, as the tool's
     // own parts are told. A holder's is asked whole, as a holder is, and so is one no longer than
-    // the skin at both its ends, of which nothing would be left to meet material. A wider part's
-    // under it stands beside the topmost one's, which meets what is overhead: it is less all
-    // round only, so a short one is not asked whole for nothing.
+    // the skin at both its ends, of which nothing would be left to meet material. One over a
+    // shoulder further down is always less all round, so a short one is not asked whole, up the
+    // wall beside it, for nothing.
     let columns = climbs
         .iter()
         .map(|rise| {
@@ -447,12 +447,22 @@ pub(crate) fn simulate_asked(
                 continue;
             }
             if let Some(Some(columns)) = columns.get(k) {
-                for (part, stands, column, inner) in columns {
+                for (i, (part, stands, column, inner)) in columns.iter().enumerate() {
                     let foot = span.from + span.axis_from * *stands;
                     let Some((depth, inner_clear)) = strip.overlap(column, foot, span.axis_from, |_| true, inner.as_ref(), first_stock) else {
                         continue;
                     };
-                    let within = inner.is_some() && inner_clear;
+                    // Over a shoulder further down the tool lie the levels it cut before this one:
+                    // the flutes less the erosion leave a layer of it at their top and one at
+                    // their bottom, together across the pocket where a level is as deep as they
+                    // are long. No more than those two is not told from them here (a lip that thin
+                    // is, by the second look, `process::sure_hits`).
+                    let layers = 2.0 * erode / span.axis_from.z.abs().max(0.1) + 1e-6;
+                    let mut thin = |c: &Cutter| {
+                        let met = strip.overlap(c, foot, span.axis_from, |_| true, Some(c), first_stock);
+                        met.is_none_or(|(d, clear)| clear || d <= layers)
+                    };
+                    let within = inner.as_ref().is_some_and(|c| inner_clear || (i > 0 && thin(c)));
                     let skin = match own_cuts.as_mut() {
                         Some(o) if within => o.in_skin(strip, k, column, foot, span.axis_from, |_| true),
                         _ => Skin::default(),

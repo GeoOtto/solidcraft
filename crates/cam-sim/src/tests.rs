@@ -2337,6 +2337,24 @@ fn a_necked_end_mill_up_out_of_its_own_deep_pocket_meets_only_the_skin() {
         assert!(up.iter().all(|e| e.within_erosion && e.kind == EventKind::RapidIntoStock { part: ToolPart::Flutes }), "{skin}: {up:?}");
         assert_eq!(up.is_empty(), skin == 0.0, "{skin}: {up:?}");
     }
+    // A pocket as deep as the flutes are long, in a top just faced: the layer kept on that top lies
+    // over the flutes, and is no more than that (the 2D Adaptive pocket of the timing plate).
+    let mut moves = vec![rapid([-20.0, 6.0, 90.0]), rapid([-20.0, 6.0, 34.0])];
+    for y in [6.0, 14.0, 22.0, 30.0] {
+        moves.extend([line([-20.0, y, 34.0]), line([110.0, y, 34.0]), line([-20.0, y, 34.0])]);
+    }
+    moves.extend([rapid([-20.0, 20.0, 90.0]), rapid([30.0, 20.0, 90.0]), line([30.0, 20.0, 28.0]), line([60.0, 20.0, 28.0]), rapid([60.0, 20.0, 90.0])]);
+    let up = last_of(&necked, moves, 40.0, 0.6);
+    assert!(!up.is_empty() && up.iter().all(|e| e.within_erosion), "{up:?}");
+    // Levels as deep as the flutes are long: a layer at the top of one meets one at the bottom of
+    // the next, across the whole pocket.
+    let mut moves = Vec::new();
+    for z in [34.0, 28.0, 22.0, 16.0] {
+        moves.extend([rapid([30.0, 20.0, 80.0]), line([30.0, 20.0, z]), line([60.0, 20.0, z])]);
+    }
+    moves.push(rapid([60.0, 20.0, 80.0]));
+    let up = last_of(&necked, moves, 40.0, 0.6);
+    assert!(!up.is_empty() && up.iter().all(|e| e.within_erosion), "{up:?}");
     // Pulled up where the pass left stock standing beside the neck: a hit, as far as the neck goes.
     let up =
         last_of(&necked, vec![rapid([-20.0, 20.0, 90.0]), rapid([-20.0, 20.0, 5.0]), line([50.0, 20.0, 5.0]), rapid([50.0, 20.0, 90.0])], 40.0, 0.6);
