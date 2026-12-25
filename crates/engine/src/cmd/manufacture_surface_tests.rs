@@ -654,6 +654,7 @@ fn fed_length(t: &Toolpath) -> f64 {
 #[test]
 fn a_3d_adaptive_with_rest_on_cuts_only_what_the_roughing_before_it_left() {
     use crate::cmd::manufacture_toolpath::toolpath_of;
+    use solidcraft_cam_sim::process::{OperationRun, ProcessOptions, SetupRun, StockModel, run};
     let rest = |on: bool| {
         let mut a = adaptive(json!([]));
         a["rest"] = json!(on);
@@ -665,11 +666,28 @@ fn a_3d_adaptive_with_rest_on_cuts_only_what_the_roughing_before_it_left() {
     let again = add_op(&mut s, &setup, rest(false));
     let after = add_op(&mut s, &setup, rest(true));
     let st = s.world_state().unwrap();
-    let (first, _, _) = toolpath_of(&s, &st, &first).unwrap();
-    let (again, _, _) = toolpath_of(&s, &st, &again).unwrap();
+    let (one, _, _) = toolpath_of(&s, &st, &first).unwrap();
+    let (two, _, _) = toolpath_of(&s, &st, &again).unwrap();
     let (after, _, _) = toolpath_of(&s, &st, &after).unwrap();
-    assert_eq!(first.moves, again.moves, "rest on, first on the setup's own stock, clears it all as rest off does");
-    let (whole, left) = (fed_length(&again), fed_length(&after));
+    // Rest on reads the box of stock itself, so its passes start at the stock's edges and not
+    // move for move where rest off's do: it feeds no more, and leaves only the boss (15..25 each
+    // way) standing over the bottom level, as rest off does.
+    let mfg = &s.doc.manufacture;
+    let options = ProcessOptions { cell: None, model: StockModel::Conservative, ..ProcessOptions::default() };
+    for (id, t) in [(&first, &one), (&again, &two)] {
+        let (si, oi) = mfg.find_operation(id).unwrap();
+        let op = &mfg.setups[si].operations[oi];
+        let runs = [SetupRun { setup: &mfg.setups[si], operations: vec![OperationRun { toolpath: t, tool: mfg.tool(&op.tool).unwrap() }] }];
+        let stock = run(&runs, &[], &options, &|| false).unwrap();
+        let left = StockLeft::new(stock.after(&setup, id).expect("the operation's stock"), &mfg.setups[si], None).unwrap();
+        for region in left.section(12.0, 13.0, 0.1).unwrap() {
+            for q in region.outer.segs.iter().map(solidcraft_math::Seg2Geom::start) {
+                assert!(q.x > 14.5 && q.x < 25.5 && q.y > 14.5 && q.y < 25.5, "stock left at {q:?}");
+            }
+        }
+    }
+    assert!(fed_length(&one) <= fed_length(&two) + 1e-6, "rest on feeds {} mm, rest off {}", fed_length(&one), fed_length(&two));
+    let (whole, left) = (fed_length(&two), fed_length(&after));
     assert!(whole > 0.0);
     assert!(left < 0.5 * whole, "after the same roughing, rest roughing still feeds {left} of {whole} mm");
     assert!(

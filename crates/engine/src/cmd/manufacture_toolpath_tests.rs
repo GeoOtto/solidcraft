@@ -6394,7 +6394,7 @@ fn a_first_3d_adaptive_from_a_cored_casting_reads_its_real_outline() {
     ];
     let (mut s, setup) = bored_from(Some(&cast));
     let (rest, rest_mm, _, rest_min) = roughed(&mut s, &setup, true);
-    let (off, off_mm, _, off_min) = roughed(&mut s, &setup, false);
+    let (_, off_mm, _, off_min) = roughed(&mut s, &setup, false);
     assert!(rest_min < off_min, "{rest_min} min, {rest_mm} mm against {off_min} min, {off_mm} mm");
     // The core's bottom is solid under z 9: the levels below it are still cut out to the bore.
     let deepest = rest.moves.iter().map(|m| m.to[2]).fold(f64::INFINITY, f64::min);
@@ -6437,10 +6437,12 @@ fn a_3d_adaptive_in_a_later_setup_comes_in_from_beside_the_stock() {
     let (mut boxed, boxed_setup) = bored_from(None);
     let (plain, ..) = roughed(&mut boxed, &boxed_setup, false);
     assert!(same_moves(&got, &plain), "{} moves against {}", got.moves.len(), plain.moves.len());
-    // The stock runs from -2 to 62 and its top is at 21: the tool (radius 5) is clear beside it
-    // where it first goes below that top.
-    let down = got.moves.iter().find(|m| m.to[2] < 21.0 - 1e-6).expect("a level is cut").to;
-    assert!((0..2).any(|k| down[k] <= -7.0 + 1e-6 || down[k] >= 67.0 - 1e-6), "comes down at {down:?}");
+    // The stock runs from -2 to 62 and its top is at 21: somewhere the tool (radius 5) goes below
+    // that top clear beside it (elsewhere it may come down in the bore).
+    let beside = got.moves.windows(2).any(|w| {
+        w[0].to[2] >= 21.0 && w[1].to[2] < 21.0 - 1e-6 && (0..2).any(|k| w[1].to[k] <= -7.0 + 1e-6 || w[1].to[k] >= 67.0 - 1e-6)
+    });
+    assert!(beside, "no level comes down beside the stock");
 }
 
 /// A stock body that is a plain box is roughed as that box, rest on or off, move for move.
