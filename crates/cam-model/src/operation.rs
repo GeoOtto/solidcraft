@@ -1246,8 +1246,9 @@ pub struct HeightRef {
     pub from: HeightFrom,
     pub offset: f64,
     /// The height as the form filled it in: nobody typed it. A bore's bottom: each hole goes to its
-    /// own, and `offset` is the deepest. The clearance or the retract: over the part, the stock and the
-    /// fixtures, so the form fills it in again when the operation is opened
+    /// own, and `offset` is the deepest. The top and any other bottom: from the picks, the part and the
+    /// stock; the clearance or the retract: over the part, the stock and the fixtures. The form fills
+    /// them in again when the operation is opened
     /// (George, 2026-12-23: as much as possible is set by the stock, the tool and the fixture).
     /// The height itself is `from` and `offset`. Older files have none: typed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

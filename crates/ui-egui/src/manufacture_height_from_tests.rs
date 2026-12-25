@@ -165,10 +165,27 @@ fn a_picked_face_is_followed_and_a_plain_pick_is_a_number() {
     picked(&doc, &mut form, Height::Top, 20.0, Some(HeightFrom::Face { face: "Part::top".into() }));
     assert_eq!(chosen_now(&form, Height::Top).name(), "Picked face");
     assert!(choices(&form, Height::Top).contains(&Choice::From(HeightFrom::Face { face: "Part::top".into() })));
-    let made = refs(&doc, &form, [22.0, 0.0, 40.0, 30.0], [false; 3]).unwrap();
+    let made = refs(&doc, &form, [22.0, 0.0, 40.0, 30.0], [false; 4]).unwrap();
     assert_eq!((made.top.offset, made.bottom.from), (2.0, HeightFrom::Absolute), "typed 2 over the face since");
     picked(&doc, &mut form, Height::Top, 18.0, None);
     assert_eq!((form.top.as_str(), chosen_now(&form, Height::Top)), ("18 mm", Choice::Typed));
+}
+
+/// A top and a bottom the form filled in are still Automatic when the toolpath is opened again; one
+/// typed, or saved before there was a mark, is a typed height.
+#[test]
+fn automatic_is_still_automatic_when_the_toolpath_is_opened_again() {
+    let (mut app, _, mut form) = job();
+    let doc = app.session.doc.clone();
+    crate::manufacture_operation_form::measure(&mut app, &mut form);
+    choose(&doc, &mut form, Height::Top, Choice::Automatic);
+    assert!(Height::Top.is_filled(&form), "{}", form.top);
+    let (id, params) = form.command(&doc).unwrap();
+    let op = run(&mut app, id, params.clone())["operation"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let edit = OperationForm::edit(&app.session.doc, &p, &op).unwrap();
+    assert_eq!((chosen_now(&edit, Height::Top), chosen_now(&edit, Height::Bottom)), (Choice::Automatic, Choice::Typed), "{params}");
+    assert_eq!(edit.top, form.top);
 }
 
 /// Saved in the moment a new plane's levels are being read (Vera, 2026-12-25): what a height is
@@ -179,10 +196,36 @@ fn a_height_saved_before_its_level_is_read_keeps_what_it_is_measured_from() {
     pick(&app, &mut form, Height::Clearance, HeightFrom::FixtureTop);
     form.heights_from.of_mut(Height::Clearance).offset = "12".into();
     next_frame(&app, &mut form, false);
-    form.heights_from.read_again();
-    let made = refs(&app.session.doc, &form, [21.0, 20.0, 35.0, 25.0], [false; 3]).unwrap();
+    read_again(&mut form);
+    let now = [21.0, 20.0, 40.0, 25.0];
+    let made = refs(&app.session.doc, &form, now, [false; 4]).unwrap();
     assert_eq!((&made.clearance.from, made.clearance.offset), (&HeightFrom::FixtureTop, 12.0));
     assert_eq!(made.top.from, HeightFrom::Absolute);
+
+    // One typed meanwhile is that number, and the offset from the level once it is read.
+    form.clearance = "60 mm".into();
+    assert!(refs(&app.session.doc, &form, [21.0, 20.0, 60.0, 25.0], [false; 4]).is_none());
+    next_frame(&app, &mut form, false);
+    assert_eq!((form.clearance.as_str(), form.heights_from.of(Height::Clearance).offset.as_str()), ("60 mm", "32 mm"));
+}
+
+/// A clearance whose fixture is gone goes up with the top, never under a thicker bar, and says so; it
+/// comes back with the top, for a number half typed is no thicker bar.
+#[test]
+fn a_lost_clearance_goes_up_with_the_top() {
+    let (mut app, setup, mut form) = job();
+    pick(&app, &mut form, Height::Clearance, HeightFrom::FixtureTop);
+    form.heights_from.of_mut(Height::Clearance).offset = "12".into();
+    next_frame(&app, &mut form, false);
+    run(&mut app, "cam.setup.update", json!({"setup": setup, "fixture_bodies": []}));
+    read_clear(&app, None, &mut form);
+    next_frame(&app, &mut form, false);
+    assert!(is_lost(&form, Height::Clearance) && form.clearance == "40 mm", "{}", form.clearance);
+    for (top, clearance) in [("51 mm", "70 mm"), ("22 mm", "41 mm"), ("5 mm", "40 mm")] {
+        form.top = top.into();
+        next_frame(&app, &mut form, false);
+        assert_eq!(form.clearance, clearance, "over a top of {top}");
+    }
 }
 
 /// What a height is measured from taken away (Vera, 2026-12-25): the height stays, and the form says so.

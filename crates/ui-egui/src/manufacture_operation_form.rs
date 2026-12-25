@@ -1856,6 +1856,7 @@ impl OperationForm {
         let follows = |of: fn(&HeightRefs) -> &HeightRef| p.height_refs.as_deref().is_some_and(|r| of(r).follows);
         self.filled.clearance = follows(|r| &r.clearance).then(|| self.clearance.clone());
         self.filled.retract = follows(|r| &r.retract).then(|| self.retract.clone());
+        self.filled.top = follows(|r| &r.top).then(|| self.top.clone());
         self.filled.bottom = follows(|r| &r.bottom).then(|| self.bottom.clone());
         self.heights_from = crate::manufacture_height_from::HeightsFrom::saved(doc, p);
         self.ramp = p.ramp_angle.is_some();
@@ -2756,8 +2757,12 @@ impl OperationForm {
             let ours = |text: &String, filled: &Option<String>| filled.as_ref() == Some(text);
             // A bore's holes each go to their own bottom, not all to the deepest, until one is typed.
             // Flow's and Blend's goes with the tool until then.
-            let own_bottoms = (self.strategy == StrategyChoice::Bore || self.bottom_under_picks()) && ours(&self.bottom, &self.filled.bottom);
-            let follows = [own_bottoms, ours(&self.clearance, &self.filled.clearance), ours(&self.retract, &self.filled.retract)];
+            let follows = [
+                ours(&self.top, &self.filled.top),
+                ours(&self.bottom, &self.filled.bottom),
+                ours(&self.clearance, &self.filled.clearance),
+                ours(&self.retract, &self.filled.retract),
+            ];
             Ok(Passes {
                 height_refs: crate::manufacture_height_from::refs(doc, self, [top, bottom, clearance_height, retract_height], follows),
                 top,
@@ -3357,7 +3362,7 @@ impl OperationForm {
             self.filled.clearance = Some(self.clearance.clone());
             self.filled.retract = Some(self.retract.clone());
         }
-        self.heights_from.read_again();
+        crate::manufacture_height_from::read_again(self);
     }
 
     /// The operation as the form holds it now, unsaved, with its setup's id: what a toolpath made

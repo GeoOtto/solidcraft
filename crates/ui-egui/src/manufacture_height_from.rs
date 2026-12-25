@@ -40,11 +40,23 @@ struct Measured {
     read_in: Option<u64>,
     /// The picked face was not found there.
     lost: bool,
+    /// The level as last found, and the cut's top then: a clearance or a retract that is lost since
+    /// goes up as far as the top does.
+    kept: Option<(f64, f64)>,
 }
 
 impl Default for Measured {
     fn default() -> Self {
-        Self { from: HeightFrom::Absolute, offset: String::new(), level: None, set_by: None, set_to: String::new(), read_in: None, lost: false }
+        Self {
+            from: HeightFrom::Absolute,
+            offset: String::new(),
+            level: None,
+            set_by: None,
+            set_to: String::new(),
+            read_in: None,
+            lost: false,
+            kept: None,
+        }
     }
 }
 
@@ -82,7 +94,8 @@ impl HeightsFrom {
             }
             let (offset, level) = (length_input::shown(doc, r.offset), z - r.offset);
             let set_by = Some((offset.clone(), level));
-            Measured { from: r.from.clone(), offset, level: Some(level), set_by, set_to: length_input::shown(doc, z), read_in: None, lost: false }
+            let (set_to, kept) = (length_input::shown(doc, z), Some((level, p.top)));
+            Measured { from: r.from.clone(), offset, level: Some(level), set_by, set_to, read_in: None, lost: false, kept }
         };
         Self([one(&r.top, p.top), one(&r.bottom, p.bottom), one(&r.clearance, p.clearance_height), one(&r.retract, p.retract_height)])
     }
@@ -97,24 +110,27 @@ impl HeightsFrom {
         *self.of_mut(height) = Measured::default();
     }
 
-    /// The heights were set anew in another work plane: what they are measured from is read again there.
-    pub(crate) fn read_again(&mut self) {
-        for m in &mut self.0 {
-            (m.level, m.set_by, m.read_in) = (None, None, None);
-        }
-    }
-
     /// Whether a height waits for its level to be read.
     pub(crate) fn waits(&self) -> bool {
         self.0.iter().any(|m| m.from != HeightFrom::Absolute && m.set_by.is_none())
     }
 }
 
+/// The heights were set anew in another work plane: what they are measured from is read again there.
+pub(crate) fn read_again(form: &mut OperationForm) {
+    for height in ORDER {
+        // A box changed from here on was typed.
+        let set_to = height.text(form).to_string();
+        let m = form.heights_from.of_mut(height);
+        (m.level, m.set_by, m.read_in, m.kept, m.set_to) = (None, None, None, None, set_to);
+    }
+}
+
 /// The height references saved with `now`, the top, bottom, clearance and retract in mm: what each
-/// is measured from, or, with a mark, which of the last three the form filled in (`follows`).
+/// is measured from, or, with a mark, that the form filled it in (`follows`).
 /// `None` when there is neither: plain heights.
-pub(crate) fn refs(doc: &Document, form: &OperationForm, now: [f64; 4], follows: [bool; 3]) -> Option<Box<HeightRefs>> {
-    let [bottom, clearance, retract] = follows;
+pub(crate) fn refs(doc: &Document, form: &OperationForm, now: [f64; 4], follows: [bool; 4]) -> Option<Box<HeightRefs>> {
+    let [top, bottom, clearance, retract] = follows;
     let one = |height: Height, now: f64, follows: bool| {
         let m = form.heights_from.of(height);
         let typed = HeightRef { from: HeightFrom::Absolute, offset: now, follows };
@@ -126,8 +142,9 @@ pub(crate) fn refs(doc: &Document, form: &OperationForm, now: [f64; 4], follows:
             // A height typed since moves the offset, not what it is measured from.
             Some(level) => offset.filter(|o| (level + o - now).abs() < SAME).unwrap_or(now - level),
             // Not read yet: the toolpath reads it when it is made.
-            None => match offset {
+            None => match offset.filter(|_| height.text(form) == m.set_to) {
                 Some(offset) => offset,
+                // Typed since: that number stands.
                 None => return typed,
             },
         };
@@ -135,7 +152,7 @@ pub(crate) fn refs(doc: &Document, form: &OperationForm, now: [f64; 4], follows:
     };
     let [t, b, c, r] = now;
     let made = HeightRefs {
-        top: one(Height::Top, t, false),
+        top: one(Height::Top, t, top),
         bottom: one(Height::Bottom, b, bottom),
         clearance: one(Height::Clearance, c, clearance),
         retract: one(Height::Retract, r, retract),
@@ -195,18 +212,28 @@ pub(crate) fn settle(doc: &Document, form: &mut OperationForm, typing: bool) {
         let level = match &from {
             HeightFrom::Top => form.eval(doc, &form.top, ValueKind::Length).ok(),
             HeightFrom::FixtureFace { .. } => form.fixture_faces.read.as_ref().and_then(|all| all.iter().find(|(f, _)| *f == from)).map(|(_, z)| *z),
+            HeightFrom::Face { .. } => {
+                let m = form.heights_from.of(height);
+                m.level.filter(|_| m.read_in.is_some() && !m.lost)
+            }
             from => levels.and_then(|l| l.of(from)),
         };
         let text = height.text(form).to_string();
+        let top = form.eval(doc, &form.top, ValueKind::Length).ok();
         let m = form.heights_from.of(height);
-        let Some(level) = level.or(m.level) else { continue };
-        let mut m = Measured { level: Some(level), ..m.clone() };
+        let kept = level.zip(top).or(m.kept);
+        let raised = match (height, kept, top) {
+            (Height::Clearance | Height::Retract, Some((was, over)), Some(top)) => Some(was + (top - over).max(0.0)),
+            _ => None,
+        };
+        let Some(level) = level.or(raised).or(m.level) else { continue };
+        let mut m = Measured { level: Some(level), kept, ..m.clone() };
         let blank = text.trim().is_empty();
         if m.offset.trim().is_empty() && !typing {
             m.offset = length_input::shown(doc, 0.0);
         }
         let mut put = None;
-        if m.set_by.is_some() && text != m.set_to && !blank {
+        if text != m.set_to && !blank {
             if let Ok(z) = form.eval(doc, &text, ValueKind::Length) {
                 m.offset = length_input::shown(doc, z - level);
                 (m.set_by, m.set_to) = (Some((m.offset.clone(), level)), text);
@@ -226,7 +253,7 @@ pub(crate) fn settle(doc: &Document, form: &mut OperationForm, typing: bool) {
 }
 
 /// Whether what `height` is measured from was looked for and is not there, or can't be read: the
-/// height stays where it last was.
+/// height stays where it last was, a clearance or a retract over a top that went up with it.
 fn is_lost(form: &OperationForm, height: Height) -> bool {
     let m = form.heights_from.of(height);
     match &m.from {
@@ -258,7 +285,8 @@ pub(crate) fn picked(doc: &Document, form: &mut OperationForm, height: Height, z
     if let Some(from) = from {
         let offset = length_input::shown(doc, up);
         let set_by = Some((offset.clone(), z));
-        *form.heights_from.of_mut(height) = Measured { from, offset, level: Some(z), set_by, set_to: shown, read_in: None, lost: false };
+        let kept = form.eval(doc, &form.top, ValueKind::Length).ok().map(|top| (z, top));
+        *form.heights_from.of_mut(height) = Measured { from, offset, level: Some(z), set_by, set_to: shown, read_in: None, lost: false, kept };
         *height.filled_mut(form) = None;
     }
 }
@@ -335,7 +363,8 @@ fn choose(doc: &Document, form: &mut OperationForm, height: Height, choice: Choi
             // The top of the cut as the bottom is no depth at all: the one it has stays.
             let deep = |f: &OperationForm| Some(f.eval(doc, &was, ValueKind::Length).ok()? - f.eval(doc, &f.top, ValueKind::Length).ok()?);
             let offset = if height == Height::Bottom && from == HeightFrom::Top { deep(form).unwrap_or(up) } else { up };
-            *form.heights_from.of_mut(height) = Measured { from, offset: length_input::shown(doc, offset), ..Measured::default() };
+            let set_to = height.text(form).to_string();
+            *form.heights_from.of_mut(height) = Measured { from, offset: length_input::shown(doc, offset), set_to, ..Measured::default() };
             settle(doc, form, false);
         }
     }
@@ -364,7 +393,10 @@ pub(crate) fn rows(doc: &Document, ui: &mut egui::Ui, form: &mut OperationForm, 
         let offset = &mut form.heights_from.of_mut(height).offset;
         tip(ui, tr!("ui.cam_op_tip_height_offset"), |ui| ui_kit::expr_row(ui, offset_label, offset));
         if is_lost(form, height) {
-            let line = tr!("ui.cam_op_height_from_lost", what = now.name());
+            let m = form.heights_from.of(height);
+            let up = m.level.zip(m.kept).is_some_and(|(level, (was, _))| level > was + SAME);
+            let line =
+                if up { tr!("ui.cam_op_height_from_lost_up", what = now.name()) } else { tr!("ui.cam_op_height_from_lost", what = now.name()) };
             ui_kit::status_line(ui, line.as_str(), ui_kit::StatusTone::Warning);
         }
     }

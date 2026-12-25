@@ -5489,7 +5489,7 @@ fn a_saved_height_nobody_typed_still_follows_the_stock_and_a_typed_one_stays() {
     assert_eq!((edit.clearance.as_str(), edit.retract.as_str()), ("40 mm", "30 mm"));
 
     // All typed: plain heights again, as an older build saves them.
-    edit.retract = "35 mm".into();
+    (edit.top, edit.bottom, edit.retract) = ("21.5 mm".into(), "19 mm".into(), "35 mm".into());
     let (_, params) = edit.command(&app.session.doc).unwrap();
     assert!(params["kind"]["passes"].get("height_refs").is_none_or(Value::is_null), "{params}");
 
