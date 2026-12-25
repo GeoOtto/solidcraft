@@ -43,6 +43,7 @@ use solidcraft_kernel::{Body, MeshTolerance, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
 
 use crate::bound::{Need, SurfaceBound, box_gap, ray_to_box};
+use crate::flat::{Flat, Near};
 use crate::whole::{Crossing, Cylinder, EDGE_CHORD};
 use crate::{Member, PartSolid};
 
@@ -598,7 +599,7 @@ impl FacetSolid {
     fn settled_by_one_face(&self, p: Vec3, whole: Reading) -> f64 {
         let mut best = (f64::INFINITY, f64::INFINITY);
         for (b, m) in self.bodies.iter().zip(&self.exact.members) {
-            let (low, high) = match b.beside_one_face(m, p) {
+            let (low, high) = match b.beside_one_face(m, p).or_else(|| b.beside_a_flat(m, p)) {
                 Some(d) => (d, d),
                 None => {
                     let at = self.own(b, m, p, whole);
@@ -855,6 +856,11 @@ impl Facets {
                     for b in bare.iter().filter_map(|&i| m.bounds.get(i)) {
                         f.lo = f.lo.min(b.lo);
                         f.hi = f.hi.max(b.hi);
+                    }
+                    for (i, flat) in Flat::of(m, &bare) {
+                        if let Some(b) = m.bounds.get(i) {
+                            let _ = b.flat.set(flat);
+                        }
                     }
                     f.bare = bare;
                     for l in &loose {
@@ -1321,16 +1327,53 @@ impl Facets {
             let bare = bare_gap(m, &self.bare, p, n.most + 2.0 * self.slack);
             (bare, if n.side != 0.0 && bare > n.most + self.slack { Some(n.side < 0.0) } else { self.within(m, p) })
         };
+        // A flat one says how far it is at most, too: as good as facets of its own.
+        let flat = self.nearest_flat(m, p);
+        let (nearest, furthest) = (n.least.min(flat.least), n.most.min(flat.most));
         let least = n.least.min(bare) - self.slack;
         let within = within.or_else(|| self.within_beside(m, p, least));
-        let most = n.most + self.slack;
-        let low = (n.least - self.slack).min(-most);
-        let room = 2.0 * self.slack + (n.most - n.least);
+        let most = furthest + self.slack;
+        let low = (nearest - self.slack).min(-most);
+        let room = 2.0 * self.slack + (furthest - nearest);
+        let n = Nearest { far: n.far.min(flat.most), ..n };
         match within {
             Some(false) => Reading { low: least, mesh: n.far, high: most, room },
             Some(true) => Reading { low, mesh: -n.far, high: -least, room },
             None => Reading { low, mesh: n.far, high: most, room },
         }
+    }
+
+    /// How near `p` is to the nearest of the bare faces that are flat.
+    fn nearest_flat(&self, m: &Member, p: Vec3) -> Near {
+        let flats = self.bare.iter().filter_map(|&i| m.bounds.get(i)?.flat.get());
+        flats.fold(Near { least: f64::INFINITY, most: f64::INFINITY }, |a, f| {
+            let b = f.near(p);
+            Near { least: a.least.min(b.least), most: a.most.min(b.most) }
+        })
+    }
+
+    /// The signed distance from `p` to the body `m` where all of its surface near `p` is one flat
+    /// face's without facets: `None` anywhere else. Which way is out is asked to either side of
+    /// the face, further off than the facets round it may stand.
+    fn beside_a_flat(&self, m: &Member, p: Vec3) -> Option<f64> {
+        let n = self.nearest(p);
+        let step = 2.5 * self.slack;
+        self.bare.iter().find_map(|&i| {
+            let flat = m.bounds.get(i)?.flat.get()?;
+            let up = flat.height(p);
+            let reach = up.abs() + step + self.slack;
+            let near = flat.near(p);
+            if !(near.most <= up.abs() && n.least > reach + self.past(i) && m.seams.as_ref()?.none_within(p, reach + self.past(i))) {
+                return None;
+            }
+            if !self.bare.iter().filter(|&&other| other != i).all(|&other| bare_gap(m, &[other], p, 2.0 * reach) > reach) {
+                return None;
+            }
+            let on = p - flat.normal() * up;
+            let above = self.within(m, on + flat.normal() * step)?;
+            let under = self.within(m, on - flat.normal() * step)?;
+            (above != under).then_some(if above { -up } else { up })
+        })
     }
 
     /// The signed distance from `p` to the body `m` where all of its surface near `p` is one
@@ -1588,6 +1631,9 @@ impl Facets {
     /// as long as its surface bound allows; past a spline face, by the patches it meets.
     fn passes(&self, m: &Member, i: usize, b: &crate::FaceBound, p: Vec3, dir: Vec3) -> bool {
         let slack = self.slack + self.past(i);
+        if let Some(passed) = b.flat.get().and_then(|flat| flat.passed(p, dir, slack + m.tolerance)) {
+            return passed;
+        }
         // The surface itself, and as far as the face's edges may stand off it.
         if let Some(passes) = b.surface.ray_passes(p, dir, b.lo, b.hi, slack + m.tolerance, LOOK_SPLITS) {
             return passes;
@@ -1653,6 +1699,7 @@ impl Facets {
         let ball = (radius * radius + half * half).sqrt();
         self.bare.iter().filter_map(|&i| m.bounds.get(i)).all(|b| {
             matches!(b.surface.crossing(&whole, b.lo, b.hi, b.along), Crossing::Misses)
+                || b.flat.get().is_some_and(|flat| flat.beside_cylinder(base, axis, radius))
                 || (0..balls).all(|k| face_gap(m, b, base + axis * (h0 + half * (2 * k + 1) as f64), ball * (1.0 + 1e-9)) > ball)
         })
     }
@@ -1906,6 +1953,7 @@ fn off_segment(p: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
 fn face_gap(m: &Member, b: &crate::FaceBound, p: Vec3, enough: f64) -> f64 {
     let need = Need::Rough(enough + m.tolerance);
     let surface = b.surface.lower_to(p, b.lo, b.hi, crate::SPLINE_TOLERANCE, GAP_SPLITS, need) - m.tolerance;
+    let surface = b.flat.get().map_or(surface, |flat| surface.max(flat.near(p).least));
     box_gap(p, b.lo, b.hi).max(surface)
 }
 

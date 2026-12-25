@@ -3015,3 +3015,56 @@ fn a_part_with_a_small_piece_of_a_drill_point_left_is_measured_on_facets() {
     let check = crate::FacetSolid::from_part(PartSolid::new(vec![body]).unwrap(), 0.00125, 0.01);
     assert!(check.is_ok(), "{:?}", check.map_err(|e| e.1).err());
 }
+
+/// A plate with a corner taken out of it, roughed there with stock left, its top (which runs round
+/// two sides of that corner) and its front without facets: a tool roughing beside a big flat face
+/// without facets crosses its plane at every move, and the exact part was asked at each (a Fusion
+/// job's Adaptive rough, 2026-12-25: 11 million points in an hour, one toolpath not done).
+#[test]
+fn a_rough_beside_a_flat_face_without_facets_leaves_the_exact_part_alone() {
+    let base = PartCheckOptions::default();
+    let opts = PartCheckOptions { clearance_limit: base.tolerance, ..base.clone() };
+    let plate = box_solid(Vec3::ZERO, Vec3::new(200.0, 120.0, 40.0)).unwrap();
+    let corner = box_solid(Vec3::new(-1.0, -1.0, 15.0), Vec3::new(120.0, 70.0, 41.0)).unwrap();
+    let body = solidcraft_kernel::boolean(&plate, &corner, solidcraft_kernel::BoolOp::Cut).unwrap().unwrap();
+    let solid = || PartSolid::new(vec![body.clone()]).unwrap();
+    let flats: Vec<usize> = (0..body.face_count())
+        .filter(|&f| {
+            let at = solidcraft_kernel::face_surface(&body, f);
+            matches!(at, Some(solidcraft_kernel::FaceSurface::Plane { point, normal }) if (normal.z > 0.9 && point.z > 39.0) || (normal.y < -0.9 && point.y < 1.0))
+        })
+        .collect();
+    assert_eq!(flats.len(), 2);
+    let part = crate::FacetSolid::with_bare_faces(solid(), opts.tolerance / 8.0, opts.tolerance, &flats).unwrap();
+    let whole = crate::FacetSolid::from_part(solid(), opts.tolerance / 8.0, opts.tolerance).unwrap();
+    let tool = flat(12.0);
+    // To and fro in the corner, `off` from its walls and floor.
+    let rough = |off: f64| {
+        let mut moves = Vec::new();
+        for z in [35.0, 25.0, 15.0 + off] {
+            for k in 0..12 {
+                let y = 64.0 - off - 6.0 * f64::from(k);
+                for x in if k % 2 == 0 { [-10.0, 114.0 - off] } else { [114.0 - off, -10.0] } {
+                    let kind = if moves.is_empty() { MoveKind::Rapid } else { MoveKind::Linear };
+                    moves.push(Move { role: solidcraft_cam_model::MoveRole::Auto, kind, to: [x, y, z], axis: [0.0, 0.0, 1.0], feed: 1000.0 });
+                }
+            }
+        }
+        Toolpath { moves, ..wall_pass(0.0) }
+    };
+    for off in [0.5, 0.0, -0.2] {
+        let run = |on: &dyn Obstacle| {
+            let (began, asked, told) = (std::time::Instant::now(), crate::exact_asked().0, crate::sides_told());
+            let r = check_part(&rough(off), &tool, Some(on), None, &opts).unwrap();
+            let hits = r.events.iter().map(|e| (e.move_index, (e.depth * 1e3).round())).collect::<Vec<_>>();
+            (hits, r.cells_searched, crate::exact_asked().0 - asked, crate::sides_told() - told, began.elapsed())
+        };
+        let (want, got) = (run(&whole), run(&part));
+        println!(
+            "{off} off: all facets {} cells, {} asks, {} points, {:?}; bare {} cells, {} asks, {} points, {:?}",
+            want.1, want.2, want.3, want.4, got.1, got.2, got.3, got.4
+        );
+        assert_eq!(got.0, want.0, "{off} off");
+        assert_eq!(want.0.is_empty(), off >= 0.0);
+    }
+}

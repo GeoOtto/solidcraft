@@ -34,14 +34,15 @@ use solidcraft_cam_sim::{Obstacle, ObstacleError};
 use solidcraft_kernel::{Body, PointClass};
 use solidcraft_math::{Vec3, Vec3Geom};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use crate::bound::{Need, SurfaceBound, box_gap};
 pub use crate::facets::{FacetSolid, Took};
 
 mod bound;
 mod facets;
+mod flat;
 mod sides;
 #[cfg(test)]
 mod tests;
@@ -69,6 +70,8 @@ struct FaceBound {
     /// A cylinder's or cone's face: the heights along its axis it lies between, as its edges say
     /// ([`spans_along`]); `None` where only the box is known.
     along: Option<(f64, f64)>,
+    /// A flat face without facets: its edges, which say where on its plane it ends.
+    flat: OnceLock<flat::Flat>,
 }
 
 impl FaceBound {
@@ -358,7 +361,7 @@ impl PartSolid {
                 let exact = body.face_exact(f);
                 let surface = exact.as_ref().map_or(SurfaceBound::BoxOnly, |e| SurfaceBound::of(&e.surface, e.form.as_ref()));
                 let ring = exact.and_then(|e| SurfaceBound::ring_of(&e.surface, &surface));
-                bounds.push(FaceBound { lo: flo, hi: fhi, surface, ring, along: None });
+                bounds.push(FaceBound { lo: flo, hi: fhi, surface, ring, along: None, flat: OnceLock::new() });
             }
             let tolerance = body.tolerance();
             if !(tolerance.is_finite() && tolerance >= 0.0) {
