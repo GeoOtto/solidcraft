@@ -1028,7 +1028,7 @@ fn cuts_at(moves: &[solidcraft_cam_model::Move], z: f64) -> Vec<([f64; 3], [f64;
 }
 
 fn length(cuts: &[([f64; 3], [f64; 3])]) -> f64 {
-    cuts.iter().map(|(p, q)| (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>().sqrt()).sum()
+    cuts.iter().map(|(p, q)| (0..3).map(|k| (q[k] - p[k]).det_powi(2)).sum::<f64>().sqrt()).sum()
 }
 
 /// Box stock, `half` either side of the axis in X and Y, up to `top`.

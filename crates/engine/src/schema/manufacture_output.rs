@@ -69,6 +69,17 @@ pub struct SimulationIssue {
     /// the playback marks it.
     #[serde(default)]
     pub move_index: Option<usize>,
+    /// The other moves of the same operation this one line stands for (the stock check's "may
+    /// touch" lines are folded into one per operation): each is marked like `move_index`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_at: Vec<usize>,
+    /// Within what the stock check can tell apart, so it may be no hit at all: said after every
+    /// plain hit, never before one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_touch: bool,
+    /// It happens on a rapid move: said before every hit at feed, however deep that one is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rapid: bool,
 }
 
 /// The result of `cam.simulate`.
