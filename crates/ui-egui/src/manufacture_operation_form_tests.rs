@@ -5994,3 +5994,22 @@ fn a_bores_size_range_starts_at_every_hole_its_tool_goes_in() {
         assert_eq!((form.hole_from.as_str(), form.hole_to.as_str()), ("5 mm", to), "{choice:?}");
     }
 }
+
+/// With a toolpath form open a click beside a corner takes the edge there: no form has a use for
+/// the corner, and a chamfer refused it (trial part run, 2026-12-25).
+#[test]
+fn beside_a_corner_a_form_takes_the_edge() {
+    use crate::viewport::Hit;
+    let mut app = SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+    app.run("solid.box", json!({"length": 40, "width": 30, "height": 20, "body_name": "Part"})).unwrap();
+    let at = cad_values::Vec3::new(0.0, 0.0, 20.0);
+    let hits = [Hit::Vertex { body: "Part".into(), point: at }, Hit::Edge { body: "Part".into(), index: 0, mid: at, point: at }];
+    let picked = |app: &SolveApp| crate::viewport::candidate(app, &hits).map(|x| x.1);
+    assert!(matches!(picked(&app), Some(Sel::Vertex { .. })), "with no form the corner is there to pick");
+    let setup = run(&mut app, "cam.setup.create", json!({"part_bodies": ["Part"]}))["setup"].as_str().unwrap().to_string();
+    let p = program(&mut app);
+    let form = OperationForm::new(&app.session.doc, &p, &setup, StrategyChoice::Chamfer);
+    crate::manufacture_window::open(&mut app);
+    app.manufacture.as_mut().unwrap().form = Some(crate::manufacture_window::Form::Operation(Box::new(form)));
+    assert!(matches!(picked(&app), Some(Sel::Edge { index: 0, .. })), "{:?}", picked(&app));
+}
