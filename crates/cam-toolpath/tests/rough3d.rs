@@ -13,7 +13,7 @@ use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
     BOTTOM_LEFT_NOTE, COARSE_NOTE, FLOOR_LEFT_NOTE, HOLDER_STOCK_LEFT, LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION,
     NO_WORKHOLDING, Outside, Rough3d, Rough3dError, SHANK_STOCK_LEFT, SLIVER_LEFT_NOTE, SPINDLE_STOCK_LEFT, Spread, UNDER_FIXTURE_NOTE,
-    WALL_SKIN_NOTE, body_over_foot, levels, rough, rough_outside, rough_spread,
+    WALL_SKIN_NOTE, levels, rough, rough_outside, rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -3085,16 +3085,14 @@ fn the_holder_stays_off_stock_still_standing_and_what_it_leaves_is_said() {
 /// of a deep pocket, or all of it where there is no room at all, used to go unsaid.
 #[test]
 fn stock_left_because_the_holder_or_the_spindle_would_hit_the_part_is_said() {
-    use solidcraft_cam_toolpath::rough3d::{HOLDER_PART_LEFT, SPINDLE_PART_LEFT};
     // The holder, 30 across, has room in a hole 51 wide but not at its walls; the spindle, as wide, has
     // none in one 28 wide.
-    for (walls, spindle, line) in [(25.5, false, HOLDER_PART_LEFT), (14.0, true, SPINDLE_PART_LEFT)] {
+    for (walls, spindle, line) in [(25.5, false, "The holder would hit the part"), (14.0, true, "The spindle would hit the part")] {
         let said = |lift: f64| {
             let got = Deep { spindle, walls: Some(walls), half: walls - 5.2, ..Deep::new(lift) }.rough(None);
             got.findings.iter().find_map(|f| match &f.kind {
-                // Red where nothing at all is cut down there.
-                FindingKind::Note { text, lengths } if text == line && !spindle => Some(lengths.clone()),
-                FindingKind::LeftUncut { why, lengths } if why == line && spindle => Some(lengths.clone()),
+                // Red: nothing at all is cut down there, or stock left standing is in the way as well.
+                FindingKind::LeftUncut { why, lengths } if why.starts_with(line) => Some(lengths.clone()),
                 _ => None,
             })
         };
@@ -3109,7 +3107,6 @@ fn stock_left_because_the_holder_or_the_spindle_would_hit_the_part_is_said() {
 /// holder asked for a tool that would not have reached the bottom either.
 #[test]
 fn a_pocket_the_spindle_keeps_the_tool_out_of_is_said_in_red_down_to_its_floor() {
-    use solidcraft_cam_toolpath::rough3d::SPINDLE_PART_LEFT;
     let block = |lo: [f64; 3], hi: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2])));
     // A pocket 60 wide and 50 deep, its floor at 0.
     let bodies = [
@@ -3122,7 +3119,7 @@ fn a_pocket_the_spindle_keeps_the_tool_out_of_is_said_in_red_down_to_its_floor()
     let part = Part3d::read(&bodies.iter().map(|b| b.record()).collect::<Vec<_>>(), &Frame::IDENTITY).unwrap();
     let stock = BoxStock { half: 50.0, top: 50.0 };
     let tool = flat_tool(10.0);
-    let red = |out: f64, line: &str| {
+    let red = |out: f64| {
         let s = Rough3d { top: 50.0, bottom: 0.0, stepdown: 5.0, retract_height: 65.0, clearance_height: 70.0, ..settings() };
         let mut stack = Stack::of(&tool, 0.0).unwrap();
         stack.pieces.push(solidcraft_cam_surface::Piece::cylinder(12.0, out, solidcraft_cam_surface::Part::Holder));
@@ -3130,23 +3127,28 @@ fn a_pocket_the_spindle_keeps_the_tool_out_of_is_said_in_red_down_to_its_floor()
         let outside = Outside { stock: &stock, standing: None, fixtures: None, past_boundary: false };
         let cutter = Cutter::of(&tool).unwrap();
         let got = rough_outside(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER, None, None, Some(outside)).unwrap();
-        got.findings.iter().find_map(|f| match &f.kind {
-            FindingKind::LeftUncut { why, lengths } if why == line => Some(lengths.clone()),
+        let lines = got.findings.iter().filter_map(|f| match &f.kind {
+            FindingKind::LeftUncut { why, lengths } | FindingKind::Note { text: why, lengths } if why.contains("would hit") => {
+                Some((matches!(f.kind, FindingKind::LeftUncut { .. }), why.clone(), lengths.clone()))
+            }
             _ => None,
-        })
+        });
+        lines.collect::<Vec<_>>()
     };
-    let more = red(15.0, SPINDLE_PART_LEFT).expect("the spindle is named in red");
-    assert!((more[0] - 15.0).abs() < 1e-6 && (more[1] - 15.508).abs() < 1e-6, "what brings it to the floor: {more:?}");
-    let below = red(15.0, HOLDER_STOCK_LEFT).expect("and the holder");
-    assert!((below[1] - 50.508).abs() < 1e-6, "long enough for the floor: {below:?}");
-    assert_eq!(red(15.0 + more[1], SPINDLE_PART_LEFT), None, "that much more reaches it");
+    // One line for the holder and the spindle, with the stick-out that clears both (Vera).
+    let said = red(15.0);
+    let [(true, line, lengths)] = said.as_slice() else { panic!("one line, in red: {said:?}") };
+    assert!(line.starts_with("The holder and spindle would hit the part"), "{line}");
+    assert!(lengths.len() == 2 && (lengths[1] - 35.508).abs() < 1e-6, "what brings the holder too to the floor: {lengths:?}");
+    // The spindle alone would want 15.508.
+    let enough = red(15.0 + lengths[1]);
+    assert!(enough.is_empty(), "that much more clears both: {enough:?}");
 }
 
 /// Vera, 2026-12-24: a tall boss with floor round it at 10 and a ledge down to 0 far from it. The lowest
 /// level is only the ledge, clear of the boss; the floor over it is where the holder has no room.
 #[test]
 fn a_boss_the_holder_would_hit_over_a_clear_ledge_is_said() {
-    use solidcraft_cam_toolpath::rough3d::HOLDER_PART_LEFT;
     let block = |lo: [f64; 3], hi: [f64; 3]| ok(solidcraft_kernel::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2])));
     let bodies = [
         block([-50.0, -50.0, -5.0], [50.0, 50.0, 0.0]),
@@ -3165,11 +3167,12 @@ fn a_boss_the_holder_would_hit_over_a_clear_ledge_is_said() {
         let cutter = Cutter::of(&tool).unwrap();
         let got = rough_outside(&K, &part, &stack, cutter, &[square(60.0)], &s, &feeds(), None, Stop::NEVER, threads, None, Some(outside)).unwrap();
         got.findings.iter().find_map(|f| match &f.kind {
-            FindingKind::Note { text, lengths } if text == HOLDER_PART_LEFT => Some((f.at, lengths.clone())),
+            // Stock left round the boss is in its way too: one line for both.
+            FindingKind::LeftUncut { why, lengths } if why.starts_with("The holder would hit the part") => Some((f.at, lengths.clone())),
             _ => None,
         })
     };
-    let (at, short) = said(20.0, None).expect("the boss is named, in a note");
+    let (at, short) = said(20.0, None).expect("the boss is named");
     assert!(at[0] < -10.0, "beside the boss: {at:?}");
     assert!((25.0..=30.0).contains(&short[0]), "{short:?}");
     assert!((15.0..=20.6).contains(&short[1]), "what clears it over the floor at 10, not over the ledge: {short:?}");
@@ -3213,9 +3216,60 @@ fn a_stepdown_as_deep_as_the_flutes_with_a_rounded_corner_is_named() {
     assert_eq!(said(&tool(5.0, 10.0, 0.0), &down), None);
     assert_eq!(said(&tool(5.0, 10.0, 2.0), &[6.0, 3.0, 0.0]), None);
     assert_eq!(said(&tool(5.0, 10.0, 2.0), &[5.0]), None);
-    // A neck clears it; the shank over the neck is out of reach.
+    // A neck clears it; the shank over the neck is out of reach. Past the flutes too no foot is met:
+    // that is `DeeperThanFlutes`' to say.
     let necked = Tool { neck_diameter: Some(6.0), shoulder_length: 20.0, ..tool(5.0, 10.0, 2.0) };
     assert_eq!(said(&necked, &down), None);
+    assert_eq!(said(&necked, &[14.0, 7.0, 0.0]), None);
+    // A ball leaves the most of all, all its radius, also where its record gives no corner radius.
+    let ball = |flutes: f64| Tool { kind: solidcraft_cam_model::ToolKind::BallEndMill, ..tool(flutes, 10.0, 0.0) };
+    assert!(near(said(&ball(8.0), &down), [2.0, 3.0]));
+    assert_eq!(said(&ball(10.0), &down), None);
+}
+
+/// A stepdown as deep as the flutes leaves a foot of stock along a straight wall at every depth that no
+/// flute reaches again, and the shank rubs it from the next depth on. Held under the flutes by it
+/// (`Tool::hold_stepdown`) the shank clears them all (Vera, 2026-12-25).
+#[test]
+fn a_stepdown_held_under_the_flutes_keeps_the_shank_off_the_foot_along_a_wall() {
+    let part = boss_on_plate(16.0);
+    // How deep the shank goes through stock beside the wall at X 10, seen in the plane Y 0.
+    let rubs = |held: bool| {
+        let tool = Tool { corner_radius: 1.0, flute_length: 4.0, shoulder_length: 4.0, ..flat_tool(10.0) };
+        let (stack, cutter) = (Stack::of(&tool, 0.0).unwrap(), Cutter::of(&tool).unwrap());
+        let stepdown = tool.hold_stepdown(4.0, held);
+        assert_eq!(stepdown, if held { 3.0 } else { 4.0 });
+        let s = Rough3d { stepdown, style: FrontStyle::Rounded, body_over: tool.stepdown_over_foot(), ..settings() };
+        let got = rough(&K, &part, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        let (across, tall) = (0.05, 0.02);
+        let (nx, nz) = (60, 800);
+        let mut solid = vec![true; nx * nz];
+        let (mut at, mut worst, mut depths) = (got.moves[0].to, 0usize, std::collections::BTreeSet::new());
+        for m in got.moves.iter().filter(|m| !m.kind.is_marker()) {
+            for p in samples(at, m, 0.1).into_iter().filter(|p| p[0] > 0.0 && p[1].abs() < 5.0) {
+                depths.insert((p[2] * 1e3).round() as i64);
+                for i in 0..nx {
+                    let d = (10.0 + (i as f64 + 0.5) * across - p[0]).hypot(p[1]);
+                    if d >= 5.0 {
+                        continue;
+                    }
+                    let end = 1.0 - (1.0 - (d - 4.0).max(0.0).powi(2)).max(0.0).sqrt();
+                    let cell = |z: f64| ((z / tall).round().max(0.0) as usize).min(nz);
+                    let (from, to) = (cell(p[2] + end), cell(p[2] + 4.0));
+                    let column = &mut solid[i * nz..(i + 1) * nz];
+                    worst = worst.max(column[to..].iter().filter(|s| **s).count());
+                    column[from..to].fill(false);
+                }
+            }
+            at = m.to;
+        }
+        assert!(depths.len() >= 3, "three depths or more: {depths:?}");
+        worst as f64 * tall
+    };
+    let (flutes, held) = (rubs(false), rubs(true));
+    assert!(flutes > 0.5, "the shank rubs the feet above: {flutes}");
+    // A cell of the grid.
+    assert!(held < 0.03, "held, it clears them: {held}");
 }
 
 /// Between cuts too the shank meets that foot along the walls: there the tool goes at the cutting feed,
@@ -3235,7 +3289,7 @@ fn moves_between_cuts_along_a_wall_with_a_foot_on_it_run_at_the_cutting_feed() {
             &stack,
             cutter,
             &[square(30.0)],
-            &Rough3d { bottom: 2.5, style: FrontStyle::Rounded, ae: 1.0, body_over: body_over_foot(&tool), ..settings() },
+            &Rough3d { bottom: 2.5, style: FrontStyle::Rounded, ae: 1.0, body_over: tool.stepdown_over_foot(), ..settings() },
             &feeds(),
             None,
             Stop::NEVER,

@@ -384,6 +384,69 @@ struct LevelOut {
     went: Option<Vec<Region2>>,
 }
 
+/// What keeps one part of the tool out of stock the cutter alone would reach.
+#[derive(Clone, Copy, Debug)]
+struct KeptOut {
+    part: solidcraft_cam_surface::Part,
+    /// The part itself is in its way, else stock still standing.
+    by_part: bool,
+    /// A place left, at the height it starts from.
+    at: [f64; 3],
+    /// The length its own line names (mm).
+    needs: f64,
+    /// How much more the tool must stick out to clear it; for the shank, how much longer a neck (mm).
+    more: f64,
+    /// A level is not cut at all, or stock is left standing: red, not a note.
+    red: bool,
+    /// Its line, said when it is alone.
+    why: &'static str,
+}
+
+/// The one line for all that keeps the tool out: its own where that is one thing, else what is in the way
+/// of what, from the highest place down, with the stick-out (and neck) that clears it all, so nobody
+/// lengthens the tool for one line and meets the next (Vera, 2026-12-25). Red where any of it is.
+fn stops_short(kept: &[KeptOut]) -> Option<Finding> {
+    use solidcraft_cam_surface::Part;
+    let first = kept.iter().max_by(|a, b| a.at[2].total_cmp(&b.at[2]))?;
+    let line = |why: String, lengths: Vec<f64>| {
+        let red = kept.iter().any(|k| k.red);
+        let kind = if red { FindingKind::LeftUncut { why, lengths } } else { FindingKind::note(why, &lengths) };
+        Finding { at: first.at, kind }
+    };
+    if kept.len() == 1 {
+        return Some(line(first.why.to_string(), vec![first.at[2], first.needs]));
+    }
+    let has = |part: Part| kept.iter().any(|k| k.part == part);
+    let who: Vec<&str> =
+        [(Part::Shank, "shank"), (Part::Holder, "holder"), (Part::Spindle, "spindle")].iter().filter(|p| has(p.0)).map(|p| p.1).collect();
+    let who = match who.as_slice() {
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        parts => parts.join(" and "),
+    };
+    let of = match (kept.iter().any(|k| k.by_part), kept.iter().any(|k| !k.by_part)) {
+        (true, true) => "the part and stock still standing",
+        (true, false) => "the part",
+        _ => "stock still standing",
+    };
+    let most = |shank: bool| kept.iter().filter(|k| (k.part == Part::Shank) == shank).map(|k| k.more).fold(0.0, f64::max);
+    let mut lengths = vec![first.at[2]];
+    let clears = match (has(Part::Shank), has(Part::Holder) || has(Part::Spindle)) {
+        (true, true) => {
+            lengths.extend([most(true), most(false)]);
+            "A neck {} longer, with the tool sticking out {} more, clears them all"
+        }
+        (true, false) => {
+            lengths.push(most(true));
+            "A neck {} longer clears them all"
+        }
+        _ => {
+            lengths.push(most(false));
+            "Sticking the tool out {} more clears them all"
+        }
+    };
+    Some(line(format!("The {who} would hit {of}, so some stock is left from height {{}} down. {clears}"), lengths))
+}
+
 /// Stock left at a level because the shank or holder would meet stock standing above it.
 #[derive(Clone, Copy, Debug)]
 struct HeldOff {
@@ -439,38 +502,13 @@ const PART_LOOKS: usize = 24;
 /// Less of the foot than this, mm (.002 in), is not worth a line.
 const SHANK_ON_FOOT_LEAST: f64 = 0.05;
 
-/// The deepest stepdown that keeps `tool`'s body over the foot of stock its rounded corner leaves along each
-/// wall over a level's floor. `None` where the tool leaves none or its body stays clear of it.
-pub fn body_over_foot(tool: &solidcraft_cam_model::Tool) -> Option<f64> {
-    let (r, c) = (tool.diameter / 2.0, tool.corner_radius);
-    // How high the foot stands at the edge of a body `across`: it is as wide as the corner.
-    let foot = |across: f64| c - (c * c - (across / 2.0 - (r - c)).clamp(0.0, c).det_powi(2)).max(0.0).sqrt();
-    let mut from = tool.flute_length;
-    let mut most = f64::INFINITY;
-    let mut body = |to: f64, across: f64| {
-        if to > from {
-            most = most.min(from - foot(across));
-            from = to;
-        }
-    };
-    if let Some(neck) = tool.neck_diameter {
-        body(tool.shoulder_length, neck);
-    }
-    let mut top = tool.shoulder_length.max(tool.flute_length);
-    for s in &tool.shaft {
-        top += s.height;
-        body(top, s.lower_diameter.max(s.upper_diameter));
-    }
-    body(f64::INFINITY, tool.shaft_diameter);
-    (c > 0.0 && c <= r && most > 0.0 && most.is_finite()).then_some(most)
-}
-
 /// The note for levels whose stepdown is about as deep as `tool`'s flutes are long, so its body runs
-/// through that foot at the next level: how much of its height, and [`body_over_foot`]. `None` where it
+/// through that foot at the next level: how much of its height, and
+/// [`solidcraft_cam_model::Tool::stepdown_over_foot`]. `None` where it
 /// stays clear, or there is no level below another.
 pub fn shank_on_foot(tool: &solidcraft_cam_model::Tool, levels: &[f64]) -> Option<FindingKind> {
     let step = levels.windows(2).filter_map(|w| Some(w.first()? - w.last()?)).fold(0.0, f64::max);
-    let most = body_over_foot(tool)?;
+    let most = tool.stepdown_over_foot()?;
     (step > most + SHANK_ON_FOOT_LEAST).then(|| FindingKind::note(SHANK_ON_FOOT_NOTE, &[step - most, most]))
 }
 
@@ -571,7 +609,20 @@ fn said_once(found: Vec<Finding>) -> Vec<Finding> {
 fn slowed_by_walls(moves: Vec<Move>, area: &[Region2], z: f64, near: f64, feeds: &Feeds) -> Vec<Move> {
     let cutting = feeds.cutting;
     let edges: Vec<solidcraft_math::Seg2> = area.iter().flat_map(|g| g.loops()).flat_map(|l| l.segs.iter().copied()).collect();
-    let by_wall = |p: [f64; 3]| edges.iter().any(|s| s.distance_to(solidcraft_math::Vec2::new(p[0], p[1])) < near);
+    // Each edge with its box, by the box's left side, and the widest box: a move looks only at the edges
+    // whose boxes it comes near.
+    let mut edges: Vec<([f64; 4], solidcraft_math::Seg2)> = edges.into_iter().map(|s| (crate::trim::seg_box(&s), s)).collect();
+    edges.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    let widest = edges.iter().map(|(b, _)| b[2] - b[0]).fold(0.0, f64::max);
+    // The edges near a move through `points`.
+    let beside = |points: &[[f64; 3]]| -> Vec<&solidcraft_math::Seg2> {
+        let of = |i: usize| points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[i]), hi.max(p[i])));
+        let ((x0, x1), (y0, y1)) = (of(0), of(1));
+        let first = edges.partition_point(|(b, _)| b[0] < x0 - near - widest);
+        let over = edges.get(first..).unwrap_or_default().iter().take_while(|(b, _)| b[0] <= x1 + near);
+        over.filter(|(b, _)| b[2] >= x0 - near && b[1] <= y1 + near && b[3] >= y0 - near).map(|(_, s)| s).collect()
+    };
+    let by = |edges: &[&solidcraft_math::Seg2], p: [f64; 3]| edges.iter().any(|s| s.distance_to(solidcraft_math::Vec2::new(p[0], p[1])) < near);
     let level = |p: [f64; 3]| (p[2] - z).abs() < TOL_LINK;
     let mut out = Vec::with_capacity(moves.len());
     let mut at: Option<[f64; 3]> = None;
@@ -592,6 +643,8 @@ fn slowed_by_walls(moves: Vec<Move>, area: &[Region2], z: f64, near: f64, feeds:
             MoveKind::Linear if between => {
                 let n = ((b[0] - a[0]).det_hypot(b[1] - a[1]) / (near / 2.0)).ceil().clamp(1.0, 1e4) as usize;
                 let on = |k: usize| std::array::from_fn(|i| if k == n { b[i] } else { a[i] + (b[i] - a[i]) * k as f64 / n as f64 });
+                let edges = beside(&[a, b]);
+                let by_wall = |p: [f64; 3]| by(&edges, p);
                 let mut slow = by_wall(a) || by_wall(on(1));
                 for k in 1..=n {
                     let next = k < n && (by_wall(on(k)) || by_wall(on(k + 1)));
@@ -602,8 +655,14 @@ fn slowed_by_walls(moves: Vec<Move>, area: &[Region2], z: f64, near: f64, feeds:
                 }
                 continue;
             }
-            // An arc in or out of a pass is short: slowed whole.
-            MoveKind::Arc { .. } if between && (by_wall(a) || by_wall(b)) => m.feed = cutting,
+            // An arc in or out of a pass is short: slowed whole, also where only its middle comes near.
+            MoveKind::Arc { center, normal, ccw } if between => {
+                let points = crate::keep_clear::arc_points(a, &m, center, normal, ccw);
+                let edges = beside(&points);
+                if points.iter().any(|&p| by(&edges, p)) {
+                    m.feed = cutting;
+                }
+            }
             _ => {}
         }
         out.push(m);
@@ -1120,22 +1179,24 @@ fn rough_with<K: Regions + Sync>(
         job.step_up(&zs, &areas, &floors, fine.unwrap_or(f64::INFINITY), &flats, &mut out, &mut held_off, surface_stop, spread)?;
     }
     let (in_the_way, nothing_at) = job.part_in_the_way(&zs, surface_stop)?;
-    for (part, why) in [
-        (solidcraft_cam_surface::Part::Holder, HOLDER_STOCK_LEFT),
-        (solidcraft_cam_surface::Part::Shank, SHANK_STOCK_LEFT),
-        (solidcraft_cam_surface::Part::Spindle, SPINDLE_STOCK_LEFT),
-    ] {
+    use solidcraft_cam_surface::Part;
+    let wide = job.wide();
+    let mut kept_out = Vec::new();
+    for (part, why) in [(Part::Shank, SHANK_STOCK_LEFT), (Part::Holder, HOLDER_STOCK_LEFT), (Part::Spindle, SPINDLE_STOCK_LEFT)] {
         let of_it = || held_off.iter().filter(|h| h.part == part);
         if let Some(first) = of_it().max_by(|a, b| a.at[2].total_cmp(&b.at[2])) {
             // Under where the part lets the tool down at all no level was looked at, but the tool this
             // line asks for has to reach there too.
             let lowest = nothing_at.unwrap_or(f64::INFINITY);
             let needs = of_it().map(|h| h.needs + (h.at[2] - lowest).max(0.0)).fold(0.0, f64::max);
-            let kind = FindingKind::LeftUncut { why: why.to_string(), lengths: vec![first.at[2], needs] };
-            out.findings.push(Finding { at: first.at, kind });
+            // The spindle's is how much longer already, the others' from the tip.
+            let has = if part == Part::Spindle { 0.0 } else { wide.iter().filter(|w| w.2 == part).map(|w| w.0).fold(f64::INFINITY, f64::min) };
+            let more = if has.is_finite() { (needs - has).max(0.0) } else { needs };
+            kept_out.push(KeptOut { part, by_part: false, at: first.at, needs, more, red: true, why });
         }
     }
-    out.findings.extend(in_the_way);
+    kept_out.extend(in_the_way);
+    out.findings.extend(stops_short(&kept_out));
     sums.lap(&mut t, "the part in the way of the holder");
     let ridge = crate::adaptive::floor_ridge(cutter.radius, cutter.corner, s.ae);
     if ridge >= crate::adaptive::FLOOR_RIDGE_LEAST && standing.bands.lock().is_ok_and(|b| !b.is_empty()) {
@@ -1705,7 +1766,7 @@ impl<K: Regions + Sync> Job<'_, K> {
     /// cutter alone would reach (George, 2026-12-24: "It didn't even tell me"). The levels keep
     /// off it, but only see less room. `zs`: the levels' heights, from the top down. In red where a
     /// level is not cut at all for it: the toolpath stops short. With the lowest such height.
-    fn part_in_the_way(&self, zs: &[f64], surface_stop: solidcraft_cam_surface::Stop<'_>) -> Result<(Vec<Finding>, Option<f64>), Rough3dError> {
+    fn part_in_the_way(&self, zs: &[f64], surface_stop: solidcraft_cam_surface::Stop<'_>) -> Result<(Vec<KeptOut>, Option<f64>), Rough3dError> {
         use solidcraft_cam_surface::{Part, Piece};
         let (Some(top), Some(&low)) = (self.part.bounds().map(|b| b.max[2]), zs.last()) else { return Ok((Vec::new(), None)) };
         // The flat floors between the levels are cut to as well.
@@ -1782,16 +1843,13 @@ impl<K: Regions + Sync> Job<'_, K> {
                 }
             }
             let z = zs.get(k).copied().unwrap_or(low);
-            let lengths = vec![z, top - (deepest + lift) + HOLDER_CLEARANCE];
+            let more = top - (deepest + lift) + HOLDER_CLEARANCE;
             // Stopping short is red: the pocket's bottom is not cut (Bill, 2026-12-25). Else a note: the
             // part leaves that stock to a longer tool or another setup.
-            let kind = if nothing {
+            if nothing {
                 nothing_at = Some(nothing_at.map_or(deepest, |d| d.min(deepest)));
-                FindingKind::LeftUncut { why: why.to_string(), lengths }
-            } else {
-                FindingKind::note(why, &lengths)
-            };
-            found.push(Finding { at: [p.x, p.y, z], kind });
+            }
+            found.push(KeptOut { part, by_part: true, at: [p.x, p.y, z], needs: more, more, red: nothing, why });
         }
         Ok((found, nothing_at))
     }
@@ -2947,6 +3005,32 @@ mod tests {
         assert_eq!(piece_with(&pieces, &square(-1.0, 1.0)), Some(1));
         assert_eq!(piece_with(&pieces, &square(40.0 - 1e-7, 50.0)), Some(2));
         assert_eq!(piece_with(&[], &square(0.0, 1.0)), None);
+    }
+
+    /// Beside a wall with a foot of stock on it a fast move is slowed, also an arc that only comes near
+    /// it in its middle (Vera, 2026-12-25).
+    #[test]
+    fn an_arc_that_dips_to_a_wall_in_its_middle_is_slowed() {
+        let mv = |kind, to| Move { kind, to, axis: [0.0, 0.0, 1.0], feed: 5000.0, role: Default::default() };
+        let area = [block([0.0, 0.0], [50.0, 50.0])];
+        let feeds = Feeds {
+            spindle_rpm: 5000.0,
+            cutting: 1000.0,
+            plunge: 500.0,
+            ramp: 500.0,
+            coolant: solidcraft_cam_model::Coolant::Off,
+            feed_plane: None,
+            light_cuts: 1.0,
+            both_ways: false,
+        };
+        // Half round about 25, `y`, 8 out, its lowest point 8 under that.
+        let feed = |y: f64| {
+            let dips = MoveKind::Arc { center: [25.0, y, 0.0], normal: [0.0, 0.0, 1.0], ccw: true };
+            let moves = vec![mv(MoveKind::Rapid, [17.0, y, 0.0]), mv(dips, [33.0, y, 0.0])];
+            slowed_by_walls(moves, &area, 0.0, 2.0, &feeds).last().map(|m| m.feed)
+        };
+        assert_eq!(feed(9.0), Some(1000.0), "1 off the wall in the middle, 9 at both ends");
+        assert_eq!(feed(11.0), Some(5000.0), "3 off it");
     }
 
     /// A way in ramps down from the last level that cut there, not from one that left it standing.

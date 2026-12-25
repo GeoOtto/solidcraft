@@ -588,7 +588,7 @@ fn make_3d(
                 fine_stepdown: *fine_stepdown,
                 flats,
                 floors,
-                body_over: rough3d::body_over_foot(tool),
+                body_over: tool.stepdown_over_foot(),
             };
             // George (2026-12-09): come in from outside the stock where a level is open to the
             // side. The stock is the conservative in-process stock when there is one, else the
@@ -639,7 +639,7 @@ fn make_3d(
             if let (Some(first), Ok(zs)) = (got.moves.first(), rough3d::levels(s.top, s.bottom, s.stepdown)) {
                 found.extend(rough3d::shank_on_foot(tool, &zs).map(|kind| Finding { at: first.to, kind }));
             }
-            let corner = if tool.kind == ToolKind::BallEndMill { cutter.radius } else { tool.corner_radius };
+            let corner = tool.round_end();
             found.extend(rough3d::floor_ridges(&got.moves, &s, cutter.radius, corner));
             (got.moves, found)
         }

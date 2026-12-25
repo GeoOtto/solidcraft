@@ -2,6 +2,7 @@
 //! SolidCraft as files in this model's own JSON, written by the shop's own export tooling outside
 //! this repository; SolidCraft reads no other CAM product's format.
 
+use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 /// A named library of tools.
@@ -144,6 +145,52 @@ impl ToolDrift {
 }
 
 impl Tool {
+    /// The radius of the tool's end where it meets its side, mm: all of it on a ball end mill, whose
+    /// record may leave the corner radius at 0.
+    #[must_use]
+    pub fn round_end(&self) -> f64 {
+        if self.kind == ToolKind::BallEndMill { self.diameter / 2.0 } else { self.corner_radius }
+    }
+
+    /// The deepest stepdown, mm, that keeps the tool's body over the foot of stock its round end leaves
+    /// along each wall over a level's floor. `None` where the tool leaves none, its body is slim enough
+    /// to miss it, or the flutes are no longer than the foot is high.
+    #[must_use]
+    pub fn stepdown_over_foot(&self) -> Option<f64> {
+        let (r, c) = (self.diameter / 2.0, self.round_end());
+        // How high the foot stands at the edge of a body `across`: it is as wide as the corner.
+        let foot = |across: f64| c - (c * c - (across / 2.0 - (r - c)).clamp(0.0, c).det_powi(2)).max(0.0).sqrt();
+        let mut from = self.flute_length;
+        let mut most = f64::INFINITY;
+        let mut body = |to: f64, across: f64| {
+            if to > from {
+                let foot = foot(across);
+                if foot > 0.0 {
+                    most = most.min(from - foot);
+                }
+                from = to;
+            }
+        };
+        if let Some(neck) = self.neck_diameter {
+            body(self.shoulder_length, neck);
+        }
+        let mut top = self.shoulder_length.max(self.flute_length);
+        for s in &self.shaft {
+            top += s.height;
+            body(top, s.lower_diameter.max(s.upper_diameter));
+        }
+        body(f64::INFINITY, self.shaft_diameter);
+        (c > 0.0 && c <= r && most > 0.0 && most.is_finite()).then_some(most)
+    }
+
+    /// `stepdown` (mm) held to what the tool can cut level under level: its flutes, and with `foot` (a
+    /// roughing that goes down along walls it leaves standing) [`Tool::stepdown_over_foot`] too.
+    #[must_use]
+    pub fn hold_stepdown(&self, stepdown: f64, foot: bool) -> f64 {
+        let flutes = if self.flute_length > 0.0 { stepdown.min(self.flute_length) } else { stepdown };
+        self.stepdown_over_foot().filter(|_| foot).map_or(flutes, |most| flutes.min(most))
+    }
+
     /// The settings that differ from `other`, by field name in the record's order. The T number,
     /// offsets, id and link are where the tool sits in a job, never a setting. Every field is
     /// named here, so a new one is a compile error until it is sorted into one or the other.
