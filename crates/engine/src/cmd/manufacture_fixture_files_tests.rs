@@ -285,7 +285,7 @@ fn a_vise_the_library_changed_is_kept_off_as_drawn_until_its_copy_is_updated() {
         into.moves.push(Move { kind: MoveKind::Rapid, to: [mid[0], mid[1], mid[2] + 50.0], ..last.clone() });
         into.moves.push(Move { kind: MoveKind::Rapid, to: [mid[0], mid[1], mid[2] - 5.0], ..last });
         let (o, tool) = (setup.operations.iter().find(|o| o.id == op).unwrap(), &s.doc.manufacture.tools[0]);
-        let (hits, _, unread) = crate::cmd::manufacture_toolpath::library_fixture_hits(&s, &setup, o, tool, &into, &|| false).unwrap();
+        let (hits, _, unread) = crate::cmd::manufacture_toolpath::library_fixture_hits(&s, &setup, o, tool, &into, &|_| true, &|| false).unwrap();
         assert!(!hits.is_empty(), "a move into the drawn vise is a hit");
         assert!(matches!(&unread[..], [(_, why)] if why.starts_with(says)), "{unread:?}");
     }
