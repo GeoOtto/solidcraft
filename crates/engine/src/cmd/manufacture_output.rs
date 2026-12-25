@@ -483,7 +483,7 @@ fn build_sheet_with(
 ) -> SetupSheet {
     let m = &s.doc.manufacture;
     let generator = generator();
-    let mut setup_extras = sheet::SetupExtras { program_time, ..Default::default() };
+    let mut setup_extras = sheet::SetupExtras { program_time, ..workholding_extras(setup) };
     let mut tool_pictures = std::collections::BTreeMap::new();
     if let Some(p) = pictures {
         setup_extras.picture = p.setup.clone();
@@ -510,6 +510,28 @@ fn build_sheet_with(
         extras: &extras,
         tool_pictures: &tool_pictures,
     })
+}
+
+/// The setup's workholding as the sheet shows it: each fixture with the jaws it takes, and what
+/// placing it found (jaws picked or missing, a shallow grip, an opening that does not hold). Nothing when it can't be placed here (a body stock needs its
+/// box; the setup's own findings and the part check say the rest).
+fn workholding_extras(setup: &Setup) -> sheet::SetupExtras {
+    let Ok(placed) = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None) else { return sheet::SetupExtras::default() };
+    let workholding = setup
+        .workholding
+        .iter()
+        .zip(&placed.fixtures)
+        .map(|(u, f)| sheet::SheetFixture {
+            id: f.id.clone(),
+            name: u.def.name.clone(),
+            jaws: f.jaw_set.clone(),
+            offset: u.offset.and_then(sheet::work_offset_code),
+            // Only a link the library would keep (George, proshop-project #26: every fixture links
+            // to its ProShop record page).
+            proshop: u.def.proshop.clone().filter(|l| solidcraft_cam_fixture::edit::proshop_link_is_valid(l)),
+        })
+        .collect();
+    sheet::SetupExtras { workholding, placement_findings: placed.findings, ..sheet::SetupExtras::default() }
 }
 
 /// The simulation report from the setup's sheet numbers and the stock check.
@@ -701,10 +723,14 @@ pub(crate) fn finding_holds(setup: &Setup, toolpaths: &[(String, Arc<Toolpath>)]
 
 /// The setup's own findings (the zero, the workholding), one red line each, in the sheet's words
 /// (Verify Vera, 2026-12-08: a zero nobody set is red, like one whose picks moved).
+/// With them, what placing the workholding finds (jaws wanted but missing, a typed opening that
+/// does not hold the stock). Only the red ones (`SetupFinding::is_red`): a jaw set picked for the
+/// stock is a plain sheet line, never red on every post.
 pub(crate) fn setup_lines(setup: &Setup, units: impl Into<SheetUnits>) -> Vec<String> {
     let units = units.into();
     let mut out: Vec<String> = Vec::new();
-    for f in &setup.findings {
+    let placed = solidcraft_cam_fixture::place(&setup.workholding, &setup.stock, None).map(|p| p.findings).unwrap_or_default();
+    for f in setup.findings.iter().chain(&placed).filter(|f| f.is_red()) {
         let line = sheet::setup_finding(f, units).text;
         if !line.is_empty() && !out.contains(&line) {
             out.push(line);

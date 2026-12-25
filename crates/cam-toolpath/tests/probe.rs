@@ -632,6 +632,7 @@ fn probe_setup() -> Setup {
         stock: Stock::Box { min: [0.0, 0.0, -20.0], max: [100.0, 50.0, 1.0], tenon: None },
         stock_rule: None,
         fixture_bodies: vec![],
+        fixture_links: vec![],
         workholding: vec![],
         findings: vec![],
         part_bodies: vec![],
@@ -762,6 +763,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let tp = generate(&K, &probe_setup(), &op, &probe_tool(), &geo).unwrap();
     assert!(tp.findings.is_empty(), "{:?}", tp.findings);
     let vise = FixtureDef {
+        proshop: None,
         id: "vise-6".into(),
         name: "6 in vise".into(),
         kind: FixtureKind::Vise,
@@ -781,6 +783,8 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let config = FixtureConfig {
         name: String::new(),
         jaw_set: None,
+        plain_jaws: false,
+        gripper: false,
         opening: Opening::Value { mm: 0.0 },
         grip: None,
         turn: QuarterTurn::R0,
@@ -788,7 +792,7 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
         parallels: None,
     };
     let mut held = probe_setup();
-    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() }];
+    held.workholding = vec![FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None }];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     // The cycle is still made (the toolpath default), and the vise is named at its start as not
     // checked, which holds Post.
@@ -813,9 +817,9 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
             .collect()
     };
     held.workholding = vec![
-        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() },
-        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into() },
-        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into() },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into(), offset: None },
+        FixtureUse { def: vise.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: "vise-6#2".into(), offset: None },
     ];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(fixtures(&tp), ["vise-6", "vise-6#2"]);
@@ -824,14 +828,20 @@ fn library_workholding_not_read_is_named_on_the_probing_toolpath() {
     let mut bare = vise.clone();
     bare.id = String::new();
     held.workholding = vec![
-        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new() },
-        FixtureUse { def: bare, config: config.clone(), at: None, id: String::new() },
+        FixtureUse { def: bare.clone(), config: config.clone(), at: Some(Frame::IDENTITY), id: String::new(), offset: None },
+        FixtureUse { def: bare, config: config.clone(), at: None, id: String::new(), offset: None },
     ];
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(tp.findings.len(), 1, "{:?}", tp.findings);
     assert!(matches!(&tp.findings[0].kind, FindingKind::FixtureUnchecked { fixture, .. } if fixture == "workholding"));
     assert!(tp.findings[0].kind.holds_post());
-    held.workholding.push(FixtureUse { def: vise, config: held.workholding[0].config.clone(), at: Some(Frame::IDENTITY), id: String::new() });
+    held.workholding.push(FixtureUse {
+        def: vise,
+        config: held.workholding[0].config.clone(),
+        at: Some(Frame::IDENTITY),
+        id: String::new(),
+        offset: None,
+    });
     let tp = generate(&K, &held, &op, &probe_tool(), &geo).unwrap();
     assert_eq!(fixtures(&tp), ["vise-6", "workholding"]);
 }

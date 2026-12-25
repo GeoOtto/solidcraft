@@ -147,6 +147,7 @@ fn setup() -> Setup {
         stock: Stock::Box { min: [-0.5 * IN, -0.5 * IN, -1.5 * IN], max: [side, side, 0.05 * IN], tenon: None },
         stock_rule: None,
         fixture_bodies: vec![],
+        fixture_links: vec![],
         zero_from: None,
         made_by: None,
         offset_place: None,
@@ -265,7 +266,7 @@ fn of_regions() -> Geometry {
 #[test]
 fn face_hears_stop() {
     let small = Passes { stepover: 0.01 * IN, stepdown: 0.01 * IN, ..passes() };
-    both("face", Strategy::Face { passes: small }, &mill(), &Geometry::default());
+    both("face", Strategy::Face { passes: small, ends: None }, &mill(), &Geometry::default());
 }
 
 #[test]

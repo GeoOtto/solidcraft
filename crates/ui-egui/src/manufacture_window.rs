@@ -70,6 +70,8 @@ pub enum Form {
     Setup(Box<SetupForm>),
     Operation(Box<crate::manufacture_operation_form::OperationForm>),
     SaveTemplate(Box<crate::manufacture_templates::SaveTemplateForm>),
+    /// The fixture library: its list, and one fixture being edited.
+    Fixtures(Box<crate::manufacture_fixture_library::LibraryForm>),
     /// A Manual NC entry: a stop, dwell, note, typed lines or tool break check (plan "Manual NC
     /// finish").
     Manual(Box<crate::manufacture_manual_form::ManualForm>),
@@ -253,6 +255,11 @@ fn start_in_unit(app: &mut SolveApp, id: &str) {
             }
         }
         "cam.tools.import" => import_tools(app),
+        "cam.fixtures.library" => {
+            if let Some(w) = &mut app.manufacture {
+                w.form = Some(Form::Fixtures(Box::default()));
+            }
+        }
         _ => {}
     }
 }
@@ -1035,6 +1042,7 @@ pub(crate) fn form_title(app: &SolveApp) -> String {
         Some(Form::Setup(f)) if f.editing.is_some() => tr!("cmd.cam.setup.update").to_string(),
         Some(Form::Setup(_)) => tr!("cmd.cam.setup.create").to_string(),
         Some(Form::SaveTemplate(_)) => tr!("cmd.cam.setup.save_template").to_string(),
+        Some(Form::Fixtures(_)) => tr!("ui.cam.fixlib_heading").to_string(),
         Some(Form::Manual(_)) => tr!("cmd.cam.operation.manual_nc").to_string(),
         _ => tr!("ui.cam.operation_title").to_string(),
     }
@@ -1092,6 +1100,7 @@ fn form_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
             Some(Form::SaveTemplate(mut f)) => {
                 w.form = crate::manufacture_templates::save_form(app, ui, &mut f, &mut run, &mut w.error).then_some(Form::SaveTemplate(f))
             }
+            Some(Form::Fixtures(mut f)) => w.form = crate::manufacture_fixture_library::show(app, ui, &mut f).then_some(Form::Fixtures(f)),
             Some(Form::Manual(mut f)) => {
                 w.form = crate::manufacture_manual_form::show(app, ui, &program, &mut f, &mut run, &mut w.error).then_some(Form::Manual(f))
             }
@@ -2247,6 +2256,18 @@ fn refresh_preview(app: &SolveApp, f: &mut SetupForm, shown: Option<crate::manuf
         f.preview = None;
         return;
     };
+    // A fixture added to stand on the table gets its place from the setup the rest makes.
+    if f.workholding.uses.iter().any(|u| u.place_beside.is_some()) {
+        crate::manufacture_workholding::settle_places(app, &mut f.workholding, &params);
+    }
+    // The stock moved into another vise: the table stays as it stood.
+    if f.workholding.hold.is_some() {
+        crate::manufacture_workholding::settle_holder(app, &mut f.workholding, &params);
+    }
+    // The setup runs in the work offset of the vise holding the stock (as the engine makes it).
+    if let Some(offset) = crate::manufacture_workholding::followed_offset(&mut f.workholding) {
+        f.offset = offset;
+    }
     if f.preview.as_ref().is_some_and(|(was, _)| *was == params) {
         return;
     }
