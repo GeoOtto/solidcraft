@@ -1200,7 +1200,7 @@ fn pinned(app: &mut SolveApp, ui: &mut egui::Ui, program: &Value, w: &Manufactur
 }
 
 fn panel_content_in_unit(app: &mut SolveApp, ui: &mut egui::Ui) {
-    let Some(mut w) = app.manufacture.take() else { return };
+    let Some(mut w) = crate::manufacture_generate::take_window(app) else { return };
     if w.document != app.session.document_id {
         app.manufacture = Some(w);
         return;

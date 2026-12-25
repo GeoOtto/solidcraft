@@ -262,10 +262,36 @@ pub(crate) fn tick(job: &mut Option<Generating>) -> Option<(Value, Result<Value,
     Some((g.params.clone(), done.0, stopped))
 }
 
+/// What was being made when the panel last took its window out to draw it ([`take_window`]).
+#[derive(Default)]
+pub(crate) struct MakingNow {
+    operations: Vec<String>,
+    any: bool,
+}
+
+impl MakingNow {
+    fn of(w: &crate::manufacture_window::ManufactureWindow) -> Self {
+        let operations = w.generating.as_ref().map(|job| job.operations.clone()).unwrap_or_default();
+        MakingNow { operations, any: w.generating.is_some() || w.live.generating() }
+    }
+}
+
+/// Takes the Manufacture window out for its panel to draw. What is being made is noted first: the
+/// buttons and the background check ask for it while the window is out.
+pub(crate) fn take_window(app: &mut SolveApp) -> Option<crate::manufacture_window::ManufactureWindow> {
+    let w = app.manufacture.take()?;
+    app.manufacture_actions.making = MakingNow::of(&w);
+    Some(w)
+}
+
 /// Whether a Generate is making `operation` (or will, in its turn): Simulate and Post leave
 /// its setup alone meanwhile, rather than making the same toolpath again on the window's thread.
 pub(crate) fn making(app: &SolveApp, operation: &str) -> bool {
-    app.manufacture.as_ref().and_then(|w| w.generating.as_ref()).is_some_and(|job| job.operations.iter().any(|o| o == operation))
+    let operations = match &app.manufacture {
+        Some(w) => w.generating.as_ref().map(|job| job.operations.as_slice()).unwrap_or_default(),
+        None => app.manufacture_actions.making.operations.as_slice(),
+    };
+    operations.iter().any(|o| o == operation)
 }
 
 /// Whether a Generate is making any operation of `setup`: Simulate waits for it, Post and the
@@ -276,7 +302,7 @@ pub(crate) fn making_setup(app: &SolveApp, setup: &str) -> bool {
 
 /// Whether any toolpath is being made now, a Generate's or the open form's.
 pub(crate) fn making_any(app: &SolveApp) -> bool {
-    app.manufacture.as_ref().is_some_and(|w| w.generating.is_some() || w.live.generating())
+    app.manufacture.as_ref().map_or(app.manufacture_actions.making.any, |w| w.generating.is_some() || w.live.generating())
 }
 
 impl Generating {
@@ -995,6 +1021,31 @@ mod tests {
         crate::manufacture_actions::check_tick(&mut h.app, &ctx, Some(&setup), true);
         assert!(h.app.manufacture_actions.simulate_after.is_none());
         assert_ne!(crate::manufacture_playback_view::phase(&ctx), "closed");
+    }
+
+    /// The panel draws Simulate, Post and the check with its window taken out: the check still
+    /// sees that a toolpath is being made and leaves it the computer.
+    #[test]
+    fn the_check_drawn_in_the_panel_waits_for_a_toolpath_being_made() {
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        h.app.run("cam.operation.generate", json!({"operation": op})).unwrap();
+        crate::manufacture_window::open(&mut h.app);
+        let (_made, job) = Generating::pretend(&[&op], 0.5);
+        h.app.manufacture.as_mut().unwrap().generating = Some(job);
+        h.frames_at_rest(3.0, 0.1);
+        assert!(h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some()), "still being made");
+        let c = &h.app.manufacture_actions.check;
+        assert!(c.running.is_none() && c.done.is_none(), "the check started beside it");
+        h.app.manufacture.as_mut().unwrap().generating = None;
+        for _ in 0..6000 {
+            h.frames_at_rest(0.1, 0.1);
+            if h.app.manufacture_actions.check.done.is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no check after it");
     }
 
     /// An open form stopped a Generate's work on its operation, then live updates were switched
