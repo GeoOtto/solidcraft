@@ -124,6 +124,7 @@ fn measure_faces(s: &mut Session, p: &Value) -> Result<Value> {
     };
     row.tolerance_from = tolerance_from(listed);
     row.size = Some(size);
+    row.one_of = None;
     row.why = None;
     row.left_off = false;
     super::print_places::settle(row, &[]);

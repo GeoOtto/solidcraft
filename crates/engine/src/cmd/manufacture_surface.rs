@@ -33,7 +33,7 @@ use solidcraft_cam_toolpath::rough3d::{self, Rough3d};
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, Vec2, face};
 use solidcraft_doc::ModelState;
 use solidcraft_doc::manufacture::model::{
-    Boundary3d, Finding, FindingKind, MoveKind, Operation, OperationKind, Passes, Setup, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
+    Boundary3d, Finding, FindingKind, MoveKind, Operation, OperationKind, Passes, Setup, Stock, Strategy, SurfaceGroup, SurfaceRole, Tool, Toolpath,
 };
 use solidcraft_kernel::Solidcore;
 
