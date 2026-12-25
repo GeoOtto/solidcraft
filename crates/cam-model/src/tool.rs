@@ -2,7 +2,6 @@
 //! SolidCraft as files in this model's own JSON, written by the shop's own export tooling outside
 //! this repository; SolidCraft reads no other CAM product's format.
 
-use cad_geom::det::DetMath;
 use serde::{Deserialize, Serialize};
 
 /// A named library of tools.

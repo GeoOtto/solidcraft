@@ -1005,14 +1005,26 @@ fn flow_faces(st: &ModelState, setup: &Setup, used: &[String], faces: &[String],
     Ok(out)
 }
 
-/// How low the tip of a tool with a ball or corner radius `radius` goes to touch the whole of the
-/// face `reference`, in `frame`; `None` for an edge, or a face that can't be read or reached.
-pub(super) fn tip_low(st: &ModelState, setup: &Setup, frame: &Frame, reference: &str, radius: f64) -> Option<f64> {
-    let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
-    let record = b.body.record();
-    let outward = flow::outward_faces(&[record]).get(face).copied().unwrap_or(true);
-    let alone = Part3d::read_face(record.faces.get(face)?, &SurfaceFrame::new(frame.origin, frame.x, frame.z).ok()?)?;
-    flow::lowest_tip(&alone, FlowFace { face: 0, outward }, radius)
+/// How low the tip of a tool with a ball or corner radius `radius` goes to touch the whole of each
+/// face of `references`, in `frame`; `None` for an edge, or a face that can't be read or reached.
+/// The faces are worked out at the same time, each on its own.
+pub(super) fn tips_low(st: &ModelState, setup: &Setup, frame: &Frame, references: &[String], radius: f64) -> Vec<Option<f64>> {
+    let Ok(frame) = SurfaceFrame::new(frame.origin, frame.x, frame.z) else { return vec![None; references.len()] };
+    // Which way a body's faces look is asked of the whole body: once a body, not once a face.
+    let mut outward: std::collections::HashMap<&str, Vec<bool>> = std::collections::HashMap::new();
+    let faces: Vec<_> = references
+        .iter()
+        .map(|reference| {
+            let (b, face) = locate(st, &setup.part_bodies, reference, RefKind::Face).ok()?;
+            let record = b.body.record();
+            let sides = outward.entry(b.name.as_str()).or_insert_with(|| flow::outward_faces(&[record]));
+            Some((record.faces.get(face)?, sides.get(face).copied().unwrap_or(true)))
+        })
+        .collect();
+    solidcraft_cam_par::map(faces.len(), |i| {
+        let (face, outward) = (*faces.get(i)?)?;
+        flow::lowest_tip(&Part3d::read_face(face, &frame)?, FlowFace { face: 0, outward }, radius)
+    })
 }
 
 /// The tool's round end as it meets each face of `follow`: a face in a surface group of its own

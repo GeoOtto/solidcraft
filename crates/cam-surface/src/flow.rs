@@ -344,6 +344,10 @@ fn tip_of(on: OnFace, cutter: &Piece) -> Option<f64> {
 /// when none of the face can be read or reached from above.
 pub fn lowest_tip(guide: &Part3d, face: FlowFace, corner: f64) -> Option<f64> {
     let view = FaceView::of(guide, face)?;
+    let corner = corner.max(0.0);
+    // A form asks this of every picked face on the window's own thread, so the way a place faces (four more
+    // places read) is worked out only where the tip could go lower than it does already: never more than
+    // the round end's radius under the place.
     let mut lowest: Option<f64> = None;
     for along_u in [true, false] {
         let (_, x) = view.ranges(along_u);
@@ -352,12 +356,15 @@ pub fn lowest_tip(guide: &Part3d, face: FlowFace, corner: f64) -> Option<f64> {
             for [t0, t1] in view.inside_stretches(along_u, c) {
                 for k in 0..=GAP_SAMPLES {
                     let (u, v) = view.uv(along_u, t0 + (t1 - t0) * k as f64 / GAP_SAMPLES as f64, c);
-                    let Some(OnFace { p, n: Some(n), .. }) = view.at(u, v) else { continue };
-                    if n[2] < -crate::blend::UPRIGHT {
+                    let Some(p) = view.point(u, v) else { continue };
+                    if lowest.is_some_and(|low| p[2] - corner >= low) {
                         continue;
                     }
-                    let tip = p[2] - corner.max(0.0) * (1.0 - n[2].clamp(0.0, 1.0));
-                    lowest = Some(lowest.map_or(tip, |l| l.min(tip)));
+                    let Some(OnFace { n: Some(n), .. }) = view.at(u, v) else { continue };
+                    if n[2] >= -crate::blend::UPRIGHT {
+                        let tip = p[2] - corner * (1.0 - n[2].clamp(0.0, 1.0));
+                        lowest = Some(lowest.map_or(tip, |low| low.min(tip)));
+                    }
                 }
             }
         }
