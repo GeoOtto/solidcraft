@@ -1,0 +1,26 @@
+{
+  "en": {
+    "cmd.cam.setup.fixtures_in_design": "Fixtures in Design"
+  },
+  "ar": {
+    "cmd.cam.setup.fixtures_in_design": "المثبتات في التصميم"
+  },
+  "de": {
+    "cmd.cam.setup.fixtures_in_design": "Spannmittel in der Konstruktion"
+  },
+  "he": {
+    "cmd.cam.setup.fixtures_in_design": "התקני קיבוע בתכנון"
+  },
+  "ja": {
+    "cmd.cam.setup.fixtures_in_design": "設計内の治具"
+  },
+  "ko": {
+    "cmd.cam.setup.fixtures_in_design": "설계의 고정구"
+  },
+  "vi": {
+    "cmd.cam.setup.fixtures_in_design": "Đồ gá trong thiết kế"
+  },
+  "zh": {
+    "cmd.cam.setup.fixtures_in_design": "设计中的夹具"
+  }
+}
