@@ -238,7 +238,7 @@ fn rounds_of(rims: &Rims, candidates: &[PrintCandidate], radius: f64, only: Opti
 /// The way a row's linear size runs in the model, as the view its box `corners` is on shows it, when
 /// every place of that size runs the same way: the nearest alone could be another one's.
 pub(super) fn runs(st: &ModelState, row: &PrintRow, corners: [[f64; 3]; 4]) -> Option<[f64; 3]> {
-    let sheet = Sheet::of(corners)?;
+    let sheet = Sheet::of(corners.map(Vec3::from))?;
     let size = row.size.as_ref().filter(|z| matches!(z.status.as_str(), "matched" | "outside"))?;
     let cand = size.candidates.first().filter(|c| LINEAR.contains(&c.what.as_str()))?;
     // Measured between faces a person picked, it is for those and no other of its size.
@@ -263,7 +263,7 @@ fn ways_of(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, ways: &mut Vec
         .faces
         .iter()
         .filter_map(|f| match solidcraft_kernel::face_surface(&st.body(&f.body)?.body, f.index)? {
-            FaceSurface::Plane { normal, point } => Some((Vec3::from(normal), point)).filter(|(normal, _)| normal.dot(n).abs() <= 1e-9),
+            FaceSurface::Plane { normal, point } => Some((Vec3::from(normal), point)).filter(|(normal, _)| place::edge_on(*normal, n)),
             _ => None,
         })
         .collect();
@@ -280,12 +280,12 @@ fn ways_of(st: &ModelState, cand: &PrintCandidate, sheet: &Sheet, ways: &mut Vec
         }
         "hole_spacing" => {
             for (i, a) in at(0).enumerate() {
-                ways.extend(at(i + 1).filter_map(|b| along_which(sheet, a, b, cand.size)));
+                ways.extend(at(i + 1).flat_map(|b| place::ways_along(sheet, a, b, cand.size)));
             }
         }
         _ => {
             for (origin, axis) in cand.faces.iter().filter_map(|f| axis_of(st, &f.body, f.index)) {
-                ways.extend(at(0).filter_map(|p| along_which(sheet, at_depth(origin, p, axis), p, cand.size)));
+                ways.extend(at(0).flat_map(|p| place::ways_along(sheet, place::at_depth(origin, p, axis), p, cand.size)));
             }
         }
     }
