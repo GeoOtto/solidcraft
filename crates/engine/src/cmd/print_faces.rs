@@ -109,6 +109,12 @@ impl Rims {
         })
     }
 
+    /// The bodies with a round whose axis goes through `at`, and its radius.
+    pub(super) fn rounds_at(&self, at: [f64; 3]) -> impl Iterator<Item = (&str, f64)> {
+        let through = move |r: &&Rim| place::on_line(r.circle.center, Vec3::from(at), r.circle.axis);
+        self.rims.iter().filter(through).map(|r| (r.body.as_str(), r.circle.radius))
+    }
+
     fn read(st: &ModelState) -> Self {
         let (mut rims, mut flats) = (Vec::new(), Vec::new());
         for b in &st.bodies {

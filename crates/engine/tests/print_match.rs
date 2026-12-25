@@ -3040,7 +3040,6 @@ fn a_prints_section_moves_to_the_prints_zero_with_the_part() {
     assert!(s.section.is_empty());
 }
 
-/// A dimension as `print-callouts` reads it, its text around `x`, `y` on page 1 (mm).
 /// What each dimension was put between, on its plane, in inches: left, right, bottom and top.
 fn reach(s: &Session) -> Vec<(String, [f64; 4])> {
     const IN: f64 = 25.4;
@@ -3129,6 +3128,7 @@ fn a_size_counted_from_a_bore_goes_to_the_hole_its_line_stands_at() {
     assert_eq!(told(false), [None, None, None, None]);
 }
 
+/// A dimension as `print-callouts` reads it, its text around `x`, `y` on page 1 (mm).
 fn ordinate(number: u32, text: &str, x: f64, y: f64) -> Value {
     json!({"number": number, "page": 1, "kind": "dimension", "value": text.parse::<f64>().unwrap(), "places": 3, "lines": [text],
         "box_mm": [[x - 2.0, y - 4.0], [x + 2.0, y + 4.0]]})
@@ -3197,6 +3197,46 @@ fn only_a_printed_zero_with_its_row_moves_the_part() {
         run(&mut s, "edit.undo", json!({}));
         assert!((left_x(&s) - 5.0).abs() < 1e-9, "one undo puts the part back");
     }
+}
+
+/// A 0 on a bore: the press names the bore and moves the bodies the row's sizes are on, not another
+/// with a hole on the same line. Two holes that could be it, or two rows that differ, move nothing.
+#[test]
+fn a_zero_on_a_bore_moves_its_own_part_and_names_the_bore() {
+    // Holes along two plates, the second with one distance alike.
+    let plates = |holes: &[(f64, f64)]| {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 150, "width": 40, "height": 20, "body_name": "Part"}));
+        run(&mut s, "solid.box", json!({"length": 150, "width": 40, "height": 20, "corner": [0, 100, 0], "operation": "new", "body_name": "Other"}));
+        let part = holes.iter().map(|(x, r)| (*x, 13.0, *r));
+        for (x, y, r) in part.chain([(70.0, 113.0, 3.0), (95.0, 113.0, 3.0)]) {
+            run(&mut s, "solid.cylinder", json!({"radius": r, "height": 20, "base": [x, y, 0], "axis": [0, 0, 1], "operation": "cut"}));
+        }
+        s
+    };
+    let bodies = |s: &Session| -> Vec<f64> { s.world_state().unwrap().bodies.iter().map(|b| b.body.exact_bounds().unwrap().min.x).collect() };
+    // 11, 25 and 38 mm, the first two on the right of the 0.
+    let row: [(&str, f64, f64); 4] = [("1.496", 62.0, 50.0), (".000", 100.0, 50.0), (".433", 111.0, 50.0), (".984", 125.0, 50.0)];
+    let mut s = plates(&[(32.0, 3.0), (70.0, 8.0), (81.0, 2.0), (95.0, 3.0)]);
+    let plane = put_ordinates(&mut s, &row);
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    let zero = &listed["prints"][0]["zero"];
+    assert!((zero["zero_mm"][0].as_f64().unwrap() - 70.0).abs() < 1e-6 && zero["zero_mm"][1].is_null(), "{zero}");
+    let moved = run(&mut s, "print.zero_move", json!({"plane": plane}));
+    assert!((moved["round_mm"][0].as_f64().unwrap() - 16.0).abs() < 1e-6 && moved["round_mm"][1].is_null(), "{moved}");
+    assert_eq!((&moved["bodies"], &moved["left_in_place"]), (&json!(["Part"]), &json!(["Other"])), "{moved}");
+    let at = bodies(&s);
+    assert!((at[0] + 70.0).abs() < 1e-6 && at[1].abs() < 1e-6, "{at:?}");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(bodies(&s).iter().all(|x| x.abs() < 1e-9), "one undo puts it back");
+
+    // The same holes again 54 mm along: two bores fit the row.
+    let mut s = plates(&[(20.0, 3.0), (58.0, 8.0), (69.0, 2.0), (83.0, 3.0), (74.0, 1.0), (112.0, 8.0), (123.0, 2.0), (137.0, 3.0)]);
+    let plane = put_ordinates(&mut s, &row);
+    let listed = run(&mut s, "print.rows", json!({"plane": plane}));
+    assert!(listed["prints"][0]["zero"].is_null(), "{listed}");
+    assert!(s.execute("print.zero_move", &json!({"plane": plane})).is_err());
+    assert!(bodies(&s).iter().all(|x| x.abs() < 1e-9));
 }
 
 /// The accepted dimensions measure the same after the part goes to the print's zero, also where a

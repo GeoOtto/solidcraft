@@ -38,7 +38,7 @@ pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new(CMD, "Move Part to Prin
     .contract(&CONTRACT)
     .output(output_schema_for::<PrintZeroMoved>)
     .params(
-        "plane (the print's, from print.to_model) → moved_mm: [x,y,z], moved_in, bodies, left_in_place (bodies not moved), setups (carried), setups_left (on other parts), shared (bodies a carried and a staying setup both name, not moved). Moves the print's bodies (solid.move) so the print's \
+        "plane (the print's, from print.to_model) → moved_mm: [x,y,z], moved_in, round_mm (the diameter each zero is the center of, null at a flat face), bodies, left_in_place (bodies not moved), setups (carried), setups_left (on other parts), shared (bodies a carried and a staying setup both name, not moved). Moves the print's bodies (solid.move) so the print's \
          zero (the face or hole center a row of ordinate dimensions is counted from: a printed 0 with two or more of them that agree, three from a hole) is the model's \
          origin; an axis with none stays; the print's notes go with it. Each setup on the moved part goes with it (its zero, \
          all its part bodies, picked stock and design fixture bodies; their toolpaths out of date); setups on other parts stay. Refused when no zero is found or \
@@ -82,57 +82,102 @@ pub(super) fn of_rows(s: &Session, record: &PrintRecord) -> HashMap<u32, Zero> {
 /// an axis give no zero there: never a guess.
 fn found(s: &Session, record: &PrintRecord) -> Option<Found> {
     let st = s.world_state().ok()?;
-    let mut zero_mm = [None; 3];
+    let mut on: [Option<(Level, On)>; 3] = Default::default();
     let mut disagree = [false; 3];
-    let mut bodies: Vec<String> = Vec::new();
-    for (level, on) in record.ordinates.iter().filter_map(|line| level_of(&st, record, line)) {
-        match zero_mm[level.axis] {
-            Some(mm) if f64::abs(mm - level.mm) > SAME_MM => disagree[level.axis] = true,
-            Some(_) => {}
-            None => zero_mm[level.axis] = Some(level.mm),
-        }
-        for body in on {
-            if !bodies.contains(&body) {
-                bodies.push(body);
-            }
+    for (level, spots) in record.ordinates.iter().filter_map(|line| level_of(&st, record, line)) {
+        let here = On::of(&super::print_faces::Rims::of(&st), &level, &spots);
+        match &mut on[level.axis] {
+            Some((was, _)) if (was.mm - level.mm).abs() > SAME_MM => disagree[level.axis] = true,
+            Some((_, was)) => was.join(here),
+            none => *none = Some((level, here)),
         }
     }
     for axis in (0..3).filter(|k| disagree[*k]) {
-        zero_mm[axis] = None;
+        on[axis] = None;
     }
-    if zero_mm.iter().all(Option::is_none) {
+    if on.iter().all(Option::is_none) {
         return None;
     }
-    if bodies.is_empty() {
-        // Counted from hole to hole, which names no body: the ones the print's sizes are on.
-        for body in record.rows.iter().flat_map(voting_any).flat_map(bodies_of) {
-            if !bodies.contains(&body) {
-                bodies.push(body);
-            }
+    let zero_mm = on.each_ref().map(|z| z.as_ref().map(|(level, _)| level.mm));
+    let round_mm = on.each_ref().map(|z| z.as_ref().and_then(|(_, on)| on.round_mm));
+    let mut bodies: Vec<String> = Vec::new();
+    for body in on.into_iter().flatten().flat_map(|(_, on)| on.bodies) {
+        if !bodies.contains(&body) {
+            bodies.push(body);
         }
     }
     let move_mm = zero_mm.map(|z| z.map_or(0.0, |z| -z));
-    let listed = PrintZeroListed { zero_mm, at_origin: move_mm.iter().all(|m| m.abs() <= SAME_MM), move_mm };
+    let listed = PrintZeroListed { zero_mm, round_mm, at_origin: move_mm.iter().all(|m| m.abs() <= SAME_MM), move_mm };
     Some(Found { listed, bodies })
 }
 
+/// What a row's level is on: its bodies, and the diameter it is the center of, none at a flat face.
+#[derive(Default)]
+struct On {
+    bodies: Vec<String>,
+    round_mm: Option<f64>,
+}
+
+impl On {
+    /// At a hole's center, only the bodies most of the row's sizes are on: another part or a fixture
+    /// may have a hole on the same line too.
+    fn of<'a>(rims: &super::print_faces::Rims, level: &Level, spots: &[Vec<Spot<'a>>]) -> Self {
+        let here = |row: &[Spot<'a>]| -> Vec<Spot<'a>> { row.iter().filter(|s| level.same(&s.level)).copied().collect() };
+        if level.flat {
+            let bodies = spots.iter().flat_map(|row| here(row)).flat_map(|s| bodies_of(s.cand)).collect();
+            return Self { bodies, round_mm: None };
+        }
+        let mut votes: Vec<(String, u32)> = Vec::new();
+        for row in spots {
+            let mut both: Vec<String> = Vec::new();
+            for spot in here(row) {
+                let far: Vec<String> = match spot.far {
+                    Some(far) => rims.rounds_at(far).map(|(body, _)| body.to_owned()).collect(),
+                    None => bodies_of(spot.cand).collect(),
+                };
+                for (body, _) in spot.center.into_iter().flat_map(|at| rims.rounds_at(at)) {
+                    if far.iter().any(|b| b == body) && !both.iter().any(|b| b == body) {
+                        both.push(body.to_owned());
+                    }
+                }
+            }
+            for body in both {
+                match votes.iter_mut().find(|(b, _)| *b == body) {
+                    Some((_, n)) => *n += 1,
+                    None => votes.push((body, 1)),
+                }
+            }
+        }
+        let most = votes.iter().map(|(_, n)| *n).max().unwrap_or(0);
+        let bodies: Vec<String> = votes.into_iter().filter(|(_, n)| *n == most).map(|(b, _)| b).collect();
+        let centers = spots.iter().flat_map(|row| here(row)).filter_map(|s| s.center);
+        let rounds = centers.flat_map(|at| rims.rounds_at(at)).filter(|(body, _)| bodies.iter().any(|b| b == body));
+        let round_mm = rounds.map(|(_, radius)| 2.0 * radius).max_by(f64::total_cmp);
+        Self { bodies, round_mm }
+    }
+
+    fn join(&mut self, other: Self) {
+        self.bodies.extend(other.bodies);
+        self.round_mm = self.round_mm.zip(other.round_mm).map(|(a, b)| a.max(b));
+    }
+}
+
 /// The one level enough of a row's dimensions are measured from ([`MIN_ROWS`]), all on the side the
-/// row counts to (`toward` 0 when that could be either), and the bodies they are on. None when two
-/// are as good as each other.
-fn level_of(st: &ModelState, record: &PrintRecord, line: &PrintOrdinates) -> Option<(Level, Vec<String>)> {
+/// row counts to (`toward` 0 when that could be either), and each one's places. None when two are as
+/// good as each other.
+fn level_of<'a>(st: &ModelState, record: &'a PrintRecord, line: &PrintOrdinates) -> Option<(Level, Vec<Vec<Spot<'a>>>)> {
     let row = |n: &u32| record.rows.iter().find(|r| r.number == *n);
     let counted = line.after.iter().filter_map(row).map(|r| (r, 1.0)).chain(line.before.iter().filter_map(row).map(|r| (r, -1.0)));
-    // Each row's places, with the size each is one of.
-    let places: Vec<Vec<(Level, &PrintCandidate)>> = counted
+    let spots: Vec<Vec<Spot>> = counted
         .map(|(r, side)| {
-            let from = |c| measured_from(st, c).into_iter().map(move |l| (Level { toward: l.toward * side, ..l }, c));
+            let from = |c| measured_from(st, c).into_iter().map(move |s| Spot { level: Level { toward: s.level.toward * side, ..s.level }, ..s });
             voting(r).flat_map(from).collect()
         })
         .collect();
     let mut levels: Vec<Level> = Vec::new();
-    for row in &places {
+    for row in &spots {
         let mut seen: Vec<Level> = Vec::new();
-        for (from, _) in row {
+        for from in row.iter().map(|s| &s.level) {
             if seen.iter().any(|l| l.same(from)) {
                 continue;
             }
@@ -152,12 +197,11 @@ fn level_of(st: &ModelState, record: &PrintRecord, line: &PrintOrdinates) -> Opt
     if best.iter().any(|l| l.axis != level.axis || (l.mm - level.mm).abs() > SAME_MM) {
         return None;
     }
-    let on = places.iter().flatten().filter(|(l, _)| l.same(&level)).flat_map(|(_, c)| bodies_of(c)).collect();
     // Counted either way as well, holes alike on both sides of it: the way isn't told.
     if best.len() > 1 {
         level.toward = 0.0;
     }
-    Some((level, on))
+    Some((level, spots))
 }
 
 /// A flat face square to a model axis, or a hole's center, the way along the axis the print counts
@@ -172,9 +216,21 @@ struct Level {
     rows: u32,
 }
 
+/// A level one of a row's sizes could be counted from.
+#[derive(Clone, Copy)]
+struct Spot<'a> {
+    level: Level,
+    /// The hole's center it is at, none at a flat face, and the one the size goes to.
+    center: Option<[f64; 3]>,
+    far: Option<[f64; 3]>,
+    cand: &'a PrintCandidate,
+}
+
 impl Level {
+    /// Whether `other` counts for this one: its place, and its way where that is told.
     fn same(&self, other: &Level) -> bool {
-        self.axis == other.axis && self.toward == other.toward && (self.mm - other.mm).abs() <= SAME_MM
+        let way = self.toward == other.toward || self.toward == 0.0;
+        self.axis == other.axis && way && (self.mm - other.mm).abs() <= SAME_MM
     }
 }
 
@@ -183,15 +239,11 @@ impl Level {
 /// that is also something else still counts; only its best match may be outside the limits. None for
 /// a row left off or matched to nothing.
 fn voting(row: &PrintRow) -> impl Iterator<Item = &PrintCandidate> {
-    voting_any(row).filter(|c| matches!(c.what.as_str(), "hole_to_face" | "distance" | "hole_spacing" | "hole_from_axis"))
-}
-
-/// Every size of the part a row could be.
-fn voting_any(row: &PrintRow) -> impl Iterator<Item = &PrintCandidate> {
     let size = row.size.as_ref().filter(|s| !row.left_off && matches!(s.status.as_str(), "matched" | "several" | "outside"));
     size.into_iter().flat_map(|size| {
         let fits = move |(k, c): &(usize, &PrintCandidate)| *k == 0 || super::print_accept::limits_hold(c, size) != Some(false);
-        size.candidates.iter().enumerate().filter(fits).map(|(_, c)| c)
+        let counted = |c: &&PrintCandidate| matches!(c.what.as_str(), "hole_to_face" | "distance" | "hole_spacing" | "hole_from_axis");
+        size.candidates.iter().enumerate().filter(fits).map(|(_, c)| c).filter(counted)
     })
 }
 
@@ -201,19 +253,21 @@ fn bodies_of(cand: &PrintCandidate) -> impl Iterator<Item = String> {
 
 /// Each place `cand` could be counted from along a model axis: a flat face square to it, or a hole's
 /// center, that another face or hole of it sits its size from.
-fn measured_from(st: &ModelState, cand: &PrintCandidate) -> Vec<Level> {
+fn measured_from<'a>(st: &ModelState, cand: &'a PrintCandidate) -> Vec<Spot<'a>> {
     let mut out = Vec::new();
     // Either of two places its size apart along an axis can be the one counted from.
-    let mut pair = |axis: usize, (a, a_flat): (f64, bool), (b, b_flat): (f64, bool)| {
-        if ((b - a).abs() - cand.size).abs() <= SAME_MM {
-            out.push(Level { axis, mm: a, flat: a_flat, toward: (b - a).signum(), rows: 1 });
-            out.push(Level { axis, mm: b, flat: b_flat, toward: (a - b).signum(), rows: 1 });
+    let mut pair = |axis: usize, a: (f64, Option<[f64; 3]>), b: (f64, Option<[f64; 3]>)| {
+        if ((b.0 - a.0).abs() - cand.size).abs() <= SAME_MM {
+            for (from, to) in [(a, b), (b, a)] {
+                let level = Level { axis, mm: from.0, flat: from.1.is_none(), toward: (to.0 - from.0).signum(), rows: 1 };
+                out.push(Spot { level, center: from.1, far: to.1, cand });
+            }
         }
     };
     if cand.what == "hole_spacing" {
         for (i, a) in cand.at.iter().enumerate() {
             for b in &cand.at[i + 1..] {
-                (0..3).for_each(|k| pair(k, (a[k], false), (b[k], false)));
+                (0..3).for_each(|k| pair(k, (a[k], Some(*a)), (b[k], Some(*b))));
             }
         }
         return out;
@@ -231,16 +285,16 @@ fn measured_from(st: &ModelState, cand: &PrintCandidate) -> Vec<Level> {
                 let Some((origin, axis)) = super::print_faces::axis_of(st, &f.body, f.index) else { continue };
                 let (o, along) = (<[f64; 3]>::from(origin), <[f64; 3]>::from(axis));
                 for k in (0..3).filter(|k| along[*k].abs() <= 1e-6) {
-                    cand.at.iter().for_each(|at| pair(k, (o[k], false), (at[k], false)));
+                    cand.at.iter().for_each(|at| pair(k, (o[k], Some(o)), (at[k], Some(*at))));
                 }
             }
             _ => {}
         }
     }
     for (i, (axis, mm)) in flats.iter().enumerate() {
-        cand.at.iter().for_each(|at| pair(*axis, (*mm, true), (at[*axis], false)));
+        cand.at.iter().for_each(|at| pair(*axis, (*mm, None), (at[*axis], Some(*at))));
         if cand.what == "distance" {
-            flats[i + 1..].iter().filter(|(other, _)| other == axis).for_each(|(_, l)| pair(*axis, (*mm, true), (*l, true)));
+            flats[i + 1..].iter().filter(|(other, _)| other == axis).for_each(|(_, l)| pair(*axis, (*mm, None), (*l, None)));
         }
     }
     out
@@ -283,7 +337,7 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad(CMD, format!("no print on annotation plane {}", request.plane)))?;
     let record = s.doc.manufacture.prints[index].clone();
     let Found { listed: zero, mut bodies } = found(s, &record).ok_or_else(|| {
-        bad(CMD, "no zero found on the print: it needs a printed 0 with two or more dimensions counted from it that fit one place on the part")
+        bad(CMD, "no zero found on the print: it needs a printed 0 with two or more dimensions counted from it (three from a hole) that fit one place on the part")
     })?;
     if zero.at_origin {
         return Err(bad(CMD, "the part is already at the print's zero"));
@@ -368,6 +422,15 @@ fn zero_move(s: &mut Session, p: &Value) -> Result<Value> {
             setup.carry_with_part(t);
         }
     }
-    serde_json::to_value(PrintZeroMoved { moved_mm: t, moved_in: t.map(|v| v / 25.4), bodies, left_in_place: left, setups, setups_left, shared })
-        .map_err(|e| EngineError::Other(e.to_string()))
+    serde_json::to_value(PrintZeroMoved {
+        moved_mm: t,
+        round_mm: zero.round_mm,
+        moved_in: t.map(|v| v / 25.4),
+        bodies,
+        left_in_place: left,
+        setups,
+        setups_left,
+        shared,
+    })
+    .map_err(|e| EngineError::Other(e.to_string()))
 }

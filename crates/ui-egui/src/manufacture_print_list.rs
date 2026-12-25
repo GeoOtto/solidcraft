@@ -533,6 +533,15 @@ fn read_units(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, ask: &mu
     }
 }
 
+/// A place or a move along an axis, and what the print's zero is on there: the center of the
+/// diameter `round`, or a flat face.
+pub(super) fn zero_on(at: &str, round: &Value, len: &dyn Fn(f64) -> String) -> String {
+    match round.as_f64() {
+        Some(dia) => tr!("ui.print_rows.zero_on_round", at = at, dia = &len(dia)).to_string(),
+        None => tr!("ui.print_rows.zero_on_face", at = at).to_string(),
+    }
+}
+
 /// Where the print's dimensions are measured from, when that is not the model's origin, and the
 /// press that moves the part there. With no zero on the print, or the part already there, the
 /// press is gray and its hover says why.
@@ -545,7 +554,10 @@ fn zero(ui: &mut egui::Ui, print: &Value, plane: u64, busy: bool, len: &dyn Fn(f
     };
     if why_not.is_none() {
         let axes = || ["X", "Y", "Z"].iter().zip(zero["zero_mm"].as_array().into_iter().flatten());
-        let at: Vec<String> = axes().filter_map(|(axis, mm)| mm.as_f64().map(|mm| format!("{axis} {}", len(mm)))).collect();
+        let at: Vec<String> = axes()
+            .enumerate()
+            .filter_map(|(k, (axis, mm))| mm.as_f64().map(|mm| zero_on(&format!("{axis} {}", len(mm)), &zero["round_mm"][k], len)))
+            .collect();
         let stays: Vec<&str> = axes().filter(|(_, mm)| mm.is_null()).map(|(axis, _)| *axis).collect();
         let mut text = tr!("ui.print_rows.zero", at = &at.join(", ")).to_string();
         if !stays.is_empty() {

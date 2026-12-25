@@ -228,17 +228,19 @@ pub struct PrintListed {
     pub rows: Vec<PrintRowListed>,
     /// How many rows "Accept all" would take now.
     pub confirmed: usize,
-    /// The print's zero, when it prints a 0 and two or more of the dimensions counted from it agree
+    /// The print's zero, when it prints a 0 and two or more of the dimensions counted from it (three from a hole) agree
     /// on one place on the part (on any axis).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zero: Option<PrintZeroListed>,
 }
 
-/// Where a print's zero is on the model: on each model axis the face level its ordinates are
+/// Where a print's zero is on the model: on each model axis the face or the hole's center its ordinates are
 /// measured from (null where none is found), and how far the part moves to put it on the origin.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PrintZeroListed {
     pub zero_mm: [Option<f64>; 3],
+    /// The diameter each zero is the center of; null at a flat face.
+    pub round_mm: [Option<f64>; 3],
     pub move_mm: [f64; 3],
     /// The model's origin is already the print's zero.
     pub at_origin: bool,
@@ -260,6 +262,8 @@ pub struct PrintZeroMoved {
     pub moved_mm: [f64; 3],
     /// The same, inches.
     pub moved_in: [f64; 3],
+    /// The diameter the print's zero was the center of, on each axis; null at a flat face.
+    pub round_mm: [Option<f64>; 3],
     /// The bodies moved.
     pub bodies: Vec<String>,
     /// The model's other bodies, left where they were.
