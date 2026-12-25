@@ -189,7 +189,7 @@ fn hostile_framing_never_panics() {
     assert!(setup_view(&a, &[[1.0, 2.0, 3.0]], ViewKind::Top, ASPECT).is_some());
     let bad = Stock::Box { min: [0.0, f64::NAN, 0.0], max: [1.0; 3], tenon: None };
     assert!(stock_points(&a, &bad).is_none());
-    assert!(stock_points(&a, &Stock::Body { body: "b".into() }).is_none());
+    assert!(stock_points(&a, &Stock::Body { body: "b".into(), also: Vec::new() }).is_none());
     let t = triad(&a, &[]);
     assert_eq!(t[0].1, [10.0, 0.0, 0.0]);
 }

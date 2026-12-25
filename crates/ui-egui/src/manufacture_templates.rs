@@ -67,8 +67,9 @@ fn read_list(app: &mut SolveApp, folder: &str) -> Result<Vec<(String, String, Op
         .collect())
 }
 
-/// Fill a new setup's form from template `id`: its stock, fixtures, axes, work offset and machine.
-/// The part bodies and the origin stay the form's own.
+/// Fill a new setup's form from template `id`: its stock, fixtures, axes, work offset, machine and
+/// a zero on its fixtures' named places. The part bodies stay the form's own, and so does the
+/// origin when the template has no zero.
 pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<String>, String> {
     let folder = app.preferences.cam_fixture_library.clone();
     let answer = app.session.execute("cam.setup.template_params", &json!({ "folder": folder, "template": id })).map_err(|e| e.to_string())?;
@@ -91,6 +92,10 @@ pub fn fill(app: &mut SolveApp, f: &mut SetupForm, id: &str) -> Result<Vec<Strin
     let uses: Vec<solidcraft_engine::doc::manufacture::model::FixtureUse> =
         serde_json::from_value(preview["workholding"].clone()).unwrap_or_default();
     f.workholding = crate::manufacture_workholding::template_fields(doc, &uses);
+    // A zero on the template's fixtures (a vise's fixed jaw face, bed and center) comes with it.
+    if let Some(picks) = preview["zero_from"].as_array().filter(|p| !p.is_empty()) {
+        f.place.origin = crate::manufacture_setup::Origin::Picks(picks.clone());
+    }
     // A template with no machine keeps the one the form shows.
     if let Some(m) = preview["machine"].as_str() {
         f.machine = Some(m.to_string());

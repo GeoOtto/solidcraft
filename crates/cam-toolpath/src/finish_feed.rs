@@ -387,3 +387,68 @@ fn offset_column(tops: &dyn StockTops, tool: &FeedTool<'_>, p: [f64; 3], to: [f6
         (column_clear(tops, tool, q, to[2], clearance) && across_clear(tops, tool, p, q) && (tool.part_clear)([q[0], q[1], to[2]], to)).then_some(q)
     })
 }
+
+/// Every rapid straight down in `moves` (the first move counts as one, from far above) stops
+/// `clearance` above the stock within `radius` of it, and the rest of the way is fed at
+/// `plunge_feed`; one that ends above that is left as it is, and so is every other move. For a
+/// thread mill or a bore, which comes down in a hole that may not be open yet, or beside a boss.
+/// The stock is read `inside` (mm) in from the tool's edge: what a wall already cut may show past
+/// where it is, so a tool coming down beside one is not slowed. Where the stock can't be told, the
+/// whole way down is fed. Answers how many rapids it changed.
+pub fn feed_down(moves: &mut Vec<Move>, tops: &dyn StockTops, radius: f64, inside: f64, clearance: f64, plunge_feed: f64) -> usize {
+    let reach = (radius - inside).max(0.0);
+    let mut out = Vec::with_capacity(moves.len());
+    let mut changed = 0;
+    let mut at: Option<[f64; 3]> = None;
+    for m in std::mem::take(moves) {
+        let to = m.to;
+        let first = at.is_none();
+        let p = at.replace(to).unwrap_or([to[0], to[1], f64::INFINITY]);
+        let down = matches!(m.kind, MoveKind::Rapid) && flat_dist(p, to) <= 1e-9 && to[2] < p[2];
+        let floor = match tops.top_near(to[0], to[1], reach) {
+            _ if !down => f64::NEG_INFINITY,
+            Some(Some(top)) if to[2] < top => top + clearance,
+            Some(_) => f64::NEG_INFINITY,
+            // The first move is where the tool is brought to, over everything.
+            None if first => f64::NEG_INFINITY,
+            None => p[2],
+        };
+        if to[2] >= floor {
+            out.push(m);
+            continue;
+        }
+        changed += 1;
+        if floor < p[2] {
+            out.push(Move { to: [to[0], to[1], floor], ..m.clone() });
+        }
+        out.push(Move { kind: MoveKind::Linear, role: MoveRole::Plunge, feed: plunge_feed, ..m });
+    }
+    *moves = out;
+    changed
+}
+
+/// Where `moves` come straight down, rapid or fed, from above the stock within `radius` into it:
+/// the point at the stock's top and how deep under it they go (mm), once for each move that ends
+/// lower. A descent that starts under the stock's top is inside what is already cut. Read over
+/// the tool's whole disc (`radius` its own), the ring a pilot leaves counts, and so does an open
+/// hole's own wall where the stock shows it close beside the tool.
+pub fn comes_down_through(moves: &[Move], tops: &dyn StockTops, radius: f64) -> Vec<([f64; 3], f64)> {
+    let mut through = Vec::new();
+    let mut at: Option<[f64; 3]> = None;
+    // Where the descent it is on began.
+    let mut from = f64::INFINITY;
+    for m in moves {
+        let to = m.to;
+        let straight = matches!(m.kind, MoveKind::Rapid | MoveKind::Linear);
+        if !(straight && at.replace(to).is_none_or(|p| (to[0] - p[0]).det_hypot(to[1] - p[1]) <= 1e-9 && to[2] < p[2])) {
+            at = Some(to);
+            from = to[2];
+        } else if let Some(Some(top)) = tops.top_near(to[0], to[1], radius)
+            && to[2] < top
+            && from >= top
+        {
+            through.push(([to[0], to[1], top], top - to[2]));
+        }
+    }
+    through
+}

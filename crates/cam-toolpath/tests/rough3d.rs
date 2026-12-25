@@ -11,7 +11,8 @@ use solidcraft_cam_toolpath::adaptive::FrontStyle;
 use solidcraft_cam_toolpath::outline::{fit_outline, regions_of};
 use solidcraft_cam_toolpath::remaining::{Nothing, Remaining};
 use solidcraft_cam_toolpath::rough3d::{
-    LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, Rough3d, Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_among, rough_spread,
+    LevelDone, MAX_FLOOR_SKIN, MAX_WALL_SKIN, MAX_WALL_SKIN_WITH_SECTION, Rough3d, Rough3dError, WALL_SKIN_NOTE, levels, rough, rough_among,
+    rough_spread,
 };
 use solidcraft_cam_toolpath::{Cutter, Feeds, Loop2, Region2, Seg2, ToolpathError, Vec2};
 use solidcraft_kernel::backend::Solidcore;
@@ -85,7 +86,16 @@ fn square(h: f64) -> Region2 {
 }
 
 fn feeds() -> Feeds {
-    Feeds { spindle_rpm: 8000.0, cutting: 1000.0, plunge: 300.0, ramp: 500.0, coolant: Coolant::Flood }
+    Feeds {
+        spindle_rpm: 8000.0,
+        cutting: 1000.0,
+        plunge: 300.0,
+        ramp: 500.0,
+        coolant: Coolant::Flood,
+        feed_plane: None,
+        link: 3000.0,
+        link_gap: solidcraft_cam_toolpath::FREE_GAP,
+    }
 }
 
 fn settings() -> Rough3d {
@@ -480,7 +490,10 @@ fn the_stock_s_own_floor_skin_is_used_whole_up_to_the_most_allowed_and_not_at_al
         let asked = ring.asked.lock().unwrap();
         assert!(!asked.is_empty());
         for &(low, high) in asked.iter() {
-            assert!(zs.iter().any(|z| (low - (z + used).min(high)).abs() < 1e-12), "skin {skin}: band {low}..{high} not read from a level plus {used}");
+            assert!(
+                zs.iter().any(|z| (low - (z + used).min(high)).abs() < 1e-12),
+                "skin {skin}: band {low}..{high} not read from a level plus {used}"
+            );
         }
     }
 }
@@ -561,6 +574,66 @@ fn big_plate_timing() {
     let one = rough(&K, &part, &stack, cutter, &[region], &s, &feeds(), None, Stop::NEVER).unwrap();
     eprintln!("one after another: {:.1} s", t0.elapsed().as_secs_f64());
     assert_eq!(one, all);
+}
+
+fn facets_of(bodies: &[&solidcraft_kernel::Body], chord: f64) -> solidcraft_cam_surface::facets::Facets {
+    let mut tris = Vec::new();
+    for body in bodies {
+        let m = ok(body.mesh(&solidcraft_kernel::MeshTolerance::chord(chord)));
+        tris.extend(m.triangles.iter().map(|t| {
+            (
+                t.map(|i| {
+                    let p = m.positions[i as usize];
+                    [p.x, p.y, p.z]
+                }),
+                0usize,
+            )
+        }));
+    }
+    solidcraft_cam_surface::facets::Facets::new(tris, chord).unwrap()
+}
+
+fn cut_length(moves: &[solidcraft_cam_model::Move]) -> f64 {
+    moves.windows(2).filter(|w| w[1].kind != MoveKind::Rapid).map(|w| (0..3).map(|k| (w[1].to[k] - w[0].to[k]).det_powi(2)).sum::<f64>().sqrt()).sum()
+}
+
+/// Roughing on facets takes each level's outline from every cell at once (the quick way); on the
+/// exact part it is found place by place. The facets' path is proved clear of the exact part and
+/// cuts about as far.
+#[test]
+fn roughing_a_dome_and_a_boss_on_facets_clears_the_exact_part_and_cuts_about_as_far() {
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    let sphere = ok(solidcraft_kernel::sphere(Vec3::ZERO, SPHERE));
+    let boss = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, 16.0)));
+    let tool = flat_tool(10.0);
+    let stack = Stack::of(&tool, 0.0).unwrap();
+    let cutter = Cutter::of(&tool).unwrap();
+    for (name, exact, facets) in
+        [("dome", dome_on_plate(), facets_of(&[&sphere, &plate], 0.0125)), ("boss", boss_on_plate(16.0), facets_of(&[&boss, &plate], 0.0125))]
+    {
+        let s = settings();
+        let on_exact = rough(&K, &exact, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        let on_facets = rough(&K, &facets, &stack, cutter, &[square(30.0)], &s, &feeds(), None, Stop::NEVER).unwrap();
+        if let Err(e) = verify(&exact, &stack, None, &on_facets.moves, None, s.tolerance, Stop::NEVER) {
+            panic!("{name}: the path made on facets is not clear of the exact part: {e:?}");
+        }
+        let (a, b) = (cut_length(&on_exact.moves), cut_length(&on_facets.moves));
+        eprintln!("{name}: exact {a:.0} mm in {} moves, facets {b:.0} mm in {} moves", on_exact.moves.len(), on_facets.moves.len());
+        assert!((a - b).abs() <= 0.1 * a, "{name}: {b} mm on facets, {a} mm on the exact part");
+        let unreached =
+            |r: &solidcraft_cam_toolpath::rough3d::Roughed| r.findings.iter().filter(|f| matches!(f.kind, FindingKind::Unreached)).count();
+        assert_eq!(unreached(&on_facets), unreached(&on_exact), "{name}: as much left unreached");
+    }
+}
+
+/// A box boss from (-10, -10) to (10, 10), `height` tall, standing on a plate whose top is at 0.
+fn boss_on_plate(height: f64) -> Part3d {
+    let boss = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, height)));
+    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
+    match Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY) {
+        Ok(p) => p,
+        Err(e) => panic!("{e}"),
+    }
 }
 
 /// Vise jaws as boxes `[x0, y0, z0]..[x1, y1, z1]`, at the shop's default avoid distances.
@@ -844,16 +917,6 @@ fn every_move_of_a_3d_adaptive_beside_a_vise_jaw_keeps_off_it_links_and_entries_
     assert_eq!(kept.len(), got.moves.len());
 }
 
-/// A box boss from (-10, -10) to (10, 10), `height` tall, standing on a plate whose top is at 0.
-fn boss_on_plate(height: f64) -> Part3d {
-    let boss = ok(solidcraft_kernel::box_solid(Vec3::new(-10.0, -10.0, 0.0), Vec3::new(10.0, 10.0, height)));
-    let plate = ok(solidcraft_kernel::box_solid(Vec3::new(-40.0, -40.0, -5.0), Vec3::new(40.0, 40.0, 0.0)));
-    match Part3d::read(&[boss.record(), plate.record()], &Frame::IDENTITY) {
-        Ok(p) => p,
-        Err(e) => panic!("{e}"),
-    }
-}
-
 /// The boss's own body, a layer `thick` on its walls and a lump on the wall at x = 10 (out to
 /// x = 16, 8 wide), the same at every height up to `top`;
 /// the reader says a cut wall may show `skin` where nothing is left.
@@ -872,7 +935,10 @@ impl Remaining for Walled {
         }
         let h = 10.0 + self.thick;
         let at = [[-h, -h], [h, -h], [h, -4.0], [16.0, -4.0], [16.0, 4.0], [h, 4.0], [h, h], [-h, h]];
-        let segs = (0..at.len()).map(|i| (at[i], at[(i + 1) % at.len()])).map(|(p, q)| Seg2::Line { a: Vec2::new(p[0], p[1]), b: Vec2::new(q[0], q[1]) }).collect();
+        let segs = (0..at.len())
+            .map(|i| (at[i], at[(i + 1) % at.len()]))
+            .map(|(p, q)| Seg2::Line { a: Vec2::new(p[0], p[1]), b: Vec2::new(q[0], q[1]) })
+            .collect();
         Ok(vec![Region2 { outer: Loop2 { segs }, holes: vec![] }])
     }
     fn top(&self) -> Option<f64> {
@@ -904,7 +970,9 @@ fn rest_round_the_boss(left: &Walled) -> solidcraft_cam_toolpath::rough3d::Rough
 /// cut, with nothing said.
 #[test]
 fn a_wall_skin_is_not_cut_again_and_a_real_layer_on_a_wall_still_is() {
-    let notes = |g: &solidcraft_cam_toolpath::rough3d::Roughed| g.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == WALL_SKIN_NOTE)).count();
+    let notes = |g: &solidcraft_cam_toolpath::rough3d::Roughed| {
+        g.findings.iter().filter(|f| matches!(&f.kind, FindingKind::Note { text, .. } if text == WALL_SKIN_NOTE)).count()
+    };
     // The lump stands at x 10..16: a cut at x below -10 is at the far wall.
     let far = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, q)| p[0] < -10.0 && q[0] < -10.0).count();
     let near = |g: &solidcraft_cam_toolpath::rough3d::Roughed| level_cuts(&g.moves).iter().filter(|(p, _)| p[0] > 10.0).count();

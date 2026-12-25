@@ -11,7 +11,7 @@
 //! whose moves fail that proof, is left out and named as a finding; the rest is still made.
 
 use solidcraft_cam_model::{Finding, FindingKind, Move};
-use solidcraft_cam_surface::{Part3d, Stack, SurfaceError, verify::verify, waterline};
+use solidcraft_cam_surface::{Stack, SurfaceError, search::Surface, verify::verify, waterline};
 use solidcraft_kernel_api::BoolOp;
 use solidcraft_kernel_api::regions::Regions;
 
@@ -187,7 +187,7 @@ pub type Spread<'a> = &'a dyn Fn(usize, &(dyn Fn(usize) -> LevelDone + Sync)) ->
 #[allow(clippy::too_many_arguments)]
 pub fn rough<K: Regions + Sync>(
     kernel: &K,
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     cutter: Cutter,
     boundary: &[Region2],
@@ -212,7 +212,7 @@ pub fn rough<K: Regions + Sync>(
 #[allow(clippy::too_many_arguments)]
 pub fn rough_spread<K: Regions + Sync>(
     kernel: &K,
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     cutter: Cutter,
     boundary: &[Region2],
@@ -233,7 +233,7 @@ pub fn rough_spread<K: Regions + Sync>(
 #[allow(clippy::too_many_arguments)]
 pub fn rough_among<K: Regions + Sync>(
     kernel: &K,
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     cutter: Cutter,
     boundary: &[Region2],
@@ -483,7 +483,7 @@ fn area_of(regions: &[Region2]) -> f64 {
 /// What every level of one roughing shares.
 struct Job<'a, K: Regions + Sync> {
     kernel: &'a K,
-    part: &'a Part3d,
+    part: &'a dyn Surface,
     stack: &'a Stack,
     cutter: Cutter,
     boundary: &'a [Region2],
@@ -605,7 +605,7 @@ impl<K: Regions + Sync> Job<'_, K> {
             let key = [z, slack, at_lo[0], at_lo[1], at_hi[0], at_hi[1]].map(f64::to_bits);
             let level = match outlines.get(key) {
                 Some(level) => level,
-                None => outlines.keep(key, waterline::level(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?),
+                None => outlines.keep(key, waterline::level_quick(part, &grown, z - margin - slack, at_lo, at_hi, cell, s.tolerance, surface_stop)?),
             };
             if k == 0
                 && let Some(&p) = level.unsettled.first()

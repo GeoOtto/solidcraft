@@ -274,6 +274,27 @@ fn no_stock_and_extended_offsets_are_reported_and_read() {
 }
 
 #[test]
+fn a_fusion_chamfer_mill_comes_in_by_its_side_angle_and_a_disagreement_is_said() {
+    let read_with = |taper: Value, tip: Value| {
+        let mut j = job("inch", vec![op("o1", "em", "m.json")]);
+        j["tools"][0]["kind"] = json!("chamfer_mill");
+        j["tools"][0]["taper_angle"] = taper;
+        j["tools"][0]["tip_angle"] = tip;
+        let read = read(&bundle(&j, &[("m.json", contour())])).unwrap();
+        assert_eq!(read.operations.len(), 1, "{:?}", read.notes);
+        let said: Vec<String> = read.notes.iter().filter(|n| matches!(n, Note::ToolCheck { .. })).map(ToString::to_string).collect();
+        (read.tools[0].tip_angle.unwrap().to_degrees().round(), said)
+    };
+    let deg = |d: f64| json!(d.to_radians());
+    assert_eq!(read_with(deg(45.0), Value::Null), (90.0, vec![]));
+    assert_eq!(read_with(Value::Null, deg(90.0)), (90.0, vec![]));
+    assert_eq!(read_with(deg(45.0), deg(90.0)), (90.0, vec![]));
+    let (point, said) = read_with(deg(45.0), deg(60.0));
+    assert_eq!(point, 60.0);
+    assert!(said.len() == 1 && said[0].contains("60 degrees") && said[0].contains("45 degrees"), "{said:?}");
+}
+
+#[test]
 fn a_bad_tool_is_left_out_with_its_operations() {
     let mut j = job("inch", vec![op("o1", "em", "m.json")]);
     j["tools"][0]["diameter"] = json!(-1.0);
@@ -360,6 +381,22 @@ fn a_drill_rebuild_keeps_its_cycle_in_mm_and_left_out_fields_stay_unset() {
 }
 
 #[test]
+fn a_chamfer_rebuild_reads_its_width_and_tip_offset_in_mm() {
+    use solidcraft_cam_import::RebuildKind;
+    let mut o = op("o1", "em", "moves/o1.json");
+    o["rebuild"] = json!({ "kind": "chamfer2d", "source_type": "2D Chamfer", "chamfer_width": 0.008, "tip_offset": 0.03,
+                           "picks": { "edges": [{ "kind": "line", "from": [0, 0, 0.75], "to": [1, 0, 0.75] }] } });
+    let r = only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild.unwrap();
+    assert_eq!(r.kind, RebuildKind::Chamfer2d);
+    assert!((r.chamfer_width.unwrap() - 0.2032).abs() < 1e-9 && (r.tip_offset.unwrap() - 0.762).abs() < 1e-9);
+    // Left out, the tip offset stays unset for Millmold's default.
+    let mut o = op("o1", "em", "moves/o1.json");
+    o["rebuild"] = json!({ "kind": "chamfer2d", "chamfer_width": 0.01 });
+    let r = only_op(&job("inch", vec![o]), &[("moves/o1.json", contour())]).unwrap().rebuild.unwrap();
+    assert_eq!(r.tip_offset, None);
+}
+
+#[test]
 fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
     let bad: Vec<(&str, Value)> = vec![
         ("an unknown kind", json!({ "kind": "swarf" })),
@@ -378,6 +415,9 @@ fn a_bad_rebuild_block_leaves_the_operation_locked_and_says_why() {
         ("a point out of reach", json!({ "kind": "pocket2d", "picks": { "faces": [{ "samples": [[1e9, 0, 0]] }] } })),
         ("an empty gap line", json!({ "kind": "face", "gaps": [" "] })),
         ("a negative peck", json!({ "kind": "drill", "cycle": { "cycle": "peck", "peck": -1 } })),
+        ("a chamfer with no width", json!({ "kind": "chamfer2d", "tip_offset": 0.03 })),
+        ("a chamfer width of 0", json!({ "kind": "chamfer2d", "chamfer_width": 0.0 })),
+        ("a negative tip offset", json!({ "kind": "chamfer2d", "chamfer_width": 0.01, "tip_offset": -0.01 })),
     ];
     for (what, block) in bad {
         let mut o = op("o1", "em", "moves/o1.json");
@@ -444,7 +484,7 @@ fn setup_additions_read_in_mm_and_name_only_the_jobs_bodies() {
     }
     assert!(job.notes.iter().any(|n| matches!(n, Note::StockRule { setup, rule } if setup == "OPs1" && rule.contains("0.1 in"))));
     assert!(matches!(&s[1].stock, Some(solidcraft_cam_model::Stock::FromSetup { setup, .. }) if setup == "s1"));
-    assert!(matches!(&s[2].stock, Some(solidcraft_cam_model::Stock::Body { body }) if body == "Stock"));
+    assert!(matches!(&s[2].stock, Some(solidcraft_cam_model::Stock::Body { body, .. }) if body == "Stock"));
     match &s[3].stock {
         Some(solidcraft_cam_model::Stock::Cylinder { radius, z_min, .. }) => assert!((radius - 25.4).abs() < 1e-9 && (z_min + 50.8).abs() < 1e-9),
         other => panic!("{other:?}"),

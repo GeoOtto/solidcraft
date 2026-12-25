@@ -121,9 +121,14 @@ pub struct Feature {
     /// The balloon number.
     pub number: u32,
     pub kind: FeatureKind,
-    /// How many places it applies to (4 for "4X").
-    #[serde(default = "one")]
+    /// How many places it applies to (4 for "4X"). 0 when the print says TYP with no number and
+    /// nobody has said how many: left out of the file then, never written as 1.
+    #[serde(default = "one", skip_serializing_if = "is_zero")]
     pub count: u32,
+    /// Each place of a callout that covers several, when the model has exactly `count` of them.
+    /// Added within version 1: ProShop keeps one reading a dim, so each is a row of its own there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places_list: Vec<FeaturePlace>,
     /// The callout as printed, verbatim.
     pub nominal_text: String,
     /// The tolerance as printed, verbatim, when it has its own.
@@ -182,9 +187,31 @@ pub struct Feature {
     /// The setup (a ProShop op) that checks it, when one is assigned.
     #[serde(default)]
     pub operation: Option<FeatureOp>,
+    /// Checked at final inspection, not on a machining op (`operation` is null then). Added
+    /// within version 1: a reader that does not know it sees a row with no op.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_inspection: bool,
     /// The callout cropped from the print: a plain file name beside this file.
     #[serde(default)]
     pub picture: Option<String>,
+}
+
+/// One place of a [`Feature`] that covers several.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FeaturePlace {
+    /// Its sub-number, from 1.
+    pub sub: u32,
+    /// The balloon number and the sub-number: `24.1`.
+    pub label: String,
+    /// A point on it in the model's coordinates, in the print's units.
+    pub at: [f64; 3],
+    /// What the model measures there, in the print's units.
+    #[serde(default)]
+    pub model_value: Option<f64>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn one() -> u32 {
@@ -251,8 +278,9 @@ impl FeatureList {
 }
 
 /// The list made safe to write: every non-finite number left out, every picture name that is not
-/// plain left out, and a row read from a scan that no person accepted kept as `needs_review`
-/// however it was marked, each with a warning. A repeated balloon number is warned about, never
+/// plain left out, final inspection left out on a row that names a machining op, and a row read
+/// from a scan that no person accepted kept as `needs_review` however it was marked, each with a
+/// warning. A repeated balloon number is warned about, never
 /// dropped.
 pub fn checked(mut list: FeatureList) -> FeatureList {
     list.format = FEATURE_LIST_FORMAT.to_string();
@@ -279,6 +307,10 @@ pub fn checked(mut list: FeatureList) -> FeatureList {
                 *v = None;
                 warnings.push(format!("{n}: the {name} is not a number, so it was left out"));
             }
+        }
+        if f.places_list.iter().any(|p| p.at.iter().chain(&p.model_value).any(|x| !x.is_finite())) {
+            f.places_list.clear();
+            warnings.push(format!("{n}: a place or its value is not a number, so its places were left out"));
         }
         if f.kind != FeatureKind::Chamfer && (f.angle.is_some() || f.angle_upper.is_some() || f.angle_lower.is_some()) {
             warnings.push(format!("{n}: an angle on a row that is not a chamfer, so it was left out"));
@@ -337,6 +369,10 @@ pub fn checked(mut list: FeatureList) -> FeatureList {
         {
             warnings.push(format!("{n}: picture {pic:?} is not a plain file name, so it was left out"));
             f.picture = None;
+        }
+        if f.final_inspection && f.operation.is_some() {
+            warnings.push(format!("{n}: both a machining op and final inspection were given, so final inspection was left out"));
+            f.final_inspection = false;
         }
         if f.source == FeatureSource::Scan && !f.accepted_by_person {
             if f.status == FeatureStatus::Confirmed {

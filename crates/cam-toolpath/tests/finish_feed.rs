@@ -3,7 +3,7 @@
 
 use cad_geom::det::DetMath;
 use solidcraft_cam_model::{Move, MoveKind, MoveRole};
-use solidcraft_cam_toolpath::finish_feed::{Fed, FeedTool, RawTop, StockTops, Unknown, feed_into_stock};
+use solidcraft_cam_toolpath::finish_feed::{Fed, FeedTool, RawTop, StockTops, Unknown, feed_down, feed_into_stock};
 
 struct Given<F: Fn(f64, f64, f64) -> Option<Option<f64>>>(F);
 
@@ -208,4 +208,41 @@ fn a_plunge_fed_into_unroughed_stock_is_said() {
     let mut moves = vec![rapid([1.2, 0.0, 30.0]), rapid([1.2, 0.0, 0.0])];
     let fed = feed(&mut moves, &Given(leftover), &one, 0.3);
     assert_eq!(fed.through, None, "{moves:?}");
+}
+
+/// A thread mill's or a bore's rapid down stops over the stock where the tool comes down and is
+/// fed from there; down a hole already open, beside a wall inside the read's own margin, and every
+/// other move, stay as they are. With nothing read the way down is fed, but for the first move.
+#[test]
+fn a_rapid_down_a_hole_is_fed_from_over_the_stock_still_in_it() {
+    let down = || {
+        vec![
+            rapid([4.5, 1.0, 20.0]),
+            rapid([4.5, 1.0, 1.0]),
+            line([5.0, 1.0, 1.0]),
+            rapid([5.0, 1.0, 20.0]),
+            rapid([0.0, 1.0, 20.0]),
+            rapid([0.0, 1.0, 0.5]),
+        ]
+    };
+    let mut moves = down();
+    assert_eq!(feed_down(&mut moves, &Given(pin), 1.0, 0.3, CLEAR, 300.0), 1);
+    let was = down();
+    assert_eq!(moves[0], was[0]);
+    assert!(moves[1].kind == MoveKind::Rapid && near(moves[1].to, [4.5, 1.0, 5.0 + CLEAR]), "{moves:?}");
+    assert_eq!((moves[2].kind.clone(), moves[2].feed, moves[2].role), (MoveKind::Linear, 300.0, MoveRole::Plunge));
+    assert!(near(moves[2].to, [4.5, 1.0, 1.0]));
+    assert_eq!(moves[3..], was[2..], "the way up, across, and down in the open");
+    // The pin's edge .9 off: inside a tool of radius 1, but not .3 in from its edge.
+    let beside = || vec![rapid([3.55, 1.0, 20.0]), rapid([3.55, 1.0, 1.0])];
+    let mut moves = beside();
+    assert_eq!(feed_down(&mut moves, &Given(pin), 1.0, 0.3, CLEAR, 300.0), 0);
+    assert_eq!(moves, beside());
+    // Coming straight to the depth, it is stopped over the stock too.
+    let mut moves = vec![rapid([4.5, 1.0, 1.0])];
+    assert_eq!(feed_down(&mut moves, &Given(pin), 1.0, 0.3, CLEAR, 300.0), 1);
+    assert!(near(moves[0].to, [4.5, 1.0, 5.0 + CLEAR]) && moves[1].kind == MoveKind::Linear, "{moves:?}");
+    let mut moves = down();
+    assert_eq!(feed_down(&mut moves, &Unknown, 1.0, 0.0, CLEAR, 300.0), 2);
+    assert_eq!((moves[0].kind.clone(), moves[1].kind.clone(), moves[1].to[2]), (MoveKind::Rapid, MoveKind::Linear, 1.0), "{moves:?}");
 }

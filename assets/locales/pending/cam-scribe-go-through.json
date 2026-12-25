@@ -2,5 +2,33 @@
   "en": {
     "ui.cam.finding.scribe_line_left_out": "Scribe line {line} not marked: {why}",
     "ui.cam.finding.scribe_nothing": "Nothing scribed: {why}"
+  },
+  "ar": {
+    "ui.cam.finding.scribe_line_left_out": "لم يُعلَّم خط الحفر {line}: {why}",
+    "ui.cam.finding.scribe_nothing": "لم يُحفر شيء: {why}"
+  },
+  "de": {
+    "ui.cam.finding.scribe_line_left_out": "Anrisslinie {line} nicht markiert: {why}",
+    "ui.cam.finding.scribe_nothing": "Nichts angerissen: {why}"
+  },
+  "he": {
+    "ui.cam.finding.scribe_line_left_out": "קו החריטה {line} לא סומן: {why}",
+    "ui.cam.finding.scribe_nothing": "שום דבר לא נחרט: {why}"
+  },
+  "ja": {
+    "ui.cam.finding.scribe_line_left_out": "罫書き線 {line} は付けられていません: {why}",
+    "ui.cam.finding.scribe_nothing": "何も罫書きされていません: {why}"
+  },
+  "ko": {
+    "ui.cam.finding.scribe_line_left_out": "스크라이브 선 {line}을(를) 표시하지 않았습니다: {why}",
+    "ui.cam.finding.scribe_nothing": "아무것도 스크라이브하지 않았습니다: {why}"
+  },
+  "vi": {
+    "ui.cam.finding.scribe_line_left_out": "Đường vạch dấu {line} chưa được vạch: {why}",
+    "ui.cam.finding.scribe_nothing": "Không vạch dấu gì: {why}"
+  },
+  "zh": {
+    "ui.cam.finding.scribe_line_left_out": "划线 {line} 未划出：{why}",
+    "ui.cam.finding.scribe_nothing": "未划任何线：{why}"
   }
 }

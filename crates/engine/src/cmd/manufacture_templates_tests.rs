@@ -31,6 +31,7 @@ fn path(dir: &tempfile::TempDir) -> String {
 /// A vise: jaw floor 50 mm up, jaws 40 mm high, opening along +Y up to 200 mm.
 fn vise() -> FixtureDef {
     FixtureDef {
+        proshop: None,
         id: "vise".into(),
         name: "6 in vise".into(),
         kind: FixtureKind::Vise,
@@ -41,7 +42,7 @@ fn vise() -> FixtureDef {
             FixturePart { name: "fixed".into(), bodies: vec!["Fixed".into()], role: PartRole::FixedJaw },
             FixturePart { name: "moving".into(), bodies: vec!["Moving".into()], role: PartRole::MovingJaw },
         ],
-        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0 }),
+        slide: Some(Slide { axis: [0.0, 1.0, 0.0], model_opening: 50.0, open_max: 200.0, centering: false }),
         jaw_sets: vec![],
         seat: Some(Seat {
             frame: Frame { origin: [0.0, 0.0, 50.0], x_axis: [1.0, 0.0, 0.0], z_axis: [0.0, 0.0, 1.0] },
@@ -233,4 +234,175 @@ fn hostile_template_calls_never_reach_a_path() {
     // Saving never writes outside the templates folder.
     run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "../../escape"}));
     assert!(dir.path().join("templates/escape.json").is_file());
+}
+
+#[test]
+fn a_fixture_named_twice_in_a_template_is_made_once_and_stays_a_finding() {
+    use solidcraft_doc::manufacture::model::SetupFinding;
+    let dir = library();
+    std::fs::create_dir_all(dir.path().join("templates")).unwrap();
+    let template = json!({
+        "id": "vf-2ss-a", "name": "VF-2SS A",
+        "workholding": [{"fixture": "vise", "config": {}}, {"fixture": "vise", "config": {}}],
+    });
+    std::fs::write(dir.path().join("templates/vf-2ss-a.json"), template.to_string()).unwrap();
+    let mut s = with_part(40.0);
+    let made = run(&mut s, "cam.setup.from_template", json!({"folder": path(&dir), "template": "vf-2ss-a"}));
+    assert!(made["findings"].to_string().contains("twice"), "{made}");
+    assert_eq!(only_setup(&s).workholding.len(), 1);
+    assert_eq!(only_setup(&s).findings, vec![SetupFinding::FixtureTwiceInTemplate { fixture: "vise".into() }]);
+}
+
+/// Three vises on a VF-2SS table, one per work offset (George, 2026-12-07): the setup runs in the
+/// offset of the vise holding the stock, follows it when another vise takes the stock, keeps a
+/// typed offset otherwise (said, not red), and a template keeps each vise's offset.
+#[test]
+fn three_vises_carry_g54_g55_g56_and_the_setup_runs_in_the_holding_ones() {
+    use solidcraft_doc::manufacture::model::{SetupFinding, WorkOffset};
+    let dir = library();
+    let mut s = with_part(40.0);
+    let g = |number: u8| json!({"kind": "standard", "number": number});
+    let vise_at = |id: &str, number: u8, x: Option<f64>| {
+        let mut u = vise_use(&dir);
+        u["id"] = json!(id);
+        u["offset"] = g(number);
+        if let Some(x) = x {
+            u["at"] = json!({"origin": [x, 0, -100], "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]});
+        }
+        u
+    };
+    let three = |holder: usize| {
+        (0..3usize)
+            .map(|k| {
+                let id = if k == 0 { "vise".to_string() } else { format!("vise-{}", k + 1) };
+                let number = 54 + u8::try_from(k).unwrap();
+                vise_at(&id, number, (k != holder).then_some(250.0 * f64::from(u8::try_from(k).unwrap())))
+            })
+            .collect::<Vec<_>>()
+    };
+    // Made in the middle vise, with G54 typed: it runs in G55, and the reply says so.
+    let reply = run(
+        &mut s,
+        "cam.setup.create",
+        json!({"stock_around": {"side": 2, "top": 1, "bottom": 3}, "workholding": three(1), "wcs": {"offset": g(54)}}),
+    );
+    assert_eq!(reply["offset_changed"], "work offset changed from G54 to G55: vise-2 holds the stock");
+    let made = reply["setup"].as_str().unwrap().to_string();
+    let n = |number| WorkOffset::Standard { number };
+    assert_eq!(only_setup(&s).wcs.offset, n(55));
+    assert!(only_setup(&s).offset_findings().is_empty());
+    // The stock moved into the first vise: G54, said.
+    let reply = run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": three(0)}));
+    assert_eq!(only_setup(&s).wcs.offset, n(54));
+    assert_eq!(reply["offset_changed"], "work offset changed from G55 to G54: vise holds the stock");
+    // A typed offset stays, and is said in red against the holding vise's.
+    let reply = run(&mut s, "cam.setup.update", json!({"setup": made, "wcs": {"offset": g(57)}}));
+    assert!(reply.get("offset_changed").is_none(), "{reply}");
+    assert_eq!(only_setup(&s).wcs.offset, n(57));
+    let said = only_setup(&s).offset_findings();
+    assert_eq!(said, vec![SetupFinding::OffsetDiffersFromFixture { fixture: "vise".into(), fixture_offset: n(54), setup_offset: n(57) }]);
+    assert!(said[0].is_red());
+    // The same workholding sent again (the form's save) leaves the typed offset alone.
+    run(&mut s, "cam.setup.update", json!({"setup": made, "name": "OP 50", "workholding": three(0)}));
+    assert_eq!(only_setup(&s).wcs.offset, n(57));
+    // Two vises in one offset are refused.
+    let mut twice = three(1);
+    twice[2]["offset"] = g(55);
+    assert!(refused(&mut s, "cam.setup.update", json!({"setup": made, "workholding": twice})).contains("same work offset"));
+    // A template keeps each vise's offset, and the setup it makes runs in the holder's.
+    run(&mut s, "cam.setup.update", json!({"setup": made, "workholding": three(2)}));
+    run(&mut s, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "VF-2SS three vises"}));
+    let mut b = with_part(70.0);
+    let from = run(&mut b, "cam.setup.from_template", json!({"folder": path(&dir), "template": "vf-2ss-three-vises"}));
+    assert_eq!(from["findings"], json!([]));
+    // The template file keeps each vise's offset (a round trip on disk).
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join("templates/vf-2ss-three-vises.json")).unwrap()).unwrap();
+    let kept: Vec<&Value> = file["workholding"].as_array().unwrap().iter().map(|w| &w["offset"]).collect();
+    assert_eq!(kept, [&g(54), &g(55), &g(56)]);
+    let offsets: Vec<_> = only_setup(&b).workholding.iter().map(|u| u.offset).collect();
+    assert_eq!(offsets, [Some(n(54)), Some(n(55)), Some(n(56))]);
+    assert_eq!(only_setup(&b).wcs.offset, n(56));
+}
+
+/// George (2026-12-07): the VF-2SS has three vises, one work offset each, and each vise's zero is
+/// "the fixed jaw face the vise surface and the center". A template keeps the vise, its offset
+/// and that zero by the vise's named places, so a new job on that vise starts zeroed.
+#[test]
+fn a_template_keeps_a_vises_zero_places_with_its_work_offset() {
+    use crate::cmd::manufacture_zero::{ZeroCheck, check_setup};
+    let dir = folder();
+    std::fs::write(dir.path().join("vise.step"), b"vise model").unwrap();
+    let mut def = serde_json::to_value(vise()).unwrap();
+    let seat = [0.0, 0.0, 50.0];
+    def["datums"] = json!([
+        {"id": "fixed-jaw", "name": "Fixed jaw face", "kind": "plane", "frame": {"origin": seat, "x_axis": [1, 0, 0], "z_axis": [0, 1, 0]}},
+        {"id": "bed", "name": "Vise bed (under the parallels)", "kind": "plane", "frame": {"origin": seat, "x_axis": [1, 0, 0], "z_axis": [0, 0, 1]}},
+        {"id": "center", "name": "Center of the jaws", "kind": "plane", "frame": {"origin": seat, "x_axis": [0, 1, 0], "z_axis": [1, 0, 0]}},
+    ]);
+    run(&mut Session::default(), "cam.fixtures.add", json!({"folder": path(&dir), "fixture": def}));
+    let library = run(&mut Session::default(), "cam.fixtures.library", json!({"folder": path(&dir)}))["fixtures"][0].clone();
+    let datum = |d: &str| json!({"on": "datum", "fixture": "vise-2", "datum": d});
+    let picks = json!([datum("fixed-jaw"), datum("bed"), datum("center")]);
+    let params = json!({
+        "wcs": {"offset": {"kind": "standard", "number": 55}, "origin_at": {"at": "picks", "picks": picks}},
+        "stock_around": {"side": 2, "top": 1, "bottom": 3, "round_to": 5},
+        "workholding": [{"id": "vise-2", "def": library, "config": {}}],
+    });
+    let mut a = with_part(40.0);
+    let made = run(&mut a, "cam.setup.create", params.clone())["setup"].as_str().unwrap().to_string();
+    run(&mut a, "cam.setup.save_template", json!({"folder": path(&dir), "setup": made, "name": "VF-2SS vise 2, G55"}));
+    let file = dir.path().join("templates/vf-2ss-vise-2-g55.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["zero_from"], picks);
+    assert_eq!(saved["workholding"][0]["id"], "vise-2");
+
+    // A longer part: the template and the same choices typed into the form make the same setup,
+    // zeroed on the vise.
+    let from = json!({"folder": path(&dir), "template": "vf-2ss-vise-2-g55"});
+    let mut b = with_part(70.0);
+    assert_eq!(run(&mut b, "cam.setup.from_template", from.clone())["findings"], json!([]));
+    let mut c = with_part(70.0);
+    run(&mut c, "cam.setup.create", params);
+    assert_eq!(only_setup(&b).wcs, only_setup(&c).wcs);
+    assert_eq!(only_setup(&b).zero_from, only_setup(&c).zero_from);
+    assert_eq!(only_setup(&b).zero_from.as_ref().map(Vec::len), Some(3));
+    assert_eq!(check_setup(&b, only_setup(&b)), ZeroCheck::Holds);
+    let fill = run(&mut Session::default(), "cam.setup.template_params", from.clone());
+    assert_eq!(fill["preview"]["zero_from"], picks);
+
+    // A zero typed for the job replaces the template's.
+    let mut d = with_part(70.0);
+    let mut typed = from.clone();
+    typed["setup"] = json!({"wcs": {"origin_at": {"at": "design"}}});
+    run(&mut d, "cam.setup.from_template", typed);
+    assert_eq!(only_setup(&d).zero_from, None);
+    assert_eq!(only_setup(&d).wcs.origin, [0.0; 3]);
+    assert_eq!(only_setup(&d).wcs.offset, only_setup(&b).wcs.offset);
+
+    // A zero picked on the part belongs to that job: the template keeps none.
+    let d_id = only_setup(&d).id.clone();
+    run(&mut d, "cam.setup.save_template", json!({"folder": path(&dir), "setup": d_id, "name": "Design zero"}));
+    let plain: Value = serde_json::from_slice(&std::fs::read(dir.path().join("templates/design-zero.json")).unwrap()).unwrap();
+    assert_eq!(plain.get("zero_from"), None);
+
+    // A named place the library's vise no longer has: the setup is still made, with the vise,
+    // and the job is told to set its zero.
+    let mut gone = saved.clone();
+    gone["zero_from"][2]["datum"] = json!("middle");
+    std::fs::write(&file, serde_json::to_vec(&gone).unwrap()).unwrap();
+    let mut e = with_part(70.0);
+    let findings = run(&mut e, "cam.setup.from_template", from)["findings"].clone();
+    assert!(findings[0].as_str().unwrap().contains("\"middle\" of fixture \"vise-2\""), "{findings}");
+    assert_eq!(only_setup(&e).zero_from, None);
+    assert_eq!(only_setup(&e).workholding.len(), 1);
+    // The setup itself says so, for the sheet and Post's warnings, until the job sets its zero.
+    let unset = |s: &Session| {
+        only_setup(s).findings.iter().any(|f| {
+            matches!(f, solidcraft_doc::manufacture::model::SetupFinding::ZeroNotFromTemplate { why } if why.contains("\"middle\" of fixture \"vise-2\""))
+        })
+    };
+    assert!(unset(&e), "{:?}", only_setup(&e).findings);
+    let id = only_setup(&e).id.clone();
+    run(&mut e, "cam.setup.update", json!({"setup": id, "wcs": {"origin": [1.0, 2.0, 3.0]}}));
+    assert!(!unset(&e), "a zero typed for the job settles it: {:?}", only_setup(&e).findings);
 }

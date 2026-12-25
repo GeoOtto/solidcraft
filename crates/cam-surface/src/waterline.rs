@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 use crate::path::widened;
 use crate::search;
-use crate::{Part3d, Stack, Stop, SurfaceError};
+use crate::{Stack, Stop, SurfaceError, search::Surface};
 
 /// Shortest line the straightening makes when it can (mm).
 pub const MIN_SEGMENT: f64 = 0.05;
@@ -67,7 +67,7 @@ impl Grid {
 /// (XY), resolved to `cell` (mm). `tolerance` is the drops' tolerance.
 #[allow(clippy::too_many_arguments)]
 pub fn level(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     z: f64,
     min: [f64; 2],
@@ -75,6 +75,39 @@ pub fn level(
     cell: f64,
     tolerance: f64,
     stop: Stop,
+) -> Result<Level, SurfaceError> {
+    level_with(part, stack, z, min, max, cell, tolerance, stop, false)
+}
+
+/// [`level`] for roughing: where the surface can say every cell at once
+/// ([`Surface::level_cells`]) that is taken, which is much quicker and only ever allows less (by
+/// up to about a cell and a half more than the place-by-place way). Finishing outlines that are
+/// refined afterwards keep to [`level`].
+#[allow(clippy::too_many_arguments)]
+pub fn level_quick(
+    part: &dyn Surface,
+    stack: &Stack,
+    z: f64,
+    min: [f64; 2],
+    max: [f64; 2],
+    cell: f64,
+    tolerance: f64,
+    stop: Stop,
+) -> Result<Level, SurfaceError> {
+    level_with(part, stack, z, min, max, cell, tolerance, stop, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn level_with(
+    part: &dyn Surface,
+    stack: &Stack,
+    z: f64,
+    min: [f64; 2],
+    max: [f64; 2],
+    cell: f64,
+    tolerance: f64,
+    stop: Stop,
+    quick: bool,
 ) -> Result<Level, SurfaceError> {
     for (name, v) in [("height", z), ("cell size", cell), ("tolerance", tolerance)] {
         if !v.is_finite() {
@@ -97,6 +130,15 @@ pub fn level(
     }
     let mut grid = Grid { origin: min, cell, n, m, allowed: vec![false; n * m] };
     let mut out = Level::default();
+    // A surface that can say every cell at once is asked first.
+    if quick && let Some(cells) = part.level_cells(stack, z, min, cell, n, m) {
+        stop.check()?;
+        // Every cell is settled this way and no drop is asked, so `unsettled` stays empty and
+        // `drops` 0.
+        grid.allowed = cells;
+        out.loops = trace(&grid).into_iter().map(|lp| straighten(&grid, lp)).filter(|lp| lp.len() >= 3).collect();
+        return Ok(out);
+    }
     // Quadtree over a power-of-two block of cells. The top of the tree is walked here; each block
     // of `SPREAD` cells a side or less is then worked through on its own, on every core at once
     // (a block's answer depends on nothing outside it), and the blocks' answers are put together
@@ -148,7 +190,7 @@ struct Walk {
 /// less is not worked through but listed in `deferred`, in the order the walk comes to it.
 #[allow(clippy::too_many_arguments)]
 fn walk(
-    part: &Part3d,
+    part: &dyn Surface,
     stack: &Stack,
     z: f64,
     min: [f64; 2],
@@ -186,14 +228,14 @@ fn walk(
         // distance, and a point in the cell is at most `reach` further from it).
         if s > 1 {
             let reach = half * std::f64::consts::SQRT_2;
-            if let search::Fit::Above { at, group } = search::fits(part, stack, centre[0], centre[1], z, tolerance, stop)? {
+            if let search::Fit::Above { at, group } = part.fits(stack, centre[0], centre[1], z, tolerance, stop)? {
                 let rho = (at[0] - centre[0]).det_hypot(at[1] - centre[1]) + reach;
                 if stack.group(group).iter().filter_map(|p| p.height(rho)).any(|h| at[2] - h > z) {
                     continue;
                 }
             }
         }
-        match search::fits(part, wide, centre[0], centre[1], z, tolerance, stop)? {
+        match part.fits(wide, centre[0], centre[1], z, tolerance, stop)? {
             search::Fit::Proved => {
                 out.allowed.push((i, j, s));
                 continue;

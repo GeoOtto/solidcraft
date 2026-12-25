@@ -120,11 +120,12 @@ pub fn slot_around<K: Regions>(
         check_chain(chain)?;
     }
     let levels = depth_levels(passes)?;
-    let fences = levels.iter().map(|&z| keep.at(kernel, z)).collect::<Result<Vec<_>, _>>()?;
+    let fence_at = |z: f64| stop.check().and_then(|()| keep.at(kernel, z));
+    let fences = levels.iter().map(|&z| fence_at(z)).collect::<Result<Vec<_>, _>>()?;
     let mut clear = true;
     for chain in paths {
         for fence in fences.iter().filter(|f| !f.is_empty()) {
-            clear &= clip::clear_of(kernel, chain, fence)?;
+            clear &= clip::clear_of(kernel, chain, fence, stop)?;
         }
     }
     if clear {
@@ -138,7 +139,7 @@ pub fn slot_around<K: Regions>(
         for (i, (&z, fence)) in levels.iter().zip(&fences).enumerate() {
             stop.check()?;
             path.section(&format!("depth {}", i + 1), i + 1 == levels.len());
-            for r in clip::runs(kernel, &chain, false, fence)? {
+            for r in clip::runs(kernel, &chain, false, fence, stop)? {
                 match &r.dropped {
                     Some(fixture) => {
                         if i + 1 == levels.len()

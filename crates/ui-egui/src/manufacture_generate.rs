@@ -94,7 +94,12 @@ pub(crate) fn start_operations(app: &SolveApp, ctx: &egui::Context, ops: &[Strin
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob, params: Value, ctx: &egui::Context) -> Option<Generating> {
+pub(crate) fn spawn(
+    app: &SolveApp,
+    job: solidcraft_engine::cmd::manufacture_toolpath::GenerateJob,
+    params: Value,
+    ctx: &egui::Context,
+) -> Option<Generating> {
     let operations = job.operations().to_vec();
     let started_as = operations.iter().map(|o| op_text(app, o)).collect();
     let stop = Arc::new(AtomicBool::new(false));
@@ -116,12 +121,55 @@ fn spawn(app: &SolveApp, job: solidcraft_engine::cmd::manufacture_toolpath::Gene
                 // drawing flat out the whole time a toolpath was made.
                 worker_ctx.request_repaint_after(PROGRESS_REPAINT);
             };
+            // Counted from now, a wait for memory too.
+            progress(0, 0.0);
+            let _turn = Turn::take(&worker_each);
             let done = job.run_each(&worker_each, &progress);
             let _ = tx.send(done);
             worker_ctx.request_repaint();
         })
         .ok()?;
     Some(Generating { params, operations, stop, each, started_as, looked_at: Some(app.session.doc_revision()), at, done: rx })
+}
+
+/// The workers making toolpaths now, each by its operations' stops.
+#[cfg(not(target_arch = "wasm32"))]
+static WORKING: Mutex<Vec<Arc<Vec<AtomicBool>>>> = Mutex::new(Vec::new());
+
+/// A worker's place among [`WORKING`], until dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct Turn(Arc<Vec<AtomicBool>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn all_stopped(flags: &[AtomicBool]) -> bool {
+    flags.iter().all(|f| f.load(Ordering::Relaxed))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Turn {
+    /// Joins the workers; with memory short, only once those stopped before it have let go of
+    /// theirs (a value changed in an open form, 2026-12-23: two 3D toolpaths' memory at once).
+    fn take(mine: &Arc<Vec<AtomicBool>>) -> Self {
+        while !all_stopped(mine)
+            && WORKING.lock().is_ok_and(|w| w.iter().any(|o| all_stopped(o)))
+            && solidcraft_engine::cmd::manufacture_memory::low()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if let Ok(mut w) = WORKING.lock() {
+            w.push(mine.clone());
+        }
+        Turn(mine.clone())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Ok(mut w) = WORKING.lock() {
+            w.retain(|o| !Arc::ptr_eq(o, &self.0));
+        }
+    }
 }
 
 /// Takes up a finished generate: what it was asked with, the command's answer, and the
@@ -152,7 +200,30 @@ pub(crate) fn making_setup(app: &SolveApp, setup: &str) -> bool {
     app.session.doc.manufacture.setup(setup).is_some_and(|s| s.operations.iter().any(|o| making(app, &o.id)))
 }
 
+/// Whether any toolpath is being made now, a Generate's or the open form's.
+pub(crate) fn making_any(app: &SolveApp) -> bool {
+    app.manufacture.as_ref().is_some_and(|w| w.generating.is_some() || w.live.generating())
+}
+
 impl Generating {
+    /// As while `operations` are being made, each `at` of the way, without making them; it ends
+    /// when the sender is dropped.
+    #[cfg(test)]
+    pub(crate) fn pretend(operations: &[&str], at: f64) -> (mpsc::Sender<GenerateDone>, Self) {
+        let (tx, done) = mpsc::channel();
+        let g = Generating {
+            params: Value::Null,
+            operations: operations.iter().map(|o| o.to_string()).collect(),
+            stop: Arc::default(),
+            each: Arc::new(operations.iter().map(|_| AtomicBool::new(false)).collect()),
+            started_as: vec![None; operations.len()],
+            looked_at: None,
+            at: Arc::new(Mutex::new(vec![Some(at); operations.len()])),
+            done,
+        };
+        (tx, g)
+    }
+
     /// Asks the worker to stop; it does between pieces of work, keeping what it finished.
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -190,6 +261,36 @@ impl Generating {
     fn cancelled(&self, operation: &str) -> bool {
         !self.stopping()
             && self.operations.iter().position(|o| o == operation).and_then(|i| self.each.get(i)).is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+
+    /// What the worker made, once it is done: `Some(None)` for a worker lost without an answer.
+    pub(crate) fn finished(&self) -> Option<Option<GenerateDone>> {
+        match self.done.try_recv() {
+            Ok(done) => Some(Some(done)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+        }
+    }
+
+    /// The flag its Stop sets, to look at after it is dropped.
+    #[cfg(test)]
+    pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
+    /// The first operation it makes.
+    pub(crate) fn operation(&self) -> Option<&str> {
+        self.operations.first().map(String::as_str)
+    }
+
+    /// An open form's one toolpath, going on as the saved operation `id`: its row says how far it
+    /// has got, and a later change of the operation stops it.
+    pub(crate) fn saved_as(mut self, app: &SolveApp, id: &str) -> Self {
+        self.operations = vec![id.to_string()];
+        self.started_as = vec![op_text(app, id)];
+        self.looked_at = Some(app.session.doc_revision());
+        self.params = serde_json::json!({"operation": id});
+        self
     }
 
     /// Whether Stop was pressed.
@@ -261,6 +362,11 @@ pub(crate) fn progress_text(now: &Now<'_>, name: impl Fn(&str) -> String) -> Str
     }
 }
 
+/// `line`, saying so while the computer is low on memory and the work goes slower for it.
+pub(crate) fn with_memory(line: String, slowed: bool) -> String {
+    if slowed { format!("{line} · {}", tr!("ui.cam.generating_low_memory")) } else { line }
+}
+
 /// A fraction as a whole percentage, for the progress text.
 pub(crate) fn percent(f: f64) -> String {
     format!("{:.0}", (f.clamp(0.0, 1.0) * 100.0).floor())
@@ -315,6 +421,203 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         panic!("the generate never finished");
+    }
+
+    /// The line says why it is slower, while it is.
+    #[test]
+    fn the_generating_line_says_when_it_is_slower_for_want_of_memory() {
+        let _h = Harness::new();
+        assert_eq!(with_memory("Generating: 9%".into(), false), "Generating: 9%");
+        assert_eq!(with_memory("Generating: 9%".into(), true), "Generating: 9% · slower, this PC is low on memory");
+    }
+
+    /// A `cam.operation.generate` sent over the control channel runs on a copy beside the window
+    /// (P-4142: one tilted rest roughing held the window 37 minutes and could not be cancelled);
+    /// what it made is the window's, and a Cancel stops it before anything more is made.
+    #[test]
+    fn a_control_generate_runs_beside_the_window_and_a_cancel_stops_it() {
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        h.app.home.open = false;
+        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+        let (req, reply) =
+            crate::control::ControlRequest::new("engine.execute", json!({"command": "cam.operation.generate", "params": {"operation": op}}));
+        assert!(req.ticket.take());
+        let ctx = h.ctx.clone();
+        assert!(h.app.offload_control_into(&ctx, req, crate::control_job::JobTarget::App).is_none(), "it runs beside the window");
+        let mut answer = None;
+        for _ in 0..6000 {
+            h.app.poll_control_jobs(&ctx);
+            if let Ok(v) = reply.try_recv() {
+                answer = Some(v);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let answer = answer.expect("answered");
+        assert_eq!(answer["result"]["generated"][0]["operation"], op.as_str(), "{answer}");
+        assert_eq!(h.app.run("cam.operation.generate", json!({"operation": op})).unwrap()["generated"][0]["reused"], true, "the window has it");
+
+        // Cancelled: the command stops between pieces of work and makes nothing.
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        let progress = std::sync::Arc::new(solidcraft_engine::doc::progress::Progress::default());
+        progress.cancel();
+        let session = &mut h.app.session;
+        let answer = solidcraft_engine::doc::progress::watch(progress, || session.execute("cam.operation.generate", &json!({"operation": op})));
+        let Err(e) = answer else { panic!("a stopped generate is no success: {answer:?}") };
+        assert!(e.to_string().contains("cancelled"), "{e}");
+        assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty(), "nothing made");
+
+        // Stopped part way, the reply says it was stopped and names what it left, by name; the
+        // toolpaths made before the stop are kept (Verify Vera).
+        let name = h.app.session.doc.manufacture.setups[0].operations[0].name.clone();
+        let note = solidcraft_engine::cmd::manufacture_toolpath::stopped_note(&h.app.session, std::slice::from_ref(&op));
+        assert!(note.ends_with(&format!("not generated: {name}")), "{note}");
+        let (req, _reply) =
+            crate::control::ControlRequest::new("engine.execute", json!({"command": "cam.operation.generate", "params": {"operation": op}}));
+        let worker = json!({"ok": false, "error": format!("cam.operation.generate: stopped: {note}")});
+        assert_eq!(crate::control_job::generate_stop_note(&req, Some(&worker)).as_deref(), Some(note.as_str()));
+        let (other, _reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": "inspect.measure", "params": {}}));
+        assert_eq!(crate::control_job::generate_stop_note(&other, Some(&worker)), None, "only a Generate's");
+    }
+
+    /// A batch that starts with Generate (alone or after other readings) has it made on a copy
+    /// beside the window, as the batch's readings are; the window's run of the batch then takes
+    /// that answer.
+    #[test]
+    fn a_batch_starting_with_generate_makes_it_beside_the_window() {
+        let mut h = Harness::new();
+        let (_, op) = faced(&mut h);
+        h.app.home.open = false;
+        h.app.apply_off_thread = Some(std::time::Duration::ZERO);
+        h.app.preferences.agent_off_thread = true;
+        let batch = json!({"commands": [
+            {"command": "cam.operation.generate", "params": {"operation": op}},
+            {"command": "cam.program", "params": {}}
+        ]});
+        let (req, reply) = crate::control::ControlRequest::new("engine.batch", batch);
+        assert!(req.ticket.take());
+        let ctx = h.ctx.clone();
+        assert!(h.app.offload_control_into(&ctx, req, crate::control_job::JobTarget::App).is_none(), "the batch waits for its copy");
+        let mut answer = None;
+        for _ in 0..6000 {
+            h.app.poll_control_jobs(&ctx);
+            if let Ok(v) = reply.try_recv() {
+                answer = Some(v);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let answer = answer.expect("answered");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(answer.to_string().contains(op.as_str()), "{answer}");
+        assert_eq!(h.app.run("cam.operation.generate", json!({"operation": op})).unwrap()["generated"][0]["reused"], true, "the window has it");
+    }
+
+    /// Generate picked from the right-click menu is made on the window's worker, never on the
+    /// window's thread.
+    #[test]
+    fn generate_from_the_menu_is_made_on_the_worker() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        // No MANUFACTURE window yet: Generate opens it and is still made on its worker.
+        h.app.manufacture = None;
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        h.frame();
+        assert!(h.app.manufacture.as_ref().is_some_and(|w| w.queued_generate.is_none()), "taken up");
+        let mut made = false;
+        for _ in 0..6000 {
+            h.frame();
+            if h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_none())
+                && !solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty()
+            {
+                made = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(made, "the worker made {op}");
+    }
+
+    /// With the in-process stock shown, an operation with no toolpath stays without: the stock is
+    /// drawn uncut and says so (Bill, 2026-12-23: a stopped toolpath came out of the stock display
+    /// 30 seconds later). Once Generate makes it, the stock is cut with it.
+    #[test]
+    fn the_shown_stock_makes_no_toolpath_and_follows_generate() {
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        // Opens the panel; the Generate itself is taken back, as after Stop: nothing being made,
+        // nor waiting to be.
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.live_on = false;
+            w.queued_generate = None;
+        }
+        let until = |h: &mut Harness, done: &dyn Fn(&Harness) -> bool| {
+            for _ in 0..3000 {
+                h.frame();
+                if done(h) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        };
+        let says_uncut = |h: &Harness| crate::manufacture_stock_view::status(&h.ctx).is_some_and(|s| s.contains("has no toolpath yet"));
+        assert!(until(&mut h, &says_uncut), "the stock is shown, uncut: {:?}", crate::manufacture_stock_view::status(&h.ctx));
+        assert!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).is_empty(), "the stock made {op}");
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        assert!(until(&mut h, &|h| crate::manufacture_stock_view::status(&h.ctx).is_none()), "the stock follows the toolpath");
+        assert_eq!(solidcraft_engine::cmd::manufacture_toolpath::shown_toolpaths(&h.app.session).len(), 1);
+    }
+
+    /// George, 2026-12-23: "when the setup stock is edited or a toolpath above it is edited it
+    /// should not show the old in process stock": it is gone from the view in the next frame, and
+    /// back once the new one is worked out. An open setup form draws its own stock alone.
+    #[test]
+    fn an_edited_blank_or_toolpath_takes_the_old_stock_out_of_the_view() {
+        use crate::manufacture_stock_view as stock;
+        let mut h = Harness::new();
+        let (setup, op) = faced(&mut h);
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        if let Some(w) = h.app.manufacture.as_mut() {
+            w.live_on = false;
+        }
+        // The stock drawn, by its address; none is 0.
+        let drawn = |h: &Harness| stock::still(&h.app, &h.ctx).map_or(0, |s| std::sync::Arc::as_ptr(&s) as usize);
+        let settled = |h: &mut Harness, cut: bool| {
+            for _ in 0..3000 {
+                h.frame();
+                let busy = h.app.manufacture.as_ref().is_some_and(|w| w.generating.is_some() || w.queued_generate.is_some());
+                let says = stock::status(&h.ctx);
+                if !busy && drawn(h) != 0 && says.is_none() == cut && says.as_deref() != Some(tr!("ui.cam.stock_working")) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        };
+        assert!(settled(&mut h, true), "cut: {:?}", stock::status(&h.ctx));
+        // The blank is edited: the old stock is gone at once, then the new blank is drawn, uncut.
+        h.app.run("cam.setup.update", json!({"setup": setup, "stock_around": {"side": 6.0, "top": 1.0}})).unwrap();
+        h.frame();
+        assert_eq!(drawn(&h), 0, "the old stock stayed");
+        assert!(settled(&mut h, false), "the new blank: {:?}", stock::status(&h.ctx));
+        // The toolpath is made again: the blank stays until it is cut. Then the toolpath is edited.
+        assert!(crate::manufacture_window::queue_generate(&mut h.app, &json!({"setup": setup})));
+        assert!(settled(&mut h, true), "cut again: {:?}", stock::status(&h.ctx));
+        h.app.run("cam.operation.update", json!({"operation": op, "cutting_feed": 900.0})).unwrap();
+        h.frame();
+        assert_eq!(drawn(&h), 0, "the edited toolpath's cut stayed");
+        // An edit that changes neither leaves the stock where it is.
+        assert!(settled(&mut h, false));
+        let before = drawn(&h);
+        h.app
+            .run("solid.box", json!({"length": 5, "width": 5, "height": 5, "corner": [200, 0, 0], "operation": "new", "body_name": "Other"}))
+            .unwrap();
+        h.frame();
+        assert_eq!(drawn(&h), before);
     }
 
     #[test]

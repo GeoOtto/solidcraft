@@ -102,6 +102,9 @@ impl PlacementCell {
 
 type CamCurves = Vec<Vec<Vec3>>;
 
+/// Each edge's faces, and its points on the exact curve, by edge index ([`ModelBody::edge_points`]).
+pub type EdgePoints = Vec<(Vec<u32>, Vec<Vec3>)>;
+
 /// A body in the evaluated model.
 #[derive(Clone, Debug)]
 pub struct ModelBody {
@@ -158,6 +161,12 @@ pub struct ModelBody {
     /// every pick and size (T-4536: over half a second each on a spline rim). Shared by
     /// snapshots of this geometry; the body's shape guards direct replacement.
     blend_edge_lines: Arc<OnceLock<(Body, Option<Arc<Vec<kernel::EdgeInfo>>>)>>,
+    /// The pieces each face is one face with ([`ModelBody::face_pieces`]), worked out once. Shared
+    /// by snapshots of this geometry and guarded as `running_on` is.
+    face_pieces: Arc<std::sync::Mutex<Option<(Body, Arc<Vec<Vec<usize>>>)>>>,
+    /// The body's edges with their faces and points ([`ModelBody::edge_points`]), worked out once.
+    /// Shared by snapshots of this geometry and guarded as `running_on` is.
+    edge_points: Arc<std::sync::Mutex<Option<(Body, Arc<EdgePoints>)>>>,
     /// For a mirrored copy: its faces as a world state shows them, a rigid move of the source's
     /// [`placed_mesh::OppositeHand`]. Display only: the model reads the copy's own triangles.
     mirrored_mesh: Option<Arc<placed_mesh::PlacedMesh>>,
@@ -532,6 +541,8 @@ impl ModelBody {
             edge_lines: Arc::new(OnceLock::new()),
             running_on: Arc::new(std::sync::Mutex::new(None)),
             blend_edge_lines: Arc::new(OnceLock::new()),
+            face_pieces: Arc::default(),
+            edge_points: Arc::default(),
             mirrored_mesh: None,
             opposite_hand: Arc::new(OnceLock::new()),
             plan: Arc::new(Default::default()),
@@ -867,6 +878,34 @@ impl ModelBody {
         };
         let (body, lines) = self.blend_edge_lines.get_or_init(|| (self.body.clone(), work()));
         if placed_mesh::same_triangles(body, &self.body) { lines.clone() } else { work() }
+    }
+
+    /// Every face with the faces on the same surface joined to it (the halves of a hole's wall),
+    /// itself among them, by face index ([`kernel::same_surface_pieces`]); empty for a mesh body.
+    /// Worked out once and shared by the snapshots of this geometry, so asking about each of a
+    /// plate's holes reads the body once.
+    pub fn face_pieces(&self) -> Arc<Vec<Vec<usize>>> {
+        let mut kept = self.face_pieces.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, pieces)) = kept.as_ref().filter(|(body, _)| placed_mesh::same_triangles(body, &self.body)) {
+            return pieces.clone();
+        }
+        let pieces = Arc::new(kernel::same_surface_pieces(&self.body));
+        *kept = Some((self.body.clone(), pieces.clone()));
+        pieces
+    }
+
+    /// Each edge's faces and its points on the exact curve
+    /// ([`Body::edge_faces_and_points`](kernel::Body::edge_faces_and_points)); empty for a mesh
+    /// body. Worked out once and shared by the snapshots of this geometry: every edge of the body
+    /// is read for it, so asking again for each of a plate's holes grew with their square.
+    pub fn edge_points(&self) -> Arc<EdgePoints> {
+        let mut kept = self.edge_points.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, points)) = kept.as_ref().filter(|(body, _)| placed_mesh::same_triangles(body, &self.body)) {
+            return points.clone();
+        }
+        let points = Arc::new(self.body.edge_faces_and_points());
+        *kept = Some((self.body.clone(), points.clone()));
+        points
     }
 
     /// The display edges that are one edge to the user with display edge `edge`, sorted, `edge`
@@ -10616,6 +10655,12 @@ impl Model {
     /// and evaluation owed, which reads it again as read.
     pub fn settle_import_checks(&mut self) -> bool {
         self.settle_import_checks_under(kernel::heals_tolerance_defects())
+    }
+
+    /// Whether parts an import's checks healed are settled and wait for the next evaluation to
+    /// bring them in ([`Self::settle_import_checks`]).
+    pub fn owes_import_heals(&self) -> bool {
+        self.import_heals_owed
     }
 
     /// Call `wake` once the SMLib check of each import's parts still running ends
